@@ -746,11 +746,39 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
     }
   });
 
-  it('rejects zero-role template with auto-generated r1 signer and non-template mergeValues at proposal time (#13747)', async () => {
+  it('keeps recipients empty for zero-role template with partyId and still rejects explicit unknown roleKey and non-template mergeValues (#13747, #13727)', async () => {
+    const zeroRoleWithParty = await worker.execute<{
+      payload: { templateId: string | null; partyId: string | null; recipients: unknown[] };
+    }>(
+      SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
+      { actingUserId: ownerA, payload: { templateId: zeroRoleTemplateA, partyId: partyA } },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(zeroRoleWithParty.payload.templateId).toBe(zeroRoleTemplateA);
+    expect(zeroRoleWithParty.payload.partyId).toBe(partyA);
+    expect(zeroRoleWithParty.payload.recipients).toEqual([]);
+
     await expect(
       worker.execute(
         SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
-        { actingUserId: ownerA, payload: { templateId: zeroRoleTemplateA, partyId: partyA } },
+        {
+          actingUserId: ownerA,
+          payload: {
+            templateId: zeroRoleTemplateA,
+            recipients: [
+              {
+                roleKey: 'r1',
+                signerRole: 'signer',
+                roleLabel: 'Bên B',
+                routingOrder: 1,
+                name: 'Explicit Signer',
+                email: 'explicit@saomai.example.test',
+                deliveryMode: 'email',
+                requireEmailOtp: false,
+              },
+            ],
+          },
+        },
         { actor: SYSTEM_ACTOR, orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_UNKNOWN_ROLE_KEY', status: 422 });
@@ -776,5 +804,527 @@ suite('Ludy Flows x eSign proposal-only draft contract (#13686)', () => {
         { actor: SYSTEM_ACTOR, orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'SIGN_MERGE_NO_SOURCE_DOCX', status: 422 });
+  });
+
+  it('snapshots preMergeDetectedTagsByDoc and preMergeDetectedTags before queueing DOCX merge (#13727)', async () => {
+    const fPdf = await seedPdfFile(orgA, ownerA, 'docx-snapshot-pdf');
+    const docxSha = randomUUID().replaceAll('-', '').padEnd(64, 'd').slice(0, 64);
+    const docxKey = `org/${orgA}/${docxSha}`;
+    const docxGen = `content:${docxSha}`;
+    const expectedTag = {
+      pageNumber: 1,
+      fieldType: 'signature',
+      roleOrder: 1,
+      roleKey: 'r1',
+      required: true,
+      label: null,
+      xNorm: 0.1,
+      yNorm: 0.7,
+      wNorm: 0.25,
+      hNorm: 0.08,
+    };
+
+    const docxTplId = await admin(async (c) => {
+      const docxFileId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.file (
+             org_id, filename, content_type, size_bytes, storage_key, generation, sha256, source, created_by
+           ) VALUES ($1, 'template.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 2048, $2, $3, $4, 'sign_document', $5)
+           RETURNING id`,
+          [orgA, docxKey, docxGen, docxSha, ownerA],
+        )
+      ).rows[0]!.id;
+
+      const tplId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.template (
+             org_id, title, routing_mode, allow_delegation,
+             source_file_id, source_storage_key, source_generation, source_sha256,
+             source_docx_file_id, source_docx_storage_key, source_docx_generation, source_docx_sha256,
+             merge_variables_json, detected_tags_json,
+             inspect_status, page_count, status, created_by
+           ) VALUES (
+             $1, 'Mẫu DOCX có thẻ ký', 'sequential', false,
+             $2, $3, $4, $5,
+             $6, $7, $8, $9,
+             '["party_name"]'::jsonb, $10::jsonb,
+             'passed', 1, 'active', $11
+           )
+           RETURNING id`,
+          [
+            orgA,
+            fPdf.id,
+            fPdf.storageKey,
+            fPdf.generation,
+            fPdf.sha256,
+            docxFileId,
+            docxKey,
+            docxGen,
+            docxSha,
+            JSON.stringify([expectedTag]),
+            ownerA,
+          ],
+        )
+      ).rows[0]!.id;
+
+      await c.query(
+        `INSERT INTO ludy_sign.template_role (
+           org_id, template_id, role_key, signer_role, role_label, routing_order, delivery_mode, require_email_otp
+         ) VALUES ($1, $2, 'r1', 'signer', 'Bên B', 1, 'email', false)`,
+        [orgA, tplId],
+      );
+      return tplId;
+    });
+
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Snapshot DOCX tags #13727',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose_docx',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                templateId: docxTplId,
+                partyId: partyA,
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: flow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
+    const dispatched = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: completedEnvA, sourceKind: 'standalone' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(dispatched.status).toBe('waiting_approval');
+    expect(dispatched.proposalsEnqueued).toHaveLength(1);
+
+    const approved = await app.execute<{ envelopeId: string; status: 'draft' }>(
+      'kernel.proposal.approve',
+      { id: dispatched.proposalsEnqueued[0]!, revision: 1 },
+      { actor: asMfa(adminA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(approved.status).toBe('draft');
+
+    const createdEvt = await admin(async (c) => {
+      const r = await c.query<{
+        payload_json: {
+          pendingDocxMerge?: boolean;
+          preMergeDetectedTags?: unknown[];
+          preMergeDetectedTagsByDoc?: Record<string, unknown[]>;
+        };
+      }>(
+        `SELECT payload_json FROM ludy_sign.signing_event
+         WHERE org_id = $1 AND envelope_id = $2 AND event_type = 'envelope_created'`,
+        [orgA, approved.envelopeId],
+      );
+      return r.rows[0]!;
+    });
+    expect(createdEvt.payload_json.pendingDocxMerge).toBe(true);
+    expect(createdEvt.payload_json.preMergeDetectedTagsByDoc).toEqual({ '1': [expectedTag] });
+    expect(createdEvt.payload_json.preMergeDetectedTags).toEqual([expectedTag]);
+  });
+
+  it('skips cc collision on recByEmail when binding member user_id on non-template renewals (#13727)', async () => {
+    const fCol = await seedPdfFile(orgA, ownerA, 'cc-collision-contract');
+    const srcEnvId = await admin(async (c) => {
+      const envId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_file_id, source_storage_key,
+             source_generation, source_sha256, inspect_status, seal_status, sealed_sha256,
+             completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng kiểm tra CC', 'completed', 'sequential', 'standalone', $2, $3, $4, $5, 'passed', 'sealed', $6, now(), $7)
+           RETURNING id`,
+          [orgA, fCol.id, fCol.storageKey, fCol.generation, fCol.sha256, 'e'.repeat(64), ownerA],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_sign.signer (
+           org_id, envelope_id, role_key, routing_order, signer_role, role_label, name, email,
+           delivery_mode, user_id, status
+         ) VALUES ($1, $2, NULL, 1, 'signer', 'Giám đốc', 'Owner A', 'owner-a@sign-flow.test', 'email', $3, 'signed')`,
+        [orgA, envId, ownerA],
+      );
+      return envId;
+    });
+
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'CC email collision #13727',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'propose_cc_collision',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                sourceEnvelopeId: srcEnvId,
+                recipients: [
+                  {
+                    roleKey: 'r1',
+                    signerRole: 'signer',
+                    roleLabel: 'Giám đốc',
+                    routingOrder: 1,
+                    name: 'Owner A',
+                    email: 'owner-a@sign-flow.test',
+                    deliveryMode: 'email',
+                    requireEmailOtp: false,
+                  },
+                  {
+                    roleKey: 'r2',
+                    signerRole: 'cc',
+                    roleLabel: 'Lưu trữ',
+                    routingOrder: 2,
+                    name: 'Owner A CC',
+                    email: 'owner-a@sign-flow.test',
+                    deliveryMode: 'email',
+                    requireEmailOtp: false,
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: flow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+
+    const dispatched = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: srcEnvId, sourceKind: 'standalone' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(dispatched.status).toBe('waiting_approval');
+    expect(dispatched.proposalsEnqueued).toHaveLength(1);
+
+    const approved = await app.execute<{ envelopeId: string; status: 'draft' }>(
+      'kernel.proposal.approve',
+      { id: dispatched.proposalsEnqueued[0]!, revision: 1 },
+      { actor: asMfa(adminA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    expect(approved.status).toBe('draft');
+
+    const signers = await admin(async (c) => {
+      const r = await c.query<{ role_key: string; signer_role: string; user_id: string | null }>(
+        `SELECT role_key, signer_role, user_id FROM ludy_sign.signer
+         WHERE org_id = $1 AND envelope_id = $2 ORDER BY routing_order ASC`,
+        [orgA, approved.envelopeId],
+      );
+      return r.rows;
+    });
+    expect(signers).toEqual([
+      { role_key: 'r1', signer_role: 'signer', user_id: ownerA },
+      { role_key: 'r2', signer_role: 'cc', user_id: null },
+    ]);
+  });
+
+  it('does not infer CRM context from sourceEnvelopeId when sourceKind is explicitly set (#13727)', async () => {
+    const fQuoteEnv = await seedPdfFile(orgA, ownerA, 'quote-source-env');
+    const quotePartyId = await admin(async (c) => {
+      return (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, email, tax_code)
+           VALUES ($1, 'organization', 'Khách báo giá cũ', 'old-quote@example.test', '0319999003')
+           RETURNING id`,
+          [orgA],
+        )
+      ).rows[0]!.id;
+    });
+    const orderPartyId = await admin(async (c) => {
+      return (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.party (org_id, kind, name, email, tax_code)
+           VALUES ($1, 'organization', 'Khách đơn hàng mới', 'new-order@example.test', '0319999002')
+           RETURNING id`,
+          [orgA],
+        )
+      ).rows[0]!.id;
+    });
+    const quoteId = randomUUID();
+    const orderId = randomUUID();
+
+    const quoteEnvId = await admin(async (c) => {
+      let localDealId = dealA;
+      if (!localDealId) {
+        const pipelineId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.pipeline (org_id, name, is_default, position)
+             VALUES ($1, 'Sales 13727', false, 98) RETURNING id`,
+            [orgA],
+          )
+        ).rows[0]!.id;
+        const stageId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.pipeline_stage (org_id, pipeline_id, name, kind, position)
+             VALUES ($1, $2, 'Won', 'won', 1) RETURNING id`,
+            [orgA, pipelineId],
+          )
+        ).rows[0]!.id;
+        localDealId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+             VALUES ($1, $2, 'Deal 13727', '330000', 'VND', $3, 'z1', $4) RETURNING id`,
+            [orgA, quotePartyId, stageId, ownerA],
+          )
+        ).rows[0]!.id;
+      }
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         ) VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-13727', now(), 'link', $6, '300000', '30000', '330000', 'VND')`,
+        [orgA, quoteId, localDealId, quotePartyId, ownerA, entityA],
+      );
+      await c.query(
+        `INSERT INTO ludy_crm.sales_order (
+           org_id, id, party_id, issuer_entity_id, number, order_date, status,
+           buyer_name, currency, subtotal, vat_amount, total, payment_status, confirmed_at, payment_paid_at, created_by
+         ) VALUES ($1, $2, $3, $4, 'DH-13727', CURRENT_DATE, 'confirmed', 'Khách đơn hàng mới', 'VND', 150000, 0, 150000, 'paid', now(), now(), $5)`,
+        [orgA, orderId, orderPartyId, entityA, ownerA],
+      );
+      return (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id, source_storage_key,
+             source_generation, source_sha256, inspect_status, seal_status, sealed_sha256,
+             completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng báo giá cũ', 'completed', 'sequential', 'crm_quote', $2, $3, $4, $5, $6, 'passed', 'sealed', $7, now(), $8)
+           RETURNING id`,
+          [orgA, quoteId, fQuoteEnv.id, fQuoteEnv.storageKey, fQuoteEnv.generation, fQuoteEnv.sha256, 'f'.repeat(64), ownerA],
+        )
+      ).rows[0]!.id;
+    });
+
+    const runDispatch = async (name: string, payload: Record<string, unknown>) => {
+      const flow = await app.execute<FlowView>(
+        'kernel.flow.create',
+        {
+          name,
+          triggerType: 'event',
+          triggerEvent: 'sign.envelope.completed',
+          legalEntityId: entityA,
+          steps: [
+            {
+              id: 'propose',
+              kind: 'action',
+              actionType: SIGN_FLOW_DRAFT_COMMAND,
+              config: { payload },
+            },
+          ],
+        },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      await app.execute(
+        'kernel.flow.enable',
+        { flowId: flow.id },
+        { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      );
+      const res = await runAutomationFlowJob(
+        { runtime: worker },
+        {
+          orgId: orgA,
+          flowId: flow.id,
+          triggerEventId: randomUUID(),
+          triggerEventType: 'sign.envelope.completed',
+          rawPayload: { envelopeId: quoteEnvId, sourceKind: 'crm_quote' },
+          triggerActorUserId: ownerA,
+        },
+      );
+      expect(res.status, name).toBe('waiting_approval');
+      expect(res.proposalsEnqueued, name).toHaveLength(1);
+      return admin(async (c) => {
+        const r = await c.query<{
+          payload: {
+            sourceKind: string;
+            sourceId: string | null;
+            partyId: string | null;
+            contractValue: string | null;
+            currency: string | null;
+          };
+        }>(
+          'SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+          [orgA, res.proposalsEnqueued[0]!],
+        );
+        return r.rows[0]!.payload;
+      });
+    };
+
+    const standalonePayload = await runDispatch('Explicit standalone #13727', {
+      sourceEnvelopeId: quoteEnvId,
+      sourceKind: 'standalone',
+    });
+    expect(standalonePayload.sourceKind).toBe('standalone');
+    expect(standalonePayload.sourceId).toBeNull();
+    expect(standalonePayload.partyId).toBeNull();
+    expect(standalonePayload.contractValue).toBeNull();
+    expect(standalonePayload.currency).toBeNull();
+
+    const orderPayload = await runDispatch('Explicit crm_order #13727', {
+      sourceEnvelopeId: quoteEnvId,
+      sourceKind: 'crm_order',
+      salesOrderId: orderId,
+    });
+    expect(orderPayload.sourceKind).toBe('crm_order');
+    expect(orderPayload.sourceId).toBe(orderId);
+    expect(orderPayload.partyId).toBe(orderPartyId);
+    expect(orderPayload.contractValue).toBeNull();
+    expect(orderPayload.currency).toBeNull();
+
+    const inferredPayload = await runDispatch('Omitted sourceKind #13727', {
+      sourceEnvelopeId: quoteEnvId,
+    });
+    expect(inferredPayload.sourceKind).toBe('standalone');
+    expect(inferredPayload.sourceId).toBeNull();
+    expect(inferredPayload.partyId).toBe(quotePartyId);
+    expect(inferredPayload.contractValue).toBe('330000');
+    expect(inferredPayload.currency).toBe('VND');
+
+    // Cross-entity security invariant: explicit sourceKind: 'standalone' must still enforce
+    // legal-entity scope and preserve resolvedEntityId from the source envelope's linked quote.
+    const fEntityB = await seedPdfFile(orgA, ownerA, 'quote-entity-b-env');
+    const quoteBId = randomUUID();
+    const { entityB, quoteEnvBId } = await admin(async (c) => {
+      const nextEntityId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+           VALUES ($1, 'Chi nhánh B #13727', 'branch', $2) RETURNING id`,
+          [orgA, ownerA],
+        )
+      ).rows[0]!.id;
+      let localDealId = dealA;
+      if (!localDealId) {
+        const stageId = (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 ORDER BY position ASC LIMIT 1`,
+            [orgA],
+          )
+        ).rows[0]!.id;
+        localDealId = (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_crm.deal (org_id, party_id, title, amount, currency, stage_id, sort_key, created_by)
+             VALUES ($1, $2, 'Deal 13727 B', '440000', 'VND', $3, 'z2', $4) RETURNING id`,
+            [orgA, quotePartyId, stageId, ownerA],
+          )
+        ).rows[0]!.id;
+      }
+      await c.query(
+        `INSERT INTO ludy_crm.quote (
+           org_id, id, deal_id, party_id, valid_until, created_by, status, number,
+           sent_at, sent_via, issuer_entity_id, subtotal, vat_amount, total, currency
+         ) VALUES ($1, $2, $3, $4, '2031-12-31', $5, 'accepted', 'BG-13727-B', now(), 'link', $6, '400000', '40000', '440000', 'VND')`,
+        [orgA, quoteBId, localDealId, quotePartyId, ownerA, nextEntityId],
+      );
+      const envId = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_sign.envelope (
+             org_id, title, status, routing_mode, source_kind, source_id, source_file_id, source_storage_key,
+             source_generation, source_sha256, inspect_status, seal_status, sealed_sha256,
+             completed_at, created_by
+           ) VALUES ($1, 'Hợp đồng chi nhánh B', 'completed', 'sequential', 'crm_quote', $2, $3, $4, $5, $6, 'passed', 'sealed', $7, now(), $8)
+           RETURNING id`,
+          [orgA, quoteBId, fEntityB.id, fEntityB.storageKey, fEntityB.generation, fEntityB.sha256, '9'.repeat(64), ownerA],
+        )
+      ).rows[0]!.id;
+      return { entityB: nextEntityId, quoteEnvBId: envId };
+    });
+
+    // Cross-entity refusal (RECORD_UNREADABLE) lives in apps/kernel/test/invariant/sign-flow-draft-security.db.test.ts.
+    // Unscoped flow must still file the proposal under entityB (not default entityA) without inferring party/price.
+    const unscopedFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Cross-entity unscoped standalone #13727',
+        triggerType: 'event',
+        triggerEvent: 'sign.envelope.completed',
+        steps: [
+          {
+            id: 'propose',
+            kind: 'action',
+            actionType: SIGN_FLOW_DRAFT_COMMAND,
+            config: {
+              payload: {
+                sourceEnvelopeId: quoteEnvBId,
+                sourceKind: 'standalone',
+              },
+            },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: unscopedFlow.id },
+      { actor: asUser(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    const unscopedRes = await runAutomationFlowJob(
+      { runtime: worker },
+      {
+        orgId: orgA,
+        flowId: unscopedFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'sign.envelope.completed',
+        rawPayload: { envelopeId: quoteEnvBId, sourceKind: 'crm_quote' },
+        triggerActorUserId: ownerA,
+      },
+    );
+    expect(unscopedRes.status).toBe('waiting_approval');
+    expect(unscopedRes.proposalsEnqueued).toHaveLength(1);
+    const unscopedProp = await admin(async (c) => {
+      const r = await c.query<{
+        legal_entity_id: string | null;
+        payload: {
+          sourceKind: string;
+          partyId: string | null;
+          contractValue: string | null;
+          currency: string | null;
+        };
+      }>(
+        'SELECT legal_entity_id, payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+        [orgA, unscopedRes.proposalsEnqueued[0]!],
+      );
+      return r.rows[0]!;
+    });
+    expect(unscopedProp.legal_entity_id).toBe(entityB);
+    expect(unscopedProp.payload.sourceKind).toBe('standalone');
+    expect(unscopedProp.payload.partyId).toBeNull();
+    expect(unscopedProp.payload.contractValue).toBeNull();
+    expect(unscopedProp.payload.currency).toBeNull();
   });
 });

@@ -649,6 +649,11 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason: 'Bcc recipient address list JSONB on a Ludy Mail message; matching mentions are redacted on PDPL erasure (#13487)',
   },
+  'ludy_mail.message.reply_to_addresses': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason: 'Reply-To address list JSONB on a Ludy Mail message; matching mentions are redacted on PDPL erasure (#13785)',
+  },
   'ludy_mail.message.subject': {
     kind: 'free_text',
     handling: 'erase',
@@ -818,6 +823,12 @@ export const PERSONAL_DATA_COLUMNS = {
     reason:
       'The Message-IDs a mail answers (#2439), kept only to join a reply to its thread: opaque ids made by mail programs, not addresses or text. They go with the message when the contact is erased, the retention purge runs or the org is offboarded',
   },
+  'ludy_kernel.conversation_message.external_message_ids': {
+    kind: 'other',
+    handling: 'erase',
+    reason:
+      'Platform message IDs produced by a multi-part outbound reply (#13812), kept for echo deduplication and partial delivery failure tracking; deleted with the message on contact erasure, retention purge, or org offboarding',
+  },
   'ludy_kernel.conversation_attachment.file_name': {
     kind: 'free_text',
     handling: 'erase',
@@ -829,6 +840,12 @@ export const PERSONAL_DATA_COLUMNS = {
     handling: 'erase',
     reason:
       'Dy tainted voice-note transcript or document summary derived from a customer attachment in Hộp thư (#9833), which may repeat personal data; deleted (with its stored blob queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
+  },
+  'ludy_kernel.conversation_outbound_staging.file_name': {
+    kind: 'free_text',
+    handling: 'erase',
+    reason:
+      'Member-uploaded outbound attachment filename staged in Hộp thư (#13812), which may name a person; deleted (and unclaimed blobs queued for removal) via ludy_kernel.personal_data_erase_conversation_attachments on linked-person erasure or free-text match',
   },
   'ludy_kernel.inbound_drop.address_id': { kind: 'other', handling: 'not_personal', reason: 'The id of an inbound address row' },
   // The org itself.
@@ -7116,6 +7133,7 @@ const SHORT_NUMBER_COLUMNS = new Set([
   'ludy_mail.message.to_addresses',
   'ludy_mail.message.cc_addresses',
   'ludy_mail.message.bcc_addresses',
+  'ludy_mail.message.reply_to_addresses',
   'ludy_mail.message.subject',
   'ludy_mail.message.body_text',
   'ludy_mail.thread.subject',
@@ -14508,6 +14526,7 @@ export const personalDataErase = defineCommand({
         const msgToPred = freeTextMatch(probe, sql.ref('m.to_addresses'));
         const msgCcPred = freeTextMatch(probe, sql.ref('m.cc_addresses'));
         const msgBccPred = freeTextMatch(probe, sql.ref('m.bcc_addresses'));
+        const msgReplyToPred = freeTextMatch(probe, sql.ref('m.reply_to_addresses'));
         const msgSubjPred = freeTextMatch(probe, sql.ref('m.subject'));
         const msgBodyPred = freeTextMatch(probe, sql.ref('m.body_text'));
         const { rows: msgRedacted } = await sql<{
@@ -14515,6 +14534,7 @@ export const personalDataErase = defineCommand({
           to_hit: boolean;
           cc_hit: boolean;
           bcc_hit: boolean;
+          reply_to_hit: boolean;
           subj_hit: boolean;
           body_hit: boolean;
         }>`
@@ -14524,11 +14544,12 @@ export const personalDataErase = defineCommand({
                    (${msgToPred}) AS to_hit,
                    (${msgCcPred}) AS cc_hit,
                    (${msgBccPred}) AS bcc_hit,
+                   (${msgReplyToPred}) AS reply_to_hit,
                    (${msgSubjPred}) AS subj_hit,
                    (${msgBodyPred}) AS body_hit
               FROM ludy_mail.message m
              WHERE m.org_id = ${ctx.orgId}::uuid
-               AND (${msgFromNamePred} OR ${msgToPred} OR ${msgCcPred} OR ${msgBccPred} OR ${msgSubjPred} OR ${msgBodyPred})
+               AND (${msgFromNamePred} OR ${msgToPred} OR ${msgCcPred} OR ${msgBccPred} OR ${msgReplyToPred} OR ${msgSubjPred} OR ${msgBodyPred})
              FOR UPDATE
           )
           UPDATE ludy_mail.message m
@@ -14536,6 +14557,7 @@ export const personalDataErase = defineCommand({
                  to_addresses = CASE WHEN matched.to_hit THEN ${redactAddrArray(sql.ref('m.to_addresses'))} ELSE m.to_addresses END,
                  cc_addresses = CASE WHEN matched.cc_hit THEN ${redactAddrArray(sql.ref('m.cc_addresses'))} ELSE m.cc_addresses END,
                  bcc_addresses = CASE WHEN matched.bcc_hit THEN ${redactAddrArray(sql.ref('m.bcc_addresses'))} ELSE m.bcc_addresses END,
+                 reply_to_addresses = CASE WHEN matched.reply_to_hit THEN ${redactAddrArray(sql.ref('m.reply_to_addresses'))} ELSE m.reply_to_addresses END,
                  subject = CASE WHEN matched.subj_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.subject'), REDACTED_MARK)}, 1000) ELSE m.subject END,
                  body_text = CASE WHEN matched.body_hit THEN pg_catalog.left(${freeTextRedact(probe, sql.ref('m.body_text'), REDACTED_MARK)}, 200000) ELSE m.body_text END,
                  sanitized_html_key = NULL,
@@ -14548,11 +14570,12 @@ export const personalDataErase = defineCommand({
             FROM matched
            WHERE m.org_id = matched.org_id
              AND m.id = matched.id
-          RETURNING matched.from_name_hit, matched.to_hit, matched.cc_hit, matched.bcc_hit, matched.subj_hit, matched.body_hit`.execute(ctx.trx);
+          RETURNING matched.from_name_hit, matched.to_hit, matched.cc_hit, matched.bcc_hit, matched.reply_to_hit, matched.subj_hit, matched.body_hit`.execute(ctx.trx);
         add('ludy_mail.message.from_name', msgRedacted.filter((r) => r.from_name_hit).length);
         add('ludy_mail.message.to_addresses', msgRedacted.filter((r) => r.to_hit).length);
         add('ludy_mail.message.cc_addresses', msgRedacted.filter((r) => r.cc_hit).length);
         add('ludy_mail.message.bcc_addresses', msgRedacted.filter((r) => r.bcc_hit).length);
+        add('ludy_mail.message.reply_to_addresses', msgRedacted.filter((r) => r.reply_to_hit).length);
         add('ludy_mail.message.subject', msgRedacted.filter((r) => r.subj_hit).length);
         add('ludy_mail.message.body_text', msgRedacted.filter((r) => r.body_hit).length);
 

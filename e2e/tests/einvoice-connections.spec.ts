@@ -13,12 +13,15 @@ test('connects the offline e-invoice provider from Settings, tests it, picks the
   await createOrg(page, 'Công ty Kết nối E2E');
   await page.getByTestId('rail-settings-link').click();
   await openSettingsTab(page, 'connections');
-  const card = page.getByLabel('Hóa đơn điện tử: nhà cung cấp của bạn');
+  const summaryCard = page.getByTestId('einvoice-summary-card');
+  const card = page.getByTestId('einvoice-config-drawer');
 
   await test.step('the card is there, with nothing connected and a form that asks for the tax code', async () => {
     // Under the section the owner looks for by its name, with the bank feed's card beside it where the deployment offers one.
     await expect(page.getByRole('heading', { name: 'Tích hợp', exact: true })).toBeVisible();
     await expect(page.getByText('Kết nối Ludy với ngân hàng và đơn vị phát hành hóa đơn của công ty.')).toBeVisible();
+    await expect(summaryCard).toBeVisible();
+    await summaryCard.getByTestId('einvoice-open-drawer').click();
     await expect(card).toBeVisible();
     await expect(card.getByText('Chưa kết nối nhà cung cấp nào.')).toBeVisible();
     await expect(card.getByText('Nhà cung cấp thử chạy ngay trong hệ thống này')).toBeVisible();
@@ -60,6 +63,8 @@ test('connects the offline e-invoice provider from Settings, tests it, picks the
   });
 
   await test.step('the series are the ones the invoice form offers', async () => {
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
     await openApp(page, 'Tài chính');
     await openMenu(page, 'Bán hàng');
     await expect(page.getByTestId('invoice-no-series')).toBeHidden();
@@ -68,10 +73,14 @@ test('connects the offline e-invoice provider from Settings, tests it, picks the
   await test.step('disconnecting asks first, then drops the connection and keeps the series', async () => {
     await page.getByTestId('rail-settings-link').click();
     await openSettingsTab(page, 'connections');
+    await summaryCard.getByTestId('einvoice-open-drawer').click();
+    await expect(card).toBeVisible();
     await card.getByRole('button', { name: 'Ngắt kết nối' }).click();
     await card.getByRole('button', { name: 'Ngắt kết nối' }).last().click();
     await expect(card.getByText('Chưa kết nối nhà cung cấp nào.')).toBeVisible();
     // The series are the entity's and stay: the invoice form still offers them.
+    await page.keyboard.press('Escape');
+    await expect(card).toBeHidden();
     await openApp(page, 'Tài chính');
     await openMenu(page, 'Bán hàng');
     await expect(page.getByTestId('invoice-no-series')).toBeHidden();

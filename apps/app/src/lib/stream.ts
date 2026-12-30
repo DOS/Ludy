@@ -103,6 +103,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeMonthEnd.citEvidenceChecklist' ||
         path === 'financeMonthEnd.tbSupportingRollForward' ||
         path === 'financeMonthEnd.taxAuditDossierPreview' ||
+        path === 'financeCloseIntelligence.varianceMemo' ||
+        path === 'financeCloseIntelligence.cashflowTaxTrends' ||
+        path === 'financeCloseIntelligence.closeSummaryDraft' ||
         path === 'financePartnerConnect.partnerInbox' ||
         path === 'ads.autopilotState' ||
         path === 'ads.autopilotActions' ||
@@ -135,6 +138,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         // The Kế toán overview (#2631) and the coworker's sentence on it read the same entries.
         path === 'financeOverview.get' ||
         path === 'financeCfoFlash.draft' ||
+        path === 'financeCloseIntelligence.varianceMemo' ||
+        path === 'financeCloseIntelligence.cashflowTaxTrends' ||
+        path === 'financeCloseIntelligence.closeSummaryDraft' ||
         path === 'financeOverview.explain' ||
         // The Home money tiles (#4785) read the same entries: what customers owe (131), what the org owes (331) and the bank accounts (112).
         path === 'financeHomeMoney.get' ||
@@ -148,6 +154,9 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeMonthEnd.citEvidenceChecklist' ||
         path === 'financeMonthEnd.tbSupportingRollForward' ||
         path === 'financeMonthEnd.taxAuditDossierPreview' ||
+        path === 'financeCloseIntelligence.varianceMemo' ||
+        path === 'financeCloseIntelligence.cashflowTaxTrends' ||
+        path === 'financeCloseIntelligence.closeSummaryDraft' ||
         // The cash forecast reads the same entries (cash, receivables, payables), and its explain note follows the forecast facts fingerprint (#10782); the month-close checklist counts bank lines settled by vouchers, settlements and payouts recorded, and the period lock, all of which are entries.
         path === 'financeCashForecast.get' ||
         path === 'financeMonthClose.get' ||
@@ -181,7 +190,10 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'financeMonthEnd.crossAudit' ||
         path === 'financeMonthEnd.citEvidenceChecklist' ||
         path === 'financeMonthEnd.tbSupportingRollForward' ||
-        path === 'financeMonthEnd.taxAuditDossierPreview'
+        path === 'financeMonthEnd.taxAuditDossierPreview' ||
+        path === 'financeCloseIntelligence.varianceMemo' ||
+        path === 'financeCloseIntelligence.cashflowTaxTrends' ||
+        path === 'financeCloseIntelligence.closeSummaryDraft'
       )
         return true;
       const result = detail(query)?.result;
@@ -292,7 +304,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
         path === 'messenger.channelList' ||
         path === 'messenger.channelGet' ||
         path === 'messenger.messageList' ||
-        path === 'messenger.messageGet'
+        path === 'messenger.messageGet' ||
+        path === 'messenger.attachmentList'
       );
   }
 }

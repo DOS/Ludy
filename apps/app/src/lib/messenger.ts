@@ -463,3 +463,214 @@ export function chunkCardPreviewRefs(
   }
   return chunks;
 }
+
+const SAME_SENDER_GROUP_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * Returns true when consecutive messages should collapse into a compact Slack/Lark-style
+ * group (same sender within 5 minutes, neither deleted, no rich approval/app cards).
+ */
+export function isSameMessageSenderGroup(
+  prev: MessengerMessageView | null | undefined,
+  curr: MessengerMessageView,
+): boolean {
+  if (!prev) return false;
+  if (prev.deletedAt !== null || curr.deletedAt !== null) return false;
+  if (prev.senderKind === 'system' || curr.senderKind === 'system') return false;
+  if (prev.senderKind !== curr.senderKind) return false;
+  if (prev.approvalCard !== null || curr.approvalCard !== null) return false;
+  if (prev.approvalId !== null || curr.approvalId !== null) return false;
+  if (prev.appCard != null || curr.appCard != null) return false;
+
+  if (prev.senderKind === 'user') {
+    if (!prev.authorUserId || !curr.authorUserId || prev.authorUserId.toLowerCase() !== curr.authorUserId.toLowerCase()) return false;
+  } else if (prev.senderKind === 'vy') {
+    if ((prev.coworkerKey ?? 'gm') !== (curr.coworkerKey ?? 'gm')) return false;
+  } else if (prev.senderKind === 'app') {
+    if ((prev.appName ?? '') !== (curr.appName ?? '')) return false;
+  }
+
+  const prevMs = new Date(prev.createdAt).getTime();
+  const currMs = new Date(curr.createdAt).getTime();
+  if (Number.isNaN(prevMs) || Number.isNaN(currMs)) return false;
+  return currMs - prevMs >= 0 && currMs - prevMs <= SAME_SENDER_GROUP_WINDOW_MS;
+}
+
+export interface ExtractedChannelLink {
+  readonly key: string;
+  readonly url: string;
+  readonly label: string;
+  readonly hostname: string;
+  readonly messageId: string;
+  readonly senderKind: MessengerMessageView['senderKind'];
+  readonly authorUserId: string | null;
+  readonly coworkerKey: MessengerMessageView['coworkerKey'];
+  readonly appName: string | null;
+  readonly createdAt: string;
+}
+
+const HTTP_LINK_RE = /https?:\/\/[^\s<>"]+/gi;
+const TRAILING_URL_DELIM_RE = /[.,;:!?'"`*_~]+$/;
+const MAX_EXTRACTED_LINKS = 100;
+
+function trimExtractedUrl(raw: string): string {
+  let url = raw.replace(TRAILING_URL_DELIM_RE, '');
+  while (url.length > 0) {
+    const last = url[url.length - 1];
+    if (last === ')' || last === ']') {
+      const openChar = last === ')' ? '(' : '[';
+      const opens = url.split(openChar).length - 1;
+      const closes = url.split(last).length - 1;
+      if (closes > opens) {
+        url = url.slice(0, -1).replace(TRAILING_URL_DELIM_RE, '');
+        continue;
+      }
+    }
+    break;
+  }
+  return url;
+}
+
+/** Extracts deduplicated safe http(s) URLs from non-deleted messages, newest first. */
+export function extractLinksFromMessages(
+  messages: readonly MessengerMessageView[],
+): ExtractedChannelLink[] {
+  const ordered = messages.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const seen = new Set<string>();
+  const results: ExtractedChannelLink[] = [];
+
+  for (const msg of ordered) {
+    if (msg.deletedAt !== null || !msg.body) continue;
+    HTTP_LINK_RE.lastIndex = 0;
+    let match: RegExpExecArray | null = HTTP_LINK_RE.exec(msg.body);
+    while (match !== null) {
+      const cleaned = trimExtractedUrl(match[0]);
+      if (cleaned.length > 0 && !seen.has(cleaned)) {
+        try {
+          const parsed = new URL(cleaned);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            seen.add(cleaned);
+            const pathPart = parsed.pathname === '/' ? '' : parsed.pathname;
+            results.push({
+              key: `${msg.id}:${cleaned}`,
+              url: cleaned,
+              label: `${parsed.hostname}${pathPart}` || cleaned,
+              hostname: parsed.hostname,
+              messageId: msg.id,
+              senderKind: msg.senderKind,
+              authorUserId: msg.authorUserId,
+              coworkerKey: msg.coworkerKey ?? null,
+              appName: msg.appName ?? null,
+              createdAt: msg.createdAt,
+            });
+            if (results.length >= MAX_EXTRACTED_LINKS) return results;
+          }
+        } catch {
+          // Ignore malformed URL tokens.
+        }
+      }
+      match = HTTP_LINK_RE.exec(msg.body);
+    }
+  }
+
+  return results;
+}
+
+/** Builds a copyable permalink to a specific Messenger message (optionally inside a thread). */
+export function buildMessengerMessagePermalink(
+  origin: string,
+  slug: string,
+  channelId: string,
+  messageId: string,
+  parentMessageId?: string | null | undefined,
+): string {
+  const base = `${origin.replace(/\/+$/, '')}/${encodeURIComponent(slug)}/messenger`;
+  const params = new URLSearchParams({ channel: channelId, message: messageId });
+  if (parentMessageId) params.set('thread', parentMessageId);
+  return `${base}?${params.toString()}`;
+}
+
+export const MESSENGER_NEAR_BOTTOM_THRESHOLD_PX = 120;
+
+/** Returns true when a scrollable timeline is already near its bottom edge. */
+export function isNearTimelineBottom(
+  scrollTop: number,
+  clientHeight: number,
+  scrollHeight: number,
+  thresholdPx = MESSENGER_NEAR_BOTTOM_THRESHOLD_PX,
+): boolean {
+  return scrollHeight - scrollTop - clientHeight <= thresholdPx;
+}
+
+function compareMessagesChronological(a: MessengerMessageView, b: MessengerMessageView): number {
+  const byTime = a.createdAt.localeCompare(b.createdAt);
+  if (byTime !== 0) return byTime;
+  return a.id.localeCompare(b.id);
+}
+
+/** Returns the chronologically latest message in a list, or null when empty. */
+export function findLatestMessage(
+  messages: readonly MessengerMessageView[],
+): MessengerMessageView | null {
+  if (messages.length === 0) return null;
+  let latest = messages[0]!;
+  for (let i = 1; i < messages.length; i += 1) {
+    const candidate = messages[i]!;
+    if (compareMessagesChronological(candidate, latest) > 0) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Resolves the ID of the first unread root message for the "Unread messages" divider,
+ * matching backend unread accounting (non-deleted messages not authored by currentUserId).
+ *
+ * When `lastReadAt` is provided (from `read_cursor.last_read_at`), compares root message
+ * timestamps against the cursor directly so unread thread replies never place the divider
+ * above already-read root messages.
+ *
+ * When `lastReadAt` is omitted (backwards compatibility), falls back to counting backward
+ * from `unreadCount` within the loaded window.
+ */
+export function findFirstUnreadMessageId(
+  messages: readonly MessengerMessageView[],
+  unreadCount: number,
+  currentUserId: string | undefined,
+  lastReadAt?: string | null | undefined,
+  hasMoreOlder = false,
+): string | null {
+  if (!Number.isFinite(unreadCount) || unreadCount <= 0 || messages.length === 0) {
+    return null;
+  }
+  const currentLower = currentUserId?.toLowerCase() ?? null;
+  const eligible = messages
+    .filter((m) => {
+      if (m.deletedAt !== null) return false;
+      if (isOptimisticMessageId(m.id)) return false;
+      if (currentLower && m.authorUserId && m.authorUserId.toLowerCase() === currentLower) {
+        return false;
+      }
+      return true;
+    })
+    .toSorted(compareMessagesChronological);
+  if (eligible.length === 0) return null;
+
+  if (lastReadAt !== undefined) {
+    if (lastReadAt === null) {
+      return hasMoreOlder ? null : (eligible[0]?.id ?? null);
+    }
+    const cursorMs = Date.parse(lastReadAt);
+    if (!Number.isNaN(cursorMs)) {
+      const firstIndex = eligible.findIndex((m) => Date.parse(m.createdAt) > cursorMs);
+      if (firstIndex === -1) return null;
+      // If every loaded message is already newer than the cursor and older pages exist, wait until the true boundary loads.
+      if (firstIndex === 0 && hasMoreOlder) return null;
+      return eligible[firstIndex]?.id ?? null;
+    }
+  }
+
+  const idx = Math.max(0, eligible.length - Math.floor(unreadCount));
+  return eligible[idx]?.id ?? null;
+}

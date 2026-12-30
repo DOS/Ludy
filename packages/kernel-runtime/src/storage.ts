@@ -145,7 +145,7 @@ export interface EvidenceHolds {
 
 // The prefixes the retention job sweeps: raw inbound mail, org exports, temporary sealed videos, unreferenced
 // org/ blobs past the orphan grace window (#5009), coworker attachments, and Ludy Mail blobs. Never staging/ (its own sweep).
-export type ListPrefix = 'inbound/' | 'export/' | 'tmp/' | 'org/' | 'coworker/' | 'mail/';
+export type ListPrefix = 'inbound/' | 'export/' | 'tmp/' | 'org/' | 'coworker/' | 'mail/' | 'messenger/';
 
 export interface ListedBlob {
   key: string;
@@ -505,6 +505,12 @@ export function projectTaskAttachmentKey(orgId: string, attachmentId: string): s
   return `projects/${orgId}/${attachmentId}`;
 }
 
+// Isolated Messenger attachment (#13802 Slice 2): bound 1:1 under messenger/<org_id>/<attachment_id>,
+// never content-addressed and never stored in ludy_kernel.file, avoiding cross-user/cross-module sha256 collisions.
+export function messengerAttachmentKey(orgId: string, attachmentId: string): string {
+  return `messenger/${orgId}/${attachmentId}`;
+}
+
 // Per-member Vy chat attachment (#13114, docs/plan/vy-chat-attachments.md): content-addressed under a dedicated
 // org-scoped prefix coworker/<org_id>/<sha256> so uploads never collide with ludy_kernel.file source isolation
 // (FILE_SOURCE_CONFLICT) and are never swept prematurely by sweepTmpBlobs().
@@ -542,7 +548,7 @@ export function isStagingKey(key: string): boolean {
   return /^staging\/[0-9a-f]{64}$/.test(key);
 }
 
-const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|coworker|mail|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/(?:\d{4}|period\/\d{4}-(?:0[1-9]|1[0-2]))|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
+const KEY_PATTERN = /^(?:(?:(?:org|export|conversation|coworker|mail|tmp)\/[0-9a-f-]{36}|archive\/[0-9a-f-]{36}\/(?:\d{4}|period\/\d{4}-(?:0[1-9]|1[0-2]))|inbound|staging)\/[0-9a-f]{64}|(?:notes|projects|messenger)\/[0-9a-f-]{36}\/[0-9a-f-]{36})$/;
 // The keys a listing of each sweepable prefix returns.
 const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'inbound/': /^inbound\/[0-9a-f]{64}$/,
@@ -551,6 +557,7 @@ const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'org/': /^org\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
   'coworker/': /^coworker\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
   'mail/': /^mail\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
+  'messenger/': /^messenger\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/,
 };
 
 // Every store accepts the same keys: org/<org_id>/<sha256> (plan §7.6), export/<org_id>/<sha256>,
@@ -884,12 +891,12 @@ export class LocalDiskStore implements BlobStore {
   }
 
   // Removes temporary files that a crashed put left behind, once they are older than maxAgeMs. It looks only where
-  // put writes (inbound/, org/<org_id>/, export/<org_id>/, conversation/<org_id>/, notes/<org_id>/, projects/<org_id>/ and tmp/<org_id>/) and only at the names put gives its temporary files,
+  // put writes (inbound/, org/<org_id>/, export/<org_id>/, conversation/<org_id>/, coworker/<org_id>/, mail/<org_id>/, notes/<org_id>/, projects/<org_id>/, messenger/<org_id>/ and tmp/<org_id>/) and only at the names put gives its temporary files,
   // so it never touches a blob. Returns how many it removed. Called once at startup.
   async sweepTempFiles(maxAgeMs: number = STALE_TEMP_AGE_MS): Promise<number> {
     const cutoff = Date.now() - maxAgeMs;
     const dirs = [join(this.root, 'inbound')];
-    for (const top of ['org', 'export', 'conversation', 'coworker', 'mail', 'notes', 'projects', 'tmp']) {
+    for (const top of ['org', 'export', 'conversation', 'coworker', 'mail', 'notes', 'projects', 'messenger', 'tmp']) {
       for (const org of await entries(join(this.root, top))) {
         if (org.isDirectory() && UUID_DIR.test(org.name)) dirs.push(join(this.root, top, org.name));
       }

@@ -188,6 +188,132 @@ export function smoothMeterPercent(previous: number, next: number, attack = 0.55
   return Math.max(0, Math.min(100, Math.round(blended)));
 }
 
+type AudioContextConstructor = new () => AudioContext;
+
+function getAudioContextConstructor(): AudioContextConstructor | null {
+  const scope = globalThis as typeof globalThis & {
+    AudioContext?: AudioContextConstructor;
+    webkitAudioContext?: AudioContextConstructor;
+  };
+  const fromGlobal = typeof scope.AudioContext === 'function' ? scope.AudioContext : scope.webkitAudioContext;
+  if (typeof fromGlobal === 'function') return fromGlobal;
+  if (typeof window === 'undefined') return null;
+  const win = window as Window & {
+    AudioContext?: AudioContextConstructor;
+    webkitAudioContext?: AudioContextConstructor;
+  };
+  const fromWindow = typeof win.AudioContext === 'function' ? win.AudioContext : win.webkitAudioContext;
+  return typeof fromWindow === 'function' ? fromWindow : null;
+}
+
+export interface AnalyserHandle {
+  readRms: (autoResume?: boolean) => number | null;
+  close: () => void;
+}
+
+// Reuses an already-opened MediaStream via Web Audio AnalyserNode (zero extra getUserMedia calls).
+// Gracefully returns null if AudioContext is unavailable or fails, and guarantees idempotent teardown.
+export function attachStreamAnalyser(stream: MediaStream): AnalyserHandle | null {
+  const AudioCtx = getAudioContextConstructor();
+  if (!AudioCtx) return null;
+  let context: AudioContext | null = null;
+  let source: MediaStreamAudioSourceNode | null = null;
+  let analyser: AnalyserNode | null = null;
+  try {
+    context = new AudioCtx();
+    if (typeof context.createMediaStreamSource !== 'function' || typeof context.createAnalyser !== 'function') {
+      void Promise.resolve(context.close?.()).catch(() => undefined);
+      return null;
+    }
+    source = context.createMediaStreamSource(stream);
+    analyser = context.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+    if (typeof context.resume === 'function' && context.state === 'suspended') {
+      void Promise.resolve(context.resume()).catch(() => undefined);
+    }
+  } catch {
+    try {
+      source?.disconnect();
+    } catch {
+      // Ignore disconnect errors during fallback cleanup.
+    }
+    try {
+      analyser?.disconnect();
+    } catch {
+      // Ignore analyser disconnect errors during fallback cleanup.
+    }
+    try {
+      void Promise.resolve(context?.close?.()).catch(() => undefined);
+    } catch {
+      // Ignore AudioContext close errors during fallback cleanup.
+    }
+    return null;
+  }
+
+  const binCount = typeof analyser.fftSize === 'number' && analyser.fftSize > 0 ? analyser.fftSize : 256;
+  const floatBuffer = typeof analyser.getFloatTimeDomainData === 'function' ? new Float32Array(binCount) : null;
+  const byteBuffer = typeof analyser.getByteTimeDomainData === 'function' ? new Uint8Array(binCount) : null;
+  let closed = false;
+
+  return {
+    readRms: (autoResume = true) => {
+      if (closed || !analyser) return null;
+      // Ignore zero-filled samples while AudioContext is suspended/closed so autoplay restrictions never trigger false silence warnings.
+      if (context && typeof context.state === 'string' && context.state !== 'running') {
+        if (autoResume && context.state === 'suspended' && typeof context.resume === 'function') {
+          void Promise.resolve(context.resume()).catch(() => undefined);
+        }
+        return null;
+      }
+      try {
+        if (floatBuffer && typeof analyser.getFloatTimeDomainData === 'function') {
+          analyser.getFloatTimeDomainData(floatBuffer);
+          return computeRmsFromTimeDomain(floatBuffer);
+        }
+        if (byteBuffer && typeof analyser.getByteTimeDomainData === 'function') {
+          analyser.getByteTimeDomainData(byteBuffer);
+          return computeRmsFromByteTimeDomain(byteBuffer);
+        }
+      } catch {
+        return null;
+      }
+      return null;
+    },
+    close: () => {
+      if (closed) return;
+      closed = true;
+      try {
+        source?.disconnect();
+      } catch {
+        // Ignore disconnect errors during cleanup.
+      }
+      try {
+        analyser?.disconnect();
+      } catch {
+        // Ignore analyser disconnect errors during cleanup.
+      }
+      try {
+        void Promise.resolve(context?.close?.()).catch(() => undefined);
+      } catch {
+        // Ignore AudioContext close errors during cleanup.
+      }
+      source = null;
+      analyser = null;
+      context = null;
+    },
+  };
+}
+
+export function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  try {
+    return window.matchMedia('(prefers-reduced-motion: reduce)').matches === true;
+  } catch {
+    return false;
+  }
+}
+
 export type LiveAudioWarningKind = 'muted' | 'ended' | 'silent';
 
 export interface LiveAudioHealthState {

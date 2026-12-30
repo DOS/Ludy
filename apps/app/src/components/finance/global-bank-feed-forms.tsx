@@ -4,7 +4,7 @@
 // and GoCardless Bank Account Data (UK/EU Open Banking OAuth requisition flow).
 // Strictly read-only throughout: zero payment initiation, zero transfer scopes, zero coworker chat buttons.
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { CopyField } from '@ludy/ui/components/copy-field';
@@ -36,14 +36,25 @@ const GOCARDLESS_COUNTRIES = [
   { code: 'SE', label: 'Sweden (SE)' },
 ] as const;
 
-export function ConnectWiseForm() {
+export function ConnectWiseForm({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const t = useTranslations('bankFeeds');
   const [apiToken, setApiToken] = useState('');
   const [name, setName] = useState('');
   const tokenId = useId();
   const nameId = useId();
   const fields = useFieldErrors<'apiToken'>(() => (apiToken.trim() ? null : t('wise.tokenNeeded')));
-  useEffect(() => () => setApiToken(''), []);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(
+    () => () => {
+      setApiToken('');
+      onDirtyChangeRef.current?.(false);
+    },
+    [],
+  );
+  useEffect(() => {
+    onDirtyChangeRef.current?.(apiToken.trim() !== '' || name.trim() !== '');
+  }, [apiToken, name]);
   const connect = useMutation({
     ...orpc.bankFeeds.connectWise.mutationOptions({
       onSuccess: async () => {
@@ -104,7 +115,7 @@ export function ConnectWiseForm() {
   );
 }
 
-export function ConnectStripeForm() {
+export function ConnectStripeForm({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const t = useTranslations('bankFeeds');
   const [apiToken, setApiToken] = useState('');
   const [name, setName] = useState('');
@@ -116,7 +127,18 @@ export function ConnectStripeForm() {
     if (!/^rk_(live|test)_[A-Za-z0-9_]+$/.test(trimmed)) return t('stripe.restrictedOnly');
     return null;
   });
-  useEffect(() => () => setApiToken(''), []);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(
+    () => () => {
+      setApiToken('');
+      onDirtyChangeRef.current?.(false);
+    },
+    [],
+  );
+  useEffect(() => {
+    onDirtyChangeRef.current?.(apiToken.trim() !== '' || name.trim() !== '');
+  }, [apiToken, name]);
   const connect = useMutation({
     ...orpc.bankFeeds.connectStripe.mutationOptions({
       onSuccess: async () => {
@@ -178,7 +200,7 @@ export function ConnectStripeForm() {
   );
 }
 
-export function ConnectPlaidForm() {
+export function ConnectPlaidForm({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void } = {}) {
   const t = useTranslations('bankFeeds');
   const [country, setCountry] = useState('US');
   const [clientId, setClientId] = useState('');
@@ -193,13 +215,25 @@ export function ConnectPlaidForm() {
   const publicTokenId = useId();
   const nameId = useId();
 
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setSecret('');
       setPublicToken('');
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  useEffect(() => {
+    onDirtyChangeRef.current?.(
+      session !== null ||
+        clientId.trim() !== '' ||
+        secret.trim() !== '' ||
+        publicToken.trim() !== '' ||
+        name.trim() !== '',
+    );
+  }, [session, clientId, secret, publicToken, name]);
 
   const start = useMutation({
     ...orpc.bankFeeds.plaidLinkStart.mutationOptions({

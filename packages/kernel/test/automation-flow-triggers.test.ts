@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Ludy Flows outbox trigger normalizers (#13571).
 import { describe, expect, it } from 'vitest';
-import { normalizeTriggerEvent } from '../src/automation-flow-triggers.ts';
+import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
+import { FLOW_TRIGGER_SPECS, normalizeTriggerEvent } from '../src/automation-flow-triggers.ts';
 
 const DEAL_ID = '00000000-0000-4000-8000-000000000010';
 const PARTY_ID = '00000000-0000-4000-8000-000000000011';
@@ -55,5 +56,447 @@ describe('normalizeTriggerEvent crm.deal.stage_changed (#13571)', () => {
     });
     expect(minimal.ids.toStageId).toBeNull();
     expect(minimal.ids.stageId).toBeNull();
+  });
+});
+
+describe('Wave 37-1 finance budget alert & recurring expense triggers (#13751)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000030';
+  const TEMPLATE_ID = '00000000-0000-4000-8000-000000000040';
+
+  it('normalizes finance.expense_budget.threshold_crossed without PII fields', () => {
+    const camel = normalizeTriggerEvent('finance.expense_budget.threshold_crossed', {
+      legalEntityId: ENTITY_ID,
+      month: '2026-12',
+      regime: 'tt133',
+      currency: 'VND',
+      category: 'ads',
+      status: 'warning',
+      threshold: 80,
+      warningPct: 80,
+      percentUsed: '85.4',
+      budgetAmount: '10000000',
+      actualAmount: '8540000',
+      remainingAmount: '1460000',
+      totalBudget: '50000000',
+      totalActual: '30000000',
+      partyName: 'Should Be Ignored',
+      taxCode: '0123456789',
+      label: 'Secret Label',
+    });
+    expect(camel.recordId).toBe(ENTITY_ID);
+    expect(camel.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(camel.scalars).toEqual({
+      month: '2026-12',
+      regime: 'tt133',
+      currency: 'VND',
+      category: 'ads',
+      status: 'warning',
+      threshold: 80,
+      warningPct: 80,
+      percentUsed: '85.4',
+      budgetAmount: '10000000',
+      actualAmount: '8540000',
+      remainingAmount: '1460000',
+      totalBudget: '50000000',
+      totalActual: '30000000',
+    });
+    const specFields = Object.keys(FLOW_TRIGGER_SPECS['finance.expense_budget.threshold_crossed'].fields);
+    expect(specFields.every((k) => k.startsWith('budget.'))).toBe(true);
+    expect(specFields).not.toContain('budget.label');
+    expect(specFields).not.toContain('party.name');
+
+    const snake = normalizeTriggerEvent('finance.expense_budget.threshold_crossed', {
+      legal_entity_id: ENTITY_ID,
+      period_ym: '2026-11',
+      category: 'rent',
+      status: 'over',
+      threshold: 100,
+      warning_pct: 80,
+      percent_used: '112.5',
+      budget_amount: '20000000',
+      actual_amount: '22500000',
+      remaining_amount: '-2500000',
+      total_budget: '60000000',
+      total_actual: '62500000',
+    });
+    expect(snake.ids.legalEntityId).toBe(ENTITY_ID);
+    expect(snake.scalars.month).toBe('2026-11');
+    expect(snake.scalars.percentUsed).toBe('112.5');
+    expect(snake.scalars.warningPct).toBe(80);
+
+    const numericPct = normalizeTriggerEvent('finance.expense_budget.threshold_crossed', {
+      legalEntityId: ENTITY_ID,
+      month: '2026-12',
+      category: 'ads',
+      status: 'warning',
+      percentUsed: 85.4,
+    });
+    expect(numericPct.scalars.percentUsed).toBe('85.4');
+  });
+
+  it('normalizes finance.recurring_expense.due and excludes raw template label from spec', () => {
+    const camel = normalizeTriggerEvent('finance.recurring_expense.due', {
+      templateId: TEMPLATE_ID,
+      legalEntityId: ENTITY_ID,
+      month: '2026-12',
+      voucherDate: '2026-12-05',
+      label: 'Office rent landlord name',
+    });
+    expect(camel.recordId).toBe(TEMPLATE_ID);
+    expect(camel.ids).toEqual({ templateId: TEMPLATE_ID, legalEntityId: ENTITY_ID });
+    expect(camel.scalars).toEqual({ month: '2026-12', voucherDate: '2026-12-05' });
+
+    const snake = normalizeTriggerEvent('finance.recurring_expense.due', {
+      template_id: TEMPLATE_ID,
+      legal_entity_id: ENTITY_ID,
+      period_ym: '2026-12',
+      voucher_date: '2026-12-05',
+    });
+    expect(snake.ids).toEqual({ templateId: TEMPLATE_ID, legalEntityId: ENTITY_ID });
+    expect(snake.scalars).toEqual({ month: '2026-12', voucherDate: '2026-12-05' });
+
+    const specFields = Object.keys(FLOW_TRIGGER_SPECS['finance.recurring_expense.due'].fields);
+    expect(specFields).not.toContain('recurring.label');
+  });
+
+  it('registers both starter templates with zero em dashes, proposal-only vouchers, and no Ask Ly buttons', () => {
+    const budgetTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('expense_budget_threshold_alert');
+    const recurringTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('recurring_expense_due_voucher_draft');
+    expect(budgetTpl).toBeDefined();
+    expect(recurringTpl).toBeDefined();
+
+    for (const tpl of [budgetTpl!, recurringTpl!]) {
+      const joined = `${tpl.titleVi}\n${tpl.titleEn}\n${tpl.descriptionVi}\n${tpl.descriptionEn}`;
+      expect(joined).not.toContain('\u2014');
+      expect(joined.toLowerCase()).not.toContain('hỏi ly');
+      expect(joined.toLowerCase()).not.toContain('ask ly');
+      expect(tpl.triggerType).toBe('schedule');
+      expect(tpl.requiredModules).toEqual(['finance']);
+    }
+
+    const budgetSteps = budgetTpl!.buildSteps({ builtinKey: 'default' });
+    expect(budgetSteps[0]?.kind).toBe('ai');
+    expect(budgetSteps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(budgetSteps[0]?.config.purpose).toBe('finance.budget_alert');
+    expect(budgetSteps[1]?.actionType).toBe('kernel.notification.dispatch');
+
+    const recurringSteps = recurringTpl!.buildSteps({ builtinKey: 'default' });
+    expect(recurringSteps).toHaveLength(1);
+    expect(recurringSteps[0]?.kind).toBe('action');
+    expect(recurringSteps[0]?.actionType).toBe('finance.voucher.record');
+    expect(recurringTpl!.hasAiStep).toBe(false);
+  });
+});
+
+describe('normalizeTriggerEvent HR lifecycle triggers (#13754)', () => {
+  const EMP_ID = '00000000-0000-4000-8000-000000000101';
+  const TERM_ID = '00000000-0000-4000-8000-000000000102';
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000103';
+
+  it('normalizes hr.probation.ending_soon with non-PII IDs and bucket scalars only', () => {
+    const res = normalizeTriggerEvent('hr.probation.ending_soon', {
+      employeeId: EMP_ID,
+      employmentId: TERM_ID,
+      legalEntityId: ENTITY_ID,
+      dueDate: '2026-12-31',
+      daysLeft: 12,
+      daysLeftBucket: 'd14',
+      displayName: 'Should Be Ignored',
+      baseWage: '50000000',
+    });
+    expect(res.recordId).toBe(EMP_ID);
+    expect(res.ids).toEqual({
+      employeeId: EMP_ID,
+      employmentId: TERM_ID,
+      legalEntityId: ENTITY_ID,
+    });
+    expect(res.scalars).toEqual({
+      daysLeft: 12,
+      daysLeftBucket: 'd14',
+      dueDate: '2026-12-31',
+      latestDecision: null,
+    });
+    expect(JSON.stringify(res)).not.toContain('Should Be Ignored');
+    expect(JSON.stringify(res)).not.toContain('50000000');
+  });
+
+  it('normalizes hr.contract.expiring_soon including Art. 20(2) sequence and cap flag', () => {
+    const res = normalizeTriggerEvent('hr.contract.expiring_soon', {
+      employee_id: EMP_ID,
+      employment_id: TERM_ID,
+      legal_entity_id: ENTITY_ID,
+      due_date: '2027-01-20',
+      days_left: 25,
+      days_left_bucket: 'd30',
+      fixed_term_sequence: 2,
+      consecutive_fixed_term_count: 2,
+      art20_cap_reached: true,
+    });
+    expect(res.recordId).toBe(EMP_ID);
+    expect(res.ids).toEqual({
+      employeeId: EMP_ID,
+      employmentId: TERM_ID,
+      legalEntityId: ENTITY_ID,
+    });
+    expect(res.scalars).toEqual({
+      daysLeft: 25,
+      daysLeftBucket: 'd30',
+      dueDate: '2027-01-20',
+      contractType: null,
+      termMonths: null,
+      fixedTermSequence: 2,
+      consecutiveFixedTermCount: 2,
+      art20CapReached: true,
+    });
+  });
+});
+
+describe('Wave 38-3 PDPL-safe hr.approval.waiting & hr.payslip.published flows (#13796)', () => {
+  const REQUEST_ID = '00000000-0000-4000-8000-000000000201';
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000202';
+  const MANAGER_ID = '00000000-0000-4000-8000-000000000203';
+
+  it('marks hr.approval.waiting and hr.payslip.published confidential and exposes only content-free approval filters', () => {
+    expect(FLOW_TRIGGER_SPECS['hr.approval.waiting'].confidential).toBe(true);
+    expect(FLOW_TRIGGER_SPECS['hr.approval.waiting'].module).toBe('hr');
+    expect(Object.keys(FLOW_TRIGGER_SPECS['hr.approval.waiting'].fields).sort()).toEqual([
+      'approval.legalEntityId',
+      'approval.requestKind',
+    ]);
+
+    expect(FLOW_TRIGGER_SPECS['hr.payslip.published'].confidential).toBe(true);
+    expect(FLOW_TRIGGER_SPECS['hr.payslip.published'].module).toBe('hr');
+  });
+
+  it('normalizes hr.approval.waiting (camelCase & snake_case) while dropping manager IDs and any PII fields', () => {
+    const camel = normalizeTriggerEvent('hr.approval.waiting', {
+      requestKind: 'salary_advance',
+      requestId: REQUEST_ID,
+      legalEntityId: ENTITY_ID,
+      branchManagerUserId: MANAGER_ID,
+      departmentManagerUserId: MANAGER_ID,
+      employeeName: 'Nguyen Van A',
+      salary: '35000000',
+      email: 'a@example.test',
+      cccd: 'ID-SYNTHETIC-001',
+      reason: 'Medical emergency',
+    });
+    expect(camel.recordId).toBe(REQUEST_ID);
+    expect(camel.ids).toEqual({ requestId: REQUEST_ID, legalEntityId: ENTITY_ID });
+    expect(camel.scalars).toEqual({ requestKind: 'salary_advance' });
+    const serialized = JSON.stringify(camel);
+    expect(serialized).not.toContain(MANAGER_ID);
+    expect(serialized).not.toContain('Nguyen Van A');
+    expect(serialized).not.toContain('35000000');
+    expect(serialized).not.toContain('a@example.test');
+    expect(serialized).not.toContain('ID-SYNTHETIC-001');
+    expect(serialized).not.toContain('Medical emergency');
+
+    const snake = normalizeTriggerEvent('hr.approval.waiting', {
+      request_kind: 'leave',
+      request_id: REQUEST_ID,
+      legal_entity_id: ENTITY_ID,
+      branch_manager_user_id: MANAGER_ID,
+    });
+    expect(snake.ids).toEqual({ requestId: REQUEST_ID, legalEntityId: ENTITY_ID });
+    expect(snake.scalars).toEqual({ requestKind: 'leave' });
+    expect(JSON.stringify(snake)).not.toContain(MANAGER_ID);
+  });
+
+  it('registers hr_approval_waiting_notify and hr_payslip_published_close_tasks as deterministic zero-AI zero-PII starter templates', () => {
+    const apprTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_approval_waiting_notify');
+    const slipTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_payslip_published_close_tasks');
+    expect(apprTpl).toBeDefined();
+    expect(slipTpl).toBeDefined();
+    expect(apprTpl!.triggerEvent).toBe('hr.approval.waiting');
+    expect(slipTpl!.triggerEvent).toBe('hr.payslip.published');
+
+    for (const tpl of [apprTpl!, slipTpl!]) {
+      expect(tpl.category).toBe('operations_hr');
+      expect(tpl.triggerType).toBe('event');
+      expect(tpl.requiredModules).toEqual(['hr']);
+      expect(tpl.hasAiStep).toBe(false);
+
+      const copy = `${tpl.titleVi}\n${tpl.titleEn}\n${tpl.descriptionVi}\n${tpl.descriptionEn}`;
+      expect(copy).not.toContain('\u2014');
+      expect(copy.toLowerCase()).not.toContain('hỏi ly');
+      expect(copy.toLowerCase()).not.toContain('ask ly');
+
+      const steps = tpl.buildSteps({ builtinKey: 'default' });
+      expect(steps.every((s) => s.kind === 'action')).toBe(true);
+      const serializedSteps = JSON.stringify(steps);
+      expect(serializedSteps).not.toContain('{{trigger.');
+      expect(serializedSteps).not.toContain('\u2014');
+      expect(serializedSteps.toLowerCase()).not.toContain('hỏi ly');
+      expect(serializedSteps.toLowerCase()).not.toContain('ask ly');
+      expect(serializedSteps).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+    }
+  });
+});
+
+describe('Wave 38-2 bank import & GDT portal list triggers (#13795)', () => {
+  const IMPORT_ID = '00000000-0000-4000-8000-000000000201';
+  const LIST_ID = '00000000-0000-4000-8000-000000000202';
+
+  it('normalizes finance.bank.imported without raw bank account numbers or secrets', () => {
+    const camel = normalizeTriggerEvent('finance.bank.imported', {
+      importId: IMPORT_ID,
+      bankAccount: '112100009999',
+      ambiguous: 4,
+      conflicts: 1,
+      secret: 'should-be-dropped',
+    });
+    expect(camel.recordId).toBe(IMPORT_ID);
+    expect(camel.ids).toEqual({ importId: IMPORT_ID });
+    expect(camel.scalars).toEqual({ ambiguous: 4, conflicts: 1 });
+    expect(JSON.stringify(camel)).not.toContain('112100009999');
+    expect(JSON.stringify(camel)).not.toContain('should-be-dropped');
+
+    const snake = normalizeTriggerEvent('finance.bank.imported', {
+      import_id: IMPORT_ID,
+      bank_account: '112100008888',
+      ambiguous: 2,
+    });
+    expect(snake.recordId).toBe(IMPORT_ID);
+    expect(snake.ids).toEqual({ importId: IMPORT_ID });
+    expect(snake.scalars).toEqual({ ambiguous: 2, conflicts: null });
+    expect(JSON.stringify(snake)).not.toContain('112100008888');
+
+    const specFields = Object.keys(FLOW_TRIGGER_SPECS['finance.bank.imported'].fields);
+    expect(specFields.every((k) => k.startsWith('bankImport.'))).toBe(true);
+    expect(specFields).not.toContain('bankImport.bankAccount');
+    expect(specFields).not.toContain('bankImport.counterpartyAccount');
+    expect(specFields).not.toContain('bankImport.description');
+  });
+
+  it('normalizes finance.portal_list.recorded without tax codes, filenames, or credentials', () => {
+    const camel = normalizeTriggerEvent('finance.portal_list.recorded', {
+      listId: LIST_ID,
+      buyerTaxCode: '0312345678',
+      filename: 'secret-gdt.xlsx',
+      error: 'raw error text',
+      password: 'gdt-password',
+    });
+    expect(camel.recordId).toBe(LIST_ID);
+    expect(camel.ids).toEqual({ listId: LIST_ID });
+    expect(camel.scalars).toEqual({});
+    expect(JSON.stringify(camel)).not.toContain('0312345678');
+    expect(JSON.stringify(camel)).not.toContain('secret-gdt.xlsx');
+    expect(JSON.stringify(camel)).not.toContain('gdt-password');
+
+    const snake = normalizeTriggerEvent('finance.portal_list.recorded', {
+      list_id: LIST_ID,
+    });
+    expect(snake.recordId).toBe(LIST_ID);
+    expect(snake.ids).toEqual({ listId: LIST_ID });
+
+    const specFields = Object.keys(FLOW_TRIGGER_SPECS['finance.portal_list.recorded'].fields);
+    expect(specFields.every((k) => k.startsWith('portalList.'))).toBe(true);
+    expect(specFields).not.toContain('portalList.buyerTaxCode');
+    expect(specFields).not.toContain('portalList.filename');
+    expect(specFields).not.toContain('portalList.error');
+  });
+
+  it('registers both Wave 38-2 starter templates as zero-setup R1 review tasks with AI-off fallback and zero em dashes', () => {
+    const bankTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('bank_import_triage_review');
+    const portalTpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('portal_list_reconcile_review');
+    expect(bankTpl).toBeDefined();
+    expect(portalTpl).toBeDefined();
+
+    for (const tpl of [bankTpl!, portalTpl!]) {
+      const joined = `${tpl.titleVi}\n${tpl.titleEn}\n${tpl.descriptionVi}\n${tpl.descriptionEn}`;
+      expect(joined).not.toContain('\u2014');
+      expect(joined.toLowerCase()).not.toContain('hỏi ly');
+      expect(joined.toLowerCase()).not.toContain('ask ly');
+      expect(tpl.triggerType).toBe('event');
+      expect(tpl.requiredModules).toEqual(['finance']);
+      expect(tpl.hasAiStep).toBe(true);
+
+      const steps = tpl.buildSteps({ builtinKey: 'default' });
+      expect(steps).toHaveLength(2);
+      const firstStep = steps[0];
+      expect(firstStep?.kind).toBe('ai');
+      expect(firstStep?.actionType).toBe('ai.summarize');
+      expect(firstStep?.onAiUnavailable).toBe('use_deterministic_fallback');
+      const fallbackText = firstStep?.config.fallbackText;
+      expect(typeof fallbackText).toBe('string');
+      expect((fallbackText as string).length).toBeLessThanOrEqual(600);
+      expect(steps[1]?.kind).toBe('action');
+      expect(steps[1]?.actionType).toBe('kernel.flow.create_task');
+    }
+
+    expect(bankTpl!.triggerEvent).toBe('finance.bank.imported');
+    expect(portalTpl!.triggerEvent).toBe('finance.portal_list.recorded');
+  });
+});
+
+describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', () => {
+  const INST_ID = '00000000-0000-4000-8000-000000000071';
+  const ENV_ID = '00000000-0000-4000-8000-000000000072';
+
+  it('normalizes sign.installment.due with decimal string amount and zero PII', () => {
+    const res = normalizeTriggerEvent('sign.installment.due', {
+      installment_id: INST_ID,
+      envelope_id: ENV_ID,
+      seq: 2,
+      amount: '123456789012.5',
+      currency: 'VND',
+      due_date: '2026-12-25',
+      days_until_due: -4,
+      overdue_days: 4,
+      bucket: 'overdue',
+      signerName: 'SECRET-PII-NAME',
+      memoToken: 'CK-SECRET99',
+    });
+    expect(res.recordId).toBe(INST_ID);
+    expect(res.ids).toEqual({
+      installmentId: INST_ID,
+      envelopeId: ENV_ID,
+    });
+    expect(res.scalars).toEqual({
+      seq: 2,
+      amount: '123456789012.5',
+      currency: 'VND',
+      dueDate: '2026-12-25',
+      bucket: 'overdue',
+      daysUntilDue: -4,
+      overdueDays: 4,
+    });
+    expect(typeof res.scalars.amount).toBe('string');
+    expect(JSON.stringify(res)).not.toContain('SECRET-PII-NAME');
+    expect(JSON.stringify(res)).not.toContain('CK-SECRET99');
+  });
+
+  it('declares decimal kind for installment.amount and zero PII fields in FLOW_TRIGGER_SPECS', () => {
+    const spec = FLOW_TRIGGER_SPECS['sign.installment.due'];
+    expect(spec.module).toBe('sign');
+    expect(spec.confidential).toBe(true);
+    expect(spec.fields['installment.amount']).toEqual({ kind: 'decimal' });
+    expect(spec.fields['installment.bucket']).toEqual({ kind: 'string' });
+    expect(spec.fields['installment.overdueDays']).toEqual({ kind: 'number' });
+    expect(spec.fields['envelope.sourceKind']).toEqual({ kind: 'string' });
+    expect(Object.keys(spec.fields).some((k) => /email|name|memo|bank/i.test(k))).toBe(false);
+  });
+
+  it('registers zero-setup R1 AI-off sign_installment_due_followup template without auto-send', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_installment_due_followup');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.installment.due');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(false);
+    expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleVi).not.toMatch(/Hỏi\s+Ly/i);
+    expect(tpl!.titleEn).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.every((s) => s.kind === 'action')).toBe(true);
   });
 });

@@ -109,6 +109,14 @@ export interface WebChatPublicConfigResponse {
   consentLine: string;
 }
 
+export interface WebChatPolledAttachment {
+  id: string;
+  mediaKind: 'image' | 'audio' | 'video' | 'file';
+  fileName: string | null;
+  contentType: string;
+  sizeBytes: number;
+}
+
 export interface WebChatPolledMessage {
   seq: number;
   direction: 'in' | 'out';
@@ -116,6 +124,18 @@ export interface WebChatPolledMessage {
   sentAt: string;
   deliveryState: string;
   clientMessageId?: string | null;
+  attachments?: WebChatPolledAttachment[];
+}
+
+export interface WebChatAttachmentMeta {
+  id: string;
+  mediaKind: 'image' | 'audio' | 'video' | 'file';
+  contentType: string;
+  fileName: string | null;
+  sizeBytes: number;
+  sha256: string;
+  generation: string;
+  storageKey: string;
 }
 
 export interface WebChatMessagesPollResponse {
@@ -364,6 +384,33 @@ export async function webChatMessagesPoll(
         ${widgetKey},
         ${tokenHash},
         ${safeAfter}::bigint
+      ) AS payload
+    `.execute(db);
+    return rows[0]?.payload ?? null;
+  });
+}
+
+export async function webChatAttachmentGet(
+  runtime: Runtime,
+  widgetKey: string,
+  token: string,
+  attachmentId: string,
+): Promise<WebChatAttachmentMeta | null> {
+  if (
+    !isValidWebChatWidgetKey(widgetKey) ||
+    !isValidWebChatToken(token) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attachmentId)
+  ) {
+    return null;
+  }
+  if (!(await publicPageAllowed(runtime, { module: 'social', kind: 'web_chat' }, widgetKey))) return null;
+  const tokenHash = sha256Hex(token);
+  return runtime.orgless(async (db) => {
+    const { rows } = await sql<{ payload: WebChatAttachmentMeta | null }>`
+      SELECT ludy_kernel.web_chat_attachment_get(
+        ${widgetKey},
+        ${tokenHash},
+        ${attachmentId.toLowerCase()}::uuid
       ) AS payload
     `.execute(db);
     return rows[0]?.payload ?? null;
@@ -622,10 +669,95 @@ export function renderWebChatWidgetScript(): string {
     var pollTimer = null;
     var sending = false;
 
-    function addBubble(direction, text, metaText) {
+    function addBubble(direction, text, metaText, attachments) {
       var b = document.createElement('div');
       b.className = 'bubble ' + (direction === 'in' ? 'in' : 'out');
-      b.textContent = text;
+      if (text) {
+        var textEl = document.createElement('div');
+        textEl.textContent = text;
+        b.appendChild(textEl);
+      }
+      if (Array.isArray(attachments) && attachments.length > 0 && session) {
+        var attWrap = document.createElement('div');
+        attWrap.style.marginTop = text ? '6px' : '0';
+        attWrap.style.display = 'flex';
+        attWrap.style.flexDirection = 'column';
+        attWrap.style.gap = '6px';
+        for (var k = 0; k < attachments.length; k++) {
+          (function (att) {
+            if (!att || !att.id) return;
+            var attUrl = apiUrl('/api/web-chat/attachments/' + encodeURIComponent(String(att.id)));
+            var labelText = String(att.fileName || att.mediaKind || 'file');
+            if (att.mediaKind === 'image') {
+              var img = document.createElement('img');
+              img.alt = labelText;
+              img.style.maxWidth = '100%';
+              img.style.maxHeight = '180px';
+              img.style.borderRadius = '8px';
+              img.style.display = 'block';
+              attWrap.appendChild(img);
+              fetch(attUrl, { method: 'GET', headers: apiHeaders(session.token) })
+                .then(function (res) { return res.ok ? res.blob() : null; })
+                .then(function (blob) {
+                  if (!blob) {
+                    var errNote = document.createElement('span');
+                    errNote.textContent = labelText;
+                    errNote.style.fontSize = '12px';
+                    errNote.style.opacity = '0.8';
+                    img.replaceWith(errNote);
+                    return;
+                  }
+                  var objUrl = URL.createObjectURL(blob);
+                  img.addEventListener('load', function () { URL.revokeObjectURL(objUrl); }, { once: true });
+                  img.addEventListener('error', function () { URL.revokeObjectURL(objUrl); }, { once: true });
+                  img.src = objUrl;
+                })
+                .catch(function () {
+                  var errNote = document.createElement('span');
+                  errNote.textContent = labelText;
+                  errNote.style.fontSize = '12px';
+                  errNote.style.opacity = '0.8';
+                  img.replaceWith(errNote);
+                });
+            } else {
+              var dlBtn = document.createElement('button');
+              dlBtn.type = 'button';
+              dlBtn.textContent = labelText;
+              dlBtn.style.minHeight = '44px';
+              dlBtn.style.padding = '8px 10px';
+              dlBtn.style.borderRadius = '8px';
+              dlBtn.style.border = '1px solid currentColor';
+              dlBtn.style.background = 'transparent';
+              dlBtn.style.color = 'inherit';
+              dlBtn.style.cursor = 'pointer';
+              dlBtn.style.fontSize = '12px';
+              dlBtn.style.textAlign = 'left';
+              dlBtn.addEventListener('click', function () {
+                if (!session) return;
+                fetch(attUrl, { method: 'GET', headers: apiHeaders(session.token) })
+                  .then(function (res) { return res.ok ? res.blob() : null; })
+                  .then(function (blob) {
+                    if (!blob) {
+                      dlBtn.textContent = labelText + ' (!)';
+                      return;
+                    }
+                    var objUrl = URL.createObjectURL(blob);
+                    var a = document.createElement('a');
+                    a.href = objUrl;
+                    a.download = labelText;
+                    a.click();
+                    window.setTimeout(function () { URL.revokeObjectURL(objUrl); }, 5000);
+                  })
+                  .catch(function () {
+                    dlBtn.textContent = labelText + ' (!)';
+                  });
+              });
+              attWrap.appendChild(dlBtn);
+            }
+          })(attachments[k]);
+        }
+        b.appendChild(attWrap);
+      }
       list.appendChild(b);
       var m = null;
       if (metaText) {
@@ -790,7 +922,7 @@ export function renderWebChatWidgetScript(): string {
                 }
               }
               var meta = msg.direction === 'in' ? t.sent : (msg.deliveryState === 'read' ? t.read : null);
-              addBubble(msg.direction, String(msg.body || ''), meta);
+              addBubble(msg.direction, String(msg.body || ''), meta, msg.attachments);
               if (msg.direction === 'out' && msg.seq > newestOut) newestOut = msg.seq;
             }
             if (newestOut > 0 && isOpen && !document.hidden) {

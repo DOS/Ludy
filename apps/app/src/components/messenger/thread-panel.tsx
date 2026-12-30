@@ -2,7 +2,7 @@
 // Thread side panel and object-linked thread view for Ludy Messenger (#9639, Refs #9274).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   MessengerMentionCandidatesResult,
@@ -17,20 +17,24 @@ import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { ErrorText, RowsSkeleton } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
-import { buildOptimisticMessage, objectRecordPath } from '../../lib/messenger.ts';
+import { buildOptimisticMessage, isSameMessageSenderGroup, objectRecordPath } from '../../lib/messenger.ts';
 import { SAFETY_POLL_MS, pollEvery } from '../../lib/stream-hook.ts';
 import { toast } from '../../lib/toast.ts';
 import { MessengerComposer } from './message-composer.tsx';
 import { MessengerMessageItem } from './message-item.tsx';
+import type { MessengerProfileSubject } from './profile-popover.tsx';
 
 export interface MessengerThreadPanelProps {
+  embedded?: boolean | undefined;
   slug: string;
   channelId: string;
   channelName: string;
   parentMessage: MessengerMessageView;
   gmName: string;
   currentUserId: string | undefined;
+  currentUserDisplayName?: string | null | undefined;
   memberNames: ReadonlyMap<string, string>;
+  memberProfiles?: ReadonlyMap<string, MessengerProfileSubject> | undefined;
   mentionCandidates?: MessengerMentionCandidatesResult | undefined;
   onMentionQueryChange?: ((query: string) => void) | undefined;
   canApprove: boolean;
@@ -46,7 +50,13 @@ export interface MessengerThreadPanelProps {
   permissionsLoaded: boolean;
   aiStatus: AiAvailabilityStatus;
   live: boolean;
+  highlightedMessageId?: string | null | undefined;
+  highlightSeq?: number | undefined;
+  onHighlightTargetRendered?: ((messageId: string) => void) | undefined;
+  onHighlightTargetMissing?: ((messageId: string) => void) | undefined;
   onClose: () => void;
+  onOpenProfile?: ((subject: MessengerProfileSubject) => void) | undefined;
+  onStartDm?: ((userId: string) => void) | undefined;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onCreateTask?: ((message: MessengerMessageView) => void) | undefined;
   onSaveThreadNote?: ((rootMessageId: string) => void) | undefined;
@@ -59,13 +69,16 @@ export interface MessengerThreadPanelProps {
 }
 
 export function MessengerThreadPanel({
+  embedded = false,
   slug,
   channelId,
   channelName,
   parentMessage,
   gmName,
   currentUserId,
+  currentUserDisplayName,
   memberNames,
+  memberProfiles,
   mentionCandidates,
   onMentionQueryChange,
   canApprove,
@@ -81,7 +94,13 @@ export function MessengerThreadPanel({
   permissionsLoaded,
   aiStatus,
   live,
+  highlightedMessageId = null,
+  highlightSeq = 0,
+  onHighlightTargetRendered,
+  onHighlightTargetMissing,
   onClose,
+  onOpenProfile,
+  onStartDm,
   onToggleReaction,
   onCreateTask,
   onSaveThreadNote,
@@ -103,6 +122,9 @@ export function MessengerThreadPanel({
     text: string;
     seq: number;
   } | null>(null);
+  const threadScrollRef = useRef<HTMLDivElement>(null);
+  const handledHighlightKeyRef = useRef<string | null>(null);
+  const reportedMissingKeyRef = useRef<string | null>(null);
 
   const threadQueryOptions = orpc.messenger.messageList.queryOptions({
     input: { channelId, parentMessageId: parentMessage.id, limit: 100 },
@@ -189,13 +211,62 @@ export function MessengerThreadPanel({
     };
   }, [replies, onThreadRepliesChange]);
 
+  useEffect(() => {
+    if (!highlightedMessageId || !/^[a-zA-Z0-9_-]+$/.test(highlightedMessageId)) {
+      handledHighlightKeyRef.current = null;
+      reportedMissingKeyRef.current = null;
+      return;
+    }
+    const scrollKey = `${parentMessage.id}:${highlightedMessageId}:${highlightSeq}`;
+    if (handledHighlightKeyRef.current === scrollKey) return;
+    const container = threadScrollRef.current;
+    if (!container) return;
+    const target = container.querySelector(`[data-testid="messenger-message-${highlightedMessageId}"]`);
+    if (target && typeof target.scrollIntoView === 'function') {
+      handledHighlightKeyRef.current = scrollKey;
+      const reduced =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' });
+      onHighlightTargetRendered?.(highlightedMessageId);
+      return;
+    }
+    if (
+      !repliesQuery.isPending &&
+      !repliesQuery.isFetching &&
+      !repliesQuery.isError &&
+      highlightedMessageId !== parentMessage.id &&
+      !replies.some((r) => r.id === highlightedMessageId) &&
+      reportedMissingKeyRef.current !== scrollKey
+    ) {
+      reportedMissingKeyRef.current = scrollKey;
+      onHighlightTargetMissing?.(highlightedMessageId);
+    }
+  }, [
+    highlightedMessageId,
+    highlightSeq,
+    parentMessage.id,
+    replies,
+    repliesQuery.isPending,
+    repliesQuery.isFetching,
+    repliesQuery.isError,
+    onHighlightTargetRendered,
+    onHighlightTargetMissing,
+  ]);
+
+  const Container = embedded ? 'div' : 'aside';
   return (
-    <aside
-      aria-label={t('title')}
-      className="flex h-full min-h-0 flex-col border-l border-border/70 bg-card/30"
+    <Container
+      aria-label={embedded ? undefined : t('title')}
+      className={
+        embedded
+          ? 'flex h-full min-h-0 flex-col bg-background'
+          : 'flex h-full min-h-0 flex-col border-l border-border/70 bg-card/30'
+      }
       data-testid="messenger-thread-panel"
     >
-      <header className="flex min-h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5 lg:h-12 lg:py-0">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3">
         <h2 className="min-w-0 truncate text-sm font-semibold text-foreground">{t('title')}</h2>
         <div className="flex shrink-0 items-center gap-1">
           {canPackageThread && onOpenVyPackager ? (
@@ -254,14 +325,16 @@ export function MessengerThreadPanel({
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div ref={threadScrollRef} className="min-h-0 flex-1 overflow-y-auto p-3">
         <div className="border-b border-border/60 pb-3">
           <MessengerMessageItem
             slug={slug}
             message={parentMessage}
             gmName={gmName}
             currentUserId={currentUserId}
+            currentUserDisplayName={currentUserDisplayName}
             memberNames={memberNames}
+            memberProfiles={memberProfiles}
             coworkers={mentionCandidates?.coworkers}
             canApprove={canApprove}
             isOrgAdmin={isOrgAdmin}
@@ -271,12 +344,15 @@ export function MessengerThreadPanel({
             canCreateTask={canCreateTask}
             projectsEnabled={projectsEnabled}
             cardPreviews={cardPreviews}
+            highlighted={highlightedMessageId === parentMessage.id}
             hideThreadButton
             onToggleReaction={onToggleReaction}
             onCreateTask={onCreateTask}
             onEditMessage={onEditMessage}
             onDeleteMessage={onDeleteMessage}
             onApprovalDecided={onApprovalDecided}
+            onOpenProfile={onOpenProfile}
+            onStartDm={onStartDm}
             onAppCardReplyPrompt={(promptText) =>
               setReplyPrefill((prev) => ({
                 parentMessageId: parentMessage.id,
@@ -287,7 +363,7 @@ export function MessengerThreadPanel({
           />
         </div>
 
-        <div className="mt-3 space-y-1">
+        <div className="mt-3 space-y-0.5">
           {repliesQuery.isPending ? (
             <RowsSkeleton />
           ) : repliesQuery.error ? (
@@ -295,15 +371,19 @@ export function MessengerThreadPanel({
           ) : replies.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">{t('empty')}</p>
           ) : (
-            replies.map((reply) => (
+            replies.map((reply, idx) => (
               <MessengerMessageItem
                 key={reply.id}
                 slug={slug}
                 message={reply}
                 gmName={gmName}
                 currentUserId={currentUserId}
+                currentUserDisplayName={currentUserDisplayName}
                 memberNames={memberNames}
+                memberProfiles={memberProfiles}
                 coworkers={mentionCandidates?.coworkers}
+                compact={isSameMessageSenderGroup(idx > 0 ? replies[idx - 1] : null, reply)}
+                highlighted={highlightedMessageId === reply.id}
                 canApprove={canApprove}
                 isOrgAdmin={isOrgAdmin}
                 canManageCoworkers={canManageCoworkers}
@@ -318,6 +398,8 @@ export function MessengerThreadPanel({
                 onEditMessage={onEditMessage}
                 onDeleteMessage={onDeleteMessage}
                 onApprovalDecided={onApprovalDecided}
+                onOpenProfile={onOpenProfile}
+                onStartDm={onStartDm}
                 onAppCardReplyPrompt={(promptText) =>
                   setReplyPrefill((prev) => ({
                     parentMessageId: parentMessage.id,
@@ -333,6 +415,8 @@ export function MessengerThreadPanel({
 
       <MessengerComposer
         key={parentMessage.id}
+        channelId={channelId}
+        orgSlug={slug}
         channelName={channelName}
         placeholderOverride={t('placeholder')}
         gmName={gmName}
@@ -346,20 +430,22 @@ export function MessengerThreadPanel({
         sending={sendReply.isPending}
         prefillDraft={replyPrefill && replyPrefill.parentMessageId === parentMessage.id ? replyPrefill : null}
         testIdPrefix="messenger-thread-composer"
-        onSend={(body, mentions) => {
+        onSend={(body, mentions, attachmentFileIds, clientIdempotencyKey) => {
           setReplyPrefill(null);
           return sendReply.mutateAsync({
             channelId,
             parentMessageId: parentMessage.id,
             body,
             ...(mentions && mentions.length > 0 ? { mentions } : {}),
+            ...(attachmentFileIds && attachmentFileIds.length > 0 ? { attachmentFileIds } : {}),
             clientIdempotencyKey:
-              typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              clientIdempotencyKey ??
+              (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
                 ? crypto.randomUUID()
-                : `reply-${Date.now()}`,
+                : `reply-${Date.now()}`),
           });
         }}
       />
-    </aside>
+    </Container>
   );
 }

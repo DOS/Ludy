@@ -24,6 +24,7 @@ import {
   type MemberVyRunErrorCode,
 } from '@ludy/kernel';
 import {
+  MAIL_REPLY_TO_MAX,
   zMailAddress,
   zMailSyncAttachmentItem,
   zMailSyncMessageItem,
@@ -352,6 +353,7 @@ function buildPlaceholderSyncMessage(
     toAddresses: [],
     ccAddresses: [],
     bccAddresses: [],
+    replyToAddresses: [],
     subject: trimmedSubject.length > 0 ? trimmedSubject : '[Unreadable message]',
     bodyText: `[Message content could not be parsed: ${safeReason}]`,
     sanitizedHtmlKey: null,
@@ -626,6 +628,7 @@ async function extractAndStoreRawMessage(
     toAddresses: sanitizeMailAddressList(mail.to),
     ccAddresses: sanitizeMailAddressList(mail.cc),
     bccAddresses: sanitizeMailAddressList(mail.bcc),
+    replyToAddresses: sanitizeMailAddressList(mail.replyTo).slice(0, MAIL_REPLY_TO_MAX),
     subject: cutSafe(mail.subject ?? '', 1000),
     bodyText: cutSafe(mail.bodyText ?? '', 200_000),
     sanitizedHtmlKey,

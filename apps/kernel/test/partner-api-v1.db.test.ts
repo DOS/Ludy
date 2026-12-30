@@ -527,6 +527,29 @@ suite('Accounting Partner Connect Slice 2 /partner/v1/* product flow (#11760, AD
     expect(journalPropDto.proposal.status).toBe('pending_approval');
     expect(journalPropDto.proposal.totalAmount).toBe('1000000');
 
+    // Reserved [CUSTOMS:...] tags (both well-formed and malformed) are refused on partner journal proposals.
+    for (const [key, desc] of [
+      ['journal-customs-wellformed', 'Spoof [CUSTOMS:33312:2026-05]'],
+      ['journal-customs-malformed', 'Spoof [CUSTOMS:GNT1702:x]'],
+    ] as const) {
+      const customsSpoofRes = await fetch(`${base}/partner/v1/proposals/journal`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          idempotencyKey: key,
+          legalEntityId,
+          entryDate: '2026-05-20',
+          currency: 'VND',
+          description: desc,
+          lines: [
+            { lineNo: 1, accountCode: '6422', debit: '1000000', credit: '0', memo: 'Spoof' },
+            { lineNo: 2, accountCode: '335', debit: '0', credit: '1000000', memo: 'Spoof' },
+          ],
+        }),
+      });
+      expect(customsSpoofRes.status).toBe(403);
+    }
+
     // 11. POST /partner/v1/proposals/reconciliation
     const reconPropRes = await fetch(`${base}/partner/v1/proposals/reconciliation`, {
       method: 'POST',

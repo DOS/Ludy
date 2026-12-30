@@ -107,6 +107,17 @@ vi.mock('@ludy/ui/components/tabs', async () => {
   };
 });
 
+vi.mock('@ludy/ui/components/tooltip', async () => {
+  const { cloneElement, isValidElement } = await import('react');
+  return {
+    TooltipProvider: ({ children }: { children?: ReactNode }) => children ?? null,
+    Tooltip: ({ children }: { children?: ReactNode }) => children ?? null,
+    TooltipTrigger: ({ render, children, ...rest }: { render?: ReactNode; children?: ReactNode } & Record<string, unknown>) =>
+      isValidElement(render) ? cloneElement(render as ReactElement<Record<string, unknown>>, rest, children) : <span {...rest}>{children}</span>,
+    TooltipContent: () => null,
+  };
+});
+
 vi.mock('@ludy/ui/components/popover', async () => {
   const { cloneElement, createContext, isValidElement, useContext, useState } = await import('react');
   const PopoverCtx = createContext<{ open: boolean; setOpen: (v: boolean) => void }>({ open: false, setOpen: () => undefined });
@@ -393,10 +404,19 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
     expect(changes.at(-1)).toMatchObject({ channel: 'ch-fb' });
     expect(container.querySelector('[data-testid="inbox-filter-menu"]')).toBeNull();
 
+    // List header carries consistent class marker alongside test id (#13784).
+    const listHeader = container.querySelector('[data-testid="inbox-list-header"]')!;
+    expect(listHeader).not.toBeNull();
+    expect(listHeader.classList.contains('inbox-list-header')).toBe(true);
+
     // CRM drawer collapsed by default on xl (wide2xl = false).
     const toggle = container.querySelector('[data-testid="inbox-crm-drawer-toggle"]')!;
     expect(toggle).not.toBeNull();
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.getAttribute('aria-label')).toBe('Mở hồ sơ CRM');
+    expect(toggle.classList.contains('ludy-thread-crm-toggle')).toBe(true);
+    expect(toggle.classList.contains('pointer-coarse:min-w-11')).toBe(true);
+    expect(toggle.querySelector('.ludy-thread-crm-toggle-label')?.textContent).toBe('Hồ sơ CRM');
     expect(toggle.textContent).toContain('Hồ sơ CRM');
     expect(container.querySelector('[data-testid="inbox-crm-drawer"]')).toBeNull();
 
@@ -405,6 +425,7 @@ describe('3-column InboxScreen + toggleable CRM drawer (#12162)', () => {
       toggle.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
     });
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.getAttribute('aria-label')).toBe('Ẩn hồ sơ CRM');
     expect(container.querySelector('[data-testid="inbox-crm-drawer"]')).not.toBeNull();
     expect(storage.getItem(INBOX_CRM_DRAWER_STORAGE_KEY)).toBe('1');
   });

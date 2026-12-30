@@ -5,7 +5,7 @@ import { duplicateHints, nameCore, nameSimilarity, phoneKey, type HintParty } fr
 let next = 0;
 const party = (name: string, folded: string, extra: Partial<HintParty> = {}): HintParty => {
   next += 1;
-  return { id: `00000000-0000-4000-8000-${String(next).padStart(12, '0')}`, name, folded, taxCode: null, phone: null, createdAt: `2026-10-0${next % 9}T00:00:00.000Z`, ...extra };
+  return { id: `00000000-0000-4000-8000-${String(next).padStart(12, '0')}`, kind: 'organization', name, folded, taxCode: null, phone: null, createdAt: `2026-10-0${next % 9}T00:00:00.000Z`, ...extra };
 };
 
 describe('duplicate hints', () => {
@@ -50,6 +50,27 @@ describe('duplicate hints', () => {
   it('keeps the older of two parties without a tax code', () => {
     const older = party('Mẫu A', 'mau a', { createdAt: '2026-01-01T00:00:00.000Z' });
     const newer = party('Mau A', 'mau a', { createdAt: '2026-02-01T00:00:00.000Z' });
-    expect(duplicateHints([newer, older])).toEqual([{ keep: { id: older.id, name: 'Mẫu A', taxCode: null }, duplicate: { id: newer.id, name: 'Mau A', taxCode: null }, reasons: ['name'] }]);
+    expect(duplicateHints([newer, older])).toEqual([{ keep: { id: older.id, kind: 'organization', name: 'Mẫu A', taxCode: null }, duplicate: { id: newer.id, kind: 'organization', name: 'Mau A', taxCode: null }, reasons: ['name'] }]);
+  });
+
+  it('supports sameKindOnly, kind, and partyId filtering before capping (#13855)', () => {
+    const company = party('Acme Corp', 'acme corp', { kind: 'organization', phone: '0912345678' });
+    const personSamePhone = party('Alex Acme', 'alex acme', { kind: 'person', phone: '0912345678' });
+    const personDup = party('Alex Acme', 'alex acme', { kind: 'person', phone: '0912345678' });
+    const companyDup = party('Acme Corp', 'acme corp', { kind: 'organization', phone: '0912345678' });
+
+    const allSameKind = duplicateHints([company, personSamePhone, personDup, companyDup], { sameKindOnly: true });
+    expect(allSameKind.every((h) => h.keep.kind === h.duplicate.kind)).toBe(true);
+    expect(allSameKind).toHaveLength(2);
+
+    const peopleOnly = duplicateHints([company, personSamePhone, personDup, companyDup], { kind: 'person', sameKindOnly: true });
+    expect(peopleOnly).toHaveLength(1);
+    expect(peopleOnly[0]?.keep.kind).toBe('person');
+    expect(peopleOnly[0]?.duplicate.kind).toBe('person');
+
+    const forCompany = duplicateHints([company, personSamePhone, personDup, companyDup], { partyId: company.id, sameKindOnly: true });
+    expect(forCompany).toHaveLength(1);
+    expect(forCompany[0]?.keep.id).toBe(company.id);
+    expect(forCompany[0]?.duplicate.id).toBe(companyDup.id);
   });
 });

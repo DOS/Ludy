@@ -16,7 +16,6 @@ import {
   type ProjectTaskPriority,
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
-import { Link } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent, type MutableRefObject } from 'react';
 import { useTranslations } from 'use-intl';
@@ -33,7 +32,6 @@ import {
 } from '@ludy/ui/components/dropdown-menu';
 import { Input } from '@ludy/ui/components/input';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
-import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import '../styles/projects-motion.css';
@@ -45,6 +43,9 @@ import {
   InlineMilestoneEditor,
   InlinePopoverSelect,
   InlinePriorityEditor,
+  InlineStatusEditor,
+  InlineTitleEditor,
+  STATUS_DOT_CLASS as COLUMN_DOT_CLASS,
 } from './project-inline-meta-editors.tsx';
 import { applyIssueTemplateTitle } from './project-issue-templates-dialog.tsx';
 import {
@@ -85,7 +86,6 @@ import {
   PROJECT_TASK_PRIORITIES,
   groupBoardTasksByColumn,
   resolveBoardColumnId,
-  taskStatusVariant,
   type BoardBucket,
   type ProjectViewMode,
   type TaskPlacement,
@@ -113,14 +113,20 @@ import {
 
 export type BoardColumnStatus = 'todo' | 'in_progress' | 'waiting' | 'in_review' | 'done';
 
-const COLUMN_DOT_CLASS: Record<TaskStatus, string> = {
-  todo: 'bg-muted-foreground/50',
-  in_progress: 'bg-primary',
-  waiting: 'bg-warning',
-  in_review: 'bg-proposal',
-  done: 'bg-success',
-  cancelled: 'bg-muted-foreground/30',
-};
+function InlineRenameIcon({ className }: { className?: string | undefined }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className={className ?? 'size-3.5'}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      aria-hidden="true"
+    >
+      <path d="M3 4.25V3h10v1.25M8 3v10m-2.25 0h4.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
 
 function QuickAddTask({
   slug,
@@ -760,21 +766,49 @@ function TaskSoftwareMetaBadges({
           </TooltipContent>
         </Tooltip>
       )}
-      {subIssueCount > 0 && (
-        <Badge
-          variant="outline"
-          className="h-5 gap-1 px-1.5 text-xs tabular-nums"
-          data-testid="task-sub-issues-badge"
-        >
-          <ProjectIcon name="folderTree" className="size-3" />
-          <span>
-            {t('softwareMeta.subIssues.cardBadge', {
-              done: String(subIssueDoneCount),
-              total: String(subIssueCount),
-            })}
+      {subIssueCount > 0 && (() => {
+        const clampedDone = Math.max(0, Math.min(subIssueDoneCount, subIssueCount));
+        const subIssuePct = Math.round((clampedDone / subIssueCount) * 100);
+        return (
+          <span className="inline-flex items-center gap-1.5" data-testid="task-sub-issues-group">
+            <Badge
+              variant="outline"
+              className="h-5 gap-1 px-1.5 text-xs tabular-nums"
+              data-testid="task-sub-issues-badge"
+            >
+              <ProjectIcon name="folderTree" className="size-3" />
+              <span>
+                {t('softwareMeta.subIssues.cardBadge', {
+                  done: String(subIssueDoneCount),
+                  total: String(subIssueCount),
+                })}
+              </span>
+            </Badge>
+            <span
+              role="progressbar"
+              aria-label={t('softwareMeta.subIssues.progressBarAria', {
+                done: String(clampedDone),
+                total: String(subIssueCount),
+                pct: String(subIssuePct),
+              })}
+              aria-valuemin={0}
+              aria-valuemax={subIssueCount}
+              aria-valuenow={clampedDone}
+              data-testid="task-sub-issues-progress"
+              className="inline-flex h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-muted"
+            >
+              <span
+                className={
+                  clampedDone >= subIssueCount
+                    ? 'h-full rounded-full bg-success transition-all'
+                    : 'h-full rounded-full bg-primary transition-all'
+                }
+                style={{ width: `${subIssuePct}%` }}
+              />
+            </span>
           </span>
-        </Badge>
-      )}
+        );
+      })()}
       {attachmentCount > 0 && (
         <Badge
           variant="outline"
@@ -793,38 +827,64 @@ function TaskMetaBadges({
   task,
   projectId,
   seats,
+  customColumns = [],
   milestones = [],
   customFields = [],
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
   pointsEnabled = false,
   cyclesEnabled = false,
   githubEnabled = false,
+  includeCancelled = true,
   cycleName,
   parentTitle,
   canEdit = false,
   hideEmptyMetaUntilHover = false,
+  onMoveStatus,
+  onMoveColumn,
   onSetTaskPoints,
 }: {
   task: ProjectTaskCard;
   projectId?: string | undefined;
   seats: readonly ProjectSeat[];
+  customColumns?: readonly ProjectColumn[] | undefined;
   milestones?: readonly ProjectMilestone[] | undefined;
   customFields?: readonly ProjectCustomField[] | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
   pointsEnabled?: boolean;
   cyclesEnabled?: boolean;
   githubEnabled?: boolean;
+  includeCancelled?: boolean | undefined;
   cycleName?: string | undefined;
   parentTitle?: string | undefined;
   canEdit?: boolean;
   hideEmptyMetaUntilHover?: boolean | undefined;
+  onMoveStatus?: ((taskId: string, nextStatus: TaskStatus) => void) | undefined;
+  onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
 }) {
   const t = useTranslations('projects');
   const f = useFormat();
+  const activeQueryClient = useQueryClient();
+  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
+  const showInlineStatus =
+    canEdit &&
+    !task.checkedOut &&
+    !pendingCreate &&
+    (onMoveStatus !== undefined || (customColumns.length > 0 && onMoveColumn !== undefined));
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
+      {showInlineStatus && (
+        <InlineStatusEditor
+          task={task}
+          customColumns={customColumns}
+          canEdit={canEdit}
+          includeCancelled={includeCancelled}
+          variant="card"
+          onMoveStatus={onMoveStatus}
+          onMoveColumn={onMoveColumn}
+        />
+      )}
       {displayPrefs.properties.assignee && (
         <InlineAssigneeEditor task={task} projectId={projectId} seats={seats} canEdit={canEdit} variant="card" />
       )}
@@ -1200,140 +1260,94 @@ function ListRowStatusControl({
   task,
   customColumns,
   canEdit,
+  includeCancelled = true,
   onMoveStatus,
   onMoveColumn,
 }: {
   task: ProjectTaskCard;
   customColumns: readonly ProjectColumn[];
   canEdit: boolean;
+  includeCancelled?: boolean | undefined;
   onMoveStatus: (taskId: string, nextStatus: TaskStatus) => void;
   onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
 }) {
-  const t = useTranslations('projects');
-  const tt = useTranslations('tasks');
-  const activeQueryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
-  const statusLocked = task.checkedOut || pendingCreate;
-  const hasCustomCols = customColumns.length > 0;
-  const resolvedColId = hasCustomCols ? resolveBoardColumnId(customColumns, task) : null;
-  const resolvedCol = resolvedColId ? customColumns.find((c) => c.id === resolvedColId) : undefined;
-  const dotClass = resolvedCol ? COLUMN_COLOR_DOT_CLASS[resolvedCol.color] : COLUMN_DOT_CLASS[task.status];
-  const labelText = resolvedCol ? resolvedCol.name : tt(`status.${task.status}`);
-  const ariaLabel = hasCustomCols
-    ? t('task.changeColumnOf', { title: taskTitleText(task) })
-    : t('task.changeStatusOf', { title: taskTitleText(task) });
+  return (
+    <InlineStatusEditor
+      task={task}
+      customColumns={customColumns}
+      canEdit={canEdit}
+      includeCancelled={includeCancelled}
+      variant="dot"
+      onMoveStatus={onMoveStatus}
+      onMoveColumn={onMoveColumn}
+    />
+  );
+}
 
-  if (!canEdit) {
-    return (
-      <Badge variant={taskStatusVariant(task.status)} className="h-5 shrink-0 gap-1 px-1.5 text-xs">
-        <span className={`size-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
-        <span>{labelText}</span>
-      </Badge>
-    );
-  }
+function ListRowTitleCell({
+  slug,
+  projectId,
+  task,
+  canEdit,
+  pendingCreate,
+  onTitleSaved,
+}: {
+  slug: string;
+  projectId?: string | undefined;
+  task: ProjectTaskCard;
+  canEdit: boolean;
+  pendingCreate: boolean;
+  onTitleSaved?: ((taskId: string, title: string) => void) | undefined;
+}) {
+  const t = useTranslations('projects');
+  const [editing, setEditing] = useState(false);
+  const renameBtnRef = useRef<HTMLButtonElement>(null);
+  const editable = canEdit && !task.checkedOut && !pendingCreate;
+
+  useEffect(() => {
+    if (!editable && editing) {
+      setEditing(false);
+    }
+  }, [editable, editing]);
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        disabled={statusLocked}
-        data-testid="list-row-status-trigger"
-        aria-label={ariaLabel}
-        onClick={(e) => e.stopPropagation()}
-        render={
-          <button
-            type="button"
-            className="grid size-11 shrink-0 place-items-center rounded-md transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 md:size-6"
-          />
-        }
-      >
-        <span className={`size-2.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        data-testid="list-row-status-popover"
-        aria-label={ariaLabel}
-        className="w-48 p-1"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="space-y-0.5" role="group" aria-label={ariaLabel}>
-          {hasCustomCols && onMoveColumn ? (
-            <>
-              {customColumns.map((col) => {
-                const active = resolvedColId === col.id && task.status !== 'cancelled';
-                return (
-                  <button
-                    key={col.id}
-                    type="button"
-                    aria-pressed={active}
-                    data-testid={`list-column-option-${col.id}`}
-                    onClick={() => {
-                      if (statusLocked) return;
-                      setOpen(false);
-                      onMoveColumn(task.id, col);
-                    }}
-                    className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
-                      active ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted'
-                    }`}
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2">
-                      <span className={`size-2 shrink-0 rounded-full ${COLUMN_COLOR_DOT_CLASS[col.color]}`} aria-hidden="true" />
-                      <span className="truncate">{col.name}</span>
-                    </span>
-                    {active && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
-                  </button>
-                );
-              })}
+    <>
+      <InlineTitleEditor
+        slug={slug}
+        projectId={projectId}
+        task={task}
+        canEdit={canEdit}
+        variant="list"
+        pendingCreate={pendingCreate}
+        editing={editing}
+        onEditingChange={setEditing}
+        returnFocusRef={renameBtnRef}
+        onTitleSaved={onTitleSaved}
+        linkClassName="inline-flex min-h-11 min-w-0 items-center rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
+      />
+      {editable && !editing && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
               <button
+                ref={renameBtnRef}
                 type="button"
-                aria-pressed={task.status === 'cancelled'}
-                data-testid="list-column-option-cancelled"
-                onClick={() => {
-                  if (statusLocked) return;
-                  setOpen(false);
-                  onMoveStatus(task.id, 'cancelled');
+                data-testid="task-inline-rename-btn"
+                aria-label={t('inlineMeta.renameTitleAria', { title: taskTitleText(task) })}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setEditing(true);
                 }}
-                className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
-                  task.status === 'cancelled' ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted'
-                }`}
-              >
-                <span className="inline-flex min-w-0 items-center gap-2">
-                  <span className={`size-2 shrink-0 rounded-full ${COLUMN_DOT_CLASS.cancelled}`} aria-hidden="true" />
-                  <span className="truncate">{tt('status.cancelled')}</span>
-                </span>
-                {task.status === 'cancelled' && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
-              </button>
-            </>
-          ) : (
-            TASK_STATUSES.map((st) => {
-              const active = task.status === st;
-              return (
-                <button
-                  key={st}
-                  type="button"
-                  aria-pressed={active}
-                  data-testid={`list-status-option-${st}`}
-                  onClick={() => {
-                    if (statusLocked) return;
-                    setOpen(false);
-                    onMoveStatus(task.id, st);
-                  }}
-                  className={`flex min-h-11 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-8 ${
-                    active ? 'bg-primary/10 font-medium text-primary' : 'text-foreground hover:bg-muted'
-                  }`}
-                >
-                  <span className="inline-flex min-w-0 items-center gap-2">
-                    <span className={`size-2 shrink-0 rounded-full ${COLUMN_DOT_CLASS[st]}`} aria-hidden="true" />
-                    <span className="truncate">{tt(`status.${st}`)}</span>
-                  </span>
-                  {active && <ProjectIcon name="check" className="size-3.5 shrink-0" />}
-                </button>
-              );
-            })
-          )}
-        </div>
-      </PopoverContent>
-    </Popover>
+                className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-6 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
+              />
+            }
+          >
+            <InlineRenameIcon className="size-3.5" />
+          </TooltipTrigger>
+          <TooltipContent>{t('inlineMeta.renameTitle')}</TooltipContent>
+        </Tooltip>
+      )}
+    </>
   );
 }
 
@@ -1347,6 +1361,7 @@ function TaskBoardCard({
   customFields = [],
   displayPrefs = DEFAULT_PROJECT_DISPLAY_PREFS,
   canEdit,
+  includeCancelled = true,
   pointsEnabled,
   cyclesEnabled,
   githubEnabled,
@@ -1372,6 +1387,7 @@ function TaskBoardCard({
   onMoveStatus,
   onMoveColumn,
   onSetTaskPoints,
+  onTitleSaved,
   onQuickVy,
   onEdit,
   onRemove,
@@ -1385,6 +1401,7 @@ function TaskBoardCard({
   customFields?: readonly ProjectCustomField[] | undefined;
   displayPrefs?: ProjectDisplayPrefs | undefined;
   canEdit: boolean;
+  includeCancelled?: boolean | undefined;
   pointsEnabled: boolean;
   cyclesEnabled: boolean;
   githubEnabled: boolean;
@@ -1410,6 +1427,7 @@ function TaskBoardCard({
   onMoveStatus: (taskId: string, nextStatus: TaskStatus) => void;
   onMoveColumn?: ((taskId: string, column: ProjectColumn) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
+  onTitleSaved?: ((taskId: string, title: string) => void) | undefined;
   onQuickVy?: ((task: ProjectTaskCard) => void) | undefined;
   onEdit: (task: ProjectTaskCard) => void;
   onRemove: (task: ProjectTaskCard) => void;
@@ -1418,8 +1436,17 @@ function TaskBoardCard({
   const activeQueryClient = useQueryClient();
   const [copiedCardBranch, setCopiedCardBranch] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const renameBtnRef = useRef<HTMLButtonElement>(null);
   const pendingCreate = isOptimisticTaskPending(activeQueryClient, task.id);
-  const draggable = canEdit && !task.checkedOut && !pendingCreate;
+  const canRenameInline = canEdit && !task.checkedOut && !pendingCreate;
+  const draggable = canRenameInline && !editingTitle;
+
+  useEffect(() => {
+    if (!canRenameInline && editingTitle) {
+      setEditingTitle(false);
+    }
+  }, [canRenameInline, editingTitle]);
   const isCompact = displayPrefs.density === 'compact';
   const resolvedColumnId = resolveBoardColumnId(customColumns, task);
   const cardBranchName =
@@ -1622,6 +1649,28 @@ function TaskBoardCard({
                   <ProjectIcon name="sparkles" className="size-3.5" />
                 </button>
               )}
+              {canRenameInline && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        ref={renameBtnRef}
+                        type="button"
+                        data-testid="task-inline-rename-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setEditingTitle(true);
+                        }}
+                        aria-label={t('inlineMeta.renameTitleAria', { title: taskTitleText(task) })}
+                        className="grid size-11 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:size-7"
+                      />
+                    }
+                  >
+                    <InlineRenameIcon className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipContent>{t('inlineMeta.renameTitle')}</TooltipContent>
+                </Tooltip>
+              )}
               <button
                 type="button"
                 disabled={pendingCreate}
@@ -1652,40 +1701,39 @@ function TaskBoardCard({
         </div>
       )}
 
-      {pendingCreate ? (
-        <span
-          data-testid="task-card-title"
-          className={`${showUtilityStrip ? (isCompact ? 'mt-1 ' : 'mt-1.5 ') : ''}block w-full break-words rounded text-sm leading-snug font-medium text-foreground/80`}
-        >
-          {taskTitleText(task)}
-        </span>
-      ) : (
-        <Link
-          to="/$slug/tasks/$id"
-          params={{ slug, id: task.id }}
-          draggable={false}
-          data-testid="task-card-title"
-          className={`${showUtilityStrip ? (isCompact ? 'mt-1 ' : 'mt-1.5 ') : ''}block w-full break-words rounded text-sm leading-snug font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none`}
-        >
-          {taskTitleText(task)}
-        </Link>
-      )}
+      <InlineTitleEditor
+        slug={slug}
+        projectId={projectId}
+        task={task}
+        canEdit={canEdit}
+        variant="card"
+        pendingCreate={pendingCreate}
+        editing={editingTitle}
+        onEditingChange={setEditingTitle}
+        returnFocusRef={renameBtnRef}
+        onTitleSaved={onTitleSaved}
+        linkClassName={`${showUtilityStrip ? (isCompact ? 'mt-1 ' : 'mt-1.5 ') : ''}block w-full break-words rounded text-sm leading-snug font-medium ${pendingCreate ? 'text-foreground/80' : 'text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'}`}
+      />
 
       <div className={isCompact ? 'mt-2.5 md:mt-1.5' : 'mt-2.5'}>
         <TaskMetaBadges
           task={task}
           projectId={projectId}
           seats={seats}
+          customColumns={customColumns}
           milestones={milestones}
           customFields={customFields}
           displayPrefs={displayPrefs}
           pointsEnabled={pointsEnabled}
           cyclesEnabled={cyclesEnabled}
           githubEnabled={githubEnabled}
+          includeCancelled={includeCancelled}
           cycleName={cycleName}
           parentTitle={parentTitle}
           canEdit={canEdit}
           hideEmptyMetaUntilHover
+          onMoveStatus={onMoveStatus}
+          onMoveColumn={onMoveColumn}
           onSetTaskPoints={onSetTaskPoints}
         />
       </div>
@@ -1825,6 +1873,7 @@ export function ProjectBoardView({
   onColumnMoveHandled,
   onToggleTaskSelect,
   onSetTaskPoints,
+  onTitleSaved,
   onMoveStatus,
   onMoveColumn,
   onReorderTask,
@@ -1866,6 +1915,7 @@ export function ProjectBoardView({
   onColumnMoveHandled?: (() => void) | undefined;
   onToggleTaskSelect?: ((taskId: string, opts: { shiftKey: boolean; orderedIds: readonly string[] }) => void) | undefined;
   onSetTaskPoints?: ((taskId: string, storyPoints: number | null) => void) | undefined;
+  onTitleSaved?: ((taskId: string, title: string) => void) | undefined;
   onMoveStatus: (taskId: string, nextStatus: TaskStatus, placement?: TaskPlacement) => void;
   onMoveColumn?: ((taskId: string, column: ProjectColumn, placement?: TaskPlacement) => void) | undefined;
   onReorderTask?: (taskId: string, placement: TaskPlacement) => void;
@@ -2527,6 +2577,7 @@ export function ProjectBoardView({
                     customFields={activeCustomFields}
                     displayPrefs={displayPrefs}
                     canEdit={canEdit}
+                    includeCancelled={includeCancelled}
                     pointsEnabled={pointsEnabled}
                     cyclesEnabled={cyclesEnabled}
                     githubEnabled={githubEnabled}
@@ -2557,6 +2608,7 @@ export function ProjectBoardView({
                     onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
                     onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
                     onSetTaskPoints={onSetTaskPoints}
+                    onTitleSaved={onTitleSaved}
                     onQuickVy={onQuickVyTask}
                     onEdit={onEditTask}
                     onRemove={setConfirmRemove}
@@ -2671,6 +2723,7 @@ export function ProjectBoardView({
             task={task}
             customColumns={customColumns}
             canEdit={canEdit}
+            includeCancelled={includeCancelled}
             onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
             onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
           />
@@ -2679,19 +2732,14 @@ export function ProjectBoardView({
               {task.taskKey}
             </Badge>
           )}
-          {pendingCreate ? (
-            <span className="min-w-0 truncate rounded text-sm font-medium text-foreground/80">
-              {taskTitleText(task)}
-            </span>
-          ) : (
-            <Link
-              to="/$slug/tasks/$id"
-              params={{ slug, id: task.id }}
-              className="inline-flex min-h-11 min-w-0 items-center rounded text-sm font-medium text-foreground hover:text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none md:min-h-6"
-            >
-              <span className="truncate">{taskTitleText(task)}</span>
-            </Link>
-          )}
+          <ListRowTitleCell
+            slug={slug}
+            projectId={projectId}
+            task={task}
+            canEdit={canEdit}
+            pendingCreate={pendingCreate}
+            onTitleSaved={onTitleSaved}
+          />
         </div>
 
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-sm:w-full max-sm:justify-between">
@@ -3199,6 +3247,7 @@ export function ProjectBoardView({
                                           customFields={activeCustomFields}
                                           displayPrefs={displayPrefs}
                                           canEdit={canEdit}
+                                          includeCancelled={includeCancelled}
                                           pointsEnabled={pointsEnabled}
                                           cyclesEnabled={cyclesEnabled}
                                           githubEnabled={githubEnabled}
@@ -3229,6 +3278,7 @@ export function ProjectBoardView({
                                           onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
                                           onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
                                           onSetTaskPoints={onSetTaskPoints}
+                                          onTitleSaved={onTitleSaved}
                                           onQuickVy={onQuickVyTask}
                                           onEdit={onEditTask}
                                           onRemove={setConfirmRemove}
@@ -3587,6 +3637,7 @@ export function ProjectBoardView({
                           customFields={activeCustomFields}
                           displayPrefs={displayPrefs}
                           canEdit={canEdit}
+                          includeCancelled={includeCancelled}
                           pointsEnabled={pointsEnabled}
                           cyclesEnabled={cyclesEnabled}
                           githubEnabled={githubEnabled}
@@ -3647,6 +3698,7 @@ export function ProjectBoardView({
                           onMoveStatus={(taskId, nextStatus) => requestMoveStatus(taskId, nextStatus)}
                           onMoveColumn={onMoveColumn ? (taskId, col) => requestMoveColumn(taskId, col) : undefined}
                           onSetTaskPoints={onSetTaskPoints}
+                          onTitleSaved={onTitleSaved}
                           onQuickVy={onQuickVyTask}
                           onEdit={onEditTask}
                           onRemove={setConfirmRemove}

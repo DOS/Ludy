@@ -11,15 +11,26 @@ import { cn } from '@ludy/ui/lib/utils';
 import { NO_FORM } from './date-input.tsx';
 import { formatTimeValue, parseTimeText, typedValue } from '../lib/date-input.ts';
 
-type Passed = Pick<ComponentProps<'input'>, 'id' | 'required' | 'disabled' | 'readOnly' | 'autoFocus' | 'aria-label' | 'aria-labelledby' | 'aria-describedby'>;
+type Passed = Pick<ComponentProps<'input'>, 'id' | 'required' | 'disabled' | 'readOnly' | 'autoFocus' | 'aria-label' | 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'>;
 
 export function TimeInput({
   value,
   onChange,
   className,
   inputClassName,
+  keepInvalidOnBlur = false,
+  onInvalidChange,
+  'aria-invalid': invalid,
   ...props
-}: Passed & { value: string; onChange: (value: string) => void; className?: string; inputClassName?: string }) {
+}: Passed & {
+  value: string;
+  onChange: (value: string) => void;
+  className?: string;
+  inputClassName?: string;
+  keepInvalidOnBlur?: boolean;
+  onInvalidChange?: (invalid: boolean) => void;
+  'data-testid'?: string | undefined;
+}) {
   const t = useTranslations('common');
   const [text, setText] = useState(() => formatTimeValue(value));
   const picker = useRef<HTMLInputElement>(null);
@@ -29,10 +40,14 @@ export function TimeInput({
     setText((current) => (parseTimeText(current) === formatTimeValue(value) ? current : formatTimeValue(value)));
   }, [value]);
   const partial = text.trim() !== '' && parseTimeText(text) === null;
-  // A half-typed or impossible time blocks the form's submit, which would otherwise send the last valid value.
   useEffect(() => {
-    field.current?.setCustomValidity(partial ? t('invalidTime') : '');
-  }, [partial, t]);
+    onInvalidChange?.(partial);
+  }, [partial, onInvalidChange]);
+  // A half-typed or impossible time blocks the form's submit, which would otherwise send the last valid value.
+  // When keepInvalidOnBlur is true, the caller renders inline validation and blocks submit itself.
+  useEffect(() => {
+    field.current?.setCustomValidity(keepInvalidOnBlur ? '' : partial ? t('invalidTime') : '');
+  }, [keepInvalidOnBlur, partial, t]);
   const locked = props.disabled || props.readOnly;
 
   return (
@@ -44,7 +59,7 @@ export function TimeInput({
         inputMode="numeric"
         autoComplete="off"
         placeholder={t('timePlaceholder')}
-        aria-invalid={partial || undefined}
+        aria-invalid={partial || invalid === true || invalid === 'true' || undefined}
         className={cn('w-full pr-11 tabular-nums md:pr-9', inputClassName)}
         value={text}
         onChange={(e) => {
@@ -53,7 +68,9 @@ export function TimeInput({
           if (next !== null) onChange(next);
         }}
         // The last value back over a half-typed time; a whole one as HH:mm.
-        onBlur={() => setText(formatTimeValue(value))}
+        onBlur={() => {
+          if (!keepInvalidOnBlur || !partial) setText(formatTimeValue(value));
+        }}
       />
       {/* The browser's picker, laid over the button so its popover opens there: never focused or read on its own. */}
       <input

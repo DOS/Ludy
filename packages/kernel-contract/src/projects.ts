@@ -3282,6 +3282,7 @@ export const zProjectTaskAttachment = z.object({
   sizeBytes: z.number().int().positive().max(PROJECT_TASK_ATTACHMENT_MAX_BYTES),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   portalCurated: z.boolean().optional(),
+  commentId: zId.nullable().optional(),
   createdAt: z.string(),
 });
 export type ProjectTaskAttachment = z.infer<typeof zProjectTaskAttachment>;

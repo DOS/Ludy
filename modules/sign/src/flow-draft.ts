@@ -54,6 +54,7 @@ import {
   assertSignSourceFileConfidentiality,
   assertValidEnvelopeExpiry,
   getContextEsignQuota,
+  parseDetectedTags,
   parseFieldCondition,
   parseFieldFormula,
   parseFieldOptions,
@@ -374,12 +375,17 @@ export function buildDeterministicSignFlowDraftPayload(
     );
   }
 
-  // Price precedence: (1) explicit quote, (2) explicit deal, (3) inferred quote from source envelope.
+  // Price precedence: (1) explicit quote, (2) explicit deal, (3) inferred quote from source envelope
+  // (only when sourceKind was not explicitly set and no other source kind was selected).
   // Always pair currency with whichever record supplied the amount.
   const quoteVal = formatDecimalAmountSafe(facts.quoteTotal);
   const dealVal = formatDecimalAmountSafe(facts.dealAmount);
   const quoteIsExplicit =
-    facts.quoteIsExplicit ?? Boolean(payload.quoteId || (payload.sourceKind === 'crm_quote' && payload.sourceId));
+    effectiveSourceKind === 'crm_quote'
+      ? (facts.quoteIsExplicit ?? Boolean(payload.quoteId || payload.sourceId))
+      : false;
+  const allowInferredQuote =
+    payload.sourceKind === undefined && effectiveSourceKind === 'standalone';
   let contractValue: string | null = null;
   let currencyRaw: string | null = null;
   if (quoteIsExplicit && quoteVal !== null) {
@@ -388,7 +394,7 @@ export function buildDeterministicSignFlowDraftPayload(
   } else if (dealVal !== null) {
     contractValue = dealVal;
     currencyRaw = facts.dealCurrency ?? null;
-  } else if (quoteVal !== null) {
+  } else if (allowInferredQuote && quoteVal !== null) {
     contractValue = quoteVal;
     currencyRaw = facts.quoteCurrency ?? null;
   }
@@ -514,6 +520,9 @@ export function buildDeterministicSignFlowDraftPayload(
         );
       }
       recipients = matched;
+    } else if (payload.templateId && facts.templateRoles && facts.templateRoles.length === 0) {
+      // Zero-role template: keep recipients empty instead of inventing positional role keys (e.g. r1).
+      recipients = [];
     } else {
       // Non-template renewal: keep stored keys, invent collision-free keys only for null keys.
       const usedKeys = new Set<string>();
@@ -549,7 +558,7 @@ export function buildDeterministicSignFlowDraftPayload(
     const openRoles = (facts.templateRoles ?? []).filter(
       (r) => r.signerRole !== 'cc' && r.fixedUserId === null,
     );
-    if (facts.templateRoles && facts.templateRoles.length > 0 && openRoles.length !== 1) {
+    if (facts.templateRoles && openRoles.length !== 1) {
       if (openRoles.length > 1) {
         throw new DomainError(
           'SIGN_RECIPIENT_MAPPING_AMBIGUOUS',
@@ -557,6 +566,8 @@ export function buildDeterministicSignFlowDraftPayload(
           'Template has multiple open signer roles; specify recipients explicitly',
         );
       }
+      // Zero-role templates and templates with no open non-CC role keep recipients empty
+      // rather than synthesizing an invalid 'r1' roleKey.
       recipients = [];
     } else {
       const targetRole = openRoles[0];
@@ -653,6 +664,28 @@ interface ResolvedTemplateRole {
   readonly deliveryMode: 'email' | 'link';
   readonly requireEmailOtp: boolean;
   readonly userId: string | null;
+}
+
+// Indexes non-CC recipients by normalized email, excluding any email shared by
+// multiple non-CC recipients so fallback lookup never binds an ambiguous signer.
+export function buildUnambiguousSignerEmailMap(
+  recipients: readonly SignFlowDraftRecipient[],
+): Map<string, SignFlowDraftRecipient> {
+  const byEmail = new Map<string, SignFlowDraftRecipient>();
+  const ambiguous = new Set<string>();
+  for (const r of recipients) {
+    if (r.signerRole === 'cc') continue;
+    const email = r.email ? r.email.trim().toLowerCase() : '';
+    if (!email) continue;
+    if (ambiguous.has(email)) continue;
+    if (byEmail.has(email)) {
+      byEmail.delete(email);
+      ambiguous.add(email);
+      continue;
+    }
+    byEmail.set(email, r);
+  }
+  return byEmail;
 }
 
 // Mirrors sign.template.instantiate role resolution: keeps fixed_user_id member bindings,
@@ -1378,6 +1411,7 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
           'source_docx_generation',
           'source_docx_sha256',
           'merge_variables_json',
+          'detected_tags_json',
           'inspect_status',
         ])
         .where('org_id', '=', ctx.orgId)
@@ -1402,6 +1436,7 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
                 source_docx_generation: tpl.source_docx_generation,
                 source_docx_sha256: tpl.source_docx_sha256,
                 merge_variables_json: tpl.merge_variables_json,
+                detected_tags_json: tpl.detected_tags_json,
                 inspect_status: tpl.inspect_status,
               },
             ];
@@ -1441,6 +1476,7 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
 
       const docSpecs = docs.map((d) => {
         const docVars = parseMergeVars(d.merge_variables_json);
+        const detectedTags = parseDetectedTags(d.detected_tags_json, null);
         const needsDocxMerge = Boolean(
           d.source_docx_file_id &&
             d.source_docx_storage_key &&
@@ -1448,7 +1484,7 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
             d.source_docx_sha256 &&
             (docVars.length > 0 || (docs.length === 1 && mergeEntries.length > 0)),
         );
-        return { ...d, needsDocxMerge };
+        return { ...d, detectedTags, needsDocxMerge };
       });
       const anyNeedsDocxMerge = docSpecs.some((d) => d.needsDocxMerge);
 
@@ -1691,6 +1727,10 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
         await ctx.trx.insertInto('ludy_sign.field').values(fieldsToInsert).execute();
       }
 
+      const preMergeDetectedTagsByDoc = Object.fromEntries(
+        docSpecs.map((d) => [String(d.doc_index), d.detectedTags]),
+      );
+
       await appendSigningEvent(ctx.trx, {
         orgId: ctx.orgId,
         envelopeId: env.id,
@@ -1705,6 +1745,8 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
           ...(sourceId ? { sourceId } : {}),
           templateId: tpl.id,
           documentCount: docSpecs.length,
+          preMergeDetectedTagsByDoc,
+          ...(docSpecs.length === 1 ? { preMergeDetectedTags: docSpecs[0]!.detectedTags } : {}),
           ...(parentEnvelopeId ? { parentEnvelopeId, relationshipKind } : {}),
           ...(anyNeedsDocxMerge
             ? { pendingDocxMerge: true, pendingDocxMergeDocIds, pendingDocxMergeDocs }
@@ -1848,12 +1890,10 @@ export const signEnvelopeDraftCreateApproved = defineCommand({
           const emailByUid = new Map(
             profileRows.map((pr) => [pr.user_id, pr.email ? pr.email.trim().toLowerCase() : null]),
           );
-          const recByKey = new Map(p.recipients.map((r) => [r.roleKey, r]));
-          const recByEmail = new Map(
-            p.recipients
-              .filter((r) => Boolean(r.email))
-              .map((r) => [r.email!.trim().toLowerCase(), r]),
+          const recByKey = new Map(
+            p.recipients.filter((r) => r.signerRole !== 'cc').map((r) => [r.roleKey, r]),
           );
+          const recByEmail = buildUnambiguousSignerEmailMap(p.recipients);
           for (const s of srcSigners) {
             if (s.signer_role === 'cc' || !s.user_id) continue;
             const memberEmail = emailByUid.get(s.user_id) ?? null;

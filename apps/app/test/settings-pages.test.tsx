@@ -217,18 +217,27 @@ describe('which cards each tab of Settings holds', () => {
     }
   });
 
-  it('Tài khoản của tôi: the security cards, open, and the notification preferences, closed until the address names one of them', () => {
+  it('Tài khoản của tôi: the security cards, open, devices and notification preferences, closed until the address names one of them', () => {
     const html = render('SettingsSecurityPage');
     expect(sections(html)).toEqual([
       { id: 'security', open: true },
+      { id: 'devices', open: false },
       { id: 'notifications', open: false },
     ]);
     expect(cardsOf(html)).not.toContain('notification-preferences');
+    loc.hash = '#meeting-platforms';
+    try {
+      const devicesNamed = render('SettingsSecurityPage');
+      expect(sections(devicesNamed).map((s) => s.open), '#meeting-platforms').toEqual([false, true, false]);
+      expect(cardsOf(devicesNamed)).toEqual(['meeting-platforms', 'extension-devices', 'org-extension-devices']);
+    } finally {
+      loc.hash = '';
+    }
     for (const hash of ['#notification-settings', '#daily-brief-mail']) {
       loc.hash = hash;
       try {
         const named = render('SettingsSecurityPage');
-        expect(sections(named).map((s) => s.open), hash).toEqual([false, true]);
+        expect(sections(named).map((s) => s.open), hash).toEqual([false, false, true]);
         expect(cardsOf(named).at(-1), hash).toBe('notification-preferences');
       } finally {
         loc.hash = '';
@@ -270,9 +279,15 @@ describe('which cards each tab of Settings holds', () => {
     }
   });
 
-  it('Bảo mật tài khoản: the person\'s own second factor and devices, and the team\'s devices for an admin', () => {
-    expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices', 'org-extension-devices']);
-    expect(cardsOf(render('SettingsSecurityPage', 'member'))).toEqual(['two-factor', 'my-sessions', 'meeting-platforms', 'extension-devices']);
+  it('Bảo mật tài khoản: the person\'s own second factor and sessions open, and devices in their collapsible section', () => {
+    expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions']);
+    loc.hash = '#meeting-platforms';
+    try {
+      expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['meeting-platforms', 'extension-devices', 'org-extension-devices']);
+      expect(cardsOf(render('SettingsSecurityPage', 'member'))).toEqual(['meeting-platforms', 'extension-devices']);
+    } finally {
+      loc.hash = '';
+    }
   });
 
   it('Dữ liệu và xóa tổ chức: the owner deletes the org, others are told who can', () => {
@@ -296,7 +311,13 @@ describe('which cards each tab of Settings holds', () => {
       expect(cardsOf(render('SettingsSalesPage'))).toEqual(['working-hours']);
       expect(cardsOf(render('SettingsOrgPage'))).toEqual([]);
       // The connected devices are not tied to an app: Ludy Desktop is a general client (ADR-0055 slice 2, #4515), so they stay while Meetings is off.
-      expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions', 'extension-devices', 'org-extension-devices']);
+      expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['two-factor', 'my-sessions']);
+      loc.hash = '#meeting-platforms';
+      try {
+        expect(cardsOf(render('SettingsSecurityPage'))).toEqual(['extension-devices', 'org-extension-devices']);
+      } finally {
+        loc.hash = '';
+      }
       expect(cardsOf(render('SettingsConnectionsPage'))).toEqual([]);
     } finally {
       modules.current = ['kernel', 'finance', 'social', 'crm', 'meetings'];

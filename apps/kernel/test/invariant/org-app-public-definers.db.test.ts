@@ -111,18 +111,7 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
   // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_public_embed_origins and help_center_public_inquiry_submit graduated to CHECKED below.
   // #13453 (Social external REST API v1, graduated from Step 0 #13462): all 8 ludy_social.api_key_* edge definers graduated to CHECKED below.
-  // #13812 (Step 0): public capability-gated outbound attachment lookup for web_chat widget, mirroring web_chat_messages_poll; Step 1 graduates to CHECKED.
-  {
-    fn: 'ludy_kernel.web_chat_attachment_get(text,text,uuid)',
-    app: 'social',
-    mode: 'direct',
-    entitlement: 'public_page_gate',
-    callerFile: 'web-chat-http.ts',
-    secdef: true,
-    appExecutable: true,
-    reason: '#13812 (Step 0: public capability-gated outbound attachment lookup for web_chat widget, mirroring web_chat_messages_poll)',
-    expires: '2027-07-31',
-  },
+  // #13812 (graduated from Step 0 #13839): ludy_kernel.web_chat_attachment_get(text,text,uuid) graduated to CHECKED above.
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -212,7 +201,7 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   // #13414 (Ludy Mail Slice 1, graduated from Step 0 #13404, ADR-0071): all 4 ludy_mail.* sealed-context definers graduated to EXEMPT below.
   // #13531 (Vy Routines Slice 2, graduated from Step 0 #13535, Refs #13366): all 4 ludy_kernel.{coworker_company_grant_readiness,vy_routine_has_ledger_proposal,vy_routine_run_has_ledger_proposal,vy_routine_run_settle_proposal} sealed-context definers graduated to EXEMPT below.
   // #13551 (Ludy Mail Phase 2 Slice 5b, graduated from Step 0b #13495): hosted_dkim_key_put, hosted_dkim_key_drop, and hosted_domain_held_elsewhere graduated to EXEMPT below.
-  // #13588 (Vy Workspace v2 Slice 4 Step 1, graduated from Step 0b #13608 / main Step 0 #13620): personal_data_redact_vy_channels and personal_data_count_vy_channels graduated to EXEMPT below.
+  // #13588 (Vy Workspace v2 Slice 4 Step 1, graduated from Step 0b #13608): personal_data_redact_vy_channels and personal_data_count_vy_channels graduated to EXEMPT below.
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): all 7 ludy_meetings sealed-context summary email preview definers graduated to EXEMPT below.
   // #13678 (graduated from Step 0 #13688): ludy_kernel.channel_hub_grant_active_user_ids(uuid[]) graduated to EXEMPT below.
   [
@@ -220,44 +209,8 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'sealed-context definer (requires ctx_org_id matching p_org_id, fails closed returning true on NULL or mismatched org context); returns boolean only for whether a file or storage_key belongs to an hr_contract, meeting_minutes, or private retained envelope (no metadata leaked), only reachable from sign.flow.propose_draft and sign.envelope_draft.create_approved after Runtime enforces MODULE_OFF and entitlement (#13747)',
     { reason: '#13747 (Step 0 pre-register ludy_sign.is_confidential_flow_file before PR #13760)', expires: '2027-07-31' },
   ],
-  // #13753 (Wave 37-3 Step 0b): 4 PDPL-safe read-only HR definers for company-grant MCP tools and Vy Routines hr_operations_pulse; Step 1 PR #13765 graduates to EXEMPT below.
-  [
-    'ludy_hr.mcp_pending_approvals_counts(uuid,uuid)',
-    'sealed-context read-only definer returning integer pending approval counts only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL on profile-change and employment-letter requests); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, contact PII, or exact dates (#13753)',
-    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP pending approvals count reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_hr.mcp_lifecycle_alerts(uuid,uuid,date,integer)',
-    'sealed-context read-only definer returning ephemeral masked aliases (E1..En), alert kinds, and day buckets only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, or exact dates (#13753)',
-    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP lifecycle alerts reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_hr.mcp_journey_gaps(uuid,uuid,date,text)',
-    'sealed-context read-only definer returning aggregate integer missing-step counts grouped by milestone and owner role only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, j.is_sensitive = false, exit pre-disclosure gate j.journey_kind <> exit OR e.ended_on IS NOT NULL, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, aliases, salaries, or exact dates (#13753)',
-    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP journey gaps reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_hr.vy_routine_hr_pulse_counts(uuid,uuid[],date)',
-    'sealed-context read-only definer returning aggregate integer HR pulse counts only for Vy Routines hr_operations_pulse (enforces ctx_verified org match, legal_entity_id array scope, and either owner/admin member_vy or system worker context; excludes erased employees, sensitive journey items, and undisclosed exit items); reachable only after TS MODULE_OFF/apps_off check; zero names, UUIDs, salaries, or exact dates (#13753)',
-    { reason: '#13753 (Wave 37-3 Step 0b: Vy Routines HR operations pulse count reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
-  ],
-  // #13812 (Step 0b): sealed-context outbound reply attachment staging/attach helpers executable by ludy_tenant (inherited by ludy_app);
-  // Step 1 graduates these to EXEMPT.
-  [
-    'ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, and ludy_kernel.conversation_access(kind, channel_connection_id, true)); promotes only the caller own unexpired unclaimed staging rows for the same org/conversation/channel into immutable conversation_attachment and appends one id per UPDATE while keeping raw writes on conversation_outbound_staging revoked from ludy_tenant (#13812)',
-    { reason: '#13812 (Step 0b pre-register conversation_outbound_attachment_attach before Step 1 PR)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), advisory-locked per-user-conversation pending cap <= 20, storage_key prefix match, and strict MIME/size checks); inserts a staged outbound attachment row while keeping raw INSERT on conversation_outbound_staging revoked from ludy_tenant (#13812)',
-    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_insert before Step 1 PR)', expires: '2027-07-31' },
-  ],
-  [
-    'ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)',
-    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), uploaded_by = ctx_user_id, and claimed_message_id IS NULL); deletes an unclaimed staged outbound attachment row (triggering blob doom) while keeping raw DELETE on conversation_outbound_staging revoked from ludy_tenant (#13812)',
-    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_delete before Step 1 PR)', expires: '2027-07-31' },
-  ],
+  // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
+  // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
@@ -505,6 +458,8 @@ const CHECKED: ReadonlyArray<CheckedDefiner> = [
   { fn: 'ludy_kernel.web_chat_message_enqueue(text,text,text,text,text,text,text)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_kernel.web_chat_messages_poll(text,text,bigint)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
   { fn: 'ludy_kernel.web_chat_session_mark_read(text,text,bigint)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
+  // #13812 (graduated from Step 0 #13839): capability-gated outbound attachment lookup for web_chat widget.
+  { fn: 'ludy_kernel.web_chat_attachment_get(text,text,uuid)', app: 'social', mode: 'direct', entitlement: 'public_page_gate', callerFile: 'web-chat-http.ts', secdef: true, appExecutable: true },
 ];
 
 // Every SECURITY DEFINER in ludy_* schemas executable by ludy_app that is not a public/webhook org-lookup definer.
@@ -633,6 +588,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.lock_active_department_manager(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.lock_shift_employee_active(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.manager_headcount_budget_slots(uuid,integer)', 'sealed-context definer (requires ctx_org_id, ctx_user_id, ctx_le_scope, and owner/admin or active L1 department/branch manager scope); only reachable after Runtime enforces MODULE_OFF and entitlement, and returns strictly non-monetary headcount slot columns with zero VND fields (#11135)'],
+  ['ludy_hr.mcp_journey_gaps(uuid,uuid,date,text)', 'sealed-context read-only definer returning aggregate integer missing-step counts grouped by milestone and owner role only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, j.is_sensitive = false, exit pre-disclosure gate j.journey_kind <> exit OR e.ended_on IS NOT NULL, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, aliases, salaries, or exact dates (#13753, graduated from Step 0b #13771)'],
+  ['ludy_hr.mcp_lifecycle_alerts(uuid,uuid,date,integer)', 'sealed-context read-only definer returning ephemeral masked aliases (E1..En), alert kinds, and day buckets only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, or exact dates (#13753, graduated from Step 0b #13771)'],
+  ['ludy_hr.mcp_pending_approvals_counts(uuid,uuid)', 'sealed-context read-only definer returning integer pending approval counts only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL on profile-change and employment-letter requests); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, contact PII, or exact dates (#13753, graduated from Step 0b #13771)'],
   ['ludy_hr.okr_department_owner_allowed(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.okr_employee_in_department(uuid,uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.okr_employee_is_erased(uuid,uuid)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
@@ -664,6 +622,7 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_hr.verify_attendance_geofence(uuid,uuid,text,double precision,double precision,text,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.verify_attendance_qr(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and entitlement (or runsWhenOff keeping duty)'],
   ['ludy_hr.verify_rotating_attendance_qr(uuid,uuid,text)', 'sealed-context definer (requires ctx_org_id/ctx_user_id); only reachable after Runtime enforces MODULE_OFF and HR entitlement; verifies lqr1.* rotating QR token in +/-1 window via pg_catalog-only HMAC without exposing branch_qr_secret (#10094)'],
+  ['ludy_hr.vy_routine_hr_pulse_counts(uuid,uuid[],date)', 'sealed-context read-only definer returning aggregate integer HR pulse counts only for Vy Routines hr_operations_pulse (enforces ctx_verified org match, legal_entity_id array scope, and either owner/admin member_vy or system worker context; excludes erased employees on profile-change, employment-letter, lifecycle employment, and journey-item counts, sensitive journey items, and undisclosed exit items); reachable only after TS MODULE_OFF/apps_off check; zero names, UUIDs, salaries, or exact dates (#13753, graduated from Step 0b #13771)'],
   ['ludy_kernel.agent_member_of(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.allocate_number(uuid,text,date,text,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.approval_eligible_now(uuid,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
@@ -697,6 +656,9 @@ const EXEMPT: ReadonlyArray<readonly [string, string]> = [
   ['ludy_kernel.conversation_identity_hash(text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.conversation_inbound_enqueue(text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.conversation_inbound_enqueue_seen(text,bytea,text[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
+  ['ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; requires ctx_org_id, ctx_actor_type = user, ctx_user_id, and conversation_access(..., true); promotes caller own unexpired unclaimed staging rows, #13812)'],
+  ['ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; requires ctx_org_id, ctx_actor_type = user, ctx_user_id, conversation_access(..., true), and uploaded_by = ctx_user_id, #13812)'],
+  ['ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053; requires ctx_org_id, ctx_actor_type = user, ctx_user_id, conversation_access(..., true), storage_key prefix match, and advisory-locked pending cap <= 20, #13812)'],
   ['ludy_kernel.create_or_replay_org(uuid,text,text,text)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.credential_drop(uuid)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],
   ['ludy_kernel.credential_put(uuid,text,bytea)', 'ludy_kernel core platform/auth/context/tenancy definer (kernel is always effective per ADR-0053)'],

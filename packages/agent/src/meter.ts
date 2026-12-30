@@ -153,6 +153,8 @@ export const AI_FEATURES = {
   'finance.owner_tax_brief': 'finance',
   // Ly coworker's optional zero-PII advisory note accompanying the 5-line Vietnamese CFO Flash Report draft (#13401): reads strictly PII-free booleans, risk band, and missing-source flags (zero raw VND amounts, party names, or tax codes), rejects digits/currency/URLs/HTML/promises, <= 280 chars, falls back deterministically when AI is off, never writes to DB.
   'finance.cfo_flash_report': 'finance',
+  // Ly coworker's metered grounded AI prose helper for the monthly tax-to-GL variance explanation memo (Wave 39-3, #13831): masks outbound PII while preserving amounts/%, verifies every numeric token against server-computed facts, rejects HTML/links/promises, and falls back deterministically when AI is off.
+  'finance.variance_memo_draft': 'finance',
   // Ly coworker's metered PII-free Supplier Risk & 5M Split-Invoice executive summary (Wave 7A-1A, #10814): reads strictly aggregate finding counts and total VAT/CIT exposure VND only (zero vendor names, zero MSTs, zero raw descriptions), falls back deterministically when AI is off or capped, never writes to DB.
   'finance.supplier_risk_summary': 'finance',
   // Ly coworker's metered PII-free CIT Expense Evidence Checklist executive summary (Wave 8A-1, #11093): reads strictly aggregate counts by category/status and total CIT exposure VND only (zero vendor names, zero MSTs, zero invoice numbers, zero UUIDs), falls back deterministically when AI is off or capped, never writes to DB.

@@ -46,6 +46,7 @@ import { EmailSequencesPanel } from '../components/email-sequences-panel.tsx';
 import { JourneyBuilderPanel } from '../components/marketing/journey-builder.tsx';
 import { EmailSignupFormsPanel } from '../components/email-signup-forms-panel.tsx';
 import { EmailSuppressionsCard } from '../components/email-suppressions-card.tsx';
+import type { EmailTemplateSeed } from '../components/email-template-picker.tsx';
 import { EmailTemplatesPanel } from '../components/email-templates-panel.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, Field, PageHeader, TableSkeleton, focusFirstInvalid, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -1481,6 +1482,12 @@ export function EmailPage() {
   const canManage = role === 'owner' || role === 'admin';
   const canUseEmail = role === 'owner' || role === 'admin' || role === 'member';
   const [watchUntil, setWatchUntil] = useState(0);
+  const [pendingCampaignSeed, setPendingCampaignSeed] = useState<(EmailTemplateSeed & { key: string }) | null>(null);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  useEffect(() => {
+    setPendingCampaignSeed(null);
+  }, [slug]);
   const orgDetail = useQuery({
     ...orpc.org.get.queryOptions(),
     enabled: canUseEmail,
@@ -1662,7 +1669,15 @@ export function EmailPage() {
             </TabsList>
           </div>
           <TabsContent value="campaigns" keepMounted>
-            <EmailCampaignsPanel topics={topics} role={memberRole} active={tab === 'campaigns'} orgSlug={slug} localizationPack={orgLocalizationPack} />
+            <EmailCampaignsPanel
+              topics={topics}
+              role={memberRole}
+              active={tab === 'campaigns'}
+              orgSlug={slug}
+              localizationPack={orgLocalizationPack}
+              initialTemplateSeed={pendingCampaignSeed}
+              onTemplateSeedConsumed={() => setPendingCampaignSeed(null)}
+            />
           </TabsContent>
           <TabsContent value="sequences" keepMounted>
             <EmailSequencesPanel topics={topics} role={memberRole} active={tab === 'sequences'} localizationPack={orgLocalizationPack} />
@@ -1704,7 +1719,15 @@ export function EmailPage() {
             {t('managersOnly')}
           </p>
         ) : (
-          <EmailTemplatesPanel localizationPack={orgLocalizationPack} />
+          <EmailTemplatesPanel
+            key={slug ?? 'no-org'}
+            localizationPack={orgLocalizationPack}
+            onCreateCampaignFromTemplate={(seed) => {
+              if (activeSlugRef.current !== slug) return;
+              setPendingCampaignSeed({ ...seed, key: crypto.randomUUID() });
+              setTab('campaigns');
+            }}
+          />
         )
       ) : tab === 'messages' ? (
         !canManage ? (

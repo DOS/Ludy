@@ -409,6 +409,302 @@ SUITE('email campaigns E7 end-to-end (#544)', () => {
     );
     expect(testRes.queuedCount).toBe(1);
     expect(testRes.mailedUserIds).toEqual([adminUser.userId]);
+    expect(testRes.mailedEmails).toEqual([]);
+
+    // External test-send accepts validated emails, deduplicates with members, respects marketing suppression,
+    // rejects invalid/empty/>5 inputs, and leaves real send approval untouched (#13810).
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: [] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: ['not-an-email'] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
+
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        {
+          id: camp.id,
+          memberUserIds: [],
+          emails: ['a@example.test', 'b@example.test', 'c@example.test', 'd@example.test', 'e@example.test', 'f@example.test'],
+        },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow();
+
+    await api.execute(
+      'kernel.mail.suppression.add',
+      { email: 'suppressed-ext@example.test', scope: 'marketing' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+
+    // Topic-unsubscribed contact (without mail_suppression row) must be skipped at both enqueue and render time.
+    const optedOutEmail = 'opted-out-ext@example.test';
+    const optedOutContact = await api.execute<EmailContact>(
+      'email.contact.create',
+      { email: optedOutEmail, name: 'Opted Out', topicIds: [topic.id], consentBasis: 'in_person' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.subscription.change',
+      { contactPointId: optedOutContact.id, topicId: topic.id, action: 'opt_out' },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const unsubTestRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: [optedOutEmail] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(unsubTestRes.queuedCount).toBe(0);
+    expect(unsubTestRes.skippedCount).toBe(1);
+    expect(unsubTestRes.mailedEmails).toEqual([]);
+
+    const unsubRender = await worker.query<{ sendable: boolean; skipReason?: string }>(
+      'email.campaign.render_context',
+      { campaignId: camp.id, testRecipientEmail: optedOutEmail, isExternalTest: true },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(unsubRender.sendable).toBe(false);
+    expect(unsubRender.skipReason).toBe('unsubscribed');
+
+    const extTestRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      {
+        id: camp.id,
+        memberUserIds: [adminUser.userId],
+        emails: ['qa-ext@example.test', 'suppressed-ext@example.test'],
+      },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(extTestRes.queuedCount).toBe(2);
+    expect(extTestRes.skippedCount).toBe(1);
+    expect(extTestRes.mailedUserIds).toEqual([adminUser.userId]);
+    expect(extTestRes.mailedEmails).toEqual(['qa-ext@example.test']);
+
+    const extMailRows = await admin<{ to_address: string; subject: string; stream: string; source: string; payload: string | Record<string, unknown> }>(
+      `SELECT to_address, subject, stream, source, payload
+         FROM ludy_kernel.mail_message
+        WHERE org_id = $1::uuid
+          AND source = 'email.campaign_test_external'
+          AND to_address = 'qa-ext@example.test'`,
+      [owner.orgId],
+    );
+    expect(extMailRows).toHaveLength(1);
+    expect(extMailRows[0]!.subject).toMatch(/^\[TEST\] /);
+    expect(extMailRows[0]!.stream).toBe('marketing');
+    const parsedPayload =
+      typeof extMailRows[0]!.payload === 'string'
+        ? (JSON.parse(extMailRows[0]!.payload) as Record<string, unknown>)
+        : extMailRows[0]!.payload;
+    expect(parsedPayload.campaignRevision).toBe(camp.revision);
+    expect(parsedPayload.contentHash).toBe(camp.contentHash);
+    expect(parsedPayload.isExternalTest).toBe(true);
+    expect(parsedPayload.testReplyTo).toBe(owner.email.toLowerCase());
+
+    const replyToRender = await worker.query<{ sendable: boolean; replyTo: string | null; text: string }>(
+      'email.campaign.render_context',
+      {
+        campaignId: camp.id,
+        testRecipientEmail: 'qa-ext@example.test',
+        isExternalTest: true,
+        testReplyTo: owner.email.toLowerCase(),
+      },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(replyToRender.sendable).toBe(true);
+    expect(replyToRender.replyTo).toBe(owner.email.toLowerCase());
+    expect(replyToRender.text).toMatch(/phản hồi email này|Reply to this email/i);
+
+    // Pinned revision/contentHash refuses stale renders after draft edits.
+    const staleRender = await worker.query<{ sendable: boolean; skipReason?: string }>(
+      'email.campaign.render_context',
+      {
+        campaignId: camp.id,
+        testRecipientEmail: 'qa-ext@example.test',
+        campaignRevision: camp.revision + 1,
+        expectedContentHash: '0'.repeat(64),
+      },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(staleRender.sendable).toBe(false);
+    expect(staleRender.skipReason).toBe('content_changed');
+
+    // Audit log hashes external addresses (never plain PII).
+    const auditRows = await admin<{ detail: Record<string, unknown> | string }>(
+      `SELECT detail
+         FROM ludy_kernel.audit_event
+        WHERE org_id = $1::uuid
+          AND command = 'email.campaign.test_send'
+        ORDER BY occurred_at DESC
+        LIMIT 1`,
+      [owner.orgId],
+    );
+    expect(auditRows).toHaveLength(1);
+    expect(JSON.stringify(auditRows[0]!.detail)).not.toContain('qa-ext@example.test');
+    expect(JSON.stringify(auditRows[0]!.detail)).toContain('externalEmailHashes');
+
+    // Enforce 24h per-address frequency cap (3 marketing mails/24h -> 4th external test is skipped).
+    await api.execute(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: ['qa-ext@example.test'] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    await api.execute(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: ['qa-ext@example.test'] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    const freqCapRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: ['qa-ext@example.test'] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(freqCapRes.queuedCount).toBe(0);
+    expect(freqCapRes.skippedCount).toBe(1);
+    expect(freqCapRes.mailedEmails).toEqual([]);
+
+    // Canonical 24h cap counts old created_at rows when sent_at is recent (delayed queue delivery).
+    const delayedSeedRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: ['delayed-freq@example.test'] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(delayedSeedRes.queuedCount).toBe(1);
+    const delayedSeedRows = await admin<{ id: string; to_hash: string }>(
+      `SELECT id, to_hash
+         FROM ludy_kernel.mail_message
+        WHERE org_id = $1::uuid
+          AND source = 'email.campaign_test_external'
+          AND to_address = 'delayed-freq@example.test'`,
+      [owner.orgId],
+    );
+    expect(delayedSeedRows).toHaveLength(1);
+    const delayedHash = delayedSeedRows[0]!.to_hash;
+    await admin(
+      'DELETE FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid',
+      [owner.orgId, delayedSeedRows[0]!.id],
+    );
+    const delayedFillerIds: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const did = randomUUID();
+      delayedFillerIds.push(did);
+      await admin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, message_id_header, status, created_at)
+         VALUES ($1::uuid, $2::uuid, 'marketing', 'email.campaign_test_external', $3::uuid, 'email.campaign_test', 'delayed-freq@example.test', $4, '[TEST] delayed', $5, 'sending', now() - interval '48 hours')`,
+        [owner.orgId, did, camp.id, delayedHash, `<${did}@example.test>`],
+      );
+      await admin(
+        `UPDATE ludy_kernel.mail_message
+            SET status = 'sent',
+                sent_at = now() - interval '1 hour'
+          WHERE org_id = $1::uuid AND id = $2::uuid`,
+        [owner.orgId, did],
+      );
+    }
+    const delayedFreqCapRes = await api.execute<EmailCampaignTestSendResult>(
+      'email.campaign.test_send',
+      { id: camp.id, memberUserIds: [], emails: ['delayed-freq@example.test'] },
+      { actor: asUser(owner.userId), orgId: owner.orgId },
+    );
+    expect(delayedFreqCapRes.queuedCount).toBe(0);
+    expect(delayedFreqCapRes.skippedCount).toBe(1);
+    expect(delayedFreqCapRes.mailedEmails).toEqual([]);
+    await admin(
+      'DELETE FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = ANY($2::uuid[])',
+      [owner.orgId, delayedFillerIds],
+    );
+
+    // Enforce paused marketing guard on external test sends.
+    const savedPause = await admin<{ guard_paused_at: Date | null }>(
+      'SELECT guard_paused_at FROM ludy_email.marketing_setting WHERE org_id = $1::uuid',
+      [owner.orgId],
+    );
+    await admin(
+      `UPDATE ludy_email.marketing_setting SET guard_paused_at = now(), guard_pause_reason = 'complaint_rate' WHERE org_id = $1::uuid`,
+      [owner.orgId],
+    );
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: ['guard-check@example.test'] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow(/MARKETING_GUARD_PAUSED|guard/);
+    const pausedRender = await worker.query<{ sendable: boolean; skipReason?: string }>(
+      'email.campaign.render_context',
+      { campaignId: camp.id, testRecipientEmail: 'guard-check@example.test', isExternalTest: true },
+      { actor: SYSTEM, orgId: owner.orgId },
+    );
+    expect(pausedRender.sendable).toBe(false);
+    expect(pausedRender.skipReason).toBe('paused');
+    await admin(
+      `UPDATE ludy_email.marketing_setting SET guard_paused_at = $2, guard_pause_reason = NULL WHERE org_id = $1::uuid`,
+      [owner.orgId, savedPause[0]?.guard_paused_at ?? null],
+    );
+
+    // Enforce daily & monthly caps on external test sends.
+    const savedCaps = await admin<{ warmup_daily_cap: number; max_daily_cap: number; monthly_send_cap: number | null }>(
+      'SELECT warmup_daily_cap, max_daily_cap, monthly_send_cap FROM ludy_email.marketing_setting WHERE org_id = $1::uuid',
+      [owner.orgId],
+    );
+    await admin(
+      'UPDATE ludy_email.marketing_setting SET warmup_daily_cap = 1, max_daily_cap = 1 WHERE org_id = $1::uuid',
+      [owner.orgId],
+    );
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: ['cap-day@example.test'] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow(/DAILY_CAP_EXCEEDED|Daily send cap/);
+    await admin(
+      'UPDATE ludy_email.marketing_setting SET warmup_daily_cap = $2, max_daily_cap = $3, monthly_send_cap = 1 WHERE org_id = $1::uuid',
+      [owner.orgId, savedCaps[0]!.warmup_daily_cap, savedCaps[0]!.max_daily_cap],
+    );
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: ['cap-month@example.test'] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow(/MONTHLY_SEND_CAP_EXCEEDED|Monthly send cap/);
+    await admin(
+      'UPDATE ludy_email.marketing_setting SET monthly_send_cap = $2 WHERE org_id = $1::uuid',
+      [owner.orgId, savedCaps[0]!.monthly_send_cap],
+    );
+
+    // Enforce rolling 20/hr org rate limit across test sends.
+    const fillerIds: string[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const fid = randomUUID();
+      fillerIds.push(fid);
+      await admin(
+        `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, source_id, template_key, to_address, to_hash, subject, message_id_header, status)
+         VALUES ($1::uuid, $2::uuid, 'transactional', 'email.campaign_test', $3::uuid, 'email.campaign_test', $4, $5, '[TEST] filler', $6, 'queued')`,
+        [owner.orgId, fid, camp.id, `filler-${i}@example.test`, sha256Hex(`filler-${i}`), `<${fid}@example.test>`],
+      );
+    }
+    await expect(
+      api.execute(
+        'email.campaign.test_send',
+        { id: camp.id, memberUserIds: [], emails: ['rate-limit@example.test'] },
+        { actor: asUser(owner.userId), orgId: owner.orgId },
+      ),
+    ).rejects.toThrow(/TEST_SEND_RATE_LIMITED|hourly limit/);
+    await admin(
+      'DELETE FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = ANY($2::uuid[])',
+      [owner.orgId, fillerIds],
+    );
 
     // A test mail loads a remote image for a person's own draft, and for a draft an AI app wrote shows each image as its description (#6481): no server outside learns when a member opens it.
     const imageBlocks = [

@@ -266,7 +266,7 @@ export type ContactPointTable = Refine<
 // keeps UPDATE only to lock the row (SELECT ... FOR UPDATE), so no column has an update type here.
 // social: an image uploaded for a Social post (#372); import: a spreadsheet for a module's import (#465). Neither is
 // extracted or shown in the Inbox. meeting_audio and meeting_video: encrypted meeting recordings (#2576).
-export const FILE_SOURCES = ['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt', 'hr_evidence'] as const;
+export const FILE_SOURCES = ['upload', 'email', 'social', 'import', 'meeting_audio', 'meeting_video', 'sign_document', 'sign_sealed', 'sign_certificate', 'sign_attachment', 'sign_deposit_qr', 'sign_template_docx', 'agreement', 'expense_receipt', 'hr_evidence', 'user_avatar'] as const;
 type Frozen<T> = ColumnType<SelectType<T>, InsertType<T>, G.NotGranted>;
 export type FileTable = Refine<
   G.KernelFileTable,
@@ -3033,6 +3033,27 @@ export type ConversationAttachmentTable = Refine<
     state: Generated<(typeof ATTACHMENT_STATES)[number]>;
     content_type: (typeof ATTACHMENT_CONTENT_TYPES)[number] | null;
     ai_state: Generated<(typeof ATTACHMENT_AI_STATES)[number]>;
+  }
+>;
+export const OUTBOUND_STAGING_KINDS = ['comment_thread', 'direct', 'email'] as const;
+export const OUTBOUND_STAGING_MEDIA_KINDS = ['image', 'video', 'file'] as const;
+export const OUTBOUND_STAGING_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/3gpp',
+  'application/pdf',
+] as const;
+export type ConversationOutboundStagingTable = Refine<
+  G.KernelConversationOutboundStagingTable,
+  {
+    kind: (typeof OUTBOUND_STAGING_KINDS)[number];
+    media_kind: (typeof OUTBOUND_STAGING_MEDIA_KINDS)[number];
+    content_type: (typeof OUTBOUND_STAGING_CONTENT_TYPES)[number];
   }
 >;
 // Bookings of the public booking page (#1318, #8185, #12388): requested, then awaiting_deposit or confirmed or refused by the worker; expired unpaid holds move to deposit_expired; ended confirmed bookings may be marked no_show.
@@ -6636,6 +6657,20 @@ export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
 export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
 export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system', 'app'] as const;
 export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
+export const MESSENGER_ATTACHMENT_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/zip',
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+] as const;
+export type MessengerAttachmentContentType = (typeof MESSENGER_ATTACHMENT_CONTENT_TYPES)[number];
 
 export type MessengerChannelTable = Refine<
   G.MessengerChannelTable,
@@ -6655,6 +6690,12 @@ export type MessengerMessageTable = Refine<
   {
     sender_kind: Generated<MessengerMessageSenderKind>;
     object_type: MessengerObjectType | null;
+  }
+>;
+export type MessengerMessageAttachmentTable = Refine<
+  G.MessengerMessageAttachmentTable,
+  {
+    content_type: MessengerAttachmentContentType;
   }
 >;
 
@@ -6741,6 +6782,7 @@ type Refined = Tables<{
   'ludy_messenger.channel': MessengerChannelTable;
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
+  'ludy_messenger.message_attachment': MessengerMessageAttachmentTable;
   'ludy_email.audience': EmailAudienceTable;
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
@@ -7132,6 +7174,7 @@ type Refined = Tables<{
   'ludy_kernel.conversation_faq_rule': ConversationFaqRuleTable;
   'ludy_kernel.conversation_faq_suggestion': ConversationFaqSuggestionTable;
   'ludy_kernel.conversation_note': ConversationNoteTable;
+  'ludy_kernel.conversation_outbound_staging': ConversationOutboundStagingTable;
   'ludy_kernel.conversation_routing_cursor': ConversationRoutingCursorTable;
   'ludy_kernel.conversation_routing_rule': ConversationRoutingRuleTable;
   'ludy_kernel.conversation_setting': ConversationSettingTable;

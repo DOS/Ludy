@@ -20,7 +20,7 @@ import {
   type MessengerChannelView,
   type MessengerObjectType,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { messengerManifest } from './manifest.ts';
 import { enqueueMessengerOutgoingWebhookEvent } from './webhooks.ts';
 
@@ -87,6 +87,7 @@ function toChannelView(
   membership: { role: MessengerChannelMemberRole } | undefined,
   unreadCount: number,
   unreadMentionCount = 0,
+  lastReadAt: string | null | undefined = undefined,
 ): MessengerChannelView {
   return {
     id: row.id,
@@ -107,6 +108,7 @@ function toChannelView(
     memberRole: membership ? membership.role : null,
     unreadCount,
     unreadMentionCount,
+    ...(lastReadAt !== undefined ? { lastReadAt } : {}),
   };
 }
 
@@ -132,6 +134,34 @@ function isUniqueViolation(error: unknown, constraint?: string): boolean {
   const e = error as { code?: unknown; constraint?: unknown };
   if (e.code !== '23505') return false;
   return constraint === undefined || e.constraint === constraint;
+}
+
+async function assertUniqueActiveChannelName(
+  ctx: Pick<CommandContext, 'orgId' | 'trx'>,
+  name: string,
+  excludeChannelId?: string,
+): Promise<void> {
+  const normalizedName = name.trim().replace(/\s+/g, ' ').toLowerCase();
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_messenger.channel_name:${ctx.orgId}:${normalizedName}`}, 0))`.execute(
+    ctx.trx,
+  );
+  let dupQ = ctx.trx
+    .selectFrom('ludy_messenger.channel')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('archived_at', 'is', null)
+    .where('kind', 'in', ['public', 'private'])
+    .where('object_type', 'is', null)
+    .where(
+      sql<boolean>`pg_catalog.lower(pg_catalog.btrim(pg_catalog.regexp_replace(name, '[[:space:]]+', ' ', 'g'))) = ${normalizedName}`,
+    );
+  if (excludeChannelId !== undefined) {
+    dupQ = dupQ.where('id', '!=', excludeChannelId);
+  }
+  const duplicate = await dupQ.executeTakeFirst();
+  if (duplicate) {
+    throw new DomainError('CONFLICT', 409, 'Channel name is already in use');
+  }
 }
 
 export const messengerChannelList = defineQuery({
@@ -168,7 +198,7 @@ export const messengerChannelList = defineQuery({
     if (rows.length === 0) return [];
     const channelIds = rows.map((r) => r.id);
 
-    const [memberships, unreadRows] = await Promise.all([
+    const [memberships, unreadRows, cursors] = await Promise.all([
       ctx.trx
         .selectFrom('ludy_messenger.channel_member')
         .select(['channel_id', 'role'])
@@ -203,6 +233,13 @@ export const messengerChannelList = defineQuery({
         )
         .groupBy('m.channel_id')
         .execute(),
+      ctx.trx
+        .selectFrom('ludy_messenger.read_cursor')
+        .select(['channel_id', 'last_read_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('user_id', '=', userId)
+        .where('channel_id', 'in', channelIds)
+        .execute(),
     ]);
 
     const memberByChannel = new Map<string, { role: MessengerChannelMemberRole }>();
@@ -215,6 +252,10 @@ export const messengerChannelList = defineQuery({
       unreadByChannel.set(u.channel_id, u.unread_count);
       unreadMentionByChannel.set(u.channel_id, u.unread_mention_count);
     }
+    const lastReadByChannel = new Map<string, string>();
+    for (const c of cursors) {
+      lastReadByChannel.set(c.channel_id, c.last_read_at.toISOString());
+    }
 
     return rows.map((row) =>
       toChannelView(
@@ -222,6 +263,7 @@ export const messengerChannelList = defineQuery({
         memberByChannel.get(row.id),
         unreadByChannel.get(row.id) ?? 0,
         unreadMentionByChannel.get(row.id) ?? 0,
+        lastReadByChannel.get(row.id) ?? null,
       ),
     );
   },
@@ -287,6 +329,7 @@ export const messengerChannelGet = defineQuery({
       membership ? { role: membership.role } : undefined,
       unread?.n ?? 0,
       unread?.mentions_n ?? 0,
+      cursor ? cursor.last_read_at.toISOString() : null,
     );
   },
 });
@@ -346,24 +389,7 @@ export const messengerChannelCreate = defineCommand({
     }
 
     if (!input.objectType) {
-      const normalizedName = input.name.trim().replace(/\s+/g, ' ').toLowerCase();
-      await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy_messenger.channel_name:${ctx.orgId}:${normalizedName}`}, 0))`.execute(
-        ctx.trx,
-      );
-      const duplicate = await ctx.trx
-        .selectFrom('ludy_messenger.channel')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('archived_at', 'is', null)
-        .where('kind', 'in', ['public', 'private'])
-        .where('object_type', 'is', null)
-        .where(
-          sql<boolean>`pg_catalog.lower(pg_catalog.btrim(pg_catalog.regexp_replace(name, '[[:space:]]+', ' ', 'g'))) = ${normalizedName}`,
-        )
-        .executeTakeFirst();
-      if (duplicate) {
-        throw new DomainError('CONFLICT', 409, 'Channel name is already in use');
-      }
+      await assertUniqueActiveChannelName(ctx, input.name);
     }
 
     // Insert without RETURNING first so private-channel SELECT RLS is evaluated only after creator membership exists.
@@ -488,6 +514,10 @@ export const messengerChannelUpdate = defineCommand({
       throw new DomainError('FORBIDDEN', 403, 'Only channel owners or org admins can update this channel');
     }
 
+    if (input.name !== undefined && existing.archived_at === null && !existing.object_type) {
+      await assertUniqueActiveChannelName(ctx, input.name, existing.id);
+    }
+
     const updated = (await ctx.trx
       .updateTable('ludy_messenger.channel')
       .set({
@@ -548,6 +578,10 @@ export const messengerChannelArchive = defineCommand({
     const isOrgAdmin = ctx.role === 'owner' || ctx.role === 'admin';
     if (membership?.role !== 'owner' && !(existing.kind === 'public' && isOrgAdmin)) {
       throw new DomainError('FORBIDDEN', 403, 'Only channel owners or org admins can archive this channel');
+    }
+
+    if (!input.archived && existing.archived_at !== null && !existing.object_type) {
+      await assertUniqueActiveChannelName(ctx, existing.name, existing.id);
     }
 
     const now = new Date();

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
+  resolveMailReplyRecipients,
   zMailAiCheckStatusInput,
   zMailAiDraftReplyResult,
   zMailAiDraftReplySaveInput,
@@ -1387,6 +1388,7 @@ export const mailAiDraftReply = defineCommand({
         'from_name',
         'to_addresses',
         'cc_addresses',
+        'reply_to_addresses',
         'rfc_message_id',
         'references_ids',
       ])
@@ -1417,44 +1419,19 @@ export const mailAiDraftReply = defineCommand({
       );
     }
 
-    const selfEmail = mailbox.email_address.trim().toLowerCase();
-    const rawTo: Array<{ email: string; name: string | null }> = [];
-    const rawCc: Array<{ email: string; name: string | null }> = [];
-    const seen = new Set<string>([selfEmail]);
+    const replyRecipients = latestVisible
+      ? resolveMailReplyRecipients({
+          direction: latestVisible.direction,
+          from: { email: latestVisible.from_address, name: latestVisible.from_name },
+          to: parseAddressList(latestVisible.to_addresses),
+          cc: parseAddressList(latestVisible.cc_addresses),
+          replyTo: parseAddressList(latestVisible.reply_to_addresses),
+          selfEmail: mailbox.email_address,
+          replyAll: input.replyAll,
+        })
+      : { to: [], cc: [] };
 
-    if (latestVisible) {
-      if (latestVisible.direction === 'inbound') {
-        const sender = latestVisible.from_address.trim().toLowerCase();
-        if (sender && !seen.has(sender)) {
-          seen.add(sender);
-          rawTo.push({ email: sender, name: latestVisible.from_name ?? null });
-        }
-      } else {
-        for (const addr of parseAddressList(latestVisible.to_addresses)) {
-          const email = addr.email.trim().toLowerCase();
-          if (email && !seen.has(email)) {
-            seen.add(email);
-            rawTo.push({ email, name: addr.name ?? null });
-          }
-        }
-      }
-
-      if (input.replyAll) {
-        const extra = [
-          ...parseAddressList(latestVisible.to_addresses),
-          ...parseAddressList(latestVisible.cc_addresses),
-        ];
-        for (const addr of extra) {
-          const email = addr.email.trim().toLowerCase();
-          if (email && !seen.has(email)) {
-            seen.add(email);
-            rawCc.push({ email, name: addr.name ?? null });
-          }
-        }
-      }
-    }
-
-    const recipients = validateAndNormalizeRecipients(rawTo, rawCc, [], false);
+    const recipients = validateAndNormalizeRecipients(replyRecipients.to, replyRecipients.cc, [], false);
     const inReplyTo = sanitizeInboundThreadingHeader(latestVisible?.rfc_message_id);
     const seenRefs = new Set<string>();
     const referencesIds: string[] = [];

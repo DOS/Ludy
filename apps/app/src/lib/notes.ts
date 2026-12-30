@@ -239,9 +239,10 @@ export function tagCounts(notes: ReadonlyArray<{ tags: readonly string[] }>, lim
 }
 
 // Same inline Markdown syntax as lib/markdown.tsx, stripped cleanly when turning a note line into a private to-do (#1676).
+const INLINE_IMAGE_MARKDOWN = /!\[([^\]]*)\]\((?:[^()\s]|\([^()\s]*\))+\)/g;
 export const INLINE_MARKDOWN =
   /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|(?<![\p{L}\p{N}])_([^_]+)_(?![\p{L}\p{N}])|\*(\S(?:[^*]*\S)?)\*/gu;
-const BLOCK_PREFIX = /^\s*(?:#{1,3}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/;
+const BLOCK_PREFIX = /^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/;
 
 function stripWikiLinksLinear(line: string): string {
   if (!line.includes('[[')) return line;
@@ -298,10 +299,12 @@ export function cleanNoteLineText(raw: string): string {
     .split('\n')
     .map((line) =>
       stripEmbedTokensLinear(
-        stripWikiLinksLinear(line.replace(BLOCK_PREFIX, '')).replace(
-          INLINE_MARKDOWN,
-          (_, bold, code, link, _url, under, star) => String(bold ?? code ?? link ?? under ?? star ?? ''),
-        ),
+        stripWikiLinksLinear(line.replace(BLOCK_PREFIX, ''))
+          .replace(INLINE_IMAGE_MARKDOWN, '$1')
+          .replace(
+            INLINE_MARKDOWN,
+            (_, bold, code, link, _url, under, star) => String(bold ?? code ?? link ?? under ?? star ?? ''),
+          ),
       )
         .replace(/\s+/g, ' ')
         .trim(),

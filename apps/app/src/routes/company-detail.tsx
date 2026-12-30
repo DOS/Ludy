@@ -36,6 +36,7 @@ import { LoyaltyTierBadge, PartyLoyaltyCard } from '../components/loyalty-badge.
 import { PartyServicePacksCard } from '../components/party-service-packs-card.tsx';
 import { PartyPriceListCard } from '../components/party-price-list-card.tsx';
 import { EditParty } from '../components/party-edit.tsx';
+import { CrmMergePartySection, CrmPartyDuplicateHints, CrmPartyDuplicatesList } from '../components/crm-party-duplicates.tsx';
 import {
   PartyDetailWorkspace,
   isPartyDetailTab,
@@ -44,6 +45,7 @@ import {
 import { Empty, LoadError, ScreenTitle } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 
 const COMPANY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -155,8 +157,10 @@ export function CompanyDetailPage() {
   }
 
   const org = useQuery(orpc.org.get.queryOptions());
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
   const canEdit = org.data?.role === 'owner' || org.data?.role === 'admin' || org.data?.role === 'member';
   const canManage = org.data?.role === 'owner' || org.data?.role === 'admin';
+  const canManageParty = orgMatchesSlug && canManage;
   const stages = useQuery({ ...orpc.crm.pipeline.stages.queryOptions({ input: {} }), enabled: canEdit });
 
   const companyQuery = useQuery({
@@ -270,6 +274,16 @@ export function CompanyDetailPage() {
 
   const trimmedWebsite = company.website?.trim() ?? '';
   const safeWebsite = trimmedWebsite !== '' && isSafePartyWebsiteUrl(trimmedWebsite);
+  const handlePartyMerged = (merged: { partyId: string; keepId: string }) => {
+    toast(t('mergeSuccess'), 'success');
+    if (merged.partyId !== company.id || merged.keepId === company.id) return;
+    void navigate({
+      to: '/$slug/companies/$companyId',
+      params: { slug, companyId: merged.keepId },
+      search: tab === 'all' ? {} : { tab },
+      replace: true,
+    }).catch(() => {});
+  };
   const subtitleParts = [company.address, company.phone].filter((part): part is string => Boolean(part && part.trim() !== ''));
 
   return (
@@ -377,6 +391,15 @@ export function CompanyDetailPage() {
         </div>
       </header>
 
+      {canEdit && (
+        <CrmPartyDuplicateHints
+          partyId={company.id}
+          canManage={canManageParty}
+          enabled={orgMatchesSlug}
+          onMerged={handlePartyMerged}
+        />
+      )}
+
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start" data-testid="company-detail-columns">
         {/* Left structured column (360px on lg+): properties, hygiene, lifecycle, people, partner dossier, attention */}
         <aside className="w-full space-y-4 lg:w-[360px] lg:shrink-0" data-testid="company-detail-sidebar">
@@ -399,7 +422,12 @@ export function CompanyDetailPage() {
             </div>
 
             {editing ? (
-              <EditParty party={company} ns="contacts" kind={company.kind} onDone={() => setEditing(false)} />
+              <>
+                <EditParty party={company} ns="contacts" kind={company.kind} onDone={() => setEditing(false)} />
+                {canManageParty && (
+                  <CrmMergePartySection contact={company} enabled={orgMatchesSlug} onMerged={handlePartyMerged} />
+                )}
+              </>
             ) : (
               <dl className="space-y-2.5 text-sm" data-testid="company-properties-list">
                 <div className="grid grid-cols-[minmax(0,110px)_1fr] gap-2">
@@ -466,6 +494,15 @@ export function CompanyDetailPage() {
                   </dd>
                 </div>
               </dl>
+            )}
+
+            {!editing && (
+              <CrmPartyDuplicatesList
+                partyId={company.id}
+                partyName={company.name}
+                canManage={canManageParty}
+                enabled={orgMatchesSlug}
+              />
             )}
 
             {!editing && hygieneData && (

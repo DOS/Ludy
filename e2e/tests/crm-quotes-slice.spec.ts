@@ -131,7 +131,7 @@ test('a deal becomes a quote, is sent by link, opens on the public page, is acce
     await expect(row.getByRole('button', { name: 'Ghi nhận khách đồng ý' })).toBeVisible();
     await expect(row.getByRole('button', { name: 'Tải PDF' })).toHaveCount(0);
     await row.getByTestId('quote-row-menu').click();
-    for (const name of ['Xem', 'Tải PDF', 'Ghi nhận khách từ chối', 'Tạo bản sửa đổi']) await expect(page.getByRole('menuitem', { name })).toBeVisible();
+    for (const name of ['Xem', 'Xem trước PDF', 'Tải PDF', 'Ghi nhận khách từ chối', 'Tạo bản sửa đổi']) await expect(page.getByRole('menuitem', { name, exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
     await page.getByTestId('quote-accept-open').click();
     const panel = page.getByTestId('quote-accept');

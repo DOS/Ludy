@@ -131,7 +131,11 @@ export function AdsProposalCard({ id, title, slug }: { id: string; title: string
       ) : (
         <p className="text-sm text-foreground">{title}</p>
       )}
-      <Link to="/$slug/ads" params={{ slug }} className="inline-block text-sm text-link hover:underline">
+      <Link
+        to="/$slug/ads"
+        params={{ slug }}
+        className="inline-flex w-fit max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+      >
         {t('adsOpenScreen')}
       </Link>
     </Card>

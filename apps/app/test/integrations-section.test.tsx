@@ -58,6 +58,7 @@ function section(seed: {
   bankMapped?: BankFeedAccountView[];
   chartAccounts?: ChartAccount[];
   locale?: 'en' | 'vi';
+  cardLayout?: 'drawer' | 'inline';
 }): string {
   config.current = { modules: ['finance'], bankFeeds: { sandbox: seed.bank, ...(seed.tingee ? { tingee: true } : {}) } };
   const qc = client.current;
@@ -73,7 +74,7 @@ function section(seed: {
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <IntegrationsSection role="owner" orgSlug="mau" />
+        <IntegrationsSection role="owner" orgSlug="mau" cardLayout={seed.cardLayout ?? 'drawer'} />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -165,7 +166,8 @@ describe('IntegrationsSection', () => {
     };
     const aspOnly = withMisa({ offered: false, pushOffered: false, aspOffered: true });
     expect(aspOnly).toContain(`>${en.integrations.title}<`);
-    expect(aspOnly).toContain(`aria-label="${en.misaAmisConnections.connectTitleAsp}"`);
+    expect(aspOnly).toContain('data-testid="misa-summary-card"');
+    expect(aspOnly).toContain('data-testid="misa-open-drawer"');
     expect(withMisa({ offered: false, pushOffered: false, aspOffered: false })).toBe('');
   });
 
@@ -206,6 +208,7 @@ describe('IntegrationsSection', () => {
         ],
         entities,
         locale,
+        cardLayout: 'inline',
       });
       const forms = html.match(/<form[\s\S]*?<\/form>/g) ?? [];
       expect(forms).toHaveLength(6);
@@ -243,6 +246,7 @@ describe('IntegrationsSection', () => {
         bankListed,
         chartAccounts,
         locale,
+        cardLayout: 'inline',
       });
       const forms = html.match(/<form[\s\S]*?<\/form>/g) ?? [];
       expect(forms).toHaveLength(2);

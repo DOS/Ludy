@@ -7,6 +7,7 @@ import {
   Notification,
   globalShortcut,
   type IpcMainEvent,
+  type IpcMainInvokeEvent,
   type NotificationConstructorOptions,
 } from 'electron';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +20,180 @@ const MAX_URL_LENGTH = 2048;
 const MAX_NOTIFICATION_CODE_POINTS = 256;
 const MAX_RAW_NOTIFICATION_INPUT = 4096;
 const MAX_NOTIFICATION_ROUTE_LENGTH = 256;
+const MAX_NOTETAKER_ELAPSED_MS = 86_400_000;
+const MAX_NOTETAKER_PENDING_RECORDINGS = 9999;
+
+export type WorkspaceNotetakerPhase =
+  | 'idle'
+  | 'consent'
+  | 'preparing'
+  | 'recording'
+  | 'paused'
+  | 'uploading';
+
+export type WorkspaceNotetakerAction =
+  | 'openRecordConsent'
+  | 'pauseRecording'
+  | 'resumeRecording'
+  | 'stopRecording'
+  | 'openQuickAdd'
+  | 'openSettings'
+  | 'retryPendingRecordings';
+
+export interface WorkspaceNotetakerState {
+  readonly phase: WorkspaceNotetakerPhase;
+  readonly elapsedMs: number;
+  readonly pendingRecordings: number;
+  readonly meetingsEnabled: boolean;
+  readonly reconnectNeeded: boolean;
+  readonly canRecord: boolean;
+  readonly desktopSignedIn: boolean;
+  readonly quickAddAvailable: boolean;
+  readonly retryingRecordings: boolean;
+  readonly orgMismatch: boolean;
+}
+
+export interface WorkspaceNotetakerBridge {
+  getState: () => WorkspaceNotetakerState;
+  runAction: (action: WorkspaceNotetakerAction) => boolean | Promise<boolean>;
+}
+
+const ALLOWED_NOTETAKER_PHASES = new Set<WorkspaceNotetakerPhase>([
+  'idle',
+  'consent',
+  'preparing',
+  'recording',
+  'paused',
+  'uploading',
+]);
+
+const ALLOWED_NOTETAKER_ACTIONS = new Set<WorkspaceNotetakerAction>([
+  'openRecordConsent',
+  'pauseRecording',
+  'resumeRecording',
+  'stopRecording',
+  'openQuickAdd',
+  'openSettings',
+  'retryPendingRecordings',
+]);
+
+export function isAllowedNotetakerAction(action: unknown): action is WorkspaceNotetakerAction {
+  return typeof action === 'string' && ALLOWED_NOTETAKER_ACTIONS.has(action as WorkspaceNotetakerAction);
+}
+
+function clampNonNegativeInt(value: unknown, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(max, Math.floor(value));
+}
+
+export function sanitizeNotetakerState(raw: unknown): WorkspaceNotetakerState {
+  const record = isPlainRecord(raw) ? raw : null;
+  const rawPhase = readOwnPropertySafe(record, 'phase');
+  const phase: WorkspaceNotetakerPhase =
+    typeof rawPhase === 'string' && ALLOWED_NOTETAKER_PHASES.has(rawPhase as WorkspaceNotetakerPhase)
+      ? (rawPhase as WorkspaceNotetakerPhase)
+      : 'idle';
+  return {
+    phase,
+    elapsedMs: clampNonNegativeInt(readOwnPropertySafe(record, 'elapsedMs'), MAX_NOTETAKER_ELAPSED_MS),
+    pendingRecordings: clampNonNegativeInt(
+      readOwnPropertySafe(record, 'pendingRecordings'),
+      MAX_NOTETAKER_PENDING_RECORDINGS,
+    ),
+    meetingsEnabled: readOwnPropertySafe(record, 'meetingsEnabled') === true,
+    reconnectNeeded: readOwnPropertySafe(record, 'reconnectNeeded') === true,
+    canRecord: readOwnPropertySafe(record, 'canRecord') === true,
+    desktopSignedIn: readOwnPropertySafe(record, 'desktopSignedIn') === true,
+    quickAddAvailable: readOwnPropertySafe(record, 'quickAddAvailable') === true,
+    retryingRecordings: readOwnPropertySafe(record, 'retryingRecordings') === true,
+    orgMismatch: readOwnPropertySafe(record, 'orgMismatch') === true,
+  };
+}
+
+// Mirrors packages/kernel-contract/src/org-slug.ts RESERVED_ORG_SLUGS (desktop has zero runtime deps).
+const RESERVED_TOP_LEVEL_SLUGS = new Set([
+  '-',
+  'o',
+  'api',
+  'auth',
+  'auth-templates',
+  'oauth',
+  'oauth-login',
+  'connect',
+  'login',
+  'logout',
+  'signup',
+  'mfa',
+  'reset-password',
+  'onboarding',
+  'clients',
+  'careers',
+  'channels',
+  'calendar',
+  'meetings',
+  'marketplace',
+  'mcp',
+  'cal',
+  'l',
+  'b',
+  's',
+  'p',
+  'assets',
+  'healthz',
+  'readyz',
+  'version',
+  'status',
+  'favicon.svg',
+  'manifest.webmanifest',
+  'robots.txt',
+  'sitemap.xml',
+  '.well-known',
+  'admin',
+  'app',
+  'org',
+  'orgs',
+  'settings',
+  'overview',
+  'inbox',
+  'notifications',
+  'home',
+  'dashboard',
+  'help',
+  'support',
+  'docs',
+  'legal',
+  'privacy',
+  'terms',
+  'public',
+  'static',
+  'www',
+  'system',
+]);
+
+export function extractWorkspaceOrgSlug(url: unknown): string | null {
+  if (typeof url !== 'string' || url.length === 0) return null;
+  try {
+    const parsed = new URL(url);
+    const first = parsed.pathname.split('/').find((seg) => seg.length > 0);
+    if (!first) return null;
+    const decoded = decodeURIComponent(first);
+    if (RESERVED_TOP_LEVEL_SLUGS.has(decoded.toLowerCase())) return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+export function getWorkspaceOrgSlug(): string | null {
+  const win = getWorkspaceWindow();
+  if (!win || workspaceOfflineFallbackActive) return null;
+  try {
+    const wc = win.webContents as { mainFrame?: { url?: string } | null; getURL?: () => string };
+    return extractWorkspaceOrgSlug(wc.mainFrame?.url ?? wc.getURL?.());
+  } catch {
+    return null;
+  }
+}
 // \p{DI} (Default_Ignorable_Code_Point) covers what \p{Cf} misses: the combining grapheme joiner, Hangul and
 // Khmer fillers, variation selectors and the whole Unicode Tags block. Braille blank U+2800 is in neither.
 const UNSAFE_URL_CHAR_RE = /[\p{Cc}\p{Cf}\u2028\u2029\p{DI}\u2800]/u;
@@ -192,9 +367,18 @@ function isSafeNotificationRoute(route: unknown): route is string {
 let workspaceWindow: BrowserWindow | null = null;
 let workspaceWindowOrigin: string | null = null;
 let workspaceOfflineFallbackActive = false;
+let workspaceNavigateListenerReady = false;
 let openingWorkspace: Promise<void> | null = null;
 let openingWorkspaceOrigin: string | null = null;
 let workspaceGen = 0;
+
+function clearOsBadgeCount(): void {
+  try {
+    if (typeof app.setBadgeCount === 'function') app.setBadgeCount(0);
+  } catch {
+    // Ignore platform badge reset errors during teardown or window close.
+  }
+}
 
 function disposeWindow(win: BrowserWindow): void {
   try {
@@ -391,13 +575,26 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       return { action: 'deny' };
     });
 
-    win.webContents.on('did-finish-load', () => {
+    const syncNotetakerOnNav = (): void => {
       if (gen !== workspaceGen) return;
       if (workspaceWindow !== win || workspaceWindowOrigin !== allowedOrigin || win.isDestroyed()) return;
       if (hasExpectedWindowOrigin(win, allowedOrigin)) {
         workspaceOfflineFallbackActive = false;
+        lastPushedNotetakerStateJson = '';
+        if (activeNotetakerBridge) {
+          pushWorkspaceNotetakerState(activeNotetakerBridge.getState());
+        }
       }
+    };
+
+    win.webContents.on('did-finish-load', syncNotetakerOnNav);
+    win.webContents.on('did-navigate', () => {
+      // Cross-document navigation unloads the previous SPA listener and badge owner until the new document mounts.
+      workspaceNavigateListenerReady = false;
+      clearOsBadgeCount();
+      syncNotetakerOnNav();
     });
+    win.webContents.on('did-navigate-in-page', syncNotetakerOnNav);
 
     let shownOnInitialLoad = false;
     const showInitialWindow = (): void => {
@@ -417,6 +614,8 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         workspaceWindow = null;
         workspaceWindowOrigin = null;
         workspaceOfflineFallbackActive = false;
+        workspaceNavigateListenerReady = false;
+        clearOsBadgeCount();
       }
     });
 
@@ -465,12 +664,39 @@ export function closeWorkspaceWindow(): void {
   workspaceWindow = null;
   workspaceWindowOrigin = null;
   workspaceOfflineFallbackActive = false;
+  workspaceNavigateListenerReady = false;
   if (win && !win.isDestroyed()) {
+    clearOsBadgeCount();
     try {
       win.close();
     } catch {
       // Ignore close errors during teardown.
     }
+  }
+}
+
+export function navigateWorkspaceRoute(rawUrl: string): boolean {
+  try {
+    if (!workspaceHandlersRegistered || workspaceOfflineFallbackActive || !workspaceNavigateListenerReady) {
+      return false;
+    }
+    const parsedConfig = parseWorkspaceUrl(activeConfig?.ludyUrl);
+    const win = getWorkspaceWindow();
+    if (!parsedConfig || !win) return false;
+    if (workspaceWindowOrigin !== parsedConfig.origin) return false;
+    if (!isWindowAtOrigin(win, parsedConfig.origin)) return false;
+    const target = parseNavigationUrl(rawUrl);
+    if (!target || target.origin !== parsedConfig.origin) return false;
+    if (target.username !== '' || target.password !== '') return false;
+    const route = `${target.pathname}${target.search}${target.hash}`;
+    if (!isSafeNotificationRoute(route)) return false;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send('workspace-navigate-route', route);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -487,9 +713,32 @@ interface WorkspaceSender {
 let workspaceHandlersRegistered = false;
 let badgeCountListener: ((event: IpcMainEvent, count: unknown) => void) | null = null;
 let showNotificationListener: ((event: IpcMainEvent, title: unknown, options: unknown) => void) | null = null;
+let navigateListenerStateListener: ((event: IpcMainEvent, ready: unknown) => void) | null = null;
+let notetakerHandlersRegistered = false;
+let activeNotetakerBridge: WorkspaceNotetakerBridge | null = null;
+let lastPushedNotetakerStateJson = '';
 let focusShortcutOwned = false;
 let willQuitListener: (() => void) | null = null;
 let activeConfig: DesktopConfig | null = null;
+
+export function pushWorkspaceNotetakerState(rawState: WorkspaceNotetakerState): void {
+  try {
+    if (!workspaceHandlersRegistered || workspaceOfflineFallbackActive) return;
+    const parsed = parseWorkspaceUrl(activeConfig?.ludyUrl);
+    const win = getWorkspaceWindow();
+    if (!parsed || !win) return;
+    if (workspaceWindowOrigin !== parsed.origin) return;
+    if (!isWindowAtOrigin(win, parsed.origin)) return;
+    const safeState = sanitizeNotetakerState(rawState);
+    const json = JSON.stringify(safeState);
+    if (json === lastPushedNotetakerStateJson) return;
+    win.webContents.send('workspace-notetaker-state', safeState);
+    // Record cache after send succeeds so a transient IPC error does not suppress the next identical snapshot.
+    lastPushedNotetakerStateJson = json;
+  } catch {
+    // Ignore IPC errors if the window closes between checks and send.
+  }
+}
 
 export function teardownWorkspaceHandlers(): void {
   if (badgeCountListener) {
@@ -503,6 +752,19 @@ export function teardownWorkspaceHandlers(): void {
       ipcMain.removeListener('workspace-show-notification', showNotificationListener);
     }
     showNotificationListener = null;
+  }
+  if (navigateListenerStateListener) {
+    if (typeof ipcMain.removeListener === 'function') {
+      ipcMain.removeListener('workspace-navigate-listener-state', navigateListenerStateListener);
+    }
+    navigateListenerStateListener = null;
+  }
+  if (notetakerHandlersRegistered) {
+    notetakerHandlersRegistered = false;
+    if (typeof ipcMain.removeHandler === 'function') {
+      ipcMain.removeHandler('workspace-notetaker-get-state');
+      ipcMain.removeHandler('workspace-notetaker-action');
+    }
   }
   if (willQuitListener) {
     if (typeof app.removeListener === 'function') {
@@ -519,6 +781,9 @@ export function teardownWorkspaceHandlers(): void {
     }
   }
   activeConfig = null;
+  activeNotetakerBridge = null;
+  lastPushedNotetakerStateJson = '';
+  workspaceNavigateListenerReady = false;
   workspaceHandlersRegistered = false;
   closeWorkspaceWindow();
 }
@@ -527,15 +792,22 @@ export function __resetWorkspaceHandlersForTest(): void {
   teardownWorkspaceHandlers();
 }
 
-export function setupWorkspaceHandlers(config: DesktopConfig): void {
+export function setupWorkspaceHandlers(
+  config: DesktopConfig,
+  notetakerBridge?: WorkspaceNotetakerBridge,
+): void {
   activeConfig = config;
+  if (notetakerBridge !== undefined) {
+    activeNotetakerBridge = notetakerBridge;
+    lastPushedNotetakerStateJson = '';
+  }
   if (workspaceHandlersRegistered) return;
   workspaceHandlersRegistered = true;
 
   const getActiveConfig = (): DesktopConfig | null => activeConfig;
 
   // Reads config.ludyUrl once, so what was validated and what the caller binds to cannot differ.
-  const readValidSender = (event: IpcMainEvent): WorkspaceSender | null => {
+  const readValidSender = (event: IpcMainEvent | IpcMainInvokeEvent): WorkspaceSender | null => {
     try {
       if (!event || typeof event !== 'object') return null;
       const parsed = parseWorkspaceUrl(getActiveConfig()?.ludyUrl);
@@ -552,6 +824,40 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
     }
   };
 
+  if (typeof ipcMain.handle === 'function') {
+    notetakerHandlersRegistered = true;
+    ipcMain.handle('workspace-notetaker-get-state', (event: IpcMainInvokeEvent) => {
+      try {
+        if (workspaceOfflineFallbackActive) return null;
+        const sender = readValidSender(event);
+        if (!sender || !isWindowAtOrigin(sender.window, sender.origin)) return null;
+        if (!activeNotetakerBridge) return null;
+        return sanitizeNotetakerState(activeNotetakerBridge.getState());
+      } catch {
+        return null;
+      }
+    });
+    ipcMain.handle('workspace-notetaker-action', async (event: IpcMainInvokeEvent, action: unknown) => {
+      try {
+        if (workspaceOfflineFallbackActive) return false;
+        const sender = readValidSender(event);
+        if (!sender || !isWindowAtOrigin(sender.window, sender.origin)) return false;
+        if (!isAllowedNotetakerAction(action)) return false;
+        // Resuming a paused recording requires the Workspace window to be visible, restored, and focused.
+        if (action === 'resumeRecording') {
+          const w = sender.window;
+          if (typeof w.isMinimized === 'function' && w.isMinimized()) return false;
+          if (typeof w.isVisible === 'function' && !w.isVisible()) return false;
+          if (typeof w.isFocused === 'function' && !w.isFocused()) return false;
+        }
+        if (!activeNotetakerBridge) return false;
+        return (await activeNotetakerBridge.runAction(action)) === true;
+      } catch {
+        return false;
+      }
+    });
+  }
+
   badgeCountListener = (event: IpcMainEvent, count: unknown) => {
     try {
       if (!readValidSender(event)) return;
@@ -563,6 +869,18 @@ export function setupWorkspaceHandlers(config: DesktopConfig): void {
     }
   };
   ipcMain.on('workspace-set-badge-count', badgeCountListener);
+
+  navigateListenerStateListener = (event: IpcMainEvent, ready: unknown) => {
+    try {
+      if (workspaceOfflineFallbackActive) return;
+      const sender = readValidSender(event);
+      if (!sender || !isWindowAtOrigin(sender.window, sender.origin)) return;
+      workspaceNavigateListenerReady = ready === true;
+    } catch {
+      // Ignore malformed listener-state IPC payloads.
+    }
+  };
+  ipcMain.on('workspace-navigate-listener-state', navigateListenerStateListener);
 
   showNotificationListener = (event: IpcMainEvent, title: unknown, options: unknown) => {
     try {

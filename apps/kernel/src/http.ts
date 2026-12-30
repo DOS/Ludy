@@ -795,6 +795,7 @@ import {
   resolveWebChatCors,
   toPublicConfigResponse,
   webChatCorsHeaders,
+  webChatAttachmentGet,
   webChatMarkRead,
   webChatMessageSend,
   webChatMessagesPoll,
@@ -894,6 +895,8 @@ import {
   type ExternalAgentConnectorsPort,
 } from '@ludy/agent';
 import { mountAdsManagedSpendRoutes } from './ads-managed-spend.ts';
+import { mountMessengerAttachmentRoutes } from './messenger-attachments-http.ts';
+import { mountUserAvatarRoutes } from './user-avatar-http.ts';
 import { mountCoworkerChatRoutes } from './coworker-chat.ts';
 import { mountExternalConnectorRoutes } from './external-connectors.ts';
 import { CRM_DOSSIER_UPLOAD_MAX_BODY_BYTES, handleCrmCompanyDossierUpload } from './crm-company-dossier-http.ts';
@@ -966,6 +969,7 @@ import type { PortalSync } from './portal-sync.ts';
 import { createVideoStreamProbe, hasVideoTrack, imageSize, sniffVideo, videoDurationMs, type ImageSize } from './media-probe.ts';
 import { safeFilename, sniffType } from './sniff.ts';
 import { matchesConversationAttachmentSignature, sniffConversationAttachment } from './conversation-media.ts';
+import { handleConversationOutboundAttachmentDelete, handleConversationOutboundAttachmentUpload } from './conversation-outbound-media.ts';
 import { formatAttachmentContentDisposition, sanitizeAttachmentFilename } from './attachment-helpers.ts';
 import { handleNoteAttachmentDownload, handleNoteAttachmentUpload } from './note-attachments.ts';
 import {
@@ -2311,7 +2315,7 @@ export function createHttpApp(deps: HttpDeps) {
     ) {
       c.res.headers.delete('x-frame-options');
     } else if (
-      c.req.path === '/api/web-chat/widget.js' &&
+      (c.req.path === '/api/web-chat/widget.js' || c.req.path.startsWith('/api/web-chat/attachments/')) &&
       (c.req.method === 'GET' || c.req.method === 'HEAD') &&
       c.res.status === 200
     ) {
@@ -6251,6 +6255,7 @@ export function createHttpApp(deps: HttpDeps) {
   // Shared upload caps and concurrency limiters reused by both /api/files and /api/v1/social/media (#409, #432, #13453).
   const socialVideoMaxBytes = Math.min(config.SOCIAL_VIDEO_MAX_BYTES, MAX_SOCIAL_VIDEO_BYTES);
   const large = deps.largeUploads ?? new ConcurrencyLimiter({ total: 2, perKey: 1 });
+  const webChatDownloads = new ConcurrencyLimiter({ total: 16, perKey: 4 });
   const directUploads = deps.directUploads ?? new ConcurrencyLimiter({ total: 2 * config.UPLOAD_COMPLETE_CONCURRENCY });
   const mediaStallMs = deps.mediaStallMs ?? BODY_STALL_TIMEOUT_MS;
 
@@ -10990,6 +10995,60 @@ export function createHttpApp(deps: HttpDeps) {
         }
       },
     );
+    app.options('/api/web-chat/attachments/:id', (c) => webChatHandlePreflight(c, 'GET, OPTIONS'));
+    app.get('/api/web-chat/attachments/:id', async (c) => {
+      const ipDecision = webChatPollLimit.take(clientBucket(clientIp(c, config.TRUSTED_PROXY_HOPS)));
+      if (!ipDecision.allowed) return webChatRateLimitResponse(c, ipDecision.retryAfterSeconds, null, 'GET, OPTIONS');
+      let corsOrigin: string | null = null;
+      try {
+        const widgetKey = c.req.header(WEB_CHAT_WIDGET_HEADER) ?? '';
+        const token = c.req.header(WEB_CHAT_TOKEN_HEADER) ?? '';
+        if (!isValidWebChatWidgetKey(widgetKey)) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cfg = await webChatPublicConfig(runtime, widgetKey);
+        if (!cfg) return webChatNotFound(c, null, 'GET, OPTIONS');
+        const cors = resolveWebChatCors(c.req.header('origin'), cfg.allowedOrigins, webChatPublicOrigin, webChatSelfOrigin(c));
+        if (!cors.allowed) return webChatOriginForbidden(c);
+        corsOrigin = cors.corsOrigin;
+        if (!isValidWebChatToken(token)) return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        const meta = await webChatAttachmentGet(runtime, widgetKey, token, c.req.param('id'));
+        if (!meta) return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        const maxCap = conversationAttachmentMaxBytes(meta.mediaKind);
+        if (!Number.isSafeInteger(meta.sizeBytes) || meta.sizeBytes <= 0 || meta.sizeBytes > maxCap) {
+          return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        }
+        const releaseLarge = meta.sizeBytes > 2 * 1024 * 1024 ? webChatDownloads.tryAcquire(sha256Hex(token)) : () => undefined;
+        if (!releaseLarge) {
+          webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, OPTIONS'));
+          throw busy(c);
+        }
+        let bytes: Uint8Array;
+        try {
+          bytes = await readVerified(store, { key: meta.storageKey, generation: meta.generation, sha256: meta.sha256 }, meta.sizeBytes);
+        } finally {
+          releaseLarge();
+        }
+        if (sniffConversationAttachment(bytes, meta.mediaKind) !== meta.contentType) {
+          return webChatNotFound(c, corsOrigin, 'GET, OPTIONS');
+        }
+        const disp = meta.mediaKind === 'image' ? 'inline' : 'attachment';
+        const safeName = sanitizeAttachmentFilename(meta.fileName ?? `${meta.mediaKind}.bin`, meta.contentType);
+        const headers: Record<string, string> = {
+          ...webChatCorsHeaders(corsOrigin, 'GET, OPTIONS'),
+          'content-type': meta.contentType,
+          'content-disposition': formatAttachmentContentDisposition(safeName, disp),
+          'content-security-policy': "default-src 'none'; sandbox",
+          'x-content-type-options': 'nosniff',
+          'cross-origin-resource-policy': 'cross-origin',
+          'cache-control': 'private, no-store',
+          'content-length': String(bytes.byteLength),
+        };
+        if (c.req.method === 'HEAD') return new Response(null, { status: 200, headers });
+        return new Response(body(bytes), { status: 200, headers });
+      } catch (error) {
+        webChatApplyHeaders(c, webChatCorsHeaders(corsOrigin, 'GET, OPTIONS'));
+        return problem(c, error);
+      }
+    });
     app.options('/api/web-chat/read', (c) => webChatHandlePreflight(c, 'POST, OPTIONS'));
     app.post(
       '/api/web-chat/read',
@@ -12403,6 +12462,38 @@ export function createHttpApp(deps: HttpDeps) {
     }
   };
 
+  function admitAvatarUploadBytes(user: AuthUser, orgId: string, sizeBytes: number, sha256?: string) {
+    return runtime.execute<{ counted: boolean }>('kernel.member.avatar.admit', { sizeBytes, ...(sha256 === undefined ? {} : { sha256 }) }, { actor: actorOf(user), orgId });
+  }
+
+  mountUserAvatarRoutes(app, {
+    runtime,
+    store,
+    directUploads,
+    busy,
+    readOrgHeader,
+    resolveOrg,
+    assertUploadOrigin,
+    admitUploadBytes: admitAvatarUploadBytes,
+    putFile,
+    readVerified,
+    problem,
+  });
+
+  mountMessengerAttachmentRoutes(app, {
+    runtime,
+    store,
+    directUploads,
+    busy,
+    readOrgHeader,
+    resolveOrg,
+    assertUploadOrigin,
+    admitUploadBytes,
+    putFile,
+    readVerified,
+    problem,
+  });
+
   const isRawSocialVideoUpload = (c: Context): boolean =>
     c.req.query('purpose') === 'social' && RAW_SOCIAL_VIDEO_CONTENT_TYPE.test(c.req.header('content-type') ?? '');
 
@@ -12716,12 +12807,13 @@ export function createHttpApp(deps: HttpDeps) {
         return new Response(null, { status: 302, headers: { location: presigned, 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' } });
       }
       const isSignAttachment = file.source === 'sign_attachment';
+      const isUserAvatar = file.source === 'user_avatar';
       const responseHeaders: Record<string, string> = {
         'content-type': file.content_type,
         'content-disposition': isSignAttachment
           ? `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`
           : `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
-        'content-security-policy': isSignAttachment
+        'content-security-policy': isSignAttachment || isUserAvatar
           ? "default-src 'none'; sandbox"
           : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
         'x-content-type-options': 'nosniff',
@@ -14625,6 +14717,44 @@ export function createHttpApp(deps: HttpDeps) {
     }
     return { start, end: Math.min(rawEnd, totalSize - 1) };
   };
+
+  app.post('/api/conversations/:id/outbound-attachments', uploadSlot, async (c) => {
+    try {
+      assertUploadOrigin(c);
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('UNAUTHORIZED', 401, 'Bạn cần đăng nhập');
+      const created = await handleConversationOutboundAttachmentUpload({
+        runtime,
+        store,
+        user: who.user,
+        orgId: who.orgId,
+        conversationId: c.req.param('id'),
+        req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json(created, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  app.delete('/api/conversations/:id/outbound-attachments/:attachmentId', async (c) => {
+    try {
+      assertUploadOrigin(c);
+      const user = c.get('user');
+      const orgId = await resolveOrg(runtime, user, readOrgHeader(c));
+      const result = await handleConversationOutboundAttachmentDelete({
+        runtime,
+        user,
+        orgId,
+        conversationId: c.req.param('id'),
+        attachmentId: c.req.param('attachmentId'),
+      });
+      return c.json(result, 200);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
 
   app.get('/api/conversations/attachments/:id', async (c) => {
     try {

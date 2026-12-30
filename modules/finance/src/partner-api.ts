@@ -71,6 +71,7 @@ import { stampBooks } from './books-stamp.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { refuseSecondCarryResult } from './carry-result.ts';
 import { checkCitPriorVoucher, refuseSecondCitEntry } from './cit-proposal.ts';
+import { customsKeyReserved } from './customs.ts';
 import { daysBetweenIsoDates } from './domain/bank-match.ts';
 import { VOUCHER_SOURCE } from './domain/cash-voucher.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTitle, journalVoucherTotal } from './domain/journal-voucher.ts';
@@ -1466,6 +1467,7 @@ export const partnerJournalProposalCreate = defineCommand({
 
     if (input.description.includes(VAT_OFFSET_KEY_PREFIX)) throw vatOffsetKeyReserved();
     if (input.description.toLowerCase().includes(FCT_KEY_PREFIX)) throw fctKeyReserved();
+    if (input.description.includes('[CUSTOMS:')) throw customsKeyReserved();
 
     const lockedThrough = await periodLockedThrough(ctx, legalEntityId);
     if (lockedThrough && input.entryDate <= lockedThrough) {

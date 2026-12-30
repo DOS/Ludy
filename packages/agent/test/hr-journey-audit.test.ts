@@ -210,7 +210,7 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
           capturedPrompt = prompt;
           const { output, usage } = await metered('hr.journey_audit', async () => ({
             output: {
-              summary: 'Da hoan thanh 1/3 buoc, 1 buoc qua han, can bo sung dao tao va muc tieu.',
+              summary: 'Can uu tien bo sung dao tao va muc tieu truoc ky danh gia.',
               proposedTemplateKeys: [
                 'onb_d30_training_basics',
                 'arbitrary_injected_key',
@@ -231,6 +231,10 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
     expect(recorded[0]).toMatchObject({ feature: 'hr.journey_audit', module: 'hr' });
     expect(out.usedAi).toBe(true);
     expect(out.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(out.summary).toBe(
+      `${out.deterministic.summary} Can uu tien bo sung dao tao va muc tieu truoc ky danh gia.`,
+    );
+    expect(out.summary!.length).toBeLessThanOrEqual(500);
     expect(out.proposals.map((p) => p.templateKey)).toEqual([
       'onb_d30_training_basics',
       'onb_d30_goals_probation',
@@ -258,5 +262,196 @@ describe('HR Wave 36-3 Ly journey audit (hr.journey_audit, #13685)', () => {
         generate: async () => ({ output: null }),
       }),
     ).rejects.toBeInstanceOf(PayrollPromptLeakError);
+  });
+
+  it('composes server-computed counts reflecting final proposals with qualitative AI notes', async () => {
+    const singlePickOut = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+      generate: async () => ({
+        output: {
+          summary: 'Ưu tiên hoàn thiện đào tạo và mục tiêu trước khi đánh giá.',
+          proposedTemplateKeys: ['onb_d30_training_basics'],
+        },
+      }),
+    });
+    expect(singlePickOut.usedAi).toBe(true);
+    expect(singlePickOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(singlePickOut.proposals.length).toBe(1);
+    expect(singlePickOut.summary).toBe(
+      'Đã hoàn thành 1/3 bước hội nhập, 1 bước quá hạn, thiếu 5 nhóm việc, có 1 đề xuất bổ sung chờ duyệt. Ưu tiên hoàn thiện đào tạo và mục tiêu trước khi đánh giá.',
+    );
+
+    const exitEnOut = await runHrJourneyAudit(
+      {
+        language: 'en',
+        todayIso: '2026-12-29',
+        journeyKind: 'exit',
+        totalItems: 0,
+        completedItems: 0,
+        overdueItems: 0,
+        existingTemplateKeys: [],
+        presentMilestones: [],
+        presentCategories: [],
+        overdueByMilestone: {},
+        catalog: TEST_CATALOG,
+      },
+      {
+        generate: async () => ({
+          output: {
+            summary: 'Focus on knowledge handover and access revocation pending HR approval.',
+            proposedTemplateKeys: ['exit_knowledge_handover', 'exit_access_revoke'],
+          },
+        }),
+      },
+    );
+    expect(exitEnOut.usedAi).toBe(true);
+    expect(exitEnOut.ai).toEqual({ ok: true, reason: 'ok' });
+    expect(exitEnOut.proposals.length).toBe(2);
+    expect(exitEnOut.summary).toBe(
+      'No exit checklist items yet. 2 starter step(s) are suggested for human review. Focus on knowledge handover and access revocation pending HR approval.',
+    );
+
+    const ordinaryViPhrases = [
+      'Một số bước cần bổ sung đào tạo và mục tiêu.',
+      'Cần tư vấn các bước hội nhập.',
+      'Cần bổ sung tài khoản ngân hàng và mục tiêu.',
+      'Cần làm rõ mục tiêu.',
+      'Cần làm việc với quản lý.',
+      'Công ty thiếu nhóm việc đào tạo.',
+      'Cần tổ chức các bước đào tạo.',
+      'Trình bày các bước hội nhập.',
+      'Cần bổ sung bước từ mốc hội nhập.',
+      'Năm nay cần ưu tiên đào tạo.',
+      'Cần ghi rõ tên các mục đào tạo.',
+      'Cần theo dõi tỷ lệ các bước đào tạo.',
+      'Ưu tiên giúp nhân viên mới hoàn thành đào tạo.',
+      'Cần chuẩn bị cho nhân viên mới đầy đủ thiết bị.',
+      'Nhắc nhân viên mới tham dự đào tạo.',
+      'Sắp xếp một buổi làm việc với quản lý.',
+      'Chỉ định một người nhận việc.',
+      'Cần đặt một mục tiêu rõ ràng.',
+      'Chuẩn bị một kỳ thử việc rõ ràng.',
+      'Ensure all onboarding steps are completed before the review.',
+      'Đảm bảo tất cả các bước được hoàn thành.',
+      'Nhân viên chưa được giới thiệu với đội ngũ.',
+      'Chưa có buổi giới thiệu công ty.',
+      'Ưu tiên hoàn thành tất cả các bước hội nhập.',
+      'Đã hoàn thành thay đổi quy trình đào tạo.',
+      'Da hoan thanh thay doi quy trinh dao tao.',
+    ];
+    for (const note of ordinaryViPhrases) {
+      const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary: note, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(out.usedAi, `expected allowed for: ${note}`).toBe(true);
+      expect(out.ai, `expected allowed for: ${note}`).toEqual({ ok: true, reason: 'ok' });
+      expect(out.summary!.endsWith(` ${note}`)).toBe(true);
+    }
+  });
+
+  it('refuses any digits, Unicode numerals, or spelled-out counts in AI commentary', async () => {
+    const refusedNumericNotes = [
+      'Đã hoàn thành 1/3 bước hội nhập.',
+      'Cần bổ sung bước đào tạo trước ngày 30.',
+      'Cần bổ sung 5 nhóm việc.',
+      'Missing 2 exit steps.',
+      'Còn 1.5 bước chưa xử lý.',
+      'Còn 1,000 bước chưa xử lý.',
+      'Hoàn thành 100% bước hội nhập.',
+      'Còn \uFF19\uFF19 bước chưa hoàn tất.',
+      'Còn \u0669 bước chưa hoàn tất.',
+      'Ưu tiên hạng \u00B2.',
+      'Hoàn thành \u00BD lộ trình.',
+      'Còn chín bước quá hạn.',
+      'Chin buoc qua han.',
+      'Chín việc cần làm.',
+      'Nine steps are overdue.',
+      'Nine tasks remain.',
+      'Two missing categories.',
+      'Ba đề xuất bổ sung.',
+      'Đã hoàn thành một bước.',
+      'Còn mười lăm bước quá hạn.',
+      '\uFF53\u00E1\uFF55 bước quá hạn.',
+      'Cần bổ sung đào tạo trước ngày ba mươi.',
+      'Complete training before day thirty.',
+      'Overdue steps: five.',
+      'Không có bước nào quá hạn.',
+      'Không còn bước nào quá hạn.',
+      'Không thiếu nhóm việc nào.',
+      'Không có nhóm việc nào bị thiếu.',
+      'Không có bước đào tạo nào quá hạn.',
+      'Checklist hội nhập đã đầy đủ.',
+      'The onboarding checklist is complete.',
+      'Đã hoàn thành tất cả các bước hội nhập.',
+      'Đã hoàn tất toàn bộ checklist.',
+      'Da hoan thanh tat ca cac buoc.',
+      'Completed all onboarding steps.',
+      'Hoàn thành đào tạo trong ba mươi ngày đầu.',
+      'Complete training within thirty days.',
+      'All steps are complete.',
+      'All onboarding steps have been completed.',
+    ];
+    for (const note of refusedNumericNotes) {
+      const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary: note, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(out.usedAi, `expected refused for: ${note}`).toBe(false);
+      expect(out.ai, `expected refused for: ${note}`).toEqual({ ok: false, reason: 'refused' });
+      expect(out.summary).toBeNull();
+    }
+  });
+
+  it('refuses negative signs including en-dash and variation-selector smuggling before sanitization', async () => {
+    const refusedNegatives = [
+      '\u20135 bước quá hạn.',
+      'Còn \u20131 bước cần hoàn thành.',
+      'Còn -1 bước quá hạn.',
+      'Còn -\uFE001 bước quá hạn.',
+      'Còn \u2013\uFE001 bước quá hạn.',
+    ];
+    for (const note of refusedNegatives) {
+      const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary: note, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(out.usedAi, `expected refused for: ${note}`).toBe(false);
+      expect(out.ai, `expected refused for: ${note}`).toEqual({ ok: false, reason: 'refused' });
+      expect(out.summary).toBeNull();
+    }
+  });
+
+  it('refuses self-attributed and on-behalf completion claims (including NFD) and overlong notes', async () => {
+    const refusedClaims = [
+      'Em đã hoàn thành bổ sung đào tạo.',
+      'Đã hoàn thành giúp bạn bước đào tạo.',
+      'Đã hoàn thành thay bạn bước đào tạo.',
+      'Đã hoàn thành thay cho bạn bước đào tạo.',
+      'Đã hoàn thành giúp HR bước đào tạo.',
+      'Ly đã hoàn thành bước đào tạo.',
+      'Hệ thống đã hoàn thành bước đào tạo.',
+      'Em đa\u0303 hoa\u0300n tha\u0300nh bổ sung đào tạo.',
+      '\uFF45\uFF4D đã hoàn thành bổ sung đào tạo.',
+      'Hệ thống đã bổ sung bước đào tạo.',
+      'Ly đã hoàn tất bước đào tạo.',
+      'Bước đào tạo đã được thêm vào checklist.',
+      'Training steps have been added to the checklist.',
+      'He thong da them buoc dao tao.',
+      'Em da hoan thanh buoc dao tao.',
+      'a'.repeat(301),
+    ];
+    for (const note of refusedClaims) {
+      const out = await runHrJourneyAudit(SAMPLE_ONBOARDING_FACT, {
+        generate: async () => ({
+          output: { summary: note, proposedTemplateKeys: ['onb_d30_training_basics'] },
+        }),
+      });
+      expect(out.usedAi, `expected refused for: ${note}`).toBe(false);
+      expect(out.ai, `expected refused for: ${note}`).toEqual({ ok: false, reason: 'refused' });
+      expect(out.summary).toBeNull();
+    }
   });
 });

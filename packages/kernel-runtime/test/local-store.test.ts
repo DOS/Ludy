@@ -174,9 +174,15 @@ describe('LocalDiskStore', () => {
       const key = inboundKey(newInboundBlobId());
       await sweeper.put(key, blob);
       const orgDir = join(sweepRoot, 'org', orgId);
+      const messengerDir = join(sweepRoot, 'messenger', orgId);
       await mkdir(orgDir, { recursive: true });
+      await mkdir(messengerDir, { recursive: true });
       const tempName = () => `${'b'.repeat(64)}.123.${randomUUID()}.tmp`;
-      const stale = [join(sweepRoot, 'inbound', tempName()), join(orgDir, tempName())];
+      const stale = [
+        join(sweepRoot, 'inbound', tempName()),
+        join(orgDir, tempName()),
+        join(messengerDir, tempName()),
+      ];
       const fresh = join(orgDir, tempName());
       // Old files that are not temporary files of put, or not where put writes, are left alone.
       const kept = [join(sweepRoot, key), join(orgDir, 'notes.tmp'), join(sweepRoot, tempName())];
@@ -184,7 +190,7 @@ describe('LocalDiskStore', () => {
       const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
       for (const file of [...stale, ...kept]) await utimes(file, old, old);
 
-      expect(await sweeper.sweepTempFiles()).toBe(2);
+      expect(await sweeper.sweepTempFiles()).toBe(3);
       for (const file of stale) await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
       for (const file of [fresh, ...kept]) await expect(stat(file)).resolves.toBeDefined();
       expect(await sweeper.get(key)).toEqual(blob);

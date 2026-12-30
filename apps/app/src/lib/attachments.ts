@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared browser attachment helpers (clipboard extraction, blob download, and project task attachment transfers).
 import {
+  MESSENGER_DOC_MAX_BYTES,
+  MESSENGER_IMAGE_MAX_BYTES,
+  MESSENGER_INLINE_IMAGE_TYPES,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  type MessengerAttachmentView,
   type ProjectCommsAttachmentItem,
   type ProjectTaskAttachment,
 } from '@ludy/kernel-contract';
@@ -67,11 +71,17 @@ export async function postAttachmentFile<T>(
   orgSlug: string | null | undefined,
   onEmpty: () => ClientError,
   onTooLarge: () => ClientError,
+  extraFields?: Readonly<Record<string, string>>,
 ): Promise<T> {
   if (file.size === 0) throw onEmpty();
   if (file.size > maxBytes) throw onTooLarge();
   const form = new FormData();
   form.append('file', file, file.name || 'dinh-kem');
+  if (extraFields) {
+    for (const [key, value] of Object.entries(extraFields)) {
+      form.append(key, value);
+    }
+  }
   const response = await retryWhileBusy(() =>
     apiFetch(url, {
       method: 'POST',
@@ -88,6 +98,7 @@ export async function uploadProjectTaskAttachment(
   projectTaskId: string,
   file: File,
   orgSlug?: string | null,
+  commentId?: string | null,
 ): Promise<ProjectTaskAttachment> {
   return postAttachmentFile<ProjectTaskAttachment>(
     `/api/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(projectTaskId)}/attachments`,
@@ -102,6 +113,7 @@ export async function uploadProjectTaskAttachment(
       new ClientError('projects.softwareMeta.attachments.fileTooLarge', (t) =>
         t('projects.softwareMeta.attachments.fileTooLarge', { name: file.name || 'dinh-kem' }),
       ),
+    commentId ? { commentId } : undefined,
   );
 }
 
@@ -159,4 +171,56 @@ export async function fetchProjectWorkOrderAttachmentBlob(
     orgSlug === undefined ? {} : { orgSlug },
   );
   return response.blob();
+}
+
+const MESSENGER_INLINE_IMAGE_SET: ReadonlySet<string> = new Set(MESSENGER_INLINE_IMAGE_TYPES);
+
+export async function uploadMessengerAttachment(
+  channelId: string,
+  file: File,
+  orgSlug?: string | null,
+): Promise<MessengerAttachmentView> {
+  const isImage = MESSENGER_INLINE_IMAGE_SET.has(file.type.trim().toLowerCase());
+  const maxBytes = isImage ? MESSENGER_IMAGE_MAX_BYTES : MESSENGER_DOC_MAX_BYTES;
+  return postAttachmentFile<MessengerAttachmentView>(
+    `/api/messenger/channels/${encodeURIComponent(channelId)}/attachments`,
+    file,
+    maxBytes,
+    orgSlug,
+    () => new ClientError('messenger.attachments.emptyFile', (t) => t('messenger.attachments.emptyFile')),
+    () =>
+      new ClientError(
+        isImage ? 'messenger.attachments.imageTooLarge' : 'messenger.attachments.fileTooLarge',
+        (t) =>
+          t(isImage ? 'messenger.attachments.imageTooLarge' : 'messenger.attachments.fileTooLarge', {
+            name: file.name || 'dinh-kem',
+          }),
+      ),
+  );
+}
+
+export async function fetchMessengerAttachmentBlob(
+  channelId: string,
+  fileId: string,
+  orgSlug?: string | null,
+): Promise<Blob> {
+  const response = await apiFetch(
+    `/api/messenger/channels/${encodeURIComponent(channelId)}/attachments/${encodeURIComponent(fileId)}`,
+    orgSlug === undefined ? {} : { orgSlug },
+  );
+  return response.blob();
+}
+
+export async function deleteMessengerDraftAttachment(
+  channelId: string,
+  fileId: string,
+  orgSlug?: string | null,
+): Promise<void> {
+  await apiFetch(
+    `/api/messenger/channels/${encodeURIComponent(channelId)}/attachments/${encodeURIComponent(fileId)}`,
+    {
+      method: 'DELETE',
+      ...(orgSlug === undefined ? {} : { orgSlug }),
+    },
+  );
 }

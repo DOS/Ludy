@@ -2,7 +2,7 @@
 // Contract schemas for Universal Multi-File Intake Dropzone, 3-Tier Classifier & Slide-Over XML Preview Drawer
 // (Wave 66a, issue #7989, Refs #7895).
 import { z } from 'zod';
-import { zDocumentDirection, zId } from './schemas.ts';
+import { zDocumentDirection, zId, zPeriodMonth } from './schemas.ts';
 
 export const zIntakeBatchStatus = z.enum(['open', 'completed', 'archived']);
 export type IntakeBatchStatusContract = z.infer<typeof zIntakeBatchStatus>;
@@ -58,6 +58,9 @@ export const zIntakeExtractedPreview = z.object({
   bankTemplate: z.string().max(120).optional(),
   portalDirection: zDocumentDirection.optional(),
   lookupHintsCount: z.number().int().min(0).max(50).optional(),
+  accountingPeriod: zPeriodMonth.optional(),
+  detectedPeriods: z.array(zPeriodMonth).max(24).optional(),
+  mismatchedPeriods: z.array(zPeriodMonth).max(24).optional(),
 });
 export type IntakeExtractedPreviewContract = z.infer<typeof zIntakeExtractedPreview>;
 
@@ -132,6 +135,7 @@ export const zIntakeItemAddInput = z.object({
   extractedSnippet: z.string().max(4000).optional(),
   extractedTaxCodes: z.array(z.string().max(32)).max(20).optional(),
   extractedPreview: zIntakeExtractedPreview.optional(),
+  accountingPeriod: zPeriodMonth.optional(),
   language: z.enum(['vi', 'en']).optional(),
 });
 
@@ -157,6 +161,21 @@ export const zIntakeReclassifyOutput = z.object({
   item: zIntakeItem,
   learnedRuleId: zId.nullable(),
 });
+
+export const zIntakeMovePeriodInput = z.object({
+  itemId: zId,
+  targetPeriod: zPeriodMonth,
+  reason: z.string().trim().max(300).optional(),
+});
+export type IntakeMovePeriodInputContract = z.infer<typeof zIntakeMovePeriodInput>;
+
+export const zIntakeMovePeriodOutput = z.object({
+  item: zIntakeItem,
+  fromPeriod: zPeriodMonth.nullable(),
+  toPeriod: zPeriodMonth,
+  clearedWarnings: z.array(z.string()),
+});
+export type IntakeMovePeriodOutputContract = z.infer<typeof zIntakeMovePeriodOutput>;
 
 export const zIntakeBatchSpotCheck = z.object({
   sampleItemIds: z.array(zId).min(1).max(100),

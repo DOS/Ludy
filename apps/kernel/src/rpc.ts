@@ -35,7 +35,7 @@ import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ClosingDossierPdfInput, type ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zIntakeExtractedPreview, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
 import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -191,7 +191,7 @@ import {
   type GithubTaskLinkView,
   normalizeAdCampaignProvider,
 } from '@ludy/kernel-contract';
-import type { BankAccountSuggestRead, BankLineVoucher, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceUnusualEntryReviewOutput, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
+import type { BankAccountSuggestRead, BankLineVoucher, CustomsXmlPreviewOut, MarketplaceColumnsStatus, AdAccountView, AdsChange, AdsChangeRequest, ConversationDetail, ConversationListed, BankPayrollMatch, BankSignDepositMatch, ConversationEvent, EInvoiceConnection, EInvoiceCorrectionRate, MisaAmisConnection, EInvoiceReasonSource, StockSurplusSource, StockCostingView, StockTransferSuggestSource, StockLotExpiringResult, EInvoiceSeriesTemplate, ChatPreview, CashForecast, FinanceExpenseVariance, FinanceExpenseBudgets, FinanceExpenseBudgetsRollup, FinanceExpenseBudgetSaved, FinanceExpenseBudgetResetDefaultsResult, FinanceRecurringExpenseTemplatesList, FinanceRecurringExpenseTemplateSaved, FinanceRecurringExpenseTemplateRemoved, FinanceRecurringExpenseGenerateDraftsResult, FinanceUnusualEntries, FinanceUnusualEntryReviewOutput, FinanceHomeMoney, FinanceOverview, FinancePeriodicChecklist, FinanceRecoveryVoidedListResult, FinanceRiskControlSummary, CostingProfitabilityReportOut, CostingProjectPnlReportOut, CostingOverheadPreviewOut, CostingOverheadProposeOut, CostingTargetListOutput, CostingTargetSetOutput, FinanceWorkingCapitalOut, FinanceInventoryHealthOut, FinanceWorkbenchSummary, HouseholdQtt, MonthClose, YearEnd, FxRevaluation, HrPayslip, HrRunSheet, HrRunSummary, MarketplaceBalance, MarketplaceConnection, MarketplaceStockListing, MarketplaceStockListingSaveResult, MarketplaceStockPreview, MarketplaceStockPushBatchDetailResult, MarketplaceStockPushBatchSummaryResult, MarketplaceStockPushQueuedResult, MarketplaceStockWritebackSetResult, MarketplaceFacts, SupplierPayableList, PaymentReminderDraft, PaymentReminderSent, TodayList, VatLateSource, VatWorkingSource, WeeklyFigures } from '@ludy/kernel-contract';
 import { briefAnswer } from './today-brief.ts';
 import { weeklyAnswer } from './today-weekly.ts';
 import { CalDavAdapter, calDavSecretOf, hasMeetingCreation, safeProviderJoinUrl, type CalendarAdapter, type ConnectedAccount, type ConnectorProviderId, type MeetingPlatformAdapter, BlueskyError, ConnectorError, MeetingPlatformConsentError, MeetingPlatformError, SocialOAuthHubConnector, hasFacebookInboxScopes, hasOAuth, isHubFacebookReauthError, blueskyLogin, connectBluesky, connectDiscord, connectMastodon, connectTelegram, connectWhatsApp, connectWordPress, discordLogin, mastodonLogin, telegramLogin, whatsappLogin, wordpressLogin, newOAuthAttempt, oauthStateComments, oauthStateHash, parseOAuthHubRef, sandbox, sandboxNoticeBody, type OAuthConnector, type OAuthHubClient } from '@ludy/channel';
@@ -883,7 +883,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildHtkkDraft01Cnkd, buildHtkkDraft03Tndn, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, parseStatementDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type EntityTaxpayerInfo, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { cashForecastColumnsAi, proposeCashForecastColumns } from './finance-cash-forecast-columns-ai.ts';
@@ -909,6 +909,10 @@ import {
   renderClosingDossierPdfWithExtract,
   renderClosingDossierPdfWithRelay,
 } from './finance-cfo-dossier.ts';
+import {
+  enrichVarianceMemoWithAi,
+  varianceMemoAi,
+} from './finance-close-intelligence-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { citEvidenceSummaryAi, explainCitEvidenceSummary } from './finance-cit-evidence-ai.ts';
 import { explainTaxDossierReadiness, taxDossierReadinessAi } from './finance-tax-dossier-ai.ts';
@@ -929,7 +933,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, CapitalizationGuardReport, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, CapitalizationGuardReport, EtaxReceiptMatchPreviewOut, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, HouseholdCnkd, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -941,6 +945,39 @@ import { explainSupplierPayableLine, supplierPayableLineAi } from './finance-sup
 import { misaCheck } from './misa-check.ts';
 import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-amis-blocker-notes-ai.ts';
 import { runIntegrationProbe } from './integration-probe.ts';
+import { createPosApiConnector, PosConnectorError, validatePosCredentials, type PosCredentials } from '@ludy/channel';
+import { platformForPosProvider, preparePosChannelConnection } from './pos-sync.ts';
+
+const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], string>>> = {
+  POS_INVALID_URL: 'Địa chỉ máy chủ POS không hợp lệ.',
+  POS_INSECURE_URL: 'Kết nối POS bắt buộc dùng giao thức HTTPS.',
+  POS_HOST_NOT_ALLOWED: 'Tên miền POS không nằm trong danh sách cho phép (kiểm tra tên miền *.mysapo.net với Sapo).',
+  POS_SSRF_BLOCKED: 'Đã chặn địa chỉ POS không an toàn.',
+  POS_REDIRECT_BLOCKED: 'Đã chặn chuyển hướng không an toàn từ máy chủ POS.',
+  POS_AUTH_FAILED: 'Xác thực với POS thất bại. Hãy kiểm tra lại thông tin đăng nhập.',
+  POS_REQUEST_TIMEOUT: 'Kết nối tới POS quá thời gian chờ. Hãy thử lại sau.',
+  POS_RESPONSE_TOO_LARGE: 'Phản hồi từ POS vượt quá giới hạn dung lượng cho phép.',
+  POS_INVALID_CREDENTIALS: 'Thông tin đăng nhập POS chưa đúng hoặc thiếu trường bắt buộc.',
+  POS_INVALID_RESPONSE: 'Phản hồi từ POS không đúng định dạng mong đợi.',
+  POS_INVALID_MONEY: 'Dữ liệu tiền tệ từ POS không hợp lệ.',
+  POS_UPSTREAM_ERROR: 'Máy chủ POS tạm thời gặp sự cố. Hãy thử lại sau.',
+  POS_UNSUPPORTED_PLATFORM: 'Nền tảng POS chưa được hỗ trợ.',
+};
+
+function toPosDomainError(error: unknown): never {
+  if (error instanceof PosConnectorError) {
+    const status =
+      error.status === 400 || error.status === 401 || error.status === 403 || error.status === 404 || error.status === 409 || error.status === 422 || error.status === 429 || error.status === 503
+        ? error.status
+        : 503;
+    throw new DomainError(
+      error.code,
+      status,
+      POS_ERROR_MESSAGES_VI[error.code] ?? 'Không thể xử lý yêu cầu kết nối POS.',
+    );
+  }
+  throw error;
+}
 import {
   ConnectorProbeRateLimiter,
   probeEInvoiceDraft,
@@ -1962,6 +1999,12 @@ export function createRpcHandler(
   const financeCfoFlashAi = cfoFlashAi(
     conversationReader?.cfoFlashNote
       ? { draftNote: conversationReader.cfoFlashNote.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeVarianceMemoAi = varianceMemoAi(
+    conversationReader?.varianceMemoDraft
+      ? { draftProse: conversationReader.varianceMemoDraft.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -4757,6 +4800,9 @@ export function createRpcHandler(
           const { idempotencyKey, ...rest } = input;
           return runtime.execute('kernel.member.remove', rest, { actor, orgId, idempotencyKey });
         }),
+      ),
+      clearMyAvatar: os.org.clearMyAvatar.handler(({ context }) =>
+        inOrg(context, (orgId, actor) => runtime.execute('kernel.member.avatar.clear', {}, { actor, orgId })),
       ),
       memberRoles: os.org.memberRoles.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.member.roles.list', {}, { actor, orgId }))),
       assignRole: os.org.assignRole.handler(({ context, input }) =>
@@ -12090,7 +12136,7 @@ export function createRpcHandler(
         }),
       ),
       setCompany: os.parties.setCompany.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.execute('kernel.party.set_company', input, { actor, orgId }))),
-      duplicateHints: os.parties.duplicateHints.handler(({ context }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.duplicate_hints', {}, { actor, orgId }))),
+      duplicateHints: os.parties.duplicateHints.handler(({ context, input }) => inOrg(context, (orgId, actor) => runtime.query('kernel.party.duplicate_hints', input, { actor, orgId }))),
       taxLookup: os.parties.taxLookup.handler(({ context, input }) =>
         inOrg(context, async (orgId, actor) => {
           const adapter = getPartyTaxLookupAdapter(runtime);
@@ -13272,6 +13318,54 @@ export function createRpcHandler(
         }),
       ),
     },
+    financeCloseIntelligence: {
+      varianceMemo: os.financeCloseIntelligence.varianceMemo.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { includeAiDraft, lang, ...queryInput } = input;
+          const memo = await runtime.query<VarianceMemoResult>(
+            'finance.close_intelligence.variance_memo',
+            queryInput,
+            { actor, orgId },
+          );
+          const resolvedLang = lang ?? 'vi';
+          if (includeAiDraft === false) {
+            return enrichVarianceMemoWithAi(financeVarianceMemoAi, orgId, actor.userId, memo, false, resolvedLang);
+          }
+          // Check kill switch before cache lookup inside enrichVarianceMemoWithAi.
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeVarianceMemoAi);
+          return enrichVarianceMemoWithAi(ai, orgId, actor.userId, memo, true, resolvedLang, Date.now);
+        }),
+      ),
+      cashflowTaxTrends: os.financeCloseIntelligence.cashflowTaxTrends.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.query<CashflowTaxTrendResult>(
+            'finance.close_intelligence.cashflow_tax_trends',
+            input,
+            { actor, orgId },
+          );
+          return {
+            ...result,
+            series: [...result.series],
+            alerts: [...result.alerts],
+          };
+        }),
+      ),
+      closeSummaryDraft: os.financeCloseIntelligence.closeSummaryDraft.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.query<CloseSummaryDraftResult>(
+            'finance.close_intelligence.close_summary_draft',
+            input,
+            { actor, orgId },
+          );
+          return {
+            ...result,
+            missingSources: [...result.missingSources],
+            internalWarningsVi: [...result.internalWarningsVi],
+            internalWarningsEn: [...result.internalWarningsEn],
+          };
+        }),
+      ),
+    },
     financeClosingDossier: {
       preview: os.financeClosingDossier.preview.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
@@ -13985,6 +14079,115 @@ export function createRpcHandler(
         ),
       },
     },
+    financeCustoms: {
+      parse: os.financeCustoms.parse.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query('finance.customs.parse', input, { actor, orgId }),
+        ),
+      ),
+      reconcile: os.financeCustoms.reconcile.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query('finance.customs.reconcile', input, { actor, orgId }),
+        ),
+      ),
+      stageProposal: os.financeCustoms.stageProposal.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.execute('finance.customs.stage_proposal', input, { actor, orgId }),
+        ),
+      ),
+      xmlPreview: os.financeCustoms.xmlPreview.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const out = await runtime.query<CustomsXmlPreviewOut>('finance.customs.xml_preview', input, { actor, orgId });
+          // Audit row parity with /api/export/vat-01gtgt.xml ("No row, no download").
+          await runtime.execute(
+            'finance.vat.export',
+            {
+              period: out.period,
+              legalEntityId: out.legalEntityId,
+              documents: out.documentCount,
+              format: 'htkk_01gtgt_xml',
+              ...(input.deductInput ? { deductInput: true } : {}),
+              ...(input.deductSuggested ? { deductSuggested: true } : {}),
+              carryForward: out.carryForwardSource,
+            },
+            { actor, orgId },
+          );
+          return out;
+        }),
+      ),
+    },
+    financeHtkkDraft: {
+      cnkd: os.financeHtkkDraft.cnkd.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          // Enforce cnkdPeriodEnded server-side just like the Excel export path (forExport: true).
+          const sheet = await runtime.query<HouseholdCnkd>('finance.household.cnkd', { ...input, forExport: true }, { actor, orgId });
+          return buildHtkkDraft01Cnkd(sheet, { today: vietnamToday() });
+        }),
+      ),
+      cit03: os.financeHtkkDraft.cit03.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const estimate = await runtime.query<FinanceCitEstimate>(
+            'finance.cit.estimate',
+            { quarter: input.quarter, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const taxpayer = await runtime.query<EntityTaxpayerInfo>(
+            'finance.tax.entity_taxpayer',
+            input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
+            { actor, orgId },
+          );
+          const form01 = await runtime.query<Form01TndnContractReport>(
+            'finance.tax.form_01_tndn',
+            { from: estimate.from, to: estimate.to, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const provisional =
+            estimate.calendarYear && estimate.quarter.endsWith('-Q4') && estimate.quarterEnded && !estimate.empty
+              ? await runtime.query<{
+                  paidByJan30: string;
+                  paidByFilingDeadline: string;
+                  unattributedPostYearEndCount: number;
+                }>(
+                  'finance.tax.cit_provisional_paid',
+                  { year: estimate.year, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+                  { actor, orgId },
+                )
+              : null;
+          return buildHtkkDraft03Tndn(
+            estimate,
+            { name: taxpayer.name, taxCode: taxpayer.taxCode, address: taxpayer.address },
+            {
+              today: vietnamToday(),
+              adjustments: {
+                nonDeductibleExpenses: input.nonDeductibleExpenses,
+                otherAdjustmentsIncrease: input.otherAdjustmentsIncrease,
+                adjustmentsDecrease: input.adjustmentsDecrease,
+                exemptIncome: input.exemptIncome,
+                lossCarryForward: input.lossCarryForward,
+                scienceTechFund: input.scienceTechFund,
+                citExemptionReduction: input.citExemptionReduction,
+                incentiveHumanConfirmed: input.incentiveHumanConfirmed,
+                provisionalCitPaid: input.provisionalCitPaid,
+              },
+              provisionalCitPaidByJan30: provisional?.paidByJan30,
+              provisionalCitPaid3334: provisional?.paidByFilingDeadline,
+              unattributedPostYearEnd3334Count: provisional?.unattributedPostYearEndCount,
+              form01TndnMemo: {
+                rowCount: form01.rowCount,
+                totalAmount: form01.totalAmount,
+                missingSellerInfoCount: form01.missingSellerInfoCount,
+                truncated: form01.truncated,
+              },
+            },
+          );
+        }),
+      ),
+      matchEtaxReceipt: os.financeHtkkDraft.matchEtaxReceipt.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<EtaxReceiptMatchPreviewOut>('finance.tax_filing_receipt.match_preview', input, { actor, orgId }),
+        ),
+      ),
+    },
     financeBadDebtProvision: {
       get: os.financeBadDebtProvision.get.handler(({ context, input }) => inFinance(context, (orgId, actor) => runtime.query('finance.bad_debt.provision', input, { actor, orgId }))),
     },
@@ -14203,11 +14406,134 @@ export function createRpcHandler(
       itemAdd: os.financeIntake.itemAdd.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { language, ...cmdInput } = input;
+          let extractedPreview = cmdInput.extractedPreview;
+          // Best-effort server-side metadata extraction outside any DB transaction so real uploads
+          // with neutral filenames carry document dates/periods into mismatch detection (#13902).
+          if (!extractedPreview && store && extract) {
+            const target = await runtime.query<{
+              fileId: string;
+              filename: string;
+              contentType: string;
+              storageKey: string;
+              generation: string | null;
+              sha256: string;
+              sizeBytes: number;
+            }>('finance.intake.file_target', { batchId: cmdInput.batchId, fileId: cmdInput.fileId }, { actor, orgId });
+            const lowerName = target.filename.toLowerCase();
+            const lowerType = target.contentType.toLowerCase();
+            const isXml =
+              lowerName.endsWith('.xml') ||
+              lowerType === 'application/xml' ||
+              lowerType === 'text/xml' ||
+              lowerType.endsWith('+xml');
+            const isSpreadsheet =
+              lowerName.endsWith('.xlsx') ||
+              lowerName.endsWith('.xls') ||
+              lowerName.endsWith('.csv') ||
+              lowerType.includes('spreadsheet') ||
+              lowerType.includes('excel') ||
+              lowerType.includes('csv');
+            const maxExtractBytes = isSpreadsheet
+              ? Math.min(EXTRACT_LIMITS.maxStatementBytes, EXTRACT_LIMITS.maxPortalListBytes)
+              : EXTRACT_LIMITS.maxFileBytes;
+            if ((isXml || isSpreadsheet) && target.sizeBytes > 0 && target.sizeBytes <= maxExtractBytes) {
+              try {
+                const bytes = await store.get(target.storageKey, target.generation, maxExtractBytes);
+                if (sha256Hex(bytes) === target.sha256.toLowerCase()) {
+                  if (isXml) {
+                    const res = await extract.extract('einvoice_xml', bytes);
+                    if (res.ok && res.kind === 'einvoice_xml') {
+                      const inv = res.invoice;
+                      const sigStatus = inv.signature?.status;
+                      const signatureField =
+                        sigStatus === 'not_applicable'
+                          ? {}
+                          : { signatureVerified: sigStatus === 'verified' };
+                      const preview: Record<string, unknown> = {
+                        kind: 'einvoice_xml',
+                        ...signatureField,
+                        ...(inv.series ? { series: inv.series.slice(0, 64) } : {}),
+                        ...(inv.number ? { number: inv.number.slice(0, 64) } : {}),
+                        ...(inv.issueDate ? { issueDate: inv.issueDate.slice(0, 32) } : {}),
+                        ...(inv.currency ? { currency: inv.currency.slice(0, 16) } : {}),
+                        ...(inv.seller.name ? { sellerName: inv.seller.name.slice(0, 500) } : {}),
+                        ...(inv.seller.taxCode ? { sellerTaxCode: inv.seller.taxCode.slice(0, 32) } : {}),
+                        ...(inv.buyer.name ? { buyerName: inv.buyer.name.slice(0, 500) } : {}),
+                        ...(inv.buyer.taxCode ? { buyerTaxCode: inv.buyer.taxCode.slice(0, 32) } : {}),
+                        ...(inv.subtotal ? { subtotal: inv.subtotal.slice(0, 40) } : {}),
+                        ...(inv.vatTotal ? { vatAmount: inv.vatTotal.slice(0, 40) } : {}),
+                        ...(inv.total ? { total: inv.total.slice(0, 40) } : {}),
+                        ...(cmdInput.accountingPeriod ? { accountingPeriod: cmdInput.accountingPeriod } : {}),
+                      };
+                      const checked = zIntakeExtractedPreview.safeParse(preview);
+                      if (checked.success) extractedPreview = checked.data;
+                    }
+                  } else if (isSpreadsheet) {
+                    const periods = new Set<string>();
+                    let detectedKind: 'bank_statement' | 'portal_list' | null = null;
+                    const stmt = await extract.extract('bank_statement', bytes);
+                    if (
+                      stmt.ok &&
+                      stmt.kind === 'bank_statement' &&
+                      stmt.statement.recognized &&
+                      stmt.statement.rows.length > 0
+                    ) {
+                      // Require strong bank-statement evidence (account number or balance column)
+                      // before stamping kind so generic Date+Amount sheets still reach Tier 1.5 rules.
+                      const hasStrongBankEvidence =
+                        stmt.statement.accountNumber !== null ||
+                        stmt.statement.rows.some((row) => row.balance !== null);
+                      if (hasStrongBankEvidence) {
+                        detectedKind = 'bank_statement';
+                      }
+                      for (const row of stmt.statement.rows) {
+                        const parsedDate = parseStatementDate(row.date);
+                        const p = extractPeriodFromDate(parsedDate ?? row.date);
+                        if (p) periods.add(p);
+                        if (periods.size >= 24) break;
+                      }
+                    } else if (lowerName.endsWith('.xlsx') || lowerType.includes('spreadsheet')) {
+                      const portal = await extract.extract('portal_invoice_list', bytes);
+                      if (portal.ok && portal.kind === 'portal_invoice_list') {
+                        detectedKind = 'portal_list';
+                        // Prefer actual invoice row dates; fall back to the search range header only when no row dates exist.
+                        for (const row of portal.list.rows) {
+                          const p = extractPeriodFromDate(row.issueDate);
+                          if (p) periods.add(p);
+                          if (periods.size >= 24) break;
+                        }
+                        if (periods.size === 0) {
+                          const pFrom = extractPeriodFromDate(portal.list.listFrom);
+                          const pTo = extractPeriodFromDate(portal.list.listTo);
+                          if (pFrom) periods.add(pFrom);
+                          if (pTo) periods.add(pTo);
+                        }
+                      }
+                    }
+                    if (periods.size > 0) {
+                      const checked = zIntakeExtractedPreview.safeParse({
+                        ...(detectedKind ? { kind: detectedKind } : {}),
+                        detectedPeriods: Array.from(periods).sort(),
+                        ...(cmdInput.accountingPeriod ? { accountingPeriod: cmdInput.accountingPeriod } : {}),
+                      });
+                      if (checked.success) extractedPreview = checked.data;
+                    }
+                  }
+                }
+              } catch {
+                // Best-effort extraction: continue to item_add without blocking upload.
+              }
+            }
+          }
           const added = await runtime.execute<{
             item: IntakeItemContract;
             needsAiTier2: boolean;
             ownTaxCodes: string[];
-          }>('finance.intake.item_add', cmdInput, { actor, orgId });
+          }>(
+            'finance.intake.item_add',
+            extractedPreview ? { ...cmdInput, extractedPreview } : cmdInput,
+            { actor, orgId },
+          );
           if (!added.needsAiTier2) {
             return { item: added.item, aiStatus: 'not_needed' as const };
           }
@@ -14253,6 +14579,9 @@ export function createRpcHandler(
       ),
       reclassify: os.financeIntake.reclassify.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.reclassify', input, { actor, orgId })),
+      ),
+      movePeriod: os.financeIntake.movePeriod.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.move_period', input, { actor, orgId })),
       ),
       approveBatch: os.financeIntake.approveBatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.approve_batch', input, { actor, orgId })),
@@ -15175,6 +15504,102 @@ export function createRpcHandler(
             // Only the offline provider is pulled from a button: a real adapter is polled by the worker on its own schedule, once it is built and reviewed.
             if (provider.hosts.length > 0) throw new DomainError('MARKETPLACE_PROVIDER_NOT_READY', 503, 'Bộ kết nối này chưa lấy đơn được từ màn hình, sẽ có khi bộ kết nối của nó hoàn thành');
             return runtime.execute<{ queued: boolean }>('finance.marketplace_connection.request_poll', { id: row.id }, { actor, orgId });
+          }),
+        ),
+      },
+      // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5, Refs #13903).
+      // Reuses kernel.channel.connect / kernel.channel.disconnect and the existing CredentialBroker; zero DB credential reads in API.
+      pos: {
+        list: os.marketplace.pos.list.handler(({ context }) =>
+          inFinance(context, async (orgId, actor) => {
+            const rows = await runtime.query<
+              Array<{
+                id: string;
+                provider: 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan';
+                externalAccountId: string;
+                displayName: string;
+                status: 'active' | 'expired' | 'revoked' | 'error';
+              }>
+            >('kernel.pos.list', {}, { actor, orgId });
+            return rows.map((row) => ({
+              id: row.id,
+              provider: row.provider,
+              platform: platformForPosProvider(row.provider),
+              displayName: row.displayName,
+              externalAccountId: row.externalAccountId,
+              status: row.status,
+              lastTestState: null,
+              lastTestedAt: null,
+              lastSyncedAt: null,
+              lastOrderCount: null,
+              readOnly: true as const,
+              autoPosted: false as const,
+            }));
+          }),
+        ),
+        testDraft: os.marketplace.pos.testDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối POS');
+            const ticket = connectorProbeLimiter.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã kiểm tra kết nối nhiều lần trong phút này, hãy thử lại sau', {
+                retryAfterSeconds: ticket.retryAfterSeconds,
+              });
+            }
+            let validated: PosCredentials;
+            try {
+              validated = validatePosCredentials(input as PosCredentials);
+            } catch (error) {
+              toPosDomainError(error);
+            }
+            const connector = createPosApiConnector(validated.platform);
+            const result = await connector.testConnection(validated);
+            return {
+              state: result.state,
+              platform: result.platform,
+              checkedAt: result.checkedAt,
+              ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+            };
+          }),
+        ),
+        connect: os.marketplace.pos.connect.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối được POS');
+            if (!channels) {
+              throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối');
+            }
+            let meta: ReturnType<typeof preparePosChannelConnection>;
+            try {
+              meta = preparePosChannelConnection({
+                broker: channels.broker,
+                orgId,
+                credentials: input as PosCredentials,
+              });
+            } catch (error) {
+              toPosDomainError(error);
+            }
+            const done = await runtime.execute<{ connectionId: string }>(
+              'kernel.channel.connect',
+              {
+                provider: meta.provider,
+                externalAccountId: meta.externalAccountId,
+                displayName: meta.displayName,
+                scopes: [...meta.scopes],
+                expiresAt: null,
+                credential: meta.credential,
+              },
+              { actor, orgId },
+            );
+            return { id: done.connectionId, provider: meta.provider, displayName: meta.displayName };
+          }),
+        ),
+        disconnect: os.marketplace.pos.disconnect.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối POS');
+            const rows = await runtime.query<Array<{ id: string }>>('kernel.pos.list', { connectionId: input.id }, { actor, orgId });
+            if (!rows.some((r) => r.id === input.id)) return { removed: false };
+            await runtime.execute('kernel.channel.disconnect', { connectionId: input.id }, { actor, orgId });
+            return { removed: true };
           }),
         ),
       },
@@ -24260,6 +24685,10 @@ export function createRpcHandler(
         get: os.analytics.overview.get.handler(analyticsNoIdempotencyCommand('analytics.overview.get')),
         series: os.analytics.overview.series.handler(analyticsQuery('analytics.overview.series')),
       },
+      alert: {
+        list: os.analytics.alert.list.handler(analyticsQuery('analytics.alert.list')),
+        acknowledge: os.analytics.alert.acknowledge.handler(analyticsCommand('analytics.alert.acknowledge')),
+      },
       source: {
         list: os.analytics.source.list.handler(analyticsNoIdempotencyCommand('analytics.source.list')),
         create: os.analytics.source.create.handler(analyticsCommand('analytics.source.create')),
@@ -24308,6 +24737,7 @@ export function createRpcHandler(
       messageList: os.messenger.messageList.handler(messengerQuery('messenger.message.list')),
       messageGet: os.messenger.messageGet.handler(messengerQuery('messenger.message.get')),
       messageSearch: os.messenger.messageSearch.handler(messengerQuery('messenger.message.search')),
+      attachmentList: os.messenger.attachmentList.handler(messengerQuery('messenger.attachment.list')),
       messageSend: os.messenger.messageSend.handler(({ context, input }) =>
         inMessenger(context, async (orgId, actor) => {
           const { idempotencyKey, ...rest } = input;

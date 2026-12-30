@@ -326,9 +326,8 @@ const PENDING_TABLES = new Set<string>([
   // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
-  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send; lands before its migration.
-  'ludy_kernel.conversation_outbound_staging',
-  // #13588 (Vy Workspace v2 Slice 4, graduated from Step 0 #13589 / main Step 0 #13620 -> Step 1; Refs #13271): ludy_kernel.member_vy_channel graduated to active RLS checks (own_member_vy_channel).
+  // #13812 (graduated from Step 0 #13839): ludy_kernel.conversation_outbound_staging graduated to active RLS checks.
+  // #13588 (Vy Workspace v2 Slice 4, graduated from Step 0 #13589 -> Step 1; Refs #13271): ludy_kernel.member_vy_channel graduated to active RLS checks (own_member_vy_channel).
   // #13418 (Vy Routines Slice 1 Step 1, graduated from Step 0 #13385 / #13397, Refs #13366): ludy_kernel.vy_routine, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine_run_proposal graduated to active RLS checks.
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
   // #12738 (Slice 1E, graduated from Step 0 #13157): ludy_kernel.org_storage_reservation graduated to active RLS checks.
@@ -349,10 +348,7 @@ const PENDING_TABLES = new Set<string>([
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to active RLS checks.
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
-  // #13802 (Slice 2 Step 0): isolated Messenger file/image attachment table (drafts nullable message_id, bound once on send).
-  'ludy_messenger.message_attachment',
-  // #13802 (Slice 2 Step 0b): definer-only async BlobStore delete queue for Messenger attachments.
-  'ludy_messenger.message_attachment_blob_cleanup',
+  // #13802 (Slice 2, graduated from Step 0 #13890 and Step 0b #13892): ludy_messenger.message_attachment and ludy_messenger.message_attachment_blob_cleanup graduated to active RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -572,7 +568,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
-  ['ludy_kernel.conversation_outbound_staging', () => 'false'], // Staged outbound reply attachments before send (#13812); closed to member_vy (Step 1 adds dedicated tests for non-uploader member, lost access, mcp_member, mcp_company, and org-chart agents).
+  ['ludy_kernel.conversation_outbound_staging', () => 'false'], // Staged outbound reply attachments before send (#13812); closed to member_vy (non-uploader member, lost access, mcp_member, mcp_company, and org-chart agents tested in mcp-grant-read.db.test.ts and conversations-outbound-attachments.db.test.ts).
   ['ludy_kernel.conversation_read', () => 'false'], // Per member.
   ['ludy_kernel.conversation_routing_cursor', () => 'false'], // Inbox smart routing round-robin cursor (#12124); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.conversation_routing_rule', () => 'false'], // Inbox smart routing rules (#12124); read in user and system contexts only, agent contexts read none.
@@ -10400,11 +10396,13 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
-  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send.
-  // Written and deleted only by the system context (upload/delete HTTP routes after access checks, or worker sweep);
-  // MEMBER_VY_READS checks member_vy only (Step 1 adds dedicated tests for non-uploader member, lost access, MCP, and org-chart agents).
+  // #13812 (graduated from Step 0 #13839): staged outbound reply media/PDF uploads bound to one conversation and uploader before send.
+  // Raw table INSERT/UPDATE/DELETE are revoked from ludy_tenant; API writes go exclusively through 3 sealed-context
+  // SECURITY DEFINER helpers (conversation_outbound_staging_insert, conversation_outbound_staging_delete,
+  // conversation_outbound_attachment_attach) requiring ctx_actor_type = 'user' and conversation_access(..., true),
+  // plus worker sweep in system context (#13812). Dedicated tests cover non-uploader member, lost access, MCP, and org-chart agents.
   'ludy_kernel.conversation_outbound_staging': {
-    systemWritesOnly: 'staged outbound attachments are written and deleted only by the system context',
+    systemWritesOnly: 'raw writes revoked from ludy_tenant; mutations go through sealed-context SECURITY DEFINER helpers or worker sweep',
     make: (o) => {
       const connection = channelConnectionRow(o);
       const thread = randomUUID();
@@ -18594,7 +18592,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
-      if (table === 'ludy_projects.task_attachment_blob_cleanup') {
+      if (table === 'ludy_projects.task_attachment_blob_cleanup' || table === 'ludy_messenger.message_attachment_blob_cleanup') {
         it('has RLS enabled, unconditional agent_write_guard enabled, and zero table, column, MAINTAIN, or PUBLIC grants', async () => {
           const { rows: metaRows } = await admin.query<{ rls: boolean; has_guard: boolean }>(
             `SELECT c.relrowsecurity AS rls,

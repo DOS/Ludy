@@ -668,6 +668,16 @@ export const emailApiGuardResume = defineCommand({
   },
 });
 
+export const EMAIL_MARKETING_GUARD_SOURCES = [
+  'email.campaign',
+  'email.welcome',
+  'email.sequence',
+  'email.journey',
+  'email.campaign_test_external',
+] as const;
+
+const MARKETING_GUARD_SOURCES_PARAM = [...EMAIL_MARKETING_GUARD_SOURCES];
+
 export const emailDeliverabilityHealth = defineQuery({
   name: 'email.deliverability.health',
   input: z.strictObject({}),
@@ -702,7 +712,7 @@ export const emailDeliverabilityHealth = defineQuery({
         FROM ludy_kernel.mail_message m
        WHERE m.org_id = ${ctx.orgId}::uuid
          AND m.stream = 'marketing'
-         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND m.source = ANY(${MARKETING_GUARD_SOURCES_PARAM}::text[])
          AND m.status IN ('sent', 'delivered', 'bounced', 'complained')
          AND COALESCE(m.sent_at, m.created_at) >= ${mktWindowStart}`.execute(ctx.trx);
 
@@ -721,7 +731,7 @@ export const emailDeliverabilityHealth = defineQuery({
         JOIN ludy_kernel.mail_message m ON m.org_id = e.org_id AND m.id = e.message_id
        WHERE e.org_id = ${ctx.orgId}::uuid
          AND m.stream = 'marketing'
-         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND m.source = ANY(${MARKETING_GUARD_SOURCES_PARAM}::text[])
          AND COALESCE(m.sent_at, m.created_at) >= ${mktWindowStart}
          AND e.occurred_at >= ${mktWindowStart}
          AND e.kind IN ('delivered', 'bounce_hard', 'bounce_soft', 'complaint')`.execute(ctx.trx);
@@ -759,7 +769,7 @@ export const emailDeliverabilityHealth = defineQuery({
         FROM ludy_kernel.mail_message m
        WHERE m.org_id = ${ctx.orgId}::uuid
          AND m.stream = 'marketing'
-         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND m.source = ANY(${MARKETING_GUARD_SOURCES_PARAM}::text[])
          AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
          AND m.created_at >= ${todayStart}
          AND m.created_at < ${todayEnd}`.execute(ctx.trx);
@@ -771,7 +781,7 @@ export const emailDeliverabilityHealth = defineQuery({
         FROM ludy_kernel.mail_message m
        WHERE m.org_id = ${ctx.orgId}::uuid
          AND m.stream = 'marketing'
-         AND m.source IN ('email.campaign', 'email.welcome', 'email.sequence')
+         AND m.source = ANY(${MARKETING_GUARD_SOURCES_PARAM}::text[])
          AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
          AND m.created_at >= ${monthStart}
          AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);

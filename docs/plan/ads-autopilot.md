@@ -51,7 +51,8 @@ Ludy Ads already provides the core write rails and storage tables on `dev`:
 
 - Bind org brand-kit colors, logo/tagline rules, and catalog product metadata directly into Slice 1 brief-to-draft and Creative Asset Studio generation.
 - Support auto-attaching approved org media library or generated creative variants per ad copy variant during draft preview and multi-platform bundle export.
-  - Draft preview (`#13638`): each ad text has a Creative Studio picture picker. Approved pictures whose description matches the brief are attached by a deterministic word match (no AI call), and the person can change or remove them. Brand-kit colors and logo rules are still to do.
+  - Draft preview (`#13638`): each ad text has a Creative Studio picture picker. Approved pictures whose description matches the brief are attached by a deterministic word match (no AI call), and the person can change or remove them.
+  - Brand color (`#13858`): Creative Studio pictures use the accent color saved in the eSign branding settings, the only brand color an org can set today. Template pictures use it exactly; Uy's picture prompt asks for it and for no logo. Placing the org's own logo on a picture is still to do.
   - Catalog input (`#13676`): the brief can start from a CRM quote preset. Its name, description and VAT-inclusive price are written into the brief, where the person edits them, so the drafter's figure check accepts that price. No AI call.
 
 ### Slice 3 (Follow-Up): Scheduled CPA/ROAS Loop & Creative Fatigue Refresh

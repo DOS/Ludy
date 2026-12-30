@@ -11,9 +11,54 @@ import type { VatDeclaration, VatInvoiceView, VatReport } from './vat.ts';
 // the accountant typed on the VAT screen, or 0 for want of a previous return.
 export type XmlCarryForwardSource = 'previous' | 'edited' | 'none';
 
+// Where [23a]/[24a] of the file come from (#13836): staged VNACCS customs totals, an explicit accountant override,
+// or 'none' when there are no customs declarations and no override (#13707 no_data parity).
+export type XmlCustomsIndicatorSource = 'customs' | 'edited' | 'none';
+
 export interface Vat01XmlOptions extends Vat01Values {
   // Sequence number (soLan) when the period has supplementary items (#3541); defaults to 1.
   supplementaryCount?: number;
+}
+
+function validateWholeIndicator(code: '23a' | '24a', typed: string): string {
+  if (!/^\d{1,14}$/.test(typed)) {
+    throw new DomainError('INVALID', 422, `Chỉ tiêu [${code}] phải là số tiền nguyên, không âm, tối đa 14 chữ số`);
+  }
+  return BigInt(typed).toString();
+}
+
+/**
+ * Resolves [23a] and [24a] of the HTKK 01/GTGT file (#13836): explicit accountant overrides (`typed23a`, `typed24a`)
+ * always win over VNACCS customs auto-defaults (`customsDefaults`); when neither is provided, both stay '0' with
+ * source 'none' (#13707 empty-org no_data parity).
+ */
+export function resolveXmlCustomsIndicators(
+  customsDefaults: Vat01Values['customsDefaults'] | undefined,
+  typed: { importedGoodsValue?: string; importedGoodsVat?: string } = {},
+): {
+  importedGoodsValue: string;
+  importedGoodsVat: string;
+  ct23aSource: XmlCustomsIndicatorSource;
+  ct24aSource: XmlCustomsIndicatorSource;
+} {
+  const default23a = customsDefaults ? money(customsDefaults.importedGoodsValue).toDecimalPlaces(0).toFixed(0) : null;
+  const default24a = customsDefaults ? money(customsDefaults.importedGoodsVat).toDecimalPlaces(0).toFixed(0) : null;
+
+  let importedGoodsValue = default23a ?? '0';
+  let ct23aSource: XmlCustomsIndicatorSource = default23a !== null ? 'customs' : 'none';
+  if (typed.importedGoodsValue !== undefined) {
+    importedGoodsValue = validateWholeIndicator('23a', typed.importedGoodsValue);
+    ct23aSource = default23a !== null && importedGoodsValue === default23a ? 'customs' : importedGoodsValue === '0' && default23a === null ? 'none' : 'edited';
+  }
+
+  let importedGoodsVat = default24a ?? '0';
+  let ct24aSource: XmlCustomsIndicatorSource = default24a !== null ? 'customs' : 'none';
+  if (typed.importedGoodsVat !== undefined) {
+    importedGoodsVat = validateWholeIndicator('24a', typed.importedGoodsVat);
+    ct24aSource = default24a !== null && importedGoodsVat === default24a ? 'customs' : importedGoodsVat === '0' && default24a === null ? 'none' : 'edited';
+  }
+
+  return { importedGoodsValue, importedGoodsVat, ct23aSource, ct24aSource };
 }
 
 /**

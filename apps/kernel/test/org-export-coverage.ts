@@ -11,6 +11,7 @@ export const COVERED_SCHEMAS: readonly string[] = ['ludy_finance', 'ludy_kernel'
 // The tables the export leaves out, with why (docs/runbooks/org-offboarding.md says the same in its export list).
 export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   // Credentials, tokens and keys: secrets, or useless outside this deployment.
+  'ludy_kernel.conversation_outbound_staging': 'transient 24-hour pre-send outbound reply staging rows (#13812); sent attachments are promoted and exported via ludy_kernel.conversation_attachment',
   'ludy_kernel.credential': 'sealed channel connection tokens: a credential (the connection row is exported without them)',
   'ludy_kernel.calendar_credential': 'sealed calendar tokens: a credential',
   'ludy_kernel.meeting_platform_credential': 'sealed meeting platform tokens: a credential',
@@ -46,6 +47,8 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_messenger.channel': 'private channels and 1:1 DMs carry member-scoped visibility; excluded from system-context org snapshot export to prevent exposing other members private DMs (#9580)',
   'ludy_messenger.channel_member': 'private channel and DM memberships carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
   'ludy_messenger.message': 'private channel and DM message bodies carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
+  'ludy_messenger.message_attachment': 'private channel and DM file attachments carry member-scoped visibility; excluded from system-context org snapshot export (#13802)',
+  'ludy_messenger.message_attachment_blob_cleanup': 'async BlobStore delete queue for deleted Messenger attachments: runtime machinery (#13802)',
   'ludy_messenger.message_reaction': 'reactions on private channels and DMs carry member-scoped visibility; excluded from system-context org snapshot export (#9580)',
   'ludy_messenger.read_cursor': "private to its member: a member's own Messenger read cursors are readable by that member alone (#9580)",
   'ludy_messenger.incoming_webhook': 'channel-scoped Messenger incoming webhook token hashes (hook_key_sha256, token_sha256): definer-only credentials (#11757)',
@@ -168,7 +171,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_mail.folder': 'shared mailbox folders export through ludy_kernel.mail_shared_folder_export_rows() (mail.shared_folder); private mailbox folders stay out (#13414)',
   'ludy_mail.thread': 'shared mailbox threads export through ludy_kernel.mail_shared_thread_export_rows() (mail.shared_thread); private mailbox threads stay out (#13414)',
   'ludy_mail.thread_folder': 'shared mailbox thread-folder mappings export through ludy_kernel.mail_shared_thread_folder_export_rows() (mail.shared_thread_folder); private mailbox mappings stay out (#13414)',
-  'ludy_mail.message': 'shared mailbox messages (excluding author_only drafts) export through ludy_kernel.mail_shared_message_export_rows() (mail.shared_message); private mailbox messages and private drafts stay out (#13414)',
+  'ludy_mail.message': 'shared mailbox messages (excluding author_only drafts) export through ludy_kernel.mail_shared_message_export_rows_v2() (mail.shared_message); private mailbox messages and private drafts stay out (#13414, #13785)',
   'ludy_mail.message_attachment': 'shared mailbox attachment metadata (excluding author_only draft attachments and raw blobs) exports through ludy_kernel.mail_shared_attachment_export_rows() (mail.shared_attachment); private mailbox attachments stay out (#13414)',
   'ludy_mail.thread_link': 'shared mailbox thread links export through ludy_kernel.mail_shared_thread_link_export_rows() (mail.shared_thread_link); private mailbox links stay out (#13414)',
   // Runtime machinery, caches and logs.

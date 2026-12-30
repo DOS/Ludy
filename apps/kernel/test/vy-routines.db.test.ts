@@ -887,4 +887,284 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
         .catch(() => undefined);
     }
   });
+
+  it('Wave 37-2: returns no_data band for empty entities on finance_cash_risk and finance_month_close_status (#13752)', async () => {
+    const emptyOrg = await createOrg(appRt, asUser(ownerId), `EmptyW37 ${randomUUID().slice(0, 6)}`);
+    const emptyEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [emptyOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    const cashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(cashRisk.recordsReadCount).toBe(0);
+    expect(cashRisk.counts.cash_risk_has_data).toBe(false);
+    expect(cashRisk.counts.cash_risk_band).toBe('no_data');
+    expect(cashRisk.summary).toContain('no_data');
+
+    const closeStatus = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_month_close_status', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(closeStatus.recordsReadCount).toBe(0);
+    expect(closeStatus.counts.month_close_has_data).toBe(false);
+    expect(closeStatus.counts.month_close_band).toBe('no_data');
+    expect(closeStatus.summary).toContain('no_data');
+
+    // Populate a journal entry with a negative VN 1121 balance (overdraft) so both reads execute the
+    // non-empty SQL paths (including latestRevisionSql and unbookedBankLinePredicate) and never mask shortfalls.
+    const entryId = randomUUID();
+    const secretMemo = 'Confidential Counterparty Nguyen Van Secret 0999888777';
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 40, $3, 'finance.manual', $4, $5)`,
+        [emptyOrg.orgId, entryId, secretMemo, randomUUID(), emptyEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 2000000::numeric, 0, $3),
+                ($1, $2, 2, '1121', 0, 2000000::numeric, $3)`,
+        [emptyOrg.orgId, entryId, emptyEntity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const activeCashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(activeCashRisk.counts.cash_risk_has_data).toBe(true);
+    expect(activeCashRisk.counts.cash_risk_booked_cash_amount).toBe('-2000000');
+    expect(activeCashRisk.counts.cash_risk_low_point_amount).toBe('-2000000');
+    expect(activeCashRisk.counts.cash_risk_band).toBe('high_risk');
+    expect(JSON.stringify(activeCashRisk)).not.toContain(secretMemo);
+
+    const activeCloseStatus = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_month_close_status', legalEntityId: emptyEntity },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(activeCloseStatus.counts.month_close_has_data).toBe(true);
+    expect(activeCloseStatus.counts.month_close_band).not.toBe('no_data');
+    expect(JSON.stringify(activeCloseStatus)).not.toContain(secretMemo);
+
+    // Second legal entity with a +10m surplus must NOT mask the first entity's -2m shortfall at org scope.
+    const surplusEntity = randomUUID();
+    const surplusEntryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, is_default, created_by)
+         VALUES ($1, $2, 'Surplus Entity', false, $3)`,
+        [emptyOrg.orgId, surplusEntity, ownerId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 5, 'Surplus seed', 'finance.manual', $3, $4)`,
+        [emptyOrg.orgId, surplusEntryId, randomUUID(), surplusEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '1121', 10000000::numeric, 0, $3),
+                ($1, $2, 2, '4111', 0, 10000000::numeric, $3)`,
+        [emptyOrg.orgId, surplusEntryId, surplusEntity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const orgWideCashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk' },
+      { actor: asUser(ownerId), orgId: emptyOrg.orgId },
+    );
+    expect(orgWideCashRisk.counts.cash_risk_has_data).toBe(true);
+    expect(orgWideCashRisk.counts.cash_risk_band).toBe('high_risk');
+    expect(orgWideCashRisk.counts.cash_risk_low_point_amount).toBe('-2000000');
+
+    // Prior-month negative 1111 cash balance with larger positive 1121 and NO 1111 postings this month
+    // must still carry forward into negativeCashDays > 0 and flag high_risk.
+    const carryOrg = await createOrg(appRt, asUser(ownerId), `CarryW37 ${randomUUID().slice(0, 6)}`);
+    const carryEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [carryOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const e1 = randomUUID();
+    const e2 = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (pg_catalog.date_trunc('month', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '5 days')::date, 'Prior neg 1111', 'finance.manual', $3, $4)`,
+        [carryOrg.orgId, e1, randomUUID(), carryEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 5000000::numeric, 0, $3),
+                ($1, $2, 2, '1111', 0, 5000000::numeric, $3)`,
+        [carryOrg.orgId, e1, carryEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (pg_catalog.date_trunc('month', now() AT TIME ZONE 'Asia/Ho_Chi_Minh') - interval '3 days')::date, 'Larger pos 1121', 'finance.manual', $3, $4)`,
+        [carryOrg.orgId, e2, randomUUID(), carryEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '1121', 10000000::numeric, 0, $3),
+                ($1, $2, 2, '4111', 0, 10000000::numeric, $3)`,
+        [carryOrg.orgId, e2, carryEntity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const carryCashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: carryEntity },
+      { actor: asUser(ownerId), orgId: carryOrg.orgId },
+    );
+    expect(carryCashRisk.counts.cash_risk_has_data).toBe(true);
+    expect(Number(carryCashRisk.counts.cash_risk_negative_cash_days)).toBeGreaterThanOrEqual(1);
+    expect(carryCashRisk.counts.cash_risk_band).toBe('high_risk');
+
+    // Global (us_gaap) entity with credit balance on 1110 (allowance for doubtful accounts) must NOT
+    // treat 1110 as negative cash on hand (1000/1010/1020 only).
+    const globalOrg = await createOrg(appRt, asUser(ownerId), `GlobalW37 ${randomUUID().slice(0, 6)}`);
+    const globalEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [globalOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const gEntry = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '2020-01-01'::date)`,
+        [globalOrg.orgId, globalEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 2, 'Allowance 1110', 'finance.manual', $3, $4)`,
+        [globalOrg.orgId, gEntry, randomUUID(), globalEntity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6200', 1000000::numeric, 0, $3),
+                ($1, $2, 2, '1110', 0, 1000000::numeric, $3)`,
+        [globalOrg.orgId, gEntry, globalEntity],
+      );
+      await c.query('COMMIT');
+    });
+
+    const globalCashRisk = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: globalEntity },
+      { actor: asUser(ownerId), orgId: globalOrg.orgId },
+    );
+    expect(globalCashRisk.counts.cash_risk_has_data).toBe(true);
+    expect(globalCashRisk.counts.cash_risk_negative_cash_days).toBe(0);
+    expect(globalCashRisk.counts.cash_risk_booked_cash_amount).toBe('0');
+    expect(globalCashRisk.counts.cash_risk_band).toBe('low_risk');
+  });
+
+  it('Wave 38-1: guards cross-admin run_now on private hr_operations_pulse routines with clean 403 (#13794)', async () => {
+    const SYSTEM = { type: 'system' as const, component: 'vy.routines.test' };
+    const adminBId = await upsertIdentity(workerDb, {
+      issuer: 'vy-rt-e2e',
+      subject: randomUUID(),
+      email: `admin-b-${randomUUID().slice(0, 6)}@vy-e2e.test`,
+      name: 'Admin B',
+    });
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'admin')`, [orgId, adminBId]),
+    );
+
+    const hrRoutine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: 'Nhịp vận hành nhân sự hàng tuần',
+        description: 'Tổng hợp số đếm nhân sự ẩn danh',
+        instruction: 'Chỉ trả về số đếm tổng hợp ẩn danh.',
+        starterKind: 'custom',
+        scheduleKind: 'weekly',
+        scheduleCron: '0 8 * * 1',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+        ],
+      },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Cross-admin caller must receive a clean Vietnamese 403 DomainError (never raw Postgres 42501).
+    let caught: unknown;
+    try {
+      await appRt.execute(
+        'kernel.vy.routine.run_now',
+        { routineId: hrRoutine.id, dryRun: true },
+        { actor: asUser(adminBId), orgId, idempotencyKey: randomUUID() },
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+    });
+    expect(String((caught as { message?: string })?.message ?? '')).toContain('Chỉ người phụ trách lịch chạy');
+    expect(String((caught as { message?: string })?.message ?? '')).not.toContain('42501');
+
+    // Routine owner succeeds and creates a private_read/member_private run.
+    const ownRun = await appRt.execute<VyRoutineRunView>(
+      'kernel.vy.routine.run_now',
+      { routineId: hrRoutine.id, dryRun: true },
+      { actor: asUser(ownerId), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(ownRun.privateRead).toBe(true);
+    expect(ownRun.sourceScope).toBe('member_private');
+    expect(ownRun.status).toBe('queued');
+
+    // Scheduled claim_tick excludes Mode B for hr_operations_pulse routines even when modeBEligible is true.
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.vy_routine SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        hrRoutine.id,
+      ]),
+    );
+    const claimed = await workerRt.execute<
+      { claimed: true; routineRun: VyRoutineRunView } | { claimed: false; reason: string }
+    >(
+      'kernel.vy.routine.claim_tick',
+      { routineId: hrRoutine.id, modeBEligible: true },
+      { actor: SYSTEM, orgId },
+    );
+    expect(claimed.claimed).toBe(true);
+    if (claimed.claimed) {
+      expect(claimed.routineRun.executionMode).toBe('open_core_deterministic');
+      expect(claimed.routineRun.executionOwner).toBe('worker');
+      expect(claimed.routineRun.privateRead).toBe(true);
+      expect(claimed.routineRun.sourceScope).toBe('member_private');
+    }
+  });
 });

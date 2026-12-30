@@ -43,8 +43,11 @@ import {
   findUnavailableAddOnCoworkers,
   formatMicroUsdToUsdString,
   formatRoutineDateTimeInTimezone,
+  isPrivateHrPulseStarter,
+  isRoutineStarterActive,
   resolveCoworkerDisplayName,
   resolveLiveCoworkerReadinessState,
+  resolveStarterPersistedKind,
 } from '../../lib/vy-routines.ts';
 import { safeTodayHref } from '../../lib/vy-today.ts';
 import { Empty, ErrorText, PageHeader } from '../ui.tsx';
@@ -164,6 +167,13 @@ function resolveStarterCopy(
         description: t('starters.weekly_teamwork_blockers.description'),
         instruction: t('starters.weekly_teamwork_blockers.instruction'),
         scheduleLabel: t('starters.weekly_teamwork_blockers.scheduleLabel'),
+      };
+    case 'weekly_hr_operations_pulse':
+      return {
+        name: t('starters.weekly_hr_operations_pulse.name'),
+        description: t('starters.weekly_hr_operations_pulse.description'),
+        instruction: t('starters.weekly_hr_operations_pulse.instruction'),
+        scheduleLabel: t('starters.weekly_hr_operations_pulse.scheduleLabel'),
       };
   }
 }
@@ -492,20 +502,11 @@ export function VyRoutinesPanel({
     return routines.filter((r) => r.status === statusFilter);
   }, [routines, statusFilter]);
 
-  const activeStarterKinds = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of routines) {
-      if (r.starterKind && r.status !== 'archived') {
-        set.add(r.starterKind);
-      }
-    }
-    return set;
-  }, [routines]);
-
   const canCreateOrgWideRoutines = canMutateRoutines && wholeOrgScope;
 
   const handleActivateStarter = (starter: VyRoutineStarterDefinition) => {
     if (!canCreateOrgWideRoutines || activatingStarterKind !== null) return;
+    if (isPrivateHrPulseStarter(starter) && !canManageCoworkers) return;
     setActionError(null);
     setActivatingStarterKind(starter.starterKind);
     const copy = resolveStarterCopy(t, starter.starterKind);
@@ -513,7 +514,7 @@ export function VyRoutinesPanel({
       name: copy.name,
       description: copy.description,
       instruction: copy.instruction,
-      starterKind: starter.starterKind,
+      starterKind: resolveStarterPersistedKind(starter),
       scheduleKind: starter.scheduleKind,
       scheduleCron: starter.scheduleCron,
       timezone: DEFAULT_ROUTINE_TIMEZONE,
@@ -977,7 +978,9 @@ export function VyRoutinesPanel({
                 entitlements,
                 provisioningEnabled,
               );
-              const alreadyActive = activeStarterKinds.has(starter.starterKind);
+              const alreadyActive = isRoutineStarterActive(starter, routines, currentUserId);
+              const isHrPulse = isPrivateHrPulseStarter(starter);
+              const blockedForNonAdmin = isHrPulse && !canManageCoworkers;
               const isActivating = activatingStarterKind === starter.starterKind;
               const copy = resolveStarterCopy(t, starter.starterKind);
               const unavailableNames = unavailable
@@ -1060,6 +1063,15 @@ export function VyRoutinesPanel({
                           ) : null}
                         </div>
                       ) : null}
+                      {blockedForNonAdmin ? (
+                        <p
+                          id={`vy-starter-admin-only-${starter.starterKind}`}
+                          data-testid={`vy-starter-admin-only-${starter.starterKind}`}
+                          className="rounded-lg border border-border/70 bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
+                        >
+                          {t('starters.weekly_hr_operations_pulse.adminOnlyNote')}
+                        </p>
+                      ) : null}
                     </div>
 
                     <div className="flex items-center justify-end border-t border-border/60 pt-3">
@@ -1067,7 +1079,8 @@ export function VyRoutinesPanel({
                         type="button"
                         size="sm"
                         variant={alreadyActive ? 'outline' : 'default'}
-                        disabled={!canCreateOrgWideRoutines || activatingStarterKind !== null}
+                        disabled={!canCreateOrgWideRoutines || blockedForNonAdmin || activatingStarterKind !== null}
+                        aria-describedby={blockedForNonAdmin ? `vy-starter-admin-only-${starter.starterKind}` : undefined}
                         onClick={() => handleActivateStarter(starter)}
                         data-testid={`vy-starter-activate-${starter.starterKind}`}
                         className={cn('h-8 text-xs', PHONE_TARGET)}

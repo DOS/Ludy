@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   EMAIL_CAMPAIGN_MERGE_FIELDS,
@@ -32,6 +32,7 @@ import { Sheet, SheetBody, SheetContent, SheetDescription, SheetFooter, SheetHea
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { EmailBlockComposer, EmailSafeBlockPreview, type PreviewViewport } from './email-block-composer.tsx';
 import { EmailLintChecklist } from './email-lint-checklist.tsx';
+import type { EmailTemplateSeed } from './email-template-picker.tsx';
 import { CardSkeleton, Empty, ErrorText, Field } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, fetchEmailPreviewTicket, isTrustedEmailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
@@ -78,8 +79,10 @@ function serializeTemplateSnapshot(input: {
 
 export function EmailTemplatesPanel({
   localizationPack,
+  onCreateCampaignFromTemplate,
 }: {
   localizationPack?: LocalizationPack | undefined;
+  onCreateCampaignFromTemplate?: ((seed: EmailTemplateSeed) => void) | undefined;
 } = {}) {
   const t = useTranslations('email.templates');
   const tCommon = useTranslations('common');
@@ -113,6 +116,53 @@ export function EmailTemplatesPanel({
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [seedingTemplateId, setSeedingTemplateId] = useState<string | null>(null);
+  const [seedError, setSeedError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const seedEpochRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seedEpochRef.current += 1;
+    };
+  }, []);
+
+  const handleCreateCampaignFromTemplate = async (tpl: EmailTemplateSummary) => {
+    if (!onCreateCampaignFromTemplate || tpl.publishedVersion === null || seedingTemplateId !== null) return;
+    const myEpoch = seedEpochRef.current + 1;
+    seedEpochRef.current = myEpoch;
+    setSeedError(null);
+    setSeedingTemplateId(tpl.id);
+    try {
+      // Load the immutable published version rather than mutable draft fields from email.template.list.
+      const tplDetail = await queryClient.fetchQuery(
+        orpc.email.template.queryOptions({ input: { id: tpl.id } }),
+      );
+      if (!mountedRef.current || seedEpochRef.current !== myEpoch) return;
+      const published = tplDetail.versions.find((v) => v.version === tpl.publishedVersion);
+      if (!published) {
+        setSeedError(t('pickerLoadError'));
+        return;
+      }
+      onCreateCampaignFromTemplate({
+        name: tpl.name,
+        locale: tpl.locale,
+        subject: published.subject,
+        preheader: published.preheader,
+        blocks: structuredClone(published.blocks),
+        aiDrafted: tpl.aiDrafted,
+      });
+    } catch {
+      if (mountedRef.current && seedEpochRef.current === myEpoch) {
+        setSeedError(t('pickerLoadError'));
+      }
+    } finally {
+      if (mountedRef.current && seedEpochRef.current === myEpoch) {
+        setSeedingTemplateId(null);
+      }
+    }
+  };
 
   // Split-pane composer sandboxed preview state (for saved templates inside the editor).
   const [composerPreviewUrl, setComposerPreviewUrl] = useState<string | null>(null);
@@ -526,6 +576,7 @@ export function EmailTemplatesPanel({
         <div className="space-y-6">
           <section className="space-y-3">
             <h3 className="text-base font-medium text-foreground">{t('orgTemplatesHeading')}</h3>
+            {seedError && <ErrorText>{seedError}</ErrorText>}
             {list.data.templates.length === 0 ? (
               <Empty title={t('emptyTitle')} hint={t('emptyHint')} />
             ) : (
@@ -566,6 +617,18 @@ export function EmailTemplatesPanel({
                             >
                               {t('previewButton')}
                             </Button>
+                            {onCreateCampaignFromTemplate && tpl.kind === 'campaign' && tpl.publishedVersion !== null && (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                className={TOUCH_BUTTON}
+                                disabled={seedingTemplateId === tpl.id}
+                                data-testid={`create-campaign-from-template-${tpl.id}`}
+                                onClick={() => void handleCreateCampaignFromTemplate(tpl)}
+                              >
+                                {t('createCampaignFromTemplate')}
+                              </Button>
+                            )}
                           </>
                         )}
                         {tpl.publishedVersion === null ? (

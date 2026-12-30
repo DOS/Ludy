@@ -159,7 +159,7 @@ import { runPushJob, type PushSender } from './web-push.ts';
 import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type NativePushJob, type NativePushSender } from './native-push.ts';
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
-import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepMessengerOrphanBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import {
   VY_ROUTINE_SWEEP_CRON,
   VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
@@ -213,6 +213,7 @@ import { CHAT_JOB_EXPIRE_SECONDS, CHAT_RETRY_DELAY_SECONDS, CHAT_RETRY_LIMIT, ru
 import { MEETING_CHAT_SWEEP_CRON, MEETING_CHAT_SWEEP_EXPIRE_SECONDS, runMeetingChatSweep } from './meeting-chat-sweep.ts';
 import { NOTES_REMIND_CRON, NOTES_TRASH_CRON, NOTES_TRASH_TZ, queueNoteAttachmentExtract, queueNotesMemberPurge, queueNotesTodoFeedRevoke, requestDueNoteAttachmentExtracts, runNoteAttachmentExtract, runNotesMemberPurge, runNotesTodoFeedRevoke, sweepNoteAttachmentBlobs, sweepNoteShareOtpCleanup, sweepNotesFormerMembers, sweepNotesReminders, sweepNotesTrash, type NotesAttachmentExtractJob, type NotesMemberPurgeJob, type NotesTodoFeedRevokeJob } from './notes-worker.ts';
 import { sweepProjectTaskAttachmentBlobs } from './projects-attachments-worker.ts';
+import { sweepMessengerAttachmentBlobs, sweepMessengerDraftAttachments } from './messenger-attachments-worker.ts';
 import { HR_CV_RETRY_LIMIT, runHrCvExtractJob, type HrCvExtractJob } from './hr-cv-worker.ts';
 import { runCoworkerAttachmentExtractJob, type CoworkerAttachmentExtractJob } from './coworker-chat-attachments.ts';
 import { runMisaCatalogSyncJob, type MisaCatalogSyncJob } from './finance-misa-catalog.ts';
@@ -2664,6 +2665,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         opsAlert('[retention] ALERT coworker attachment expiry sweep failed; the error is in the worker log', error);
       });
       await sweepCoworkerOrphanBlobs(deps.store, deps.workerDb);
+      await sweepMessengerOrphanBlobs(deps.store, deps.workerDb).catch((error: unknown) => {
+        opsAlert('[retention] ALERT messenger orphan attachment blob sweep failed; the error is in the worker log', error);
+      });
       await sweepOrgOrphanBlobs(deps.store, deps.workerDb);
       await expireExports(deps.store, deps.runtime, exportRetentionDays);
       // Outbox events past their keep period (#997): archived to the WORM store, then deleted. Needs the archive.
@@ -5521,7 +5525,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         console.log(`[conversations] attachment ${job.data.attachmentId}: ${outcome}`);
         return;
       }
-      const sendDeps = { runtime: deps.runtime, broker: conversationBroker, adapter: adapterOf };
+      const sendDeps = { runtime: deps.runtime, broker: conversationBroker, adapter: adapterOf, store: deps.store };
       // A history read or a name lookup (CV5b) shares the queue of a reply: ids only in the job, and only the action and ids in the log.
       if (job.data.action === 'history' || job.data.action === 'profile') {
         const outcome = await runConversationSync(sendDeps, job.data);
@@ -7063,6 +7067,15 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
             (row) => relayStep(row, async (boss: JobSender) => {
               const matchedFlowIds = matchingFlowsByEvent.get(row.event_id);
               if (matchedFlowIds && matchedFlowIds.length > 0) {
+                const rawRunId =
+                  row.type === 'hr.payslip.published'
+                    ? (row.payload.runId ?? row.payload.run_id)
+                    : null;
+                const flowRunKey =
+                  typeof rawRunId === 'string' &&
+                  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawRunId)
+                    ? `hr.payslip.published:${rawRunId.toLowerCase()}`
+                    : row.event_id;
                 for (const flowId of matchedFlowIds) {
                   await boss.send(
                     QUEUES.automationFlowRun,
@@ -7072,10 +7085,11 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                       triggerEventId: row.event_id,
                       triggerEventType: row.type as FlowEventTriggerEvent,
                       rawPayload: row.payload,
+                      ...(flowRunKey !== row.event_id ? { idempotencyKey: flowRunKey } : {}),
                       ...(row.actor_id ? { triggerActorUserId: row.actor_id } : {}),
                     } satisfies AutomationFlowRunJob,
                     {
-                      singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${row.event_id}`),
+                      singletonKey: jobKey(row.org_id, QUEUES.automationFlowRun, `${flowId}:${flowRunKey}`),
                       retryLimit: AGENT_RETRY_LIMIT,
                       retryDelay: 10,
                       retryBackoff: true,
@@ -9315,6 +9329,13 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       await sweepNoteAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
       // Doomed project task attachment blobs across all deletion paths (delete, task remove, detach, PDPL erase, org_purge): swept in every deployment.
       await sweepProjectTaskAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
+      // Doomed Messenger attachment blobs across all deletion paths (draft delete, message delete, draft sweep, channel cascade, org_purge): swept in every deployment regardless of wakeBroker.
+      await sweepMessengerAttachmentBlobs({ workerDb: deps.workerDb, store: deps.store });
+      if (deps.runtime.installed('messenger')) {
+        await sweepMessengerDraftAttachments({ workerDb: deps.workerDb }).catch((err: unknown) => {
+          console.error('[messenger-attachment-sweep] draft sweep failed', err instanceof Error ? err.name : 'error');
+        });
+      }
       // Doomed sign blobs from erased unsigned meeting minutes envelopes (#6129): swept in every deployment.
       await sweepSignBlobs({ workerDb: deps.workerDb, store: deps.store });
       if (crm) {

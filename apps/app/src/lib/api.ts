@@ -3,7 +3,7 @@ import { createLudyClient, type LudyClient } from '@ludy/client';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
 import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
 import type { RecordingStopReason } from '@ludy/meeting-recorder';
-import { mediaUploadQuery, needsAudioExtraction } from './meeting-upload.ts';
+import { computeUploadProgress, isMeetingUploadAborted, mediaUploadQuery, needsAudioExtraction, type MeetingUploadOptions } from './meeting-upload.ts';
 import { DIRECT_UPLOAD_MAX_BYTES, ENEX_MAX_FILE_BYTES, HR_CV_MAX_BYTES, MAX_IMPORT_BYTES, MAX_MEETING_AUDIO_BYTES, MAX_MEETING_VIDEO_BYTES, MAX_UPLOAD_BYTES, NOTE_ATTACHMENT_MAX_BYTES, TODOIST_CSV_MAX_BYTES, TRANSCRIPT_EXTRACT_MAX_BYTES, type EmailPreviewTicketInput, type EnexImportResult, type HrCvExtractDraft, type HrCvExtractResponse, type NoteAttachment, type TodoistImportResult, type TranscriptExtractReady, type TranscriptExtractResponse, type UploadPurpose } from '@ludy/kernel-contract';
 import { isSocialVideoFile, isUploadAborted, resolveSocialVideoMaxBytes, resolveSocialVideoMaxMb, type UploadFilesOptions } from './social-upload.ts';
 import { activeLocale, translator } from '../i18n/runtime.ts';
@@ -237,6 +237,28 @@ export async function fetchOAuthSelectionAvatar(slug: string, selectionId: strin
   return (await apiFetch(path, { orgSlug: slug })).blob();
 }
 
+// First-party user profile avatar helpers (#13783): authenticated upload (EXIF stripped server-side),
+// self-only removal, and org-scoped verified raster read.
+export async function uploadMyAvatar(
+  orgSlug: string,
+  file: File,
+): Promise<{ userId: string; avatarFileId: string }> {
+  const form = new FormData();
+  form.append('file', file);
+  const response = await apiFetch('/api/me/avatar', { method: 'POST', body: form, orgSlug });
+  return (await response.json()) as { userId: string; avatarFileId: string };
+}
+
+export async function deleteMyAvatar(orgSlug: string): Promise<{ userId: string; avatarFileId: null }> {
+  const response = await apiFetch('/api/me/avatar', { method: 'DELETE', orgSlug });
+  return (await response.json()) as { userId: string; avatarFileId: null };
+}
+
+export async function fetchMemberAvatar(orgSlug: string, userId: string): Promise<Blob> {
+  const path = `/api/org/members/${encodeURIComponent(userId)}/avatar`;
+  return (await apiFetch(path, { orgSlug })).blob();
+}
+
 // A customer's attachment of a conversation message (#2357, #9833): the kernel streams it after the same authorization as the
 // thread (a member who may not read the thread gets a 404). Documents always download as attachments; images/audio/video are
 // shown from object URLs with strict sandbox CSP and never rendered as HTML.
@@ -246,6 +268,50 @@ export async function fetchConversationImage(
 ): Promise<Blob> {
   const query = options.download ? '?download=1' : '';
   return (await apiFetch(`/api/conversations/attachments/${encodeURIComponent(attachmentId)}${query}`)).blob();
+}
+
+// Staged outbound Inbox reply attachment upload/delete (#13812): strictly validated server-side
+// by magic bytes, per-channel media capability/size caps, and member conversation write access.
+export async function uploadConversationOutboundAttachment(
+  conversationId: string,
+  file: File,
+): Promise<{
+  id: string;
+  mediaKind: 'image' | 'file' | 'video';
+  contentType: string;
+  fileName: string | null;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+}> {
+  const form = new FormData();
+  form.append('file', file, file.name || 'attachment');
+  const response = await retryWhileBusy(() =>
+    apiFetch(
+      `/api/conversations/${encodeURIComponent(conversationId)}/outbound-attachments`,
+      { method: 'POST', body: form },
+    ),
+  );
+  return (await response.json()) as {
+    id: string;
+    mediaKind: 'image' | 'file' | 'video';
+    contentType: string;
+    fileName: string | null;
+    sizeBytes: number;
+    width: number | null;
+    height: number | null;
+  };
+}
+
+export async function deleteConversationOutboundAttachment(
+  conversationId: string,
+  attachmentId: string,
+): Promise<{ deleted: boolean }> {
+  const response = await apiFetch(
+    `/api/conversations/${encodeURIComponent(conversationId)}/outbound-attachments/${encodeURIComponent(attachmentId)}`,
+    { method: 'DELETE' },
+  );
+  return (await response.json()) as { deleted: boolean };
 }
 
 export async function uploadNoteAttachment(
@@ -345,6 +411,21 @@ function abortError(): DOMException {
   return new DOMException('Upload aborted', 'AbortError');
 }
 
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 // Sends an upload body with real byte-level progress and instant cancellation via XMLHttpRequest (#414).
 // Falls back to fetch() in environments without XMLHttpRequest (for example Node unit tests).
 async function sendWithProgress(input: {
@@ -413,7 +494,8 @@ async function sendWithProgress(input: {
     };
     xhr.onerror = () => {
       cleanup();
-      reject(new TypeError('Network request failed'));
+      // Match standard fetch() browser text so isNetworkFailure() maps XHR drops to common.networkError.
+      reject(new TypeError('Failed to fetch'));
     };
     xhr.onabort = () => {
       cleanup();
@@ -424,10 +506,27 @@ async function sendWithProgress(input: {
   });
 }
 
-// Staged upload for meeting audio or video (#2576): grants uploadId and sends bytes to bucket staging.
-export async function stageMediaUpload(file: File, purpose: 'meeting_audio' | 'meeting_video'): Promise<string> {
+// Staged upload for meeting audio or video (#2576): grants uploadId and sends bytes to bucket staging with real XHR progress and abort support.
+export async function stageMediaUpload(
+  file: File,
+  purpose: 'meeting_audio' | 'meeting_video',
+  options?: MeetingUploadOptions,
+): Promise<string> {
   if (file.size > maxBytesFor(purpose)) throw tooLarge(file, purpose);
-  const grant = (await (await apiFetch('/api/files/uploads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ purpose }) })).json()) as {
+  const signal = options?.signal;
+  if (signal?.aborted) throw abortError();
+  const orgOpt = options?.orgSlug !== undefined ? { orgSlug: options.orgSlug } : {};
+  const grant = (
+    await (
+      await apiFetch('/api/files/uploads', {
+        ...orgOpt,
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ purpose }),
+        ...(signal ? { signal } : {}),
+      })
+    ).json()
+  ) as {
     uploadId: string;
     url: string;
     fields: Record<string, string>;
@@ -435,12 +534,26 @@ export async function stageMediaUpload(file: File, purpose: 'meeting_audio' | 'm
   const form = new FormData();
   for (const [name, value] of Object.entries(grant.fields)) form.append(name, value);
   form.append('file', file);
-  const stored = await fetch(grant.url, { method: 'POST', body: form, credentials: 'omit' }).catch(() => null);
-  if (!stored?.ok) throw new ClientError('inbox.storageUploadFailed', (t) => t('inbox.storageUploadFailed', { name: file.name }));
+  let storedOk = false;
+  try {
+    const stored = await sendWithProgress({
+      url: grant.url,
+      body: form,
+      credentials: 'omit',
+      onProgress: options?.onProgress ? (loaded, total) => options.onProgress?.(computeUploadProgress(loaded, total)) : undefined,
+      signal,
+    });
+    storedOk = stored.ok;
+  } catch (error) {
+    if (isUploadAborted(error) || isMeetingUploadAborted(error)) throw error;
+    storedOk = false;
+  }
+  if (!storedOk) throw new ClientError('inbox.storageUploadFailed', (t) => t('inbox.storageUploadFailed', { name: file.name }));
+  options?.onProgress?.(computeUploadProgress(file.size, file.size));
   return grant.uploadId;
 }
 
-// Encrypted media upload for meeting audio or video (#2576). Works on both STORAGE=s3 (staged upload) and STORAGE=local (direct multipart).
+// Encrypted media upload for meeting audio or video (#2576). Works on both STORAGE=s3 (staged upload) and STORAGE=local (direct raw body).
 export async function uploadMeetingMedia(
   meetingId: string,
   kind: 'audio' | 'video',
@@ -448,21 +561,38 @@ export async function uploadMeetingMedia(
   lengthSeconds?: number,
   // The recording stopped without the recorder's click (A1, #3159): the server keeps the code on the meeting.
   stopReason?: RecordingStopReason,
+  options?: MeetingUploadOptions,
 ): Promise<{ fileId: string }> {
   // A video chosen as the audio (a local Zoom or Teams MP4) is sent with extract=audio: the server keeps only its audio and never stores the video (#3337).
   // It is sized and staged as a video, since that is what is transferred.
   const extractAudio = kind === 'audio' && needsAudioExtraction(file);
   const purpose = kind === 'audio' && !extractAudio ? 'meeting_audio' : 'meeting_video';
   if (file.size > maxBytesFor(purpose)) throw tooLarge(file, purpose);
+  const signal = options?.signal;
+  if (signal?.aborted) throw abortError();
+  const orgOpt = options?.orgSlug !== undefined ? { orgSlug: options.orgSlug } : {};
+  const resolvedOrg = options?.orgSlug === undefined ? getCurrentOrg() : options.orgSlug;
+  const encodedMeetingId = encodeURIComponent(meetingId);
+  options?.onProgress?.(computeUploadProgress(0, file.size));
 
   if (getConfig().uploads === 'presigned') {
-    const uploadId = await stageMediaUpload(file, purpose);
-    const response = await retryWhileBusy(() =>
-      apiFetch(`/api/meetings/${meetingId}/media${extractAudio ? `?${mediaUploadQuery({ kind, extractAudio })}` : ''}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ uploadId, kind, ...(lengthSeconds !== undefined ? { lengthSeconds } : {}), ...(stopReason ? { stopReason } : {}) }),
-      }),
+    const uploadId = await stageMediaUpload(file, purpose, options);
+    const response = await retryWhileBusy(
+      () => {
+        if (signal?.aborted) throw abortError();
+        return apiFetch(`/api/meetings/${encodedMeetingId}/media${extractAudio ? `?${mediaUploadQuery({ kind, extractAudio })}` : ''}`, {
+          ...orgOpt,
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ uploadId, kind, ...(lengthSeconds !== undefined ? { lengthSeconds } : {}), ...(stopReason ? { stopReason } : {}) }),
+          ...(signal ? { signal } : {}),
+        });
+      },
+      undefined,
+      (ms) => {
+        options?.onProgress?.({ ...computeUploadProgress(file.size, file.size), retrying: true });
+        return abortableSleep(ms, signal);
+      },
     );
     return (await response.json()) as { fileId: string };
   }
@@ -470,14 +600,38 @@ export async function uploadMeetingMedia(
   // The file itself as the request body (#2780): the server seals it as it arrives, so a large recording is never held whole
   // there (a multipart form is parsed whole). The kind and the length go in the query, because the body is only the file.
   const query = mediaUploadQuery({ kind, extractAudio, ...(lengthSeconds !== undefined ? { lengthSeconds } : {}), ...(stopReason ? { stopReason } : {}) });
-  const response = await retryWhileBusy(() =>
-    apiFetch(`/api/meetings/${meetingId}/media?${query}`, {
-      method: 'POST',
-      headers: { 'content-type': /^(?:audio|video)\/[\w.+-]+$/.test(file.type) ? file.type : 'application/octet-stream' },
-      body: file,
-    }),
+  const contentType = /^(?:audio|video)\/[\w.+-]+$/.test(file.type) ? file.type : 'application/octet-stream';
+  const result = await retryWhileBusy(
+    async () => {
+      if (signal?.aborted) throw abortError();
+      const headers = await orgHeaders(resolvedOrg);
+      headers['content-type'] = contentType;
+      const out = await sendWithProgress({
+        url: apiUrl(`/api/meetings/${encodedMeetingId}/media?${query}`),
+        body: file,
+        headers,
+        credentials: 'same-origin',
+        onProgress: options?.onProgress ? (loaded, total) => options.onProgress?.(computeUploadProgress(loaded, total)) : undefined,
+        signal,
+        expectJson: true,
+      });
+      if (!out.ok) {
+        throw await apiErrorFromResponse(out.response ?? new Response(null, { status: out.status || 500 }));
+      }
+      const payload = out.json as { fileId?: unknown } | null;
+      if (!payload || typeof payload !== 'object' || typeof payload.fileId !== 'string' || payload.fileId.length === 0) {
+        throw new ClientError('common.error', (t) => t('common.error'));
+      }
+      return { fileId: payload.fileId };
+    },
+    undefined,
+    (ms) => {
+      options?.onProgress?.({ ...computeUploadProgress(file.size, file.size), retrying: true });
+      return abortableSleep(ms, signal);
+    },
   );
-  return (await response.json()) as { fileId: string };
+  options?.onProgress?.(computeUploadProgress(file.size, file.size));
+  return result;
 }
 
 // Claims the audio Ludy's worker copied from a meeting platform (meetings integrations C1, #3173): the same media route an upload ends at, with the recording's id in place of an upload id

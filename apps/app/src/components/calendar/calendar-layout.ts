@@ -9,6 +9,7 @@ import {
   type CalendarTeammateOverlay,
 } from '@ludy/kernel-contract';
 import { fingerprintUserId } from '../../lib/shell-cache.ts';
+import { VIETNAM_ZONE, isVietnamZone, zonePlace } from '../../lib/booking.ts';
 
 export type CalendarViewMode = 'day' | 'week' | 'month';
 
@@ -788,4 +789,539 @@ export function hasOverlappingTimedItems(items: readonly CalendarGridItem[]): bo
     if (timed[i]!.end > maxEnd) maxEnd = timed[i]!.end;
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Secondary timezone (world clock) preference and offset helpers (#13837)
+
+export const CALENDAR_SECONDARY_TZ_PREFS_PREFIX = 'ludy:calendar:secondary-tz-v1:';
+
+export const CURATED_SECONDARY_TIMEZONES: readonly string[] = [
+  'UTC',
+  'America/Los_Angeles',
+  'America/Denver',
+  'America/Chicago',
+  'America/New_York',
+  'America/Sao_Paulo',
+  'Europe/London',
+  'Europe/Paris',
+  'Europe/Berlin',
+  'Asia/Dubai',
+  'Asia/Kolkata',
+  'Asia/Bangkok',
+  'Asia/Ho_Chi_Minh',
+  'Asia/Singapore',
+  'Asia/Shanghai',
+  'Asia/Tokyo',
+  'Asia/Seoul',
+  'Australia/Sydney',
+  'Pacific/Auckland',
+];
+
+const VALID_TZ_CACHE = new Map<string, boolean>();
+const VALID_TZ_CACHE_MAX = 128;
+let cachedSupportedTzList: readonly string[] | null = null;
+let cachedSupportedTzSet: ReadonlySet<string> | null = null;
+
+function getSupportedTimeZones(): { readonly list: readonly string[]; readonly set: ReadonlySet<string> } {
+  if (cachedSupportedTzList && cachedSupportedTzSet) {
+    return { list: cachedSupportedTzList, set: cachedSupportedTzSet };
+  }
+  let supported: string[] = [];
+  try {
+    if (typeof Intl.supportedValuesOf === 'function') {
+      supported = Intl.supportedValuesOf('timeZone');
+    }
+  } catch {
+    supported = [];
+  }
+  cachedSupportedTzList = supported;
+  cachedSupportedTzSet = new Set(supported);
+  return { list: cachedSupportedTzList, set: cachedSupportedTzSet };
+}
+
+const SHORT_OFFSET_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const SHORT_OFFSET_FORMATTER_CACHE_MAX = 600;
+
+function cachedZoneOffset(timeZone: string, atMs: number): string {
+  let formatter = SHORT_OFFSET_FORMATTER_CACHE.get(timeZone);
+  if (!formatter) {
+    try {
+      formatter = new Intl.DateTimeFormat('en-GB', { timeZone, timeZoneName: 'shortOffset' });
+    } catch {
+      return '';
+    }
+    if (SHORT_OFFSET_FORMATTER_CACHE.size >= SHORT_OFFSET_FORMATTER_CACHE_MAX) {
+      const oldestKey = SHORT_OFFSET_FORMATTER_CACHE.keys().next().value;
+      if (oldestKey !== undefined) SHORT_OFFSET_FORMATTER_CACHE.delete(oldestKey);
+    }
+    SHORT_OFFSET_FORMATTER_CACHE.set(timeZone, formatter);
+  }
+  try {
+    const part = formatter.formatToParts(new Date(atMs)).find((p) => p.type === 'timeZoneName');
+    const value = part?.value ?? '';
+    return value === 'GMT+0' || value === 'GMT-0' ? 'GMT' : value;
+  } catch {
+    return '';
+  }
+}
+
+export function isValidIanaTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 64 || trimmed !== value) return false;
+  if (/[\p{Cc}\p{Cf}]/u.test(trimmed)) return false;
+  const { set } = getSupportedTimeZones();
+  if (set.has(trimmed)) return true;
+  const cached = VALID_TZ_CACHE.get(trimmed);
+  if (cached !== undefined) return cached;
+  let valid = false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+    valid = true;
+  } catch {
+    valid = false;
+  }
+  if (VALID_TZ_CACHE.size >= VALID_TZ_CACHE_MAX) {
+    const oldestKey = VALID_TZ_CACHE.keys().next().value;
+    if (oldestKey !== undefined) VALID_TZ_CACHE.delete(oldestKey);
+  }
+  VALID_TZ_CACHE.set(trimmed, valid);
+  return valid;
+}
+
+export function calendarSecondaryTzPrefsKey(scope: CalendarLayerPrefsScope | null | undefined): string | null {
+  if (!scope) return null;
+  const orgPart = scope.orgId?.trim() || scope.slug?.trim() || '';
+  if (!orgPart) return null;
+  const userPart = scope.userId?.trim() ? fingerprintUserId(scope.userId) : 'anon';
+  return `${CALENDAR_SECONDARY_TZ_PREFS_PREFIX}${userPart}:${encodeURIComponent(orgPart)}`;
+}
+
+export function readCalendarSecondaryTzPref(
+  scope: CalendarLayerPrefsScope | null | undefined,
+  storage?: Pick<Storage, 'getItem'> | null,
+): string | null {
+  const key = calendarSecondaryTzPrefsKey(scope);
+  if (!key) return null;
+  try {
+    const store = storage === undefined ? safeLocalStorage() : storage;
+    if (!store) return null;
+    const raw = store.getItem(key);
+    if (!raw) return null;
+    return isValidIanaTimeZone(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCalendarSecondaryTzPref(
+  scope: CalendarLayerPrefsScope | null | undefined,
+  timeZone: string | null,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'> | null,
+): void {
+  const key = calendarSecondaryTzPrefsKey(scope);
+  if (!key) return;
+  try {
+    const store = storage === undefined ? safeLocalStorage() : storage;
+    if (!store) return;
+    if (timeZone && isValidIanaTimeZone(timeZone)) {
+      store.setItem(key, timeZone);
+    } else {
+      store.removeItem(key);
+    }
+  } catch {
+    // Ignore private-browsing or quota errors.
+  }
+}
+
+const LEGACY_TZ_ALIASES: Readonly<Record<string, string>> = {
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Europe/Kiev': 'Europe/Kyiv',
+};
+
+/**
+ * Canonicalizes legacy IANA zone aliases (e.g. Asia/Saigon -> Asia/Ho_Chi_Minh, Asia/Calcutta -> Asia/Kolkata)
+ * so duplicate or no-op secondary time zones are never offered or rendered.
+ */
+export function canonicalTimeZone(timeZone: string): string {
+  if (isVietnamZone(timeZone)) return VIETNAM_ZONE;
+  return LEGACY_TZ_ALIASES[timeZone] ?? timeZone;
+}
+
+export function areSameTimeZone(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  return canonicalTimeZone(a) === canonicalTimeZone(b);
+}
+
+export function listAvailableTimeZones(
+  current?: string | null,
+  exclude?: string | null,
+): { readonly curated: readonly string[]; readonly others: readonly string[] } {
+  const excludedCanonical = exclude && isValidIanaTimeZone(exclude) ? canonicalTimeZone(exclude) : null;
+  const seenCanonical = new Set<string>();
+  const curated: string[] = [];
+  for (const tz of CURATED_SECONDARY_TIMEZONES) {
+    const canon = canonicalTimeZone(tz);
+    if (canon === excludedCanonical || !isValidIanaTimeZone(tz) || seenCanonical.has(canon)) continue;
+    seenCanonical.add(canon);
+    curated.push(tz);
+  }
+  const others: string[] = [];
+  const { list: supported } = getSupportedTimeZones();
+  for (const tz of supported) {
+    const canon = canonicalTimeZone(tz);
+    if (canon === excludedCanonical || seenCanonical.has(canon) || !isValidIanaTimeZone(tz)) continue;
+    seenCanonical.add(canon);
+    others.push(tz);
+  }
+  if (current && isValidIanaTimeZone(current)) {
+    const currentCanon = canonicalTimeZone(current);
+    if (currentCanon !== excludedCanonical && !seenCanonical.has(currentCanon)) {
+      others.unshift(current);
+    }
+  }
+  return { curated, others };
+}
+
+export function secondaryZoneShortOffset(timeZone: string, atMs: number = Date.now()): string {
+  if (!isValidIanaTimeZone(timeZone)) return '';
+  const offset = cachedZoneOffset(timeZone, Number.isFinite(atMs) ? atMs : Date.now());
+  return offset || timeZone;
+}
+
+export function secondaryZoneLabel(timeZone: string, atMs: number = Date.now()): string {
+  if (!isValidIanaTimeZone(timeZone)) return '';
+  const offset = cachedZoneOffset(timeZone, Number.isFinite(atMs) ? atMs : Date.now());
+  const place = timeZone === 'UTC' ? 'UTC' : zonePlace(timeZone);
+  return offset && place !== offset ? `${place} (${offset})` : place;
+}
+
+function dayDeltaYmd(fromYmd: string, toYmd: string): number {
+  const a = parseYmd(fromYmd);
+  const b = parseYmd(toYmd);
+  if (!a || !b) return 0;
+  return Math.round(
+    (Date.UTC(b.year, b.month - 1, b.day) - Date.UTC(a.year, a.month - 1, a.day)) / 86_400_000,
+  );
+}
+
+export interface SecondaryHourLabel {
+  readonly label: string;
+  readonly dayShift: number;
+}
+
+/**
+ * Formats the wall-clock time in `secondaryTimeZone` corresponding to `primaryHour:00` on `referenceYmd`
+ * in `primaryTimeZone`. Preserves half-hour/45-minute offsets (e.g. Asia/Kolkata +05:30) and DST transitions.
+ */
+export function formatSecondaryHourLabel(
+  referenceYmd: string,
+  primaryHour: number,
+  primaryTimeZone: string,
+  secondaryTimeZone: string,
+): SecondaryHourLabel {
+  const clampedHour = Math.max(0, Math.min(23, Math.floor(primaryHour)));
+  const instantMs = localWallTimeUtcMs(referenceYmd, clampedHour * 60, primaryTimeZone);
+  const sec = zonedPartsOf(new Date(instantMs), secondaryTimeZone);
+  const hh = String(sec.hour).padStart(2, '0');
+  const mm = String(sec.minute).padStart(2, '0');
+  return {
+    label: `${hh}:${mm}`,
+    dayShift: dayDeltaYmd(referenceYmd, sec.ymd),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Mini-month sync helper (#13837)
+
+export function syncMiniMonthFromAnchor(anchorYmd: string): { readonly year: number; readonly month: number } | null {
+  const parts = parseYmd(anchorYmd);
+  if (!parts) return null;
+  return { year: parts.year, month: parts.month };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Keyboard shortcut resolver (#13837)
+
+export type CalendarShortcutAction = 'today' | 'day' | 'week' | 'month' | 'new_event';
+
+export interface CalendarShortcutEventLike {
+  readonly key: string;
+  readonly defaultPrevented?: boolean;
+  readonly metaKey?: boolean;
+  readonly ctrlKey?: boolean;
+  readonly altKey?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+  readonly repeat?: boolean;
+  readonly target?: EventTarget | null;
+}
+
+export interface CalendarShortcutOptions {
+  readonly canCreateEvent: boolean;
+  readonly hasOpenDialog: boolean;
+}
+
+const NON_SHORTCUT_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
+
+function isEditableShortcutTarget(target: EventTarget | null | undefined): boolean {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as {
+    tagName?: string;
+    isContentEditable?: boolean;
+    getAttribute?: (name: string) => string | null;
+    closest?: (selector: string) => unknown;
+  };
+  if (typeof el.tagName === 'string' && NON_SHORTCUT_TAGS.has(el.tagName.toUpperCase())) {
+    return true;
+  }
+  if (el.isContentEditable === true) return true;
+  const contentEditableAttr = el.getAttribute?.('contenteditable');
+  if (
+    contentEditableAttr === '' ||
+    contentEditableAttr === 'true' ||
+    contentEditableAttr === 'plaintext-only'
+  ) {
+    return true;
+  }
+  if (typeof el.closest === 'function') {
+    const blockedAncestor = el.closest(
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="combobox"], [role="listbox"], [role="menu"], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+    );
+    if (blockedAncestor) return true;
+  }
+  return false;
+}
+
+export function resolveCalendarShortcut(
+  event: CalendarShortcutEventLike,
+  options: CalendarShortcutOptions,
+): CalendarShortcutAction | null {
+  if (event.defaultPrevented) return null;
+  if (event.metaKey || event.ctrlKey || event.altKey) return null;
+  if (event.isComposing || event.keyCode === 229) return null;
+  if (event.repeat) return null;
+  if (options.hasOpenDialog) return null;
+  if (isEditableShortcutTarget(event.target)) return null;
+  if (typeof event.key !== 'string') return null;
+
+  switch (event.key.toLowerCase()) {
+    case 't':
+      return 'today';
+    case 'd':
+      return 'day';
+    case 'w':
+      return 'week';
+    case 'm':
+      return 'month';
+    case 'c':
+      return options.canCreateEvent ? 'new_event' : null;
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Drag-reschedule and bottom-edge duration resize helpers (#13875)
+
+export const EVENT_DRAG_THRESHOLD_PX = 6;
+export const EVENT_MIN_DURATION_MINUTES = 15;
+export const EVENT_SNAP_MINUTES = 15;
+
+export function isCalendarItemEditableForDrag(
+  item: CalendarGridItem,
+  canEditCalendar: boolean,
+): boolean {
+  return (
+    canEditCalendar &&
+    !item.allDay &&
+    item.layer === 'my_calendar' &&
+    item.source === 'calendar_event' &&
+    item.editable === true &&
+    item.id.startsWith('ev:')
+  );
+}
+
+export interface EventDragTimeResult {
+  readonly startsAt: string;
+  readonly endsAt: string;
+  readonly targetYmd: string;
+  readonly previewStartMinute: number;
+  readonly previewEndMinute: number;
+  readonly durationMinutes: number;
+}
+
+function previewEndMinuteOnDay(
+  dayStartMs: number,
+  dayEndMs: number,
+  itemStartMs: number,
+  itemEndMs: number,
+  previewStartMinute: number,
+  timeZone: string,
+): number {
+  if (itemEndMs >= dayEndMs) return 1440;
+  if (itemEndMs <= dayStartMs) return Math.min(1440, previewStartMinute + EVENT_MIN_DURATION_MINUTES);
+  const endParts = zonedPartsOf(new Date(itemEndMs), timeZone);
+  const clockEnd = endParts.hour * 60 + endParts.minute;
+  // On DST fall-back repeated hours, a later instant can carry an equal or earlier local clock minute.
+  const resolvedEnd =
+    clockEnd > previewStartMinute
+      ? clockEnd
+      : previewStartMinute + Math.round((itemEndMs - Math.max(dayStartMs, itemStartMs)) / 60_000);
+  return Math.min(1440, Math.max(previewStartMinute + EVENT_MIN_DURATION_MINUTES, resolvedEnd));
+}
+
+export function resolveEventMoveRange(params: {
+  readonly item: CalendarGridItem;
+  readonly targetYmd: string;
+  readonly timeZone: string;
+  readonly deltaY: number;
+  readonly hourHeightPx: number;
+}): EventDragTimeResult {
+  const { item, targetYmd, timeZone, deltaY, hourHeightPx } = params;
+  const itemStartMs = Date.parse(item.startsAt);
+  const itemEndMs = Date.parse(item.endsAt);
+  const durationMs =
+    Number.isFinite(itemStartMs) && Number.isFinite(itemEndMs) && itemEndMs > itemStartMs
+      ? itemEndMs - itemStartMs
+      : 30 * 60_000;
+  const safeStartMs = Number.isFinite(itemStartMs) ? itemStartMs : Date.now();
+  const startParts = zonedPartsOf(new Date(safeStartMs), timeZone);
+  const anchorStartMinute = startParts.hour * 60 + startParts.minute;
+  const deltaMin =
+    Number.isFinite(deltaY) && Number.isFinite(hourHeightPx) && hourHeightPx > 0
+      ? Math.round((deltaY / hourHeightPx) * (60 / EVENT_SNAP_MINUTES)) * EVENT_SNAP_MINUTES
+      : 0;
+  const snappedStartMinute =
+    deltaMin === 0
+      ? Math.max(0, Math.min(1439, anchorStartMinute))
+      : Math.max(
+          0,
+          Math.min(
+            1440 - EVENT_SNAP_MINUTES,
+            Math.round((anchorStartMinute + deltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES,
+          ),
+        );
+  const nextStartMs = (() => {
+    if (targetYmd !== startParts.ymd) {
+      return localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
+    }
+    if (deltaMin === 0) return safeStartMs;
+    // On a DST fall-back repeated hour, stay in the original occurrence when the shifted instant
+    // still lands on the target local date and snapped wall minute.
+    const candidateMs =
+      Math.floor(safeStartMs / 60_000) * 60_000 + (snappedStartMinute - anchorStartMinute) * 60_000;
+    const candidateParts = zonedPartsOf(new Date(candidateMs), timeZone);
+    if (
+      candidateParts.ymd === targetYmd &&
+      candidateParts.hour * 60 + candidateParts.minute === snappedStartMinute
+    ) {
+      return candidateMs;
+    }
+    return localWallTimeUtcMs(targetYmd, snappedStartMinute, timeZone);
+  })();
+  const nextEndMs = nextStartMs + durationMs;
+  const { startMs: dayStartMs, endMs: dayEndMs } = dayBoundsUtcMs(targetYmd, timeZone);
+  const resolvedStartParts = zonedPartsOf(new Date(nextStartMs), timeZone);
+  const maxStartMinute = deltaMin === 0 ? 1439 : 1440 - EVENT_SNAP_MINUTES;
+  const previewStartMinute =
+    resolvedStartParts.ymd === targetYmd
+      ? Math.max(0, Math.min(maxStartMinute, resolvedStartParts.hour * 60 + resolvedStartParts.minute))
+      : snappedStartMinute;
+  const previewEndMinute = previewEndMinuteOnDay(
+    dayStartMs,
+    dayEndMs,
+    nextStartMs,
+    nextEndMs,
+    previewStartMinute,
+    timeZone,
+  );
+  return {
+    startsAt: new Date(nextStartMs).toISOString(),
+    endsAt: new Date(nextEndMs).toISOString(),
+    targetYmd,
+    previewStartMinute,
+    previewEndMinute,
+    durationMinutes: Math.max(1, Math.round(durationMs / 60_000)),
+  };
+}
+
+export function resolveEventResizeRange(params: {
+  readonly item: CalendarGridItem;
+  readonly dayYmd: string;
+  readonly timeZone: string;
+  readonly deltaMinutes: number;
+}): EventDragTimeResult {
+  const { item, dayYmd, timeZone, deltaMinutes } = params;
+  const itemStartMs = Date.parse(item.startsAt);
+  const itemEndMs = Date.parse(item.endsAt);
+  const safeStartMs = Number.isFinite(itemStartMs) ? itemStartMs : Date.now();
+  const safeEndMs = Number.isFinite(itemEndMs) && itemEndMs > safeStartMs ? itemEndMs : safeStartMs + 30 * 60_000;
+  const { startMs: dayStartMs, endMs: dayEndMs } = dayBoundsUtcMs(dayYmd, timeZone);
+  const currentDurationMin = (safeEndMs - safeStartMs) / 60_000;
+  const snappedDeltaMin = Number.isFinite(deltaMinutes)
+    ? Math.round(deltaMinutes / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES
+    : 0;
+  const previewStartMinute =
+    safeStartMs <= dayStartMs
+      ? 0
+      : (() => {
+          const sp = zonedPartsOf(new Date(safeStartMs), timeZone);
+          return Math.max(0, Math.min(1439, sp.hour * 60 + sp.minute));
+        })();
+  if (snappedDeltaMin === 0) {
+    const previewEndMinute = previewEndMinuteOnDay(
+      dayStartMs,
+      dayEndMs,
+      safeStartMs,
+      safeEndMs,
+      previewStartMinute,
+      timeZone,
+    );
+    return {
+      startsAt: new Date(safeStartMs).toISOString(),
+      endsAt: new Date(safeEndMs).toISOString(),
+      targetYmd: dayYmd,
+      previewStartMinute,
+      previewEndMinute,
+      durationMinutes: Math.max(1, Math.round(currentDurationMin)),
+    };
+  }
+  const rawNextDurationMin =
+    Math.round((currentDurationMin + snappedDeltaMin) / EVENT_SNAP_MINUTES) * EVENT_SNAP_MINUTES;
+  const minDurationMin =
+    safeStartMs < dayStartMs
+      ? Math.max(
+          EVENT_MIN_DURATION_MINUTES,
+          Math.ceil((dayStartMs + EVENT_MIN_DURATION_MINUTES * 60_000 - safeStartMs) / 60_000),
+        )
+      : EVENT_MIN_DURATION_MINUTES;
+  const maxDurationMin = Math.max(
+    minDurationMin,
+    Math.floor((dayEndMs - safeStartMs) / 60_000),
+  );
+  const nextDurationMin = Math.max(
+    minDurationMin,
+    Math.min(maxDurationMin, rawNextDurationMin),
+  );
+  const nextEndMs = safeStartMs + nextDurationMin * 60_000;
+  const previewEndMinute = previewEndMinuteOnDay(
+    dayStartMs,
+    dayEndMs,
+    safeStartMs,
+    nextEndMs,
+    previewStartMinute,
+    timeZone,
+  );
+  return {
+    startsAt: new Date(safeStartMs).toISOString(),
+    endsAt: new Date(nextEndMs).toISOString(),
+    targetYmd: dayYmd,
+    previewStartMinute,
+    previewEndMinute,
+    durationMinutes: nextDurationMin,
+  };
 }

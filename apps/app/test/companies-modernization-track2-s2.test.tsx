@@ -189,7 +189,13 @@ vi.mock('../src/components/contact-deals.tsx', () => ({
 vi.mock('../src/components/contact-profile-suggestions.tsx', () => ({ ContactProfileSuggestions: () => null }));
 vi.mock('../src/components/linked-meetings.tsx', () => ({ LinkedMeetings: () => null, meetingsInstalled: () => false }));
 vi.mock('../src/components/notes-panel.tsx', () => ({ RecordNotesPanel: () => null, notesInstalled: () => false }));
-vi.mock('../src/components/party-edit.tsx', () => ({ EditParty: () => null, refreshParties: () => undefined }));
+vi.mock('../src/components/party-edit.tsx', () => ({
+  DuplicateHints: () => null,
+  EditParty: () => null,
+  MergeParty: () => null,
+  PartyDuplicates: () => null,
+  refreshParties: () => undefined,
+}));
 vi.mock('../src/components/projects/contact-projects-strip.tsx', () => ({
   ContactProjectsStrip: ({ partyId, canWrite }: { partyId: string; canWrite: boolean }) => (
     <div data-testid="contact-projects-strip-stub" data-party={partyId} data-can-write={String(canWrite)} />

@@ -114,6 +114,15 @@ export function MailUnreadIcon(props: IconProps) {
   );
 }
 
+export function MailReadIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M21.2 8.4c.5.38.8.97.8 1.6v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V10a2 2 0 0 1 .8-1.6l8-6a2 2 0 0 1 2.4 0l8 6Z" />
+      <path d="m22 10-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 10" />
+    </IconFrame>
+  );
+}
+
 export function MailSendIcon(props: IconProps) {
   return (
     <IconFrame {...props}>
@@ -174,6 +183,89 @@ export function MailKeyboardIcon(props: IconProps) {
       <path d="M12 12h.01" />
       <path d="M16 12h.01" />
       <path d="M7 16h10" />
+    </IconFrame>
+  );
+}
+
+export function MailPrintIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+      <path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" />
+      <rect width="12" height="8" x="6" y="14" rx="1" />
+    </IconFrame>
+  );
+}
+
+export function MailDownloadIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" x2="12" y1="15" y2="3" />
+    </IconFrame>
+  );
+}
+
+export function MailExpandAllIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="m7 15 5 5 5-5" />
+      <path d="m7 9 5-5 5 5" />
+    </IconFrame>
+  );
+}
+
+export function MailCollapseAllIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="m7 20 5-5 5 5" />
+      <path d="m7 4 5 5 5-5" />
+    </IconFrame>
+  );
+}
+
+export function MailListIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <line x1="8" x2="21" y1="6" y2="6" />
+      <line x1="8" x2="21" y1="12" y2="12" />
+      <line x1="8" x2="21" y1="18" y2="18" />
+      <line x1="3" x2="3.01" y1="6" y2="6" />
+      <line x1="3" x2="3.01" y1="12" y2="12" />
+      <line x1="3" x2="3.01" y1="18" y2="18" />
+    </IconFrame>
+  );
+}
+
+export function MailListOrderedIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <line x1="10" x2="21" y1="6" y2="6" />
+      <line x1="10" x2="21" y1="12" y2="12" />
+      <line x1="10" x2="21" y1="18" y2="18" />
+      <path d="M4 6h1v4" />
+      <path d="M4 10h2" />
+      <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
+    </IconFrame>
+  );
+}
+
+export function MailLinkIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </IconFrame>
+  );
+}
+
+export function MailUploadIcon(props: IconProps) {
+  return (
+    <IconFrame {...props}>
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="17 8 12 3 7 8" />
+      <line x1="12" x2="12" y1="3" y2="15" />
     </IconFrame>
   );
 }

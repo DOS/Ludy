@@ -22,6 +22,7 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { AmountInput } from '../components/amount-input.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { SalesNumberGaps } from '../components/sales-number-gaps.tsx';
+import { CustomsReconcilePanel } from '../components/finance/customs-reconcile-panel.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageCanvas, PageHeader, TableSkeleton } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
@@ -125,7 +126,7 @@ export function OtherRateVat({ invoices, slug }: { invoices: Invoice[]; slug: st
 
 // A money cell: right-aligned with tabular figures, under a header DataTable aligns the same way (DESIGN.md §4.3, #2001).
 const NUM = 'text-right tabular-nums whitespace-nowrap';
-const VAT_TABS = ['return', 'invoices', 'rules'] as const;
+const VAT_TABS = ['return', 'invoices', 'customs', 'rules'] as const;
 export const VAT_INVOICE_PAGE_SIZE = 50;
 
 export function InvoiceTable({
@@ -1740,6 +1741,9 @@ export function VatPage() {
                 <TabsTrigger value="invoices" className="flex-none px-3 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="vat-tab-invoices">
                   {t('tabs.invoices')}
                 </TabsTrigger>
+                <TabsTrigger value="customs" className="flex-none px-3 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="vat-tab-customs">
+                  {t('tabs.customs')}
+                </TabsTrigger>
                 <TabsTrigger value="rules" className="flex-none px-3 max-md:min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="vat-tab-rules">
                   {t('tabs.rules')}
                 </TabsTrigger>
@@ -1895,6 +1899,20 @@ export function VatPage() {
               <LateSales data={data} />
 
               <SalesNumberGaps period={period} legalEntityId={entity.legalEntityId} enabled={tenantReady && data.output.available} />
+            </TabsContent>
+
+            <TabsContent value="customs" keepMounted className="accounting-entry-reveal space-y-6 pt-4">
+              <CustomsReconcilePanel
+                orgId={org.data?.orgId ?? ''}
+                slug={slug}
+                period={data.period.period}
+                periodTo={data.period.to}
+                legalEntityId={entity.legalEntityId}
+                canStage={orgMatchesSlug && canMarkPayment(orgRole)}
+                ready={tenantReady}
+                carriedForward={carried}
+                deductChoice={deduct}
+              />
             </TabsContent>
 
             <TabsContent value="rules" className="accounting-entry-reveal space-y-4 pt-4">

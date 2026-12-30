@@ -32,6 +32,7 @@ import { OrgExtensionDevices } from '../../components/org-extension-devices.tsx'
 import { QuoteSettingsCard } from '../../components/quote-settings-card.tsx';
 import { SalesProcessCard } from '../../components/sales-process-card.tsx';
 import { MySessions } from '../../components/sessions.tsx';
+import { ProfileAvatarCard } from '../../components/profile-avatar-card.tsx';
 import { TwoFactorCard } from '../../components/two-factor.tsx';
 import { AccountRulesCard } from '../account-rules.tsx';
 import { ChartOfAccountsCard } from '../accounts.tsx';
@@ -522,7 +523,8 @@ export function SettingsConnectionsPage() {
 // admins) and the notice preferences (NT-1, #3592: which notices the member gets and the daily brief by email, theirs alone). The security section starts open; a link to a notification card (#fragment, the daily brief mail's
 // turn-off link) opens the other.
 const ACCOUNT_SECTION_CARDS = {
-  security: [SETTINGS_CARD.twoFactor, SETTINGS_CARD.sessions, SETTINGS_CARD.meetingPlatforms],
+  security: [SETTINGS_CARD.twoFactor, SETTINGS_CARD.sessions],
+  devices: [SETTINGS_CARD.meetingPlatforms],
   notifications: [SETTINGS_CARD.notifications, SETTINGS_CARD.todayMail],
 } as const;
 
@@ -530,11 +532,25 @@ export function SettingsSecurityPage() {
   const t = useTranslations('settings');
   const root = useTranslations();
   const { hash } = useLocation();
-  const first = namedSection(ACCOUNT_SECTION_CARDS, hash, ['security', 'notifications']) ?? 'security';
+  const first = namedSection(ACCOUNT_SECTION_CARDS, hash, ['security', 'devices', 'notifications']) ?? 'security';
   return (
     <SettingsFrame>
-      {({ org, me, canManage, modules }) => (
+      {({ org, me, canManage, modules }) => {
+        const myAvatarFileId = me ? (org.members.find((m) => m.userId === me.userId)?.avatarFileId ?? null) : null;
+        return (
         <>
+          {me && (
+            <Anchor id={SETTINGS_CARD.profileAvatar}>
+              <ProfileAvatarCard
+                key={`profile-avatar:${org.slug}:${me.userId}`}
+                orgSlug={org.slug}
+                userId={me.userId}
+                displayName={me.displayName}
+                email={me.email}
+                avatarFileId={myAvatarFileId}
+              />
+            </Anchor>
+          )}
           <SettingsSection id="security" title={t('accountSecurity')} cards={ACCOUNT_SECTION_CARDS.security} defaultOpen={first === 'security'}>
             <Anchor id={SETTINGS_CARD.twoFactor}>
               <TwoFactorCard />
@@ -544,6 +560,8 @@ export function SettingsSecurityPage() {
                 <MySessions userId={me.userId} />
               </Anchor>
             )}
+          </SettingsSection>
+          <SettingsSection id="devices" title={t('connectedDevices')} cards={ACCOUNT_SECTION_CARDS.devices} defaultOpen={first === 'devices'}>
             {/* The member's own meeting platform connections (C1, #3173): the recordings they hold are suggested on the Meetings tab. */}
             {modules.includes('meetings') && (
               <Anchor id={SETTINGS_CARD.meetingPlatforms}>
@@ -561,7 +579,8 @@ export function SettingsSecurityPage() {
             <NotificationPreferences key={`notification-preferences:${org.slug}`} />
           </SettingsSection>
         </>
-      )}
+        );
+      }}
     </SettingsFrame>
   );
 }

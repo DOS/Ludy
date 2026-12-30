@@ -28,6 +28,14 @@ import {
   zFinanceClosingDossierRenderPdfOut,
 } from './finance-cfo-dossier.ts';
 import {
+  zCashflowTaxTrendsAsk,
+  zCashflowTaxTrendsOut,
+  zCloseSummaryDraftAsk,
+  zCloseSummaryDraftOut,
+  zVarianceMemoAsk,
+  zVarianceMemoOut,
+} from './finance-close-intelligence.ts';
+import {
   zCloseAutopilotBriefOut,
   zFinanceCloseAutopilotPrepareInput,
   zFinanceCloseAutopilotPrepareResult,
@@ -165,6 +173,8 @@ import {
   zIntakeEfficiencySummaryInput,
   zIntakeItemAddInput,
   zIntakeItemAddOutput,
+  zIntakeMovePeriodInput,
+  zIntakeMovePeriodOutput,
   zIntakeReclassifyInput,
   zIntakeReclassifyOutput,
   zIntakeRule,
@@ -184,6 +194,10 @@ import {
   zMarketplacePushHookSet,
   zMarketplacePushHookStatus,
   zMarketplaceTestDraft,
+  zPosConnectInput,
+  zPosConnectionSummary,
+  zPosProvider,
+  zPosTestDraftResult,
 } from './marketplace-connections.ts';
 import {
   zMarketplaceStockAnomalyBriefInput,
@@ -523,6 +537,23 @@ import {
   zMonthClose,
   zMonthCloseNote,
 } from './finance-month-close.ts';
+import {
+  zCustomsParseAsk,
+  zCustomsParseOut,
+  zCustomsReconcileAsk,
+  zCustomsReconcileOut,
+  zCustomsStageProposalAsk,
+  zCustomsStageProposalOut,
+  zCustomsXmlPreviewAsk,
+  zCustomsXmlPreviewOut,
+} from './finance-customs.ts';
+import {
+  zEtaxReceiptMatchPreviewAsk,
+  zEtaxReceiptMatchPreviewOut,
+  zHtkkDraftCit03Ask,
+  zHtkkDraftCnkdAsk,
+  zHtkkDraftXmlOut,
+} from './finance-htkk-draft.ts';
 import {
   zFinanceMonthEndSummaryAsk,
   zFinanceMonthEndSummaryOut,
@@ -1450,6 +1481,14 @@ export const financeContractParts = {
       // MARKETPLACE_CONNECTION_NOT_FOUND (404), CHANNEL_NOT_ACTIVE (409), FORBIDDEN (403) unless owner or admin.
       setAutoConfirm: oc.input(zMarketplaceAutoConfirmSet).output(zMarketplaceAutoConfirmResult),
     },
+    // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5, Refs #13903).
+    // Credentials are sealed via the existing CredentialBroker inside kernel.channel.connect; never returned in cleartext.
+    pos: {
+      list: oc.output(z.array(zPosConnectionSummary)),
+      connect: oc.input(zPosConnectInput).output(z.object({ id: zId, provider: zPosProvider, displayName: z.string() })),
+      disconnect: oc.input(z.strictObject({ id: zId })).output(z.object({ removed: z.boolean() })),
+      testDraft: oc.input(zPosConnectInput).output(zPosTestDraftResult),
+    },
     // Marketplace stock write-back (#7360, Build 14e-1, Refs #2525, #2499): per-connection opt-in, explicit SKU listing mappings,
     // deterministic preview + SHA-256 batchDigest, digest-bound R2 external push queue, and batch history.
     stockWriteback: {
@@ -1808,6 +1847,12 @@ export const financeContractParts = {
   financeCfoFlash: {
     draft: oc.input(zFinanceCfoFlashDraftInput).output(zFinanceCfoFlashDraftOut),
   },
+  // Wave 39-3 (Refs #13831): Variance memo, 3-6 month cashflow/tax trend alerts & Email/Zalo close summary draft.
+  financeCloseIntelligence: {
+    varianceMemo: oc.input(zVarianceMemoAsk).output(zVarianceMemoOut),
+    cashflowTaxTrends: oc.input(zCashflowTaxTrendsAsk).output(zCashflowTaxTrendsOut),
+    closeSummaryDraft: oc.input(zCloseSummaryDraftAsk).output(zCloseSummaryDraftOut),
+  },
   financeClosingDossier: {
     preview: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierPreviewOut),
     renderPdf: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierRenderPdfOut),
@@ -1865,6 +1910,21 @@ export const financeContractParts = {
       download: oc.input(zTaxFilingReceiptDownloadAsk).output(zTaxFilingReceiptDownloadOut),
       parse: oc.input(zTaxFilingReceiptParseAsk).output(zTaxFilingReceiptParseOut),
     },
+  },
+  // Wave 39-4a (Refs #13836): VNACCS customs declaration parsing, TK 33312 tie-out,
+  // 01/GTGT [23a]/[24a] auto-defaults, and staged draft journal proposals (zero auto-posting).
+  financeCustoms: {
+    parse: oc.input(zCustomsParseAsk).output(zCustomsParseOut),
+    reconcile: oc.input(zCustomsReconcileAsk).output(zCustomsReconcileOut),
+    stageProposal: oc.input(zCustomsStageProposalAsk).output(zCustomsStageProposalOut),
+    xmlPreview: oc.input(zCustomsXmlPreviewAsk).output(zCustomsXmlPreviewOut),
+  },
+  // Wave 39-4b (Refs #13900): clearly labeled BAN NHAP HTKK XML drafts (01/CNKD & 03/TNDN only;
+  // 05/QTT-TNCN out of scope #2535/#2536) and read-only eTax email receipt match preview (#8257 upload-only).
+  financeHtkkDraft: {
+    cnkd: oc.input(zHtkkDraftCnkdAsk).output(zHtkkDraftXmlOut),
+    cit03: oc.input(zHtkkDraftCit03Ask).output(zHtkkDraftXmlOut),
+    matchEtaxReceipt: oc.input(zEtaxReceiptMatchPreviewAsk).output(zEtaxReceiptMatchPreviewOut),
   },
   // Wave 69b (Refs #8103): Unified monthly periodic operations checklist (read-only).
   financePeriodic: {
@@ -1973,6 +2033,7 @@ export const financeContractParts = {
     batchGet: oc.input(z.object({ batchId: zId })).output(zIntakeBatchDetail),
     itemAdd: oc.input(zIntakeItemAddInput).output(zIntakeItemAddOutput),
     reclassify: oc.input(zIntakeReclassifyInput).output(zIntakeReclassifyOutput),
+    movePeriod: oc.input(zIntakeMovePeriodInput).output(zIntakeMovePeriodOutput),
     approveBatch: oc.input(zIntakeApproveBatchInput).output(zIntakeApproveBatchOutput),
     ruleList: oc.input(z.object({ legalEntityId: zId.optional() })).output(z.array(zIntakeRule)),
     ruleDelete: oc.input(z.object({ id: zId })).output(z.object({ id: zId })),

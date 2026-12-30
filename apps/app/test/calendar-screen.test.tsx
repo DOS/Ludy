@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_ON_CALENDAR_LAYERS,
   DEFAULT_WORKING_HOURS,
+  safeCalendarJoinUrl,
   type CalendarConnectionView,
   type CalendarFindOpenSlotsResult,
   type CalendarGridItem,
@@ -22,22 +23,40 @@ import {
 import { TooltipProvider } from '@ludy/ui/components/tooltip';
 import {
   CALENDAR_LAYER_PREFS_PREFIX,
+  CALENDAR_SECONDARY_TZ_PREFS_PREFIX,
+  areSameTimeZone,
+  formatSecondaryHourLabel,
   hasOverlappingTimedItems,
+  isCalendarItemEditableForDrag,
+  isValidIanaTimeZone,
+  listAvailableTimeZones,
+  localWallTimeUtcIso,
   nonWorkingBandsForDay,
   packDayOverlaps,
   packTeammateBusyForDay,
   readCalendarLayerPrefs,
+  readCalendarSecondaryTzPref,
+  resolveCalendarShortcut,
   resolveDragMinuteRange,
+  resolveEventMoveRange,
+  resolveEventResizeRange,
   snapOffsetToQuarterMinute,
+  syncMiniMonthFromAnchor,
   visibleRangeForView,
   writeCalendarLayerPrefs,
+  writeCalendarSecondaryTzPref,
 } from '../src/components/calendar/calendar-layout.ts';
 import { AppRailPinProvider } from '../src/lib/app-rail-pins-context.tsx';
+import { browserTimeZone } from '../src/lib/my-work.ts';
+import { currentToasts } from '../src/lib/toast.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 const state = vi.hoisted(() => ({
   qc: null as unknown as import('@tanstack/react-query').QueryClient,
   search: { view: 'week' as 'day' | 'week' | 'month', date: '2026-06-10' },
+  role: 'owner' as 'owner' | 'member' | 'viewer',
+  currentOrg: 'acme' as string | null,
+  updateEventImpl: null as ((input: Record<string, unknown>) => Promise<unknown>) | null,
   navigateCalls: [] as Array<{ to: string; search?: { view?: string; date?: string } }>,
   connectStartCalls: [] as Array<Record<string, unknown>>,
   addEventCalls: [] as Array<Record<string, unknown>>,
@@ -164,7 +183,7 @@ vi.mock('../src/lib/api.ts', async () => {
       return {
         userId: '00000000-0000-4000-8000-0000000000u1',
         email: 'lan@acme.test',
-        orgs: [{ orgId: '00000000-0000-4000-8000-0000000000a1', slug: 'acme', name: 'Acme', role: 'owner' }],
+        orgs: [{ orgId: '00000000-0000-4000-8000-0000000000a1', slug: 'acme', name: 'Acme', role: state.role }],
       };
     }
     if (key === 'calendar.unifiedRange') {
@@ -272,6 +291,7 @@ vi.mock('../src/lib/api.ts', async () => {
         },
         updateEvent: async (input: Record<string, unknown>) => {
           state.updateEventCalls.push(input);
+          if (state.updateEventImpl) return state.updateEventImpl(input);
           return {
             id: String(input.eventId),
             startsAt: String(input.startsAt ?? '2026-06-10T02:00:00.000Z'),
@@ -299,7 +319,7 @@ vi.mock('../src/lib/api.ts', async () => {
         },
       },
     },
-    getCurrentOrg: () => 'acme',
+    getCurrentOrg: () => state.currentOrg,
     fetchStreamTicket: async () => 'test-ticket',
     queryClient: state.qc,
     errorMessage: (e: unknown) => String(e),
@@ -313,6 +333,7 @@ bootstrapDom.installScopedDom();
 const { createRoot } = await import('react-dom/client');
 await bootstrapDom.teardownScopedDom();
 
+const { CalendarGrid } = await import('../src/components/calendar/calendar-grid.tsx');
 const { CalendarPage } = await import('../src/routes/calendar.tsx');
 const { I18nProvider } = await import('../src/i18n/provider.tsx');
 const { setActiveLocale } = await import('../src/i18n/runtime.ts');
@@ -472,6 +493,355 @@ describe('calendar-layout pure helpers (#13243)', () => {
     expect(resolveDragMinuteRange(600, 540)).toEqual({ startMinute: 540, endMinute: 600 });
     expect(resolveDragMinuteRange(540, 540)).toEqual({ startMinute: 540, endMinute: 570 });
   });
+
+  it('persists validated secondary timezone prefs per user/org and handles invalid values safely (#13837)', () => {
+    const backing = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => backing.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        backing.set(k, v);
+      },
+      removeItem: (k: string) => {
+        backing.delete(k);
+      },
+    };
+    const scope = { orgId: 'org-1', userId: 'user-1' };
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBeNull();
+    expect(isValidIanaTimeZone('Asia/Kolkata')).toBe(true);
+    expect(isValidIanaTimeZone('Invalid/Zone')).toBe(false);
+    expect(isValidIanaTimeZone('UTC\n')).toBe(false);
+
+    writeCalendarSecondaryTzPref(scope, 'Asia/Kolkata', storage);
+    expect([...backing.keys()][0]?.startsWith(CALENDAR_SECONDARY_TZ_PREFS_PREFIX)).toBe(true);
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBe('Asia/Kolkata');
+    // Different user remains default off
+    expect(readCalendarSecondaryTzPref({ orgId: 'org-1', userId: 'user-2' }, storage)).toBeNull();
+
+    // Corrupt stored value is safely ignored
+    backing.set([...backing.keys()][0]!, 'Not/A_Zone');
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBeNull();
+
+    // Clearing removes preference
+    writeCalendarSecondaryTzPref(scope, 'America/New_York', storage);
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBe('America/New_York');
+    writeCalendarSecondaryTzPref(scope, null, storage);
+    expect(readCalendarSecondaryTzPref(scope, storage)).toBeNull();
+
+    const list = listAvailableTimeZones('Asia/Kolkata', 'Asia/Ho_Chi_Minh');
+    expect(list.curated).toContain('Asia/Kolkata');
+    expect(list.curated).not.toContain('Asia/Ho_Chi_Minh');
+
+    // Legacy alias deduplication (Asia/Saigon === Asia/Ho_Chi_Minh, Asia/Calcutta === Asia/Kolkata)
+    expect(areSameTimeZone('Asia/Saigon', 'Asia/Ho_Chi_Minh')).toBe(true);
+    expect(areSameTimeZone('Asia/Calcutta', 'Asia/Kolkata')).toBe(true);
+    const saigonList = listAvailableTimeZones('Asia/Calcutta', 'Asia/Saigon');
+    expect(saigonList.curated).not.toContain('Asia/Ho_Chi_Minh');
+    expect(saigonList.others).not.toContain('Asia/Calcutta');
+    expect(saigonList.curated.includes('Asia/Kolkata')).toBe(true);
+  });
+
+  it('computes secondary timezone hour labels across DST, negative/positive offsets, and half-hour zones (#13837)', () => {
+    // Half-hour zone: Asia/Ho_Chi_Minh (UTC+7) -> Asia/Kolkata (UTC+5:30) is -1h30m
+    expect(formatSecondaryHourLabel('2026-06-10', 10, 'Asia/Ho_Chi_Minh', 'Asia/Kolkata')).toEqual({
+      label: '08:30',
+      dayShift: 0,
+    });
+    // Rollback across midnight: 01:00 VN = 23:30 previous day in Kolkata
+    expect(formatSecondaryHourLabel('2026-06-10', 1, 'Asia/Ho_Chi_Minh', 'Asia/Kolkata')).toEqual({
+      label: '23:30',
+      dayShift: -1,
+    });
+    // Forward across midnight: 23:00 VN = 01:00 next day in Tokyo (UTC+9)
+    expect(formatSecondaryHourLabel('2026-06-10', 23, 'Asia/Ho_Chi_Minh', 'Asia/Tokyo')).toEqual({
+      label: '01:00',
+      dayShift: 1,
+    });
+    // DST aware: America/New_York vs Europe/London
+    // Winter (EST UTC-5 vs GMT UTC+0): 09:00 NY = 14:00 London
+    expect(formatSecondaryHourLabel('2026-01-15', 9, 'America/New_York', 'Europe/London')).toEqual({
+      label: '14:00',
+      dayShift: 0,
+    });
+    // Gap week between US spring-forward (Mar 8) and UK spring-forward (Mar 29): 09:00 EDT (UTC-4) = 13:00 GMT (UTC+0)
+    expect(formatSecondaryHourLabel('2026-03-15', 9, 'America/New_York', 'Europe/London')).toEqual({
+      label: '13:00',
+      dayShift: 0,
+    });
+    // Summer (EDT UTC-4 vs BST UTC+1): 09:00 NY = 14:00 London
+    expect(formatSecondaryHourLabel('2026-06-15', 9, 'America/New_York', 'Europe/London')).toEqual({
+      label: '14:00',
+      dayShift: 0,
+    });
+  });
+
+  it('resolves mini-month sync dates and guards calendar keyboard shortcuts (#13837)', () => {
+    expect(syncMiniMonthFromAnchor('2026-11-05')).toEqual({ year: 2026, month: 11 });
+    expect(syncMiniMonthFromAnchor('not-a-date')).toBeNull();
+
+    expect(resolveCalendarShortcut({ key: 't' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('today');
+    expect(resolveCalendarShortcut({ key: 'D' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('day');
+    expect(resolveCalendarShortcut({ key: 'w' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('week');
+    expect(resolveCalendarShortcut({ key: 'm' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('month');
+    expect(resolveCalendarShortcut({ key: 'c' }, { canCreateEvent: true, hasOpenDialog: false })).toBe('new_event');
+    expect(resolveCalendarShortcut({ key: 'c' }, { canCreateEvent: false, hasOpenDialog: false })).toBeNull();
+
+    // Guards: modifiers, IME composition, repeat, defaultPrevented, open dialogs, editable elements
+    expect(resolveCalendarShortcut({ key: 't', metaKey: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'd', ctrlKey: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'w', altKey: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', isComposing: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', keyCode: 229 }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', repeat: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'm', defaultPrevented: true }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 't' }, { canCreateEvent: true, hasOpenDialog: true })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'd', target: { tagName: 'INPUT' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'w', target: { tagName: 'TEXTAREA' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'm', target: { tagName: 'SELECT' } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(resolveCalendarShortcut({ key: 'c', target: { tagName: 'DIV', isContentEditable: true } as unknown as EventTarget }, { canCreateEvent: true, hasOpenDialog: false })).toBeNull();
+    expect(
+      resolveCalendarShortcut(
+        {
+          key: 'd',
+          target: {
+            tagName: 'BUTTON',
+            closest: (sel: string) => (sel.includes('[role="menu"]') ? {} : null),
+          } as unknown as EventTarget,
+        },
+        { canCreateEvent: true, hasOpenDialog: false },
+      ),
+    ).toBeNull();
+    expect(
+      resolveCalendarShortcut(
+        {
+          key: 'm',
+          target: {
+            tagName: 'BUTTON',
+            closest: (sel: string) => (sel.includes('[role="alertdialog"]') ? {} : null),
+          } as unknown as EventTarget,
+        },
+        { canCreateEvent: true, hasOpenDialog: false },
+      ),
+    ).toBeNull();
+
+    // Safe meeting link check before copying
+    expect(safeCalendarJoinUrl('https://meet.google.com/abc-defg-hij')).toBe('https://meet.google.com/abc-defg-hij');
+    expect(safeCalendarJoinUrl('http://example.com/room')).toBe('http://example.com/room');
+    expect(safeCalendarJoinUrl('javascript:alert(1)')).toBeNull();
+    expect(safeCalendarJoinUrl('data:text/html,<script>1</script>')).toBeNull();
+    expect(safeCalendarJoinUrl('https://user:pass@meet.google.com/abc')).toBeNull();
+  });
+
+  it('computes 15-min drag move, cross-day DST reschedule, min 15-min resize clamp, and read-only editability guards (#13875)', () => {
+    const editableEvent = makeItem({
+      id: 'ev:drag-1',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2026-06-10T02:00:00.000Z', // 09:00 VN
+      endsAt: '2026-06-10T03:00:00.000Z', // 10:00 VN
+      allDay: false,
+      editable: true,
+    });
+    expect(isCalendarItemEditableForDrag(editableEvent, true)).toBe(true);
+    expect(isCalendarItemEditableForDrag(editableEvent, false)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, allDay: true }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, editable: false }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'finance_tax', source: 'tax_deadline' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'hr_events', source: 'hr_leave' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'crm_bookings', source: 'crm_booking' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'my_tasks', source: 'todo' }, true)).toBe(false);
+    expect(isCalendarItemEditableForDrag({ ...editableEvent, layer: 'meetings', source: 'external_agenda' }, true)).toBe(false);
+
+    // 1. Vertical move by +15 min (+12px at 48px/hr) snaps cleanly and preserves 60-min duration
+    const movedDown = resolveEventMoveRange({
+      item: editableEvent,
+      targetYmd: '2026-06-10',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaY: 12,
+      hourHeightPx: 48,
+    });
+    expect(movedDown.startsAt).toBe('2026-06-10T02:15:00.000Z');
+    expect(movedDown.endsAt).toBe('2026-06-10T03:15:00.000Z');
+    expect(movedDown.durationMinutes).toBe(60);
+
+    // 1b. Purely horizontal drag (deltaY=0) preserves non-quarter-hour start minute (09:10 stays 09:10)
+    const offGridEvent = makeItem({
+      ...editableEvent,
+      startsAt: '2026-06-10T02:10:00.000Z', // 09:10 VN
+      endsAt: '2026-06-10T03:10:00.000Z', // 10:10 VN
+    });
+    const horizontalCrossDay = resolveEventMoveRange({
+      item: offGridEvent,
+      targetYmd: '2026-06-11',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(horizontalCrossDay.startsAt).toBe('2026-06-11T02:10:00.000Z');
+    expect(horizontalCrossDay.endsAt).toBe('2026-06-11T03:10:00.000Z');
+
+    // 2. Cross-day move across DST spring-forward in America/New_York (2027-03-12 EST -> 2027-03-14 EDT)
+    // 09:00 EST (14:00Z) dragged to 2027-03-14 keeps 09:00 local EDT (13:00Z) and exact 60-min duration (14:00Z)
+    const nyEvent = makeItem({
+      id: 'ev:ny-1',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2027-03-12T14:00:00.000Z',
+      endsAt: '2027-03-12T15:00:00.000Z',
+      timeZone: 'America/New_York',
+      editable: true,
+    });
+    const movedSpring = resolveEventMoveRange({
+      item: nyEvent,
+      targetYmd: '2027-03-14',
+      timeZone: 'America/New_York',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(movedSpring.startsAt).toBe('2027-03-14T13:00:00.000Z');
+    expect(movedSpring.endsAt).toBe('2027-03-14T14:00:00.000Z');
+    expect(movedSpring.previewStartMinute).toBe(540);
+    expect(movedSpring.previewEndMinute).toBe(600);
+
+    // 3. Resize duration clamps strictly to >= 15 min even when dragging far upward
+    const shrunk = resolveEventResizeRange({
+      item: editableEvent,
+      dayYmd: '2026-06-10',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaMinutes: -90,
+    });
+    expect(shrunk.durationMinutes).toBe(15);
+    expect(shrunk.startsAt).toBe('2026-06-10T02:00:00.000Z');
+    expect(shrunk.endsAt).toBe('2026-06-10T02:15:00.000Z');
+
+    // 4. Resize on DST fall-back repeated hour preserves exact elapsed minutes (01:30 EDT -> 01:30 EST = 60m)
+    const fallBackEvent = makeItem({
+      id: 'ev:ny-fall',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2027-11-07T05:30:00.000Z',
+      endsAt: '2027-11-07T06:30:00.000Z',
+      timeZone: 'America/New_York',
+      editable: true,
+    });
+    const fallBackExpanded = resolveEventResizeRange({
+      item: fallBackEvent,
+      dayYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaMinutes: 30,
+    });
+    expect(fallBackExpanded.durationMinutes).toBe(90);
+    expect(fallBackExpanded.endsAt).toBe('2027-11-07T07:00:00.000Z');
+
+    // 5. Continuation day resize cannot shrink event off that day column
+    const overnight = makeItem({
+      id: 'ev:overnight',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2026-06-10T15:00:00.000Z', // 22:00 VN
+      endsAt: '2026-06-10T19:00:00.000Z', // 02:00 VN on 2026-06-11
+      timeZone: 'Asia/Ho_Chi_Minh',
+      editable: true,
+    });
+    const shrunkContinuation = resolveEventResizeRange({
+      item: overnight,
+      dayYmd: '2026-06-11',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaMinutes: -180,
+    });
+    expect(shrunkContinuation.previewStartMinute).toBe(0);
+    expect(shrunkContinuation.previewEndMinute).toBe(15);
+    expect(shrunkContinuation.endsAt).toBe('2026-06-10T17:15:00.000Z'); // 00:15 VN on 2026-06-11
+
+    // 6. Zero-delta resize preserves non-quarter-hour duration (50 min stays 50 min)
+    const fiftyMinEvent = makeItem({
+      ...editableEvent,
+      startsAt: '2026-06-10T02:00:00.000Z',
+      endsAt: '2026-06-10T02:50:00.000Z',
+    });
+    const zeroDeltaResize = resolveEventResizeRange({
+      item: fiftyMinEvent,
+      dayYmd: '2026-06-10',
+      timeZone: 'Asia/Ho_Chi_Minh',
+      deltaMinutes: 0,
+    });
+    expect(zeroDeltaResize.durationMinutes).toBe(50);
+    expect(zeroDeltaResize.endsAt).toBe('2026-06-10T02:50:00.000Z');
+  });
+
+  it('preserves original instants on zero-delta same-day drag during DST fall-back repeated hour (#13880)', () => {
+    // 2027-11-07T06:30:00Z is the second occurrence of 01:30 (EST) in America/New_York.
+    const secondOccurrence = makeItem({
+      id: 'ev:ny-fall-second',
+      layer: 'my_calendar',
+      source: 'calendar_event',
+      startsAt: '2027-11-07T06:30:00.000Z',
+      endsAt: '2027-11-07T07:30:00.000Z',
+      timeZone: 'America/New_York',
+      editable: true,
+    });
+    const zeroDelta = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(zeroDelta.startsAt).toBe('2027-11-07T06:30:00.000Z');
+    expect(zeroDelta.endsAt).toBe('2027-11-07T07:30:00.000Z');
+    expect(zeroDelta.previewStartMinute).toBe(90);
+    expect(zeroDelta.previewEndMinute).toBe(150);
+
+    // Small vertical jitter rounding to deltaMin === 0 behaves identically.
+    const wobble = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 2,
+      hourHeightPx: 48,
+    });
+    expect(wobble.startsAt).toBe('2027-11-07T06:30:00.000Z');
+    expect(wobble.endsAt).toBe('2027-11-07T07:30:00.000Z');
+
+    // Non-zero seconds are also preserved when deltaMin === 0 on the same day.
+    const withSeconds = makeItem({
+      ...secondOccurrence,
+      startsAt: '2027-11-07T06:30:45.000Z',
+      endsAt: '2027-11-07T07:30:45.000Z',
+    });
+    const preservedSeconds = resolveEventMoveRange({
+      item: withSeconds,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 0,
+      hourHeightPx: 48,
+    });
+    expect(preservedSeconds.startsAt).toBe('2027-11-07T06:30:45.000Z');
+    expect(preservedSeconds.endsAt).toBe('2027-11-07T07:30:45.000Z');
+
+    // Non-zero +15m drag inside the second occurrence stays in EST (06:45Z, not 05:45Z EDT).
+    const movedInSecond = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: 12,
+      hourHeightPx: 48,
+    });
+    expect(movedInSecond.startsAt).toBe('2027-11-07T06:45:00.000Z');
+    expect(movedInSecond.endsAt).toBe('2027-11-07T07:45:00.000Z');
+    expect(movedInSecond.previewStartMinute).toBe(105);
+    expect(movedInSecond.previewEndMinute).toBe(165);
+
+    // Dragging earlier across the boundary (-45m to 00:45) falls back to the unique EDT instant (04:45Z).
+    const movedBeforeRepeat = resolveEventMoveRange({
+      item: secondOccurrence,
+      targetYmd: '2027-11-07',
+      timeZone: 'America/New_York',
+      deltaY: -36,
+      hourHeightPx: 48,
+    });
+    expect(movedBeforeRepeat.startsAt).toBe('2027-11-07T04:45:00.000Z');
+    expect(movedBeforeRepeat.endsAt).toBe('2027-11-07T05:45:00.000Z');
+  });
 });
 
 describe('CalendarPage mounted DOM (#13243)', () => {
@@ -486,6 +856,9 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
     state.qc.clear();
     state.search = { view: 'week', date: '2026-06-10' };
+    state.role = 'owner';
+    state.currentOrg = 'acme';
+    state.updateEventImpl = null;
     state.navigateCalls = [];
     state.connectStartCalls = [];
     state.addEventCalls = [];
@@ -551,6 +924,20 @@ describe('CalendarPage mounted DOM (#13243)', () => {
         href: '/my-work',
       }),
     ];
+    // Clear any persisted secondary timezone prefs between tests for isolation.
+    try {
+      const store = globalThis.localStorage;
+      if (store) {
+        const toRemove: string[] = [];
+        for (let i = 0; i < store.length; i += 1) {
+          const k = store.key(i);
+          if (k && k.startsWith(CALENDAR_SECONDARY_TZ_PREFS_PREFIX)) toRemove.push(k);
+        }
+        for (const k of toRemove) store.removeItem(k);
+      }
+    } catch {
+      // Ignore storage restrictions.
+    }
     setActiveLocale('vi');
     container = globalThis.document.createElement('div') as unknown as FakeDomNode;
     globalThis.document.body.appendChild(container as unknown as Node);
@@ -1142,5 +1529,832 @@ describe('CalendarPage mounted DOM (#13243)', () => {
 
     // Enforce DESIGN.md 1.1: zero "Hỏi <name>" coworker chatbot triggers
     expect((globalThis.document.body.textContent ?? '')).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+  });
+
+  it('renders secondary timezone gutter, honest Google Meet toggle, copy meeting link, mini-month sync, and shortcuts (#13837)', async () => {
+    state.connections = [];
+    const writeText = vi.fn(async () => undefined);
+    const clipboardDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard');
+    Object.defineProperty(globalThis.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const renderTree = () => (
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>
+      );
+
+      await act(async () => {
+        root!.render(renderTree());
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      // 1. Secondary timezone selector renders Asia/Kolkata gutter beside primary gutter
+      const tzSelect = container.querySelector('[data-testid="calendar-secondary-tz-select"]') as FakeDomNode | null;
+      expect(tzSelect).not.toBeNull();
+      expect(container.querySelector('[data-testid="calendar-secondary-tz-gutter"]')).toBeNull();
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+        setter?.call(tzSelect!, 'Asia/Kolkata');
+        tzSelect!.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const secGutter = container.querySelector('[data-testid="calendar-secondary-tz-gutter"]');
+      expect(secGutter).not.toBeNull();
+      expect(secGutter?.getAttribute('data-timezone')).toBe('Asia/Kolkata');
+      expect(secGutter?.textContent ?? '').toContain(':30');
+
+      // 2. Copy meeting link button in event popover copies safe https URL
+      const confirmedCard = container.querySelector('[data-testid="calendar-event-card-ag:confirmed"]');
+      expect(confirmedCard).not.toBeNull();
+      await act(async () => {
+        clickNode(confirmedCard!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const copyBtn = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-copy-join-link"]',
+      ) as FakeDomNode | null;
+      expect(copyBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(copyBtn!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(writeText).toHaveBeenCalledWith('https://meet.google.com/abc-defg-hij');
+
+      // Shortcuts are ignored while the event dialog is open
+      state.navigateCalls = [];
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 'm', bubbles: true, cancelable: true } as unknown as Event);
+      });
+      expect(state.navigateCalls).toHaveLength(0);
+
+      // Close popover
+      const dialogEl = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-dialog"]',
+      ) as FakeDomNode | null;
+      const dialogBtns = dialogEl?.querySelectorAll('button') ?? [];
+      const closeBtn = dialogBtns[dialogBtns.length - 1] ?? null;
+      await act(async () => {
+        if (closeBtn) clickNode(closeBtn);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+
+      // 3. Google Meet toggle is disabled with honest copy when disconnected
+      const newBtn = container.querySelector('[data-testid="calendar-new-event-btn"]') as FakeDomNode | null;
+      expect(newBtn).not.toBeNull();
+      await act(async () => {
+        clickNode(newBtn!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const meetSwitch = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-conference-switch"]',
+      ) as FakeDomNode | null;
+      expect(meetSwitch).not.toBeNull();
+      expect(meetSwitch?.getAttribute('disabled')).not.toBeNull();
+      expect(meetSwitch?.getAttribute('aria-checked')).toBe('false');
+
+      // Close create modal
+      const cancelModalBtn = globalThis.document.body.querySelector(
+        '[data-testid="calendar-event-modal-cancel"]',
+      ) as FakeDomNode | null;
+      await act(async () => {
+        clickNode(cancelModalBtn!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+
+      // 4. Mini-month syncs when navigating next month/week or pressing Today
+      const miniTitleBefore = container.querySelector('[data-testid="calendar-mini-month-title"]')?.textContent ?? '';
+      state.search = { view: 'month', date: '2026-08-10' };
+      await act(async () => {
+        root!.render(renderTree());
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const miniTitleAfter = container.querySelector('[data-testid="calendar-mini-month-title"]')?.textContent ?? '';
+      expect(miniTitleAfter).not.toBe(miniTitleBefore);
+
+      // Clear secondary timezone selection so no localStorage state leaks to later tests
+      const tzSelectReset = container.querySelector('[data-testid="calendar-secondary-tz-select"]') as FakeDomNode | null;
+      await act(async () => {
+        if (tzSelectReset) {
+          const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+          setter?.call(tzSelectReset, '');
+          tzSelectReset.dispatchEvent({ type: 'change', bubbles: true, cancelable: true });
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      });
+
+      // 5. Keyboard shortcut 'd' switches view, 't' jumps to today, and 'c' opens create modal
+      state.navigateCalls = [];
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 'd', bubbles: true, cancelable: true } as unknown as Event);
+      });
+      expect(state.navigateCalls.some((c) => c.search?.view === 'day')).toBe(true);
+
+      state.navigateCalls = [];
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 't', bubbles: true, cancelable: true } as unknown as Event);
+      });
+      expect(state.navigateCalls.some((c) => typeof c.search?.date === 'string')).toBe(true);
+
+      await act(async () => {
+        window.dispatchEvent({ type: 'keydown', key: 'c', bubbles: true, cancelable: true } as unknown as Event);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]')).not.toBeNull();
+    } finally {
+      if (clipboardDescriptor) {
+        Object.defineProperty(globalThis.navigator, 'clipboard', clipboardDescriptor);
+      } else {
+        delete (globalThis.navigator as { clipboard?: unknown }).clipboard;
+      }
+      try {
+        const store = globalThis.localStorage;
+        if (store) {
+          const toRemove: string[] = [];
+          for (let i = 0; i < store.length; i += 1) {
+            const k = store.key(i);
+            if (k && k.startsWith(CALENDAR_SECONDARY_TZ_PREFS_PREFIX)) toRemove.push(k);
+          }
+          for (const k of toRemove) store.removeItem(k);
+        }
+      } catch {
+        // Ignore storage restrictions.
+      }
+    }
+  });
+
+  it('auto-enables syncExternal and submits conference: true when Google Calendar write-back is active (#13837)', async () => {
+    state.connections = [
+      {
+        id: '00000000-0000-4000-8000-0000000000c1',
+        provider: 'google',
+        displayName: 'lan@gmail.test',
+        status: 'active',
+        statusReason: null,
+        lastSyncedAt: '2026-06-10T01:00:00.000Z',
+        writeBack: true,
+        canWriteBack: true,
+        writeBackTodos: false,
+        todoWriteBackTitles: false,
+        readEvents: true,
+        canReadEvents: true,
+        connectedAt: '2026-06-01T00:00:00.000Z',
+      },
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const newBtn = container.querySelector('[data-testid="calendar-new-event-btn"]') as FakeDomNode | null;
+    await act(async () => {
+      clickNode(newBtn!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+
+    const meetSwitch = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-conference-switch"]',
+    ) as FakeDomNode | null;
+    const syncSwitch = globalThis.document.body.querySelector(
+      '[data-testid="calendar-event-sync-external-switch"]',
+    ) as FakeDomNode | null;
+    expect(meetSwitch).not.toBeNull();
+    expect(meetSwitch?.getAttribute('disabled')).toBeNull();
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('false');
+
+    await act(async () => {
+      clickNode(meetSwitch!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(meetSwitch?.getAttribute('aria-checked')).toBe('true');
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('true');
+
+    // Turning Meet back off restores syncExternal to false when it was auto-enabled by Meet
+    await act(async () => {
+      clickNode(meetSwitch!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(meetSwitch?.getAttribute('aria-checked')).toBe('false');
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('false');
+
+    // Re-enable Meet so submit sends both syncExternal: true and conference: true
+    await act(async () => {
+      clickNode(meetSwitch!);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(meetSwitch?.getAttribute('aria-checked')).toBe('true');
+    expect(syncSwitch?.getAttribute('aria-checked')).toBe('true');
+
+    const modal = globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]') as FakeDomNode | null;
+    const form = modal?.querySelector('form') ?? null;
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.addEventCalls).toHaveLength(1);
+    expect(state.addEventCalls[0]).toMatchObject({
+      kind: 'manual',
+      syncExternal: true,
+      conference: true,
+    });
+  });
+
+  it('omits unchanged joinUrl on title-only edit to preserve background-settled Meet links, and sends null when cleared (#13837)', async () => {
+    const pendingMeetEventId = '00000000-0000-4000-8000-0000000000f1';
+    const withLinkEventId = '00000000-0000-4000-8000-0000000000f2';
+    state.items = [
+      makeItem({
+        id: `ev:${pendingMeetEventId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Pending Meet Call',
+        startsAt: '2026-06-10T02:00:00.000Z',
+        endsAt: '2026-06-10T03:00:00.000Z',
+        editable: true,
+        joinUrl: null,
+        syncExternal: true,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: `ev:${withLinkEventId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Existing Link Call',
+        startsAt: '2026-06-10T04:00:00.000Z',
+        endsAt: '2026-06-10T05:00:00.000Z',
+        editable: true,
+        joinUrl: 'https://meet.google.com/xyz-uvwx-rst',
+        syncExternal: false,
+        rsvpStatus: undefined,
+      }),
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. Title-only edit on event with null joinUrl must NOT send joinUrl: null
+    const pendingCard = container.querySelector(`[data-testid="calendar-event-card-ev:${pendingMeetEventId}"]`) as FakeDomNode | null;
+    await act(async () => {
+      clickNode(pendingCard!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const editBtn1 = globalThis.document.body.querySelector('[data-testid="calendar-event-edit-btn"]') as FakeDomNode | null;
+    await act(async () => {
+      clickNode(editBtn1!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const titleInput1 = globalThis.document.body.querySelector('[data-testid="calendar-event-title-input"]') as FakeDomNode | null;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+      setter?.call(titleInput1!, 'Renamed Meet Call');
+      titleInput1!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const modal1 = globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]') as FakeDomNode | null;
+    await act(async () => {
+      modal1!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(1);
+    expect(state.updateEventCalls[0]?.eventId).toBe(pendingMeetEventId);
+    expect('joinUrl' in state.updateEventCalls[0]!).toBe(false);
+
+    // 2. Explicitly clearing a non-empty joinUrl must send joinUrl: null
+    const withLinkCard = container.querySelector(`[data-testid="calendar-event-card-ev:${withLinkEventId}"]`) as FakeDomNode | null;
+    await act(async () => {
+      clickNode(withLinkCard!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const editBtn2 = globalThis.document.body.querySelector('[data-testid="calendar-event-edit-btn"]') as FakeDomNode | null;
+    await act(async () => {
+      clickNode(editBtn2!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    const joinInput2 = globalThis.document.body.querySelector('[data-testid="calendar-event-join-url-input"]') as FakeDomNode | null;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(FakeDomNode.prototype, 'value')?.set;
+      setter?.call(joinInput2!, '');
+      joinInput2!.dispatchEvent({ type: 'input', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const modal2 = globalThis.document.body.querySelector('[data-testid="calendar-event-modal"]') as FakeDomNode | null;
+    await act(async () => {
+      modal2!.querySelector('form')!.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(2);
+    expect(state.updateEventCalls[1]?.eventId).toBe(withLinkEventId);
+    expect(state.updateEventCalls[1]?.joinUrl).toBeNull();
+  });
+
+  it('supports drag reschedule (vertical + cross-day), click threshold, Escape cancel, bottom-edge resize, read-only guards, and error rollback (#13875)', async () => {
+    const editableId = '00000000-0000-4000-8000-0000000000d1';
+    const readonlyTaxId = 'tax:vat-2026-06';
+    const readonlyLeaveId = 'hr:leave-1';
+    const readonlyBookingId = 'bk:1';
+    const initialStart = '2026-06-10T09:00:00.000Z';
+    const initialEnd = '2026-06-10T10:00:00.000Z';
+    state.items = [
+      makeItem({
+        id: `ev:${editableId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Product Planning',
+        startsAt: initialStart,
+        endsAt: initialEnd,
+        editable: true,
+        joinUrl: 'https://meet.google.com/keep-this-link',
+        syncExternal: true,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: readonlyTaxId,
+        layer: 'finance_tax',
+        source: 'tax_deadline',
+        title: 'VAT Filing Due',
+        startsAt: '2026-06-10T11:00:00.000Z',
+        endsAt: '2026-06-10T12:00:00.000Z',
+        editable: false,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: readonlyLeaveId,
+        layer: 'hr_events',
+        source: 'hr_leave',
+        title: 'Approved Leave',
+        startsAt: '2026-06-10T13:00:00.000Z',
+        endsAt: '2026-06-10T14:00:00.000Z',
+        editable: false,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: readonlyBookingId,
+        layer: 'crm_bookings',
+        source: 'crm_booking',
+        title: 'Customer Demo',
+        startsAt: '2026-06-10T15:00:00.000Z',
+        endsAt: '2026-06-10T16:00:00.000Z',
+        editable: false,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+    ];
+
+    const renderTree = () => (
+      <QueryClientProvider client={state.qc}>
+        <I18nProvider>
+          <TooltipProvider>
+            <CalendarPage />
+          </TooltipProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    );
+
+    await act(async () => {
+      root!.render(renderTree());
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const card = container.querySelector(`[data-testid="calendar-event-card-ev:${editableId}"]`) as FakeDomNode | null;
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute('data-editable')).toBe('true');
+
+    // 1. Read-only layers never become draggable or expose resize handles
+    for (const roId of [readonlyTaxId, readonlyLeaveId, readonlyBookingId]) {
+      const roCard = container.querySelector(`[data-testid="calendar-event-card-${roId}"]`) as FakeDomNode | null;
+      expect(roCard).not.toBeNull();
+      expect(roCard!.getAttribute('data-editable')).toBe('false');
+      expect(container.querySelector(`[data-testid="calendar-event-resize-handle-${roId}"]`)).toBeNull();
+      await act(async () => {
+        roCard!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 10, clientX: 250, clientY: 100, bubbles: true });
+        roCard!.dispatchEvent({ type: 'pointermove', pointerId: 10, clientX: 250, clientY: 148, bubbles: true });
+        roCard!.dispatchEvent({ type: 'pointerup', pointerId: 10, clientX: 250, clientY: 148, bubbles: true });
+      });
+    }
+    expect(state.updateEventCalls).toHaveLength(0);
+
+    // 2. Sub-threshold movement (< 6px) + click opens popover cleanly without mutating
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: 250, clientY: 200, bubbles: true });
+      card!.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 250, clientY: 203, bubbles: true });
+      card!.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 250, clientY: 203, bubbles: true });
+      clickNode(card!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(state.updateEventCalls).toHaveLength(0);
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).not.toBeNull();
+    // Close popover
+    const dialogEl = globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]') as FakeDomNode | null;
+    const dialogBtns = dialogEl?.querySelectorAll('button') ?? [];
+    await act(async () => {
+      if (dialogBtns[dialogBtns.length - 1]) clickNode(dialogBtns[dialogBtns.length - 1]!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+
+    // 2b. Plain clicks on the overlay move/resize handles still open the event detail popover
+    for (const handleTestId of [
+      `calendar-event-move-handle-ev:${editableId}`,
+      `calendar-event-resize-handle-ev:${editableId}`,
+    ]) {
+      const handleEl = container.querySelector(`[data-testid="${handleTestId}"]`) as FakeDomNode | null;
+      expect(handleEl).not.toBeNull();
+      await act(async () => {
+        clickNode(handleEl!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).not.toBeNull();
+      const d = globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]') as FakeDomNode | null;
+      const btns = d?.querySelectorAll('button') ?? [];
+      await act(async () => {
+        if (btns[btns.length - 1]) clickNode(btns[btns.length - 1]!);
+        await new Promise((r) => setTimeout(r, 15));
+      });
+    }
+    expect(state.updateEventCalls).toHaveLength(0);
+
+    // 3. Escape cancels mid-drag without calling updateEvent or opening popover
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 250, clientY: 200, bubbles: true });
+      card!.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 250, clientY: 248, bubbles: true });
+    });
+    expect(container.querySelector('[data-testid="calendar-event-drag-preview"]')).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent({ type: 'keydown', key: 'Escape', bubbles: true, cancelable: true } as unknown as Event);
+      card!.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 250, clientY: 248, bubbles: true });
+      clickNode(card!);
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(container.querySelector('[data-testid="calendar-event-drag-preview"]')).toBeNull();
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).toBeNull();
+    expect(state.updateEventCalls).toHaveLength(0);
+
+    // 4. Cross-day + vertical drag in Week view commits ONLY { eventId, startsAt, endsAt } (preserving joinUrl)
+    const dayCols = container.querySelector('[data-testid="calendar-day-columns"]') as FakeDomNode | null;
+    expect(dayCols).not.toBeNull();
+    dayCols!.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: 24 * 48,
+      left: 0,
+      right: 700,
+      width: 700,
+      height: 24 * 48,
+      x: 0,
+      y: 0,
+    });
+    state.updateEventImpl = async (input) => {
+      const nextStartsAt = String(input.startsAt);
+      const nextEndsAt = String(input.endsAt);
+      state.items = state.items.map((it) =>
+        it.id === `ev:${editableId}` ? { ...it, startsAt: nextStartsAt, endsAt: nextEndsAt } : it,
+      );
+      return {
+        id: editableId,
+        startsAt: nextStartsAt,
+        endsAt: nextEndsAt,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Product Planning',
+        kind: 'manual',
+        allDay: false,
+        joinUrl: 'https://meet.google.com/keep-this-link',
+        syncExternal: true,
+        attendees: [],
+      };
+    };
+
+    // Column 2 (2026-06-10) is x=200..299; column 3 (2026-06-11) is x=300..399; +24px = +30 min
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 4, clientX: 250, clientY: 200, bubbles: true });
+      card!.dispatchEvent({ type: 'pointermove', pointerId: 4, clientX: 350, clientY: 224, bubbles: true });
+    });
+    const crossPreview = container.querySelector('[data-testid="calendar-event-drag-preview"]');
+    expect(crossPreview?.getAttribute('data-target-ymd')).toBe('2026-06-11');
+    await act(async () => {
+      card!.dispatchEvent({ type: 'pointerup', pointerId: 4, clientX: 350, clientY: 224, bubbles: true });
+      // Synthetic click right after drag release must be suppressed
+      clickNode(card!);
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(globalThis.document.body.querySelector('[data-testid="calendar-event-dialog"]')).toBeNull();
+    expect(state.updateEventCalls).toHaveLength(1);
+    const moveCall = state.updateEventCalls[0]!;
+    expect(Object.keys(moveCall).sort()).toEqual(['endsAt', 'eventId', 'startsAt']);
+    expect(Date.parse(String(moveCall.startsAt)) - Date.parse(initialStart)).toBe((24 * 60 + 30) * 60_000);
+    expect(Date.parse(String(moveCall.endsAt)) - Date.parse(String(moveCall.startsAt))).toBe(60 * 60_000);
+
+    // 5. Bottom-edge resize handle drag increases duration by +30 min (+24px at 48px/hr)
+    const resizeHandle = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(resizeHandle).not.toBeNull();
+    await act(async () => {
+      resizeHandle!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 5, clientX: 350, clientY: 300, bubbles: true });
+      resizeHandle!.dispatchEvent({ type: 'pointermove', pointerId: 5, clientX: 350, clientY: 324, bubbles: true });
+      resizeHandle!.dispatchEvent({ type: 'pointerup', pointerId: 5, clientX: 350, clientY: 324, bubbles: true });
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(state.updateEventCalls).toHaveLength(2);
+    const resizeCall = state.updateEventCalls[1]!;
+    expect(Date.parse(String(resizeCall.endsAt)) - Date.parse(String(resizeCall.startsAt))).toBe(90 * 60_000);
+
+    // 6. Keyboard ArrowDown / ArrowUp on resize handle previews deltas and commits on keyup (90 -> 105 -> 90 min)
+    const resizeHandleAfter = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    await act(async () => {
+      resizeHandleAfter!.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+      resizeHandleAfter!.dispatchEvent({ type: 'keyup', key: 'ArrowDown', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(state.updateEventCalls).toHaveLength(3);
+    const kbExpandCall = state.updateEventCalls[2]!;
+    expect(Date.parse(String(kbExpandCall.endsAt)) - Date.parse(String(kbExpandCall.startsAt))).toBe(105 * 60_000);
+
+    const resizeHandleShrink = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    await act(async () => {
+      resizeHandleShrink!.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+      resizeHandleShrink!.dispatchEvent({ type: 'keyup', key: 'ArrowUp', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(state.updateEventCalls).toHaveLength(4);
+    const kbResizeCall = state.updateEventCalls[3]!;
+    expect(Date.parse(String(kbResizeCall.endsAt)) - Date.parse(String(kbResizeCall.startsAt))).toBe(90 * 60_000);
+
+    // 7. Touch pointer on card body does not hijack scrolling; dedicated touch move handle reschedules
+    const cardTouchCheck = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    await act(async () => {
+      cardTouchCheck!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 11, pointerType: 'touch', clientX: 350, clientY: 200, bubbles: true });
+      cardTouchCheck!.dispatchEvent({ type: 'pointermove', pointerId: 11, pointerType: 'touch', clientX: 350, clientY: 248, bubbles: true });
+      cardTouchCheck!.dispatchEvent({ type: 'pointerup', pointerId: 11, pointerType: 'touch', clientX: 350, clientY: 248, bubbles: true });
+      await new Promise((r) => setTimeout(r, 15));
+    });
+    expect(state.updateEventCalls).toHaveLength(4);
+
+    // 8. Overlapping updates serialize per event; if #1 succeeds and #2 fails, rollback lands on #1's saved time
+    const pendingResolvers: Array<{
+      resolve: (val: unknown) => void;
+      reject: (err: Error) => void;
+      input: Record<string, unknown>;
+    }> = [];
+    state.updateEventImpl = (input) =>
+      new Promise((resolve, reject) => {
+        pendingResolvers.push({ resolve, reject, input });
+      });
+
+    const cardSerial = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    // Dispatch drag #1 (+60 min)
+    await act(async () => {
+      cardSerial!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 6, clientX: 350, clientY: 200, bubbles: true });
+      cardSerial!.dispatchEvent({ type: 'pointermove', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
+      cardSerial!.dispatchEvent({ type: 'pointerup', pointerId: 6, clientX: 350, clientY: 248, bubbles: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(pendingResolvers).toHaveLength(1);
+    const req1Start = String(pendingResolvers[0]!.input.startsAt);
+    const req1End = String(pendingResolvers[0]!.input.endsAt);
+
+    // Dispatch drag #2 (+120 min) via touch move handle while #1 is still in flight -> must queue, NOT send concurrently
+    const moveHandle = container.querySelector(
+      `[data-testid="calendar-event-move-handle-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(moveHandle).not.toBeNull();
+    await act(async () => {
+      moveHandle!.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 7, pointerType: 'touch', clientX: 350, clientY: 200, bubbles: true });
+      moveHandle!.dispatchEvent({ type: 'pointermove', pointerId: 7, pointerType: 'touch', clientX: 350, clientY: 296, bubbles: true });
+      moveHandle!.dispatchEvent({ type: 'pointerup', pointerId: 7, pointerType: 'touch', clientX: 350, clientY: 296, bubbles: true });
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    // Still only 1 RPC in flight!
+    expect(pendingResolvers).toHaveLength(1);
+
+    // Resolve #1 -> updates cache baseline and immediately flushes queued #2
+    state.items = state.items.map((it) =>
+      it.id === `ev:${editableId}` ? { ...it, startsAt: req1Start, endsAt: req1End } : it,
+    );
+    await act(async () => {
+      pendingResolvers[0]!.resolve({
+        id: editableId,
+        startsAt: req1Start,
+        endsAt: req1End,
+        timeZone: 'Asia/Ho_Chi_Minh',
+        title: 'Product Planning',
+        kind: 'manual',
+        allDay: false,
+        joinUrl: 'https://meet.google.com/keep-this-link',
+        syncExternal: true,
+        attendees: [],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(pendingResolvers).toHaveLength(2);
+    const req2Start = String(pendingResolvers[1]!.input.startsAt);
+    const cardInFlight = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(cardInFlight?.getAttribute('data-starts-at')).toBe(req2Start);
+
+    // Reject #2 -> card MUST roll back to #1's saved time (NOT the earlier pre-drag time) and show error toast
+    await act(async () => {
+      pendingResolvers[1]!.reject(new Error('Server rejected reschedule'));
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    const cardAfterFail = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(cardAfterFail?.getAttribute('data-starts-at')).toBe(req1Start);
+    expect(cardAfterFail?.getAttribute('data-ends-at')).toBe(req1End);
+    expect(currentToasts().some((item) => item.tone === 'error' && item.message.includes('Server rejected reschedule'))).toBe(true);
+
+    // 9. Viewer role cannot drag or resize even editable-flagged items
+    state.role = 'viewer';
+    await act(async () => {
+      await state.qc.invalidateQueries();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const viewerCard = container.querySelector(
+      `[data-testid="calendar-event-card-ev:${editableId}"]`,
+    ) as FakeDomNode | null;
+    expect(viewerCard?.getAttribute('data-editable')).toBe('false');
+    expect(container.querySelector(`[data-testid="calendar-event-resize-handle-ev:${editableId}"]`)).toBeNull();
+  });
+
+  it('commits clamped keyboard resize steps (20->15m and 23:55->24:00) without double-rounding (#13875)', async () => {
+    const tz = browserTimeZone();
+    const shortId = '00000000-0000-4000-8000-0000000000d2';
+    const lateId = '00000000-0000-4000-8000-0000000000d3';
+    state.items = [
+      makeItem({
+        id: `ev:${shortId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Quick Check-in',
+        startsAt: localWallTimeUtcIso('2026-06-10', 9 * 60, tz),
+        endsAt: localWallTimeUtcIso('2026-06-10', 9 * 60 + 20, tz),
+        editable: true,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+      makeItem({
+        id: `ev:${lateId}`,
+        layer: 'my_calendar',
+        source: 'calendar_event',
+        title: 'Late Wrap',
+        startsAt: localWallTimeUtcIso('2026-06-10', 23 * 60, tz),
+        endsAt: localWallTimeUtcIso('2026-06-10', 23 * 60 + 55, tz),
+        editable: true,
+        joinUrl: null,
+        rsvpStatus: undefined,
+      }),
+    ];
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={state.qc}>
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarPage />
+            </TooltipProvider>
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Shrink 20-min event via ArrowUp -> must commit 15 min (not discard -5m clamp)
+    const shortHandle = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${shortId}"]`,
+    ) as FakeDomNode | null;
+    expect(shortHandle).not.toBeNull();
+    await act(async () => {
+      shortHandle!.dispatchEvent({ type: 'keydown', key: 'ArrowUp', bubbles: true, cancelable: true });
+      shortHandle!.dispatchEvent({ type: 'keyup', key: 'ArrowUp', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(1);
+    expect(Date.parse(String(state.updateEventCalls[0]!.endsAt)) - Date.parse(String(state.updateEventCalls[0]!.startsAt))).toBe(15 * 60_000);
+
+    // Extend 23:00-23:55 event via ArrowDown -> clamps to 24:00 (60 min, never discarded)
+    const lateHandle = container.querySelector(
+      `[data-testid="calendar-event-resize-handle-ev:${lateId}"]`,
+    ) as FakeDomNode | null;
+    expect(lateHandle).not.toBeNull();
+    await act(async () => {
+      lateHandle!.dispatchEvent({ type: 'keydown', key: 'ArrowDown', bubbles: true, cancelable: true });
+      lateHandle!.dispatchEvent({ type: 'keyup', key: 'ArrowDown', bubbles: true, cancelable: true });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(state.updateEventCalls).toHaveLength(2);
+    const lateDurationMin =
+      (Date.parse(String(state.updateEventCalls[1]!.endsAt)) -
+        Date.parse(String(state.updateEventCalls[1]!.startsAt))) /
+      60_000;
+    expect(lateDurationMin).toBe(60);
+  });
+
+  it('announces only the shifted zone offset(s) in the DST aria-label (#13880)', async () => {
+    const dstWeek = [
+      '2027-11-02',
+      '2027-11-03',
+      '2027-11-04',
+      '2027-11-05',
+      '2027-11-06',
+      '2027-11-07',
+      '2027-11-08',
+    ];
+    const renderGrid = async (timeZone: string, secondaryTimeZone: string, days: readonly string[]) => {
+      await act(async () => {
+        root!.render(
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarGrid
+                view="week"
+                anchorYmd={days[days.length - 1]!}
+                todayYmd={days[0]!}
+                days={days}
+                timeZone={timeZone}
+                secondaryTimeZone={secondaryTimeZone}
+                workingHours={DEFAULT_WORKING_HOURS}
+                holidays={[]}
+                items={[]}
+                onSelectItem={() => undefined}
+                onSelectDay={() => undefined}
+              />
+            </TooltipProvider>
+          </I18nProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 15));
+      });
+      const header = container.querySelector('[data-testid="calendar-secondary-tz-header"]') as FakeDomNode | null;
+      expect(header).not.toBeNull();
+      return header!;
+    };
+
+    // Only primary shifts (America/New_York GMT-4 -> GMT-5; Asia/Ho_Chi_Minh stays GMT+7)
+    const primaryOnly = await renderGrid('America/New_York', 'Asia/Ho_Chi_Minh', dstWeek);
+    expect(primaryOnly.getAttribute('data-dst-varies')).toBe('true');
+    expect(primaryOnly.getAttribute('aria-label')).toContain('America/New_York GMT-4 -> GMT-5');
+    expect(primaryOnly.getAttribute('aria-label')).not.toContain('GMT+7 -> GMT+7');
+
+    // Only secondary shifts (Asia/Ho_Chi_Minh stays GMT+7; America/New_York GMT-4 -> GMT-5)
+    const secondaryOnly = await renderGrid('Asia/Ho_Chi_Minh', 'America/New_York', dstWeek);
+    expect(secondaryOnly.getAttribute('data-dst-varies')).toBe('true');
+    expect(secondaryOnly.getAttribute('aria-label')).toContain('America/New_York GMT-4 -> GMT-5');
+    expect(secondaryOnly.getAttribute('aria-label')).not.toContain('GMT+7 -> GMT+7');
+
+    // Both shift (America/Chicago GMT-5 -> GMT-6 and America/New_York GMT-4 -> GMT-5)
+    const bothShift = await renderGrid('America/New_York', 'America/Chicago', dstWeek);
+    expect(bothShift.getAttribute('data-dst-varies')).toBe('true');
+    expect(bothShift.getAttribute('aria-label')).toContain(
+      'America/Chicago GMT-5 -> GMT-6, America/New_York GMT-4 -> GMT-5',
+    );
+
+    // Neither shifts
+    const steadyWeek = [
+      '2026-06-08',
+      '2026-06-09',
+      '2026-06-10',
+      '2026-06-11',
+      '2026-06-12',
+      '2026-06-13',
+      '2026-06-14',
+    ];
+    const steady = await renderGrid('Asia/Ho_Chi_Minh', 'Asia/Kolkata', steadyWeek);
+    expect(steady.getAttribute('data-dst-varies')).toBeNull();
+    expect(steady.getAttribute('aria-label')).not.toContain('->');
   });
 });

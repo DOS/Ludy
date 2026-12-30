@@ -64,6 +64,7 @@ const testState = vi.hoisted(() => ({
   orderLinesCalls: [] as Array<Record<string, unknown>>,
   orderLinesShouldFail: false,
   pdfFetchUrls: [] as string[],
+  navigateCalls: [] as Array<Record<string, unknown>>,
 }));
 
 vi.mock('../src/lib/auth.ts', () => ({
@@ -86,11 +87,35 @@ vi.mock('../src/components/quote-presets-dialog.tsx', () => ({
     open ? <div data-testid="stub-quote-presets-dialog">presets-open</div> : null,
 }));
 
+vi.mock('../src/components/quote-create-dialog.tsx', () => ({
+  QuoteCreateDialog: ({
+    open,
+    onCreated,
+  }: {
+    open: boolean;
+    onCreated: (quote: { id: string; dealId: string }) => void;
+  }) =>
+    open ? (
+      <div data-testid="stub-quote-create-dialog">
+        <button
+          type="button"
+          data-testid="stub-quote-create-complete"
+          onClick={() => onCreated({ id: QUOTE_3_ID, dealId: DEAL_2_ID })}
+        >
+          done
+        </button>
+      </div>
+    ) : null,
+}));
+
 vi.mock('@tanstack/react-router', async () => {
   const { createElement: h } = await import('react');
   return {
     useParams: () => ({ slug: 'acme' }),
     useSearch: () => testState.searchParams,
+    useNavigate: () => (opts: Record<string, unknown>) => {
+      testState.navigateCalls.push(opts);
+    },
     Link: ({
       children,
       to,
@@ -362,6 +387,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     testState.orderLinesCalls = [];
     testState.orderLinesShouldFail = false;
     testState.pdfFetchUrls = [];
+    testState.navigateCalls = [];
   });
 
   afterEach(async () => {
@@ -483,6 +509,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
 
   it('keeps EN/VI i18n parity with zero em dashes and zero coworker chat copy', () => {
     expect(flattenKeys(viMessages.quotes.workspace)).toEqual(flattenKeys(en.quotes.workspace));
+    expect(flattenKeys(viMessages.quotes.directCreate)).toEqual(flattenKeys(en.quotes.directCreate));
     expect(flattenKeys(viMessages.quotes.ordersWorkspace)).toEqual(flattenKeys(en.quotes.ordersWorkspace));
 
     const allStrings = [
@@ -492,6 +519,8 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
       en.nav.salesOrders,
       ...collectStrings(viMessages.quotes.workspace),
       ...collectStrings(en.quotes.workspace),
+      ...collectStrings(viMessages.quotes.directCreate),
+      ...collectStrings(en.quotes.directCreate),
       ...collectStrings(viMessages.quotes.ordersWorkspace),
       ...collectStrings(en.quotes.ordersWorkspace),
     ];
@@ -535,6 +564,7 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(ownerHtml).toContain('data-testid="quotes-stat-draft"');
     expect(ownerHtml).toContain('data-testid="quotes-stat-declined"');
     expect(ownerHtml).toContain('data-testid="quotes-workspace-presets-btn"');
+    expect(ownerHtml).toContain('data-testid="quotes-workspace-create-btn"');
     expect(ownerHtml).toContain('max-md:min-h-11');
     expect(ownerHtml).toContain(`href="/acme/deals/${DEAL_1_ID}?tab=quotes&amp;quote=${QUOTE_1_ID}"`);
     expect(ownerHtml).toContain(`href="/acme/contacts/${PARTY_1_ID}"`);
@@ -550,6 +580,68 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
       </QueryClientProvider>,
     );
     expect(viewerHtml).not.toContain('data-testid="quotes-workspace-presets-btn"');
+    expect(viewerHtml).not.toContain('data-testid="quotes-workspace-create-btn"');
+
+    // Empty state shows "+ Create quote" CTA for authorized editors and hides it for viewers.
+    testState.queryClient.setQueryData(['crm', 'quotes', 'list', {}, 'acme'], {
+      pages: [{ items: [], next: null }],
+      pageParams: [undefined],
+    });
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'member', members: [] });
+    const emptyMemberHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <QuotesPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(emptyMemberHtml).toContain('data-testid="quotes-empty-create-btn"');
+
+    testState.queryClient.setQueryData(['org', 'get'], { role: 'viewer', members: [] });
+    const emptyViewerHtml = renderToStaticMarkup(
+      <QueryClientProvider client={testState.queryClient}>
+        <I18nProvider>
+          <QuotesPage />
+        </I18nProvider>
+      </QueryClientProvider>,
+    );
+    expect(emptyViewerHtml).not.toContain('data-testid="quotes-empty-create-btn"');
+    expect(emptyViewerHtml).toContain(viMessages.quotes.workspace.emptyHintReadOnly);
+  });
+
+  it('opens QuoteCreateDialog from /quotes CTA and navigates to the created quote (#13863)', async () => {
+    testState.quotePages = [{ items: [], next: null }];
+    const { container, root } = mountIntoScopedDom(domHarness);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <QuotesPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+
+    await waitUntil(
+      () => container.querySelector('[data-testid="quotes-empty-create-btn"]') !== null,
+      'empty state create button',
+    );
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="quotes-empty-create-btn"]')!);
+    });
+    await waitUntil(
+      () => container.querySelector('[data-testid="stub-quote-create-dialog"]') !== null,
+      'quote create dialog opened',
+    );
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="stub-quote-create-complete"]')!);
+    });
+    expect(testState.navigateCalls).toContainEqual({
+      to: '/$slug/deals/$dealId',
+      params: { slug: 'acme', dealId: DEAL_2_ID },
+      search: { tab: 'quotes', quote: QUOTE_3_ID },
+    });
   });
 
   it('supports interactive KPI filter toggle, accent-insensitive search, PDF download, and cursor pagination on QuotesPage', async () => {

@@ -3199,6 +3199,33 @@ export function ProjectDetailView({
           setEditingTask(target);
           return true;
         }
+        case 'assign_task':
+        case 'set_priority':
+        case 'set_status': {
+          if (
+            !canWriteProject ||
+            !isBoardOrList ||
+            view === 'table' ||
+            !visibleActiveId ||
+            isOptimisticTaskPending(activeQueryClient, visibleActiveId) ||
+            typeof document === 'undefined'
+          ) {
+            return false;
+          }
+          const editorKind =
+            action === 'assign_task' ? 'assignee' : action === 'set_priority' ? 'priority' : 'status';
+          const activeCard = Array.from(
+            document.querySelectorAll<HTMLElement>('[data-kbd-active="true"][data-task-id]'),
+          ).find((el) => el.getAttribute('data-task-id') === visibleActiveId);
+          const trigger = activeCard?.querySelector<HTMLButtonElement>(
+            `button[data-inline-editor="${editorKind}"]:not([disabled])`,
+          );
+          if (!trigger) return false;
+          trigger.scrollIntoView?.({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+          trigger.focus();
+          trigger.click();
+          return true;
+        }
         case 'toggle_select':
           if (!canWriteProject || !visibleActiveId || isOptimisticTaskPending(activeQueryClient, visibleActiveId)) {
             return false;

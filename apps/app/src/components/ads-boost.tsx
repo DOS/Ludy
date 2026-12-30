@@ -55,13 +55,22 @@ function BoostState({ slug, state }: { slug: string; state: AdsBoostStateView })
       {state.maxSpend !== null && state.currency !== null && state.days !== null && state.startOn !== null && state.endOn !== null && (
         <p className="text-xs text-muted-foreground">{t('boost.stateLine', { amount: f.money(state.maxSpend, state.currency), days: state.days, start: f.date(state.startOn), end: f.date(state.endOn) })}</p>
       )}
-      <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+      <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
         {state.proposalId !== null && (
-          <Link to="/$slug/inbox/$id" params={{ slug, id: state.proposalId }} className="text-link hover:underline">
+          <Link
+            to="/$slug/inbox/$id"
+            params={{ slug, id: state.proposalId }}
+            className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+          >
             {t('boost.viewInbox')}
           </Link>
         )}
-        <Link to="/$slug/ads/campaigns" params={{ slug }} search={{ draft: state.draftId }} className="text-link hover:underline">
+        <Link
+          to="/$slug/ads/campaigns"
+          params={{ slug }}
+          search={{ draft: state.draftId }}
+          className="inline-flex max-md:min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+        >
           {t('boost.viewCampaign')}
         </Link>
       </p>

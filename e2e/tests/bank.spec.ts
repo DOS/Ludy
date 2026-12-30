@@ -44,7 +44,8 @@ test('import a bank statement, then an overlapping one, and find each line once'
     await expect(page.getByRole('row').filter({ hasText: 'FT003' }).getByRole('cell')).toHaveText(['7', '05/09/2026', 'FT003', 'Trả tiền hàng; HĐ 1234', '', /^19\.800\.000/, /^30\.189\.000/, 'Mới']);
     await page.getByRole('button', { name: 'Nhập 3 dòng' }).click();
     await expect(page.getByText('Đã nhập 3 dòng (0 dòng đã có được bỏ qua).')).toBeVisible();
-    await expect(page.getByRole('row').filter({ hasText: 'Tổng phát sinh trong kỳ' }).getByRole('cell')).toHaveText(['Tổng phát sinh trong kỳ', /^50\.000\.000/, /^19\.811\.000/, '', '']);
+    await expect(page.getByTestId('bank-inflows-section').getByRole('row').filter({ hasText: 'Tổng phát sinh trong kỳ' }).getByRole('cell')).toHaveText(['Tổng phát sinh trong kỳ', /^50\.000\.000/, '', '', '']);
+    await expect(page.getByTestId('bank-outflows-section').getByRole('row').filter({ hasText: 'Tổng phát sinh trong kỳ' }).getByRole('cell')).toHaveText(['Tổng phát sinh trong kỳ', '', /^19\.811\.000/, '', '']);
   });
 
   await test.step('an overlapping export stores only its new line', async () => {

@@ -19,6 +19,7 @@ import {
   formatMeetingSummaryNote,
   type EnexImportResult,
   type Note,
+  type NoteAttachment,
   type NoteLink,
   type NoteLinkTargetInput,
   type NoteListView,
@@ -46,7 +47,13 @@ import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { cn } from '@ludy/ui/lib/utils';
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
-import { NoteAttachments, useNoteAttachmentUploader } from '../components/note-attachments.tsx';
+import {
+  NoteAttachments,
+  NoteInlineAttachmentImage,
+  evictSyncedUploadedAttachments,
+  isSafeNoteRasterImage,
+  useNoteAttachmentUploader,
+} from '../components/note-attachments.tsx';
 import {
   NoteInspectorPane,
   NoteInspectorPaneEmpty,
@@ -168,9 +175,17 @@ import {
 } from '../lib/caret-coordinates.ts';
 import {
   Markdown,
+  formatNoteImageMarkdown,
+  insertNoteImageMarkdownBatch,
+  resolveManualImageSelection,
+  resolveNoteImageFocusAction,
   toggleMarkdownTaskLine,
   type CalloutVariant,
   type MarkdownEmbedBlock,
+  type MarkdownImage,
+  type NoteImageInsertHistory,
+  type NoteImageInsertRange,
+  type PendingNoteImageInsert,
   type WikiLinkResolver,
 } from '../lib/markdown.tsx';
 import { applyFormat, shortcutFormat, type MarkdownFormat } from '../lib/markdown-edit.ts';
@@ -651,7 +666,97 @@ function Editor({
     if (loadingBody) return;
     setShareCommsState({ open: true, excerpt, fromSelection });
   };
-  const attachmentUploader = useNoteAttachmentUploader({ noteId: note.id, slug, enabled: canEditAuthorOnly && !locked });
+  const [uploadedImages, setUploadedImages] = useState<Readonly<Record<string, NoteAttachment>>>({});
+  const [pendingPaste, setPendingPaste] = useState<readonly PendingNoteImageInsert[]>([]);
+  const [loadingPrintImageIds, setLoadingPrintImageIds] = useState<ReadonlySet<string>>(() => new Set());
+  const imageInsertHistoryRef = useRef<NoteImageInsertHistory | null>(null);
+  useEffect(() => {
+    setUploadedImages({});
+    setPendingPaste([]);
+    setLoadingPrintImageIds(new Set());
+    imageInsertHistoryRef.current = null;
+  }, [note.id]);
+  useEffect(() => {
+    setUploadedImages((prev) => evictSyncedUploadedAttachments(prev, note.attachments));
+  }, [note.attachments]);
+  useEffect(() => {
+    if (!printOpen) {
+      setLoadingPrintImageIds((prev) => (prev.size === 0 ? prev : new Set()));
+    }
+  }, [printOpen]);
+  const handlePrintImageLoadState = useCallback((attachmentId: string, loading: boolean) => {
+    const key = attachmentId.toLowerCase();
+    setLoadingPrintImageIds((prev) => {
+      if (loading === prev.has(key)) return prev;
+      const next = new Set(prev);
+      if (loading) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  const onImagesUploadedRef = useRef<
+    (attachments: readonly NoteAttachment[], source: 'picker' | 'paste', range?: NoteImageInsertRange) => void
+  >(() => undefined);
+  const handleImageUploaded = useCallback(
+    (attachments: readonly NoteAttachment[], source: 'picker' | 'paste', range?: NoteImageInsertRange) => {
+      onImagesUploadedRef.current(attachments, source, range);
+    },
+    [],
+  );
+  const handleAttachmentDeleted = useCallback((attachmentId: string) => {
+    const key = attachmentId.toLowerCase();
+    setUploadedImages((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+  const attachmentUploader = useNoteAttachmentUploader({
+    noteId: note.id,
+    slug,
+    enabled: canEditAuthorOnly && !locked,
+    onImageUploaded: handleImageUploaded,
+  });
+
+  const noteAttachmentsById = useMemo(() => {
+    const map = new Map<string, NoteAttachment>();
+    for (const att of note.attachments ?? []) {
+      map.set(att.id.toLowerCase(), att);
+    }
+    for (const [id, att] of Object.entries(uploadedImages)) {
+      if (att.noteId === note.id && !map.has(id)) {
+        map.set(id, att);
+      }
+    }
+    return map;
+  }, [note.attachments, note.id, uploadedImages]);
+
+  const renderNoteImage = useCallback(
+    (image: MarkdownImage, eager = false) => {
+      const att = noteAttachmentsById.get(image.attachmentId.toLowerCase());
+      if (!att || !isSafeNoteRasterImage(att.contentType)) {
+        return (
+          <span
+            data-testid="note-inline-image-unavailable"
+            className="inline-flex items-center rounded border border-border bg-muted/40 px-2 py-1 text-xs text-subtle-foreground"
+          >
+            {image.alt || image.attachmentId}
+          </span>
+        );
+      }
+      return (
+        <NoteInlineAttachmentImage
+          attachment={att}
+          alt={image.alt}
+          slug={slug}
+          eager={eager}
+          onLoadStateChange={eager ? handlePrintImageLoadState : undefined}
+        />
+      );
+    },
+    [handlePrintImageLoadState, noteAttachmentsById, slug],
+  );
 
   // Focus body immediately when opening a newly created Daily Note.
   useEffect(() => {
@@ -676,6 +781,7 @@ function Editor({
     saver.reset(note.revision);
     latestValuesRef.current = nextValues;
     latestBodyRef.current = nextValues.body;
+    imageInsertHistoryRef.current = null;
     setValues(nextValues);
     setSummarySyncError(false);
   }, [note, saver, loadingBody]);
@@ -704,10 +810,13 @@ function Editor({
     setVySourceBody(null);
   };
 
-  const edit = (patch: Partial<NoteValues>) => {
+  const edit = (patch: Partial<NoteValues>, options?: { keepImageInsertHistory?: boolean }) => {
     if (locked) return;
     if (patch.body !== undefined) {
       invalidateSelectionVy();
+      if (!options?.keepImageInsertHistory) {
+        imageInsertHistoryRef.current = null;
+      }
     }
     const next = { ...latestValuesRef.current, ...patch };
     latestValuesRef.current = next;
@@ -716,6 +825,77 @@ function Editor({
     }
     setValues(next);
     saver.edit(next);
+  };
+  const insertImageMarkdownBatchAt = (items: readonly PendingNoteImageInsert[], fromPaste: boolean) => {
+    if (!editable || locked || items.length === 0) return;
+    const body = latestBodyRef.current;
+    const el = bodyRef.current;
+    const isFocused = el !== null && (typeof document === 'undefined' || document.activeElement === el);
+    const domSelection =
+      el !== null
+        ? { start: el.selectionStart ?? body.length, end: el.selectionEnd ?? el.selectionStart ?? body.length }
+        : null;
+    const liveSelection = resolveManualImageSelection(el !== null, isFocused, domSelection, fromPaste);
+    const priorHistory =
+      fromPaste && imageInsertHistoryRef.current?.resultBody === body ? imageInsertHistoryRef.current : null;
+    const result = insertNoteImageMarkdownBatch(body, items, liveSelection, NOTE_BODY_MAX, priorHistory);
+    if (result.overflowed) {
+      toast(t('embeds.bodyTooLong'), 'error');
+    }
+    if (!result.inserted) return;
+    imageInsertHistoryRef.current = fromPaste ? result.history : null;
+    edit({ body: result.value }, { keepImageInsertHistory: fromPaste });
+    setCursorPos(result.caret);
+    setSelection({ start: result.caret, end: result.caret });
+    requestAnimationFrame(() => {
+      const target = bodyRef.current;
+      if (!target) return;
+      const editorFocused = typeof document !== 'undefined' && document.activeElement === target;
+      const focusAction = resolveNoteImageFocusAction(fromPaste, editorFocused);
+      if (focusAction === 'skip') return;
+      if (focusAction === 'focus-and-select') {
+        target.focus();
+      }
+      target.setSelectionRange(result.caret, result.caret);
+    });
+  };
+  const insertImageMarkdownAt = (markdown: string, preferredRange?: NoteImageInsertRange, fromPaste = false) => {
+    insertImageMarkdownBatchAt([preferredRange ? { markdown, range: preferredRange } : { markdown }], fromPaste);
+  };
+  onImagesUploadedRef.current = (attachments, source, range) => {
+    const raster = attachments.filter((att) => att.noteId === note.id && isSafeNoteRasterImage(att.contentType));
+    if (raster.length === 0) return;
+    const serverIds = new Set((note.attachments ?? []).map((att) => att.id.toLowerCase()));
+    setUploadedImages((prev) => {
+      let next: Record<string, NoteAttachment> | null = null;
+      for (const att of raster) {
+        const key = att.id.toLowerCase();
+        if (serverIds.has(key)) continue;
+        next ??= { ...prev };
+        next[key] = att;
+      }
+      return next ?? prev;
+    });
+    if (source === 'paste' && editable) {
+      const markdown = raster.map(formatNoteImageMarkdown).join('\n');
+      if (locked) {
+        setPendingPaste((prev) => [...prev, range ? { markdown, range } : { markdown }]);
+      } else {
+        insertImageMarkdownAt(markdown, range, true);
+      }
+    }
+  };
+  const insertImageMarkdownBatchAtRef = useRef(insertImageMarkdownBatchAt);
+  insertImageMarkdownBatchAtRef.current = insertImageMarkdownBatchAt;
+  useEffect(() => {
+    if (!editable || locked || pendingPaste.length === 0) return;
+    const queued = pendingPaste;
+    setPendingPaste([]);
+    insertImageMarkdownBatchAtRef.current(queued, true);
+  }, [editable, locked, pendingPaste]);
+  const handleInsertAttachmentImage = (attachment: NoteAttachment) => {
+    if (!editable || locked || attachment.noteId !== note.id || !isSafeNoteRasterImage(attachment.contentType)) return;
+    insertImageMarkdownAt(formatNoteImageMarkdown(attachment));
   };
   const syncSelection = (el: HTMLTextAreaElement) => {
     const start = el.selectionStart ?? 0;
@@ -754,6 +934,7 @@ function Editor({
       saver.reset(fresh.revision);
       latestValuesRef.current = nextValues;
       latestBodyRef.current = nextValues.body;
+      imageInsertHistoryRef.current = null;
       setValues(nextValues);
       setSummarySyncError(false);
       invalidateSelectionVy();
@@ -1850,6 +2031,7 @@ function Editor({
         syncedTaskLabel={t('syncedTodoBadge')}
         headingIdPrefix={headingIdPrefix}
         renderEmbed={(embed) => renderResolvedEmbed(embed, true)}
+        renderImage={renderNoteImage}
       />
     );
 
@@ -2869,6 +3051,7 @@ function Editor({
                     calloutLabels={calloutLabels}
                     headingIdPrefix={headingIdPrefix}
                     renderEmbed={(embed) => renderResolvedEmbed(embed, true)}
+                    renderImage={renderNoteImage}
                   />
                 )}
                 {!note.mine && <p className="text-xs text-subtle-foreground">{t('readOnly')}</p>}
@@ -2893,6 +3076,8 @@ function Editor({
                 canUpload={canEditAuthorOnly && !locked}
                 canDelete={mayManage && !locked}
                 uploader={attachmentUploader}
+                onInsertImage={editable && !locked ? handleInsertAttachmentImage : undefined}
+                onAttachmentDeleted={handleAttachmentDeleted}
               />
             )}
 
@@ -2925,6 +3110,8 @@ function Editor({
               updatedAt={note.updatedAt}
               calloutLabels={calloutLabels}
               renderEmbed={(embed) => renderResolvedEmbed(embed, false)}
+              renderImage={(image) => renderNoteImage(image, true)}
+              imagesLoading={loadingPrintImageIds.size > 0}
             />
           </Suspense>
         )}

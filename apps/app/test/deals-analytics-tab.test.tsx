@@ -158,6 +158,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return {
     orpc: node([]),
     client: node([]),
+    clientForOrg: () => node([]),
     queryClient: state.client,
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   };

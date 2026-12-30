@@ -47,7 +47,7 @@ function makeFakeXmlNode(tagName: string): FakeXmlNode {
       const out: FakeXmlNode[] = [];
       const visit = (cur: FakeXmlNode) => {
         for (const child of cur.children) {
-          if (child.tagName === tag) out.push(child);
+          if (tag === '*' || child.tagName === tag) out.push(child);
           visit(child);
         }
       };
@@ -320,5 +320,182 @@ describe('Issue #8359 XML Preview Drawer localized file-type badges', () => {
     expect(viTypes.image).toBe('Ảnh');
     expect(enTypes.nd123Xml).toBe('ND123 XML Invoice');
     expect(enTypes.image).toBe('Image');
+  });
+});
+
+describe('Wave 39-1 CQT visual renderer XML metadata & XSS safety (#13829)', () => {
+  const RENDERER_SOURCE = readFileSync(
+    fileURLToPath(new URL('../src/components/finance/cqt-einvoice-visual-renderer.tsx', import.meta.url)),
+    'utf8',
+  );
+
+  beforeEach(() => {
+    vi.stubGlobal('DOMParser', FakeXmlDomParser);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('extracts KHMSHDon, KHHDon, MCCQT, bank accounts, discount columns, THTTLTSuat VAT breakdown, and signingTime', () => {
+    const xml = `
+      <HDon>
+        <DLHDon>
+          <TTChung>
+            <KHMSHDon>1</KHMSHDon>
+            <KHHDon>C26TAA</KHHDon>
+            <SHDon>0000321</SHDon>
+            <NLap>2026-12-20</NLap>
+            <DVTTe>VND</DVTTe>
+            <HTTToan>TM/CK</HTTToan>
+          </TTChung>
+          <NDHDon>
+            <NBan>
+              <Ten>Cong ty TNHH Thu Nghiem</Ten>
+              <MST>0101234564</MST>
+              <DChi>Ha Noi</DChi>
+              <STKNHang>0011001234567</STKNHang>
+              <TNHang>Vietcombank</TNHang>
+            </NBan>
+            <NMua>
+              <Ten>Cong ty Mua Hang</Ten>
+              <MST>0309876546</MST>
+              <DChi>TP.HCM</DChi>
+            </NMua>
+            <DSHHDVu>
+              <HHDVu>
+                <TChat>1</TChat>
+                <STT>1</STT>
+                <THHDVu>Phan mem ke toan</THHDVu>
+                <DVTinh>Goi</DVTinh>
+                <SLuong>1</SLuong>
+                <DGia>10000000</DGia>
+                <TLCKhau>10</TLCKhau>
+                <STCKhau>1000000</STCKhau>
+                <TSuat>8%</TSuat>
+                <ThTien>9000000</ThTien>
+              </HHDVu>
+            </DSHHDVu>
+            <TToan>
+              <THTTLTSuat>
+                <LTSuat>
+                  <TSuat>8%</TSuat>
+                  <ThTien>9000000</ThTien>
+                  <TThue>720000</TThue>
+                </LTSuat>
+              </THTTLTSuat>
+              <TgTTCKTMai>1000000</TgTTCKTMai>
+              <TgTCThue>9000000</TgTCThue>
+              <TgTThue>720000</TgTThue>
+              <TgTTTBSo>9720000</TgTTTBSo>
+              <TgTTTBChu>Chin trieu bay tram hai muoi nghin dong</TgTTTBChu>
+            </TToan>
+          </NDHDon>
+        </DLHDon>
+        <MCCQT>00123456789ABCDEF</MCCQT>
+        <DSCKS>
+          <NBan>
+            <Signature>
+              <Object>
+                <SigningTime>2026-12-20T09:15:00Z</SigningTime>
+              </Object>
+              <KeyInfo>
+                <X509SubjectName>CN=Cong ty TNHH Thu Nghiem,O=VN</X509SubjectName>
+              </KeyInfo>
+            </Signature>
+          </NBan>
+        </DSCKS>
+      </HDon>
+    `;
+
+    const parsed = parseEInvoiceXmlPreview(xml);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.formCode).toBe('1');
+    expect(parsed?.symbol).toBe('C26TAA');
+    expect(parsed?.paymentMethod).toBe('TM/CK');
+    expect(parsed?.taxAuthorityCode).toBe('00123456789ABCDEF');
+    expect(parsed?.seller.bankAccount).toBe('0011001234567');
+    expect(parsed?.seller.bankName).toBe('Vietcombank');
+    expect(parsed?.lines[0]?.discountRate).toBe('10');
+    expect(parsed?.lines[0]?.discountAmount).toBe('1000000');
+    expect(parsed?.vatBreakdown).toEqual([
+      { vatRate: '8%', taxableAmount: '9000000', vatAmount: '720000' },
+    ]);
+    expect(parsed?.tradeDiscountTotal).toBe('1000000');
+    expect(parsed?.totalInWords).toBe('Chin trieu bay tram hai muoi nghin dong');
+    expect(parsed?.signature).toEqual({
+      signingTime: '2026-12-20T09:15:00Z',
+      signerName: 'Cong ty TNHH Thu Nghiem',
+    });
+  });
+
+  it('ignores unsigned outer envelope NBan nodes and rejects ambiguous multi-HDon envelopes', () => {
+    const spoofedEnvelope = `
+      <Envelope>
+        <NBan>
+          <Ten>Attacker Co</Ten>
+          <STKNHang>9999999999999</STKNHang>
+          <TNHang>Attacker Bank</TNHang>
+        </NBan>
+        <HDon>
+          <DLHDon>
+            <TTChung><KHMSHDon>1</KHMSHDon><KHHDon>C26TAA</KHHDon><SHDon>0000322</SHDon></TTChung>
+            <NDHDon>
+              <NBan>
+                <Ten>Real Seller</Ten>
+                <STKNHang>0011001234567</STKNHang>
+                <TNHang>Vietcombank</TNHang>
+              </NBan>
+            </NDHDon>
+          </DLHDon>
+        </HDon>
+      </Envelope>
+    `;
+    const parsed = parseEInvoiceXmlPreview(spoofedEnvelope);
+    expect(parsed?.seller.name).toBe('Real Seller');
+    expect(parsed?.seller.bankAccount).toBe('0011001234567');
+    expect(parsed?.seller.bankName).toBe('Vietcombank');
+
+    const multiInvoice = `<Envelope><HDon><DLHDon><TTChung><SHDon>1</SHDon></TTChung></DLHDon></HDon><HDon><DLHDon><TTChung><SHDon>2</SHDon></TTChung></DLHDon></HDon></Envelope>`;
+    expect(parseEInvoiceXmlPreview(multiInvoice)).toBeNull();
+
+    const prefixedEnvelope = `
+      <Envelope xmlns:inv="urn:vn:einvoice">
+        <NBan>
+          <Ten>Attacker Co</Ten>
+          <STKNHang>9999999999999</STKNHang>
+          <TNHang>Attacker Bank</TNHang>
+        </NBan>
+        <inv:HDon>
+          <inv:DLHDon>
+            <inv:TTChung><inv:KHMSHDon>1</inv:KHMSHDon><inv:KHHDon>C26TAA</inv:KHHDon><inv:SHDon>0000323</inv:SHDon></inv:TTChung>
+            <inv:NDHDon>
+              <inv:NBan>
+                <inv:Ten>Real Prefixed Seller</inv:Ten>
+                <inv:STKNHang>0011007654321</inv:STKNHang>
+                <inv:TNHang>BIDV</inv:TNHang>
+              </inv:NBan>
+            </inv:NDHDon>
+          </inv:DLHDon>
+          <inv:MCCQT>00999888777</inv:MCCQT>
+        </inv:HDon>
+      </Envelope>
+    `;
+    const prefixedParsed = parseEInvoiceXmlPreview(prefixedEnvelope);
+    expect(prefixedParsed?.seller.name).toBe('Real Prefixed Seller');
+    expect(prefixedParsed?.seller.bankAccount).toBe('0011007654321');
+    expect(prefixedParsed?.seller.bankName).toBe('BIDV');
+    expect(prefixedParsed?.taxAuthorityCode).toBe('00999888777');
+  });
+
+  it('keeps CqtEInvoiceVisualRenderer free of dangerous HTML/XSLT APIs and uses SPDX header', () => {
+    expect(RENDERER_SOURCE.startsWith('// SPDX-License-Identifier: AGPL-3.0-only')).toBe(true);
+    expect(RENDERER_SOURCE).not.toMatch(/dangerouslySetInnerHTML/);
+    expect(RENDERER_SOURCE).not.toMatch(/XSLTProcessor/);
+    expect(RENDERER_SOURCE).not.toMatch(/srcDoc/i);
+    expect(RENDERER_SOURCE).not.toMatch(/innerHTML/);
+    expect(RENDERER_SOURCE).not.toContain('\u2014');
+    expect(DRAWER_SOURCE).toContain('CqtEInvoiceVisualRenderer');
+    expect(DRAWER_SOURCE).toContain('signatureVerified={extractedPreview?.signatureVerified === false ? false : null}');
   });
 });
