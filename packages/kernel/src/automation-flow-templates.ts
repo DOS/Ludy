@@ -1247,9 +1247,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     titleVi: 'Phiếu thu/chi giá trị lớn -> Tạo việc rà soát & nhắc nội bộ',
     titleEn: 'High-value voucher recorded -> Review task & internal notice',
     descriptionVi:
-      'Khi có phiếu thu, phiếu chi, báo Có hoặc báo Nợ từ 10.000.000 VND trở lên (so sánh thập phân chính xác), tự động tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết (không rò rỉ nội dung phiếu, không gọi AI).',
+      'Khi có phiếu thu, phiếu chi, báo Có hoặc báo Nợ từ 10.000.000 theo đồng tiền ghi sổ (so sánh thập phân chính xác, có thể chỉnh ngưỡng sau khi cài), tự động tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết (không rò rỉ nội dung phiếu, không gọi AI).',
     descriptionEn:
-      'When a cash or bank voucher of 10,000,000 VND or more is recorded (exact decimal comparison), automatically creates an R1 internal review task and dispatches a link-only notice (zero leaked voucher details, zero AI calls).',
+      'When a cash or bank voucher of 10,000,000 or more in the org book currency is recorded (exact decimal comparison, adjustable after install), automatically creates an R1 internal review task and dispatches a link-only notice (zero leaked voucher details, zero AI calls).',
     category: 'finance_ar',
     triggerType: 'event',
     triggerEvent: 'finance.voucher.recorded',

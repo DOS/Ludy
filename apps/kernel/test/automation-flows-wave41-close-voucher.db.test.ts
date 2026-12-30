@@ -35,6 +35,7 @@ suite('Wave 41-5 monthly_finance_close_check & voucher_recorded_high_value_revie
   let adminUrl = '';
   const pools: pg.Pool[] = [];
   let app: Runtime;
+  let worker: Runtime;
   let orgA = '';
   let orgB = '';
   let ownerA = '';
@@ -123,39 +124,49 @@ suite('Wave 41-5 monthly_finance_close_check & voucher_recorded_high_value_revie
     parsed.pathname = `/${dbName}`;
     adminUrl = parsed.toString();
 
-    await migrate(adminUrl, MIGRATIONS);
-    const pw = {
-      app: `app_${randomUUID()}`,
-      worker: `wrk_${randomUUID()}`,
-      auth: `aut_${randomUUID()}`,
-      public: `pub_${randomUUID()}`,
-    };
-    await setRolePasswords(adminUrl, pw);
-
-    const roleUrl = (role: string, pass: string) => {
-      const u = new URL(adminUrl);
-      u.username = role;
-      u.password = pass;
-      return u.toString();
-    };
-    const appPool = createPool(roleUrl('ludy_app', pw.app));
-    const workerPool = createPool(roleUrl('ludy_worker', pw.worker));
-    pools.push(appPool, workerPool);
-
-    app = new Runtime({
-      db: createDb(appPool),
-      workerDb: createDb(workerPool),
-      commands: [...kernelCommands(), ...financeCommands()],
-      queries: [...kernelQueries(), ...financeQueries()],
-      modules: TEST_MANIFESTS,
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, {
+      ludy_app: 'test-app-pw',
+      ludy_worker: 'test-worker-pw',
     });
 
-    ownerA = await upsertIdentity(app, { provider: 'test', subject: `w41_cv_a_${randomUUID()}`, email: 'w41-cv-a@example.test' });
-    ownerB = await upsertIdentity(app, { provider: 'test', subject: `w41_cv_b_${randomUUID()}`, email: 'w41-cv-b@example.test' });
-    const createdA = await createOrg(app, { name: 'Cong ty W41-5 A', slug: `w41-cv-a-${randomUUID().slice(0, 8)}`, ownerUserId: ownerA });
-    const createdB = await createOrg(app, { name: 'Cong ty W41-5 B', slug: `w41-cv-b-${randomUUID().slice(0, 8)}`, ownerUserId: ownerB });
-    orgA = createdA.orgId;
-    orgB = createdB.orgId;
+    const login = (user: string, password: string) => {
+      const u = new URL(adminUrl);
+      u.username = user;
+      u.password = password;
+      return u.toString();
+    };
+
+    const buildRuntime = (url: string) => {
+      const pool = createPool({ connectionString: url, max: 4 });
+      pools.push(pool);
+      const db = createDb(pool);
+      const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+      });
+      return { rt, db };
+    };
+
+    const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
+    const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
+    app = appBuilt.rt;
+    worker = workerBuilt.rt;
+
+    ownerA = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-w41-cv-test',
+      subject: randomUUID(),
+      email: 'w41-cv-a@example.test',
+      name: 'Owner A',
+    });
+    ownerB = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-w41-cv-test',
+      subject: randomUUID(),
+      email: 'w41-cv-b@example.test',
+      name: 'Owner B',
+    });
+    orgA = (await createOrg(app, asUser(ownerA), 'Cong ty W41-5 A')).orgId;
+    orgB = (await createOrg(app, asUser(ownerB), 'Cong ty W41-5 B')).orgId;
 
     await admin(async (c) => {
       entityA1 = (
@@ -249,10 +260,11 @@ suite('Wave 41-5 monthly_finance_close_check & voucher_recorded_high_value_revie
       personName: 'Tran Van Thap',
       createdBy: ownerA,
     });
-    const lowDispatch = await app.execute<FlowDispatchResult>(
+    const lowDispatch = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
         flowId: flow.id,
+        triggerEventId: randomUUID(),
         triggerEventType: 'finance.voucher.recorded',
         idempotencyKey: `low-${lowVoucher.voucherId}`,
         rawPayload: {
@@ -266,7 +278,7 @@ suite('Wave 41-5 monthly_finance_close_check & voucher_recorded_high_value_revie
     expect(lowDispatch.status).toBe('skipped');
     expect(lowDispatch.reasonCode).toBe('CONDITIONS_NOT_MET');
 
-    // Exactly at threshold: 10,000,000.0000 VND MUST trigger 1 task + 1 link-only notification (0 AI).
+    // Exactly at threshold: 10,000,000.0000 MUST trigger 1 task + 1 link-only notification (0 AI).
     const secretDesc = 'Chi thanh toan bi mat nha cung cap XYZ';
     const secretPerson = 'Nguyen Thi Bi Mat';
     const highVoucher = await seedCashVoucher({
@@ -277,10 +289,11 @@ suite('Wave 41-5 monthly_finance_close_check & voucher_recorded_high_value_revie
       personName: secretPerson,
       createdBy: ownerA,
     });
-    const highDispatch = await app.execute<FlowDispatchResult>(
+    const highDispatch = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
         flowId: flow.id,
+        triggerEventId: randomUUID(),
         triggerEventType: 'finance.voucher.recorded',
         idempotencyKey: `high-${highVoucher.voucherId}`,
         rawPayload: {
@@ -303,10 +316,11 @@ suite('Wave 41-5 monthly_finance_close_check & voucher_recorded_high_value_revie
       personName: 'Org B Person',
       createdBy: ownerB,
     });
-    const crossOrgDispatch = await app.execute<FlowDispatchResult>(
+    const crossOrgDispatch = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
         flowId: flow.id,
+        triggerEventId: randomUUID(),
         triggerEventType: 'finance.voucher.recorded',
         idempotencyKey: `xorg-${otherOrgVoucher.voucherId}`,
         rawPayload: {
@@ -317,8 +331,35 @@ suite('Wave 41-5 monthly_finance_close_check & voucher_recorded_high_value_revie
       },
       { orgId: orgA, actor: asSystem },
     );
-    expect(crossOrgDispatch.status).toBe('skipped');
+    expect(crossOrgDispatch.status).toBe('blocked');
     expect(crossOrgDispatch.reasonCode).toBe('RECORD_UNREADABLE');
+
+    // Same-org cross-entity isolation: voucher in entityA2 must not trigger a flow scoped to entityA1.
+    const otherEntityVoucher = await seedCashVoucher({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      amount: '50000000.0000',
+      description: 'Chi ben chi nhanh A2',
+      personName: 'Entity A2 Person',
+      createdBy: ownerA,
+    });
+    const crossEntityDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.voucher.recorded',
+        idempotencyKey: `xent-${otherEntityVoucher.voucherId}`,
+        rawPayload: {
+          voucherId: otherEntityVoucher.voucherId,
+          journalEntryId: otherEntityVoucher.journalEntryId,
+          type: 'cash_payment',
+        },
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(crossEntityDispatch.status).toBe('blocked');
+    expect(crossEntityDispatch.reasonCode).toBe('RECORD_UNREADABLE');
 
     await admin(async (c) => {
       const tasks = (
