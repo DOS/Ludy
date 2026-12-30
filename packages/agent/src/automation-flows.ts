@@ -912,9 +912,24 @@ const INSTALLMENT_ISO_CURRENCY_LIST = [
 ] as const;
 const INSTALLMENT_ISO_CODES = new Set<string>([...INSTALLMENT_ISO_CURRENCY_LIST, 'TRY']);
 const INSTALLMENT_ISO_ALT = INSTALLMENT_ISO_CURRENCY_LIST.join('|');
+// Uppercase-only ISO 4217 codes (including TRY/MAD/PEN/ALL/BOB/CUP/TOP) so lowercase English words
+// like "try 2", "mad 2", "all 2", or "pen 2" never false-positive.
+const UPPERCASE_ONLY_ISO_LIST = [
+  'TRY', 'MAD', 'PEN', 'ALL', 'BOB', 'CUP', 'TOP', 'BAM', 'GEL', 'SSP', 'MZN', 'SOS', 'SHP',
+  'ERN', 'ETB', 'MVR', 'MRU', 'STN', 'AOA', 'BIF', 'BTN', 'BWP', 'BYN', 'BZD', 'CDF', 'CRC',
+  'CUC', 'CVE', 'DJF', 'DOP', 'FJD', 'FKP', 'GIP', 'GMD', 'GNF', 'GTQ', 'GYD', 'HNL', 'HTG',
+  'IRR', 'JMD', 'KGS', 'KMF', 'KPW', 'KYD', 'LBP', 'LRD', 'LSL', 'MDL', 'MGA', 'MKD', 'MNT',
+  'MOP', 'MUR', 'MWK', 'NAD', 'NIO', 'PAB', 'PGK', 'SBD', 'SCR', 'SDG', 'SLL', 'SRD', 'SYP',
+  'SZL', 'TJS', 'TMT', 'TTD', 'UZS', 'WST', 'XCD', 'YER', 'ZMW', 'ZWL',
+] as const;
+const UPPERCASE_ONLY_ISO_ALT = UPPERCASE_ONLY_ISO_LIST.join('|');
+for (const code of UPPERCASE_ONLY_ISO_LIST) {
+  INSTALLMENT_ISO_CODES.add(code);
+}
 
 // Map recognized currency tokens, symbols, regional dollar/yen prefixes, and words to uppercase ISO 4217 codes.
 // Note: 'rmb' normalizes to 'CNY'; bare '¥' normalizes strictly to 'JPY' (CNY drafts should use CNY/RMB/CN¥).
+// Ambiguous currency words like 'peso'/'pesos' are matched by the regex but intentionally unmapped so they fail closed.
 const DOLLAR_ISO_ALT = 'USD|SGD|AUD|CAD|HKD|NZD|TWD|MXN|BRL|BND';
 const DOLLAR_ISO_CODES = new Set<string>(DOLLAR_ISO_ALT.split('|'));
 const YEN_ISO_ALT = 'CNY|RMB|JPY';
@@ -1041,7 +1056,7 @@ const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze
   r$: 'BRL',
   br$: 'BRL',
   brl: 'BRL',
-  // Other currency symbols and words
+  // Other currency symbols, local abbreviations, and words
   '฿': 'THB',
   thb: 'THB',
   baht: 'THB',
@@ -1050,8 +1065,20 @@ const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze
   won: 'KRW',
   '₹': 'INR',
   inr: 'INR',
+  rupee: 'INR',
+  rupees: 'INR',
   '₱': 'PHP',
   php: 'PHP',
+  rm: 'MYR',
+  ringgit: 'MYR',
+  rp: 'IDR',
+  rupiah: 'IDR',
+  franc: 'CHF',
+  francs: 'CHF',
+  dirham: 'AED',
+  dirhams: 'AED',
+  riyal: 'SAR',
+  riyals: 'SAR',
   '₽': 'RUB',
   rub: 'RUB',
   rúp: 'RUB',
@@ -1083,7 +1110,7 @@ const CURRENCY_SUFFIX_TOKEN_ALT = [
   'nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te',
   'đô\\s+la|do\\s+la',
   'vn[d\\u0111]|[d\\u0111](?:ồng|ong)|\\u0111',
-  'dollars?|đô|euros?|pounds?|yen|yên|yuan|tệ|baht|won|rúp|rubles?',
+  'dollars?|đô|euros?|pounds?|yen|yên|yuan|tệ|baht|won|rúp|rubles?|pesos?|rupees?|francs?|ringgit|rupiah|dirhams?|riyals?|rm|rp',
   `(?:${DOLLAR_ISO_ALT})\\s*\\$|(?:${YEN_ISO_ALT})\\s*¥`,
   '(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?:CN|JP)¥|\\p{Sc}',
   INSTALLMENT_ISO_ALT,
@@ -1091,29 +1118,43 @@ const CURRENCY_SUFFIX_TOKEN_ALT = [
 
 // Match ISO+$ / ISO+¥ and regional dollar/yen symbols (S$, A$, HK$, SGD $, AUD$, CN¥, etc.)
 // before bare \p{Sc} so regional prefixes never collapse into USD/JPY and unmapped \p{Sc} fails closed.
+// Guard against English contractions like "2 won't" via (?![\p{L}\p{N}]|['’]\p{L}).
 const AMOUNT_BEFORE_CURRENCY_RE = new RegExp(
-  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})(?![\\p{L}\\p{N}])`,
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*[-/]?[ \\t]*(${CURRENCY_SUFFIX_TOKEN_ALT})(?![\\p{L}\\p{N}]|['’]\\p{L})`,
   'giu',
 );
 const CURRENCY_PREFIX_AMOUNT_RE = new RegExp(
-  `((?<![\\p{L}\\p{N}])(?:${DOLLAR_ISO_ALT})\\s*\\$|(?<![\\p{L}\\p{N}])(?:${YEN_ISO_ALT})\\s*¥|(?<![\\p{L}\\p{N}])(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?<![\\p{L}\\p{N}])(?:CN|JP)¥|\\p{Sc}|(?<![\\p{L}\\p{N}])(?:vn\\u0111|${INSTALLMENT_ISO_ALT}))\\s*(\\d+(?:[.,]\\d+)*)`,
+  `((?<![\\p{L}\\p{N}])(?:${DOLLAR_ISO_ALT})\\s*\\$|(?<![\\p{L}\\p{N}])(?:${YEN_ISO_ALT})\\s*¥|(?<![\\p{L}\\p{N}])(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?<![\\p{L}\\p{N}])(?:CN|JP)¥|\\p{Sc}|(?<![\\p{L}\\p{N}])(?:vn\\u0111|rm|rp|${INSTALLMENT_ISO_ALT}))[ \\t]*[-:/]?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'giu',
 );
 // Bracketed currencies such as "5,000,000 (USD)", "Amount due (USD): 5,000,000", or "Số tiền [VND]: 5.000.000".
-// Require an explicit opening bracket so "(5,000,000 VND) 25/12/2026" is never misread as "VND) 25".
+// Require an explicit opening bracket not preceded by an amount so both "(5,000,000 VND) 25/12/2026"
+// and "5.000.000 (VND) 25/12/2026" are never misread as "(VND) 25".
 const AMOUNT_BRACKET_CURRENCY_RE = new RegExp(
-  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)\\s*([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])`,
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])`,
   'giu',
 );
 const CURRENCY_BRACKET_AMOUNT_RE = new RegExp(
-  `([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])\\s*:?\\s*(\\d+(?:[.,]\\d+)*)`,
+  `(?<!\\d[ \\t]*)([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])[ \\t]*:?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'giu',
 );
-// Uppercase-only check for TRY (Turkish Lira) so lowercase English "try 2" is never misclassified.
-const UPPERCASE_TRY_SUFFIX_RE = /(?<![\d.,])(\d+(?:[.,]\d+)*)\s*(TRY)(?![A-Za-z0-9])/gu;
-const UPPERCASE_TRY_PREFIX_RE = /(?<![A-Za-z0-9])(TRY)\s*(\d+(?:[.,]\d+)*)/gu;
-const UPPERCASE_TRY_AFTER_BRACKET_RE = /(?<![\d.,])(\d+(?:[.,]\d+)*)\s*([(\[])\s*(TRY)\s*([)\]])/gu;
-const UPPERCASE_TRY_BEFORE_BRACKET_RE = /([(\[])\s*(TRY)\s*([)\]])\s*:?\s*(\d+(?:[.,]\d+)*)/gu;
+// Uppercase-only check for ISO codes like TRY/MAD/PEN/ALL/BOB/CUP/TOP so lowercase English words never false-positive.
+const UPPERCASE_ISO_SUFFIX_RE = new RegExp(
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*[-/]?[ \\t]*(${UPPERCASE_ONLY_ISO_ALT})(?![A-Za-z0-9]|['’][A-Za-z])`,
+  'gu',
+);
+const UPPERCASE_ISO_PREFIX_RE = new RegExp(
+  `(?<![A-Za-z0-9])(${UPPERCASE_ONLY_ISO_ALT})[ \\t]*[-:/]?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  'gu',
+);
+const UPPERCASE_ISO_AFTER_BRACKET_RE = new RegExp(
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*([(\\[])\\s*(${UPPERCASE_ONLY_ISO_ALT})\\s*([)\\]])`,
+  'gu',
+);
+const UPPERCASE_ISO_BEFORE_BRACKET_RE = new RegExp(
+  `(?<!\\d[ \\t]*)([(\\[])\\s*(${UPPERCASE_ONLY_ISO_ALT})\\s*([)\\]])[ \\t]*:?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  'gu',
+);
 const LABELED_AMOUNT_RE =
   /(?:s(?:ố|o)\s+ti(?:ền|en)(?:\s+c(?:ần|an)\s+thanh\s+to(?:án|an))?|amount(?:\s+due)?)\s*:?\s*(\d+(?:[.,]\d+)*)/giu;
 
@@ -1161,7 +1202,7 @@ function hasMismatchedInstallmentAmount(
       : null;
 
   const nfkc = text.normalize('NFKC');
-  for (const re of [AMOUNT_BEFORE_CURRENCY_RE, UPPERCASE_TRY_SUFFIX_RE]) {
+  for (const re of [AMOUNT_BEFORE_CURRENCY_RE, UPPERCASE_ISO_SUFFIX_RE]) {
     re.lastIndex = 0;
     for (const match of nfkc.matchAll(re)) {
       const numTok = match[1];
@@ -1172,7 +1213,7 @@ function hasMismatchedInstallmentAmount(
       }
     }
   }
-  for (const re of [CURRENCY_PREFIX_AMOUNT_RE, UPPERCASE_TRY_PREFIX_RE]) {
+  for (const re of [CURRENCY_PREFIX_AMOUNT_RE, UPPERCASE_ISO_PREFIX_RE]) {
     re.lastIndex = 0;
     for (const match of nfkc.matchAll(re)) {
       const currTok = match[1];
@@ -1183,7 +1224,7 @@ function hasMismatchedInstallmentAmount(
       }
     }
   }
-  for (const re of [AMOUNT_BRACKET_CURRENCY_RE, UPPERCASE_TRY_AFTER_BRACKET_RE]) {
+  for (const re of [AMOUNT_BRACKET_CURRENCY_RE, UPPERCASE_ISO_AFTER_BRACKET_RE]) {
     re.lastIndex = 0;
     for (const match of nfkc.matchAll(re)) {
       const numTok = match[1];
@@ -1196,7 +1237,7 @@ function hasMismatchedInstallmentAmount(
       }
     }
   }
-  for (const re of [CURRENCY_BRACKET_AMOUNT_RE, UPPERCASE_TRY_BEFORE_BRACKET_RE]) {
+  for (const re of [CURRENCY_BRACKET_AMOUNT_RE, UPPERCASE_ISO_BEFORE_BRACKET_RE]) {
     re.lastIndex = 0;
     for (const match of nfkc.matchAll(re)) {
       const open = match[1];

@@ -326,6 +326,18 @@ describe('Ludy Flows AI prompt fencing', () => {
       '₽5,000,000',
       'SGD $5,000,000',
       'AUD$5,000,000',
+      'Amount due in USD: 5,000,000',
+      'Số tiền USD: 5.000.000',
+      'USD: 5,000,000',
+      '5,000,000-USD',
+      'RM5,000,000',
+      'Rp 5.000.000',
+      '5,000,000 pesos',
+      '5,000,000 rupees',
+      '5,000,000 francs',
+      '5,000,000 MAD',
+      '5,000,000 PEN',
+      '5.000.000 (USD) 25/12/2026',
     ]) {
       const badCurr = validateFlowDraftOutput(
         { subject: 'Payment reminder', body: wrongCurrencyBody },
@@ -360,7 +372,11 @@ describe('Ludy Flows AI prompt fencing', () => {
       'Số tiền cần thanh toán: 5.000.000 VND cho 5 dự án.',
       'Số tiền cần thanh toán: 5.000.000 VND (try 2 days).',
       'Số tiền (VND): 5.000.000',
+      'Số tiền VND: 5.000.000',
       '(5.000.000 VND) 25/12/2026',
+      '5.000.000 (VND) 25/12/2026',
+      'Installment 2 won\'t be charged twice for 5,000,000 VND.',
+      'Installment 2 won’t be charged twice for 5,000,000 VND.',
     ]) {
       const okVnd = validateFlowDraftOutput(
         { subject: 'Nhắc thanh toán đợt 2', body: validVndBody },
@@ -395,6 +411,13 @@ describe('Ludy Flows AI prompt fencing', () => {
       'Amount due: NT$5,000,000',
       'SGD $5,000,000',
       'AUD$5,000,000',
+      'RM5,000,000',
+      'Rp 5.000.000',
+      '5,000,000 pesos',
+      '5,000,000 rupees',
+      '5,000,000 francs',
+      '5,000,000 MAD',
+      '5,000,000 PEN',
     ]) {
       const rejectedUsd = validateFlowDraftOutput(
         { subject: 'Payment reminder', body: badUsdBody },
