@@ -78,7 +78,7 @@ const PAYROLL_RE =
 const PAYROLL_CLOSE_EXPLICIT_RE =
   /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
 const PAYROLL_VARIANCE_RE =
-  /(?:bien dong luong|so sanh luong|chenh lech luong|tang giam luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+payroll|compare\s+payroll)/;
+  /(?:bien dong (?:bang )?luong|so sanh luong|chenh lech luong|tang giam luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+(?:payroll|variance)|compare\s+payroll)/;
 const PROBATION_CONTRACT_RE =
   /(?:thu viec|gia han|hop dong|het han|probation|contract renewal|art\.?\s*20|art\.?\s*25|dieu 20|dieu 25|phu luc)/;
 const JOURNEY_RE =

@@ -537,12 +537,6 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $5, $3, $6, 'draft', 22)`,
       [orgId, prevRunId, entityId, prevMonth, currRunId, currMonth],
     );
-    await adminPool.query(
-      `UPDATE ludy_hr.payroll_run
-       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
-       WHERE org_id = $1 AND id = $2`,
-      [orgId, prevRunId, owner],
-    );
 
     // Baseline month (2026-10):
     // - Dept Multi: empM1 net 17000000, empM2 net 13000000 -> total 30000000
@@ -570,6 +564,13 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         randomUUID(),
         randomUUID(),
       ],
+    );
+    // Freeze baseline run AFTER inserting lines (frozen_row trigger rejects inserts into approved runs).
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, prevRunId, owner],
     );
 
     // Non-admin member -> 403 FORBIDDEN; cross-org entity -> 404 HR_LEGAL_ENTITY_NOT_FOUND.
@@ -633,10 +634,12 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(soloDept.deltaNet).toBeNull();
       expect(soloDept.deltaPercent).toBeNull();
 
-      // Movers contain ONLY Dept Multi mover (E1) with no salary fields.
+      // Movers contain ONLY Dept Multi mover (E1) with no salary fields; deltaPercent is nulled
+      // because E1 is the sole mover in D1 (prevents dept.deltaNet / deltaPercent salary reconstruction).
       expect(result.pack.movers).toHaveLength(1);
       expect(result.pack.movers[0]!.alias).toBe('E1');
       expect(result.pack.movers[0]!.departmentAlias).toBe(multiDept.alias);
+      expect(result.pack.movers[0]!.deltaPercent).toBeNull();
       expect(result.pack.movers[0]!.reasons).toContain('net_jump_over_20pct');
       expect(Object.keys(result.pack.movers[0]!).sort()).toEqual([
         'alias',

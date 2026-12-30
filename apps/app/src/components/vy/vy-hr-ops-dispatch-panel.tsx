@@ -120,7 +120,8 @@ function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
 }
 
 function formatSignedDecimal(raw: string): string {
-  return raw.startsWith('-') || /^0(?:\.0+)?$/.test(raw) ? raw : `+${raw}`;
+  if (/^-?0(?:\.0+)?$/.test(raw)) return raw.replace(/^-/, '');
+  return raw.startsWith('-') ? raw : `+${raw}`;
 }
 
 function PayrollVarianceBadges({ pack }: { pack: HrVyOpsPayrollVarianceReviewPack }) {
