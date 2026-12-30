@@ -17,8 +17,10 @@ import {
   zId,
   zIntakeApproveBatchInput,
   zIntakeExtractedPreview,
+  zIntakeMovePeriodInput,
   zIntakeRuleMatchKind,
   zIntakeRuleTargetKind,
+  zPeriodMonth,
 } from '@ludy/kernel-contract';
 import { validateBatchSpotCheck, type BatchSpotCheckAuditRecord } from '@ludy/l10n-vn';
 import {
@@ -39,16 +41,22 @@ export type FinanceQueryList = QueryDef<any, any>[];
 import {
   INTAKE_ALLOWED_FILE_SOURCES,
   INTAKE_UNRESOLVED_REASON_VI,
+  applyPeriodMoveToPreview,
   canManageIntakeRules,
   classifyIntakeTier1,
   classifyIntakeTier1_5,
+  clearPeriodMismatchWarnings,
+  detectIntakePeriodMismatch,
+  getIntakeItemMoveBlockReason,
   isAllowedIntakeFileSource,
   isCleanHighConfidenceItem,
+  isPeriodLockedByThrough,
   isValidIntakeAiReason,
   isValidIntakeSha256,
   isValidIntakeTargetDirection,
   normalizeIntakeMatchText,
   normalizeIntakeTaxCode,
+  normalizePeriodYm,
   routedCommandForTargetKind,
   type IntakeConfidenceTier,
   type IntakeExtractedPreview,
@@ -59,6 +67,7 @@ import {
 import { resolveLegalEntity } from './legal-entity.ts';
 import { isFinanceAiKillSwitchStopped } from './ly-ops-tools.ts';
 import { loadOwnTaxCodes } from './own-tax-code.ts';
+import { periodLockedThrough } from './period-lock.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -74,6 +83,10 @@ function actorUserId(ctx: CommandContext): string {
     throw new DomainError('USER_ACTOR_REQUIRED', 403, 'Chỉ tài khoản người dùng mới được thực hiện thao tác này');
   }
   return ctx.actor.userId;
+}
+
+function periodMonthLabel(periodYm: string): string {
+  return `${periodYm.slice(5, 7)}/${periodYm.slice(0, 4)}`;
 }
 
 export interface IntakeAiApplyGrant {
@@ -364,6 +377,7 @@ export const addIntakeItem = defineCommand({
     extractedSnippet: z.string().max(4000).optional(),
     extractedTaxCodes: z.array(z.string().max(32)).max(20).optional(),
     extractedPreview: zIntakeExtractedPreview.optional(),
+    accountingPeriod: zPeriodMonth.optional(),
   }),
   handler: async (ctx, input) => {
     const userId = actorUserId(ctx);
@@ -385,6 +399,9 @@ export const addIntakeItem = defineCommand({
       ...own.entities.flatMap((e) => (e.taxCode ? [e.taxCode] : [])),
     ];
 
+    const effectiveAccountingPeriod = input.accountingPeriod ?? input.extractedPreview?.accountingPeriod;
+    const lockedThrough = effectiveAccountingPeriod ? await periodLockedThrough(ctx, batch.legal_entity_id) : null;
+
     const classifyInput = {
       filename: file.filename,
       contentType: file.content_type,
@@ -393,6 +410,8 @@ export const addIntakeItem = defineCommand({
       extractedTaxCodes: input.extractedTaxCodes,
       extractedPreview: input.extractedPreview ?? null,
       ownTaxCodes,
+      accountingPeriod: effectiveAccountingPeriod,
+      lockedThrough,
     };
 
     // Tier 1: Deterministic parser & header rules (zero AI cost)
@@ -404,6 +423,16 @@ export const addIntakeItem = defineCommand({
       outcome = classifyIntakeTier1_5(classifyInput, rules);
     }
 
+    const mismatch = effectiveAccountingPeriod
+      ? detectIntakePeriodMismatch({
+          accountingPeriod: effectiveAccountingPeriod,
+          extractedPreview: input.extractedPreview ?? null,
+          filename: file.filename,
+          extractedSnippet: input.extractedSnippet,
+          lockedThrough,
+        })
+      : null;
+
     const needsAiTier2 = outcome === null;
     const status = outcome ? 'classified' : 'pending';
     const targetKind: IntakeTargetKind = outcome?.targetKind ?? 'unknown';
@@ -411,8 +440,19 @@ export const addIntakeItem = defineCommand({
     const confidenceTier: IntakeConfidenceTier = outcome?.confidenceTier ?? 'low';
     const classifierTier = outcome?.classifierTier ?? 'tier1_deterministic';
     const reason = outcome?.reason ?? INTAKE_UNRESOLVED_REASON_VI;
-    const warnings = outcome?.warnings ?? [];
+    const warnings = [...(outcome?.warnings ?? [])];
+    for (const w of mismatch?.warnings ?? []) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
     const matchedRuleId = outcome?.matchedRuleId ?? null;
+    const previewToStore: IntakeExtractedPreview | null = mismatch
+      ? {
+          ...(input.extractedPreview ?? {}),
+          ...(mismatch.accountingPeriod ? { accountingPeriod: mismatch.accountingPeriod } : {}),
+          ...(mismatch.detectedPeriods.length > 0 ? { detectedPeriods: mismatch.detectedPeriods } : {}),
+          mismatchedPeriods: mismatch.mismatchedPeriods,
+        }
+      : (input.extractedPreview ?? null);
 
     const id = randomUUID();
     const row = await ctx.trx
@@ -432,7 +472,7 @@ export const addIntakeItem = defineCommand({
         classifier_tier: classifierTier,
         reason,
         warnings: JSON.stringify(warnings),
-        extracted_preview: input.extractedPreview ? JSON.stringify(input.extractedPreview) : null,
+        extracted_preview: previewToStore ? JSON.stringify(previewToStore) : null,
         matched_rule_id: matchedRuleId,
         created_by: userId,
       })
@@ -663,6 +703,148 @@ export const reclassifyIntakeItem = defineCommand({
     return {
       item: serializeItem(row),
       learnedRuleId,
+    };
+  },
+});
+
+export const moveIntakeItemPeriod = defineCommand({
+  name: 'finance.intake.move_period',
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: EDITORS,
+  input: zIntakeMovePeriodInput,
+  handler: async (ctx, input) => {
+    actorUserId(ctx);
+    if (input.reason !== undefined && !isValidIntakeAiReason(input.reason)) {
+      throw new DomainError('INVALID', 422, 'Lý do chuyển kỳ chứa ký tự không hợp lệ');
+    }
+
+    const initial = await ctx.trx
+      .selectFrom('ludy_finance.intake_item')
+      .select(['id', 'legal_entity_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.itemId)
+      .executeTakeFirst();
+    if (!initial) {
+      throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục chứng từ này');
+    }
+
+    // Lock order: period_lock FOR SHARE -> intake_item FOR UPDATE so a concurrent finance.period.lock
+    // cannot close the source or target month between the lock check and the update.
+    const lockResult = await sql<{ locked_through: string | null }>`
+      SELECT ludy_finance.period_lock_share(${initial.legal_entity_id}::uuid) AS locked_through
+    `.execute(ctx.trx);
+    const lockedThrough = lockResult.rows[0]?.locked_through ?? null;
+
+    const existing = await ctx.trx
+      .selectFrom('ludy_finance.intake_item')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.itemId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!existing) {
+      throw new DomainError('INTAKE_ITEM_NOT_FOUND', 404, 'Không tìm thấy mục chứng từ này');
+    }
+
+    await assertValidIntakeFile(ctx, existing.file_id, existing.created_by, existing.legal_entity_id);
+
+    const preview = parsePreviewJson(existing.extracted_preview);
+    const warnings = parseWarningsJson(existing.warnings);
+    const blockReason = getIntakeItemMoveBlockReason({
+      status: existing.status,
+      routedEntityId: existing.routed_entity_id,
+      warnings,
+      extractedPreview: preview,
+    });
+    if (blockReason === 'posted') {
+      throw new DomainError(
+        'INTAKE_ITEM_ALREADY_POSTED',
+        409,
+        'Không thể chuyển kỳ chứng từ đã duyệt hoặc đã hạch toán',
+      );
+    }
+    if (blockReason === 'protected') {
+      throw new DomainError(
+        'INTAKE_ITEM_PROTECTED',
+        409,
+        'Chứng từ được bảo vệ hoặc ở trạng thái lỗi, không thể chuyển kỳ',
+      );
+    }
+    if (blockReason === 'ambiguous') {
+      throw new DomainError(
+        'PERIOD_MISMATCH_AMBIGUOUS',
+        409,
+        'Chứng từ có dữ liệu thuộc nhiều kỳ kế toán nên không thể tự động chuyển kỳ; vui lòng tách tệp hoặc xử lý thủ công',
+      );
+    }
+
+    const fromPeriod = normalizePeriodYm(preview?.accountingPeriod);
+    if (fromPeriod === input.targetPeriod) {
+      throw new DomainError('SAME_PERIOD', 422, 'Kỳ đích phải khác kỳ kế toán hiện tại');
+    }
+
+    if (fromPeriod && isPeriodLockedByThrough(fromPeriod, lockedThrough)) {
+      throw new DomainError(
+        'PERIOD_LOCKED',
+        409,
+        `Kỳ nguồn ${periodMonthLabel(fromPeriod)} đã khóa sổ; vui lòng mở khóa trước khi chuyển kỳ chứng từ`,
+        { period: fromPeriod, lockedThrough, side: 'source' },
+      );
+    }
+    if (isPeriodLockedByThrough(input.targetPeriod, lockedThrough)) {
+      throw new DomainError(
+        'PERIOD_LOCKED',
+        409,
+        `Kỳ đích ${periodMonthLabel(input.targetPeriod)} đã khóa sổ; vui lòng chọn kỳ khác hoặc mở khóa sổ`,
+        { period: input.targetPeriod, lockedThrough, side: 'target' },
+      );
+    }
+
+    const nextPreview = applyPeriodMoveToPreview(preview, input.targetPeriod);
+    const nextWarnings = clearPeriodMismatchWarnings(warnings);
+    const clearedWarnings = warnings.filter((w) => !nextWarnings.includes(w));
+    const now = new Date();
+
+    const updated = await ctx.trx
+      .updateTable('ludy_finance.intake_item')
+      .set({
+        extracted_preview: JSON.stringify(nextPreview),
+        warnings: JSON.stringify(nextWarnings),
+        updated_at: now,
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.itemId)
+      .where('status', 'in', ['pending', 'classified'])
+      .where('routed_entity_id', 'is', null)
+      .returningAll()
+      .executeTakeFirst();
+
+    if (!updated) {
+      throw new DomainError(
+        'CONFLICT',
+        409,
+        'Trạng thái chứng từ đã thay đổi đồng thời; vui lòng tải lại trước khi chuyển kỳ',
+      );
+    }
+
+    ctx.audit({
+      entity_type: 'finance.intake_item',
+      item_id: existing.id,
+      batch_id: existing.batch_id,
+      legal_entity_id: existing.legal_entity_id,
+      action: 'move_period',
+      from_period: fromPeriod,
+      to_period: input.targetPeriod,
+      cleared_warnings: clearedWarnings,
+      ...(input.reason ? { reason: input.reason } : {}),
+    });
+
+    return {
+      item: serializeItem(updated),
+      fromPeriod,
+      toPeriod: input.targetPeriod,
+      clearedWarnings,
     };
   },
 });
@@ -1010,6 +1192,7 @@ export function intakeCommands() {
     addIntakeItem,
     applyIntakeItemAi,
     reclassifyIntakeItem,
+    moveIntakeItemPeriod,
     approveIntakeBatch,
     deleteIntakeRule,
   ];

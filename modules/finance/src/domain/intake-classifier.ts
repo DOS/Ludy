@@ -45,6 +45,9 @@ export interface IntakeExtractedPreview {
   bankTemplate?: string | undefined;
   portalDirection?: 'purchase' | 'sale' | undefined;
   lookupHintsCount?: number | undefined;
+  accountingPeriod?: string | undefined;
+  detectedPeriods?: readonly string[] | undefined;
+  mismatchedPeriods?: readonly string[] | undefined;
 }
 
 export interface IntakeClassifyInput {
@@ -55,6 +58,8 @@ export interface IntakeClassifyInput {
   extractedTaxCodes?: readonly string[] | undefined;
   extractedPreview?: IntakeExtractedPreview | null | undefined;
   ownTaxCodes?: readonly string[] | undefined;
+  accountingPeriod?: string | undefined;
+  lockedThrough?: string | null | undefined;
 }
 
 export interface IntakeClassificationOutcome {
@@ -68,6 +73,225 @@ export interface IntakeClassificationOutcome {
 }
 
 export const INTAKE_UNRESOLVED_REASON_VI = 'Cần chọn loại chứng từ thủ công';
+
+export const PERIOD_MISMATCH_WARNING = 'period_mismatch';
+export const PERIOD_MISMATCH_LOCKED_WARNING = 'period_mismatch_locked';
+export const PERIOD_MISMATCH_AMBIGUOUS_WARNING = 'period_mismatch_ambiguous';
+export const PERIOD_MISMATCH_PROTECTED_WARNING = 'period_mismatch_protected';
+export const PERIOD_MISMATCH_WARNINGS = [
+  PERIOD_MISMATCH_WARNING,
+  PERIOD_MISMATCH_LOCKED_WARNING,
+  PERIOD_MISMATCH_AMBIGUOUS_WARNING,
+] as const;
+export type PeriodMismatchWarning = (typeof PERIOD_MISMATCH_WARNINGS)[number];
+
+const PERIOD_MISMATCH_WARNING_SET = new Set<string>(PERIOD_MISMATCH_WARNINGS);
+const PERIOD_YM_RE = /^(20\d{2})-(0[1-9]|1[0-2])$/;
+const ISO_DATE_PREFIX_RE = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/;
+const VN_DATE_RE = /^(\d{2})\/(\d{2})\/(\d{4})$/;
+const MAX_DETECTED_PERIODS = 24;
+
+export interface IntakePeriodMismatchResult {
+  accountingPeriod: string | undefined;
+  detectedPeriods: string[];
+  mismatchedPeriods: string[];
+  lockedPeriods: string[];
+  ambiguous: boolean;
+  warnings: PeriodMismatchWarning[];
+}
+
+function isValidCalendarDay(year: number, month: number, day: number): boolean {
+  if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+export function normalizePeriodYm(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return PERIOD_YM_RE.test(trimmed) ? trimmed : null;
+}
+
+export function extractPeriodFromDate(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const iso = ISO_DATE_PREFIX_RE.exec(trimmed);
+  if (iso) {
+    const year = Number.parseInt(iso[1]!, 10);
+    const month = Number.parseInt(iso[2]!, 10);
+    const day = Number.parseInt(iso[3]!, 10);
+    if (!isValidCalendarDay(year, month, day)) return null;
+    return `${iso[1]}-${iso[2]}`;
+  }
+  const vn = VN_DATE_RE.exec(trimmed);
+  if (vn) {
+    const day = Number.parseInt(vn[1]!, 10);
+    const month = Number.parseInt(vn[2]!, 10);
+    const year = Number.parseInt(vn[3]!, 10);
+    if (!isValidCalendarDay(year, month, day)) return null;
+    return `${vn[3]}-${vn[2]}`;
+  }
+  return normalizePeriodYm(trimmed);
+}
+
+export function extractValidPeriodsFromText(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const found = new Set<string>();
+  const ymMatches = text.matchAll(/(?<=^|[^0-9])(20\d{2})-(0[1-9]|1[0-2])(?=$|[^0-9])/g);
+  for (const m of ymMatches) {
+    const p = normalizePeriodYm(`${m[1]}-${m[2]}`);
+    if (p) found.add(p);
+    if (found.size >= MAX_DETECTED_PERIODS) break;
+  }
+  if (found.size < MAX_DETECTED_PERIODS) {
+    const vnMatches = text.matchAll(/(?<=^|[^0-9])(0[1-9]|[12]\d|3[01])\/(0[1-9]|1[0-2])\/(20\d{2})(?=$|[^0-9])/g);
+    for (const m of vnMatches) {
+      const p = extractPeriodFromDate(`${m[1]}/${m[2]}/${m[3]}`);
+      if (p) found.add(p);
+      if (found.size >= MAX_DETECTED_PERIODS) break;
+    }
+  }
+  return Array.from(found).sort();
+}
+
+export function isPeriodLockedByThrough(periodYm: string, lockedThrough: string | null | undefined): boolean {
+  const normalized = normalizePeriodYm(periodYm);
+  if (!normalized || !lockedThrough) return false;
+  const throughPeriod = extractPeriodFromDate(lockedThrough);
+  if (!throughPeriod) return false;
+  return normalized <= throughPeriod;
+}
+
+export function hasPeriodMismatchWarning(warnings: readonly string[]): boolean {
+  return warnings.some((w) => PERIOD_MISMATCH_WARNING_SET.has(w));
+}
+
+export function clearPeriodMismatchWarnings(warnings: readonly string[]): string[] {
+  return warnings.filter((w) => !PERIOD_MISMATCH_WARNING_SET.has(w));
+}
+
+export function detectIntakePeriodMismatch(params: {
+  accountingPeriod?: string | null | undefined;
+  extractedPreview?: IntakeExtractedPreview | null | undefined;
+  filename?: string | undefined;
+  extractedSnippet?: string | undefined;
+  lockedThrough?: string | null | undefined;
+}): IntakePeriodMismatchResult {
+  const preview = params.extractedPreview ?? null;
+  const accountingPeriod =
+    normalizePeriodYm(params.accountingPeriod) ?? normalizePeriodYm(preview?.accountingPeriod) ?? undefined;
+
+  // Prefer structured dates/periods over free text so a filename naming the upload month does not
+  // falsely mark a single-date invoice as ambiguous.
+  const structuredSet = new Set<string>();
+  for (const rawPeriod of preview?.detectedPeriods ?? []) {
+    const normalized = normalizePeriodYm(rawPeriod);
+    if (normalized) structuredSet.add(normalized);
+  }
+  const issuePeriod = extractPeriodFromDate(preview?.issueDate);
+  if (issuePeriod) structuredSet.add(issuePeriod);
+
+  const detectedSet = new Set<string>(structuredSet);
+  if (detectedSet.size === 0) {
+    for (const p of extractValidPeriodsFromText(params.filename)) detectedSet.add(p);
+    for (const p of extractValidPeriodsFromText(params.extractedSnippet)) detectedSet.add(p);
+  }
+  const detectedPeriods = Array.from(detectedSet).sort().slice(0, MAX_DETECTED_PERIODS);
+
+  if (!accountingPeriod) {
+    return {
+      accountingPeriod: undefined,
+      detectedPeriods,
+      mismatchedPeriods: [],
+      lockedPeriods: [],
+      ambiguous: false,
+      warnings: [],
+    };
+  }
+
+  const mismatchedPeriods = detectedPeriods.filter((p) => p !== accountingPeriod);
+  if (mismatchedPeriods.length === 0) {
+    return {
+      accountingPeriod,
+      detectedPeriods,
+      mismatchedPeriods: [],
+      lockedPeriods: [],
+      ambiguous: false,
+      warnings: [],
+    };
+  }
+
+  const ambiguous = detectedPeriods.length > 1;
+  const candidatePeriods = [accountingPeriod, ...mismatchedPeriods];
+  const lockedPeriods = candidatePeriods.filter((p) => isPeriodLockedByThrough(p, params.lockedThrough));
+  const warnings: PeriodMismatchWarning[] = [];
+  if (lockedPeriods.length > 0) {
+    warnings.push(PERIOD_MISMATCH_LOCKED_WARNING);
+  }
+  if (ambiguous) {
+    warnings.push(PERIOD_MISMATCH_AMBIGUOUS_WARNING);
+  } else if (lockedPeriods.length === 0) {
+    warnings.push(PERIOD_MISMATCH_WARNING);
+  }
+
+  return {
+    accountingPeriod,
+    detectedPeriods,
+    mismatchedPeriods,
+    lockedPeriods,
+    ambiguous,
+    warnings,
+  };
+}
+
+export function applyPeriodMoveToPreview(
+  preview: IntakeExtractedPreview | null | undefined,
+  targetPeriod: string,
+): IntakeExtractedPreview {
+  const base: IntakeExtractedPreview = preview ? { ...preview } : {};
+  return {
+    ...base,
+    accountingPeriod: targetPeriod,
+    detectedPeriods: [targetPeriod],
+    mismatchedPeriods: [],
+  };
+}
+
+export type IntakeMoveBlockReason = 'posted' | 'protected' | 'ambiguous';
+
+export function getIntakeItemMoveBlockReason(item: {
+  status: string;
+  routedEntityId?: string | null | undefined;
+  warnings: readonly string[];
+  extractedPreview?: IntakeExtractedPreview | null | undefined;
+}): IntakeMoveBlockReason | null {
+  if (item.status === 'approved' || item.status === 'routed' || item.routedEntityId != null) {
+    return 'posted';
+  }
+  if (
+    item.status === 'rejected' ||
+    item.status === 'failed' ||
+    item.warnings.includes(PERIOD_MISMATCH_PROTECTED_WARNING)
+  ) {
+    return 'protected';
+  }
+  if (
+    item.warnings.includes(PERIOD_MISMATCH_AMBIGUOUS_WARNING) ||
+    (item.extractedPreview?.detectedPeriods?.length ?? 0) > 1
+  ) {
+    return 'ambiguous';
+  }
+  return null;
+}
+
+function appendUniqueWarnings(base: string[], extra: readonly string[]): string[] {
+  if (extra.length === 0) return base;
+  const out = [...base];
+  for (const w of extra) {
+    if (!out.includes(w)) out.push(w);
+  }
+  return out;
+}
 
 // Only direct document uploads are allowed in universal intake (excludes eSign artifacts, HR contracts,
 // meeting media, social media, portal imports, invoice-correction agreements, and inbound emails; #8276).
@@ -162,6 +386,21 @@ function hasOwnTaxCode(taxCode: string | undefined, ownTaxCodes: readonly string
 }
 
 export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassificationOutcome | null {
+  const mismatch =
+    input.accountingPeriod || input.extractedPreview?.accountingPeriod
+      ? detectIntakePeriodMismatch({
+          accountingPeriod: input.accountingPeriod,
+          extractedPreview: input.extractedPreview,
+          filename: input.filename,
+          extractedSnippet: input.extractedSnippet,
+          lockedThrough: input.lockedThrough,
+        })
+      : null;
+  const withMismatch = (outcome: IntakeClassificationOutcome): IntakeClassificationOutcome =>
+    mismatch && mismatch.warnings.length > 0
+      ? { ...outcome, warnings: appendUniqueWarnings(outcome.warnings, mismatch.warnings) }
+      : outcome;
+
   const filenameNorm = normalizeIntakeMatchText(input.filename);
   const lowerName = input.filename.toLowerCase();
   const lowerType = input.contentType.toLowerCase();
@@ -180,7 +419,7 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
       warnings.push('invalid_xml_signature');
     }
     if (preview?.kind === 'einvoice_xml') {
-      return {
+      return withMismatch({
         targetKind: isSale ? 'sale_invoice' : 'purchase_invoice',
         direction: isSale ? 'sale' : 'purchase',
         confidenceTier: 'high',
@@ -188,9 +427,9 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
         reason: isSale ? 'Hóa đơn điện tử ND123 (bán ra)' : 'Hóa đơn điện tử ND123 (mua vào)',
         matchedRuleId: null,
         warnings,
-      };
+      });
     }
-    return {
+    return withMismatch({
       targetKind: 'purchase_invoice',
       direction: 'purchase',
       confidenceTier: 'medium',
@@ -198,7 +437,7 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
       reason: 'Tệp XML hóa đơn điện tử (chưa đối chiếu mã số thuế)',
       matchedRuleId: null,
       warnings,
-    };
+    });
   }
 
   // 2. GDT portal Excel export
@@ -214,7 +453,7 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
     const isSale = preview?.portalDirection === 'sale' || combinedText.includes('ban ra');
     const isPurchase = preview?.portalDirection === 'purchase' || combinedText.includes('mua vao');
     if (isSale && !isPurchase) {
-      return {
+      return withMismatch({
         targetKind: 'portal_list',
         direction: 'sale',
         confidenceTier: 'high',
@@ -222,10 +461,10 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
         reason: 'Bảng kê hóa đơn bán ra từ Cổng CQT',
         matchedRuleId: null,
         warnings: [],
-      };
+      });
     }
     if (isPurchase && !isSale) {
-      return {
+      return withMismatch({
         targetKind: 'portal_list',
         direction: 'purchase',
         confidenceTier: 'high',
@@ -233,9 +472,9 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
         reason: 'Bảng kê hóa đơn mua vào từ Cổng CQT',
         matchedRuleId: null,
         warnings: [],
-      };
+      });
     }
-    return {
+    return withMismatch({
       targetKind: 'portal_list',
       direction: null,
       confidenceTier: 'medium',
@@ -243,12 +482,12 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
       reason: 'Bảng kê hóa đơn từ Cổng CQT (chưa rõ chiều mua vào hay bán ra)',
       matchedRuleId: null,
       warnings: [],
-    };
+    });
   }
 
   // 3. Bank statement CSV/XLSX
   if (preview?.kind === 'bank_statement' || (isSpreadsheet && BANK_STATEMENT_MARKERS.filter((m) => combinedText.includes(m)).length >= 2)) {
-    return {
+    return withMismatch({
       targetKind: 'bank_statement',
       direction: null,
       confidenceTier: 'high',
@@ -256,7 +495,7 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
       reason: preview?.bankTemplate ? `Sao kê ngân hàng (${preview.bankTemplate})` : 'Sao kê ngân hàng CSV/Excel',
       matchedRuleId: null,
       warnings: [],
-    };
+    });
   }
 
   // 4. PDF invoice with lookup hints or Vietnamese e-invoice markers
@@ -267,7 +506,7 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
     if (preview?.kind === 'invoice_pdf' || hasLookup || markerHits >= 2) {
       const isSale = hasOwnTaxCode(preview?.sellerTaxCode, ownTaxCodes);
       const hasTax = Boolean(preview?.sellerTaxCode || (input.extractedTaxCodes && input.extractedTaxCodes.length > 0));
-      return {
+      return withMismatch({
         targetKind: isSale ? 'sale_invoice' : 'purchase_invoice',
         direction: isSale ? 'sale' : 'purchase',
         confidenceTier: hasLookup || hasTax ? 'high' : 'medium',
@@ -275,7 +514,7 @@ export function classifyIntakeTier1(input: IntakeClassifyInput): IntakeClassific
         reason: hasLookup ? 'Hóa đơn PDF có mã tra cứu hóa đơn điện tử' : 'Hóa đơn PDF nhận diện theo mẫu hóa đơn GTGT',
         matchedRuleId: null,
         warnings: [],
-      };
+      });
     }
   }
 

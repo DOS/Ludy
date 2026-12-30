@@ -14352,6 +14352,9 @@ export function createRpcHandler(
       reclassify: os.financeIntake.reclassify.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.reclassify', input, { actor, orgId })),
       ),
+      movePeriod: os.financeIntake.movePeriod.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.move_period', input, { actor, orgId })),
+      ),
       approveBatch: os.financeIntake.approveBatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.approve_batch', input, { actor, orgId })),
       ),

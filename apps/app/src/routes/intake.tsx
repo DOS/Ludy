@@ -22,6 +22,10 @@ import { ConfirmDialog } from '../components/confirm-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { ChecklistInfoPopover } from '../components/finance/checklist-info-popover.tsx';
 import {
+  PeriodMismatchQueue,
+  getMismatchBadgeKind,
+} from '../components/finance/period-mismatch-queue.tsx';
+import {
   DEFAULT_SHORTCUT_ENTRIES,
   ShortcutLegendDialog,
   SpotCheckConfirmDialog,
@@ -145,6 +149,14 @@ export function IntakePage() {
       input: { legalEntityId },
     }),
   );
+
+  const periodLockQuery = useQuery({
+    ...orpc.periodLock.state.queryOptions({
+      input: { legalEntityId },
+    }),
+    enabled: orgQuery.data !== undefined,
+  });
+  const lockedThrough = periodLockQuery.data?.lockedThrough ?? null;
 
   const refreshIntake = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.batchList.key() });
@@ -279,6 +291,21 @@ export function IntakePage() {
     },
     onError: (err) => {
       toast(errorMessage(err), 'error');
+    },
+  });
+
+  const movePeriodMutation = useMutation({
+    mutationFn: async (input: { itemId: string; targetPeriod: string; reason?: string }) =>
+      client.financeIntake.movePeriod(input),
+    onSuccess: async (res) => {
+      const mm = `${res.toPeriod.slice(5, 7)}/${res.toPeriod.slice(0, 4)}`;
+      toast(t('periodMismatch.moveSuccess', { period: mm }), 'success');
+      await queryClient.invalidateQueries({ queryKey: orpc.periodLock.state.key() });
+      await refreshIntake();
+    },
+    onError: async (err) => {
+      toast(errorMessage(err), 'error');
+      await queryClient.invalidateQueries({ queryKey: orpc.periodLock.state.key() });
     },
   });
 
@@ -592,6 +619,19 @@ export function IntakePage() {
         </Card>
       ) : null}
 
+      <PeriodMismatchQueue
+        items={items}
+        lockedThrough={lockedThrough}
+        canMove={canApproveBatch}
+        pendingItemId={movePeriodMutation.isPending ? (movePeriodMutation.variables?.itemId ?? null) : null}
+        batchKey={`${legalEntityId ?? 'default'}:${selectedBatchId ?? 'none'}`}
+        onMovePeriod={async (input) => {
+          if (!canApproveBatch || movePeriodMutation.isPending) return;
+          await movePeriodMutation.mutateAsync(input).catch(() => undefined);
+        }}
+        onPreviewItem={(item) => setPreviewItem(item)}
+      />
+
       <Card>
         <CardHeader className="space-y-1">
           <CardTitle>{t('queueTitle')}</CardTitle>
@@ -622,10 +662,31 @@ export function IntakePage() {
                 <TableBody>
                   {items.map((item) => {
                     const isEditing = editingItemId === item.id;
+                    const mismatchBadge = getMismatchBadgeKind(item, lockedThrough);
                     return (
                       <TableRow key={item.id} {...getRowProps(item.id)}>
                         <TableCell>
-                          <div className="font-medium text-foreground">{item.filename}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="min-w-0 break-words font-medium text-foreground">{item.filename}</span>
+                            {mismatchBadge ? (
+                              <Badge
+                                variant={
+                                  mismatchBadge === 'period_mismatch_locked'
+                                    ? 'destructive'
+                                    : mismatchBadge === 'period_mismatch_ambiguous'
+                                      ? 'warning'
+                                      : 'brand'
+                                }
+                                className="h-auto max-w-full whitespace-normal py-0.5 text-left"
+                              >
+                                {mismatchBadge === 'period_mismatch_locked'
+                                  ? t('periodMismatch.badges.locked')
+                                  : mismatchBadge === 'period_mismatch_ambiguous'
+                                    ? t('periodMismatch.badges.ambiguous')
+                                    : t('periodMismatch.badges.mismatch')}
+                              </Badge>
+                            ) : null}
+                          </div>
                           {item.reason ? <div className="text-xs text-subtle-foreground">{item.reason}</div> : null}
                         </TableCell>
                         <TableCell>

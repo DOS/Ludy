@@ -2,15 +2,28 @@
 // Unit tests for the deterministic Tier 1 & Tier 1.5 intake classifier (Wave 66a, issue #7989).
 import { describe, expect, it } from 'vitest';
 import {
+  PERIOD_MISMATCH_AMBIGUOUS_WARNING,
+  PERIOD_MISMATCH_LOCKED_WARNING,
+  PERIOD_MISMATCH_PROTECTED_WARNING,
+  PERIOD_MISMATCH_WARNING,
+  applyPeriodMoveToPreview,
   canManageIntakeRules,
   classifyIntakeTier1,
   classifyIntakeTier1_5,
+  clearPeriodMismatchWarnings,
+  detectIntakePeriodMismatch,
+  extractPeriodFromDate,
+  extractValidPeriodsFromText,
+  getIntakeItemMoveBlockReason,
+  hasPeriodMismatchWarning,
   isAllowedIntakeFileSource,
   isCleanHighConfidenceItem,
+  isPeriodLockedByThrough,
   isValidIntakeAiReason,
   isValidIntakeSha256,
   isValidIntakeTargetDirection,
   normalizeIntakeMatchText,
+  normalizePeriodYm,
   routedCommandForTargetKind,
   type IntakeRuleRow,
 } from '../src/domain/intake-classifier.ts';
@@ -215,5 +228,135 @@ describe('Intake security domain helpers (#8276)', () => {
     expect(canManageIntakeRules('viewer')).toBe(false);
     expect(canManageIntakeRules(null)).toBe(false);
     expect(canManageIntakeRules(undefined)).toBe(false);
+  });
+});
+
+describe('Wave 39-2b period mismatch detection & move helpers (#13902)', () => {
+  it('normalizes period strings and extracts periods from ISO and Vietnamese dates', () => {
+    expect(normalizePeriodYm('2026-11')).toBe('2026-11');
+    expect(normalizePeriodYm('2026-13')).toBeNull();
+    expect(normalizePeriodYm('2026-00')).toBeNull();
+    expect(extractPeriodFromDate('2026-10-15')).toBe('2026-10');
+    expect(extractPeriodFromDate('2026-10-15T12:00:00Z')).toBe('2026-10');
+    expect(extractPeriodFromDate('15/10/2026')).toBe('2026-10');
+    expect(extractPeriodFromDate('31/02/2026')).toBeNull();
+    expect(extractValidPeriodsFromText('sao-ke-2026-09_2026-10.xlsx')).toEqual(['2026-09', '2026-10']);
+    expect(extractValidPeriodsFromText('chung tu ngay 05/08/2026 va 12/09/2026')).toEqual(['2026-08', '2026-09']);
+  });
+
+  it('checks period locks against lockedThrough inclusively by month', () => {
+    expect(isPeriodLockedByThrough('2026-09', '2026-10-31')).toBe(true);
+    expect(isPeriodLockedByThrough('2026-10', '2026-10-31')).toBe(true);
+    expect(isPeriodLockedByThrough('2026-11', '2026-10-31')).toBe(false);
+    expect(isPeriodLockedByThrough('2026-10', null)).toBe(false);
+  });
+
+  it('flags single-period mismatch, locked mismatch, and ambiguous multi-period mismatch accurately', () => {
+    const clean = detectIntakePeriodMismatch({
+      accountingPeriod: '2026-11',
+      extractedPreview: { kind: 'einvoice_xml', issueDate: '2026-11-12' },
+    });
+    expect(clean.mismatchedPeriods).toEqual([]);
+    expect(clean.warnings).toEqual([]);
+
+    // Filename naming the upload month must not make a clear single-date invoice ambiguous.
+    const single = detectIntakePeriodMismatch({
+      accountingPeriod: '2026-11',
+      filename: 'hoa-don-upload-2026-11.xml',
+      extractedPreview: { kind: 'einvoice_xml', issueDate: '2026-10-18' },
+      lockedThrough: '2026-09-30',
+    });
+    expect(single.detectedPeriods).toEqual(['2026-10']);
+    expect(single.mismatchedPeriods).toEqual(['2026-10']);
+    expect(single.ambiguous).toBe(false);
+    expect(single.warnings).toEqual([PERIOD_MISMATCH_WARNING]);
+
+    const lockedTarget = detectIntakePeriodMismatch({
+      accountingPeriod: '2026-11',
+      extractedPreview: { kind: 'einvoice_xml', issueDate: '2026-10-18' },
+      lockedThrough: '2026-10-31',
+    });
+    expect(lockedTarget.lockedPeriods).toEqual(['2026-10']);
+    expect(lockedTarget.warnings).toEqual([PERIOD_MISMATCH_LOCKED_WARNING]);
+
+    const ambiguous = detectIntakePeriodMismatch({
+      accountingPeriod: '2026-11',
+      extractedPreview: { kind: 'bank_statement', detectedPeriods: ['2026-09', '2026-10'] },
+      lockedThrough: null,
+    });
+    expect(ambiguous.ambiguous).toBe(true);
+    expect(ambiguous.warnings).toEqual([PERIOD_MISMATCH_AMBIGUOUS_WARNING]);
+
+    const ambiguousLocked = detectIntakePeriodMismatch({
+      accountingPeriod: '2026-11',
+      extractedPreview: { kind: 'bank_statement', detectedPeriods: ['2026-09', '2026-10'] },
+      lockedThrough: '2026-09-30',
+    });
+    expect(ambiguousLocked.warnings).toEqual([PERIOD_MISMATCH_LOCKED_WARNING, PERIOD_MISMATCH_AMBIGUOUS_WARNING]);
+  });
+
+  it('falls back to filename/snippet periods when structured issueDate is absent and tags Tier 1 outcome', () => {
+    const res = classifyIntakeTier1({
+      filename: 'sao-ke-2026-08.csv',
+      contentType: 'text/csv',
+      extractedHeaders: ['Ngày giao dịch', 'Ghi nợ', 'Ghi có', 'Số dư'],
+      accountingPeriod: '2026-11',
+      lockedThrough: null,
+    });
+    expect(res?.targetKind).toBe('bank_statement');
+    expect(res?.warnings).toEqual([PERIOD_MISMATCH_WARNING]);
+    expect(
+      isCleanHighConfidenceItem({
+        status: 'classified',
+        targetKind: res!.targetKind,
+        confidenceTier: res!.confidenceTier,
+        warnings: res!.warnings,
+      }),
+    ).toBe(false);
+  });
+
+  it('clears mismatch warnings and blocks posted, protected, and ambiguous moves', () => {
+    expect(hasPeriodMismatchWarning([PERIOD_MISMATCH_WARNING])).toBe(true);
+    expect(
+      clearPeriodMismatchWarnings([
+        'invalid_xml_signature',
+        PERIOD_MISMATCH_WARNING,
+        PERIOD_MISMATCH_LOCKED_WARNING,
+        PERIOD_MISMATCH_AMBIGUOUS_WARNING,
+      ]),
+    ).toEqual(['invalid_xml_signature']);
+
+    const moved = applyPeriodMoveToPreview(
+      {
+        kind: 'einvoice_xml',
+        issueDate: '2026-10-18',
+        accountingPeriod: '2026-11',
+        detectedPeriods: ['2026-10'],
+        mismatchedPeriods: ['2026-10'],
+      },
+      '2026-10',
+    );
+    expect(moved.issueDate).toBe('2026-10-18');
+    expect(moved.accountingPeriod).toBe('2026-10');
+    expect(moved.detectedPeriods).toEqual(['2026-10']);
+    expect(moved.mismatchedPeriods).toEqual([]);
+
+    expect(getIntakeItemMoveBlockReason({ status: 'approved', warnings: [PERIOD_MISMATCH_WARNING] })).toBe('posted');
+    expect(getIntakeItemMoveBlockReason({ status: 'classified', routedEntityId: 'id-1', warnings: [] })).toBe('posted');
+    expect(getIntakeItemMoveBlockReason({ status: 'failed', warnings: [] })).toBe('protected');
+    expect(getIntakeItemMoveBlockReason({ status: 'classified', warnings: [PERIOD_MISMATCH_PROTECTED_WARNING] })).toBe(
+      'protected',
+    );
+    expect(
+      getIntakeItemMoveBlockReason({ status: 'classified', warnings: [PERIOD_MISMATCH_AMBIGUOUS_WARNING] }),
+    ).toBe('ambiguous');
+    expect(
+      getIntakeItemMoveBlockReason({
+        status: 'classified',
+        warnings: [PERIOD_MISMATCH_WARNING],
+        extractedPreview: { detectedPeriods: ['2026-09', '2026-10'] },
+      }),
+    ).toBe('ambiguous');
+    expect(getIntakeItemMoveBlockReason({ status: 'classified', warnings: [PERIOD_MISMATCH_WARNING] })).toBeNull();
   });
 });
