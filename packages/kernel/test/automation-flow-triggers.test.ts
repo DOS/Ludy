@@ -1497,7 +1497,7 @@ describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#1
     expect(steps[0]?.config.fallbackText).toBeUndefined();
     expect(String(steps[1]?.config.title)).toContain('bankMismatch.accountCode');
     expect(String(steps[1]?.config.title)).toContain('bankMismatch.driftBucketLabel');
-    expect(String(steps[1]?.config.description)).toContain('Không tự động');
+    expect(String(steps[1]?.config.description)).toContain('không tự động');
     expect(steps.some((s) => /^finance\.(voucher|journal|reverse|bank)/i.test(s.actionType))).toBe(false);
   });
 });
