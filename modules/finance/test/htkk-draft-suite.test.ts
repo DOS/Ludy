@@ -51,7 +51,7 @@ const baseCnkd = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
       pitCut: '270000',
       pit: '630000',
     },
-    pitCut: { percent: '30', ceiling: '10000000000', applied: true, status: 'confirmed' },
+    pitCut: { percent: '30', ceiling: '10000000000', applied: true },
   },
   withheld: { total: '300000', settlements: [] },
   platformWithheldRevenue: '30000000',

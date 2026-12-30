@@ -14133,7 +14133,7 @@ export function createRpcHandler(
           );
           const taxpayer = await runtime.query<EntityTaxpayerInfo>(
             'finance.tax.entity_taxpayer',
-            { ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+            input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
             { actor, orgId },
           );
           const form01 = await runtime.query<Form01TndnContractReport>(

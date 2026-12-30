@@ -66,25 +66,6 @@ export function parseExpectedDecimalInput(raw: string): string | '' | null {
   return PLAIN_INT_RE.test(compact) ? compact : null;
 }
 
-const KNOWN_WARNING_CODES = new Set([
-  'unconfirmed_rates_or_form',
-  'no_activity_in_period',
-  'income_method_provisional_pit_held',
-  'platform_withheld_revenue_memo_only',
-  'decree_398_pit_cut_filed_separately',
-  'cit_adjustments_require_accountant_review',
-  'non_calendar_fiscal_year',
-  'period_not_ended',
-  'ctC12_requires_human_confirmation',
-  'form_01_tndn_attached_as_memo_only',
-  'form_01_tndn_missing_seller_info',
-  'form_01_tndn_truncated_partial_total',
-  'decree_91_80pct_provisional_shortfall',
-  'provisional_cit_paid_uses_raw_3334_debit',
-  'cnkd_line_tax_is_before_threshold_and_vat_cut',
-  'post_year_end_3334_unattributed',
-]);
-
 export interface HtkkXmlDraftResultViewProps {
   result: HtkkDraftXmlOut;
   onDownload?: (() => void) | undefined;
@@ -94,8 +75,73 @@ export function HtkkXmlDraftResultView({ result, onDownload }: HtkkXmlDraftResul
   const t = useTranslations('htkkDraftSuite');
   const f = useFormat();
 
-  const renderWarning = (code: string) =>
-    KNOWN_WARNING_CODES.has(code) ? t(`warnings.${code}` as Parameters<typeof t>[0]) : code;
+  const renderWarning = (code: string) => {
+    switch (code) {
+      case 'unconfirmed_rates_or_form':
+        return t('warnings.unconfirmed_rates_or_form');
+      case 'no_activity_in_period':
+        return t('warnings.no_activity_in_period');
+      case 'income_method_provisional_pit_held':
+        return t('warnings.income_method_provisional_pit_held');
+      case 'platform_withheld_revenue_memo_only':
+        return t('warnings.platform_withheld_revenue_memo_only');
+      case 'decree_398_pit_cut_filed_separately':
+        return t('warnings.decree_398_pit_cut_filed_separately');
+      case 'cit_adjustments_require_accountant_review':
+        return t('warnings.cit_adjustments_require_accountant_review');
+      case 'non_calendar_fiscal_year':
+        return t('warnings.non_calendar_fiscal_year');
+      case 'period_not_ended':
+        return t('warnings.period_not_ended');
+      case 'ctC12_requires_human_confirmation':
+        return t('warnings.ctC12_requires_human_confirmation');
+      case 'form_01_tndn_attached_as_memo_only':
+        return t('warnings.form_01_tndn_attached_as_memo_only');
+      case 'form_01_tndn_missing_seller_info':
+        return t('warnings.form_01_tndn_missing_seller_info');
+      case 'form_01_tndn_truncated_partial_total':
+        return t('warnings.form_01_tndn_truncated_partial_total');
+      case 'decree_91_80pct_provisional_shortfall':
+        return t('warnings.decree_91_80pct_provisional_shortfall');
+      case 'provisional_cit_paid_uses_raw_3334_debit':
+        return t('warnings.provisional_cit_paid_uses_raw_3334_debit');
+      case 'cnkd_line_tax_is_before_threshold_and_vat_cut':
+        return t('warnings.cnkd_line_tax_is_before_threshold_and_vat_cut');
+      case 'post_year_end_3334_unattributed':
+        return t('warnings.post_year_end_3334_unattributed');
+      default:
+        return code;
+    }
+  };
+
+  const renderBlockReason = (reason: HtkkDraftXmlOut['blockReason']) => {
+    switch (reason) {
+      case 'tax_code_required':
+        return t('blockReasons.tax_code_required');
+      case 'taxpayer_name_required':
+        return t('blockReasons.taxpayer_name_required');
+      case 'unassigned_revenue':
+        return t('blockReasons.unassigned_revenue');
+      case 'pit_held':
+        return t('blockReasons.pit_held');
+      case 'deduction_trade_required':
+        return t('blockReasons.deduction_trade_required');
+      case 'ytd_incomplete':
+        return t('blockReasons.ytd_incomplete');
+      case 'incentive_unconfirmed':
+        return t('blockReasons.incentive_unconfirmed');
+      case 'full_year_required':
+        return t('blockReasons.full_year_required');
+      case 'non_calendar_fiscal_year':
+        return t('blockReasons.non_calendar_fiscal_year');
+      case 'amount_overflow':
+        return t('blockReasons.amount_overflow');
+      case 'out_of_scope_form':
+        return t('blockReasons.out_of_scope_form');
+      default:
+        return t('blockReasons.unknown');
+    }
+  };
 
   if (result.status === 'no_data') {
     return (
@@ -106,12 +152,11 @@ export function HtkkXmlDraftResultView({ result, onDownload }: HtkkXmlDraftResul
   }
 
   if (result.status === 'blocked') {
-    const reasonKey = result.blockReason ? `blockReasons.${result.blockReason}` : 'blockReasons.unknown';
     return (
       <Alert className="mt-3 border-warning/30 bg-warning/10" role="alert" data-testid="htkk-draft-blocked">
         <AlertDescription className="space-y-1 text-xs">
           <p className="font-semibold">{t('blockedTitle')}</p>
-          <p>{t(reasonKey as Parameters<typeof t>[0])}</p>
+          <p>{renderBlockReason(result.blockReason)}</p>
         </AlertDescription>
       </Alert>
     );
@@ -385,8 +430,14 @@ export function HtkkXmlDraftCard({
     const a = document.createElement('a');
     a.href = url;
     a.download = draft.fileName;
-    a.click();
-    URL.revokeObjectURL(url);
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    try {
+      a.click();
+    } finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   };
 
   const handleMatch = async () => {

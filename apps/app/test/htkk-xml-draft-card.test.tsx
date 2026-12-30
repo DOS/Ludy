@@ -140,7 +140,7 @@ describe('HtkkXmlDraftCard (#13900)', () => {
         duplicate: 'none',
       },
       expectedTaxCode: '0312345678',
-      parsedTaxCode: '0399999999',
+      parsedTaxCode: '0399999991',
       expectedPeriod: '2026-09',
       parsedPeriod: '2026-09',
       expectedReturnKind: 'cit_03_tndn',

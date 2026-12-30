@@ -65275,6 +65275,8 @@ export const vi = {
       },
       tax: {
         form_01_tndn: 'Xem bảng kê 01/TNDN thu mua hàng hóa, dịch vụ không có hóa đơn trong một kỳ',
+        entity_taxpayer: 'Đọc thông tin người nộp thuế (tên, mã số thuế, địa chỉ) của pháp nhân cho bản nháp tờ khai thuế',
+        cit_provisional_paid: 'Tính tổng số thuế TNDN tạm nộp (Nợ TK 3334 đối ứng 111/112) đến hạn 30/01 và 31/03',
       },
       managerial_pnl: {
         period: 'Xem báo cáo lãi lỗ quản trị theo kênh bán, sản phẩm và khách hàng của một tháng',
@@ -65294,6 +65296,7 @@ export const vi = {
         list: 'Xem danh sách biên nhận nộp thuế và trạng thái nộp tờ khai theo kỳ',
         meta: 'Đọc thông tin tệp biên nhận nộp thuế để tải về và xác thực SHA-256',
         parse: 'Đọc và gợi ý thông tin từ tệp giấy nộp tiền thuế (XML/PDF) trước khi lưu',
+        match_preview: 'Đối chiếu chỉ đọc nội dung email hoặc thông báo eTax/GNT với mã số thuế, kỳ, loại tờ khai, số tiền và biên nhận đã lưu',
       },
       tax_risk_explanation: {
         record: 'Ghi nhận giải trình theo phiên bản cho cảnh báo rủi ro thuế đang mở',

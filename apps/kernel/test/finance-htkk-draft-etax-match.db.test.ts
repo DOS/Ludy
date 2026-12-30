@@ -273,10 +273,10 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
     // Non-default legal entity without its own tax_code MUST NOT inherit the org's tax_code or address.
     const secondaryEntity = await admin(async (c) => {
       const r = await c.query<{ id: string }>(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, tax_code, is_default)
-         VALUES ($1, 'Công ty Phụ Chưa Có MST', 'company', NULL, FALSE)
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, tax_code, is_default, created_by)
+         VALUES ($1, 'Công ty Phụ Chưa Có MST', 'company', NULL, FALSE, $2)
          RETURNING id`,
-        [orgA.orgId],
+        [orgA.orgId, orgA.owner],
       );
       return r.rows[0]!.id;
     });
@@ -365,7 +365,7 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
           [org.orgId, earlyUnattribId, org.entity],
         );
 
-        // Accrual reduction Dr 3334 / Cr 8211 is NOT a cash/bank payment and MUST be excluded.
+        // Accrual reduction Dr 3334 / Cr 821 is NOT a cash/bank payment and MUST be excluded.
         const accrualReductionId = randomUUID();
         await c.query(
           `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, source_type, source_id, description)
@@ -376,7 +376,7 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, legal_entity_id, line_no, account_code, debit, credit)
            VALUES
              ($1, $2, $3, 1, '3334', 20000000, 0),
-             ($1, $2, $3, 2, '8211', 0, 20000000)`,
+             ($1, $2, $3, 2, '821', 0, 20000000)`,
           [org.orgId, accrualReductionId, org.entity],
         );
         await c.query('SET CONSTRAINTS ALL IMMEDIATE');

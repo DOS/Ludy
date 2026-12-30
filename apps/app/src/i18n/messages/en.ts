@@ -65242,6 +65242,8 @@ export const en = {
       },
       tax: {
         form_01_tndn: 'Read the Circular 78/96 Form 01/TNDN schedule of purchases without invoice for a period',
+        entity_taxpayer: 'Read taxpayer metadata (name, tax code, address) of a legal entity for draft tax XML export',
+        cit_provisional_paid: 'Sum provisional CIT cash/bank payments (Dr 3334 / Cr 111/112) through Jan 30 and Mar 31',
       },
       managerial_pnl: {
         period: 'Read the managerial profit and loss breakdown by channel, SKU and customer of a month',
@@ -65261,6 +65263,7 @@ export const en = {
         list: 'List archived tax filing receipts and period filing status',
         meta: 'Read archived tax filing receipt metadata for verified download',
         parse: 'Read and prefill fields from an uploaded GNT tax receipt (XML/PDF) before recording',
+        match_preview: 'Read-only match preview of an eTax/GNT email notice against entity tax code, period, return kind, amount, and archived receipts',
       },
       tax_risk_explanation: {
         record: 'Record an append-only explanation for an open tax risk audit finding',
