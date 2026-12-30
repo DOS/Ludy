@@ -900,9 +900,23 @@ export function validateFlowSummarizeOutput(
 const REMINDER_DISREGARD_CLAUSE_RE =
   /(?:n(?:ếu|eu)\s+(?:anh\/ch(?:ị|i)|qu(?:ý|y)\s+kh(?:ách|ach)|b(?:ạn|an))\s+[d\u0111](?:ã|a)\s+(?:chuy(?:ển|en)\s+kho(?:ản|an)|thanh\s+to(?:án|an))(?:\s+(?:tr(?:ước|uoc)\s+[d\u0111](?:ó|o)|r(?:ồi|oi)))?\s*,?\s*(?:xin\s+)?vui\s+l(?:òng|ong)\s+b(?:ỏ|o)\s+qua|\bif\s+you\s+have\s+already\s+(?:paid|transferred|wired)(?:\s+this\s+amount)?\s*,?\s*please\s+(?:disregard|ignore))[^.!?\n]*/giu;
 
-// Map recognized currency tokens and symbols to uppercase ISO 4217 codes.
-// Note: 'rmb' normalizes to 'CNY'; '¥' normalizes strictly to 'JPY' (CNY drafts should use CNY/RMB).
+// Vetted ISO 4217 codes aligned with dy-bundle.ts (excluding ambiguous words like ALL/BOB/CUP/PEN/TOP;
+// TRY is matched uppercase-only so lowercase English "try 2" never false-positives).
+const INSTALLMENT_ISO_CURRENCY_LIST = [
+  'VND', 'USD', 'EUR', 'GBP', 'JPY',
+  'SGD', 'AUD', 'CAD', 'CHF', 'CNY', 'RMB', 'HKD', 'KRW', 'THB', 'MYR', 'IDR', 'PHP', 'INR', 'TWD', 'NZD',
+  'KWD', 'BHD', 'OMR', 'JOD', 'IQD', 'LYD', 'TND', 'AED', 'SAR', 'QAR', 'CLF', 'CLP', 'RUB', 'BRL', 'MXN',
+  'SEK', 'NOK', 'DKK', 'PLN', 'ZAR', 'CZK', 'HUF', 'ILS', 'PKR', 'NGN', 'ARS', 'COP', 'UAH', 'EGP',
+  'PYG', 'RWF', 'UGX', 'VUV', 'XAF', 'XOF', 'XPF', 'BDT', 'LKR', 'MMK', 'KHR', 'LAK', 'BND', 'NPR',
+  'KZT', 'RON', 'BGN', 'ISK', 'HRK', 'RSD', 'UYU', 'VES', 'GHS', 'KES', 'TZS', 'DZD',
+] as const;
+const INSTALLMENT_ISO_CODES = new Set<string>([...INSTALLMENT_ISO_CURRENCY_LIST, 'TRY']);
+const INSTALLMENT_ISO_ALT = INSTALLMENT_ISO_CURRENCY_LIST.join('|');
+
+// Map recognized currency tokens, symbols, regional dollar/yen prefixes, and words to uppercase ISO 4217 codes.
+// Note: 'rmb' normalizes to 'CNY'; bare '¥' normalizes strictly to 'JPY' (CNY drafts should use CNY/RMB/CN¥).
 const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze({
+  // VND variants and phrases
   vnd: 'VND',
   vnđ: 'VND',
   đ: 'VND',
@@ -911,41 +925,180 @@ const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze
   dồng: 'VND',
   đong: 'VND',
   '\u20ab': 'VND',
+  'đồng việt nam': 'VND',
+  'việt nam đồng': 'VND',
+  'viet nam dong': 'VND',
+  'dong viet nam': 'VND',
+  // USD
   $: 'USD',
+  us$: 'USD',
   usd: 'USD',
+  dollar: 'USD',
+  dollars: 'USD',
+  'us dollar': 'USD',
+  'us dollars': 'USD',
+  đô: 'USD',
+  'đô la': 'USD',
+  'do la': 'USD',
+  'đô mỹ': 'USD',
+  'do my': 'USD',
+  'đô la mỹ': 'USD',
+  'do la my': 'USD',
+  // EUR
   '€': 'EUR',
   eur: 'EUR',
+  euro: 'EUR',
+  euros: 'EUR',
+  // GBP
   '£': 'GBP',
   gbp: 'GBP',
+  pound: 'GBP',
+  pounds: 'GBP',
+  'bảng anh': 'GBP',
+  'bang anh': 'GBP',
+  // JPY
   '¥': 'JPY',
+  'jp¥': 'JPY',
   jpy: 'JPY',
-  sgd: 'SGD',
-  aud: 'AUD',
-  cad: 'CAD',
-  chf: 'CHF',
+  yen: 'JPY',
+  yên: 'JPY',
+  // CNY / RMB
+  'cn¥': 'CNY',
   cny: 'CNY',
   rmb: 'CNY',
-  krw: 'KRW',
-  thb: 'THB',
+  yuan: 'CNY',
+  tệ: 'CNY',
+  'nhân dân tệ': 'CNY',
+  'nhan dan te': 'CNY',
+  // Regional dollar symbols and phrases
+  s$: 'SGD',
+  sg$: 'SGD',
+  sgd: 'SGD',
+  'singapore dollar': 'SGD',
+  'singapore dollars': 'SGD',
+  'đô sing': 'SGD',
+  'do sing': 'SGD',
+  'đô singapore': 'SGD',
+  'do singapore': 'SGD',
+  'đô la sing': 'SGD',
+  'do la sing': 'SGD',
+  'đô la singapore': 'SGD',
+  'do la singapore': 'SGD',
+  a$: 'AUD',
+  au$: 'AUD',
+  aud: 'AUD',
+  'australian dollar': 'AUD',
+  'australian dollars': 'AUD',
+  'đô úc': 'AUD',
+  'do uc': 'AUD',
+  'đô la úc': 'AUD',
+  'do la uc': 'AUD',
+  c$: 'CAD',
+  ca$: 'CAD',
+  cad: 'CAD',
+  'canadian dollar': 'CAD',
+  'canadian dollars': 'CAD',
+  'đô canada': 'CAD',
+  'do canada': 'CAD',
+  'đô la canada': 'CAD',
+  'do la canada': 'CAD',
+  hk$: 'HKD',
   hkd: 'HKD',
-  myr: 'MYR',
-  idr: 'IDR',
-  php: 'PHP',
-  inr: 'INR',
+  'hong kong dollar': 'HKD',
+  'hong kong dollars': 'HKD',
+  'đô hồng kông': 'HKD',
+  'do hong kong': 'HKD',
+  'đô la hồng kông': 'HKD',
+  'do la hong kong': 'HKD',
+  nz$: 'NZD',
+  nzd: 'NZD',
+  'new zealand dollar': 'NZD',
+  'new zealand dollars': 'NZD',
+  'đô nz': 'NZD',
+  'do nz': 'NZD',
+  'đô new zealand': 'NZD',
+  'do new zealand': 'NZD',
+  'đô la nz': 'NZD',
+  'do la nz': 'NZD',
+  'đô la new zealand': 'NZD',
+  'do la new zealand': 'NZD',
+  nt$: 'TWD',
+  tw$: 'TWD',
+  twd: 'TWD',
+  'taiwan dollar': 'TWD',
+  'taiwan dollars': 'TWD',
+  'đô đài loan': 'TWD',
+  'do dai loan': 'TWD',
+  'đô la đài loan': 'TWD',
+  'do la dai loan': 'TWD',
+  mx$: 'MXN',
+  mxn: 'MXN',
+  r$: 'BRL',
+  br$: 'BRL',
+  brl: 'BRL',
+  // Other currency words
+  thb: 'THB',
+  baht: 'THB',
+  krw: 'KRW',
+  won: 'KRW',
+  rub: 'RUB',
+  rúp: 'RUB',
+  ruble: 'RUB',
+  rubles: 'RUB',
 });
 
 function normalizeInstallmentCurrency(raw: string): string | null {
-  const norm = raw.normalize('NFKC').trim().toLowerCase();
+  const norm = raw.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
   if (!norm) return null;
-  return Object.hasOwn(INSTALLMENT_CURRENCY_MAP, norm) ? INSTALLMENT_CURRENCY_MAP[norm]! : null;
+  if (Object.hasOwn(INSTALLMENT_CURRENCY_MAP, norm)) return INSTALLMENT_CURRENCY_MAP[norm]!;
+  const upper = norm.toUpperCase();
+  return INSTALLMENT_ISO_CODES.has(upper) ? upper : null;
 }
 
-const AMOUNT_BEFORE_CURRENCY_RE =
-  /(\d+(?:[.,]\d+)*)\s*(vn[d\u0111]|[d\u0111](?:ồng|ong)|\u0111|\u20ab|usd|eur|gbp|jpy|sgd|aud|cad|chf|cny|rmb|krw|thb|hkd|myr|idr|php|inr|\$|€|£|¥)(?![\p{L}\p{N}])/giu;
-const CURRENCY_PREFIX_AMOUNT_RE =
-  /(\$|€|£|¥|\u20ab|(?<![\p{L}\p{N}])(?:usd|eur|gbp|jpy|vnd|vn\u0111|sgd|aud|cad|chf|cny|rmb|krw|thb|hkd|myr|idr|php|inr))\s*(\d+(?:[.,]\d+)*)/giu;
+const CURRENCY_SUFFIX_TOKEN_ALT = [
+  'đồng\\s+việt\\s+nam|việt\\s+nam\\s+đồng|viet\\s+nam\\s+dong|dong\\s+viet\\s+nam',
+  '(?:đô|do)(?:\\s+la)?\\s+(?:singapore|sing|úc|uc|canada|hồng\\s+kông|hong\\s+kong|đài\\s+loan|dai\\s+loan|new\\s+zealand|nz|mỹ|my)',
+  '(?:us|singapore|australian|canadian|hong\\s+kong|new\\s+zealand|taiwan)\\s+dollars?',
+  '(?:bảng|bang)\\s+anh',
+  'nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te',
+  'đô\\s+la|do\\s+la',
+  'vn[d\\u0111]|[d\\u0111](?:ồng|ong)|\\u0111|\\u20ab',
+  'dollars?|đô|euros?|pounds?|yen|yên|yuan|tệ|baht|won|rúp|rubles?',
+  '(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?:CN|JP)¥|\\$|€|£|¥',
+  INSTALLMENT_ISO_ALT,
+].join('|');
+
+// Match regional dollar/yen symbols (S$, A$, HK$, NZ$, NT$, US$, CN¥, JP¥, etc.) before bare $/¥
+// so regional prefixes are never collapsed into USD/JPY.
+const AMOUNT_BEFORE_CURRENCY_RE = new RegExp(
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+const CURRENCY_PREFIX_AMOUNT_RE = new RegExp(
+  `((?<![\\p{L}\\p{N}])(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?<![\\p{L}\\p{N}])(?:CN|JP)¥|\\$|€|£|¥|\\u20ab|(?<![\\p{L}\\p{N}])(?:vn\\u0111|${INSTALLMENT_ISO_ALT}))\\s*(\\d+(?:[.,]\\d+)*)`,
+  'giu',
+);
+// Uppercase-only check for TRY (Turkish Lira) so lowercase English "try 2" is never misclassified.
+const UPPERCASE_TRY_SUFFIX_RE = /(?<![\d.,])(\d+(?:[.,]\d+)*)\s*(TRY)(?![A-Za-z0-9])/gu;
+const UPPERCASE_TRY_PREFIX_RE = /(?<![A-Za-z0-9])(TRY)\s*(\d+(?:[.,]\d+)*)/gu;
 const LABELED_AMOUNT_RE =
   /(?:s(?:ố|o)\s+ti(?:ền|en)(?:\s+c(?:ần|an)\s+thanh\s+to(?:án|an))?|amount(?:\s+due)?)\s*:?\s*(\d+(?:[.,]\d+)*)/giu;
+
+function isInstallmentAmountOrCurrencyMismatch(
+  numTok: string,
+  currTok: string,
+  expectedCanonical: string | null,
+  expectedCurrency: string | null,
+): boolean {
+  const matchedCurrency = normalizeInstallmentCurrency(currTok);
+  return (
+    expectedCanonical === null ||
+    !canonicalNumberValues(numTok).includes(expectedCanonical) ||
+    expectedCurrency === null ||
+    matchedCurrency === null ||
+    matchedCurrency !== expectedCurrency
+  );
+}
 
 function hasMismatchedInstallmentAmount(
   text: string,
@@ -971,36 +1124,26 @@ function hasMismatchedInstallmentAmount(
       : null;
 
   const nfkc = text.normalize('NFKC');
-  AMOUNT_BEFORE_CURRENCY_RE.lastIndex = 0;
-  for (const match of nfkc.matchAll(AMOUNT_BEFORE_CURRENCY_RE)) {
-    const numTok = match[1];
-    const currTok = match[2];
-    if (!numTok || !currTok) continue;
-    const matchedCurrency = normalizeInstallmentCurrency(currTok);
-    if (
-      expectedCanonical === null ||
-      !canonicalNumberValues(numTok).includes(expectedCanonical) ||
-      expectedCurrency === null ||
-      matchedCurrency === null ||
-      matchedCurrency !== expectedCurrency
-    ) {
-      return true;
+  for (const re of [AMOUNT_BEFORE_CURRENCY_RE, UPPERCASE_TRY_SUFFIX_RE]) {
+    re.lastIndex = 0;
+    for (const match of nfkc.matchAll(re)) {
+      const numTok = match[1];
+      const currTok = match[2];
+      if (!numTok || !currTok) continue;
+      if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
+        return true;
+      }
     }
   }
-  CURRENCY_PREFIX_AMOUNT_RE.lastIndex = 0;
-  for (const match of nfkc.matchAll(CURRENCY_PREFIX_AMOUNT_RE)) {
-    const currTok = match[1];
-    const numTok = match[2];
-    if (!currTok || !numTok) continue;
-    const matchedCurrency = normalizeInstallmentCurrency(currTok);
-    if (
-      expectedCanonical === null ||
-      !canonicalNumberValues(numTok).includes(expectedCanonical) ||
-      expectedCurrency === null ||
-      matchedCurrency === null ||
-      matchedCurrency !== expectedCurrency
-    ) {
-      return true;
+  for (const re of [CURRENCY_PREFIX_AMOUNT_RE, UPPERCASE_TRY_PREFIX_RE]) {
+    re.lastIndex = 0;
+    for (const match of nfkc.matchAll(re)) {
+      const currTok = match[1];
+      const numTok = match[2];
+      if (!currTok || !numTok) continue;
+      if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
+        return true;
+      }
     }
   }
   LABELED_AMOUNT_RE.lastIndex = 0;

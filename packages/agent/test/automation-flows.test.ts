@@ -289,7 +289,8 @@ describe('Ludy Flows AI prompt fencing', () => {
       expect(badAmt, wrongAmountBody).toBeNull();
     }
 
-    // Currency unit validation (#13999): reject mismatched currencies even when digits match.
+    // Currency unit validation (#13999): reject mismatched currencies (symbols, ISO codes, words, and regional prefixes)
+    // even when digits match.
     for (const wrongCurrencyBody of [
       'Amount due: 5,000,000 USD.',
       'Amount due: $5,000,000',
@@ -298,6 +299,22 @@ describe('Ludy Flows AI prompt fencing', () => {
       'Amount due: £5,000,000',
       'Amount due: ¥5,000,000',
       '5,000,000 RMB',
+      'Amount due: 5,000,000 dollars',
+      'Amount due: 5,000,000 US dollars',
+      'Amount due: 5,000,000 euros',
+      'Số tiền: 5.000.000 đô la',
+      'Amount due: 5,000,000 yen',
+      'Amount due: 5,000,000 baht',
+      'Amount due: 5,000,000 won',
+      'Amount due: 5,000,000 pounds',
+      'Số tiền: 5.000.000 bảng Anh',
+      'Số tiền: 5.000.000 nhân dân tệ',
+      'Amount due: 5,000,000 NZD',
+      'Amount due: 5,000,000 TWD',
+      'Amount due: 5,000,000 TRY',
+      'Amount due: S$5,000,000',
+      'Amount due: A$5,000,000',
+      'Amount due: HK$5,000,000',
     ]) {
       const badCurr = validateFlowDraftOutput(
         { subject: 'Payment reminder', body: wrongCurrencyBody },
@@ -330,6 +347,7 @@ describe('Ludy Flows AI prompt fencing', () => {
       'Số tiền cần thanh toán: 5.000.000 VNĐ.',
       'Số tiền cần thanh toán: 5.000.000 ₫.',
       'Số tiền cần thanh toán: 5.000.000 VND cho 5 dự án.',
+      'Số tiền cần thanh toán: 5.000.000 VND (try 2 days).',
     ]) {
       const okVnd = validateFlowDraftOutput(
         { subject: 'Nhắc thanh toán đợt 2', body: validVndBody },
@@ -337,7 +355,7 @@ describe('Ludy Flows AI prompt fencing', () => {
           kind: 'ai.draft',
           language: 'vi',
           purpose: 'sign_installment_reminder',
-          sourceText: 'Signed contract installment #2 due (amount 5000000 VND, 10 days remaining, 5 projects).',
+          sourceText: 'Signed contract installment #2 due (amount 5000000 VND, 10 days remaining, 5 projects, 2 days).',
           facts: {
             'installment.seq': 2,
             'installment.amount': '5000000',
@@ -351,8 +369,18 @@ describe('Ludy Flows AI prompt fencing', () => {
       expect(okVnd, validVndBody).not.toBeNull();
     }
 
-    // USD installment: reject VND tokens, accept USD / $.
-    for (const badUsdBody of ['5,000,000 VND', '5.000.000 đ', '5.000.000 đồng', '5.000.000 ₫']) {
+    // USD installment: reject VND tokens and regional dollar prefixes, accept USD / $ / US$.
+    for (const badUsdBody of [
+      '5,000,000 VND',
+      '5.000.000 đ',
+      '5.000.000 đồng',
+      '5.000.000 ₫',
+      'Amount due: S$5,000,000',
+      'Amount due: A$5,000,000',
+      'Amount due: HK$5,000,000',
+      'Amount due: NZ$5,000,000',
+      'Amount due: NT$5,000,000',
+    ]) {
       const rejectedUsd = validateFlowDraftOutput(
         { subject: 'Payment reminder', body: badUsdBody },
         {
@@ -372,7 +400,7 @@ describe('Ludy Flows AI prompt fencing', () => {
       );
       expect(rejectedUsd, badUsdBody).toBeNull();
     }
-    for (const okUsdBody of ['Amount due: USD 5,000,000', 'Amount due: $5,000,000']) {
+    for (const okUsdBody of ['Amount due: USD 5,000,000', 'Amount due: $5,000,000', 'Amount due: US$5,000,000']) {
       const acceptedUsd = validateFlowDraftOutput(
         { subject: 'Payment reminder', body: okUsdBody },
         {
@@ -392,6 +420,44 @@ describe('Ludy Flows AI prompt fencing', () => {
       );
       expect(acceptedUsd, okUsdBody).not.toBeNull();
     }
+
+    // SGD installment accepts S$5,000,000 and rejects $5,000,000.
+    const okSgdSymbol = validateFlowDraftOutput(
+      { subject: 'Payment reminder', body: 'Amount due: S$5,000,000.' },
+      {
+        kind: 'ai.draft',
+        language: 'en',
+        purpose: 'sign_installment_reminder',
+        sourceText: 'Signed contract installment #2 due (amount 5000000 SGD, due 2026-12-25).',
+        facts: {
+          'installment.seq': 2,
+          'installment.amount': '5000000',
+          'installment.currency': 'SGD',
+          'installment.dueDate': '2026-12-25',
+        },
+        includeSubject: true,
+        forbidNewNumbers: true,
+      },
+    );
+    expect(okSgdSymbol).not.toBeNull();
+    const badBareDollarForSgd = validateFlowDraftOutput(
+      { subject: 'Payment reminder', body: 'Amount due: $5,000,000.' },
+      {
+        kind: 'ai.draft',
+        language: 'en',
+        purpose: 'sign_installment_reminder',
+        sourceText: 'Signed contract installment #2 due (amount 5000000 SGD, due 2026-12-25).',
+        facts: {
+          'installment.seq': 2,
+          'installment.amount': '5000000',
+          'installment.currency': 'SGD',
+          'installment.dueDate': '2026-12-25',
+        },
+        includeSubject: true,
+        forbidNewNumbers: true,
+      },
+    );
+    expect(badBareDollarForSgd).toBeNull();
 
     // Missing/empty installment.currency fails closed for currency-tagged amounts.
     const missingCurrency = validateFlowDraftOutput(
@@ -609,6 +675,9 @@ describe('Ludy Flows AI prompt fencing', () => {
         'Amount due: $5,000,000',
         'EUR 5,000,000',
         '5,000,000 SGD',
+        'Amount due: 5,000,000 dollars',
+        'Amount due: 5,000,000 euros',
+        'Amount due: 5,000,000 NZD',
       ]) {
         nextJson = {
           subject: 'Payment reminder',
