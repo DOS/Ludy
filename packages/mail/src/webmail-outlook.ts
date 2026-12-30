@@ -73,6 +73,8 @@ const MAX_MIME_REQUEST_BYTES = 3_500_000;
 const MIN_UPLOAD_SESSION_BYTES = 3 * 1024 * 1024;
 // Graph asks for less than 4 MB per upload request; a multiple of 320 KiB, as its other upload sessions want.
 const UPLOAD_CHUNK_BYTES = 12 * 320 * 1024;
+// Graph answers a new draft or attachment with its whole content, so an answer can be as large as the request.
+const MAX_LARGE_SEND_ANSWER_BYTES = 8 * 1024 * 1024;
 const LARGE_SEND_STEP_TIMEOUT_MS = 60_000;
 // Well inside the 15 minutes a send job may run, so a slow upload ends as failed and not as an interrupted send.
 const LARGE_SEND_TOTAL_MS = 8 * 60_000;
@@ -83,6 +85,11 @@ const DELTA_SELECT = 'id,conversationId,isRead,isDraft,flag,parentFolderId,recei
 
 function mimeRequestBody(rawRfc822: string): Buffer {
   return Buffer.from(Buffer.from(rawRfc822, 'utf8').toString('base64'), 'utf8');
+}
+
+/** Length of `mimeRequestBody`, without building it. */
+function mimeRequestBytes(rawRfc822: string): number {
+  return 4 * Math.ceil(Buffer.byteLength(rawRfc822, 'utf8') / 3);
 }
 
 /**
@@ -459,8 +466,7 @@ export class LudyMailOutlookConnector {
   }
 
   async sendMime(args: { accessToken: string; rawRfc822: string }): Promise<void> {
-    const body = mimeRequestBody(args.rawRfc822);
-    if (body.byteLength > MAX_MIME_REQUEST_BYTES) {
+    if (mimeRequestBytes(args.rawRfc822) > MAX_MIME_REQUEST_BYTES) {
       const detached = detachOutboundFiles(args.rawRfc822);
       if (detached) {
         await this.sendWithUploadedFiles(args.accessToken, detached.rawRfc822, detached.files);
@@ -476,7 +482,7 @@ export class LudyMailOutlookConnector {
           authorization: `Bearer ${args.accessToken}`,
           'content-type': 'text/plain',
         },
-        body,
+        body: mimeRequestBody(args.rawRfc822),
       },
       this.requestFn,
       this.egressOverrides,
@@ -495,8 +501,7 @@ export class LudyMailOutlookConnector {
     files: readonly DetachedOutboundFile[],
   ): Promise<void> {
     const deadline = Date.now() + LARGE_SEND_TOTAL_MS;
-    const body = mimeRequestBody(rawRfc822);
-    if (body.byteLength > MAX_MIME_REQUEST_BYTES) {
+    if (mimeRequestBytes(rawRfc822) > MAX_MIME_REQUEST_BYTES) {
       throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Nội dung thư quá lớn để gửi qua Outlook');
     }
 
@@ -505,7 +510,7 @@ export class LudyMailOutlookConnector {
       const draft = await this.largeSendStep<{ id?: string }>(accessToken, deadline, 'draft', '/me/messages', {
         method: 'POST',
         headers: { 'content-type': 'text/plain' },
-        body,
+        body: mimeRequestBody(rawRfc822),
       });
       if (!draft?.id) throw definiteSendFailure('draft', 'no id');
       draftUrl = `/me/messages/${encodeURIComponent(draft.id)}`;
@@ -618,7 +623,7 @@ export class LudyMailOutlookConnector {
         ...(req.method === 'POST' ? { body: req.body ?? Buffer.alloc(0) } : {}),
       },
       this.requestFn,
-      { timeoutMs, ...this.egressOverrides },
+      { timeoutMs, maxBytes: MAX_LARGE_SEND_ANSWER_BYTES, ...this.egressOverrides },
       'Ludy-Mail/1',
     );
   }

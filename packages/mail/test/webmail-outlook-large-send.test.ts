@@ -46,20 +46,22 @@ function fakeGraph(answer: (call: Call) => number | undefined = () => undefined,
   const requestFn = (async (
     url: string,
     req: { method: string; headers?: Record<string, string>; body?: Buffer },
-    options: { hostAllowed?: (host: string) => boolean },
+    options: { hostAllowed?: (host: string) => boolean; maxBytes: number },
   ) => {
     expect(options.hostAllowed?.(new URL(url).hostname)).toBe(true);
     const call = { method: req.method, url, headers: req.headers ?? {}, body: Buffer.from(req.body ?? '') };
     calls.push(call);
     const forced = answer(call);
-    const json = (status: number, data?: unknown) => ({
-      status,
-      headers: {},
-      body: Buffer.from(data === undefined ? '' : JSON.stringify(data), 'utf8'),
-    });
+    const json = (status: number, data?: unknown) => {
+      const body = Buffer.from(data === undefined ? '' : JSON.stringify(data), 'utf8');
+      if (body.byteLength > options.maxBytes) throw new EgressError('too_large', 'the response is too large');
+      return { status, headers: {}, body };
+    };
     if (forced !== undefined) return json(forced);
     if (url.endsWith('/createUploadSession')) return json(201, { uploadUrl });
-    if (url.endsWith('/me/messages')) return json(201, { id: 'draft/1=' });
+    if (url.endsWith('/me/messages')) return json(201, { id: 'draft/1=', body: { content: call.body.toString() } });
+    // Graph answers with the attachment it stored, content included.
+    if (url.endsWith('/attachments')) return json(201, JSON.parse(call.body.toString()));
     if (url.endsWith('/send') || url.endsWith('/sendMail')) return json(202);
     if (req.method === 'DELETE') return json(204);
     return json(req.method === 'PUT' ? 200 : 201, {});
@@ -124,7 +126,7 @@ describe('Outlook send of large emails (#13982)', () => {
     const graph = fakeGraph();
     const big = file('Bản vẽ.pdf', 9 * MB);
     for (let i = 0; i < big.content.byteLength; i += 1) big.content[i] = i % 251;
-    await graph.send(build([file('nhỏ.pdf', 2 * MB), big]));
+    await graph.send(build([file('nhỏ.pdf', 2.5 * MB), big]));
 
     expect(graph.steps()).toEqual([
       'POST /me/messages',
@@ -143,7 +145,7 @@ describe('Outlook send of large emails (#13982)', () => {
 
     const small = JSON.parse(graph.calls[1]!.body.toString()) as Record<string, string>;
     expect(small).toMatchObject({ '@odata.type': '#microsoft.graph.fileAttachment', name: 'nhỏ.pdf', contentType: 'application/pdf' });
-    expect(Buffer.from(small.contentBytes!, 'base64').byteLength).toBe(2 * MB);
+    expect(Buffer.from(small.contentBytes!, 'base64').byteLength).toBe(2.5 * MB);
     expect(JSON.parse(graph.calls[2]!.body.toString())).toEqual({
       AttachmentItem: { attachmentType: 'file', name: 'Bản vẽ.pdf', size: 9 * MB, contentType: 'application/pdf', isInline: false },
     });
