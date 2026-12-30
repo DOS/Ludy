@@ -723,7 +723,13 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
     readonly periodYm?: string;
     readonly startedAt: number;
   } | null>(null);
-  const [stillRunning, setStillRunning] = useState<{ readonly connectionId: string; readonly periodYm?: string } | null>(null);
+  const [stillRunning, setStillRunning] = useState<{
+    readonly connectionId: string;
+    readonly baselineTestedAt: string | null;
+    readonly baselineSyncedAt: string | null;
+    readonly periodYm?: string;
+    readonly startedAt: number;
+  } | null>(null);
   const [actionError, setActionError] = useState<{ readonly platform: PosPlatformKey; readonly error: unknown } | null>(null);
   const listRef = useRef(list);
   listRef.current = list;
@@ -743,6 +749,34 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
     }
   }, [list]);
 
+  // Keep polling slowly after the initial 120s sync window and clear stillRunning once a result arrives.
+  useEffect(() => {
+    if (!stillRunning) return;
+    const match = list.find((c) => c.id === stillRunning.connectionId);
+    if (!match || match.status !== 'active') {
+      setStillRunning(null);
+      return;
+    }
+    const testedChanged = match.lastTestedAt !== null && match.lastTestedAt !== stillRunning.baselineTestedAt;
+    const syncedChanged = match.lastSyncedAt !== null && match.lastSyncedAt !== stillRunning.baselineSyncedAt;
+    if (testedChanged || syncedChanged) {
+      setStillRunning(null);
+      return;
+    }
+    const maxExtraMs = 3 * 60_000;
+    if (Date.now() - stillRunning.startedAt > maxExtraMs) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (Date.now() - stillRunning.startedAt > maxExtraMs) {
+        window.clearInterval(timer);
+        return;
+      }
+      void refreshPos();
+    }, 10_000);
+    return () => window.clearInterval(timer);
+  }, [list, stillRunning]);
+
   useEffect(() => {
     if (!pendingNotice) return;
     const timeoutMs = pendingNotice.kind === 'sync' ? POS_SYNC_WATCH_TIMEOUT_MS : POS_TEST_WATCH_TIMEOUT_MS;
@@ -758,9 +792,6 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
       return;
     }
     if (pendingNotice.kind === 'sync' && (syncedChanged || testedChanged)) {
-      if (syncedChanged) {
-        void queryClient.invalidateQueries({ queryKey: orpc.marketplace.pos.preview.key() });
-      }
       setPendingNotice(null);
       return;
     }
@@ -768,6 +799,9 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
       if (pendingNotice.kind === 'sync') {
         setStillRunning({
           connectionId: pendingNotice.connectionId,
+          baselineTestedAt: pendingNotice.baselineTestedAt,
+          baselineSyncedAt: pendingNotice.baselineSyncedAt,
+          startedAt: Date.now(),
           ...(pendingNotice.periodYm ? { periodYm: pendingNotice.periodYm } : {}),
         });
       }
@@ -784,6 +818,9 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
         if (pendingNotice.kind === 'sync') {
           setStillRunning({
             connectionId: pendingNotice.connectionId,
+            baselineTestedAt: pendingNotice.baselineTestedAt,
+            baselineSyncedAt: pendingNotice.baselineSyncedAt,
+            startedAt: Date.now(),
             ...(pendingNotice.periodYm ? { periodYm: pendingNotice.periodYm } : {}),
           });
         }

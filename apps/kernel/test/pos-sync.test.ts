@@ -134,8 +134,14 @@ describe('pos-sync kernel orchestration', () => {
     expect(meta.externalAccountId).toBe('haravan:shop-123');
     const record = toRecord(orgId, 'conn-hrv', meta);
 
-    const fetchImpl = async () =>
-      new Response(
+    const fetchImpl = async (url: string) => {
+      if (url.includes('/com/shop.json')) {
+        return new Response(
+          JSON.stringify({ shop: { id: 'shop-123', myharavan_domain: 'shop-123.myharavan.com' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
         JSON.stringify({
           orders: [
             {
@@ -150,6 +156,7 @@ describe('pos-sync kernel orchestration', () => {
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
+    };
 
     const tested = await testPosConnection({ broker, orgId, connection: record, connectorOptions: { fetchImpl } });
     expect(tested.state).toBe('works');
