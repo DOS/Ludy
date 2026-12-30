@@ -205,7 +205,7 @@ export function HtkkXmlDraftResultView({ result, onDownload }: HtkkXmlDraftResul
         )}
         <div className="sm:col-span-2 lg:col-span-3">
           <dt className="text-muted-foreground">{t('meta.sha256')}</dt>
-          <dd className="mt-0.5 break-all font-mono text-[11px] text-foreground">{result.xmlSha256 ?? '-'}</dd>
+          <dd className="mt-0.5 break-all font-mono text-xs text-foreground">{result.xmlSha256 ?? '-'}</dd>
         </div>
       </dl>
 
@@ -379,11 +379,19 @@ export function HtkkXmlDraftCard({
   }, [inputSignature]);
 
   useEffect(() => {
+    matchSeqRef.current += 1;
     setExpectedPeriod(defaultPeriod ?? '');
+    setPreview(null);
+    setMatchError(null);
+    setMatching(false);
   }, [defaultPeriod]);
 
   useEffect(() => {
+    matchSeqRef.current += 1;
     setExpectedAmount(defaultExpectedAmount ?? '');
+    setPreview(null);
+    setMatchError(null);
+    setMatching(false);
   }, [defaultExpectedAmount]);
 
   const parsedExpectedAmount = parseExpectedDecimalInput(expectedAmount);

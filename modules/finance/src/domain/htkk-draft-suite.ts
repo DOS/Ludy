@@ -741,11 +741,9 @@ export function buildHtkkDraft03Tndn(
     const taxPayable = Decimal.max(money(0), ctG);
 
     const ctHBase =
-      adj.provisionalCitPaid !== undefined
-        ? ctG1
-        : options.provisionalCitPaidByJan30 !== undefined
-          ? Decimal.max(money(0), roundWholeDong(money(options.provisionalCitPaidByJan30)))
-          : ctG1;
+      options.provisionalCitPaidByJan30 !== undefined
+        ? Decimal.max(money(0), roundWholeDong(money(options.provisionalCitPaidByJan30)))
+        : ctG1;
     const ctH = roundWholeDong(ctE.times(CIT_PROVISIONAL_MIN_RATIO));
     const ctHShortfall = Decimal.max(money(0), ctH.minus(ctHBase));
 

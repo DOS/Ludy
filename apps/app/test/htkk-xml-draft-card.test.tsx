@@ -36,9 +36,8 @@ describe('HtkkXmlDraftCard (#13900)', () => {
     );
     expect(htmlVi).toContain('BẢN NHÁP');
     expect(htmlVi).toContain('05/QTT-TNCN');
-    expect(htmlVi).toContain('#2535');
-    expect(htmlVi).toContain('#2536');
-    expect(htmlVi).toContain('#8257');
+    expect(htmlVi).toContain('XSD');
+    expect(htmlVi).toContain('upload-only');
     expect(htmlVi).toContain('min-h-11');
     expect(htmlVi).not.toMatch(/Hỏi\s+Ly/i);
 
@@ -162,6 +161,6 @@ describe('HtkkXmlDraftCard (#13900)', () => {
     expect(html).toContain('data-testid="etax-match-status"');
     expect(html).toContain('data-testid="etax-match-xxe-blocked"');
     expect(html).toContain('data-testid="etax-match-manual-upload-notice"');
-    expect(html).toContain('#8257');
+    expect(html).toContain('upload-only');
   });
 });
