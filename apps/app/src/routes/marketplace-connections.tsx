@@ -727,6 +727,21 @@ export function usePosConnectionActions(connections: readonly PosConnectionSumma
   const [actionError, setActionError] = useState<{ readonly platform: PosPlatformKey; readonly error: unknown } | null>(null);
   const listRef = useRef(list);
   listRef.current = list;
+  const prevSyncedAtRef = useRef<Map<string, string | null>>(new Map());
+
+  // Invalidate preview query for every connection whose lastSyncedAt changes (even if another click replaced pendingNotice).
+  useEffect(() => {
+    const prevMap = prevSyncedAtRef.current;
+    for (const conn of list) {
+      const prev = prevMap.get(conn.id);
+      if (prev !== undefined && conn.lastSyncedAt !== null && conn.lastSyncedAt !== prev) {
+        void queryClient.invalidateQueries({
+          queryKey: orpc.marketplace.pos.preview.queryKey({ input: { id: conn.id } }),
+        });
+      }
+      prevMap.set(conn.id, conn.lastSyncedAt);
+    }
+  }, [list]);
 
   useEffect(() => {
     if (!pendingNotice) return;

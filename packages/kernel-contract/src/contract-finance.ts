@@ -197,6 +197,7 @@ import {
   zPosConnectInput,
   zPosConnectionSummary,
   zPosProvider,
+  zPosReconciliationPreview,
   zPosTestDraftResult,
 } from './marketplace-connections.ts';
 import {

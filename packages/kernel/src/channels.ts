@@ -2247,12 +2247,27 @@ export function encodePosStatusState(state: PosStoredStatusState): string {
   return encoded;
 }
 
+async function acquirePosPreviewLocks(
+  trx: CommandContext['trx'],
+  orgId: string,
+  sha256s: readonly (string | null | undefined)[],
+): Promise<void> {
+  const uniqueSorted = [...new Set(sha256s.filter((s): s is string => typeof s === 'string' && s.length > 0))].sort();
+  for (const sha of uniqueSorted) {
+    await acquireAdvisoryXactLock(trx, advisoryLockKey('ludy.pos_preview', `${orgId.toLowerCase()}:${sha}`));
+  }
+}
+
 async function unlinkPosPreviewFileIfUnreferenced(
   trx: CommandContext['trx'],
   orgId: string,
   connectionId: string,
   previewSha256: string,
+  alreadyLocked = false,
 ): Promise<void> {
+  if (!alreadyLocked) {
+    await acquirePosPreviewLocks(trx, orgId, [previewSha256]);
+  }
   const otherRefs = await trx
     .selectFrom('ludy_kernel.channel_connection')
     .select(['id', 'status', 'status_reason'])
@@ -2335,7 +2350,7 @@ export const posRecordState = defineCommand({
     lastPeriodYm: z.string().regex(POS_PERIOD_YM_RE).optional(),
     previewSha256: z.string().regex(POS_SHA256_RE).optional(),
     previewSizeBytes: z.number().int().nonnegative().optional(),
-    previewGeneration: z.string().min(1).max(200).optional(),
+    previewGeneration: z.string().min(1).max(1024).optional(),
   }),
   risk: 'R1',
   sideEffect: 'internal',
@@ -2376,6 +2391,10 @@ export const posRecordState = defineCommand({
       }
     }
     const prev = decodePosStatusState(row.status, row.status_reason);
+    // Serialize concurrent file registration and unlinking for the same org + preview SHA-256 (sorted order avoids deadlocks).
+    if (input.previewSha256) {
+      await acquirePosPreviewLocks(ctx.trx, ctx.orgId, [input.previewSha256, prev.previewSha256]);
+    }
     // Register the preview blob in ludy_kernel.file (source: 'import', content_type: 'application/json')
     // so sweepOrgOrphanBlobs keeps it via org_referenced_blobs with zero migrations and zero extraction events.
     if (input.previewSha256 && input.previewSizeBytes !== undefined) {
@@ -2412,7 +2431,7 @@ export const posRecordState = defineCommand({
     // Unlink superseded preview row only if no other active POS connection in this org references it,
     // allowing sweepOrgOrphanBlobs to clean up orphaned bytes after the grace window.
     if (input.previewSha256 && prev.previewSha256 && prev.previewSha256 !== input.previewSha256) {
-      await unlinkPosPreviewFileIfUnreferenced(ctx.trx, ctx.orgId, input.connectionId, prev.previewSha256);
+      await unlinkPosPreviewFileIfUnreferenced(ctx.trx, ctx.orgId, input.connectionId, prev.previewSha256, true);
     }
     return { updated: true };
   },
