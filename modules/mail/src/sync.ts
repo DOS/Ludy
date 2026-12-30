@@ -344,6 +344,20 @@ export const mailSyncApply = defineCommand({
         }
       }
 
+      // An email Ludy sent stays in the conversation it was written in when its copy comes back from the Sent folder (#13942).
+      if (!threadRow && msg.direction === 'outbound' && msg.rfcMessageId) {
+        const sentHere = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select('thread_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
+          .where('rfc_message_id', '=', msg.rfcMessageId)
+          .where('external_call_key', 'is not', null)
+          .executeTakeFirst();
+        if (sentHere) threadRow = { id: sentHere.thread_id };
+      }
+
       if (!threadRow) {
         threadRow = await ctx.trx
           .insertInto('ludy_mail.thread')
