@@ -326,9 +326,9 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       [orgId, empId, entityId, empWithIns, `${vnMonth}-01`, owner],
     );
     await adminPool.query(
-      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at, approval)
-       VALUES ($1, $2, $3, $4, 'approved', 22, $5, now(), '{}'::jsonb)`,
-      [orgId, runId, entityId, vnMonth, owner],
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES ($1, $2, $3, $4, 'draft', 22)`,
+      [orgId, runId, entityId, vnMonth],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
@@ -338,6 +338,12 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $2, $3, $4, $5, $6, 'pay', 'calculated',
           20000000, 2100000, 4300000, 400000, 17900000, 350000, 17550000, 24700000)`,
       [orgId, randomUUID(), entityId, runId, empWithIns, empId],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, runId, owner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.bhxh_c12_reconcile
