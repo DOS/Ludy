@@ -162,7 +162,7 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
    - Created and managed by org `owner` or `admin` via `mail.mailbox.connect_shared` and `mail.mailbox.member_set` (R2).
    - `mail.mailbox.update` (R1) changes a connected mailbox's sender name, signature and automatic Vy triage: the owner of a private mailbox, or an org `owner` / `admin` or the mailbox's `manager` for a shared one (#13645).
    - Access is granted explicitly via `ludy_mail.mailbox_member` (`manager`, `sender`, `viewer`).
-   - Only members listed in `mailbox_member` see the shared mailbox in their switcher and can read its threads; `viewer` is refused by commands and triggers on draft/send/delete, and unshared `author_only` drafts stay hidden from other shared-mailbox members until explicitly shared or sent.
+   - Only members listed in `mailbox_member` see the shared mailbox in their switcher and can read its threads; `viewer` is refused by commands and triggers on draft/send/delete, and unshared `author_only` drafts stay hidden from other shared-mailbox members until explicitly shared or sent. `Chia sẻ nháp` in the composer shares a draft; only its author can make it private again (#13987).
 
 ### 4.3 Query Performance, Blob Storage, and Transaction Hygiene
 

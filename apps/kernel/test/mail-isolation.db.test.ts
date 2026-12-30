@@ -813,6 +813,19 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       expect(mine.items.map((item) => item.id)).toEqual([draft.threadId]);
       expect(await find(search, peer.id)).toEqual([]);
     }
+
+    // Once shared, a colleague can edit the draft, but only its author may take it back (#13987).
+    const save = (userId: string, draftVisibility: 'shared' | 'author_only') =>
+      api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        { mailboxId: shared.id, messageId: draft.message.id, subject: 'Giảm giá đặc biệt', bodyText: 'Nháp', draftVisibility },
+        { actor: asUser(userId), orgId },
+      );
+    await save(owner.id, 'shared');
+    await expect(save(peer.id, 'author_only')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await save(peer.id, 'shared')).draftVisibility).toBe('shared');
+    expect((await save(owner.id, 'author_only')).draftVisibility).toBe('author_only');
+
     const privateBox = await api.execute<MailMailboxView>(
       'mail.mailbox.connect',
       { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
