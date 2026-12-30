@@ -485,6 +485,39 @@ describe('customs-vat-tieout', () => {
       }),
     ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
 
+    // Duplicate import VAT receipt where one copy omits budgetSubCode (inferred via VAT + declarationNo) is also rejected.
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'tt133',
+        declarations: [decl({ declarationNo: '105008887770', importVatVnd: '10500000' })],
+        gntReceipts: [
+          gnt({ id: 'gnt-sub-1702', receiptNo: 'GNT-OMIT-SUB', budgetSubCode: '1702', declarationNo: '105008887770', amount: '5000000' }),
+          gnt({ id: 'gnt-sub-none', receiptNo: 'GNT-OMIT-SUB', budgetSubCode: undefined, taxType: 'VAT', declarationNo: '105008887771', amount: '5000000' }),
+        ],
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
+
+    // Same receipt number paying two distinct import duty subcodes (1901 vs 1902) remains valid.
+    const distinctDuty = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [decl({ declarationNo: '105008887770', importDutyVnd: '5000000' })],
+      gntReceipts: [
+        gnt({ id: 'gnt-duty-1901', receiptNo: 'GNT-DUTY', budgetSubCode: '1901', declarationNo: '105008887770', amount: '2000000' }),
+        gnt({ id: 'gnt-duty-1902', receiptNo: 'GNT-DUTY', budgetSubCode: '1902', declarationNo: '105008887770', amount: '3000000' }),
+      ],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(distinctDuty.totals.gntImportDutyPaidVnd).toBe('5000000');
+
     // Same receipt number paying two distinct declarations remains valid.
     const distinct = reconcileCustomsImportVat({
       orgId: ORG,

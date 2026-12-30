@@ -100,10 +100,14 @@ function assertScope(
 
 export type ClassifiedGntKind = 'import_vat' | 'import_duty' | 'sct' | 'env_tax' | 'domestic_excluded';
 
-function customsGntReceiptKey(receipt: CustomsGntReceipt): string {
+function customsGntReceiptKey(receipt: CustomsGntReceipt, kind: ClassifiedGntKind): string {
+  // Collapse import VAT receipts (1702 or inferred from VAT + known declaration) into one bucket
+  // so omitting budgetSubCode on a duplicate copy cannot bypass dedupe, while keeping distinct
+  // non-VAT subcodes (e.g. 1901 vs 1902) separate.
+  const bucket = kind === 'import_vat' ? 'kind:import_vat' : `sub:${receipt.budgetSubCode?.trim() ?? ''}`;
   return JSON.stringify([
     receipt.receiptNo.trim(),
-    receipt.budgetSubCode?.trim() ?? '',
+    bucket,
     canonicalVnaccsDeclarationKey(receipt.declarationNo ?? ''),
   ]);
 }
@@ -247,12 +251,12 @@ export function computeCustomsVat01Defaults(params: {
     const seenReceiptNos = new Set<string>();
     for (const receipt of params.gntReceipts) {
       assertScope(params, receipt, `GNT receipt ${receipt.receiptNo}`);
-      const receiptKey = customsGntReceiptKey(receipt);
+      const kind = classifyCustomsGntReceipt(receipt, knownDeclNos);
+      const receiptKey = customsGntReceiptKey(receipt, kind);
       if (seenReceiptNos.has(receiptKey)) {
         throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
       }
       seenReceiptNos.add(receiptKey);
-      const kind = classifyCustomsGntReceipt(receipt, knownDeclNos);
       if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) continue;
       if (kind === 'import_vat') {
         if (receipt.declarationNo) {
@@ -520,12 +524,12 @@ export function reconcileCustomsImportVat(input: {
   if (input.gntReceipts !== undefined) {
     for (const receipt of sortCustomsGntReceipts(input.gntReceipts)) {
       assertScope(input, receipt, `GNT receipt ${receipt.receiptNo}`);
-      const receiptKey = customsGntReceiptKey(receipt);
+      const kind = classifyCustomsGntReceipt(receipt, knownImportDeclNos);
+      const receiptKey = customsGntReceiptKey(receipt, kind);
       if (seenReceiptNos.has(receiptKey)) {
         throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
       }
       seenReceiptNos.add(receiptKey);
-      const kind = classifyCustomsGntReceipt(receipt, knownImportDeclNos);
       if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) {
         if (kind === 'import_vat') excludedOutOfPeriodGntCount += 1;
         continue;

@@ -610,7 +610,11 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     ).toBe(200);
     const febManualEntryId = await admin(async (c) => {
       const r = await c.query(
-        `SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND description = $2 LIMIT 1`,
+        `SELECT id FROM ludy_finance.journal_entry
+         WHERE org_id = $1
+           AND right(description, length($2::text)) = $2::text
+           AND reverses_entry_id IS NULL
+         LIMIT 1`,
         [org.orgId, febManualDesc],
       );
       return String(r.rows[0]?.id ?? '');
