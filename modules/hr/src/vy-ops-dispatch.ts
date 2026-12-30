@@ -415,37 +415,65 @@ async function buildProbationContractPack(
       ) AS rows
       FROM (
         SELECT
-          pe.id,
-          pe.effective_from,
-          pe.contract_type,
-          pe.contract_form,
-          pe.term_months,
-          pe.contract_end_on,
-          pe.fixed_term_sequence,
-          pe.probation_end_on,
-          pe.created_at
-        FROM ludy_hr.payroll_employment pe
-        WHERE pe.org_id = ${ctx.orgId}::uuid
-          AND pe.legal_entity_id = c.legal_entity_id
-          AND pe.employee_id = c.employee_id
-          AND pe.effective_from <= ${asOf}::date
-          AND (
-            c.contract_type = 'fixed_term'
-            OR (c.contract_type = 'none' AND c.contract_end_on IS NOT NULL AND c.probation_end_on IS NULL)
+          d.id,
+          d.effective_from,
+          d.contract_type,
+          d.contract_form,
+          d.term_months,
+          d.contract_end_on,
+          d.fixed_term_sequence,
+          d.probation_end_on,
+          d.created_at
+        FROM (
+          -- Collapse mid-term wage amendments sharing the same explicit contract_end_on and
+          -- fixed_term_sequence before capping, while keeping rows with NULL contract_end_on
+          -- distinct by id so consecutive contracts without explicit end dates never collapse.
+          SELECT DISTINCT ON (
+            pe.contract_type,
+            pe.contract_end_on,
+            pe.fixed_term_sequence,
+            CASE WHEN pe.contract_end_on IS NULL THEN pe.id ELSE '00000000-0000-0000-0000-000000000000'::uuid END
           )
-          AND (li.max_indef_eff IS NULL OR pe.effective_from > li.max_indef_eff)
-          AND (
-            pe.id = c.id
-            OR pe.contract_type = 'fixed_term'
-            OR (
-              pe.contract_type = 'none'
-              AND pe.probation_end_on IS NULL
-              AND (pe.contract_end_on IS NOT NULL OR pe.contract_form IS NOT NULL)
+            pe.id,
+            pe.effective_from,
+            pe.contract_type,
+            pe.contract_form,
+            pe.term_months,
+            pe.contract_end_on,
+            pe.fixed_term_sequence,
+            pe.probation_end_on,
+            pe.created_at
+          FROM ludy_hr.payroll_employment pe
+          WHERE pe.org_id = ${ctx.orgId}::uuid
+            AND pe.legal_entity_id = c.legal_entity_id
+            AND pe.employee_id = c.employee_id
+            AND pe.effective_from <= ${asOf}::date
+            AND (
+              c.contract_type = 'fixed_term'
+              OR (c.contract_type = 'none' AND c.contract_end_on IS NOT NULL AND c.probation_end_on IS NULL)
             )
-          )
-          AND ${legalEntityScopeSql('pe.legal_entity_id')}
-        ORDER BY pe.effective_from DESC, pe.created_at DESC, pe.id DESC
-        LIMIT ${HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP}::int
+            AND (li.max_indef_eff IS NULL OR pe.effective_from > li.max_indef_eff)
+            AND (
+              pe.id = c.id
+              OR pe.contract_type = 'fixed_term'
+              OR (
+                pe.contract_type = 'none'
+                AND pe.probation_end_on IS NULL
+                AND (pe.contract_end_on IS NOT NULL OR pe.contract_form IS NOT NULL)
+              )
+            )
+            AND ${legalEntityScopeSql('pe.legal_entity_id')}
+          ORDER BY
+            pe.contract_type,
+            pe.contract_end_on,
+            pe.fixed_term_sequence,
+            CASE WHEN pe.contract_end_on IS NULL THEN pe.id ELSE '00000000-0000-0000-0000-000000000000'::uuid END,
+            pe.effective_from ASC,
+            pe.created_at ASC,
+            pe.id ASC
+        ) d
+        ORDER BY d.effective_from DESC, d.created_at DESC, d.id DESC
+        LIMIT ${HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP + 1}::int
       ) h
     ) ah ON true
     LEFT JOIN LATERAL (
@@ -553,6 +581,7 @@ async function buildProbationContractPack(
   let probationOverdueCount = 0;
   let contractExpiredCount = 0;
   let contractExpiringCount = 0;
+  let historyOverflowed = false;
   const mustConvertEmployees = new Set<string>();
 
   for (const latestTerm of candidateRows) {
@@ -626,8 +655,11 @@ async function buildProbationContractPack(
 
     if (isDefinite && todayCal !== null) {
       const empTerms = Array.isArray(latestTerm.active_history) ? latestTerm.active_history : [];
+      if (empTerms.length > HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP) {
+        historyOverflowed = true;
+      }
       const art20 = analyzeContractRenewalHistory(
-        empTerms.map((t) => ({
+        empTerms.slice(-HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP).map((t) => ({
           effectiveFrom: toIsoDate(t.effective_from)!,
           contractType: t.contract_type as HrContractType,
           contractForm: (t.contract_form as HrContractForm | null) ?? null,
@@ -699,7 +731,7 @@ async function buildProbationContractPack(
     (a, b) => a.daysUntil - b.daysUntil || a.kind.localeCompare(b.kind) || a.employeeId.localeCompare(b.employeeId),
   );
   const omittedDraftAddendums = Math.max(0, addendumPendingCount - draftAddendumRows.length);
-  const truncated = rawAlerts.length + omittedDraftAddendums > HR_VY_OPS_ALERTS_MAX;
+  const truncated = historyOverflowed || rawAlerts.length + omittedDraftAddendums > HR_VY_OPS_ALERTS_MAX;
   const sliced = rawAlerts.slice(0, HR_VY_OPS_ALERTS_MAX);
 
   // Ephemeral E1..En aliases only; zero employee UUIDs or names leave this function.

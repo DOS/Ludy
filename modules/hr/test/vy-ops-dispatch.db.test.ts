@@ -105,6 +105,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const vnToday = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
     const empIndef = randomUUID();
     const empArt20 = randomUUID();
+    const empAmendedChain = randomUUID();
     const empSupersededReview = randomUUID();
 
     await adminPool.query(
@@ -112,8 +113,9 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
        VALUES
          ($1, $2, $3, 'Indefinite Staff', 'active', $4),
          ($1, $5, $3, 'Art20 Chain Staff', 'active', $4),
-         ($1, $6, $3, 'Superseded Review Staff', 'active', $4)`,
-      [orgId, empIndef, entityId, owner, empArt20, empSupersededReview],
+         ($1, $6, $3, 'Amended Chain Staff', 'active', $4),
+         ($1, $7, $3, 'Superseded Review Staff', 'active', $4)`,
+      [orgId, empIndef, entityId, owner, empArt20, empAmendedChain, empSupersededReview],
     );
 
     // Indefinite employee with multiple historical rows and an issued non-ART20 addendum -> zero alerts.
@@ -153,6 +155,34 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         randomUUID(), addDaysIso(vnToday, -339), addDaysIso(vnToday, -10),
       ],
     );
+
+    // Employee with fixed_term #1 (no sequence) followed by fixed_term #2 + 26 mid-term wage
+    // amendments sharing the same contract_end_on -> SQL DISTINCT ON collapses amendments so
+    // fixed_term #1 stays in window and Art. 20 conversion is still triggered.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, probation_end_on, contract_end_on, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'fixed_term', 'I', 20000000, NULL, $6, $7)`,
+      [orgId, randomUUID(), entityId, empAmendedChain, addDaysIso(vnToday, -750), addDaysIso(vnToday, -390), owner],
+    );
+    const amendedEnd = addDaysIso(vnToday, -5);
+    for (let i = 0; i < 27; i += 1) {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employment
+           (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, probation_end_on, contract_end_on, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'fixed_term', 'I', $6, NULL, $7, $8)`,
+        [
+          orgId,
+          randomUUID(),
+          entityId,
+          empAmendedChain,
+          addDaysIso(vnToday, -389 + i * 10),
+          21000000 + i * 100000,
+          amendedEnd,
+          owner,
+        ],
+      );
+    }
 
     // Employee with an older terminate probation review superseded by a non-probation conversion before a new fixed-term contract.
     await adminPool.query(
@@ -208,16 +238,33 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     expect(readiness.coworkerKey).toBe('gm');
 
+    const replayKey = `hr-vy-replay-${randomUUID().slice(0, 12)}`;
     const result = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
-      { kind: 'probation_contract_renewal_pack', horizonDays: 30 },
-      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      { kind: 'probation_contract_renewal_pack', horizonDays: 30, stageTasks: true, taintedAiInput: true },
+      { actor: asUser(owner), orgId, idempotencyKey: replayKey },
     );
+    const replayed = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'probation_contract_renewal_pack', horizonDays: 30, stageTasks: true, taintedAiInput: true },
+      { actor: asUser(owner), orgId, idempotencyKey: replayKey },
+    );
+    expect(replayed.stagedTaskIds).toEqual(result.stagedTaskIds);
+    expect(result.stagedTaskIds).toHaveLength(1);
+    const taskCount = (
+      await adminPool.query<{ cnt: number }>(
+        `SELECT pg_catalog.count(*)::int AS cnt FROM ludy_kernel.task WHERE org_id = $1`,
+        [orgId],
+      )
+    ).rows[0]!.cnt;
+    expect(taskCount).toBe(1);
+
     expect(result.pack.kind).toBe('probation_contract_renewal_pack');
     if (result.pack.kind === 'probation_contract_renewal_pack') {
       expect(result.pack.counts.addendumPendingCount).toBe(60);
-      expect(result.pack.counts.contractExpiredCount).toBe(1);
-      expect(result.pack.counts.art20MustConvertCount).toBe(1);
+      // empArt20 + empAmendedChain both expired and require Art. 20 conversion.
+      expect(result.pack.counts.contractExpiredCount).toBe(2);
+      expect(result.pack.counts.art20MustConvertCount).toBe(2);
       // empSupersededReview is NOT suppressed because its old terminate review was superseded by the non-probation row.
       expect(result.pack.counts.contractExpiringCount).toBe(1);
       expect(result.pack.alerts.length).toBe(HR_VY_OPS_ALERTS_MAX);

@@ -5,7 +5,7 @@
 // - runHrVyOpsDispatchRpc forwards idempotencyKey on free-text prompt dispatch
 // - runHrVyOpsDispatchRpc refunds DraftBudget ticket on DomainError while releasing in finally
 import { describe, expect, it, vi } from 'vitest';
-import type { AiMeter } from '@ludy/agent';
+import { metered, type AiMeter } from '@ludy/agent';
 import {
   HR_VY_OPS_DISPATCH_COMMAND,
   HR_VY_OPS_READINESS_QUERY,
@@ -114,15 +114,88 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
     expect(query).toHaveBeenCalledWith(HR_VY_OPS_READINESS_QUERY, {}, { actor, orgId });
   });
 
-  it('refunds and releases the DraftBudget ticket when DomainError is thrown before planning completes', async () => {
+  it('keeps taintedAiInput stable as true across AI-used and fallback free-text retries', async () => {
+    const query = vi.fn(async () => readinessOk);
+    const execute = vi.fn(async () => dispatchOk);
+    const budget = {
+      take: vi.fn(() => ({ allowed: true as const, refund: vi.fn(), release: vi.fn() })),
+    } as unknown as DraftBudget;
+    const meter: AiMeter = {
+      admit: vi.fn(async () => 'res-1'),
+      record: vi.fn(async () => undefined),
+      release: vi.fn(async () => undefined),
+    };
+    const reader = {
+      planHrVyOpsDispatch: vi.fn(async () => ({
+        ai: 'used' as const,
+        plan: {
+          kind: 'attendance_approval_triage_pack' as const,
+          month: null,
+          horizonDays: 30,
+          journeyFilter: 'all' as const,
+          rationale: 'Matched attendance triage',
+        },
+        fallback: false,
+        tainted: true,
+      })),
+    };
+    const idempotencyKey = 'hr-vy-retry-stable';
+    const promptInput = {
+      taskText: 'kiểm tra đơn nghỉ phép và tăng ca đang chờ duyệt',
+      stageTasks: true,
+      language: 'vi' as const,
+      idempotencyKey,
+    };
+
+    // Call 1: AI responds (tainted: true)
+    await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(reader, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      promptInput,
+      { actor, orgId },
+      { meter },
+    );
+    // Call 2: retry with same key while AI is unavailable (fallback)
+    await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      promptInput,
+      { actor, orgId },
+    );
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[0]![1]).toEqual(execute.mock.calls[1]![1]);
+    expect(execute.mock.calls[0]![1]).toMatchObject({
+      taintedAiInput: true,
+      idempotencyKey,
+    });
+  });
+
+  it('refunds and releases the DraftBudget ticket when DomainError is thrown in isStopped before LLM runs', async () => {
     const refund = vi.fn();
     const release = vi.fn();
+    const generatorSpy = vi.fn();
     const budget = {
       take: vi.fn(() => ({ allowed: true as const, refund, release })),
     } as unknown as DraftBudget;
     const reader = {
       planHrVyOpsDispatch: vi.fn(async () => {
-        throw new Error('should not call LLM when pre-check throws DomainError');
+        await metered('hr.vy_ops_dispatch', async () => {
+          generatorSpy();
+          return { usage: { inputTokens: 1, outputTokens: 1 } };
+        });
+        return {
+          ai: 'used' as const,
+          plan: {
+            kind: 'attendance_approval_triage_pack' as const,
+            month: null,
+            horizonDays: 30,
+            journeyFilter: 'all' as const,
+            rationale: 'Matched attendance triage',
+          },
+          fallback: false,
+          tainted: true,
+        };
       }),
     };
     const meter: AiMeter = {
@@ -130,6 +203,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       record: vi.fn(async () => undefined),
       release: vi.fn(async () => undefined),
     };
+    // Call 1: initial readiness ok. Call 2: guardAiMeter.isStopped() throws DomainError before admit().
     const query = vi
       .fn()
       .mockResolvedValueOnce(readinessOk)
@@ -150,31 +224,40 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    expect(reader.planHrVyOpsDispatch).not.toHaveBeenCalled();
-    expect(refund).toHaveBeenCalledTimes(1);
+    expect(generatorSpy).not.toHaveBeenCalled();
+    expect(meter.admit).not.toHaveBeenCalled();
+    // Both guardAiMeter.onAdmitRejected and the RPC catch block call refund() (idempotent on real DraftBudget).
+    expect(refund).toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('does not refund DraftBudget ticket when DomainError is thrown after planning completes', async () => {
+  it('does not refund DraftBudget ticket when DomainError is thrown in post-LLM readiness check', async () => {
     const refund = vi.fn();
     const release = vi.fn();
+    const generatorSpy = vi.fn();
     const budget = {
       take: vi.fn(() => ({ allowed: true as const, refund, release })),
     } as unknown as DraftBudget;
     const reader = {
-      planHrVyOpsDispatch: vi.fn(async () => ({
-        ai: 'used' as const,
-        plan: {
-          kind: 'attendance_approval_triage_pack' as const,
-          month: null,
-          horizonDays: 30,
-          journeyFilter: 'all' as const,
-          rationale: 'Matched attendance triage',
-        },
-        fallback: false,
-        tainted: false,
-      })),
+      planHrVyOpsDispatch: vi.fn(async () => {
+        await metered('hr.vy_ops_dispatch', async () => {
+          generatorSpy();
+          return { usage: { inputTokens: 1, outputTokens: 1 } };
+        });
+        return {
+          ai: 'used' as const,
+          plan: {
+            kind: 'attendance_approval_triage_pack' as const,
+            month: null,
+            horizonDays: 30,
+            journeyFilter: 'all' as const,
+            rationale: 'Matched attendance triage',
+          },
+          fallback: false,
+          tainted: true,
+        };
+      }),
     };
     const meter: AiMeter = {
       admit: vi.fn(async () => 'res-1'),
@@ -204,7 +287,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    expect(reader.planHrVyOpsDispatch).toHaveBeenCalledTimes(1);
+    expect(generatorSpy).toHaveBeenCalledTimes(1);
     expect(refund).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();

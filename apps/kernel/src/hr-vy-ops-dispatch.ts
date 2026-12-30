@@ -93,6 +93,7 @@ export async function runHrVyOpsDispatchRpc(
     throw new DomainError('MODULE_OFF', 404, readiness.actionHintVi);
   }
 
+  const isFreeText = !input.kind;
   let selectedKind = input.kind ?? null;
   let selectedMonth = input.month ?? defaultMonth;
   let selectedHorizon = input.horizonDays ?? 30;
@@ -245,6 +246,9 @@ export async function runHrVyOpsDispatchRpc(
     tainted = planned.tainted;
   }
 
+  // Free-text prompts are always marked taintedAiInput: true so AI-used vs fallback retries
+  // hash identically in Runtime.execute() and never fail with IDEMPOTENCY_MISMATCH (422).
+  const commandTainted = isFreeText ? true : tainted;
   const result = await runtime.execute<HrVyOpsDispatchResult>(
     HR_VY_OPS_DISPATCH_COMMAND,
     {
@@ -257,7 +261,7 @@ export async function runHrVyOpsDispatchRpc(
       language,
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       ...(input.expectedOwnerUserId !== undefined ? { expectedOwnerUserId: input.expectedOwnerUserId } : {}),
-      taintedAiInput: tainted,
+      taintedAiInput: commandTainted,
     },
     input.idempotencyKey ? { ...ctx, idempotencyKey: input.idempotencyKey } : ctx,
   );
@@ -267,6 +271,6 @@ export async function runHrVyOpsDispatchRpc(
     rationale,
     ai: aiState,
     fallback,
-    tainted: result.tainted || tainted,
+    tainted: result.tainted || commandTainted,
   };
 }
