@@ -37,6 +37,8 @@ export const HTKK_DRAFT_BLOCK_REASONS = [
   'deduction_trade_required',
   'ytd_incomplete',
   'incentive_unconfirmed',
+  'full_year_required',
+  'non_calendar_fiscal_year',
   'amount_overflow',
   'out_of_scope_form',
 ] as const;
@@ -165,6 +167,7 @@ export const zEtaxReceiptMatchPreviewOut = z.object({
   parsedReturnKind: zTaxFilingReturnKind.nullable(),
   expectedAmount: z.string().nullable(),
   parsedAmount: z.string().nullable(),
+  parsedCurrency: z.string().nullable(),
   amountDelta: z.string().nullable(),
   receiptNumber: z.string().nullable(),
   paymentDate: zIsoDateContract.nullable(),

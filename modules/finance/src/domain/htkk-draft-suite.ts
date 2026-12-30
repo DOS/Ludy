@@ -11,6 +11,7 @@ import {
   HTKK_DRAFT_BANNER_VI,
   HTKK_DRAFT_EXCLUDED_FORMS,
   HTKK_DRAFT_SUPPORTED_FORMS,
+  normalizeTaxCode,
   type FinanceCitEstimate,
   type HouseholdCnkd,
   type HtkkDraftBlockReason,
@@ -30,7 +31,6 @@ export const HTKK_DRAFT_XML_CONTENT_TYPE = 'application/xml; charset=utf-8' as c
 export const HTKK_DRAFT_COMMENT_BANNER =
   'BAN NHAP (DRAFT) - KHONG NOP TRUC TIEP LEN CONG THUE / eTax. CAN KE TOAN RA SOAT VA KY SO.';
 
-const TAX_CODE_RE = /^(\d{10}(-\d{3})?|\d{12})$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const WHOLE_DONG_RE = /^\d{1,14}$/;
 const CIT_PROVISIONAL_MIN_RATIO = '0.80';
@@ -85,9 +85,8 @@ function normalizeToken(text: string | null | undefined): string {
   return (text ?? '').replace(/\s+/g, ' ').trim();
 }
 
-function isValidTaxCode(value: string | null | undefined): value is string {
-  if (!value) return false;
-  return TAX_CODE_RE.test(value.trim());
+function normalizeValidTaxCode(value: string | null | undefined): string | null {
+  return normalizeTaxCode(value);
 }
 
 function roundWholeDong(value: DecimalValue): DecimalValue {
@@ -364,7 +363,8 @@ export function buildHtkkDraft01Cnkd(
     });
   }
 
-  if (!isValidTaxCode(taxCode)) {
+  const normalizedTaxCode = normalizeValidTaxCode(taxCode);
+  if (!normalizedTaxCode) {
     return emptyDraftResult({
       formCode: '01/CNKD',
       status: 'blocked',
@@ -483,7 +483,7 @@ export function buildHtkkDraft01Cnkd(
       fromMonth,
       toMonth,
       today: options.today,
-      taxCode,
+      taxCode: normalizedTaxCode,
       taxpayerName,
       taxpayerAddress: options.address,
       mainChildren: [
@@ -502,9 +502,9 @@ export function buildHtkkDraft01Cnkd(
       autoFiled: false,
       periodLabel,
       fiscalYear: sheet.period.year,
-      taxCode,
+      taxCode: normalizedTaxCode,
       taxpayerName,
-      fileName: buildHtkkDraftFileName('01/CNKD', taxCode, periodLabel),
+      fileName: buildHtkkDraftFileName('01/CNKD', normalizedTaxCode, periodLabel),
       contentType: HTKK_DRAFT_XML_CONTENT_TYPE,
       xmlContent,
       xmlSha256: sha256Hex(xmlContent),
@@ -559,6 +559,8 @@ export interface HtkkDraft03TndnOptions {
   today: string;
   adjustments?: HtkkDraft03TndnAdjustments | undefined;
   form01TndnMemo?: HtkkDraftForm01TndnMemo | null | undefined;
+  // Computed by sumProvisionalCitPayments3334 (Decree 91/2022 cutoff + year attribution).
+  provisionalCitPaid3334?: string | undefined;
 }
 
 /**
@@ -600,7 +602,36 @@ export function buildHtkkDraft03Tndn(
     });
   }
 
-  if (!isValidTaxCode(taxCode)) {
+  if (!estimate.calendarYear) {
+    return emptyDraftResult({
+      formCode: '03/TNDN',
+      status: 'blocked',
+      periodLabel,
+      fiscalYear: estimate.year,
+      taxCode,
+      taxpayerName,
+      blockReason: 'non_calendar_fiscal_year',
+      warnings,
+      form01TndnMemo: memo,
+    });
+  }
+
+  if (!estimate.quarter.endsWith('-Q4') || !estimate.quarterEnded) {
+    return emptyDraftResult({
+      formCode: '03/TNDN',
+      status: 'blocked',
+      periodLabel,
+      fiscalYear: estimate.year,
+      taxCode,
+      taxpayerName,
+      blockReason: 'full_year_required',
+      warnings,
+      form01TndnMemo: memo,
+    });
+  }
+
+  const normalizedTaxCode = normalizeValidTaxCode(taxCode);
+  if (!normalizedTaxCode) {
     return emptyDraftResult({
       formCode: '03/TNDN',
       status: 'blocked',
@@ -680,7 +711,12 @@ export function buildHtkkDraft03Tndn(
     const ctG1 =
       adj.provisionalCitPaid !== undefined
         ? parseOptionalWholeDong('provisionalCitPaid', adj.provisionalCitPaid)
-        : Decimal.max(money(0), roundWholeDong(money(estimate.booked.debit)));
+        : options.provisionalCitPaid3334 !== undefined
+          ? Decimal.max(money(0), roundWholeDong(money(options.provisionalCitPaid3334)))
+          : Decimal.max(money(0), roundWholeDong(money(estimate.booked.debit)));
+    if (adj.provisionalCitPaid === undefined && options.provisionalCitPaid3334 === undefined) {
+      warnings.push('provisional_cit_paid_uses_raw_3334_debit');
+    }
     const ctG = ctE.minus(ctG1);
     const taxPayable = Decimal.max(money(0), ctG);
 
@@ -717,6 +753,9 @@ export function buildHtkkDraft03Tndn(
       if (memo.missingSellerInfoCount > 0) {
         warnings.push('form_01_tndn_missing_seller_info');
       }
+      if (memo.truncated) {
+        warnings.push('form_01_tndn_truncated_partial_total');
+      }
     }
     if (ctHShortfall.gt(0)) {
       warnings.push('decree_91_80pct_provisional_shortfall');
@@ -746,7 +785,7 @@ export function buildHtkkDraft03Tndn(
       fromMonth: '',
       toMonth: '',
       today: options.today,
-      taxCode,
+      taxCode: normalizedTaxCode,
       taxpayerName,
       taxpayerAddress: taxpayer.address,
       mainChildren: [
@@ -766,9 +805,9 @@ export function buildHtkkDraft03Tndn(
       autoFiled: false,
       periodLabel,
       fiscalYear: estimate.year,
-      taxCode,
+      taxCode: normalizedTaxCode,
       taxpayerName,
-      fileName: buildHtkkDraftFileName('03/TNDN', taxCode, periodLabel),
+      fileName: buildHtkkDraftFileName('03/TNDN', normalizedTaxCode, periodLabel),
       contentType: HTKK_DRAFT_XML_CONTENT_TYPE,
       xmlContent,
       xmlSha256: sha256Hex(xmlContent),

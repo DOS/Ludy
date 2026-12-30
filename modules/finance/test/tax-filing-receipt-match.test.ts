@@ -152,4 +152,101 @@ describe('eTax email receipt match preview (#13900)', () => {
     });
     expect(unrelated.matchStatus).toBe('no_data');
   });
+
+  it('handles encoded < rejection text, CDATA rejections, KCN addresses, and comment-prefixed DOCTYPE', () => {
+    const encodedTagSmuggle = `
+      <TBaoThueDTu>
+        <maTBao>TB01/AC</maTBao>
+        <chiTietLoi>So tien &lt; 0, khong chap nhan</chiTietLoi>
+        <ghiChu>ok &gt; 0</ghiChu>
+      </TBaoThueDTu>`;
+    const smuggled = parseEtaxNoticeTextOrXml(encodedTagSmuggle, { filename: 'n.xml' });
+    expect(smuggled.noticeKind).toBe('rejected');
+
+    const cdataReject = `
+      <TBaoThueDTu>
+        <maTBao>TB01/AC</maTBao>
+        <tenTBao>Thông báo thuế điện tử</tenTBao>
+        <ketQua><![CDATA[Không chấp nhận hồ sơ do sai chữ ký]]></ketQua>
+      </TBaoThueDTu>`;
+    expect(parseEtaxNoticeTextOrXml(cdataReject, { filename: 'c.xml' }).noticeKind).toBe('rejected');
+
+    const industrialParkAccepted = `
+      Thông báo chấp nhận hồ sơ khai thuế TB01/AC
+      Địa chỉ: Lô B2 KCN Tân Bình, TP.HCM
+      Số thông báo: TB-2026-4321
+      Mã số thuế: 0312345678
+      Kỳ tính thuế: 09/2026`;
+    const okPark = parseEtaxNoticeTextOrXml(industrialParkAccepted);
+    expect(okPark.noticeKind).toBe('ac_accepted');
+    expect(okPark.receiptNumber).toBe('TB-2026-4321');
+    expect(okPark.taxpayerTaxCode).toBe('0312345678');
+    expect(okPark.taxPeriod).toBe('2026-09');
+
+    const commentDtd = `<!-- leading comment --><!DOCTYPE foo []><TBaoThueDTu><maTBao>TB01</maTBao></TBaoThueDTu>`;
+    expect(parseEtaxNoticeTextOrXml(commentDtd).xxeBlocked).toBe(true);
+  });
+
+  it('supports 12-digit personal tax codes, checks multi-item GNT line filtering, and blocks non-VND amount match', () => {
+    const personalNotice = `
+      Thông báo chấp nhận hồ sơ khai thuế TB01/AC
+      MST: 079123456789
+      Kỳ tính thuế: Q3/2026
+      Tờ khai 01/CNKD`;
+    const personal = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '079123456789',
+      expectedPeriod: '2026-Q3',
+      expectedReturnKind: 'vat_01_cnkd',
+      rawText: personalNotice,
+      existingReceipts: [],
+    });
+    expect(personal.checks.taxCode).toBe('match');
+    expect(personal.matchStatus).toBe('matched');
+
+    const multiGnt = `<?xml version="1.0" encoding="UTF-8"?>
+      <GiayNopTien>
+        <soChungTu>GNT-MULTI-1</soChungTu>
+        <ngayNop>15/10/2026</ngayNop>
+        <mst>0312345678</mst>
+        <tongTien>10000000</tongTien>
+        <CTietNopTien><tieuMuc>1052</tieuMuc><kyThue>2026</kyThue><soTien>6000000</soTien></CTietNopTien>
+        <CTietNopTien><tieuMuc>1701</tieuMuc><kyThue>09/2026</kyThue><soTien>4000000</soTien></CTietNopTien>
+      </GiayNopTien>`;
+    const citPart = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '0312345678',
+      expectedPeriod: '2026',
+      expectedReturnKind: 'cit_03_tndn',
+      expectedAmount: '6000000',
+      rawText: multiGnt,
+      filename: 'multi.xml',
+      existingReceipts: [],
+    });
+    expect(citPart.parsedAmount).toBe('6000000');
+    expect(citPart.checks.amount).toBe('match');
+
+    const usdGnt = `<?xml version="1.0" encoding="UTF-8"?>
+      <GiayNopTien>
+        <soChungTu>GNT-USD-1</soChungTu>
+        <ngayNop>15/10/2026</ngayNop>
+        <mst>0312345678</mst>
+        <loaiTien>USD</loaiTien>
+        <kyThue>09/2026</kyThue>
+        <tongTien>1000</tongTien>
+        <CTietNopTien><tieuMuc>1701</tieuMuc><soTien>1000</soTien></CTietNopTien>
+      </GiayNopTien>`;
+    const nonVnd = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '0312345678',
+      expectedPeriod: '2026-09',
+      expectedReturnKind: 'vat_01_gtgt',
+      expectedAmount: '1000',
+      rawText: usdGnt,
+      filename: 'usd.xml',
+      existingReceipts: [],
+    });
+    expect(nonVnd.parsedCurrency).toBe('USD');
+    expect(nonVnd.checks.amount).toBe('mismatch');
+  });
 });

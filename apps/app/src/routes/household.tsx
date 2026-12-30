@@ -1622,9 +1622,11 @@ export function CnkdReturn({ entityId, trades, income = false, initialCadence = 
           )}
           {!held && <p className="mt-3 text-xs text-muted-foreground">{t('cnkdExemptNote')}</p>}
           <HtkkXmlDraftCard
+            key={`${entityId}:${periodSlug}`}
             form="01/CNKD"
             legalEntityId={entityId}
             cnkdInput={valid && !badDeduction ? worksheetInput : undefined}
+            disabled={held || periodOpen}
             defaultPeriod={periodSlug}
             defaultExpectedAmount={data.due ?? undefined}
           />

@@ -64,19 +64,13 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
     const owner = await identity('owner');
     const created = await createOrg(rt, asUser(owner), `Công ty HTKK ${randomUUID().slice(0, 6)}`);
     const { orgId } = created;
+    await rt.execute('kernel.org.set_tax_code', { taxCode }, { actor: asUser(owner), orgId });
     const entity = await admin(async (c) => {
       const r = await c.query<{ id: string }>(
         'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
         [orgId],
       );
-      const id = r.rows[0]?.id as string;
-      await c.query('UPDATE ludy_kernel.legal_entity SET tax_code = $1 WHERE org_id = $2 AND id = $3', [
-        taxCode,
-        orgId,
-        id,
-      ]);
-      await c.query('UPDATE ludy_kernel.tenant SET tax_code = $1 WHERE org_id = $2', [taxCode, orgId]);
-      return id;
+      return r.rows[0]?.id as string;
     });
     return { orgId, owner, entity };
   }
@@ -275,5 +269,23 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
         { actor: asUser(orgB.owner), orgId: orgB.orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
+
+    // Non-default legal entity without its own tax_code MUST NOT inherit the org's tax_code or address.
+    const secondaryEntity = await admin(async (c) => {
+      const r = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, tax_code, is_default)
+         VALUES ($1, 'Công ty Phụ Chưa Có MST', 'company', NULL, FALSE)
+         RETURNING id`,
+        [orgA.orgId],
+      );
+      return r.rows[0]!.id;
+    });
+    const tpSecondary = await rt.query<EntityTaxpayerInfo>(
+      'finance.tax.entity_taxpayer',
+      { legalEntityId: secondaryEntity },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(tpSecondary.taxCode).toBeNull();
+    expect(tpSecondary.address).toBeNull();
   });
 });

@@ -5,7 +5,7 @@
 // - 05/QTT-TNCN HTKK XML is explicitly out of scope (#2535/#2536).
 // - Zero GDT passwords/CAPTCHA (ADR-0036 O3); zero email-source weakening (#8257 upload-only).
 // - Zero "Hoi Ly" UI; 44px minimum tap targets; zero horizontal overflow at 375px.
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import type {
   EtaxReceiptMatchPreviewOut,
@@ -25,6 +25,64 @@ import { useFormat } from '../../i18n/provider.tsx';
 import { client, errorMessage } from '../../lib/api.ts';
 import { ErrorText } from '../ui.tsx';
 
+const INTL_BOTH_RE = /^[1-9]\d{0,2}(?:,\d{3})+\.\d{1,2}$/;
+const VN_BOTH_RE = /^[1-9]\d{0,2}(?:\.\d{3})+,\d{1,2}$/;
+const DOT_GROUPED_RE = /^[1-9]\d{0,2}(?:\.\d{3})+$/;
+const COMMA_GROUPED_RE = /^[1-9]\d{0,2}(?:,\d{3})+$/;
+const DOT_DECIMAL_RE = /^\d{1,16}\.\d{1,2}$/;
+const COMMA_DECIMAL_RE = /^\d{1,16},\d{1,2}$/;
+const PLAIN_INT_RE = /^\d{1,16}$/;
+
+/**
+ * Parses an optional expected monetary amount string into a canonical decimal string
+ * while preserving fractional digits (never strips decimal points).
+ * Returns '' when empty, null when invalid.
+ */
+export function parseExpectedDecimalInput(raw: string): string | '' | null {
+  const compact = raw.trim().replace(/[\s\u00a0\u202f]+/g, '');
+  if (compact === '') return '';
+  if (compact.startsWith('-') || compact.length > 32) return null;
+
+  const hasDot = compact.includes('.');
+  const hasComma = compact.includes(',');
+
+  if (hasDot && hasComma) {
+    const lastDot = compact.lastIndexOf('.');
+    const lastComma = compact.lastIndexOf(',');
+    if (lastDot > lastComma && INTL_BOTH_RE.test(compact)) return compact.replace(/,/g, '');
+    if (lastComma > lastDot && VN_BOTH_RE.test(compact)) return compact.replace(/\./g, '').replace(',', '.');
+    return null;
+  }
+  if (hasDot) {
+    if (DOT_GROUPED_RE.test(compact)) return compact.replace(/\./g, '');
+    if (DOT_DECIMAL_RE.test(compact)) return compact;
+    return null;
+  }
+  if (hasComma) {
+    if (COMMA_GROUPED_RE.test(compact)) return compact.replace(/,/g, '');
+    if (COMMA_DECIMAL_RE.test(compact)) return compact.replace(',', '.');
+    return null;
+  }
+  return PLAIN_INT_RE.test(compact) ? compact : null;
+}
+
+const KNOWN_WARNING_CODES = new Set([
+  'unconfirmed_rates_or_form',
+  'no_activity_in_period',
+  'income_method_provisional_pit_held',
+  'platform_withheld_revenue_memo_only',
+  'decree_398_pit_cut_filed_separately',
+  'cit_adjustments_require_accountant_review',
+  'non_calendar_fiscal_year',
+  'period_not_ended',
+  'ctC12_requires_human_confirmation',
+  'form_01_tndn_attached_as_memo_only',
+  'form_01_tndn_missing_seller_info',
+  'form_01_tndn_truncated_partial_total',
+  'decree_91_80pct_provisional_shortfall',
+  'provisional_cit_paid_uses_raw_3334_debit',
+]);
+
 export interface HtkkXmlDraftResultViewProps {
   result: HtkkDraftXmlOut;
   onDownload?: (() => void) | undefined;
@@ -33,6 +91,9 @@ export interface HtkkXmlDraftResultViewProps {
 export function HtkkXmlDraftResultView({ result, onDownload }: HtkkXmlDraftResultViewProps) {
   const t = useTranslations('htkkDraftSuite');
   const f = useFormat();
+
+  const renderWarning = (code: string) =>
+    KNOWN_WARNING_CODES.has(code) ? t(`warnings.${code}` as Parameters<typeof t>[0]) : code;
 
   if (result.status === 'no_data') {
     return (
@@ -103,7 +164,7 @@ export function HtkkXmlDraftResultView({ result, onDownload }: HtkkXmlDraftResul
 
       {result.form01TndnMemo && result.form01TndnMemo.rowCount > 0 && (
         <p className="text-xs text-muted-foreground" data-testid="htkk-draft-01tndn-memo">
-          {t('form01TndnMemo', {
+          {t(result.form01TndnMemo.truncated ? 'form01TndnMemoTruncated' : 'form01TndnMemo', {
             count: String(result.form01TndnMemo.rowCount),
             total: f.money(result.form01TndnMemo.totalAmount, 'VND'),
           })}
@@ -114,7 +175,7 @@ export function HtkkXmlDraftResultView({ result, onDownload }: HtkkXmlDraftResul
         <ul className="list-disc space-y-0.5 pl-4 text-xs text-warning" data-testid="htkk-draft-warnings">
           {result.warnings.map((w) => (
             <li key={w} className="break-words">
-              {w}
+              {renderWarning(w)}
             </li>
           ))}
         </ul>
@@ -135,6 +196,8 @@ export function EtaxMatchPreviewResultView({ preview }: { preview: EtaxReceiptMa
         : preview.matchStatus === 'duplicate' || preview.matchStatus === 'partial_match'
           ? 'warning'
           : 'secondary';
+
+  const displayCurrency = preview.parsedCurrency || 'VND';
 
   return (
     <div className="mt-3 space-y-2.5 rounded-lg border border-border bg-muted/30 p-3" data-testid="etax-match-result">
@@ -174,7 +237,7 @@ export function EtaxMatchPreviewResultView({ preview }: { preview: EtaxReceiptMa
         <div>
           <dt className="text-muted-foreground">{t('fields.amount')}</dt>
           <dd className="mt-0.5 font-mono text-foreground tabular-nums">
-            {preview.parsedAmount ? f.money(preview.parsedAmount, 'VND') : '-'} ({t(`checks.${preview.checks.amount}`)})
+            {preview.parsedAmount ? f.money(preview.parsedAmount, displayCurrency) : '-'} ({t(`checks.${preview.checks.amount}`)})
           </dd>
         </div>
         {preview.amountDelta !== null && (
@@ -213,8 +276,10 @@ export interface HtkkXmlDraftCardProps {
   legalEntityId?: string | undefined;
   cnkdInput?: HtkkDraftCnkdAsk | undefined;
   citQuarter?: string | undefined;
+  disabled?: boolean | undefined;
   defaultPeriod?: string | undefined;
   defaultExpectedAmount?: string | undefined;
+  defaultMatchOpen?: boolean | undefined;
 }
 
 export function HtkkXmlDraftCard({
@@ -222,14 +287,25 @@ export function HtkkXmlDraftCard({
   legalEntityId,
   cnkdInput,
   citQuarter,
+  disabled = false,
   defaultPeriod,
   defaultExpectedAmount,
+  defaultMatchOpen = false,
 }: HtkkXmlDraftCardProps) {
   const t = useTranslations('htkkDraftSuite');
   const rawTextId = useId();
   const subjectId = useId();
   const periodId = useId();
   const amountId = useId();
+
+  const genSeqRef = useRef(0);
+  const matchSeqRef = useRef(0);
+  const inputSignature = JSON.stringify({
+    form,
+    legalEntityId: legalEntityId ?? null,
+    cnkdInput: cnkdInput ?? null,
+    citQuarter: citQuarter ?? null,
+  });
 
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -243,10 +319,33 @@ export function HtkkXmlDraftCard({
   const [matchError, setMatchError] = useState<string | null>(null);
   const [preview, setPreview] = useState<EtaxReceiptMatchPreviewOut | null>(null);
 
-  const canGenerate = form === '01/CNKD' ? Boolean(cnkdInput) : Boolean(citQuarter);
+  // Clear stale draft XML and invalidate in-flight requests whenever entity, period, or split inputs change.
+  useEffect(() => {
+    genSeqRef.current += 1;
+    matchSeqRef.current += 1;
+    setDraft(null);
+    setGenError(null);
+    setGenerating(false);
+    setPreview(null);
+    setMatchError(null);
+    setMatching(false);
+  }, [inputSignature]);
+
+  useEffect(() => {
+    setExpectedPeriod(defaultPeriod ?? '');
+  }, [defaultPeriod]);
+
+  useEffect(() => {
+    setExpectedAmount(defaultExpectedAmount ?? '');
+  }, [defaultExpectedAmount]);
+
+  const parsedExpectedAmount = parseExpectedDecimalInput(expectedAmount);
+  const expectedAmountInvalid = parsedExpectedAmount === null;
+  const canGenerate = !disabled && (form === '01/CNKD' ? Boolean(cnkdInput) : Boolean(citQuarter));
 
   const handleGenerate = async () => {
     if (!canGenerate || generating) return;
+    const seq = ++genSeqRef.current;
     setGenerating(true);
     setGenError(null);
     try {
@@ -257,11 +356,11 @@ export function HtkkXmlDraftCard({
               quarter: citQuarter!,
               ...(legalEntityId ? { legalEntityId } : {}),
             });
-      setDraft(out);
+      if (seq === genSeqRef.current) setDraft(out);
     } catch (err) {
-      setGenError(errorMessage(err));
+      if (seq === genSeqRef.current) setGenError(errorMessage(err));
     } finally {
-      setGenerating(false);
+      if (seq === genSeqRef.current) setGenerating(false);
     }
   };
 
@@ -278,23 +377,27 @@ export function HtkkXmlDraftCard({
 
   const handleMatch = async () => {
     if (matching) return;
+    if (parsedExpectedAmount === null) {
+      setMatchError(t('etaxMatch.invalidAmount'));
+      return;
+    }
+    const seq = ++matchSeqRef.current;
     setMatching(true);
     setMatchError(null);
     try {
-      const cleanAmount = expectedAmount.trim().replace(/[.,\s]/g, '');
       const out = await client.financeHtkkDraft.matchEtaxReceipt({
         rawText,
         ...(legalEntityId ? { legalEntityId } : {}),
         ...(subject.trim() ? { subject: subject.trim() } : {}),
         ...(expectedPeriod.trim() ? { expectedPeriod: expectedPeriod.trim() } : {}),
         expectedReturnKind: form === '01/CNKD' ? 'vat_01_cnkd' : 'cit_03_tndn',
-        ...(cleanAmount && /^\d+$/.test(cleanAmount) ? { expectedAmount: cleanAmount } : {}),
+        ...(parsedExpectedAmount !== '' ? { expectedAmount: parsedExpectedAmount } : {}),
       });
-      setPreview(out);
+      if (seq === matchSeqRef.current) setPreview(out);
     } catch (err) {
-      setMatchError(errorMessage(err));
+      if (seq === matchSeqRef.current) setMatchError(errorMessage(err));
     } finally {
-      setMatching(false);
+      if (seq === matchSeqRef.current) setMatching(false);
     }
   };
 
@@ -338,6 +441,7 @@ export function HtkkXmlDraftCard({
       <DisclosureCard
         title={t('etaxMatch.title')}
         summary={t('etaxMatch.summary')}
+        defaultOpen={defaultMatchOpen}
         data-testid="etax-match-disclosure"
       >
         <div className="min-w-0 space-y-3">
@@ -375,13 +479,18 @@ export function HtkkXmlDraftCard({
               <Input
                 id={amountId}
                 className="min-h-11 w-full min-w-0 font-mono"
-                inputMode="numeric"
+                inputMode="decimal"
+                aria-invalid={expectedAmountInvalid}
                 value={expectedAmount}
-                onChange={(e) => setExpectedAmount(e.target.value)}
+                onChange={(e) => {
+                  setExpectedAmount(e.target.value);
+                  setMatchError(null);
+                }}
                 data-testid="etax-match-amount-input"
               />
             </div>
           </div>
+          {expectedAmountInvalid && <ErrorText>{t('etaxMatch.invalidAmount')}</ErrorText>}
           <div className="min-w-0 space-y-1">
             <Label htmlFor={rawTextId} className="text-xs">
               {t('etaxMatch.rawTextLabel')}
@@ -403,7 +512,7 @@ export function HtkkXmlDraftCard({
               size="sm"
               className="h-auto min-h-11 max-w-full whitespace-normal py-2"
               loading={matching}
-              disabled={matching}
+              disabled={matching || expectedAmountInvalid}
               onClick={() => void handleMatch()}
               data-testid="etax-match-preview-btn"
             >

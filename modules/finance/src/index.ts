@@ -667,6 +667,7 @@ export * from './domain/tax-filing-receipt.ts';
 export * from './domain/htkk-draft-suite.ts';
 export {
   evaluateEtaxReceiptMatch,
+  financeTaxCitProvisionalPaid,
   financeTaxEntityTaxpayer,
   parseEtaxNoticeTextOrXml,
   taxFilingReceiptMatchPreview,

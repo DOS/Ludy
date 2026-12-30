@@ -785,11 +785,15 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
               <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />
             )}
             <HtkkXmlDraftCard
+              key={`${legalEntityId ?? ''}:${quarter}`}
               form="03/TNDN"
               legalEntityId={legalEntityId}
               citQuarter={quarter}
+              disabled={!data.calendarYear || !data.quarterEnded || !quarter.endsWith('-Q4')}
               defaultPeriod={String(data.year)}
-              defaultExpectedAmount={data.estimateYtd}
+              defaultExpectedAmount={
+                data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty ? data.toBook : ''
+              }
             />
           </div>
         )}

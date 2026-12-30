@@ -13,7 +13,7 @@ vi.mock('../src/lib/api.ts', () => ({
   errorMessage: String,
 }));
 
-const { HtkkXmlDraftCard, HtkkXmlDraftResultView, EtaxMatchPreviewResultView } = await import(
+const { HtkkXmlDraftCard, HtkkXmlDraftResultView, EtaxMatchPreviewResultView, parseExpectedDecimalInput } = await import(
   '../src/components/finance/htkk-xml-draft-card.tsx'
 );
 
@@ -28,7 +28,11 @@ describe('HtkkXmlDraftCard (#13900)', () => {
   it('renders BAN NHAP notice, 05/QTT-TNCN out-of-scope note, 44px tap targets, and zero Hoi Ly UI', () => {
     const htmlVi = wrap(
       'vi',
-      <HtkkXmlDraftCard form="01/CNKD" cnkdInput={{ legalEntityId: '00000000-0000-4000-8000-000000000001', year: 2026, quarter: 3 }} />,
+      <HtkkXmlDraftCard
+        form="01/CNKD"
+        defaultMatchOpen
+        cnkdInput={{ legalEntityId: '00000000-0000-4000-8000-000000000001', year: 2026, quarter: 3 }}
+      />,
     );
     expect(htmlVi).toContain('BẢN NHÁP');
     expect(htmlVi).toContain('05/QTT-TNCN');
@@ -40,12 +44,23 @@ describe('HtkkXmlDraftCard (#13900)', () => {
 
     const htmlEn = wrap(
       'en',
-      <HtkkXmlDraftCard form="03/TNDN" citQuarter="2026-Q4" />,
+      <HtkkXmlDraftCard form="03/TNDN" defaultMatchOpen citQuarter="2026-Q4" />,
     );
     expect(htmlEn).toContain('DRAFT (BAN NHAP)');
     expect(htmlEn).toContain('05/QTT-TNCN');
     expect(htmlEn).toContain('upload-only');
     expect(htmlEn).not.toMatch(/Ask\s+Ly/i);
+  });
+
+  it('preserves decimal fractions and rejects invalid expectedAmount input', () => {
+    expect(parseExpectedDecimalInput('')).toBe('');
+    expect(parseExpectedDecimalInput('12500000.50')).toBe('12500000.50');
+    expect(parseExpectedDecimalInput('12500000,5')).toBe('12500000.5');
+    expect(parseExpectedDecimalInput('12.500.000')).toBe('12500000');
+    expect(parseExpectedDecimalInput('12,500,000.50')).toBe('12500000.50');
+    expect(parseExpectedDecimalInput('12.500.000,50')).toBe('12500000.50');
+    expect(parseExpectedDecimalInput('abc')).toBeNull();
+    expect(parseExpectedDecimalInput('-500')).toBeNull();
   });
 
   it('renders honest no_data, blocked, and draft result views', () => {
@@ -132,6 +147,7 @@ describe('HtkkXmlDraftCard (#13900)', () => {
       parsedReturnKind: 'cit_03_tndn',
       expectedAmount: '1000000',
       parsedAmount: null,
+      parsedCurrency: null,
       amountDelta: null,
       receiptNumber: 'TB-1',
       paymentDate: '2026-10-15',

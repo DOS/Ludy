@@ -14119,7 +14119,8 @@ export function createRpcHandler(
     financeHtkkDraft: {
       cnkd: os.financeHtkkDraft.cnkd.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
-          const sheet = await runtime.query<HouseholdCnkd>('finance.household.cnkd', input, { actor, orgId });
+          // Enforce cnkdPeriodEnded server-side just like the Excel export path (forExport: true).
+          const sheet = await runtime.query<HouseholdCnkd>('finance.household.cnkd', { ...input, forExport: true }, { actor, orgId });
           return buildHtkkDraft01Cnkd(sheet, { today: vietnamToday() });
         }),
       ),
@@ -14140,6 +14141,14 @@ export function createRpcHandler(
             { from: estimate.from, to: estimate.to, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
             { actor, orgId },
           );
+          const provisional =
+            estimate.calendarYear && estimate.quarter.endsWith('-Q4') && estimate.quarterEnded && !estimate.empty
+              ? await runtime.query<{ paid: string }>(
+                  'finance.tax.cit_provisional_paid',
+                  { year: estimate.year, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+                  { actor, orgId },
+                )
+              : null;
           return buildHtkkDraft03Tndn(
             estimate,
             { name: taxpayer.name, taxCode: taxpayer.taxCode, address: taxpayer.address },
@@ -14156,6 +14165,7 @@ export function createRpcHandler(
                 incentiveHumanConfirmed: input.incentiveHumanConfirmed,
                 provisionalCitPaid: input.provisionalCitPaid,
               },
+              provisionalCitPaid3334: provisional?.paid,
               form01TndnMemo: {
                 rowCount: form01.rowCount,
                 totalAmount: form01.totalAmount,

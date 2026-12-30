@@ -40,7 +40,7 @@ const baseCnkd = (over: Partial<HouseholdCnkd> = {}): HouseholdCnkd => ({
     crossed: true,
     deductionTrade: 'goods',
     deductionAllocation: [{ trade: 'goods', amount: '1000000000' }],
-    deductionMode: 'optimal',
+    deductionMode: 'default',
     deductionNeeded: false,
     deductionShort: false,
     payable: {
@@ -295,5 +295,42 @@ describe('buildHtkkDraft03Tndn', () => {
     expect(out.status).toBe('blocked');
     expect(out.blockReason).toBe('amount_overflow');
     expect(out.xmlContent).toBeNull();
+  });
+
+  it('requires completed Q4 calendar year for 03/TNDN annual draft XML', () => {
+    const q3 = buildHtkkDraft03Tndn(
+      baseCitEstimate({ quarter: '2026-Q3', to: '2026-09-30', quarterEnded: true }),
+      { name: 'Công ty A', taxCode: '0312345678' },
+      { today: '2026-10-15' },
+    );
+    expect(q3.status).toBe('blocked');
+    expect(q3.blockReason).toBe('full_year_required');
+    expect(q3.xmlContent).toBeNull();
+
+    const nonCalendar = buildHtkkDraft03Tndn(
+      baseCitEstimate({ calendarYear: false }),
+      { name: 'Công ty B', taxCode: '0312345678' },
+      { today: '2027-01-10' },
+    );
+    expect(nonCalendar.status).toBe('blocked');
+    expect(nonCalendar.blockReason).toBe('non_calendar_fiscal_year');
+    expect(nonCalendar.xmlContent).toBeNull();
+  });
+
+  it('uses provisionalCitPaid3334 override and warns when Form 01/TNDN memo is truncated', () => {
+    const out = buildHtkkDraft03Tndn(
+      baseCitEstimate(),
+      { name: 'Công ty C', taxCode: '0312345678' },
+      {
+        today: '2027-01-31',
+        provisionalCitPaid3334: '70000000',
+        form01TndnMemo: { rowCount: 500, totalAmount: '90000000', missingSellerInfoCount: 0, truncated: true },
+      },
+    );
+    expect(out.status).toBe('draft');
+    expect(out.indicators.ctG1).toBe('70000000');
+    expect(out.indicators.ctG).toBe('15000000');
+    expect(out.warnings).toContain('form_01_tndn_truncated_partial_total');
+    expect(out.warnings).not.toContain('provisional_cit_paid_uses_raw_3334_debit');
   });
 });

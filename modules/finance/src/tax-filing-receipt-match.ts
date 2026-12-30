@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Read-only eTax email receipt & GNT match preview (Wave 39-4b, #13900):
 // - Reuses deterministic gnt-receipt-parser.ts for GNT XML/PDF text extraction.
-// - Safely classifies GDT eTax TB01 / TB01/AC / rejection notices with strict XXE rejection and
-//   negative-notice priority (never misclassifies "khong chap nhan" / "tu choi" as accepted).
+// - Safely classifies GDT eTax TB01 / TB01/AC / rejection notices with strict XXE rejection,
+//   linear-time markup/comment stripping, CDATA rejection scanning, and negative-notice priority
+//   (never misclassifies "khong chap nhan" / "tu choi" as accepted).
 // - Strictly preserves #8257 upload-only tax_filing_receipt enforcement: never writes to DB, never
 //   mutates or expands TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES, never ingests email attachments.
 // - Zero stored GDT credentials or CAPTCHA handling (ADR-0036 O3).
+import { sql } from 'kysely';
 import { z } from 'zod';
-import type { MemberRole } from '@ludy/db';
+import type { LegalEntityKind, MemberRole } from '@ludy/db';
 import {
   isCalendarDate,
+  normalizeTaxCode,
   zEtaxReceiptMatchPreviewAsk,
   zId,
   type EtaxMatchCheckValue,
@@ -20,6 +23,7 @@ import {
 } from '@ludy/kernel-contract';
 import { defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { prefixConditionSql } from './account-prefix-sql.ts';
 import {
   normalizeGntTaxPeriod,
   parseGntDate,
@@ -29,8 +33,10 @@ import {
 } from './domain/gnt-receipt-parser.ts';
 import {
   TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES,
+  TAX_FILING_RECEIPT_MAX_BYTES,
   type TaxFilingReturnKind,
 } from './domain/tax-filing-receipt.ts';
+import { provisionalCitPaymentCutoff, sumProvisionalCitPayments3334 } from './domain/tax-risk-audit.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -45,6 +51,14 @@ function foldAscii(input: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function foldAsciiLines(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase();
 }
 
 function decodeNumericXmlEntities(input: string): string {
@@ -70,24 +84,95 @@ function decodeNumericXmlEntities(input: string): string {
 }
 
 /**
- * Strips HTML/XML comments and tags in linear time (ReDoS-safe) for plain-text inspection.
+ * Strips XML/HTML comments in linear time (ReDoS-safe).
  */
-function stripMarkupLinear(input: string): string {
+function stripCommentsLinear(input: string): string {
+  let out = '';
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    const start = input.indexOf('<!--', i);
+    if (start === -1) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, start) + ' ';
+    const end = input.indexOf('-->', start + 4);
+    if (end === -1) break;
+    i = end + 3;
+  }
+  return out;
+}
+
+/**
+ * Strips leading BOM, whitespace, and XML comments linearly to detect XML declarations / DOCTYPE safely.
+ */
+function stripLeadingComments(input: string): string {
+  let i = input.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const len = input.length;
+  while (i < len) {
+    while (i < len && /\s/.test(input[i] ?? '')) i += 1;
+    if (input.startsWith('<!--', i)) {
+      const end = input.indexOf('-->', i + 4);
+      if (end === -1) return '';
+      i = end + 3;
+      continue;
+    }
+    break;
+  }
+  return input.slice(i);
+}
+
+/**
+ * Strips XML/HTML comments and tags in linear time (ReDoS-safe) while preserving CDATA text content.
+ * Call decodeNumericXmlEntities AFTER this function so encoded `<`/`>` cannot erase rejection wording.
+ * When `isXml` is false, an unclosed `<` is emitted verbatim instead of truncating trailing text.
+ */
+function stripMarkupLinear(input: string, isXml: boolean): string {
   let out = '';
   let i = 0;
   const len = input.length;
   while (i < len) {
     if (input.startsWith('<!--', i)) {
       const end = input.indexOf('-->', i + 4);
-      i = end === -1 ? len : end + 3;
+      if (end === -1) {
+        if (!isXml) {
+          out += input.slice(i);
+        }
+        break;
+      }
       out += ' ';
+      i = end + 3;
+      continue;
+    }
+    if (input.startsWith('<![CDATA[', i)) {
+      const end = input.indexOf(']]>', i + 9);
+      if (end === -1) {
+        out += input.slice(i + 9);
+        break;
+      }
+      out += ' ' + input.slice(i + 9, end) + ' ';
+      i = end + 3;
       continue;
     }
     if (input[i] === '<') {
       const close = input.indexOf('>', i + 1);
-      if (close === -1) break;
-      i = close + 1;
+      if (close === -1) {
+        if (!isXml) {
+          out += '<';
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      const next = input[i + 1] ?? '';
+      if (!isXml && !/[A-Za-z/?!]/.test(next)) {
+        out += '<';
+        i += 1;
+        continue;
+      }
       out += ' ';
+      i = close + 1;
       continue;
     }
     out += input[i];
@@ -96,38 +181,45 @@ function stripMarkupLinear(input: string): string {
   return out;
 }
 
-function normalizeTaxCode(raw: string | null | undefined): string | null {
-  if (!raw) return null;
-  const cleaned = raw.trim().replace(/\s+/g, '');
-  const match = /^(\d{10})(?:-?(\d{3}))?$/.exec(cleaned);
-  if (!match?.[1]) return null;
-  return match[2] ? `${match[1]}-${match[2]}` : match[1];
-}
-
 function canonicalTaxCode(raw: string | null | undefined): string | null {
   const norm = normalizeTaxCode(raw);
   return norm ? norm.replace(/-/g, '') : null;
 }
 
-function extractXmlTagSimple(xml: string, tagNames: readonly string[]): string | null {
-  const withoutComments = xml.replace(/<!--[\s\S]*?-->/g, '');
+/**
+ * Extracts ALL occurrences of the given tag names from comment-stripped XML (supports CDATA and numeric entities).
+ */
+function extractAllXmlTagValues(commentFreeXml: string, tagNames: readonly string[]): string[] {
+  const results: string[] = [];
   for (const tag of tagNames) {
     const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const cdataRe = new RegExp(
       `<(?:[A-Za-z0-9_]+:)?${escaped}(?:\\s[^>]*)?>\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*</(?:[A-Za-z0-9_]+:)?${escaped}>`,
-      'i',
+      'gi',
     );
-    const cdataMatch = cdataRe.exec(withoutComments);
-    if (cdataMatch?.[1]?.trim()) return cdataMatch[1].trim().slice(0, 500);
+    let m: RegExpExecArray | null;
+    while ((m = cdataRe.exec(commentFreeXml)) !== null) {
+      const val = m[1]?.trim();
+      if (val) results.push(val.slice(0, 500));
+      if (results.length >= 40) return results;
+    }
 
     const textRe = new RegExp(
       `<(?:[A-Za-z0-9_]+:)?${escaped}(?:\\s[^>]*)?>([^<]+)</(?:[A-Za-z0-9_]+:)?${escaped}>`,
-      'i',
+      'gi',
     );
-    const textMatch = textRe.exec(withoutComments);
-    if (textMatch?.[1]?.trim()) return decodeNumericXmlEntities(textMatch[1].trim()).slice(0, 500);
+    while ((m = textRe.exec(commentFreeXml)) !== null) {
+      const val = m[1]?.trim();
+      if (val) results.push(decodeNumericXmlEntities(val).slice(0, 500));
+      if (results.length >= 40) return results;
+    }
   }
-  return null;
+  return results;
+}
+
+function extractFirstXmlTag(commentFreeXml: string, tagNames: readonly string[]): string | null {
+  const vals = extractAllXmlTagValues(commentFreeXml, tagNames);
+  return vals[0] ?? null;
 }
 
 const ETAX_RETURN_KIND_ALIASES: ReadonlyArray<readonly [RegExp, TaxFilingReturnKind]> = [
@@ -159,9 +251,18 @@ function normalizeNoticeNumber(raw: string | null | undefined): string | null {
   return null;
 }
 
+// Note: "kcn" is intentionally excluded from free-text checks because it commonly means "Khu cong nghiep" (Industrial Park).
 function isNegativeNoticeText(folded: string): boolean {
-  return /(?:^|[^a-z0-9])(?:(?:khong|chua)[-_\s]+(?:duoc[-_\s]+)?chap[-_\s]+nhan|tu[-_\s]+choi|khong[-_\s]+tiep[-_\s]+nhan|khong[-_\s]+hop[-_\s]+le|kcn|rejected|not[-_\s]+accepted|refused|denied)(?=$|[^a-z0-9])/.test(
+  return /(?:^|[^a-z0-9])(?:(?:khong|chua)[-_\s]+(?:duoc[-_\s]+)?chap[-_\s]+nhan|tu[-_\s]+choi|khong[-_\s]+tiep[-_\s]+nhan|khong[-_\s]+hop[-_\s]+le|rejected|not[-_\s]+accepted|refused|denied)(?=$|[^a-z0-9])/.test(
     folded,
+  );
+}
+
+function isNegativeNoticeCode(foldedCode: string): boolean {
+  return (
+    foldedCode === 'kcn' ||
+    /(?:^|[^a-z0-9])kcn(?=$|[^a-z0-9])/.test(foldedCode) ||
+    isNegativeNoticeText(foldedCode)
   );
 }
 
@@ -182,7 +283,11 @@ export interface EtaxNoticeClassification {
  */
 export function parseEtaxNoticeTextOrXml(
   rawText: string,
-  metadata?: { readonly filename?: string | undefined; readonly subject?: string | undefined; readonly format?: 'auto' | 'xml' | 'text' | undefined },
+  metadata?: {
+    readonly filename?: string | undefined;
+    readonly subject?: string | undefined;
+    readonly format?: 'auto' | 'xml' | 'text' | undefined;
+  },
 ): EtaxNoticeClassification {
   const bounded = rawText.length > MAX_ETAX_PREVIEW_CHARS ? rawText.slice(0, MAX_ETAX_PREVIEW_CHARS) : rawText;
   const warnings: string[] = [];
@@ -190,10 +295,13 @@ export function parseEtaxNoticeTextOrXml(
     warnings.push(`Input truncated to ${MAX_ETAX_PREVIEW_CHARS} characters for preview safety.`);
   }
 
+  const leadingStripped = stripLeadingComments(bounded);
   const looksLikeXml =
     metadata?.format === 'xml' ||
     Boolean(metadata?.filename?.toLowerCase().endsWith('.xml')) ||
-    /^\s*(?:<\?xml\b|<(?:[A-Za-z0-9_]+:)?(?:tbaothuedtu|hsotbao|tbao|giaynoptien|gnt|hsothuedtu)\b)/i.test(bounded);
+    /^(?:<\?xml\b|<!\s*(?:DOCTYPE|ENTITY)\b|<(?:[A-Za-z0-9_]+:)?(?:tbaothuedtu|hsotbao|tbao|giaynoptien|gnt|hsothuedtu)\b)/i.test(
+      leadingStripped,
+    );
 
   if ((looksLikeXml && FORBIDDEN_DTD_RE.test(bounded)) || /<!\s*ENTITY\b/i.test(bounded)) {
     return {
@@ -208,19 +316,31 @@ export function parseEtaxNoticeTextOrXml(
     };
   }
 
-  const plainBody = stripMarkupLinear(decodeNumericXmlEntities(bounded));
+  const commentFree = stripCommentsLinear(bounded);
+  // Strip markup BEFORE decoding numeric XML entities so encoded `<`/`>` cannot erase rejection text.
+  const plainBody = decodeNumericXmlEntities(stripMarkupLinear(commentFree, looksLikeXml));
   const combinedMeta = `${metadata?.filename ?? ''} ${metadata?.subject ?? ''}`;
   const folded = foldAscii(`${combinedMeta} ${plainBody}`);
+  const foldedLines = foldAsciiLines(`${metadata?.subject ?? ''}\n${plainBody}`);
 
-  const xmlNoticeCode = looksLikeXml ? extractXmlTagSimple(bounded, ['maTBao', 'loaiTBao']) : null;
-  const xmlNoticeDesc = looksLikeXml
-    ? extractXmlTagSimple(bounded, ['tenTBao', 'moTaTBao', 'moTa', 'noiDung', 'trangThai', 'ketQua', 'lyDo'])
-    : null;
-  const foldedNoticeCode = xmlNoticeCode ? foldAscii(decodeNumericXmlEntities(xmlNoticeCode)) : '';
-  const foldedNoticeDesc = xmlNoticeDesc ? foldAscii(decodeNumericXmlEntities(xmlNoticeDesc)) : '';
+  const xmlNoticeCodes = looksLikeXml ? extractAllXmlTagValues(commentFree, ['maTBao', 'loaiTBao']) : [];
+  const xmlNoticeDescs = looksLikeXml
+    ? extractAllXmlTagValues(commentFree, [
+        'tenTBao',
+        'moTaTBao',
+        'moTa',
+        'noiDung',
+        'trangThai',
+        'ketQua',
+        'lyDo',
+        'chiTietLoi',
+      ])
+    : [];
+  const foldedNoticeCodes = xmlNoticeCodes.map((v) => foldAscii(decodeNumericXmlEntities(v)));
+  const foldedNoticeDescs = xmlNoticeDescs.map((v) => foldAscii(decodeNumericXmlEntities(v)));
 
   const isEtaxNotice =
-    /<(?:[A-Za-z0-9_]+:)?(?:tbaothuedtu|hsotbao|tbao)\b/i.test(bounded) ||
+    /<(?:[A-Za-z0-9_]+:)?(?:tbaothuedtu|hsotbao|tbao)\b/i.test(commentFree) ||
     /\btb01\s*\/\s*ac\b|\btb[-_]ac\b|\btb01\s*\/\s*tb-tdt\b|\btb01\b/.test(folded) ||
     folded.includes('thong bao tiep nhan ho so') ||
     folded.includes('thong bao chap nhan ho so') ||
@@ -243,19 +363,17 @@ export function parseEtaxNoticeTextOrXml(
     };
   }
 
-  // Negative notices MUST be checked before positive acceptance/receipt checks.
+  // Negative notices MUST be checked across ALL code/description/CDATA fields BEFORE positive acceptance checks.
   let noticeKind: EtaxNoticeKind = 'unknown';
   if (
-    isNegativeNoticeText(foldedNoticeCode) ||
-    isNegativeNoticeText(foldedNoticeDesc) ||
+    foldedNoticeCodes.some(isNegativeNoticeCode) ||
+    foldedNoticeDescs.some(isNegativeNoticeText) ||
     isNegativeNoticeText(folded)
   ) {
     noticeKind = 'rejected';
     warnings.push('GDT eTax notice indicates rejection or non-acceptance; do not mark return as accepted.');
   } else if (
-    foldedNoticeCode.includes('tb01/ac') ||
-    foldedNoticeCode === 'ac' ||
-    foldedNoticeCode.includes('chap nhan') ||
+    foldedNoticeCodes.some((c) => c.includes('tb01/ac') || c === 'ac' || c.includes('chap nhan')) ||
     /\btb01\s*\/\s*ac\b|\btb[-_]ac\b/.test(folded) ||
     folded.includes('thong bao chap nhan') ||
     folded.includes('chap nhan ho so') ||
@@ -263,8 +381,7 @@ export function parseEtaxNoticeTextOrXml(
   ) {
     noticeKind = 'ac_accepted';
   } else if (
-    foldedNoticeCode.includes('tb01') ||
-    foldedNoticeCode.includes('tiep nhan') ||
+    foldedNoticeCodes.some((c) => c.includes('tb01') || c.includes('tiep nhan')) ||
     /\btb01\b/.test(folded) ||
     folded.includes('thong bao tiep nhan') ||
     folded.includes('tiep nhan ho so')
@@ -273,31 +390,36 @@ export function parseEtaxNoticeTextOrXml(
   }
 
   const rawReceiptNo = looksLikeXml
-    ? extractXmlTagSimple(bounded, ['soTBao', 'maGiaoDich', 'soThongBao', 'soChungTu'])
+    ? extractFirstXmlTag(commentFree, ['soTBao', 'maGiaoDich', 'soThongBao', 'soChungTu'])
     : null;
   const textReceiptMatch =
     /(?:so\s*(?:thong\s*bao|tb|giao\s*dich)|ma\s*giao\s*dich)\s*[:#-]?\s*([A-Za-z0-9./_-]{4,64})/i.exec(
-      `${metadata?.subject ?? ''}\n${plainBody}`,
+      foldedLines,
     );
-  const receiptNumber = normalizeNoticeNumber(rawReceiptNo ?? textReceiptMatch?.[1]);
+  const receiptNumber = normalizeNoticeNumber(
+    rawReceiptNo ?? (textReceiptMatch?.[1] ? textReceiptMatch[1].toUpperCase() : null),
+  );
 
-  const rawDate = looksLikeXml ? extractXmlTagSimple(bounded, ['ngayTBao', 'ngayTiepNhan', 'ngayChapNhan', 'ngayGui']) : null;
+  const rawDate = looksLikeXml
+    ? extractFirstXmlTag(commentFree, ['ngayTBao', 'ngayTiepNhan', 'ngayChapNhan', 'ngayGui'])
+    : null;
   const textDateMatch =
     /(?:ngay\s*(?:thong\s*bao|tiep\s*nhan|chap\s*nhan|gui))\s*[:#-]?\s*([0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{2,4})/i.exec(
-      plainBody,
+      foldedLines,
     );
   const parsedDate = parseGntDate(rawDate ?? textDateMatch?.[1] ?? '');
   const paymentDate = parsedDate && isCalendarDate(parsedDate) ? parsedDate : null;
 
-  const rawTaxCode = looksLikeXml ? extractXmlTagSimple(bounded, ['mst', 'maSoThue', 'mstNNT']) : null;
-  const textTaxCodeMatch = /(?:ma\s*so\s*thue|\bmst\b)\s*[:#-]?\s*(\d{10}(?:-?\d{3})?)(?!\d)/i.exec(plainBody);
+  const rawTaxCode = looksLikeXml ? extractFirstXmlTag(commentFree, ['mst', 'maSoThue', 'mstNNT']) : null;
+  const textTaxCodeMatch =
+    /(?:ma\s*so\s*thue|\bmst\b)\s*[:#-]?\s*(\d{12}|\d{10}(?:-?\d{3})?)(?!\d)/i.exec(foldedLines);
   const taxpayerTaxCode = normalizeTaxCode(rawTaxCode ?? textTaxCodeMatch?.[1]);
 
-  const rawPeriod = looksLikeXml ? extractXmlTagSimple(bounded, ['kyKKhai', 'kyThue', 'kyTinhThue']) : null;
-  const textPeriodMatch = /(?:ky\s*(?:ke\s*khai|tinh\s*thue|thue))\s*[:#-]?\s*([^\n|;]{2,40})/i.exec(plainBody);
+  const rawPeriod = looksLikeXml ? extractFirstXmlTag(commentFree, ['kyKKhai', 'kyThue', 'kyTinhThue']) : null;
+  const textPeriodMatch = /(?:ky\s*(?:ke\s*khai|tinh\s*thue|thue))\s*[:#-]?\s*([^\n|;]{2,40})/i.exec(foldedLines);
   const taxPeriod = normalizeGntTaxPeriod(rawPeriod ?? textPeriodMatch?.[1] ?? '');
 
-  const rawForm = looksLikeXml ? extractXmlTagSimple(bounded, ['tenTKhai', 'maTKhai']) : null;
+  const rawForm = looksLikeXml ? extractFirstXmlTag(commentFree, ['tenTKhai', 'maTKhai']) : null;
   const returnKind = detectReturnKindFromText(foldAscii(`${rawForm ?? ''} ${combinedMeta} ${plainBody}`));
 
   return {
@@ -332,6 +454,47 @@ export interface EvaluateEtaxReceiptMatchInput {
   existingReceipts: readonly ExistingReceiptSummary[];
 }
 
+function parseCandidate(input: Pick<EvaluateEtaxReceiptMatchInput, 'rawText' | 'subject' | 'filename' | 'format'>): {
+  notice: EtaxNoticeClassification;
+  gnt: GntReceiptParseResult;
+  receiptNumber: string | null;
+} {
+  const boundedText =
+    input.rawText.length > MAX_ETAX_PREVIEW_CHARS ? input.rawText.slice(0, MAX_ETAX_PREVIEW_CHARS) : input.rawText;
+  const notice = parseEtaxNoticeTextOrXml(boundedText, {
+    filename: input.filename,
+    subject: input.subject,
+    format: input.format,
+  });
+
+  const tryXml =
+    input.format === 'xml' ||
+    (input.format !== 'text' &&
+      (Boolean(input.filename?.toLowerCase().endsWith('.xml')) ||
+        stripLeadingComments(boundedText).startsWith('<')));
+
+  let gnt: GntReceiptParseResult;
+  if (notice.xxeBlocked) {
+    gnt = parseGntReceiptPdfText('');
+  } else if (tryXml) {
+    gnt = parseGntReceiptXml(boundedText);
+    // Fallback for pasted HTML email snippets starting with '<' that contain GNT plain text.
+    if (!gnt.recognized && notice.noticeKind === 'unknown' && input.format !== 'xml') {
+      const htmlText = decodeNumericXmlEntities(stripMarkupLinear(stripCommentsLinear(boundedText), false));
+      const textGnt = parseGntReceiptPdfText(htmlText);
+      if (textGnt.recognized) gnt = textGnt;
+    }
+  } else {
+    gnt = parseGntReceiptPdfText(boundedText);
+  }
+
+  return {
+    notice,
+    gnt,
+    receiptNumber: gnt.receiptNumber ?? notice.receiptNumber,
+  };
+}
+
 /**
  * Pure read-only matcher combining gnt-receipt-parser.ts and parseEtaxNoticeTextOrXml().
  * Uses decimal.js exclusively for amount comparison and never weakens #8257 upload-only rules.
@@ -364,6 +527,7 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
       parsedReturnKind: null,
       expectedAmount: input.expectedAmount ?? null,
       parsedAmount: null,
+      parsedCurrency: null,
       amountDelta: null,
       receiptNumber: null,
       paymentDate: null,
@@ -375,11 +539,7 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     };
   }
 
-  const notice = parseEtaxNoticeTextOrXml(boundedText, {
-    filename: input.filename,
-    subject: input.subject,
-    format: input.format,
-  });
+  const { notice, gnt, receiptNumber } = parseCandidate(input);
 
   if (notice.xxeBlocked) {
     return {
@@ -404,6 +564,7 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
       parsedReturnKind: null,
       expectedAmount: input.expectedAmount ?? null,
       parsedAmount: null,
+      parsedCurrency: null,
       amountDelta: null,
       receiptNumber: null,
       paymentDate: null,
@@ -415,24 +576,6 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     };
   }
 
-  const tryXml =
-    input.format === 'xml' ||
-    (input.format !== 'text' &&
-      (Boolean(input.filename?.toLowerCase().endsWith('.xml')) || boundedText.trimStart().startsWith('<')));
-
-  let gnt: GntReceiptParseResult;
-  if (tryXml) {
-    gnt = parseGntReceiptXml(boundedText);
-  } else {
-    gnt = parseGntReceiptPdfText(boundedText);
-  }
-
-  const parsedTaxCode = gnt.taxpayerTaxCode ?? notice.taxpayerTaxCode;
-  const parsedPeriod = gnt.taxPeriod ?? notice.taxPeriod;
-  const parsedReturnKind = gnt.suggestedReturnKind ?? notice.returnKind;
-  const parsedAmount = gnt.amount;
-  const receiptNumber = gnt.receiptNumber ?? notice.receiptNumber;
-  const paymentDate = gnt.paymentDate ?? notice.paymentDate;
   const noticeKind: EtaxNoticeKind =
     notice.noticeKind !== 'unknown'
       ? notice.noticeKind
@@ -440,7 +583,53 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
         ? 'gnt_payment'
         : 'unknown';
 
-  const warnings = [...notice.warnings, ...gnt.warnings].slice(0, 60);
+  const warnings = [...notice.warnings, ...gnt.warnings];
+
+  // For multi-item GNT receipts, avoid pairing the whole-document total with only the first subcode line.
+  const isMultiItemGnt = gnt.items.length > 1;
+  let parsedReturnKind: TaxFilingReturnKind | null = gnt.suggestedReturnKind ?? notice.returnKind;
+  let parsedPeriod: string | null = gnt.taxPeriod ?? notice.taxPeriod;
+  let parsedAmount: string | null = gnt.amount;
+  let parsedCurrency: string | null = gnt.recognized ? gnt.currency : null;
+  let subcode: string | null = gnt.subcode;
+  let taxType: string | null = gnt.taxType;
+
+  if (isMultiItemGnt) {
+    const distinctKinds = new Set(gnt.items.map((it) => it.suggestedReturnKind).filter(Boolean));
+    const distinctPeriods = new Set(gnt.items.map((it) => it.taxPeriod).filter(Boolean));
+    const hasMixedLines = distinctKinds.size > 1 || distinctPeriods.size > 1;
+
+    if (hasMixedLines) {
+      if (input.expectedReturnKind || input.expectedPeriod) {
+        const matchedItems = gnt.items.filter((it) => {
+          const kindOk = !input.expectedReturnKind || it.suggestedReturnKind === input.expectedReturnKind;
+          const periodOk = !input.expectedPeriod || it.taxPeriod === input.expectedPeriod;
+          return kindOk && periodOk;
+        });
+        if (matchedItems.length > 0) {
+          let sumMatched = money(0);
+          for (const it of matchedItems) sumMatched = sumMatched.plus(money(it.amount));
+          parsedAmount = sumMatched.isZero() ? '0' : sumMatched.toFixed();
+          parsedReturnKind = matchedItems[0]?.suggestedReturnKind ?? null;
+          parsedPeriod = matchedItems[0]?.taxPeriod ?? null;
+          subcode = matchedItems[0]?.subcode ?? null;
+          taxType = matchedItems[0]?.taxType ?? null;
+          warnings.push('Multi-item GNT receipt matched by filtered subcode lines; verify allocation manually.');
+        } else {
+          parsedAmount = null;
+          parsedReturnKind = null;
+          parsedPeriod = null;
+          warnings.push('Multi-item GNT receipt has mixed subcodes/periods with no matching line.');
+        }
+      } else {
+        parsedAmount = null;
+        warnings.push('Multi-item GNT receipt has mixed subcodes/periods; specify expected return and period.');
+      }
+    }
+  }
+
+  const parsedTaxCode = gnt.taxpayerTaxCode ?? notice.taxpayerTaxCode;
+  const paymentDate = gnt.paymentDate ?? notice.paymentDate;
 
   if (noticeKind === 'unknown' && !gnt.recognized) {
     return {
@@ -465,18 +654,22 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
       parsedReturnKind,
       expectedAmount: input.expectedAmount ?? null,
       parsedAmount,
+      parsedCurrency,
       amountDelta: null,
       receiptNumber,
       paymentDate,
-      subcode: gnt.subcode,
-      taxType: gnt.taxType,
+      subcode,
+      taxType,
       confidence: 'low',
       existingReceiptIds: [],
-      warnings: warnings.length > 0 ? warnings : ['Could not recognize GDT eTax notice or GNT payment receipt.'],
+      warnings:
+        warnings.length > 0
+          ? warnings.slice(0, 60)
+          : ['Could not recognize GDT eTax notice or GNT payment receipt.'],
     };
   }
 
-  // Tax code check
+  // Tax code check (supports 10, 12, and 13 digits via shared @ludy/kernel-contract normalizeTaxCode).
   let taxCodeCheck: EtaxMatchCheckValue = 'not_applicable';
   const expectedMstCanon = canonicalTaxCode(input.expectedTaxCode);
   const parsedMstCanon = canonicalTaxCode(parsedTaxCode);
@@ -499,12 +692,15 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     else returnKindCheck = input.expectedReturnKind === parsedReturnKind ? 'match' : 'mismatch';
   }
 
-  // Amount check via strict decimal.js (never JS floats)
+  // Amount check via strict decimal.js (only when currency is VND).
   let amountCheck: EtaxMatchCheckValue = 'not_applicable';
   let amountDelta: string | null = null;
   if (input.expectedAmount !== undefined) {
     if (!parsedAmount) {
       amountCheck = 'missing';
+    } else if (parsedCurrency && parsedCurrency.toUpperCase() !== 'VND') {
+      amountCheck = 'mismatch';
+      warnings.push(`Non-VND currency (${parsedCurrency}) cannot be compared directly against VND expected amount.`);
     } else {
       const diff = money(parsedAmount).minus(money(input.expectedAmount));
       amountDelta = diff.isZero() ? '0' : diff.toFixed();
@@ -512,10 +708,12 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     }
   }
 
-  // Duplicate check against already-archived receipts in this org + legal entity
+  // Duplicate check against already-archived valid upload-only receipts for this org + legal entity.
   const duplicateMatches = receiptNumber
     ? input.existingReceipts.filter(
-        (r) => r.receiptNumber !== null && r.receiptNumber.trim().toLowerCase() === receiptNumber.trim().toLowerCase(),
+        (r) =>
+          r.receiptNumber !== null &&
+          r.receiptNumber.trim().toLowerCase() === receiptNumber.trim().toLowerCase(),
       )
     : [];
   const duplicateCheck: 'none' | 'duplicate' | 'not_applicable' = receiptNumber
@@ -524,7 +722,6 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
       : 'none'
     : 'not_applicable';
 
-  // Determine overall match status
   let matchStatus: EtaxReceiptMatchStatus;
   if (noticeKind === 'rejected') {
     matchStatus = 'rejected_notice';
@@ -553,16 +750,17 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
   if (taxCodeCheck === 'mismatch') warnings.push('Parsed taxpayer tax code (MST) does not match this legal entity.');
   if (periodCheck === 'mismatch') warnings.push('Parsed tax period does not match the expected filing period.');
   if (returnKindCheck === 'mismatch') warnings.push('Parsed return kind/subcode does not match the expected return.');
-  if (amountCheck === 'mismatch') warnings.push(`Parsed amount differs from expected amount by ${amountDelta ?? ''}.`);
+  if (amountCheck === 'mismatch' && amountDelta !== null) {
+    warnings.push(`Parsed amount differs from expected amount by ${amountDelta}.`);
+  }
 
-  const confidence: 'high' | 'medium' | 'low' =
-    gnt.recognized
-      ? gnt.confidence
-      : receiptNumber && paymentDate && parsedTaxCode
-        ? 'high'
-        : receiptNumber || paymentDate || parsedPeriod
-          ? 'medium'
-          : 'low';
+  const confidence: 'high' | 'medium' | 'low' = gnt.recognized
+    ? gnt.confidence
+    : receiptNumber && paymentDate && parsedTaxCode
+      ? 'high'
+      : receiptNumber || paymentDate || parsedPeriod
+        ? 'medium'
+        : 'low';
 
   return {
     legalEntityId: input.legalEntityId,
@@ -586,11 +784,12 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     parsedReturnKind,
     expectedAmount: input.expectedAmount ?? null,
     parsedAmount,
+    parsedCurrency,
     amountDelta,
     receiptNumber,
     paymentDate,
-    subcode: gnt.subcode,
-    taxType: gnt.taxType,
+    subcode,
+    taxType,
     confidence,
     existingReceiptIds: duplicateMatches.map((r) => r.id),
     warnings: warnings.slice(0, 60),
@@ -611,13 +810,14 @@ export const taxFilingReceiptMatchPreview = defineQuery<EtaxReceiptMatchPreviewA
 
     const entityRow = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
-      .select(['tax_code'])
+      .select(['tax_code', 'is_default'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', legalEntityId)
       .executeTakeFirstOrThrow();
 
+    // Only fall back to tenant tax_code when the legal entity is the default entity.
     let expectedTaxCode: string | null = entityRow.tax_code ?? null;
-    if (!expectedTaxCode) {
+    if (!expectedTaxCode && entityRow.is_default) {
       const tenantRow = await ctx.trx
         .selectFrom('ludy_kernel.tenant')
         .select(['tax_code'])
@@ -626,19 +826,50 @@ export const taxFilingReceiptMatchPreview = defineQuery<EtaxReceiptMatchPreviewA
       expectedTaxCode = tenantRow?.tax_code ?? null;
     }
 
-    const existingRows = await ctx.trx
-      .selectFrom('ludy_finance.tax_filing_receipt as r')
-      .innerJoin('ludy_kernel.file as f', (join) =>
-        join.onRef('f.org_id', '=', 'r.org_id').onRef('f.id', '=', 'r.file_id'),
-      )
-      .select(['r.id', 'r.receipt_number', 'r.period', 'r.return_kind'])
-      .where('r.org_id', '=', ctx.orgId)
-      .where('r.legal_entity_id', '=', legalEntityId)
-      .where('f.source', 'in', [...TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES])
-      .where('f.original_deleted_at', 'is', null)
-      .orderBy('r.created_at', 'desc')
-      .limit(100)
-      .execute();
+    // Parse candidate receiptNumber first so duplicate lookup filters in SQL before LIMIT (and skips DB query when null).
+    const preParsed = parseCandidate(input);
+    const normalizedReceiptNo = preParsed.receiptNumber?.trim().toLowerCase() ?? null;
+
+    const existingRows =
+      normalizedReceiptNo && !preParsed.notice.xxeBlocked
+        ? await ctx.trx
+            .selectFrom('ludy_finance.tax_filing_receipt as r')
+            .innerJoin('ludy_kernel.file as f', (join) =>
+              join.onRef('f.org_id', '=', 'r.org_id').onRef('f.id', '=', 'r.file_id'),
+            )
+            .select(['r.id', 'r.receipt_number', 'r.period', 'r.return_kind'])
+            .where('r.org_id', '=', ctx.orgId)
+            .where('r.legal_entity_id', '=', legalEntityId)
+            .where('r.receipt_number', 'is not', null)
+            .where(sql<boolean>`lower(pg_catalog.btrim(r.receipt_number)) = ${normalizedReceiptNo}`)
+            .where('f.source', 'in', [...TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES])
+            .where('f.created_by', 'is not', null)
+            .where((eb) => eb('f.created_by', '=', eb.ref('r.recorded_by')))
+            .where('f.original_deleted_at', 'is', null)
+            .where(sql<boolean>`lower(f.sha256) = lower(r.file_sha256)`)
+            .where(sql<boolean>`f.size_bytes > 0 AND f.size_bytes <= ${TAX_FILING_RECEIPT_MAX_BYTES}`)
+            .where((eb) =>
+              eb.or([
+                eb.and([
+                  eb('r.content_type', '=', 'application/pdf'),
+                  eb('f.content_type', '=', 'application/pdf'),
+                ]),
+                eb.and([
+                  eb('r.content_type', 'in', ['application/xml', 'text/xml']),
+                  eb('f.content_type', 'in', ['application/xml', 'text/xml']),
+                ]),
+              ]),
+            )
+            .where((eb) =>
+              eb.or([
+                eb('f.upload_entity_id', 'is', null),
+                eb('f.upload_entity_id', '=', eb.ref('r.legal_entity_id')),
+              ]),
+            )
+            .orderBy('r.created_at', 'desc')
+            .limit(20)
+            .execute()
+        : [];
 
     return evaluateEtaxReceiptMatch({
       legalEntityId,
@@ -662,7 +893,7 @@ export const taxFilingReceiptMatchPreview = defineQuery<EtaxReceiptMatchPreviewA
 
 export interface EntityTaxpayerInfo {
   legalEntityId: string;
-  kind: 'company' | 'household';
+  kind: LegalEntityKind;
   name: string;
   taxCode: string | null;
   address: string | null;
@@ -670,7 +901,7 @@ export interface EntityTaxpayerInfo {
 
 /**
  * Read-only query returning taxpayer metadata scoped to the caller's authorized legal entity
- * for drafting 03/TNDN HTKK XML.
+ * for drafting 03/TNDN HTKK XML. Only falls back to org-level tax_code/address when is_default=true.
  */
 export const financeTaxEntityTaxpayer = defineQuery({
   name: 'finance.tax.entity_taxpayer',
@@ -680,10 +911,21 @@ export const financeTaxEntityTaxpayer = defineQuery({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const entity = await ctx.trx
       .selectFrom('ludy_kernel.legal_entity')
-      .select(['name', 'tax_code', 'kind'])
+      .select(['name', 'tax_code', 'kind', 'is_default'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', legalEntityId)
       .executeTakeFirstOrThrow();
+
+    if (!entity.is_default) {
+      return {
+        legalEntityId,
+        kind: entity.kind,
+        name: entity.name,
+        taxCode: entity.tax_code ?? null,
+        address: null,
+      };
+    }
+
     const tenant = await ctx.trx
       .selectFrom('ludy_kernel.tenant')
       .select(['tax_code', 'address'])
@@ -700,4 +942,65 @@ export const financeTaxEntityTaxpayer = defineQuery({
   },
 });
 
-export const taxFilingReceiptMatchQueries = [taxFilingReceiptMatchPreview, financeTaxEntityTaxpayer] as const;
+/**
+ * Read-only query computing provisional CIT paid on TK 3334 for `year` using the shared
+ * Decree 91/2022 cutoff and tax-year attribution rules (sumProvisionalCitPayments3334).
+ */
+export const financeTaxCitProvisionalPaid = defineQuery({
+  name: 'finance.tax.cit_provisional_paid',
+  input: z.object({
+    legalEntityId: zId.optional(),
+    year: z.number().int().min(2025).max(2100),
+  }),
+  access: ALL,
+  handler: async (
+    ctx: QueryContext,
+    input: { legalEntityId?: string | undefined; year: number },
+  ): Promise<{ legalEntityId: string; year: number; paid: string }> => {
+    const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
+    const yearStart = `${input.year}-01-01`;
+    const periodLastDate = `${input.year}-12-31`;
+    const paymentCutoff = provisionalCitPaymentCutoff(input.year, 12, periodLastDate);
+
+    const rows = await ctx.trx
+      .selectFrom('ludy_finance.journal_line as l')
+      .innerJoin('ludy_finance.journal_entry as e', (join) =>
+        join.onRef('e.org_id', '=', 'l.org_id').onRef('e.id', '=', 'l.entry_id'),
+      )
+      .select([
+        sql<string>`e.entry_date::text`.as('entry_date'),
+        sql<string>`l.debit::text`.as('debit'),
+        sql<string>`COALESCE(e.description, '')`.as('description'),
+      ])
+      .where('l.org_id', '=', ctx.orgId)
+      .where('l.legal_entity_id', '=', legalEntityId)
+      .where(prefixConditionSql(sql.ref('l.account_code'), '3334'))
+      .where('l.debit', '>', '0')
+      .where('e.entry_date', '>=', yearStart)
+      .where('e.entry_date', '<=', paymentCutoff)
+      .where('e.reverses_entry_id', 'is', null)
+      .where(
+        sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`,
+      )
+      .execute();
+
+    const paid = sumProvisionalCitPayments3334({
+      year: input.year,
+      monthNumber: 12,
+      periodLastDate,
+      entries: rows.map((r) => ({
+        entryDate: r.entry_date.slice(0, 10),
+        debit: r.debit,
+        description: r.description,
+      })),
+    });
+
+    return { legalEntityId, year: input.year, paid };
+  },
+});
+
+export const taxFilingReceiptMatchQueries = [
+  taxFilingReceiptMatchPreview,
+  financeTaxEntityTaxpayer,
+  financeTaxCitProvisionalPaid,
+] as const;
