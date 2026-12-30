@@ -61,13 +61,18 @@ describe('message catalogs', () => {
   }, 15_000);
 
   it('has no empty messages, em dashes or en dashes', () => {
+    const dashRe = /[\u2013\u2014]/;
+    const emptyKeys: string[] = [];
+    const dashKeys: string[] = [];
     for (const [locale, catalog] of Object.entries(catalogs)) {
       for (const [key, message] of catalog) {
-        expect(message.trim(), `${locale} ${key}`).not.toBe('');
-        expect(message, `${locale} ${key}`).not.toMatch(/[\u2013\u2014]/);
+        if (message.trim() === '') emptyKeys.push(`${locale} ${key}`);
+        if (dashRe.test(message)) dashKeys.push(`${locale} ${key}`);
       }
     }
-  });
+    expect(emptyKeys).toEqual([]);
+    expect(dashKeys).toEqual([]);
+  }, 15_000);
 
   it('formats plurals in English and keeps Vietnamese uninflected', () => {
     const tEn = createTranslator({ locale: 'en', messages: en });

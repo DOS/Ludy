@@ -109,6 +109,27 @@ const WRONG_LABEL: ReadonlyArray<readonly [text: string, facts: readonly string[
 
 const reply = (text: string, cites: number[]) => JSON.stringify({ sentences: [{ text, cites }] });
 
+const SIZE_SPREAD = 4;
+const SCALING_LIMIT = SIZE_SPREAD ** 1.6;
+const RUNS_PER_SIZE = 3;
+const HANG_GUARD_MS = 60_000;
+
+function scalingRatio(measure: (size: number) => number, base: number): number {
+  measure(Math.max(1, Math.round(base / 4)));
+  const best = (size: number): number => {
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < RUNS_PER_SIZE; run += 1) fastest = Math.min(fastest, measure(size));
+    return fastest;
+  };
+  const attempt = (): number => {
+    const small = best(base);
+    const large = best(SIZE_SPREAD * base);
+    return large / Math.max(small, 1e-3);
+  };
+  const first = attempt();
+  return first < SCALING_LIMIT ? first : Math.min(first, attempt());
+}
+
 describe('the count labels of a brief sentence', () => {
   it('drops a count that the cited fact gives to another label, through the check of the brief', () => {
     for (const [text, facts] of WRONG_LABEL) {
@@ -124,18 +145,62 @@ describe('the count labels of a brief sentence', () => {
     expect(out.dropped).toBe(1);
   });
 
-// Each text is read once, in a scan whose cost grows with its length: a long fact and a long run of counts take well under a second.
+  // Each text is read once, in a scan whose cost grows with its length: compare two sizes 4x apart on the long fact (25k vs 100k repeats) and spoken counts (5k vs 20k repeats) so a quadratic scan fails (~16x) while a linear scan passes (~4x) regardless of CI runner load (#14035, matching the 4x / 9.2x rule of member-vy-boundary.test.ts). The 30-repeat manyCounts clause stays as a functional check under the 60 s hang guard.
   it('stays linear on a fact of 200000 figures and on a clause of many counts', () => {
     const started = performance.now();
-    const fact = `eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng ${'2 '.repeat(100_000)}(in progress; signed: 1 of 2; expires: 2026-12-05)`;
+    const makeFact = (repeats: number) =>
+      `eSign contract for Tiệm Bánh Nắng Mai: Hợp đồng ${'2 '.repeat(repeats)}(in progress; signed: 1 of 2; expires: 2026-12-05)`;
+    const fact = makeFact(100_000);
     // (#11771) The honest count is kept on the typed path, with the party's name as the builder gives it (the 200000-figure title is no typed piece: the builder bounds a title far below that).
     expect(briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [fact], [['Tiệm Bánh Nắng Mai']], ['sign_contract'])).toBe(true);
     expect(briefFiguresPaired('Hợp đồng có 2 người đã ký.', [fact])).toBe(false);
     const manyCounts = `Hợp đồng ${'2 người đã ký '.repeat(30)}.`;
     expect(briefFiguresPaired(manyCounts, [SIGN])).toBe(false);
     // counts in words, 100000 of them: the rewrite is built once
-    const words = spokenCountsAsDigits('cả hai người đã ký '.repeat(20_000));
+    const makeWords = (repeats: number) => 'cả hai người đã ký '.repeat(repeats);
+    const words = spokenCountsAsDigits(makeWords(20_000));
     expect(words.startsWith('cả 2 người đã ký')).toBe(true);
-    expect(performance.now() - started).toBeLessThan(1000);
-  });
+    const factsBySize = new Map<number, string>();
+    const factFor = (n: number) => {
+      let cached = factsBySize.get(n);
+      if (cached === undefined) {
+        cached = makeFact(n);
+        factsBySize.set(n, cached);
+      }
+      return cached;
+    };
+    const factRatio = scalingRatio((n) => {
+      const f = factFor(n);
+      const t0 = performance.now();
+      const ok = briefFiguresPaired('Hợp đồng có 1 trên 2 người đã ký.', [f], [['Tiệm Bánh Nắng Mai']], ['sign_contract']);
+      const bad = briefFiguresPaired('Hợp đồng có 2 người đã ký.', [f]);
+      if (!ok || bad) throw new Error(`unexpected pairing result for size ${n}`);
+      return performance.now() - t0;
+    }, 25_000);
+    expect(
+      factRatio,
+      `briefFiguresPaired on long fact: an input ${SIZE_SPREAD} times as large made the scan this many times slower (linear is about ${SIZE_SPREAD}, quadratic about ${SIZE_SPREAD ** 2}, limit ${SCALING_LIMIT.toFixed(1)})`,
+    ).toBeLessThan(SCALING_LIMIT);
+    const wordsBySize = new Map<number, string>();
+    const wordsFor = (n: number) => {
+      let cached = wordsBySize.get(n);
+      if (cached === undefined) {
+        cached = makeWords(n);
+        wordsBySize.set(n, cached);
+      }
+      return cached;
+    };
+    const wordsRatio = scalingRatio((n) => {
+      const w = wordsFor(n);
+      const t0 = performance.now();
+      const rewritten = spokenCountsAsDigits(w);
+      if (!rewritten.startsWith('cả 2 người đã ký')) throw new Error(`unexpected rewrite result for size ${n}`);
+      return performance.now() - t0;
+    }, 5_000);
+    expect(
+      wordsRatio,
+      `spokenCountsAsDigits: an input ${SIZE_SPREAD} times as large made the scan this many times slower (linear is about ${SIZE_SPREAD}, quadratic about ${SIZE_SPREAD ** 2}, limit ${SCALING_LIMIT.toFixed(1)})`,
+    ).toBeLessThan(SCALING_LIMIT);
+    expect(performance.now() - started, 'total linear scaling runtime').toBeLessThan(HANG_GUARD_MS);
+  }, HANG_GUARD_MS + 30_000);
 });
