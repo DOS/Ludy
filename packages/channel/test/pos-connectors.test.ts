@@ -141,13 +141,15 @@ describe('POS SSRF & URL pinning', () => {
 
 describe('POS lossless JSON money parsing & UTC+7 dates', () => {
   it('preserves integers > Number.MAX_SAFE_INTEGER and high-precision decimals', () => {
-    const raw = '{"total":1,"data":[{"total":9007199254740993,"discount":100000.555,"price":1.5e6}]}';
+    const raw = '{"total":1,"data":[{"total":9007199254740993,"discount":100000.555,"price":1.5e6,"priceCodPayment":9007199254740993,"total_outstanding":9007199254740995}]}';
     const parsed = parsePosResponseJson(raw) as { total: unknown; data: Array<Record<string, unknown>> };
     // Root pagination metadata stays numeric while nested monetary total stays exact string.
     expect(parsed.total).toBe(1);
     expect(parsed.data[0]?.total).toBe('9007199254740993');
     expect(parsed.data[0]?.discount).toBe('100000.555');
     expect(parsed.data[0]?.price).toBe('1500000');
+    expect(parsed.data[0]?.priceCodPayment).toBe('9007199254740993');
+    expect(parsed.data[0]?.total_outstanding).toBe('9007199254740995');
     expect(formatExactDecimal2(parseExactDecimal('9007199254740993', 'total', 'kiotviet'))).toBe('9007199254740993.00');
     expect(formatExactDecimal2(parseExactDecimal('100000.555', 'discount', 'kiotviet'))).toBe('100000.56');
     expect(expandNumericLexeme('1.23e-4')).toBe('0.000123');
@@ -203,7 +205,7 @@ describe('POS connectors runtime guardrails', () => {
     expect(res.skippedOrderCount).toBe(1);
     expect(res.grossRevenue).toBe('9007199254740993.00');
     expect(res.returnsAndDiscounts).toBe('1000.00');
-    expect(res.netRevenue).toBe('9007199254740992.00');
+    expect(res.netRevenue).toBe('9007199254739993.00');
     expect(calls[1]?.url).toContain('pageSize=100');
     expect(calls[1]?.url).toContain('includeInvoiceDelivery=true');
     expect(JSON.stringify(res)).not.toContain('Nguyen Van A');

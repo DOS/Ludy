@@ -966,9 +966,13 @@ const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], 
 
 function toPosDomainError(error: unknown): never {
   if (error instanceof PosConnectorError) {
+    const status =
+      error.status === 400 || error.status === 401 || error.status === 403 || error.status === 404 || error.status === 409 || error.status === 422 || error.status === 429 || error.status === 503
+        ? error.status
+        : 503;
     throw new DomainError(
       error.code,
-      error.status,
+      status,
       POS_ERROR_MESSAGES_VI[error.code] ?? 'Không thể xử lý yêu cầu kết nối POS.',
     );
   }
@@ -15394,7 +15398,7 @@ export function createRpcHandler(
         disconnect: os.marketplace.pos.disconnect.handler(({ context, input }) =>
           inFinance(context, async (orgId, actor) => {
             await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới ngắt được kết nối POS');
-            const rows = await runtime.query<Array<{ id: string }>>('kernel.pos.list', {}, { actor, orgId });
+            const rows = await runtime.query<Array<{ id: string }>>('kernel.pos.list', { connectionId: input.id }, { actor, orgId });
             if (!rows.some((r) => r.id === input.id)) return { removed: false };
             await runtime.execute('kernel.channel.disconnect', { connectionId: input.id }, { actor, orgId });
             return { removed: true };

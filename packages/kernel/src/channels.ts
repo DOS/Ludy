@@ -2144,18 +2144,17 @@ export const channelHubFacebookGrants = defineQuery({
 
 export const posConnectionsList = defineQuery({
   name: 'kernel.pos.list',
-  input: z.strictObject({}),
+  input: z.strictObject({ connectionId: zId.optional() }),
   access: ALL,
-  handler: async (ctx: QueryContext) => {
-    const rows = await ctx.trx
+  handler: async (ctx: QueryContext, input) => {
+    let q = ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'connected_at'])
       .where('org_id', '=', ctx.orgId)
       .where('provider', 'in', ['pos_kiotviet', 'pos_sapo', 'pos_haravan'])
-      .where('status', '<>', 'revoked')
-      .orderBy('connected_at', 'desc')
-      .limit(100)
-      .execute();
+      .where('status', '<>', 'revoked');
+    if (input.connectionId) q = q.where('id', '=', input.connectionId);
+    const rows = await q.orderBy('connected_at', 'desc').limit(100).execute();
     return rows.map((r) => ({
       id: r.id,
       provider: r.provider as 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan',

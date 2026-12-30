@@ -83,10 +83,10 @@ describe('pos-sync kernel orchestration', () => {
         orderCount: 1,
         grossRevenue: '9007199254740993.00',
         returnsAndDiscounts: '1000.00',
-        netRevenue: '9007199254740992.00',
+        netRevenue: '9007199254739993.00',
         platformFees: '2000.00',
         shippingFees: '500.00',
-        netPayout: '9007199254738492.00',
+        netPayout: '9007199254737493.00',
         totalCodAmount: '0.00',
         currencyCode: 'VND',
         sourceDocumentId: 'doc-1',
@@ -100,7 +100,7 @@ describe('pos-sync kernel orchestration', () => {
         settlementDate: '2026-12-30',
         platformWithheldVat: '10000',
         platformWithheldPit: '5000',
-        bankNetReceived: '9007199254723492.00',
+        bankNetReceived: '9007199254722493.00',
       },
     );
 
@@ -112,7 +112,7 @@ describe('pos-sync kernel orchestration', () => {
     expect(preview.requiresHumanApproval).toBe(true);
     expect(preview.doubleTaxWarning).toBe(true);
     expect(preview.falseShortfallSuppressed).toBe(true);
-    expect(preview.netPayout).toBe('9007199254723492');
+    expect(preview.netPayout).toBe('9007199254722493');
     expect(preview.reconciledVariance).toBe('0');
     expect(withholding.regimePeriod).toBe('decree_252');
 
@@ -120,7 +120,7 @@ describe('pos-sync kernel orchestration', () => {
     const totalDebit = preview.draftLines.reduce((acc, l) => acc.plus(money(l.debit)), money('0'));
     const totalCredit = preview.draftLines.reduce((acc, l) => acc.plus(money(l.credit)), money('0'));
     expect(totalDebit.equals(totalCredit)).toBe(true);
-    expect(totalDebit.equals(money('9007199254740992'))).toBe(true);
+    expect(totalDebit.equals(money('9007199254739993'))).toBe(true);
   });
 
   it('runs syncPosConnectionPeriod and testPosConnection end-to-end without auto-posting', async () => {
