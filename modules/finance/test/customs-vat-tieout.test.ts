@@ -6,6 +6,7 @@ import {
   CustomsTieOutError,
   ZERO_CUSTOMS_LEDGER_SNAPSHOT,
   buildCustomsDraftVouchers,
+  classifyCustomsGntReceipt,
   computeCustomsVat01Defaults,
   reconcileCustomsImportVat,
 } from '../src/domain/customs-vat-tieout.ts';
@@ -391,5 +392,116 @@ describe('customs-vat-tieout', () => {
     expect(zCustomsPositiveDecimal.safeParse('0.0005').success).toBe(true);
     expect(zCustomsPositiveDecimal.safeParse('0.0').success).toBe(false);
     expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('rejects contradictory GNT budgetSubCode vs customsTaxKind (Batch 109 P1 #2)', () => {
+    const known = new Set(['10500111222']);
+
+    // Domestic VAT subcode 1701 with import_vat must fail closed instead of inflating paid import VAT.
+    expect(() =>
+      classifyCustomsGntReceipt(gnt({ budgetSubCode: '1701', customsTaxKind: 'import_vat' }), known),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+    expect(() =>
+      classifyCustomsGntReceipt(gnt({ budgetSubCode: '2001', customsTaxKind: 'env_tax' }), known),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+    expect(() =>
+      classifyCustomsGntReceipt(gnt({ budgetSubCode: '1901', customsTaxKind: 'import_vat' }), known),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+    expect(() =>
+      classifyCustomsGntReceipt(gnt({ budgetSubCode: '1702', customsTaxKind: 'import_duty' }), known),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'tt133',
+        declarations: [decl()],
+        gntReceipts: [gnt({ budgetSubCode: '1701', customsTaxKind: 'import_vat' })],
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+
+    expect(() =>
+      computeCustomsVat01Defaults({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        declarations: [decl()],
+        gntReceipts: [gnt({ budgetSubCode: '1701', customsTaxKind: 'import_vat' })],
+      }),
+    ).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }));
+
+    // Valid matching / omitted / unknown subcodes continue to classify cleanly, and domestic_vat excludes safely.
+    expect(classifyCustomsGntReceipt(gnt({ budgetSubCode: '1702', customsTaxKind: 'import_vat' }), known)).toBe('import_vat');
+    expect(classifyCustomsGntReceipt(gnt({ budgetSubCode: undefined, customsTaxKind: 'import_vat' }), known)).toBe('import_vat');
+    expect(classifyCustomsGntReceipt(gnt({ budgetSubCode: '9999', customsTaxKind: 'import_vat' }), known)).toBe('import_vat');
+    expect(classifyCustomsGntReceipt(gnt({ budgetSubCode: '1702', customsTaxKind: 'domestic_vat' }), known)).toBe('domestic_excluded');
+    expect(classifyCustomsGntReceipt(gnt({ budgetSubCode: '1701', customsTaxKind: undefined }), known)).toBe('domestic_excluded');
+  });
+
+  it('deduplicates GNT receipts by canonical 11-digit VNACCS declaration key (Batch 109 P1 #3)', () => {
+    const dupReceipts = [
+      gnt({ id: 'gnt-orig', receiptNo: 'GNT-AMEND-1', budgetSubCode: '1702', declarationNo: '105008887770', amount: '5000000' }),
+      gnt({ id: 'gnt-amend', receiptNo: 'GNT-AMEND-1', budgetSubCode: '1702', declarationNo: '105008887771', amount: '5000000' }),
+    ];
+
+    expect(() =>
+      reconcileCustomsImportVat({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        regime: 'tt133',
+        declarations: [decl({ declarationNo: '105008887770', importVatVnd: '10500000' })],
+        gntReceipts: dupReceipts,
+        ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+        hasLedgerActivity: false,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
+
+    expect(() =>
+      computeCustomsVat01Defaults({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        declarations: [decl({ declarationNo: '105008887770', importVatVnd: '10500000' })],
+        gntReceipts: dupReceipts,
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
+
+    // Blank vs omitted declarationNo also dedupes cleanly.
+    expect(() =>
+      computeCustomsVat01Defaults({
+        orgId: ORG,
+        legalEntityId: LE,
+        period: '2026-09',
+        declarations: [decl({ declarationNo: '105008887770', importVatVnd: '10500000' })],
+        gntReceipts: [
+          gnt({ id: 'gnt-blank-1', receiptNo: 'GNT-UNLINKED', budgetSubCode: '1702', declarationNo: undefined }),
+          gnt({ id: 'gnt-blank-2', receiptNo: 'GNT-UNLINKED', budgetSubCode: '1702', declarationNo: '   ' }),
+        ],
+      }),
+    ).toThrow(expect.objectContaining({ code: 'DUPLICATE_RECORD' }));
+
+    // Same receipt number paying two distinct declarations remains valid.
+    const distinct = reconcileCustomsImportVat({
+      orgId: ORG,
+      legalEntityId: LE,
+      period: '2026-09',
+      regime: 'tt133',
+      declarations: [
+        decl({ id: 'cd-1', declarationNo: '105008887770', importVatVnd: '5000000' }),
+        decl({ id: 'cd-2', declarationNo: '105009998880', importVatVnd: '5000000' }),
+      ],
+      gntReceipts: [
+        gnt({ id: 'gnt-d1', receiptNo: 'GNT-MULTI', budgetSubCode: '1702', declarationNo: '105008887770', amount: '5000000' }),
+        gnt({ id: 'gnt-d2', receiptNo: 'GNT-MULTI', budgetSubCode: '1702', declarationNo: '105009998880', amount: '5000000' }),
+      ],
+      ledger: ZERO_CUSTOMS_LEDGER_SNAPSHOT,
+      hasLedgerActivity: false,
+    });
+    expect(distinct.totals.gntImportVatPaidVnd).toBe('10000000');
   });
 });

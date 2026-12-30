@@ -58,10 +58,12 @@ export interface CustomsVat01AutoDefaults {
   readonly declarationCount: number;
 }
 
-export class CustomsTieOutError extends Error {
-  readonly code: 'UNSUPPORTED_REGIME' | 'TENANT_SCOPE_MISMATCH' | 'DUPLICATE_RECORD';
+export type CustomsTieOutErrorCode = 'UNSUPPORTED_REGIME' | 'TENANT_SCOPE_MISMATCH' | 'DUPLICATE_RECORD' | 'INVALID_INPUT';
 
-  constructor(code: 'UNSUPPORTED_REGIME' | 'TENANT_SCOPE_MISMATCH' | 'DUPLICATE_RECORD', message: string) {
+export class CustomsTieOutError extends Error {
+  readonly code: CustomsTieOutErrorCode;
+
+  constructor(code: CustomsTieOutErrorCode, message: string) {
     super(message);
     this.name = 'CustomsTieOutError';
     this.code = code;
@@ -98,27 +100,51 @@ function assertScope(
 
 export type ClassifiedGntKind = 'import_vat' | 'import_duty' | 'sct' | 'env_tax' | 'domestic_excluded';
 
+function customsGntReceiptKey(receipt: CustomsGntReceipt): string {
+  return JSON.stringify([
+    receipt.receiptNo.trim(),
+    receipt.budgetSubCode?.trim() ?? '',
+    canonicalVnaccsDeclarationKey(receipt.declarationNo ?? ''),
+  ]);
+}
+
 export function classifyCustomsGntReceipt(
   receipt: CustomsGntReceipt,
   knownImportDeclNos: ReadonlySet<string>,
 ): ClassifiedGntKind {
+  const sub = receipt.budgetSubCode?.trim() ?? '';
+  const subcodeKind: ClassifiedGntKind | null = IMPORT_VAT_SUBCODES.has(sub)
+    ? 'import_vat'
+    : IMPORT_DUTY_SUBCODES.has(sub)
+      ? 'import_duty'
+      : IMPORT_SCT_SUBCODES.has(sub)
+        ? 'sct'
+        : IMPORT_ENV_TAX_SUBCODES.has(sub)
+          ? 'env_tax'
+          : DOMESTIC_VAT_SUBCODES.has(sub) || DOMESTIC_ENV_TAX_SUBCODES.has(sub)
+            ? 'domestic_excluded'
+            : null;
+
   if (receipt.customsTaxKind) {
-    if (
+    const declaredKind: ClassifiedGntKind =
       receipt.customsTaxKind === 'import_vat' ||
       receipt.customsTaxKind === 'import_duty' ||
       receipt.customsTaxKind === 'sct' ||
       receipt.customsTaxKind === 'env_tax'
-    ) {
-      return receipt.customsTaxKind;
+        ? receipt.customsTaxKind
+        : 'domestic_excluded';
+    // Refuse contradictory input when an import/customs kind disagrees with an explicit budget subcode
+    // (including domestic-excluded subcodes like 1701 or 2001).
+    if (declaredKind !== 'domestic_excluded' && subcodeKind !== null && subcodeKind !== declaredKind) {
+      throw new CustomsTieOutError(
+        'INVALID_INPUT',
+        `GNT receipt "${receipt.receiptNo}" has contradictory budgetSubCode "${sub}" and customsTaxKind "${receipt.customsTaxKind}".`,
+      );
     }
-    return 'domestic_excluded';
+    return declaredKind;
   }
-  const sub = receipt.budgetSubCode?.trim() ?? '';
-  if (IMPORT_VAT_SUBCODES.has(sub)) return 'import_vat';
-  if (IMPORT_DUTY_SUBCODES.has(sub)) return 'import_duty';
-  if (IMPORT_SCT_SUBCODES.has(sub)) return 'sct';
-  if (IMPORT_ENV_TAX_SUBCODES.has(sub)) return 'env_tax';
-  if (DOMESTIC_VAT_SUBCODES.has(sub) || DOMESTIC_ENV_TAX_SUBCODES.has(sub)) return 'domestic_excluded';
+
+  if (subcodeKind !== null) return subcodeKind;
 
   if (
     receipt.taxType === 'VAT' &&
@@ -221,13 +247,14 @@ export function computeCustomsVat01Defaults(params: {
     const seenReceiptNos = new Set<string>();
     for (const receipt of params.gntReceipts) {
       assertScope(params, receipt, `GNT receipt ${receipt.receiptNo}`);
-      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}:${receipt.declarationNo?.trim() ?? ''}`;
+      const receiptKey = customsGntReceiptKey(receipt);
       if (seenReceiptNos.has(receiptKey)) {
         throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
       }
       seenReceiptNos.add(receiptKey);
+      const kind = classifyCustomsGntReceipt(receipt, knownDeclNos);
       if (receipt.paymentDate < periodInfo.from || receipt.paymentDate > periodInfo.to) continue;
-      if (classifyCustomsGntReceipt(receipt, knownDeclNos) === 'import_vat') {
+      if (kind === 'import_vat') {
         if (receipt.declarationNo) {
           const rKey = canonicalVnaccsDeclarationKey(receipt.declarationNo);
           if (!knownDeclNos.has(rKey)) continue;
@@ -493,7 +520,7 @@ export function reconcileCustomsImportVat(input: {
   if (input.gntReceipts !== undefined) {
     for (const receipt of sortCustomsGntReceipts(input.gntReceipts)) {
       assertScope(input, receipt, `GNT receipt ${receipt.receiptNo}`);
-      const receiptKey = `${receipt.receiptNo.trim()}:${receipt.budgetSubCode?.trim() ?? ''}:${receipt.declarationNo?.trim() ?? ''}`;
+      const receiptKey = customsGntReceiptKey(receipt);
       if (seenReceiptNos.has(receiptKey)) {
         throw new CustomsTieOutError('DUPLICATE_RECORD', `Duplicate GNT receipt "${receipt.receiptNo}" for subcode "${receipt.budgetSubCode ?? ''}"`);
       }

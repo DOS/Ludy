@@ -581,5 +581,128 @@ suite('VNACCS customs & TK 33312 tie-out (#13836)', () => {
     });
     expect(janDay2.status).toBe(200);
     expect(janDay2.body.total).toBe('5500000');
+
+    // 2027-02 (Batch 109 P1 #1): reversing a pre-existing manual Cr 33312 entry AFTER staging
+    // must trigger 409 STALE_CUSTOMS_PROPOSAL at approval time.
+    const febXml = xml.replace('105008887770', '105008887775').replace('2026-09-18', '2027-02-05');
+    const febParsed = await rpc('financeCustoms/parse', token, {
+      period: '2027-02',
+      file: { filename: 'vnaccs-2027-02.xml', contentBase64: Buffer.from(febXml, 'utf8').toString('base64') },
+    });
+    expect(febParsed.status).toBe(200);
+    const febManualDesc = 'Partial manual import VAT accrual 2027-02';
+    const febManualReq = await rpc('inbox/request', token, {
+      command: 'finance.journal_voucher.record',
+      input: {
+        date: '2027-02-10',
+        description: febManualDesc,
+        legalEntityId: febParsed.body.legalEntityId,
+        lines: [
+          { account: '1331', partyId: null, debit: '4000000', credit: '0' },
+          { account: '33312', partyId: null, debit: '0', credit: '4000000' },
+        ],
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(febManualReq.status).toBe(200);
+    expect(
+      (await rpc('inbox/approve', mfaToken, { id: febManualReq.body.proposalId, revision: 1, idempotencyKey: randomUUID() })).status,
+    ).toBe(200);
+    const febManualEntryId = await admin(async (c) => {
+      const r = await c.query(
+        `SELECT id FROM ludy_finance.journal_entry WHERE org_id = $1 AND description = $2 LIMIT 1`,
+        [org.orgId, febManualDesc],
+      );
+      return String(r.rows[0]?.id ?? '');
+    });
+    expect(febManualEntryId).toBeTruthy();
+
+    const febStage = await rpc('financeCustoms/stageProposal', token, {
+      period: '2027-02',
+      draftKind: 'import_vat_accrual',
+      entryDate: '2027-02-28',
+      declarations: febParsed.body.declarations,
+    });
+    expect(febStage.status).toBe(200);
+    expect(febStage.body.total).toBe('6500000');
+
+    const febRevReq = await rpc('inbox/request', token, {
+      command: 'finance.journal.reverse',
+      input: {
+        entryId: febManualEntryId,
+        entryDate: '2027-02-20',
+        reason: 'Reverse partial manual accrual',
+      },
+      idempotencyKey: randomUUID(),
+    });
+    expect(febRevReq.status).toBe(200);
+    expect(
+      (await rpc('inbox/approve', mfaToken, { id: febRevReq.body.proposalId, revision: 1, idempotencyKey: randomUUID() })).status,
+    ).toBe(200);
+
+    const febStaleApprove = await rpc('inbox/approve', mfaToken, {
+      id: febStage.body.proposalId,
+      revision: 1,
+      acceptFailedChecks: false,
+      idempotencyKey: randomUUID(),
+    });
+    expect(febStaleApprove.status).toBe(409);
+    expect(febStaleApprove.body?.code).toBe('STALE_CUSTOMS_PROPOSAL');
+
+    // Batch 109 P1 #2: contradictory domestic budgetSubCode 1701 + customsTaxKind import_vat fails closed (422).
+    const contradictoryRec = await rpc('financeCustoms/reconcile', token, {
+      period: '2027-02',
+      declarations: febParsed.body.declarations,
+      gntReceipts: [
+        {
+          id: 'gnt-bad-kind',
+          orgId: org.orgId,
+          legalEntityId: febParsed.body.legalEntityId,
+          period: '2027-02',
+          receiptNo: 'GNT-DOM-BAD',
+          paymentDate: '2027-02-15',
+          taxType: 'VAT',
+          budgetSubCode: '1701',
+          customsTaxKind: 'import_vat',
+          amount: '5000000',
+        },
+      ],
+    });
+    expect(contradictoryRec.status).toBe(422);
+    expect(contradictoryRec.body?.code).toBe('INVALID_INPUT');
+
+    // Batch 109 P1 #3: duplicate GNT receipt on original vs amended 12-digit declaration key fails closed (409).
+    const dupAmendedGntRec = await rpc('financeCustoms/reconcile', token, {
+      period: '2027-02',
+      declarations: febParsed.body.declarations,
+      gntReceipts: [
+        {
+          id: 'gnt-am-1',
+          orgId: org.orgId,
+          legalEntityId: febParsed.body.legalEntityId,
+          period: '2027-02',
+          receiptNo: 'GNT-AM-DUP',
+          paymentDate: '2027-02-15',
+          taxType: 'VAT',
+          budgetSubCode: '1702',
+          declarationNo: '105008887775',
+          amount: '5000000',
+        },
+        {
+          id: 'gnt-am-2',
+          orgId: org.orgId,
+          legalEntityId: febParsed.body.legalEntityId,
+          period: '2027-02',
+          receiptNo: 'GNT-AM-DUP',
+          paymentDate: '2027-02-15',
+          taxType: 'VAT',
+          budgetSubCode: '1702',
+          declarationNo: '105008887776',
+          amount: '5000000',
+        },
+      ],
+    });
+    expect(dupAmendedGntRec.status).toBe(409);
+    expect(dupAmendedGntRec.body?.code).toBe('DUPLICATE_RECORD');
   });
 });
