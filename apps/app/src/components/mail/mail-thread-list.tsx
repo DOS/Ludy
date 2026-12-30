@@ -727,6 +727,7 @@ export function MailThreadList({
                             event.stopPropagation();
                             onToggleImportant(thread.id, !thread.isImportant);
                           }}
+                          className={thread.isImportant ? 'text-warning' : undefined}
                         >
                           <MailImportantIcon filled={thread.isImportant} className="size-3.5" />
                         </Button>
