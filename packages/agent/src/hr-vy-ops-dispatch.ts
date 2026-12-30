@@ -43,8 +43,13 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'probation_contract_renewal_pack',
   'onboarding_offboarding_gaps_pack',
   'attendance_approval_triage_pack',
+  'bhxh_gl_reconcile_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
+
+function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
+  return kind === 'payroll_close_readiness_pack' || kind === 'bhxh_gl_reconcile_pack';
+}
 
 export const HR_VY_OPS_PLAN_TASK_MAX_CHARS = 600;
 export const HR_VY_OPS_PLAN_RATIONALE_MAX_CHARS = 220;
@@ -65,12 +70,21 @@ const AUTONOMOUS_HR_CLAIM_RE =
 
 const PAYROLL_RE =
   /(?:chot luong|bang luong|ky luong|khoa luong|payroll|payslip|variance|bien dong luong|stage 42|bl-42)/;
+const PAYROLL_CLOSE_EXPLICIT_RE =
+  /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
 const PROBATION_CONTRACT_RE =
   /(?:thu viec|gia han|hop dong|het han|probation|contract renewal|art\.?\s*20|art\.?\s*25|dieu 20|dieu 25|phu luc)/;
 const JOURNEY_RE =
   /(?:onboarding|offboarding|nhan viec|nghi viec|hanh trinh|ban giao|journey|checklist)/;
 const ATTENDANCE_RE =
   /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|approval|duyet don|doi ca|cong tac|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction)/;
+// Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account/reconcile context
+// for bare numeric codes (141/334/338/3335) or bare insurance acronyms so unrelated HR prompts never regress.
+const PIT_ANNUAL_EXCLUDE_RE = /05\/qtt[- ]?tncn/;
+const BHXH_GL_ACCOUNT_CODE_RE =
+  /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
+const BHXH_GL_RECONCILE_RE =
+  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|doi chieu\s+(?:bang\s+)?luong[^.\n]{0,30}(?:so cai|\bgl\b|bhxh|bhyt|bhtn|kpcd|\bc12\b|\b334\b|\b338[2-6x]?\b|\b3335\b|\b141\b)|(?:bhxh|bhyt|bhtn|kpcd)[^.\n]{0,30}(?:doi chieu|reconcil|so cai|\bgl\b)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -256,10 +270,18 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
-  if (PAYROLL_RE.test(text)) matchedTopics.push('payroll_close_readiness_pack');
+  const matchedBhxhGl =
+    !PIT_ANNUAL_EXCLUDE_RE.test(text) &&
+    (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text));
+  // Allow "payroll-to-GL reconcile" and "doi chieu bang luong voi so cai" without colliding with PAYROLL_RE,
+  // while keeping explicit dual-intent requests (e.g. "chot luong va doi chieu BHXH C12") ambiguous.
+  if (PAYROLL_RE.test(text) && (!matchedBhxhGl || PAYROLL_CLOSE_EXPLICIT_RE.test(text))) {
+    matchedTopics.push('payroll_close_readiness_pack');
+  }
   if (PROBATION_CONTRACT_RE.test(text)) matchedTopics.push('probation_contract_renewal_pack');
   if (JOURNEY_RE.test(text)) matchedTopics.push('onboarding_offboarding_gaps_pack');
   if (ATTENDANCE_RE.test(text)) matchedTopics.push('attendance_approval_triage_pack');
+  if (matchedBhxhGl) matchedTopics.push('bhxh_gl_reconcile_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -324,7 +346,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 4 PDPL-safe aggregate packs.
+ * into the 5 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -340,7 +362,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 4 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 5 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -392,6 +414,19 @@ export function deterministicHrVyOpsPlanFallback(
       rationale: isEn
         ? 'Prepare aggregate onboarding and disclosed exit journey gap counts; sensitive and undisclosed exit items stay hidden.'
         : 'Tổng hợp số bước hành trình nhận việc và nghỉ việc đã công bố còn thiếu; ẩn mục nhạy cảm và chưa công bố.',
+    };
+  }
+
+  if (kind === 'bhxh_gl_reconcile_pack') {
+    const month = signals.month ?? facts.defaultMonth;
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare aggregate payroll-to-GL, social insurance reconciliation, and registration readiness counts for ${month}; no salaries or sealed IDs leave Ludy.`
+        : `Tổng hợp đối chiếu lương-sổ cái, quỹ bảo hiểm xã hội và độ sẵn sàng mã số bảo hiểm tháng ${month}; không gửi lương hay mã số niêm phong cho AI.`,
     };
   }
 
@@ -473,7 +508,7 @@ export function validateHrVyOpsDispatchPlanOutput(
     kind: 'ok',
     plan: {
       kind: output.kind,
-      month: output.kind === 'payroll_close_readiness_pack' ? (output.month ?? facts.defaultMonth) : null,
+      month: usesMonthParam(output.kind) ? (output.month ?? facts.defaultMonth) : null,
       horizonDays: output.kind === 'probation_contract_renewal_pack' ? (output.horizonDays ?? 30) : 30,
       journeyFilter: output.kind === 'onboarding_offboarding_gaps_pack' ? (output.journeyFilter ?? 'all') : 'all',
       rationale,
@@ -555,7 +590,7 @@ export async function planHrVyOpsDispatch(
     if (checked.kind === 'ok') {
       // Deterministic checks decide: never allow model output to override the extracted pack or period.
       const expectedKind = signals.matchedTopics[0]!;
-      const expectedMonth = expectedKind === 'payroll_close_readiness_pack' ? (signals.month ?? facts.defaultMonth) : null;
+      const expectedMonth = usesMonthParam(expectedKind) ? (signals.month ?? facts.defaultMonth) : null;
       const expectedHorizon = expectedKind === 'probation_contract_renewal_pack' ? (signals.horizonDays ?? 30) : 30;
       const expectedJourney = expectedKind === 'onboarding_offboarding_gaps_pack' ? signals.journeyFilter : 'all';
       if (

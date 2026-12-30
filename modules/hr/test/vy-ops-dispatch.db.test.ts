@@ -271,4 +271,171 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(result.pack.truncated).toBe(true);
     }
   });
+
+  it('returns PDPL-safe aggregate bhxh_gl_reconcile_pack counts without unsealing insurance numbers (#14019)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-bhxh',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-bhxh',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy BHXH GL Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [orgId, member],
+    );
+
+    const vnToday = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+    const vnMonth = vnToday.slice(0, 7);
+    const empWithIns = randomUUID();
+    const empMissingIns = randomUUID();
+    const empErased = randomUUID();
+    const sealedInsValue = ['ludy', 's1', empWithIns, 'c2VjcmV0X2luc3VyYW5jZV9ub18xNDAxOQ'].join(':');
+    const privateNameWithIns = 'Nguyen Van Bao Hiem 14019';
+    const privateNameMissing = 'Le Thi Thieu Ma 14019';
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, insurance_number_sealed, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'active', NULL, NULL, $5, $6),
+         ($1, $7, $3, $8, 'active', NULL, NULL, NULL, $6),
+         ($1, $9, $3, 'Erased Staff 14019', 'ended', '2015-01-01'::date, now(), NULL, $6)`,
+      [orgId, empWithIns, entityId, privateNameWithIns, sealedInsValue, owner, empMissingIns, privateNameMissing, empErased],
+    );
+
+    const runId = randomUUID();
+    const empId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'indefinite', 'I', 20000000, $6)`,
+      [orgId, empId, entityId, empWithIns, `${vnMonth}-01`, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES ($1, $2, $3, $4, 'draft', 22)`,
+      [orgId, runId, entityId, vnMonth],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
+          gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 'pay', 'calculated',
+          20000000, 2100000, 4300000, 400000, 17900000, 350000, 17550000, 24700000)`,
+      [orgId, randomUUID(), entityId, runId, empWithIns, empId],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, runId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.bhxh_c12_reconcile
+         (org_id, id, legal_entity_id, period_month, payroll_run_id, file_sha256,
+          total_c12_rows, matched_count, base_mismatch_count, missing_on_ludy_count, missing_on_c12_count,
+          c12_total_wage, c12_total_employee_contrib, c12_total_employer_contrib, status, confirmed_at)
+       VALUES
+         ($1, $2, $3, $4, $5, pg_catalog.repeat('a', 64),
+          2, 0, 1, 0, 1,
+          20000000, 2200000, 4400000, 'confirmed', now())`,
+      [orgId, randomUUID(), entityId, vnMonth, runId],
+    );
+
+    // Non-admin member stays blocked with 403.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'bhxh_gl_reconcile_pack', month: vnMonth },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    const result = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'bhxh_gl_reconcile_pack', month: vnMonth, stageTasks: true },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-bhxh-${randomUUID().slice(0, 12)}` },
+    );
+
+    expect(result.kind).toBe('bhxh_gl_reconcile_pack');
+    expect(result.requiresHumanApproval).toBe(true);
+    expect(result.autoApproved).toBe(0);
+    expect(result.autoTerminated).toBe(0);
+    expect(result.outboundSendsCreated).toBe(0);
+    expect(result.stagedTaskIds).toHaveLength(1);
+
+    if (result.pack.kind === 'bhxh_gl_reconcile_pack') {
+      expect(result.pack.month).toBe(vnMonth);
+      expect(result.pack.frozenRunCount).toBe(1);
+      expect(result.pack.glAvailable).toBe(false);
+      expect(result.pack.tk1ts).toEqual({
+        activeEmployeeCount: 2,
+        withInsuranceCount: 1,
+        missingInsuranceCount: 1,
+        erasedCount: 1,
+      });
+      expect(result.pack.c12).toMatchObject({
+        imported: true,
+        status: 'confirmed',
+        missingCount: 1,
+        extraCount: 0,
+        diffCount: 1,
+        c12Total: '6600000',
+        payrollBhxhTotal: '6400000',
+        diffTotal: '200000',
+      });
+      expect(result.pack.pitTieOut.status).toBe('unposted');
+      expect(result.pack.funds.some((f) => f.fund === 'social' && f.status === 'unposted')).toBe(true);
+      expect(result.pack.accounts.some((a) => a.accountCode === '334' && a.status === 'unposted')).toBe(true);
+    }
+
+    // glAvailable is false (finance not installed), so GL/fund/PIT statuses must NOT inflate draftTasks
+    // or claim accounts are unposted in the summary; only C12 (missing 1 + diff 1 = 2) and TK1-TS (1) appear.
+    expect(result.summaryVi).toContain('chưa có sổ cái GL');
+    expect(result.summaryEn).toContain('GL unavailable');
+    expect(result.draftTasks).toMatchObject([
+      { key: 'bhxh.reconcile', priority: 'high', count: 2 },
+      { key: 'bhxh.tk1ts', priority: 'medium', count: 1 },
+    ]);
+
+    const serialized = JSON.stringify(result);
+    for (const secret of [
+      sealedInsValue,
+      privateNameWithIns,
+      privateNameMissing,
+      empWithIns,
+      empMissingIns,
+      empErased,
+      runId,
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    // Staged org-visible task remains strictly generic with zero amounts/counts/PII.
+    const stagedTask = (
+      await adminPool.query<{ title: string; description: string | null }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, result.stagedTaskIds[0]!],
+      )
+    ).rows[0]!;
+    expect(stagedTask.title).not.toMatch(/\d/);
+    expect(stagedTask.description ?? '').not.toMatch(/\d/);
+    expect(JSON.stringify(stagedTask)).not.toContain(sealedInsValue);
+    expect(JSON.stringify(stagedTask)).not.toContain(privateNameWithIns);
+  });
 });

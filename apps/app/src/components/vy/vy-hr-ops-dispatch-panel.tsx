@@ -8,6 +8,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
 import {
   HR_VY_OPS_DISPATCH_KINDS,
+  type HrVyOpsBhxhGlReconcilePack,
   type HrVyOpsDispatchKind,
   type HrVyOpsDispatchResult,
 } from '@ludy/kernel-contract';
@@ -32,7 +33,89 @@ const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
   probation_contract_renewal_pack: '/$slug/hr/employees',
   onboarding_offboarding_gaps_pack: '/$slug/hr/employees',
   attendance_approval_triage_pack: '/$slug/hr/attendance',
+  bhxh_gl_reconcile_pack: '/$slug/hr/payroll',
 };
+
+function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  const mismatchCodes = new Set(pack.accounts.filter((a) => a.status === 'mismatch').map((a) => a.accountCode));
+  const unpostedCodes = new Set(
+    pack.accounts
+      .filter((a) => a.status === 'unposted' && !mismatchCodes.has(a.accountCode))
+      .map((a) => a.accountCode),
+  );
+  const matchedCodes = new Set(
+    pack.accounts
+      .filter((a) => a.status === 'matched' && !mismatchCodes.has(a.accountCode) && !unpostedCodes.has(a.accountCode))
+      .map((a) => a.accountCode),
+  );
+
+  return (
+    <div
+      role="group"
+      aria-label={t('bhxhGl.badgesLabel')}
+      data-testid="vy-hr-ops-bhxh-gl-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      {!pack.glAvailable ? (
+        <Badge variant="warning">{t('bhxhGl.glUnavailable')}</Badge>
+      ) : pack.frozenRunCount === 0 ? (
+        <Badge variant="secondary">{t('bhxhGl.noFrozenRun')}</Badge>
+      ) : (
+        <>
+          <Badge variant="outline" className="tabular-nums">
+            {t('bhxhGl.glBadge', {
+              matched: String(matchedCodes.size),
+              mismatch: String(mismatchCodes.size),
+              unposted: String(unpostedCodes.size),
+            })}
+          </Badge>
+          <Badge
+            variant={
+              pack.pitTieOut.status === 'mismatch'
+                ? 'destructive'
+                : pack.pitTieOut.status === 'unposted'
+                  ? 'warning'
+                  : 'outline'
+            }
+          >
+            {t('bhxhGl.pitBadge', {
+              status: t(`bhxhGl.statuses.${pack.pitTieOut.status}`),
+            })}
+          </Badge>
+          {pack.regime === 'tt133' || pack.regime === 'tt99' ? (
+            <Badge variant="outline" className="tabular-nums">
+              {t('bhxhGl.bhxhBadge', {
+                mismatch: String(pack.funds.filter((f) => f.status === 'mismatch').length),
+                unposted: String(pack.funds.filter((f) => f.status === 'unposted').length),
+              })}
+            </Badge>
+          ) : null}
+        </>
+      )}
+      <Badge variant="outline" className="tabular-nums">
+        {pack.c12.imported
+          ? t('bhxhGl.c12Imported', {
+              missing: String(pack.c12.missingCount),
+              extra: String(pack.c12.extraCount),
+              diff: String(pack.c12.diffCount),
+            })
+          : t('bhxhGl.c12NotImported')}
+      </Badge>
+      <Badge variant="outline" className="tabular-nums">
+        {t('bhxhGl.d02Badge', { total: String(pack.movements.d02Total) })}
+      </Badge>
+      <Badge
+        variant={pack.tk1ts.missingInsuranceCount > 0 ? 'warning' : 'outline'}
+        className="tabular-nums"
+      >
+        {t('bhxhGl.tk1tsBadge', {
+          missing: String(pack.tk1ts.missingInsuranceCount),
+        })}
+      </Badge>
+    </div>
+  );
+}
 
 export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatchPanelProps) {
   const t = useTranslations('vyWorkspace.hrOpsDispatch');
@@ -265,6 +348,10 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
                     </Badge>
                   ))}
                 </div>
+              ) : null}
+
+              {lastResult.pack.kind === 'bhxh_gl_reconcile_pack' ? (
+                <BhxhGlBadges pack={lastResult.pack} />
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (

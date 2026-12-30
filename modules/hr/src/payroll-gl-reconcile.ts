@@ -245,6 +245,29 @@ async function resolveFinanceRegime(
   return { regime: 'tt133', chartVersion: '2026.1', regimeSource: 'fallback_tt133' };
 }
 
+async function queryLedgerPeriodSafely(
+  ctx: CommandContext,
+  period: string,
+  legalEntityId: string,
+): Promise<LedgerReportLite | null> {
+  if (!ctx.installed('finance')) return null;
+  try {
+    const res = await ctx.query<LedgerReportLite>('finance.ledger.period', { period, legalEntityId });
+    return res.status === 'ok' ? res.value : null;
+  } catch (error) {
+    if (
+      error instanceof DomainError &&
+      (error.code === 'MODULE_OFF' ||
+        error.code === 'FINANCE_LEDGER_UNCONFIGURED' ||
+        error.code === 'PERIOD_TOO_LARGE' ||
+        error.code === 'NOT_FOUND')
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export async function computePayrollGlReconcile(
   ctx: CommandContext,
   rawInput: HrPayrollGlReconcileReadInput,
@@ -260,14 +283,12 @@ export async function computePayrollGlReconcile(
   const { regime, chartVersion, regimeSource } = await resolveFinanceRegime(ctx, entity.id, monthEnd(month));
   const map = PAYROLL_POSTING_MAPS[regime];
 
-  // 2. Read GL trial balances for `month` and `quarter` via `finance.ledger.period`.
-  const [monthLedgerRes, quarterLedgerRes] = await Promise.all([
-    ctx.query<LedgerReportLite>('finance.ledger.period', { period: month, legalEntityId: entity.id }),
-    ctx.query<LedgerReportLite>('finance.ledger.period', { period: quarter, legalEntityId: entity.id }),
-  ]);
-  const glAvailable = monthLedgerRes.status === 'ok' && quarterLedgerRes.status === 'ok';
-  const monthTb = indexTrialBalance(monthLedgerRes.status === 'ok' ? monthLedgerRes.value.trialBalance.rows : []);
-  const quarterTb = indexTrialBalance(quarterLedgerRes.status === 'ok' ? quarterLedgerRes.value.trialBalance.rows : []);
+  // 2. Read GL trial balances for `month` and `quarter` via `finance.ledger.period` sequentially on `ctx.trx`.
+  const monthLedger = await queryLedgerPeriodSafely(ctx, month, entity.id);
+  const quarterLedger = monthLedger !== null ? await queryLedgerPeriodSafely(ctx, quarter, entity.id) : null;
+  const glAvailable = monthLedger !== null && quarterLedger !== null;
+  const monthTb = indexTrialBalance(monthLedger?.trialBalance.rows ?? []);
+  const quarterTb = indexTrialBalance(quarterLedger?.trialBalance.rows ?? []);
 
   // 3. Load frozen payroll runs (`approved | paid | closed`) across the quarter (including `month`).
   const quarterRuns = await ctx.trx
