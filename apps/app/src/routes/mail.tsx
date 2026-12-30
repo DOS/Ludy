@@ -3908,6 +3908,7 @@ export function MailPage() {
               }
               const merged = mergeComposerFieldChange(latestDraftRef.current, draft);
               latestDraftRef.current = merged;
+              draftEditsRef.current = recordDraftEdit(draftEditsRef.current, composerSessionIdRef.current);
               saveDraftMutation.mutate({
                 draft: merged,
                 sessionId: composerSessionIdRef.current,
