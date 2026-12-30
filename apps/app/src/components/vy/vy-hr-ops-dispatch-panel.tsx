@@ -66,6 +66,9 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
     readiness.isError || (readiness.data !== undefined && !readiness.data.appEnabled);
 
   const resolveIdempotencyKey = (sig: string): string => {
+    if (pendingKeyRef.current?.sig === sig) {
+      return pendingKeyRef.current.key;
+    }
     let nonce: string;
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       nonce = crypto.randomUUID();
@@ -76,10 +79,7 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
     } else {
       nonce = `${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
     }
-    const idempotencyKey =
-      pendingKeyRef.current?.sig === sig
-        ? pendingKeyRef.current.key
-        : `hr-vy-${nonce}`;
+    const idempotencyKey = `hr-vy-${nonce}`;
     pendingKeyRef.current = { sig, key: idempotencyKey };
     return idempotencyKey;
   };

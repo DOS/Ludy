@@ -145,6 +145,7 @@ export async function runHrVyOpsDispatchRpc(
         aiState = 'busy';
       } else {
         let stoppedDuringCall = false;
+        let plannerCompleted = false;
         try {
           const callPlanner = () => ai.reader!.planHrVyOpsDispatch(facts);
           planned = options.meter
@@ -172,6 +173,7 @@ export async function runHrVyOpsDispatchRpc(
                 callPlanner,
               )
             : await callPlanner();
+          plannerCompleted = true;
 
           if (stoppedDuringCall) {
             ticket.refund?.();
@@ -199,7 +201,7 @@ export async function runHrVyOpsDispatchRpc(
           }
         } catch (error: unknown) {
           if (error instanceof AiMeterMissingError) throw error;
-          ticket.refund?.();
+          if (!plannerCompleted) ticket.refund?.();
           if (error instanceof DomainError) throw error;
           if (error instanceof HrVyOpsAiStoppedError || stoppedDuringCall) {
             planned = {

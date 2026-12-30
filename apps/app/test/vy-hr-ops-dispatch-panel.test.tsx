@@ -180,6 +180,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
 
   beforeEach(() => {
     harness.installScopedDom();
+    (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     mockState.qc.clear();
     mockState.dispatchCalls = [];
     mockState.dispatchHandler.mockReset();
@@ -190,15 +191,23 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     await harness.teardownScopedDom();
   });
 
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 4; i += 1) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
   it('reuses the same idempotencyKey when retrying a failed free-text stageTasks prompt and rotates after edit or success', async () => {
     mockState.dispatchHandler
       .mockRejectedValueOnce(new Error('Network timeout'))
-      .mockResolvedValueOnce(okResult)
-      .mockResolvedValueOnce(okResult);
+      .mockResolvedValue(okResult);
 
-    const container = harness.doc.createElement('div');
-    harness.doc.body.appendChild(container);
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
     const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
 
     await act(async () => {
       root.render(
@@ -209,9 +218,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
         </QueryClientProvider>,
       );
     });
-    await act(async () => {
-      await Promise.resolve();
-    });
+    await flush();
 
     const input = container.querySelector('[data-testid="vy-hr-ops-task-input"]')!;
     const checkbox = container.querySelector('[data-testid="vy-hr-ops-stage-tasks"]')!;
@@ -226,10 +233,12 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     await act(async () => {
       submitForm(form);
     });
+    await flush();
     // Retry exact same prompt with stageTasks: true -> same idempotencyKey.
     await act(async () => {
       submitForm(form);
     });
+    await flush();
 
     expect(mockState.dispatchCalls).toHaveLength(2);
     const key1 = String(mockState.dispatchCalls[0]!.idempotencyKey ?? '');
@@ -242,6 +251,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     await act(async () => {
       submitForm(form);
     });
+    await flush();
     expect(mockState.dispatchCalls).toHaveLength(3);
     const key3 = String(mockState.dispatchCalls[2]!.idempotencyKey ?? '');
     expect(zHrVyOpsDispatchKey.safeParse(key3).success).toBe(true);
@@ -254,6 +264,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     await act(async () => {
       submitForm(form);
     });
+    await flush();
     expect(mockState.dispatchCalls).toHaveLength(4);
     const key4 = String(mockState.dispatchCalls[3]!.idempotencyKey ?? '');
     expect(zHrVyOpsDispatchKey.safeParse(key4).success).toBe(true);
@@ -261,9 +272,5 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
 
     // Zero "Hỏi Ly" buttons anywhere in the panel.
     expect(container.textContent).not.toContain('Hỏi Ly');
-
-    await act(async () => {
-      root.unmount();
-    });
   });
 });

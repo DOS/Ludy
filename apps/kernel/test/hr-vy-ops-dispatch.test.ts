@@ -14,7 +14,7 @@ import {
   type HrVyOpsDispatchResult,
   type HrVyOpsReadinessResult,
 } from '@ludy/kernel-contract';
-import { DomainError, type UserActor } from '@ludy/kernel-runtime';
+import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import type { DraftBudget } from '../src/ai-draft-limit.ts';
 import { hrVyOpsAi, runHrVyOpsDispatchRpc } from '../src/hr-vy-ops-dispatch.ts';
 
@@ -88,7 +88,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
 
     const res = await runHrVyOpsDispatchRpc(
       hrVyOpsAi(null, budget),
-      { query, execute },
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
       {
         taskText: 'kiểm tra đơn nghỉ phép và tăng ca đang chờ duyệt',
         stageTasks: true,
@@ -114,7 +114,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
     expect(query).toHaveBeenCalledWith(HR_VY_OPS_READINESS_QUERY, {}, { actor, orgId });
   });
 
-  it('refunds and releases the DraftBudget ticket when DomainError is thrown during planning', async () => {
+  it('refunds and releases the DraftBudget ticket when DomainError is thrown before planning completes', async () => {
     const refund = vi.fn();
     const release = vi.fn();
     const budget = {
@@ -122,7 +122,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
     } as unknown as DraftBudget;
     const reader = {
       planHrVyOpsDispatch: vi.fn(async () => {
-        throw new DomainError('FORBIDDEN', 403, 'Role changed mid-flight');
+        throw new Error('should not call LLM when pre-check throws DomainError');
       }),
     };
     const meter: AiMeter = {
@@ -130,13 +130,16 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       record: vi.fn(async () => undefined),
       release: vi.fn(async () => undefined),
     };
-    const query = vi.fn(async () => readinessOk);
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce(readinessOk)
+      .mockRejectedValueOnce(new DomainError('FORBIDDEN', 403, 'Role changed mid-flight'));
     const execute = vi.fn(async () => dispatchOk);
 
     await expect(
       runHrVyOpsDispatchRpc(
         hrVyOpsAi(reader, budget),
-        { query, execute },
+        { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
         {
           taskText: 'kiểm tra đơn chấm công chờ duyệt',
           stageTasks: false,
@@ -147,7 +150,62 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
+    expect(reader.planHrVyOpsDispatch).not.toHaveBeenCalled();
     expect(refund).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('does not refund DraftBudget ticket when DomainError is thrown after planning completes', async () => {
+    const refund = vi.fn();
+    const release = vi.fn();
+    const budget = {
+      take: vi.fn(() => ({ allowed: true as const, refund, release })),
+    } as unknown as DraftBudget;
+    const reader = {
+      planHrVyOpsDispatch: vi.fn(async () => ({
+        ai: 'used' as const,
+        plan: {
+          kind: 'attendance_approval_triage_pack' as const,
+          month: null,
+          horizonDays: 30,
+          journeyFilter: 'all' as const,
+          rationale: 'Matched attendance triage',
+        },
+        fallback: false,
+        tainted: false,
+      })),
+    };
+    const meter: AiMeter = {
+      admit: vi.fn(async () => 'res-1'),
+      record: vi.fn(async () => undefined),
+      release: vi.fn(async () => undefined),
+    };
+    // Initial readiness ok, isStopped pre-admit ok, isStopped post-admit ok, post-LLM readiness throws DomainError.
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce(readinessOk)
+      .mockResolvedValueOnce(readinessOk)
+      .mockResolvedValueOnce(readinessOk)
+      .mockRejectedValueOnce(new DomainError('FORBIDDEN', 403, 'Role revoked after call'));
+    const execute = vi.fn(async () => dispatchOk);
+
+    await expect(
+      runHrVyOpsDispatchRpc(
+        hrVyOpsAi(reader, budget),
+        { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+        {
+          taskText: 'kiểm tra đơn chấm công chờ duyệt',
+          stageTasks: false,
+          language: 'vi',
+        },
+        { actor, orgId },
+        { meter },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    expect(reader.planHrVyOpsDispatch).toHaveBeenCalledTimes(1);
+    expect(refund).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
   });
