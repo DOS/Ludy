@@ -64,6 +64,16 @@ export const RESERVED_ORG_SLUGS = [
   'static',
   'www',
   'system',
+  // Unified public org subdomain reservations (#13922).
+  'beta',
+  'billing',
+  'cdn',
+  'cloud',
+  'dev',
+  'mail',
+  'staging',
+  'test',
+  'ws',
 ] as const;
 
 export type ReservedOrgSlug = (typeof RESERVED_ORG_SLUGS)[number];

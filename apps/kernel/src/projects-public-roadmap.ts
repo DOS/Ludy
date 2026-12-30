@@ -7,6 +7,7 @@ import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { sql } from 'kysely';
 import { DEFAULT_MESSAGE_ID_DOMAIN } from '@ludy/kernel';
 import {
+  ROADMAP_DEFAULT_BOARD_SENTINEL,
   ROADMAP_PAGE_PREFIX,
   ROADMAP_SLUG_PATTERN,
   ROADMAP_VOTER_CLAIM_TTL_MS,
@@ -52,6 +53,7 @@ interface SqlErrorPayload {
 interface SqlBoardResolveRow {
   orgId: string;
   boardId: string;
+  boardSlug?: string;
   origins: unknown;
   voterEmailHash?: string | null;
   hasSubscriber?: boolean;
@@ -241,11 +243,52 @@ export async function resolvePublicRoadmapBoard(
   };
 }
 
+export async function resolveDefaultPublicRoadmapBoard(
+  runtime: Runtime,
+  billing: SignBilling,
+  rawOrgSlug: string,
+): Promise<{ orgId: string; boardId: string; boardSlug: string; origins: string[] } | null> {
+  const orgSlug = rawOrgSlug.trim().toLowerCase();
+  if (!ROADMAP_SLUG_PATTERN.test(orgSlug)) return null;
+  const row = await runtime.orgless(async (db) => {
+    const { rows } = await sql<{ resolved: SqlBoardResolveRow | null }>`
+      SELECT ludy_projects.public_roadmap_resolve_board(${orgSlug}, ${ROADMAP_DEFAULT_BOARD_SENTINEL}, ${null}) AS resolved`.execute(db);
+    return rows[0]?.resolved ?? null;
+  });
+  if (!row || !row.boardSlug || !ROADMAP_SLUG_PATTERN.test(row.boardSlug)) return null;
+  if (!(await isProjectsEntitled(billing, row.orgId))) return null;
+  const rawOrigins = Array.isArray(row.origins) ? row.origins : [];
+  const origins = [
+    ...new Set(
+      rawOrigins
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => normalizeRoadmapEmbedOrigin(item))
+        .filter((item): item is string => item !== null),
+    ),
+  ];
+  return {
+    orgId: row.orgId,
+    boardId: row.boardId,
+    boardSlug: row.boardSlug,
+    origins,
+  };
+}
+
 export function matchPublicRoadmapPagePath(path: string): { orgSlug: string; boardSlug: string } | null {
   if (!path.startsWith(`${ROADMAP_PAGE_PREFIX}/`)) return null;
   const rest = path.slice(ROADMAP_PAGE_PREFIX.length + 1).replace(/\/+$/, '');
   const parts = rest.split('/');
+  if (parts.length === 1) {
+    const orgSlug = (parts[0] ?? '').trim().toLowerCase();
+    if (!ROADMAP_SLUG_PATTERN.test(orgSlug)) return null;
+    return { orgSlug, boardSlug: ROADMAP_DEFAULT_BOARD_SENTINEL };
+  }
   if (parts.length !== 2) return null;
+  if (parts[1] === ROADMAP_DEFAULT_BOARD_SENTINEL) {
+    const orgSlug = (parts[0] ?? '').trim().toLowerCase();
+    if (!ROADMAP_SLUG_PATTERN.test(orgSlug)) return null;
+    return { orgSlug, boardSlug: ROADMAP_DEFAULT_BOARD_SENTINEL };
+  }
   return validSlugs(parts[0] ?? '', parts[1] ?? '');
 }
 
@@ -256,7 +299,10 @@ export async function resolveRoadmapEmbedFrameAncestors(
   boardSlug: string,
 ): Promise<string[] | null> {
   if (!runtime.installed('projects')) return null;
-  const resolved = await resolvePublicRoadmapBoard(runtime, billing, orgSlug, boardSlug);
+  const resolved =
+    boardSlug === ROADMAP_DEFAULT_BOARD_SENTINEL
+      ? await resolveDefaultPublicRoadmapBoard(runtime, billing, orgSlug)
+      : await resolvePublicRoadmapBoard(runtime, billing, orgSlug, boardSlug);
   if (!resolved || resolved.origins.length === 0) return null;
   return resolved.origins;
 }

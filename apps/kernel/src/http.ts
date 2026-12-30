@@ -106,6 +106,7 @@ import {
   type ConversationAttachmentType,
   type ExportTemplateBuiltinId,
   HELP_CENTER_PUBLIC_PREFIX,
+  ROADMAP_DEFAULT_BOARD_SENTINEL,
   WEB_CHAT_TOKEN_HEADER,
   WEB_CHAT_WIDGET_HEADER,
 } from '@ludy/kernel-contract';
@@ -559,6 +560,7 @@ import {
   ROADMAP_PUBLIC_VOTES_PER_MINUTE,
   deriveRoadmapClaimKey,
   matchPublicRoadmapPagePath,
+  resolveDefaultPublicRoadmapBoard,
   resolveRoadmapEmbedFrameAncestors,
   runPublicRoadmapOtpRequest,
   runPublicRoadmapOtpVerify,
@@ -6993,6 +6995,14 @@ export function createHttpApp(deps: HttpDeps) {
       try {
         const orgSlug = c.req.param('orgSlug');
         const boardSlug = c.req.param('boardSlug');
+        if (boardSlug === ROADMAP_DEFAULT_BOARD_SENTINEL) {
+          const defaultBoard = await resolveDefaultPublicRoadmapBoard(runtime, roadmapBilling, orgSlug);
+          if (!defaultBoard) return roadmapOpaqueNotFound(c);
+          const caller = await resolveRoadmapCaller(c, orgSlug, defaultBoard.boardSlug);
+          const res = await runPublicRoadmapView(runtime, roadmapBilling, orgSlug, defaultBoard.boardSlug, caller);
+          if (res.status === 'not_found') return roadmapOpaqueNotFound(c);
+          return c.json(res.view);
+        }
         const caller = await resolveRoadmapCaller(c, orgSlug, boardSlug);
         const res = await runPublicRoadmapView(runtime, roadmapBilling, orgSlug, boardSlug, caller);
         if (res.status === 'not_found') return roadmapOpaqueNotFound(c);

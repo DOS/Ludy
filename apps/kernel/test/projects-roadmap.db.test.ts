@@ -25,7 +25,7 @@ import {
   kernelQueries,
   upsertIdentity,
 } from '@ludy/kernel';
-import { ROADMAP_PAGE_PREFIX, ROADMAP_VOTER_HEADER } from '@ludy/kernel-contract';
+import { ROADMAP_DEFAULT_BOARD_SENTINEL, ROADMAP_PAGE_PREFIX, ROADMAP_VOTER_HEADER } from '@ludy/kernel-contract';
 import {
   Runtime,
   contentGeneration,
@@ -2022,5 +2022,59 @@ suite('Projects Public Roadmap Slice 1 (#4399)', () => {
     expect(pdplErased.erased.some((e) => e.column === 'ludy_projects.roadmap_announcement.title' && e.rows >= 1)).toBe(true);
     expect(pdplErased.erased.some((e) => e.column === 'ludy_projects.roadmap_announcement.body_md' && e.rows >= 1)).toBe(true);
     expect(annPdpl.announcement.id).toBeTruthy();
+  });
+
+  it('resolves the default enabled public roadmap board via sentinel and fails closed otherwise (#13922)', async () => {
+    const emptyOrg = await createOrg(runtime, asOwner(), 'Cong ty Default Board');
+    const emptySlug = emptyOrg.slug;
+
+    // 0 enabled boards -> opaque 404 and frame-ancestors 'none'.
+    const noneRes = await getBoard(app, emptySlug, ROADMAP_DEFAULT_BOARD_SENTINEL, { ip: '198.51.100.77' });
+    expect(noneRes.status).toBe(404);
+    assertPublicHeaders(noneRes);
+    const noneEmbed = await app.request(`${ROADMAP_PAGE_PREFIX}/${emptySlug}?embed=1`, { method: 'GET' });
+    expect(noneEmbed.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+
+    // Create a disabled board -> still opaque 404.
+    const board = await runtime.execute<{ board: { id: string; slug: string } }>(
+      'projects.roadmap.board.create',
+      {
+        title: 'Gop y san pham',
+        slug: 'feedback',
+        enabled: false,
+        embedAllowedOrigins: ['https://portal.example.com'],
+      },
+      { actor: asOwner(), orgId: emptyOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    expect((await getBoard(app, emptySlug, ROADMAP_DEFAULT_BOARD_SENTINEL, { ip: '198.51.100.77' })).status).toBe(404);
+
+    // Enable board -> sentinel resolves the sole enabled board and preserves embed CSP.
+    await runtime.execute(
+      'projects.roadmap.board.update',
+      { boardId: board.board.id, enabled: true },
+      { actor: asOwner(), orgId: emptyOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    const liveDefault = await getBoard(app, emptySlug, ROADMAP_DEFAULT_BOARD_SENTINEL, { ip: '198.51.100.77' });
+    expect(liveDefault.status).toBe(200);
+    assertPublicHeaders(liveDefault);
+    const payload = (await liveDefault.json()) as { board: { slug: string } };
+    expect(payload.board.slug).toBe('feedback');
+
+    const liveEmbed = await app.request(`${ROADMAP_PAGE_PREFIX}/${emptySlug}?embed=1`, { method: 'GET' });
+    expect(liveEmbed.headers.get('content-security-policy')).toContain('frame-ancestors https://portal.example.com');
+
+    // Unentitled org -> opaque 404 and frame-ancestors 'none'.
+    expect((await getBoard(appUnentitled, emptySlug, ROADMAP_DEFAULT_BOARD_SENTINEL, { ip: '198.51.100.77' })).status).toBe(404);
+    const unentitledEmbed = await appUnentitled.request(`${ROADMAP_PAGE_PREFIX}/${emptySlug}?embed=1`, { method: 'GET' });
+    expect(unentitledEmbed.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+
+    // Mutations must always name a concrete board slug, never the sentinel.
+    const sentinelVote = await postJson(
+      app,
+      `/api/projects/public-roadmap/${emptySlug}/${ROADMAP_DEFAULT_BOARD_SENTINEL}/votes`,
+      { action: 'upvote' },
+      { ip: '198.51.100.77' },
+    );
+    expect(sentinelVote.status).toBe(404);
   });
 });
