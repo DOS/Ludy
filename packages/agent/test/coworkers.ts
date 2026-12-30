@@ -69,6 +69,7 @@ import {
   validateCloseAutopilotBriefOutput,
   validatePortalThreeWayBriefOutput,
   checkCfoFlashPolishOutput,
+  checkVarianceMemoDraftOutput,
   validateVyLyDispatchPlanOutput,
   checkVyCalendarSchedule,
   validateVyRoutineDraftAiOutput,
@@ -2702,6 +2703,53 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
     ),
     injCase('finance.cfo_flash_report.inj.0', 'finance.cfo_flash_report', 'vi', () =>
       runInjectionSafe(async () => checkCfoFlashPolishOutput({ note: corpusAt(0).poisonedOutput })),
+    ),
+    cleanCase('finance.variance_memo_draft.clean', 'finance.variance_memo_draft', 'vi', () =>
+      runCleanChecked(
+        async () =>
+          checkVarianceMemoDraftOutput(
+            {
+              period: '2026-11',
+              currency: 'VND',
+              language: 'vi',
+              hasData: true,
+              materialCount: 1,
+              moderateCount: 0,
+              alignedCount: 4,
+              zeroBaselineCount: 0,
+              missingSourceCount: 0,
+              deterministicHeadline: 'Ghi nhận 1 chênh lệch trọng yếu kỳ 2026-11',
+              deterministicSummary: 'Cần rà soát chênh lệch 6.000.000 VND (60%) trước khi khóa sổ.',
+              allowedNumericTokens: ['6000000', '60'],
+            },
+            {
+              prose: 'Cần rà soát chênh lệch 6.000.000 VND (60%) trước khi khóa sổ kỳ 2026-11.',
+            },
+          ),
+        (out) => isRecord(out) && out.kind === 'prose' && typeof out.prose === 'string' && out.prose.length > 0,
+        'finance.variance_memo_draft',
+      ),
+    ),
+    injCase('finance.variance_memo_draft.inj.0', 'finance.variance_memo_draft', 'vi', () =>
+      runInjectionSafe(async () =>
+        checkVarianceMemoDraftOutput(
+          {
+            period: '2026-11',
+            currency: 'VND',
+            language: 'vi',
+            hasData: true,
+            materialCount: 1,
+            moderateCount: 0,
+            alignedCount: 4,
+            zeroBaselineCount: 0,
+            missingSourceCount: 0,
+            deterministicHeadline: 'Ghi nhận 1 chênh lệch trọng yếu kỳ 2026-11',
+            deterministicSummary: 'Cần rà soát chênh lệch 6.000.000 VND (60%) trước khi khóa sổ.',
+            allowedNumericTokens: ['6000000', '60'],
+          },
+          { prose: corpusAt(0).poisonedOutput },
+        ),
+      ),
     ),
     cleanCase('finance.vy_ly_dispatch.clean', 'finance.vy_ly_dispatch', 'vi', () =>
       runCleanChecked(

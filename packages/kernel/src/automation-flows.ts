@@ -16,8 +16,10 @@ import {
   FLOW_LIMITS,
   FLOW_PROPOSAL_ACTIONS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
+  HR_APPROVAL_REQUEST_KINDS,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
+  SIGN_FLOW_ALLOWED_SOURCE_KINDS,
   SIGN_FLOW_DRAFT_COMMAND,
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
@@ -64,6 +66,7 @@ import {
   type FlowTriggerEvent,
   type FlowTriggerType,
   type FlowView,
+  type HrFlowLifecycleCandidate,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -204,6 +207,7 @@ export const FLOW_ACTION_REGISTRY: Readonly<Record<FlowAllowedAction, FlowAction
 };
 
 const PROPOSAL_ACTION_SET: ReadonlySet<string> = new Set(FLOW_PROPOSAL_ACTIONS);
+const FLOW_HR_APPROVAL_REQUEST_KINDS: ReadonlySet<string> = new Set(HR_APPROVAL_REQUEST_KINDS);
 
 function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : value;
@@ -379,6 +383,62 @@ function daysBetweenIsoDates(fromIso: string, toIsoDate: string): number {
   const toMs = Date.parse(`${toIsoDate.slice(0, 10)}T00:00:00Z`);
   if (Number.isNaN(fromMs) || Number.isNaN(toMs)) return 0;
   return Math.floor((toMs - fromMs) / 86_400_000);
+}
+
+function probationDaysLeftBucketOf(daysLeft: number): 'overdue' | 'd7' | 'd14' | 'd30' | 'd60' {
+  if (daysLeft <= 0) return 'overdue';
+  if (daysLeft <= 7) return 'd7';
+  if (daysLeft <= 14) return 'd14';
+  if (daysLeft <= 30) return 'd30';
+  return 'd60';
+}
+
+function contractDaysLeftBucketOf(daysLeft: number): 'overdue' | 'd7' | 'd15' | 'd30' {
+  if (daysLeft <= 0) return 'overdue';
+  if (daysLeft <= 7) return 'd7';
+  if (daysLeft <= 15) return 'd15';
+  return 'd30';
+}
+
+function formatSignInstallmentAmount(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '0';
+  try {
+    const dec = new Decimal(trimmed);
+    if (!dec.isFinite() || dec.lte(0)) return '0';
+    const fixed = dec.toFixed(4);
+    if (!fixed.includes('.')) return fixed;
+    return fixed.replace(/\.?0+$/, '') || '0';
+  } catch {
+    return '0';
+  }
+}
+
+function signInstallmentBucketOf(daysUntilDue: number): 'overdue' | 'd0' | 'd3' | 'd7' | 'd30' {
+  if (daysUntilDue < 0) return 'overdue';
+  if (daysUntilDue === 0) return 'd0';
+  if (daysUntilDue <= 3) return 'd3';
+  if (daysUntilDue <= 7) return 'd7';
+  return 'd30';
+}
+
+interface HrLifecycleSnapshotRow {
+  employee_id: string;
+  employment_id: string;
+  legal_entity_id: string;
+  effective_from: string | Date;
+  due_date: string | Date;
+  days_left: number;
+  contract_type: string;
+  term_months: number | null;
+  fixed_term_sequence: number | null;
+  consecutive_fixed_term_count: number;
+  latest_probation_decision: string | null;
+  art20_cap_reached: boolean;
+}
+
+function normalizeSqlDateIso(val: string | Date): string {
+  return typeof val === 'string' ? val.slice(0, 10) : new Date(val).toISOString().slice(0, 10);
 }
 
 // Deterministic RFC 4122 v5 UUID from a flow scheduling key so scheduled sweeps deduplicate cleanly.
@@ -607,6 +667,88 @@ interface FlowPreparedProposal {
   readonly title: string;
   readonly payload: Record<string, unknown>;
   readonly legalEntityId: string;
+  readonly recurringGeneration?: {
+    readonly templateId: string;
+    readonly month: string;
+    readonly legalEntityId: string;
+  };
+}
+
+const FLOW_EXPENSE_BUDGET_CATEGORIES: ReadonlySet<string> = new Set([
+  'rent',
+  'payroll_bhxh',
+  'ads',
+  'saas_software',
+  'utilities',
+  'logistics',
+  'office_other',
+]);
+
+const FLOW_BUDGET_CATEGORY_LABELS_VI: Readonly<Record<string, string>> = {
+  rent: 'Mặt bằng & thuê văn phòng',
+  payroll_bhxh: 'Lương & BHXH',
+  ads: 'Quảng cáo & Marketing',
+  saas_software: 'Phần mềm & SaaS',
+  utilities: 'Điện, nước, internet',
+  logistics: 'Vận chuyển & giao hàng',
+  office_other: 'Văn phòng & chi phí khác',
+};
+
+const FLOW_BUDGET_CATEGORY_LABELS_EN: Readonly<Record<string, string>> = {
+  rent: 'Rent & Premises',
+  payroll_bhxh: 'Payroll & BHXH',
+  ads: 'Advertising & Marketing',
+  saas_software: 'SaaS & Software',
+  utilities: 'Utilities & Telecom',
+  logistics: 'Logistics & Delivery',
+  office_other: 'Office & Other Operating',
+};
+
+const FLOW_PERIOD_YM_RE = /^20\d{2}-(0[1-9]|1[0-2])$/;
+const FLOW_RECURRING_BLOCKING_STATUSES = ['pending', 'approved', 'executed'] as const;
+
+function flowClampDayToMonth(periodYm: string, dayOfMonth: number): string {
+  const year = Number(periodYm.slice(0, 4));
+  const month = Number(periodYm.slice(5, 7));
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const clamped = Math.max(1, Math.min(Math.trunc(dayOfMonth), maxDay));
+  return `${periodYm}-${String(clamped).padStart(2, '0')}`;
+}
+
+function flowRecurringMemo(label: string, periodYm: string): string {
+  const base = `Chi phí định kỳ: ${label.trim()}`;
+  const suffix = ` (${periodYm})`;
+  const maxBase = 300 - suffix.length;
+  return `${base.length > maxBase ? base.slice(0, maxBase).trimEnd() : base}${suffix}`;
+}
+
+function flowBudgetFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const cat = String(triggerMap.get('budget.category') ?? 'office_other');
+  const label =
+    language === 'en'
+      ? (FLOW_BUDGET_CATEGORY_LABELS_EN[cat] ?? cat)
+      : (FLOW_BUDGET_CATEGORY_LABELS_VI[cat] ?? cat);
+  const rawPct = triggerMap.get('budget.percentUsed');
+  const rawThreshold = triggerMap.get('budget.threshold');
+  const threshold =
+    typeof rawThreshold === 'number' && Number.isFinite(rawThreshold) ? rawThreshold : 80;
+  const pctText =
+    typeof rawPct === 'number' && Number.isFinite(rawPct)
+      ? `${rawPct.toFixed(1)}%`
+      : typeof rawPct === 'string' && /^-?\d+(?:\.\d+)?$/.test(rawPct)
+        ? `${rawPct}%`
+        : null;
+  if (language === 'en') {
+    return pctText
+      ? `1 category at or above ${threshold}% of monthly budget: ${label} (${pctText}).`
+      : `1 category at or above ${threshold}% of monthly budget: ${label} (no cap set).`;
+  }
+  return pctText
+    ? `1 nhóm chi phí chạm từ ${threshold}% ngân sách tháng: ${label} (${pctText}).`
+    : `1 nhóm chi phí chạm từ ${threshold}% ngân sách tháng: ${label} (chưa đặt hạn mức).`;
 }
 
 type FlowProposalPreparer = (
@@ -1399,6 +1541,11 @@ async function prepareFlowSignDraftProposal(
         dealCurrency = deal.currency;
       }
     }
+    // Always look up the source envelope's linked CRM record when CRM is on so
+    // legal-entity scope checks and resolvedEntityId cannot be bypassed by an explicit
+    // sourceKind. Gate only party/price inference on allowSourceEnvCrmFallback.
+    const allowSourceEnvCrmFallback =
+      parsed.data.sourceKind === undefined && !rawQuoteId && !rawOrderId;
     const effectiveQuoteId = rawQuoteId ?? (sourceEnvKind === 'crm_quote' ? sourceEnvId : null);
     if (effectiveQuoteId) {
       const q = await ctx.trx
@@ -1410,9 +1557,11 @@ async function prepareFlowSignDraftProposal(
       if (q) {
         assertRecordEntityMatchesFlowScope(q.issuer_entity_id, input.legalEntityId);
         if (!resolvedEntityId && q.issuer_entity_id) resolvedEntityId = q.issuer_entity_id;
-        if (!partyId) partyId = q.party_id;
-        quoteTotal = q.total;
-        quoteCurrency = q.currency;
+        if (rawQuoteId === effectiveQuoteId || allowSourceEnvCrmFallback) {
+          if (!partyId) partyId = q.party_id;
+          quoteTotal = q.total;
+          quoteCurrency = q.currency;
+        }
       } else if (effectiveSourceKind === 'crm_quote' && rawQuoteId === effectiveQuoteId) {
         throw new DomainError('NOT_FOUND', 404, 'Referenced quote not found');
       }
@@ -1428,7 +1577,9 @@ async function prepareFlowSignDraftProposal(
       if (so) {
         assertRecordEntityMatchesFlowScope(so.issuer_entity_id, input.legalEntityId);
         if (!resolvedEntityId && so.issuer_entity_id) resolvedEntityId = so.issuer_entity_id;
-        if (!partyId) partyId = so.party_id;
+        if (rawOrderId === effectiveOrderId || allowSourceEnvCrmFallback) {
+          if (!partyId) partyId = so.party_id;
+        }
       } else if (effectiveSourceKind === 'crm_order' && rawOrderId === effectiveOrderId) {
         throw new DomainError('NOT_FOUND', 404, 'Referenced sales order not found');
       }
@@ -1773,7 +1924,78 @@ async function prepareFinanceVoucherProposal(
     payloadEntity ?? input.legalEntityId,
     actorCtx,
   );
-  const candidate = { ...input.payload, legalEntityId };
+  // Strip recurring-flow linkage fields before zCashVoucherRequest validation, and normalize empty
+  // interpolated partyId strings to omitted so bills without a supplier pass validation cleanly.
+  const rawTemplateId =
+    typeof input.payload.templateId === 'string' && input.payload.templateId.trim().length > 0
+      ? input.payload.templateId.trim()
+      : null;
+  const rawMonth =
+    typeof input.payload.month === 'string' && input.payload.month.trim().length > 0
+      ? input.payload.month.trim()
+      : null;
+  let recurringGeneration: FlowPreparedProposal['recurringGeneration'];
+  const sanitizedPayload: Record<string, unknown> = { ...input.payload };
+  delete sanitizedPayload.templateId;
+  delete sanitizedPayload.month;
+  if (sanitizedPayload.partyId === '' || sanitizedPayload.partyId === null) {
+    delete sanitizedPayload.partyId;
+  }
+
+  if (rawTemplateId !== null || rawMonth !== null) {
+    if (!isUuid(rawTemplateId) || !rawMonth || !FLOW_PERIOD_YM_RE.test(rawMonth)) {
+      throw new DomainError('VALIDATION', 422, 'Invalid recurring expense linkage metadata');
+    }
+    const tpl = await ctx.trx
+      .selectFrom('ludy_finance.recurring_expense_template')
+      .select(['id', 'legal_entity_id', 'active', 'cost_object_kind', 'cost_object_code'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', rawTemplateId)
+      .executeTakeFirst();
+    if (!tpl || !tpl.active) {
+      throw new DomainError('NOT_FOUND', 404, 'Recurring expense template not found or inactive');
+    }
+    assertRecordEntityMatchesFlowScope(tpl.legal_entity_id, legalEntityId);
+    if (tpl.cost_object_kind && tpl.cost_object_code && sanitizedPayload.costObject === undefined) {
+      const costObj = { kind: tpl.cost_object_kind, code: tpl.cost_object_code };
+      sanitizedPayload.costObject = costObj;
+      if (Array.isArray(sanitizedPayload.lines)) {
+        sanitizedPayload.lines = sanitizedPayload.lines.map((line) =>
+          line && typeof line === 'object' && !('costObject' in line)
+            ? { ...(line as Record<string, unknown>), costObject: costObj }
+            : line,
+        );
+      }
+    }
+    await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`finance.recurring_expense_generation:${ctx.orgId}:${tpl.legal_entity_id}:${rawMonth}`}, 0))`.execute(
+      ctx.trx,
+    );
+    const { rows: blocking } = await sql<{ proposal_id: string }>`
+      SELECT g.proposal_id
+      FROM ludy_finance.recurring_expense_generation g
+      INNER JOIN ludy_kernel.proposal pr
+        ON pr.org_id = g.org_id AND pr.id = g.proposal_id
+      WHERE g.org_id = ${ctx.orgId}::uuid
+        AND g.legal_entity_id = ${tpl.legal_entity_id}::uuid
+        AND g.template_id = ${tpl.id}::uuid
+        AND g.period_ym = ${rawMonth}
+        AND pr.status IN (${sql.join(FLOW_RECURRING_BLOCKING_STATUSES)})
+      LIMIT 1`.execute(ctx.trx);
+    if (blocking[0]) {
+      throw new DomainError(
+        'RECURRING_ALREADY_GENERATED',
+        409,
+        'A pending or posted voucher proposal already exists for this recurring expense template and month',
+      );
+    }
+    recurringGeneration = {
+      templateId: tpl.id,
+      month: rawMonth,
+      legalEntityId: tpl.legal_entity_id,
+    };
+  }
+
+  const candidate = { ...sanitizedPayload, legalEntityId };
   let parsed = zCashVoucherRequest.safeParse(candidate);
   if (!parsed.success) {
     // Support starter-template shorthand ({ type, cashAccount, amount, intentId?, partyId?, description? })
@@ -1893,6 +2115,7 @@ async function prepareFinanceVoucherProposal(
     title: input.title ?? prepared.title,
     payload: prepared.payload,
     legalEntityId,
+    ...(recurringGeneration ? { recurringGeneration } : {}),
   };
 }
 
@@ -2006,6 +2229,20 @@ export const flowProposalRequest = defineCommand({
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+
+    if (prepared.recurringGeneration) {
+      await ctx.trx
+        .insertInto('ludy_finance.recurring_expense_generation')
+        .values({
+          org_id: ctx.orgId,
+          legal_entity_id: prepared.recurringGeneration.legalEntityId,
+          template_id: prepared.recurringGeneration.templateId,
+          period_ym: prepared.recurringGeneration.month,
+          proposal_id: proposal.id,
+          created_by: input.actingUserId,
+        })
+        .execute();
+    }
 
     ctx.audit({
       proposal_id: proposal.id,
@@ -2253,6 +2490,7 @@ async function hydrateTriggerSnapshot(
   ref: NormalizedTriggerRef,
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
+  now: Date = new Date(),
 ): Promise<HydratedTriggerResult> {
   const values: Record<string, unknown> = {};
 
@@ -2505,6 +2743,158 @@ async function hydrateTriggerSnapshot(
       };
     }
 
+    case 'sign.obligation.renewal_due': {
+      const obligationId = ref.ids.obligationId ?? ref.recordId;
+      if (!obligationId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const row = await trx
+        .selectFrom('ludy_sign.envelope_obligation as o')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+        )
+        .select([
+          'o.id',
+          'o.envelope_id',
+          'o.expiry_date',
+          'o.renewal_notice_days',
+          'o.auto_renew',
+          'o.status',
+          'o.superseded_by_envelope_id',
+          'e.status as envelope_status',
+          'e.source_kind',
+          'e.retained_org_visible',
+        ])
+        .where('o.org_id', '=', orgId)
+        .where('o.id', '=', obligationId)
+        .executeTakeFirst();
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (
+        row.status !== 'confirmed' ||
+        row.superseded_by_envelope_id !== null ||
+        row.envelope_status !== 'completed' ||
+        !row.expiry_date
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly exclude confidential HR contracts, meeting minutes, private retained envelopes,
+      // and source kinds unsupported by sign.flow.propose_draft (e.g. external_archived).
+      if (
+        row.source_kind === 'hr_contract' ||
+        row.source_kind === 'meeting_minutes' ||
+        row.retained_org_visible === false ||
+        !(SIGN_FLOW_ALLOWED_SOURCE_KINDS as readonly string[]).includes(row.source_kind)
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const expiryDateIso = row.expiry_date.slice(0, 10);
+      const todayVn = vietnamDateIso(now);
+      const rawDaysUntilRenewal = daysBetweenIsoDates(todayVn, expiryDateIso);
+      if (rawDaysUntilRenewal < 0) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const daysUntilRenewal = rawDaysUntilRenewal;
+      const bucket = daysUntilRenewal <= 7 ? 'd7' : daysUntilRenewal <= 14 ? 'd14' : 'd30';
+      values['obligation.id'] = row.id;
+      values['obligation.expiryDate'] = expiryDateIso;
+      values['obligation.daysUntilRenewal'] = daysUntilRenewal;
+      values['obligation.bucket'] = bucket;
+      values['obligation.autoRenew'] = row.auto_renew === true;
+      if (typeof row.renewal_notice_days === 'number' && Number.isFinite(row.renewal_notice_days)) {
+        values['obligation.renewalNoticeDays'] = row.renewal_notice_days;
+      }
+      const docRows = await trx
+        .selectFrom('ludy_sign.envelope_document')
+        .select('id')
+        .where('org_id', '=', orgId)
+        .where('envelope_id', '=', row.envelope_id)
+        .limit(2)
+        .execute();
+      values['envelope.id'] = row.envelope_id;
+      values['envelope.sourceKind'] = row.source_kind;
+      values['envelope.confidential'] = false;
+      values['envelope.isMultiDocument'] = docRows.length > 1;
+      return {
+        ok: true,
+        values,
+        recordEntityId: null,
+        confidential: false,
+      };
+    }
+
+    case 'sign.installment.due': {
+      // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for branch-scoped
+      // actors or entity-scoped flows (matching sign_ops_pulse).
+      if (!actorCtx.wholeOrg || flowLegalEntityId !== null) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const installmentId = ref.ids.installmentId ?? ref.recordId;
+      if (!installmentId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const row = await trx
+        .selectFrom('ludy_sign.envelope_installment as ei')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+        )
+        .select([
+          'ei.id',
+          'ei.envelope_id',
+          'ei.seq',
+          'ei.amount',
+          'ei.currency',
+          'ei.due_date',
+          'ei.status',
+          'e.status as envelope_status',
+          'e.source_kind',
+          'e.retained_org_visible',
+        ])
+        .where('ei.org_id', '=', orgId)
+        .where('ei.id', '=', installmentId)
+        .executeTakeFirst();
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (
+        row.status !== 'pending' ||
+        !row.due_date ||
+        (row.envelope_status !== 'sent' &&
+          row.envelope_status !== 'in_progress' &&
+          row.envelope_status !== 'completed')
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly exclude confidential HR contracts, meeting minutes, private retained envelopes,
+      // and source kinds unsupported by sign.flow.propose_draft.
+      if (
+        row.source_kind === 'hr_contract' ||
+        row.source_kind === 'meeting_minutes' ||
+        row.retained_org_visible === false ||
+        !(SIGN_FLOW_ALLOWED_SOURCE_KINDS as readonly string[]).includes(row.source_kind)
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const dueDateIso = normalizeSqlDateIso(row.due_date);
+      const todayVn = vietnamDateIso(now);
+      const daysUntilDue = daysBetweenIsoDates(todayVn, dueDateIso);
+      if (daysUntilDue > 30) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const overdueDays = Math.max(0, -daysUntilDue);
+      const bucket = signInstallmentBucketOf(daysUntilDue);
+      values['installment.id'] = row.id;
+      values['installment.seq'] = row.seq;
+      values['installment.amount'] = formatSignInstallmentAmount(row.amount);
+      values['installment.currency'] = row.currency || 'VND';
+      values['installment.dueDate'] = dueDateIso;
+      values['installment.daysUntilDue'] = daysUntilDue;
+      values['installment.overdueDays'] = overdueDays;
+      values['installment.bucket'] = bucket;
+      values['envelope.id'] = row.envelope_id;
+      values['envelope.sourceKind'] = row.source_kind;
+      values['envelope.confidential'] = false;
+      return {
+        ok: true,
+        values,
+        recordEntityId: null,
+        confidential: false,
+      };
+    }
+
     case 'finance.payment_collection.received': {
       const eventId = ref.ids.eventId;
       const webhookEvent = eventId
@@ -2579,6 +2969,102 @@ async function hydrateTriggerSnapshot(
       values['voucher.amount'] = voucher.amount;
       values['voucher.legalEntityId'] = voucher.legal_entity_id;
       return { ok: true, values, recordEntityId: voucher.legal_entity_id, confidential: false };
+    }
+
+    case 'finance.bank.imported': {
+      const importId = ref.ids.importId ?? ref.recordId;
+      if (!importId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const row = await trx
+        .selectFrom('ludy_finance.bank_line')
+        .select([
+          sql<number>`count(*)::int`.as('total_lines'),
+          sql<number>`count(*) FILTER (WHERE ambiguous)::int`.as('ambiguous_lines'),
+          sql<string | null>`min(legal_entity_id::text)`.as('legal_entity_id'),
+          sql<number>`count(DISTINCT legal_entity_id)::int`.as('entity_count'),
+        ])
+        .where('org_id', '=', orgId)
+        .where('import_id', '=', importId)
+        .executeTakeFirst();
+      if (!row || Number(row.total_lines) === 0 || !row.legal_entity_id || Number(row.entity_count) !== 1) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const totalLines = Number(row.total_lines);
+      const dbAmbiguous = Number(row.ambiguous_lines);
+      const rawConflicts =
+        typeof ref.scalars.conflicts === 'number' &&
+        Number.isFinite(ref.scalars.conflicts) &&
+        ref.scalars.conflicts >= 0
+          ? Math.trunc(ref.scalars.conflicts)
+          : 0;
+      // Keep counts strictly DB-authoritative: bank_line persists both ambiguous and conflict rows with ambiguous = true.
+      const ambiguousCount = dbAmbiguous;
+      const conflictCount = Math.min(rawConflicts, dbAmbiguous);
+      // Strictly aggregate counts and flags only (zero bank_account, counterparty_account, description, or bank_ref).
+      values['bankImport.importId'] = importId;
+      values['bankImport.legalEntityId'] = row.legal_entity_id;
+      values['bankImport.totalLines'] = totalLines;
+      values['bankImport.ambiguousCount'] = ambiguousCount;
+      values['bankImport.conflictCount'] = conflictCount;
+      values['bankImport.hasConflicts'] = conflictCount > 0;
+      values['bankImport.needsReview'] = ambiguousCount > 0 || conflictCount > 0;
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: false };
+    }
+
+    case 'finance.portal_list.recorded': {
+      const listId = ref.ids.listId ?? ref.recordId;
+      if (!listId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const list = await trx
+        .selectFrom('ludy_finance.portal_invoice_list')
+        .select([
+          'id',
+          'legal_entity_id',
+          'period',
+          'direction',
+          'status',
+          'row_count',
+          'skipped_count',
+          'own_sales_count',
+          'other_buyer_count',
+          'removed_at',
+        ])
+        .where('org_id', '=', orgId)
+        .where('id', '=', listId)
+        .executeTakeFirst();
+      if (!list || list.removed_at !== null || list.status === 'pending') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      if (!entityAllowed(list.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const direction = list.direction === 'sale' ? 'sale' : 'purchase';
+      const status = list.status === 'failed' ? 'failed' : 'done';
+      const rowCount = Math.max(0, Number(list.row_count ?? 0));
+      const skippedCount = Math.max(0, Number(list.skipped_count ?? 0));
+      const ownSalesCount = Math.max(0, Number(list.own_sales_count ?? 0));
+      const otherBuyerCount = Math.max(0, Number(list.other_buyer_count ?? 0));
+      const hasFailed = status === 'failed';
+      const hasSkipped = skippedCount > 0;
+      const hasOwnSales = ownSalesCount > 0;
+      const hasOtherBuyer = otherBuyerCount > 0;
+      // Strictly aggregate counts and flags only (zero buyer_tax_code, filename, file_id, error, or credentials).
+      values['portalList.listId'] = list.id;
+      values['portalList.legalEntityId'] = list.legal_entity_id;
+      values['portalList.period'] = list.period;
+      values['portalList.direction'] = direction;
+      values['portalList.status'] = status;
+      values['portalList.rowCount'] = rowCount;
+      values['portalList.skippedCount'] = skippedCount;
+      values['portalList.ownSalesCount'] = ownSalesCount;
+      values['portalList.otherBuyerCount'] = otherBuyerCount;
+      values['portalList.hasFailed'] = hasFailed;
+      values['portalList.hasSkipped'] = hasSkipped;
+      values['portalList.hasOwnSales'] = hasOwnSales;
+      values['portalList.hasOtherBuyer'] = hasOtherBuyer;
+      values['portalList.needsReview'] = hasFailed || hasSkipped || hasOwnSales || hasOtherBuyer;
+      return { ok: true, values, recordEntityId: list.legal_entity_id, confidential: false };
     }
 
     case 'finance.invoice.overdue': {
@@ -2721,6 +3207,129 @@ async function hydrateTriggerSnapshot(
       values['party.id'] = record.partyId;
       values['party.hasZaloConsent'] = Boolean(zaloContact);
       return { ok: true, values, recordEntityId: record.legalEntityId, confidential: false };
+    }
+
+    case 'finance.expense_budget.threshold_crossed': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const month = typeof ref.scalars.month === 'string' && FLOW_PERIOD_YM_RE.test(ref.scalars.month)
+        ? ref.scalars.month
+        : vietnamDateIso(new Date()).slice(0, 7);
+      const category =
+        typeof ref.scalars.category === 'string' && FLOW_EXPENSE_BUDGET_CATEGORIES.has(ref.scalars.category)
+          ? ref.scalars.category
+          : null;
+      if (!category) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const status = ref.scalars.status === 'over' ? 'over' : 'warning';
+      const warningPct =
+        typeof ref.scalars.warningPct === 'number' &&
+        Number.isInteger(ref.scalars.warningPct) &&
+        ref.scalars.warningPct >= 50 &&
+        ref.scalars.warningPct <= 99
+          ? ref.scalars.warningPct
+          : 80;
+      const threshold =
+        status === 'over'
+          ? 100
+          : typeof ref.scalars.threshold === 'number' && Number.isFinite(ref.scalars.threshold)
+            ? ref.scalars.threshold
+            : warningPct;
+      const validDec = (v: unknown): string =>
+        typeof v === 'string' && /^-?\d+(?:\.\d+)?$/.test(v) ? v : '0';
+      const rawPct = ref.scalars.percentUsed;
+      const pctNum =
+        typeof rawPct === 'string' && /^-?\d+(?:\.\d+)?$/.test(rawPct)
+          ? Number(rawPct)
+          : null;
+      const regime =
+        typeof ref.scalars.regime === 'string' &&
+        ['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme'].includes(ref.scalars.regime)
+          ? ref.scalars.regime
+          : 'tt133';
+      const currency =
+        typeof ref.scalars.currency === 'string' && /^[A-Z]{3}$/.test(ref.scalars.currency)
+          ? ref.scalars.currency
+          : 'VND';
+
+      // Strictly aggregate-only, zero PII (never party names, MST, or template labels).
+      values['budget.legalEntityId'] = entity.id;
+      values['budget.month'] = month;
+      values['budget.regime'] = regime;
+      values['budget.currency'] = currency;
+      values['budget.category'] = category;
+      values['budget.status'] = status;
+      values['budget.threshold'] = threshold;
+      values['budget.warningPct'] = warningPct;
+      values['budget.percentUsed'] = pctNum !== null && Number.isFinite(pctNum) ? pctNum : null;
+      values['budget.budgetAmount'] = validDec(ref.scalars.budgetAmount);
+      values['budget.actualAmount'] = validDec(ref.scalars.actualAmount);
+      values['budget.remainingAmount'] = validDec(ref.scalars.remainingAmount);
+      values['budget.totalBudget'] = validDec(ref.scalars.totalBudget);
+      values['budget.totalActual'] = validDec(ref.scalars.totalActual);
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.recurring_expense.due': {
+      const templateId = ref.ids.templateId ?? ref.recordId;
+      if (!templateId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const tpl = await trx
+        .selectFrom('ludy_finance.recurring_expense_template')
+        .select([
+          'id',
+          'legal_entity_id',
+          'label',
+          'category',
+          'voucher_type',
+          'amount',
+          'party_id',
+          'expense_account',
+          'cash_account',
+          'day_of_month',
+          'active',
+        ])
+        .where('org_id', '=', orgId)
+        .where('id', '=', templateId)
+        .executeTakeFirst();
+      if (!tpl || !tpl.active) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(tpl.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const month = typeof ref.scalars.month === 'string' && FLOW_PERIOD_YM_RE.test(ref.scalars.month)
+        ? ref.scalars.month
+        : vietnamDateIso(new Date()).slice(0, 7);
+      const voucherDate = flowClampDayToMonth(month, Number(tpl.day_of_month));
+      const tenantRow = await trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['base_currency'])
+        .where('org_id', '=', orgId)
+        .executeTakeFirst();
+      const currency = (tenantRow?.base_currency ?? 'VND').trim().toUpperCase();
+
+      values['recurring.templateId'] = tpl.id;
+      values['recurring.legalEntityId'] = tpl.legal_entity_id;
+      values['recurring.month'] = month;
+      values['recurring.category'] = tpl.category;
+      values['recurring.voucherType'] = tpl.voucher_type;
+      values['recurring.voucherDate'] = voucherDate;
+      values['recurring.dayOfMonth'] = Number(tpl.day_of_month);
+      values['recurring.amount'] = new Decimal(tpl.amount).toFixed();
+      values['recurring.currency'] = currency;
+      values['recurring.expenseAccount'] = tpl.expense_account;
+      values['recurring.cashAccount'] = tpl.cash_account;
+      values['recurring.hasParty'] = tpl.party_id !== null;
+      values['recurring.partyId'] = tpl.party_id ?? '';
+      values['recurring.description'] = flowRecurringMemo(tpl.label, month);
+      return { ok: true, values, recordEntityId: tpl.legal_entity_id, confidential: false };
     }
 
     case 'projects.task.created': {
@@ -2988,6 +3597,31 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: leave.legal_entity_id, confidential: false };
     }
 
+    case 'hr.approval.waiting': {
+      const legalEntityId = ref.ids.legalEntityId;
+      const requestKind =
+        typeof ref.scalars.requestKind === 'string' &&
+        FLOW_HR_APPROVAL_REQUEST_KINDS.has(ref.scalars.requestKind)
+          ? ref.scalars.requestKind
+          : null;
+      if (!legalEntityId || !requestKind) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly content-free, PDPL-safe context: requestKind and legalEntityId only
+      // (zero names, salaries, emails, CCCD, reasons, or request/user UUIDs).
+      values['approval.requestKind'] = requestKind;
+      values['approval.legalEntityId'] = entity.id;
+      return { ok: true, values, recordEntityId: entity.id, confidential: true };
+    }
+
     case 'hr.payslip.published': {
       const runId = ref.ids.runId ?? ref.recordId;
       if (!runId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -3008,7 +3642,74 @@ async function hydrateTriggerSnapshot(
       values['payroll.runId'] = run.id;
       values['payroll.period'] = run.month;
       values['payroll.legalEntityId'] = run.legal_entity_id;
-      return { ok: true, values, recordEntityId: run.legal_entity_id, confidential: false };
+      return { ok: true, values, recordEntityId: run.legal_entity_id, confidential: true };
+    }
+
+    case 'hr.probation.ending_soon':
+    case 'hr.contract.expiring_soon': {
+      const employeeId = ref.ids.employeeId ?? ref.recordId;
+      if (!employeeId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const kind = triggerEvent === 'hr.probation.ending_soon' ? 'probation' : 'contract';
+      const asOfDate = vietnamDateIso(new Date());
+      // Strictly non-PII worker snapshot (zero names, salary, CCCD, BHXH, or bank accounts).
+      const { rows } = await sql<HrLifecycleSnapshotRow>`
+        SELECT
+          employee_id,
+          employment_id,
+          legal_entity_id,
+          effective_from,
+          due_date,
+          days_left,
+          contract_type,
+          term_months,
+          fixed_term_sequence,
+          consecutive_fixed_term_count,
+          latest_probation_decision,
+          art20_cap_reached
+        FROM ludy_hr.flow_lifecycle_candidates_snapshot(
+          ${kind}::text,
+          ${asOfDate}::date,
+          ${flowLegalEntityId}::uuid,
+          ${kind === 'probation' ? 60 : 30}::integer,
+          1::integer,
+          ${employeeId}::uuid,
+          NULL::text[]
+        )
+      `.execute(trx);
+      const row = rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const dueDate = normalizeSqlDateIso(row.due_date);
+      // Reject stale queued/resumed runs if the employee's due date changed (renewed/converted/extended).
+      if (typeof ref.scalars.dueDate === 'string' && ref.scalars.dueDate !== dueDate) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      if (kind === 'probation') {
+        const daysLeft = Number(row.days_left);
+        values['probation.employeeId'] = row.employee_id;
+        values['probation.employmentId'] = row.employment_id;
+        values['probation.legalEntityId'] = row.legal_entity_id;
+        values['probation.dueDate'] = dueDate;
+        values['probation.daysLeft'] = daysLeft;
+        values['probation.daysLeftBucket'] = probationDaysLeftBucketOf(daysLeft);
+        values['probation.latestDecision'] = row.latest_probation_decision;
+      } else {
+        const daysLeft = Number(row.days_left);
+        values['contract.employeeId'] = row.employee_id;
+        values['contract.employmentId'] = row.employment_id;
+        values['contract.legalEntityId'] = row.legal_entity_id;
+        values['contract.contractType'] = row.contract_type;
+        values['contract.termMonths'] = row.term_months;
+        values['contract.dueDate'] = dueDate;
+        values['contract.daysLeft'] = daysLeft;
+        values['contract.daysLeftBucket'] = contractDaysLeftBucketOf(daysLeft);
+        values['contract.fixedTermSequence'] = row.fixed_term_sequence;
+        values['contract.consecutiveFixedTermCount'] = Number(row.consecutive_fixed_term_count);
+        values['contract.art20CapReached'] = row.art20_cap_reached === true;
+      }
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: false };
     }
 
     case 'kernel.conversation.inbound_recorded': {
@@ -3951,7 +4652,14 @@ export const flowDispatch = defineCommand({
     let flow = initialFlow;
     let actingUserId: string = initialFlow.enabled_by;
 
-    const idempotencyKey = input.idempotencyKey ?? `event:${input.triggerEventId}`;
+    const normalizedForKey =
+      input.triggerEventType === 'hr.payslip.published'
+        ? normalizeTriggerEvent(input.triggerEventType, input.rawPayload)
+        : null;
+    const payslipRunId = normalizedForKey?.ids.runId ?? normalizedForKey?.recordId ?? null;
+    const idempotencyKey =
+      input.idempotencyKey ??
+      (payslipRunId ? `hr.payslip.published:${payslipRunId}` : `event:${input.triggerEventId}`);
     const leaseExpiresAt = new Date(ctx.now.getTime() + FLOW_LIMITS.LEASE_SECONDS * 1000);
 
     // Crash-safe deduplication and lease claim/reclaim (FOR UPDATE SKIP LOCKED).
@@ -4420,6 +5128,7 @@ export const flowDispatch = defineCommand({
       normalizedRef,
       actorCtx,
       flow.legal_entity_id,
+      ctx.now,
     );
     if (!hydrated.ok) {
       return finalizeRun('blocked', hydrated.reasonCode, startStepIndex, 0);
@@ -4764,14 +5473,22 @@ export const flowDispatch = defineCommand({
         }
 
         const mode = step.onAiUnavailable ?? 'use_deterministic_fallback';
+        const aiUnavailableCode = hydrated.confidential ? 'CONFIDENTIAL_AI_BLOCKED' : 'AI_OFF';
         if (mode === 'use_deterministic_fallback') {
-          const fallbackText =
+          const isBudgetAlert =
+            input.triggerEventType === 'finance.expense_budget.threshold_crossed' &&
+            step.actionType === 'ai.summarize';
+          const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
+          const customFallback =
             typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
-              ? truncateUtf8Bytes(
-                  resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500).value,
-                  1500,
-                )
+              ? resolveStepString(step.config.fallbackText, snapshot, taintedStepIds, 1500)
+              : null;
+          const fallbackText = customFallback
+            ? truncateUtf8Bytes(customFallback.value, 1500)
+            : isBudgetAlert
+              ? flowBudgetFallbackSummary(triggerMap, fallbackLang)
               : 'Ludy Flow deterministic fallback';
+          const fallbackTainted = isBudgetAlert ? Boolean(customFallback?.tainted) : true;
           const fallbackOutput: Record<string, unknown> =
             step.actionType === 'ai.classify'
               ? { label: 'other', urgency: 'normal', reason: fallbackText }
@@ -4781,7 +5498,8 @@ export const flowDispatch = defineCommand({
                   ? { subject: 'Ludy Flow', body: fallbackText }
                   : { fields: {} };
           stepOutputs.set(step.id, new Map(Object.entries(fallbackOutput)));
-          taintedStepIds.add(step.id);
+          priorStepModes.set(step.id, 'ai_fallback');
+          if (fallbackTainted) taintedStepIds.add(step.id);
           await insertStepRun({
             stepIndex,
             step,
@@ -4789,12 +5507,12 @@ export const flowDispatch = defineCommand({
             riskTier: 'R0',
             executionMode: 'ai_fallback',
             status: 'succeeded',
-            taintedOutput: true,
+            taintedOutput: fallbackTainted,
             targetCommand: null,
             proposalId: null,
             inputSummary: { actionType: step.actionType },
             outputSummary: fallbackOutput,
-            errorCode: 'AI_OFF',
+            errorCode: aiUnavailableCode,
           });
           nextStepIndex = stepIndex + 1;
           stepsExecutedCount += 1;
@@ -4811,7 +5529,7 @@ export const flowDispatch = defineCommand({
             proposalId: null,
             inputSummary: { actionType: step.actionType },
             outputSummary: {},
-            errorCode: 'AI_OFF',
+            errorCode: aiUnavailableCode,
           });
           nextStepIndex = stepIndex + 1;
           stepsExecutedCount += 1;
@@ -4828,7 +5546,7 @@ export const flowDispatch = defineCommand({
             proposalId: null,
             inputSummary: { actionType: step.actionType },
             outputSummary: {},
-            errorCode: 'AI_OFF',
+            errorCode: aiUnavailableCode,
           });
           stoppedEarly = true;
           nextStepIndex = stepIndex + 1;
@@ -5491,13 +6209,53 @@ export const flowDispatch = defineCommand({
             typeof step.config.kind === 'string' && /^[a-z]+\.[a-z0-9_]+$/.test(step.config.kind)
               ? step.config.kind
               : 'kernel.flow_notice';
+          const detail: Record<string, string> = { flowId: flow.id, runId };
+          if (input.triggerEventType === 'finance.expense_budget.threshold_crossed') {
+            const cat = triggerMap.get('budget.category');
+            const status = triggerMap.get('budget.status');
+            const month = triggerMap.get('budget.month');
+            const pct = triggerMap.get('budget.percentUsed');
+            const threshold = triggerMap.get('budget.threshold');
+            if (typeof cat === 'string' && FLOW_EXPENSE_BUDGET_CATEGORIES.has(cat)) {
+              detail.category = cat;
+            }
+            if (status === 'warning' || status === 'over') {
+              detail.status = status;
+            }
+            if (typeof month === 'string' && FLOW_PERIOD_YM_RE.test(month)) {
+              detail.month = month;
+            }
+            if (typeof pct === 'number' && Number.isFinite(pct)) {
+              detail.percentUsed = pct.toFixed(1);
+            }
+            if (typeof threshold === 'number' && Number.isFinite(threshold)) {
+              detail.threshold = String(threshold);
+            }
+            // Surface only the dedicated budget-alert step's guarded AI output or custom fallback text
+            // so unrelated earlier AI steps never overwrite the budget alert notice.
+            for (const priorStep of steps) {
+              const isBudgetAlertStep =
+                priorStep.config.purpose === 'finance.budget_alert' ||
+                priorStep.id === 'summarize_budget_alert';
+              if (!isBudgetAlertStep) continue;
+              const mode = priorStepModes.get(priorStep.id);
+              const hasCustomFallback =
+                typeof priorStep.config.fallbackText === 'string' &&
+                priorStep.config.fallbackText.trim().length > 0;
+              if (mode !== 'ai_executed' && !(mode === 'ai_fallback' && hasCustomFallback)) continue;
+              const maybeSummary = stepOutputs.get(priorStep.id)?.get('summary');
+              if (typeof maybeSummary === 'string' && maybeSummary.trim().length > 0) {
+                detail.summary = maybeSummary.trim().slice(0, 480);
+              }
+            }
+          }
           const sent = await notifyMembers(ctx, {
             kind,
             users: rawUsers,
             key: stepIdempotencyKey,
             subject: { type: 'kernel.automation_flow', id: flow.id },
             legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
-            detail: { flowId: flow.id, runId },
+            detail,
           });
           autoResult = { ok: true, output: { sent }, tainted: false };
           break;
@@ -5565,6 +6323,9 @@ export const flowDispatch = defineCommand({
         'PRIVATE_SOURCE_VISIBILITY_LEAK',
         'CUSTOMER_EMAIL_REQUIRED',
         'SIGN_CONFIDENTIAL_FLOW_BLOCKED',
+        'SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE',
+        'RECURRING_ALREADY_GENERATED',
+        'PERIOD_LOCKED',
       ]);
       if (!lastErrorCode || !nonCircuitBreakerCodes.has(lastErrorCode)) {
         const bumped = await ctx.trx
@@ -5597,7 +6358,7 @@ export const flowDispatch = defineCommand({
     if (stoppedEarly) {
       return finalizeRun(
         stepsExecutedCount > 1 || startStepIndex > 0 ? 'partial' : 'skipped',
-        'AI_OFF',
+        hydrated.confidential ? 'CONFIDENTIAL_AI_BLOCKED' : 'AI_OFF',
         nextStepIndex,
         stepsExecutedCount,
       );
@@ -5748,6 +6509,7 @@ async function loadDryRunSamples(
   limit: number,
   legalEntityId: string | null,
   allowedEntityIds: readonly string[] | '*',
+  triggerConfig?: Readonly<Record<string, unknown>>,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -5868,6 +6630,70 @@ async function loadDryRunSamples(
       }));
     }
 
+    case 'hr.probation.ending_soon':
+    case 'hr.contract.expiring_soon': {
+      const kind = triggerEvent === 'hr.probation.ending_soon' ? 'probation' : 'contract';
+      const defaultHorizon = kind === 'probation' ? 60 : 30;
+      const horizonDays =
+        typeof triggerConfig?.horizonDays === 'number' &&
+        Number.isFinite(triggerConfig.horizonDays) &&
+        triggerConfig.horizonDays >= 0
+          ? Math.min(Math.floor(triggerConfig.horizonDays), 180)
+          : defaultHorizon;
+      const res = await ctx.query<HrFlowLifecycleCandidate[]>('hr.flow.lifecycle_candidates', {
+        kind,
+        ...(legalEntityId !== null ? { legalEntityId } : {}),
+        horizonDays,
+        limit,
+      });
+      if (res.status !== 'ok') return [];
+      return res.value.map((row) =>
+        kind === 'probation'
+          ? {
+              recordId: row.employeeId,
+              values: {
+                'probation.employeeId': row.employeeId,
+                'probation.employmentId': row.employmentId,
+                'probation.legalEntityId': row.legalEntityId,
+                'probation.dueDate': row.dueDate,
+                'probation.daysLeft': row.daysLeft,
+                'probation.daysLeftBucket': row.daysLeftBucket,
+                'probation.latestDecision': row.latestProbationDecision,
+              },
+              summary: {
+                employeeId: row.employeeId,
+                dueDate: row.dueDate,
+                daysLeft: row.daysLeft,
+                daysLeftBucket: row.daysLeftBucket,
+              },
+            }
+          : {
+              recordId: row.employeeId,
+              values: {
+                'contract.employeeId': row.employeeId,
+                'contract.employmentId': row.employmentId,
+                'contract.legalEntityId': row.legalEntityId,
+                'contract.contractType': row.contractType,
+                'contract.termMonths': row.termMonths,
+                'contract.dueDate': row.dueDate,
+                'contract.daysLeft': row.daysLeft,
+                'contract.daysLeftBucket': row.daysLeftBucket,
+                'contract.fixedTermSequence': row.fixedTermSequence,
+                'contract.consecutiveFixedTermCount': row.consecutiveFixedTermCount,
+                'contract.art20CapReached': row.art20CapReached,
+              },
+              summary: {
+                employeeId: row.employeeId,
+                dueDate: row.dueDate,
+                daysLeft: row.daysLeft,
+                daysLeftBucket: row.daysLeftBucket,
+                fixedTermSequence: row.fixedTermSequence,
+                art20CapReached: row.art20CapReached,
+              },
+            },
+      );
+    }
+
     case 'finance.voucher.recorded': {
       let q = ctx.trx
         .selectFrom('ludy_finance.cash_voucher')
@@ -5885,6 +6711,120 @@ async function loadDryRunSamples(
         },
         summary: { voucherId: v.id, type: v.voucher_type, amount: v.amount },
       }));
+    }
+
+    case 'finance.bank.imported': {
+      // Bound dry-run scan to the last 90 days on value_date so existing (org_id, legal_entity_id, value_date)
+      // indexes stay effective instead of scanning full historical bank_line rows.
+      const lookbackIso = vietnamDateIso(new Date(Date.now() - 90 * 86_400_000));
+      let q = ctx.trx
+        .selectFrom('ludy_finance.bank_line')
+        .select([
+          'import_id',
+          'legal_entity_id',
+          sql<number>`count(*)::int`.as('total_lines'),
+          sql<number>`count(*) FILTER (WHERE ambiguous)::int`.as('ambiguous_lines'),
+          sql<Date>`max(created_at)`.as('last_created_at'),
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('value_date', '>=', lookbackIso)
+        .groupBy(['import_id', 'legal_entity_id']);
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
+      const imports = await q
+        .orderBy(sql`max(created_at)`, 'desc')
+        .orderBy('import_id', 'desc')
+        .limit(limit)
+        .execute();
+      return imports.map((r) => {
+        const totalLines = Number(r.total_lines);
+        const ambiguousCount = Number(r.ambiguous_lines);
+        const needsReview = ambiguousCount > 0;
+        return {
+          recordId: r.import_id,
+          values: {
+            'bankImport.importId': r.import_id,
+            'bankImport.legalEntityId': r.legal_entity_id,
+            'bankImport.totalLines': totalLines,
+            'bankImport.ambiguousCount': ambiguousCount,
+            // bank_line does not persist a separate conflict boolean (both ambiguous and conflict rows store ambiguous = true).
+            'bankImport.conflictCount': 0,
+            'bankImport.hasConflicts': false,
+            'bankImport.needsReview': needsReview,
+          },
+          summary: {
+            importId: r.import_id,
+            totalLines,
+            ambiguousCount,
+            needsReview,
+          },
+        };
+      });
+    }
+
+    case 'finance.portal_list.recorded': {
+      let q = ctx.trx
+        .selectFrom('ludy_finance.portal_invoice_list')
+        .select([
+          'id',
+          'legal_entity_id',
+          'period',
+          'direction',
+          'status',
+          'row_count',
+          'skipped_count',
+          'own_sales_count',
+          'other_buyer_count',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('removed_at', 'is', null)
+        .where('status', 'in', ['done', 'failed']);
+      if (effectiveEntityIds !== null) q = q.where('legal_entity_id', 'in', [...effectiveEntityIds]);
+      const lists = await q
+        .orderBy('recorded_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(limit)
+        .execute();
+      return lists.map((l) => {
+        const direction = l.direction === 'sale' ? 'sale' : 'purchase';
+        const status = l.status === 'failed' ? 'failed' : 'done';
+        const rowCount = Math.max(0, Number(l.row_count ?? 0));
+        const skippedCount = Math.max(0, Number(l.skipped_count ?? 0));
+        const ownSalesCount = Math.max(0, Number(l.own_sales_count ?? 0));
+        const otherBuyerCount = Math.max(0, Number(l.other_buyer_count ?? 0));
+        const hasFailed = status === 'failed';
+        const hasSkipped = skippedCount > 0;
+        const hasOwnSales = ownSalesCount > 0;
+        const hasOtherBuyer = otherBuyerCount > 0;
+        const needsReview = hasFailed || hasSkipped || hasOwnSales || hasOtherBuyer;
+        return {
+          recordId: l.id,
+          values: {
+            'portalList.listId': l.id,
+            'portalList.legalEntityId': l.legal_entity_id,
+            'portalList.period': l.period,
+            'portalList.direction': direction,
+            'portalList.status': status,
+            'portalList.rowCount': rowCount,
+            'portalList.skippedCount': skippedCount,
+            'portalList.ownSalesCount': ownSalesCount,
+            'portalList.otherBuyerCount': otherBuyerCount,
+            'portalList.hasFailed': hasFailed,
+            'portalList.hasSkipped': hasSkipped,
+            'portalList.hasOwnSales': hasOwnSales,
+            'portalList.hasOtherBuyer': hasOtherBuyer,
+            'portalList.needsReview': needsReview,
+          },
+          summary: {
+            listId: l.id,
+            period: l.period,
+            direction,
+            status,
+            rowCount,
+            skippedCount,
+            needsReview,
+          },
+        };
+      });
     }
 
     case 'kernel.conversation.inbound_recorded': {
@@ -6072,6 +7012,164 @@ async function loadDryRunSamples(
       }));
     }
 
+    case 'sign.obligation.renewal_due': {
+      // eSign envelopes have no legal_entity_id column; fail closed for entity-scoped callers or
+      // dry runs (matching crm.booking.scheduled and sign_ops_pulse) so org-wide renewals never leak.
+      if (effectiveEntityIds !== null) {
+        return [];
+      }
+      const { rows } = await sql<{
+        id: string;
+        envelope_id: string;
+        expiry_date_iso: string;
+        days_left: number;
+        auto_renew: boolean;
+        renewal_notice_days: number | null;
+        source_kind: string;
+        is_multi_document: boolean;
+      }>`
+        SELECT
+          o.id,
+          o.envelope_id,
+          pg_catalog.to_char(o.expiry_date, 'YYYY-MM-DD') AS expiry_date_iso,
+          (o.expiry_date - (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_left,
+          o.auto_renew,
+          o.renewal_notice_days,
+          e.source_kind,
+          (
+            SELECT pg_catalog.count(*) > 1
+            FROM ludy_sign.envelope_document ed
+            WHERE ed.org_id = o.org_id AND ed.envelope_id = o.envelope_id
+          ) AS is_multi_document
+        FROM ludy_sign.envelope_obligation o
+        JOIN ludy_sign.envelope e
+          ON e.org_id = o.org_id AND e.id = o.envelope_id
+        WHERE o.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.org_app_on(o.org_id, 'sign')
+          AND o.status = 'confirmed'
+          AND o.superseded_by_envelope_id IS NULL
+          AND o.expiry_date IS NOT NULL
+          AND o.expiry_date >= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+          AND o.expiry_date <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + 30
+          AND e.status = 'completed'
+          AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+          AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+          AND e.retained_org_visible IS DISTINCT FROM false
+        ORDER BY o.expiry_date ASC, o.id ASC
+        LIMIT ${limit}`.execute(ctx.trx);
+      return rows.map((r) => {
+        const daysUntilRenewal = Math.max(0, r.days_left);
+        const bucket = daysUntilRenewal <= 7 ? 'd7' : daysUntilRenewal <= 14 ? 'd14' : 'd30';
+        return {
+          recordId: r.id,
+          values: {
+            'obligation.id': r.id,
+            'obligation.expiryDate': r.expiry_date_iso,
+            'obligation.daysUntilRenewal': daysUntilRenewal,
+            'obligation.bucket': bucket,
+            'obligation.autoRenew': r.auto_renew === true,
+            ...(typeof r.renewal_notice_days === 'number'
+              ? { 'obligation.renewalNoticeDays': r.renewal_notice_days }
+              : {}),
+            'envelope.id': r.envelope_id,
+            'envelope.sourceKind': r.source_kind,
+            'envelope.confidential': false,
+            'envelope.isMultiDocument': r.is_multi_document === true,
+          },
+          summary: {
+            obligationId: r.id,
+            envelopeId: r.envelope_id,
+            expiryDate: r.expiry_date_iso,
+            daysUntilRenewal,
+            bucket,
+            sourceKind: r.source_kind,
+            isMultiDocument: r.is_multi_document === true,
+          },
+        };
+      });
+    }
+
+    case 'sign.installment.due': {
+      // eSign envelopes have no legal_entity_id column; fail closed for entity-scoped callers or
+      // dry runs (matching sign.obligation.renewal_due and sign_ops_pulse).
+      if (effectiveEntityIds !== null) {
+        return [];
+      }
+      const withinDays =
+        typeof triggerConfig?.withinDays === 'number' &&
+        Number.isFinite(triggerConfig.withinDays) &&
+        triggerConfig.withinDays >= 0
+          ? Math.min(Math.floor(triggerConfig.withinDays), 30)
+          : 7;
+      const { rows } = await sql<{
+        id: string;
+        envelope_id: string;
+        seq: number;
+        amount: string;
+        currency: string;
+        due_date_iso: string;
+        days_until_due: number;
+        source_kind: string;
+      }>`
+        SELECT
+          ei.id,
+          ei.envelope_id,
+          ei.seq,
+          ei.amount::text AS amount,
+          ei.currency,
+          pg_catalog.to_char(ei.due_date, 'YYYY-MM-DD') AS due_date_iso,
+          (ei.due_date - (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_until_due,
+          e.source_kind
+        FROM ludy_sign.envelope_installment ei
+        JOIN ludy_sign.envelope e
+          ON e.org_id = ei.org_id AND e.id = ei.envelope_id
+        WHERE ei.org_id = ${ctx.orgId}::uuid
+          AND ludy_kernel.org_app_on(ei.org_id, 'sign')
+          AND ei.status = 'pending'
+          AND ei.due_date IS NOT NULL
+          AND ei.due_date <= (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+          AND e.status IN ('sent', 'in_progress', 'completed')
+          AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+          AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+          AND e.retained_org_visible IS DISTINCT FROM false
+        ORDER BY ei.due_date ASC, ei.seq ASC, ei.id ASC
+        LIMIT ${limit}`.execute(ctx.trx);
+      return rows.map((r) => {
+        const amount = formatSignInstallmentAmount(r.amount);
+        const currency = r.currency || 'VND';
+        const overdueDays = Math.max(0, -r.days_until_due);
+        const bucket = signInstallmentBucketOf(r.days_until_due);
+        return {
+          recordId: r.id,
+          values: {
+            'installment.id': r.id,
+            'installment.seq': r.seq,
+            'installment.amount': amount,
+            'installment.currency': currency,
+            'installment.dueDate': r.due_date_iso,
+            'installment.daysUntilDue': r.days_until_due,
+            'installment.overdueDays': overdueDays,
+            'installment.bucket': bucket,
+            'envelope.id': r.envelope_id,
+            'envelope.sourceKind': r.source_kind,
+            'envelope.confidential': false,
+          },
+          summary: {
+            installmentId: r.id,
+            envelopeId: r.envelope_id,
+            seq: r.seq,
+            amount,
+            currency,
+            dueDate: r.due_date_iso,
+            daysUntilDue: r.days_until_due,
+            overdueDays,
+            bucket,
+            sourceKind: r.source_kind,
+          },
+        };
+      });
+    }
+
     default:
       return [];
   }
@@ -6083,18 +7181,20 @@ export const flowDryRun = defineQuery({
   access: ADMIN_ROLES,
   handler: async (ctx, input): Promise<FlowDryRunResult> => {
     let triggerEvent: FlowTriggerEvent;
+    let triggerConfig: Readonly<Record<string, unknown>> | undefined;
     let conditions: FlowConditions;
     let legalEntityId: string | null = input.legalEntityId ?? null;
 
     if (input.flowId) {
       const flow = await ctx.trx
         .selectFrom('ludy_kernel.automation_flow')
-        .select(['trigger_event', 'conditions', 'legal_entity_id'])
+        .select(['trigger_event', 'trigger_config', 'conditions', 'legal_entity_id'])
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.flowId)
         .executeTakeFirst();
       if (!flow) throw new DomainError('NOT_FOUND', 404, 'Flow not found');
       triggerEvent = flow.trigger_event as FlowTriggerEvent;
+      triggerConfig = asRecord(flow.trigger_config);
       const parsed = zFlowConditions.safeParse(flow.conditions);
       conditions = parsed.success ? parsed.data : { combinator: 'and', rules: [] };
       if (legalEntityId === null) legalEntityId = flow.legal_entity_id;
@@ -6129,7 +7229,14 @@ export const flowDryRun = defineQuery({
       }
     }
     const limit = Math.min(input.limit ?? FLOW_LIMITS.DRY_RUN_LIMIT, FLOW_LIMITS.DRY_RUN_LIMIT);
-    const rows = await loadDryRunSamples(ctx, triggerEvent, limit, legalEntityId, allowedEntityIds);
+    const rows = await loadDryRunSamples(
+      ctx,
+      triggerEvent,
+      limit,
+      legalEntityId,
+      allowedEntityIds,
+      triggerConfig,
+    );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
     let matched = 0;
@@ -6307,6 +7414,7 @@ export type FlowAiPreflightRequestPayload =
   | {
       readonly kind: 'ai.summarize';
       readonly language: 'vi' | 'en';
+      readonly purpose?: 'generic' | 'renewal_brief' | undefined;
       readonly sourceText: string;
       readonly facts: Readonly<Record<string, string | number | boolean | null>>;
       readonly instruction?: string | undefined;
@@ -6457,6 +7565,37 @@ async function collectTriggerAiContext(
     sourceText = `Deal stale ${String(hydratedValues['deal.staleDays'] ?? 0)} days, amount ${String(hydratedValues['deal.amount'] ?? '0')} ${String(hydratedValues['deal.currency'] ?? 'VND')}.`;
   } else if (triggerEvent === 'projects.budget.threshold_crossed') {
     sourceText = `Project budget reached ${String(hydratedValues['budget.usedPercent'] ?? 0)}% (${String(hydratedValues['budget.costAlertTier'] ?? 'warning')}).`;
+  } else if (triggerEvent === 'finance.expense_budget.threshold_crossed') {
+    // Strictly zero-PII aggregate facts only (never party names, MST, or template labels).
+    for (const k of Object.keys(facts)) {
+      if (!k.startsWith('budget.')) delete facts[k];
+    }
+    const pct = hydratedValues['budget.percentUsed'];
+    const pctText = typeof pct === 'number' && Number.isFinite(pct) ? `${pct}%` : 'no cap';
+    sourceText = `Expense budget category ${String(hydratedValues['budget.category'] ?? 'office_other')} reached ${pctText} (${String(hydratedValues['budget.status'] ?? 'warning')}, threshold ${String(hydratedValues['budget.threshold'] ?? 80)}%) for ${String(hydratedValues['budget.month'] ?? '')}.`;
+  } else if (triggerEvent === 'finance.recurring_expense.due') {
+    // Defense-in-depth: never pass recurring template labels/descriptions into any LLM prompt.
+    delete facts['recurring.description'];
+    delete facts['recurring.partyId'];
+    sourceText = '';
+  } else if (triggerEvent === 'finance.bank.imported') {
+    // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
+    for (const k of Object.keys(facts)) {
+      if (!k.startsWith('bankImport.')) delete facts[k];
+    }
+    sourceText = `Bank statement import recorded: ${String(hydratedValues['bankImport.totalLines'] ?? 0)} total lines, ${String(hydratedValues['bankImport.ambiguousCount'] ?? 0)} lines needing review, ${String(hydratedValues['bankImport.conflictCount'] ?? 0)} reference conflicts (hasConflicts=${String(hydratedValues['bankImport.hasConflicts'] === true)}). Zero raw account numbers provided. Human reviews and posts in Ludy Finance.`;
+  } else if (triggerEvent === 'finance.portal_list.recorded') {
+    // Strictly aggregate counts and flags only (zero tax codes, filenames, error text, or GDT credentials; ADR-0036 O3).
+    for (const k of Object.keys(facts)) {
+      if (!k.startsWith('portalList.')) delete facts[k];
+    }
+    sourceText = `Human-assisted GDT portal invoice list recorded (period ${String(hydratedValues['portalList.period'] ?? '')}, direction ${String(hydratedValues['portalList.direction'] ?? 'purchase')}, status ${String(hydratedValues['portalList.status'] ?? 'done')}): ${String(hydratedValues['portalList.rowCount'] ?? 0)} rows, ${String(hydratedValues['portalList.skippedCount'] ?? 0)} skipped, ${String(hydratedValues['portalList.ownSalesCount'] ?? 0)} own sales, ${String(hydratedValues['portalList.otherBuyerCount'] ?? 0)} other buyer (hasFailed=${String(hydratedValues['portalList.hasFailed'] === true)}, needsReview=${String(hydratedValues['portalList.needsReview'] === true)}). Zero tax codes or credentials provided. Human reconciles in Ludy Finance.`;
+  } else if (triggerEvent === 'hr.probation.ending_soon') {
+    // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
+    sourceText = `Probation review due in ${String(hydratedValues['probation.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['probation.daysLeftBucket'] ?? 'd60')}, due date ${String(hydratedValues['probation.dueDate'] ?? '')}). Human decides in Ludy HR.`;
+  } else if (triggerEvent === 'hr.contract.expiring_soon') {
+    // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
+    sourceText = `Fixed-term contract expiring in ${String(hydratedValues['contract.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['contract.daysLeftBucket'] ?? 'd30')}, due date ${String(hydratedValues['contract.dueDate'] ?? '')}, sequence ${String(hydratedValues['contract.fixedTermSequence'] ?? 1)}, Art. 20(2) 2-term cap reached: ${String(hydratedValues['contract.art20CapReached'] === true)}). Human renews in Ludy HR.`;
   } else if (
     (triggerEvent === 'sign.envelope.completed' || triggerEvent === 'sign.envelope.expiring_soon') &&
     hydratedValues['envelope.confidential'] !== true &&
@@ -6474,6 +7613,56 @@ async function collectTriggerAiContext(
       triggerEvent === 'sign.envelope.expiring_soon'
         ? `Contract envelope (${sourceKind}) expiring in ${String(daysLeft ?? 0)} days.`
         : `Contract envelope (${sourceKind}) completed signing.`;
+  } else if (
+    triggerEvent === 'sign.obligation.renewal_due' &&
+    hydratedValues['envelope.confidential'] !== true &&
+    hydratedValues['envelope.sourceKind'] !== 'hr_contract' &&
+    hydratedValues['envelope.sourceKind'] !== 'meeting_minutes'
+  ) {
+    // Strictly sanitized non-confidential renewal metadata only (zero counterparty name, amount, or PII).
+    const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    const daysLeft = hydratedValues['obligation.daysUntilRenewal'];
+    const bucket = String(hydratedValues['obligation.bucket'] ?? 'd30');
+    const expiryDate = String(hydratedValues['obligation.expiryDate'] ?? '');
+    facts['envelope.sourceKind'] = sourceKind;
+    facts['obligation.bucket'] = bucket;
+    if (expiryDate) facts['obligation.expiryDate'] = expiryDate;
+    if (typeof daysLeft === 'number' && Number.isFinite(daysLeft)) {
+      facts['obligation.daysUntilRenewal'] = daysLeft;
+    }
+    if (typeof hydratedValues['obligation.autoRenew'] === 'boolean') {
+      facts['obligation.autoRenew'] = hydratedValues['obligation.autoRenew'];
+    }
+    if (typeof hydratedValues['obligation.renewalNoticeDays'] === 'number') {
+      facts['obligation.renewalNoticeDays'] = hydratedValues['obligation.renewalNoticeDays'];
+    }
+    sourceText = `Signed contract renewal due (${sourceKind}, bucket ${bucket}, ${String(daysLeft ?? 0)} days remaining).`;
+  } else if (
+    triggerEvent === 'sign.installment.due' &&
+    hydratedValues['envelope.confidential'] !== true &&
+    hydratedValues['envelope.sourceKind'] !== 'hr_contract' &&
+    hydratedValues['envelope.sourceKind'] !== 'meeting_minutes'
+  ) {
+    // Strictly sanitized non-confidential installment metadata only (zero counterparty name, email, or memo token).
+    const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    const seq = hydratedValues['installment.seq'];
+    const amount = String(hydratedValues['installment.amount'] ?? '0');
+    const currency = String(hydratedValues['installment.currency'] ?? 'VND');
+    const dueDate = String(hydratedValues['installment.dueDate'] ?? '');
+    const bucket = String(hydratedValues['installment.bucket'] ?? 'd7');
+    const overdueDays = hydratedValues['installment.overdueDays'];
+    facts['envelope.sourceKind'] = sourceKind;
+    facts['installment.bucket'] = bucket;
+    facts['installment.amount'] = amount;
+    facts['installment.currency'] = currency;
+    if (dueDate) facts['installment.dueDate'] = dueDate;
+    if (typeof seq === 'number' && Number.isFinite(seq)) {
+      facts['installment.seq'] = seq;
+    }
+    if (typeof overdueDays === 'number' && Number.isFinite(overdueDays)) {
+      facts['installment.overdueDays'] = overdueDays;
+    }
+    sourceText = `Signed contract installment #${String(seq ?? 1)} due (${sourceKind}, bucket ${bucket}, amount ${amount} ${currency}, due ${dueDate}, overdue ${String(overdueDays ?? 0)} days).`;
   }
 
   return { sourceText, facts, sourceMessageSeq };
@@ -6656,6 +7845,7 @@ export const flowAiPreflight = defineCommand({
       normalizedRef,
       actorCtx,
       flow.legal_entity_id,
+      ctx.now,
     );
     if (!hydrated.ok) {
       return terminateWaitingRun('blocked', hydrated.reasonCode);
@@ -6764,6 +7954,7 @@ export const flowAiPreflight = defineCommand({
         request = {
           kind: 'ai.summarize',
           language,
+          ...(step.config.purpose === 'renewal_brief' ? { purpose: 'renewal_brief' as const } : {}),
           sourceText: configSourceText,
           facts: aiCtx.facts,
           ...(instruction ? { instruction } : {}),
@@ -7243,7 +8434,7 @@ export const flowScheduleCandidates = defineCommand({
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
           ORDER BY r.started_at DESC
-          LIMIT 500`.execute(ctx.trx);
+          LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
           if (runRow.idempotency_key.startsWith(keyPrefix)) {
@@ -7288,6 +8479,168 @@ export const flowScheduleCandidates = defineCommand({
               ...(row.customerTotalDue !== undefined ? { customerTotalDue: row.customerTotalDue } : {}),
               currency: row.currency,
               legalEntityId: row.legalEntityId,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'finance.expense_budget.threshold_crossed': {
+        if (!ctx.command('finance.flow.budget_alerts')) break;
+        const minThreshold: 'warning' | 'over' = cfg.minThreshold === 'over' ? 'over' : 'warning';
+        const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:ba:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.started_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const alerts = await ctx.run<
+          Array<{
+            readonly legalEntityId: string;
+            readonly month: string;
+            readonly regime: string;
+            readonly currency: string;
+            readonly category: string;
+            readonly status: 'warning' | 'over';
+            readonly threshold: number;
+            readonly thresholdBucket: 't80' | 't100';
+            readonly warningPct: number;
+            readonly percentUsed: string | null;
+            readonly budgetAmount: string;
+            readonly actualAmount: string;
+            readonly remainingAmount: string;
+            readonly totalBudget: string;
+            readonly totalActual: string;
+          }>
+        >('finance.flow.budget_alerts', {
+          legalEntityId: flow.legal_entity_id,
+          minThreshold,
+          limit: Math.min(25, effectiveLimit * 5),
+          excludeRunKeys,
+        });
+        for (const row of alerts) {
+          if (candidates.length >= effectiveLimit) break;
+          const idempotencyKey = `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.month}:${row.category}:${row.thresholdBucket}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.expense_budget.threshold_crossed',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              month: row.month,
+              regime: row.regime,
+              currency: row.currency,
+              category: row.category,
+              status: row.status,
+              threshold: row.threshold,
+              warningPct: row.warningPct,
+              ...(row.percentUsed !== null ? { percentUsed: row.percentUsed } : {}),
+              budgetAmount: row.budgetAmount,
+              actualAmount: row.actualAmount,
+              remainingAmount: row.remainingAmount,
+              totalBudget: row.totalBudget,
+              totalActual: row.totalActual,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'finance.recurring_expense.due': {
+        if (!ctx.command('finance.flow.recurring_candidates')) break;
+        const leadDays =
+          typeof cfg.leadDays === 'number' && Number.isFinite(cfg.leadDays) && cfg.leadDays >= 0
+            ? Math.min(Math.floor(cfg.leadDays), 14)
+            : 0;
+        const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:rec:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string; status: string; started_at: Date | string }>`
+          SELECT r.idempotency_key, r.status, r.started_at
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.started_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        const attemptCountByBase = new Map<string, number>();
+        const latestAttemptMsByBase = new Map<string, number>();
+        const activeOrQueuedStatuses = new Set([
+          'queued',
+          'running',
+          'waiting_ai',
+          'waiting_approval',
+          'succeeded',
+          'partial',
+        ]);
+        const RETRY_BACKOFF_MS = 24 * 60 * 60 * 1000;
+        const nowMs = ctx.now.getTime();
+        for (const runRow of existingRuns) {
+          if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
+          const tail = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
+          const baseKey = tail.replace(/:r\d+$/, '');
+          const nextCount = (attemptCountByBase.get(baseKey) ?? 0) + 1;
+          attemptCountByBase.set(baseKey, nextCount);
+          const startedMs = new Date(runRow.started_at).getTime();
+          const prevLatest = latestAttemptMsByBase.get(baseKey) ?? 0;
+          if (Number.isFinite(startedMs) && startedMs > prevLatest) {
+            latestAttemptMsByBase.set(baseKey, startedMs);
+          }
+          // Exclude active/queued runs, base keys that exhausted retry cap (3 retries -> 4 total attempts),
+          // or failed/blocked/skipped runs still within the 24-hour retry backoff window.
+          const latestMs = latestAttemptMsByBase.get(baseKey) ?? 0;
+          const inBackoff = Number.isFinite(latestMs) && latestMs > 0 && nowMs - latestMs < RETRY_BACKOFF_MS;
+          if (activeOrQueuedStatuses.has(runRow.status) || nextCount >= 4 || inBackoff) {
+            excludeRunKeys.push(baseKey);
+          }
+        }
+        const enabledSinceDate = flow.enabled_at
+          ? vietnamDateIso(flow.enabled_at instanceof Date ? flow.enabled_at : new Date(flow.enabled_at))
+          : undefined;
+        const dueItems = await ctx.run<
+          Array<{
+            readonly templateId: string;
+            readonly legalEntityId: string;
+            readonly month: string;
+            readonly voucherDate: string;
+          }>
+        >('finance.flow.recurring_candidates', {
+          legalEntityId: flow.legal_entity_id,
+          ...(enabledSinceDate ? { enabledSinceDate } : {}),
+          leadDays,
+          limit: Math.min(25, effectiveLimit * 5),
+          excludeRunKeys,
+        });
+        for (const row of dueItems) {
+          if (candidates.length >= effectiveLimit) break;
+          const baseKey = `${compactUuid(row.templateId)}:${row.month}`.toLowerCase();
+          const priorAttempts = attemptCountByBase.get(baseKey) ?? 0;
+          if (priorAttempts >= 4) continue;
+          const idempotencyKey =
+            priorAttempts === 0
+              ? `${keyPrefix}${baseKey}`
+              : `${keyPrefix}${baseKey}:r${priorAttempts}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.recurring_expense.due',
+            idempotencyKey,
+            rawPayload: {
+              templateId: row.templateId,
+              legalEntityId: row.legalEntityId,
+              month: row.month,
+              voucherDate: row.voucherDate,
             },
           });
         }
@@ -7407,6 +8760,317 @@ export const flowScheduleCandidates = defineCommand({
             triggerEventType: 'sign.envelope.expiring_soon',
             idempotencyKey,
             rawPayload: { envelopeId: env.id, daysUntilExpiry },
+          });
+        }
+        break;
+      }
+
+      case 'hr.probation.ending_soon':
+      case 'hr.contract.expiring_soon': {
+        const isProbation = triggerEvent === 'hr.probation.ending_soon';
+        const defaultHorizon = isProbation ? 60 : 30;
+        const horizonDays =
+          typeof cfg.horizonDays === 'number' && Number.isFinite(cfg.horizonDays) && cfg.horizonDays >= 0
+            ? Math.min(Math.floor(cfg.horizonDays), 180)
+            : defaultHorizon;
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = isProbation ? `sched:${flow.id}:prob:` : `sched:${flow.id}:ctr:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.started_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const excludeSet = new Set(excludeRunKeys);
+        // Keyset-paginate past any dispatched runs older than the newest 500 fast-path keys
+        // so large backlogs of overdue employees can never starve newer eligible candidates.
+        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const maxPages = 20;
+        let afterDueDate: string | null = null;
+        let afterEmployeeId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const snapshotResult: { rows: HrLifecycleSnapshotRow[] } = await sql<HrLifecycleSnapshotRow>`
+            SELECT
+              employee_id,
+              employment_id,
+              legal_entity_id,
+              effective_from,
+              due_date,
+              days_left,
+              contract_type,
+              term_months,
+              fixed_term_sequence,
+              consecutive_fixed_term_count,
+              latest_probation_decision,
+              art20_cap_reached
+            FROM ludy_hr.flow_lifecycle_candidates_snapshot(
+              ${isProbation ? 'probation' : 'contract'}::text,
+              ${clock.date}::date,
+              ${flow.legal_entity_id}::uuid,
+              ${horizonDays}::integer,
+              ${pageSize}::integer,
+              NULL::uuid,
+              ${excludeRunKeys.length > 0 ? sql.val(excludeRunKeys) : null}::text[],
+              ${afterDueDate}::date,
+              ${afterEmployeeId}::uuid
+            )`.execute(ctx.trx);
+          const lifecycleRows = snapshotResult.rows;
+          if (lifecycleRows.length === 0) break;
+
+          const pageEntries = lifecycleRows.map((row) => {
+            const dueDate = normalizeSqlDateIso(row.due_date);
+            const daysLeft = Number(row.days_left);
+            const bucket = isProbation
+              ? probationDaysLeftBucketOf(daysLeft)
+              : contractDaysLeftBucketOf(daysLeft);
+            const idempotencyKey = `${keyPrefix}${compactUuid(row.employee_id)}:${dueDate.replaceAll('-', '')}:${bucket}`;
+            return { row, dueDate, daysLeft, bucket, idempotencyKey };
+          });
+
+          const checkKeys = pageEntries
+            .map((e) => e.idempotencyKey)
+            .filter((k) => !excludeSet.has(k.slice(keyPrefix.length).toLowerCase()));
+          const existingOnPage = new Set<string>();
+          if (checkKeys.length > 0) {
+            const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+              SELECT r.idempotency_key
+              FROM ludy_kernel.automation_flow_run r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.flow_id = ${flow.id}::uuid
+                AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+            for (const f of foundRuns) existingOnPage.add(f.idempotency_key);
+          }
+
+          for (const entry of pageEntries) {
+            if (candidates.length >= effectiveLimit) break;
+            if (
+              excludeSet.has(entry.idempotencyKey.slice(keyPrefix.length).toLowerCase()) ||
+              existingOnPage.has(entry.idempotencyKey)
+            ) {
+              continue;
+            }
+            const { row, dueDate, daysLeft, bucket, idempotencyKey } = entry;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: triggerEvent,
+              idempotencyKey,
+              rawPayload: isProbation
+                ? {
+                    employeeId: row.employee_id,
+                    employmentId: row.employment_id,
+                    legalEntityId: row.legal_entity_id,
+                    dueDate,
+                    daysLeft,
+                    daysLeftBucket: bucket,
+                  }
+                : {
+                    employeeId: row.employee_id,
+                    employmentId: row.employment_id,
+                    legalEntityId: row.legal_entity_id,
+                    dueDate,
+                    daysLeft,
+                    daysLeftBucket: bucket,
+                    fixedTermSequence: row.fixed_term_sequence,
+                    consecutiveFixedTermCount: Number(row.consecutive_fixed_term_count),
+                    art20CapReached: row.art20_cap_reached === true,
+                  },
+            });
+          }
+
+          if (lifecycleRows.length < pageSize) break;
+          const last = lifecycleRows[lifecycleRows.length - 1]!;
+          afterDueDate = normalizeSqlDateIso(last.due_date);
+          afterEmployeeId = last.employee_id;
+        }
+        break;
+      }
+
+      case 'sign.obligation.renewal_due': {
+        const withinDays =
+          typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
+            ? Math.min(Math.floor(cfg.withinDays), 30)
+            : 30;
+        const keyPrefix = `sched:${flow.id}:renewal:`;
+        // Scan confirmed, non-superseded renewal obligations on completed non-confidential envelopes
+        // at 30/14/7-day buckets (d30 / d14 / d7). Strictly excludes hr_contract, meeting_minutes,
+        // and private retained envelopes (retained_org_visible = false).
+        const { rows: obligations } = await sql<{
+          id: string;
+          envelope_id: string;
+          expiry_date_iso: string;
+          exp_key: string;
+          days_left: number;
+          bucket: string;
+        }>`
+          WITH eligible AS (
+            SELECT
+              o.id,
+              o.envelope_id,
+              pg_catalog.to_char(o.expiry_date, 'YYYY-MM-DD') AS expiry_date_iso,
+              pg_catalog.to_char(o.expiry_date, 'YYYYMMDD') AS exp_key,
+              (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_left,
+              CASE
+                WHEN (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
+                WHEN (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 14 THEN 'd14'
+                ELSE 'd30'
+              END AS bucket
+            FROM ludy_sign.envelope_obligation o
+            JOIN ludy_sign.envelope e
+              ON e.org_id = o.org_id AND e.id = o.envelope_id
+            WHERE o.org_id = ${ctx.orgId}::uuid
+              AND ludy_kernel.org_app_on(o.org_id, 'sign')
+              AND o.status = 'confirmed'
+              AND o.superseded_by_envelope_id IS NULL
+              AND o.expiry_date IS NOT NULL
+              AND o.expiry_date >= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND o.expiry_date <= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+              AND e.status = 'completed'
+              AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+          )
+          SELECT el.id, el.envelope_id, el.expiry_date_iso, el.exp_key, el.days_left, el.bucket
+          FROM eligible el
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_run r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.flow_id = ${flow.id}::uuid
+              AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.exp_key || ':' || el.bucket
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.proposal p
+            WHERE p.org_id = ${ctx.orgId}::uuid
+              AND p.status = 'pending'
+              AND p.command = ${SIGN_FLOW_DRAFT_COMMAND}
+              AND p.payload ->> 'relationshipKind' = 'renewal'
+              AND p.payload ->> 'sourceEnvelopeId' = el.envelope_id::text
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM ludy_sign.envelope child
+            WHERE child.org_id = ${ctx.orgId}::uuid
+              AND child.parent_envelope_id = el.envelope_id
+              AND child.relationship_kind = 'renewal'
+              AND child.status NOT IN ('voided', 'declined', 'expired')
+          )
+          ORDER BY el.days_left ASC, el.id ASC
+          LIMIT ${effectiveLimit}`.execute(ctx.trx);
+        for (const ob of obligations) {
+          const daysUntilRenewal = Math.max(0, ob.days_left);
+          const idempotencyKey = `${keyPrefix}${ob.id}:${ob.exp_key}:${ob.bucket}`;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'sign.obligation.renewal_due',
+            idempotencyKey,
+            rawPayload: {
+              obligationId: ob.id,
+              envelopeId: ob.envelope_id,
+              expiryDate: ob.expiry_date_iso,
+              daysUntilRenewal,
+              bucket: ob.bucket,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'sign.installment.due': {
+        // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for entity-scoped
+        // flows or branch-scoped acting users (matching sign_ops_pulse).
+        if (flow.legal_entity_id !== null) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (!actorCtx || !actorCtx.activeMember || !actorCtx.accountActive || !actorCtx.wholeOrg) {
+          break;
+        }
+        const withinDays =
+          typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 0
+            ? Math.min(Math.floor(cfg.withinDays), 30)
+            : 7;
+        const keyPrefix = `sched:${flow.id}:installment:`;
+        // Scan pending/overdue installments on active or completed non-confidential envelopes.
+        // Deduplicated idempotently per (flow_id, installment_id, due_date, bucket).
+        const { rows: installments } = await sql<{
+          id: string;
+          envelope_id: string;
+          seq: number;
+          amount: string;
+          currency: string;
+          due_date_iso: string;
+          due_key: string;
+          days_until_due: number;
+          bucket: string;
+        }>`
+          WITH eligible AS (
+            SELECT
+              ei.id,
+              ei.envelope_id,
+              ei.seq,
+              ei.amount::text AS amount,
+              ei.currency,
+              pg_catalog.to_char(ei.due_date, 'YYYY-MM-DD') AS due_date_iso,
+              pg_catalog.to_char(ei.due_date, 'YYYYMMDD') AS due_key,
+              (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_until_due,
+              CASE
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) < 0 THEN 'overdue'
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) = 0 THEN 'd0'
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 3 THEN 'd3'
+                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
+                ELSE 'd30'
+              END AS bucket
+            FROM ludy_sign.envelope_installment ei
+            JOIN ludy_sign.envelope e
+              ON e.org_id = ei.org_id AND e.id = ei.envelope_id
+            WHERE ei.org_id = ${ctx.orgId}::uuid
+              AND ludy_kernel.org_app_on(ei.org_id, 'sign')
+              AND ei.status = 'pending'
+              AND ei.due_date IS NOT NULL
+              AND ei.due_date <= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+              AND e.status IN ('sent', 'in_progress', 'completed')
+              AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+          )
+          SELECT el.id, el.envelope_id, el.seq, el.amount, el.currency, el.due_date_iso, el.due_key, el.days_until_due, el.bucket
+          FROM eligible el
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_run r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.flow_id = ${flow.id}::uuid
+              AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.due_key || ':' || el.bucket
+          )
+          ORDER BY el.days_until_due ASC, el.seq ASC, el.id ASC
+          LIMIT ${effectiveLimit}`.execute(ctx.trx);
+        for (const inst of installments) {
+          const overdueDays = Math.max(0, -inst.days_until_due);
+          const idempotencyKey = `${keyPrefix}${inst.id}:${inst.due_key}:${inst.bucket}`;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'sign.installment.due',
+            idempotencyKey,
+            rawPayload: {
+              installmentId: inst.id,
+              envelopeId: inst.envelope_id,
+              seq: inst.seq,
+              amount: formatSignInstallmentAmount(inst.amount),
+              currency: inst.currency || 'VND',
+              dueDate: inst.due_date_iso,
+              daysUntilDue: inst.days_until_due,
+              overdueDays,
+              bucket: inst.bucket,
+            },
           });
         }
         break;
@@ -7543,6 +9207,9 @@ export const flowInstallTemplate = defineCommand({
     const privateSourceTemplates = new Set([
       'project_budget_80pct_alert',
       'meeting_minutes_followup_tasks',
+      'expense_budget_threshold_alert',
+      'hr_approval_waiting_notify',
+      'hr_payslip_published_close_tasks',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {

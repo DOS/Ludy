@@ -70,13 +70,13 @@ describe('PROBE-2 frontend 1-click test buttons (#8836)', () => {
     qcHolder.current.setQueryData(['einvoice', 'series', 'list'], []);
     qcHolder.current.setQueryData(['legalEntities', 'list'], [ENTITY]);
 
-    const viHtml = renderWithProviders('vi', <EInvoiceConnectionsCard role="owner" />);
+    const viHtml = renderWithProviders('vi', <EInvoiceConnectionsCard role="owner" layout="inline" />);
     expect(viHtml).toContain('data-testid="einvoice-test-draft"');
     expect(viHtml).toContain(`>${viMessages.connectorProbe.buttonBeforeSave}<`);
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('aria-live="polite"');
 
-    const enHtml = renderWithProviders('en', <EInvoiceConnectionsCard role="admin" />);
+    const enHtml = renderWithProviders('en', <EInvoiceConnectionsCard role="admin" layout="inline" />);
     expect(enHtml).toContain('data-testid="einvoice-test-draft"');
     expect(enHtml).toContain(`>${en.connectorProbe.buttonBeforeSave}<`);
   });
@@ -90,13 +90,13 @@ describe('PROBE-2 frontend 1-click test buttons (#8836)', () => {
     qcHolder.current.setQueryData(['marketplace', 'connections', 'list'], []);
     qcHolder.current.setQueryData(['legalEntities', 'list'], [ENTITY]);
 
-    const viHtml = renderWithProviders('vi', <MarketplaceConnectionsCard role="owner" orgSlug="acme" />);
+    const viHtml = renderWithProviders('vi', <MarketplaceConnectionsCard role="owner" orgSlug="acme" layout="inline" />);
     expect(viHtml).toContain('data-testid="marketplace-test-draft"');
     expect(viHtml).toContain(`>${viMessages.connectorProbe.buttonBeforeSave}<`);
     expect(viHtml).toContain('min-h-11');
     expect(viHtml).toContain('aria-live="polite"');
 
-    const enHtml = renderWithProviders('en', <MarketplaceConnectionsCard role="admin" orgSlug="acme" />);
+    const enHtml = renderWithProviders('en', <MarketplaceConnectionsCard role="admin" orgSlug="acme" layout="inline" />);
     expect(enHtml).toContain('data-testid="marketplace-test-draft"');
     expect(enHtml).toContain(`>${en.connectorProbe.buttonBeforeSave}<`);
   });

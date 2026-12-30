@@ -14,7 +14,7 @@ import { misaAmisCardShown } from '../lib/misa-amis-connections.ts';
 import type { Role } from '../lib/members.ts';
 import { BankFeedsCard } from './bank-feeds.tsx';
 import { EInvoiceConnectionsCard } from './einvoice-connections.tsx';
-import { MarketplaceConnectionsCard } from './marketplace-connections.tsx';
+import { MarketplaceConnectionsCard, PosConnectionsSection } from './marketplace-connections.tsx';
 import { MisaAmisConnectionsCard } from './misa-amis-connections.tsx';
 import { TingeeCollectionCard } from '../components/finance/tingee-collection-card.tsx';
 
@@ -22,10 +22,12 @@ export function IntegrationsSection({
   role,
   orgSlug,
   isGlobalPack = false,
+  cardLayout = 'drawer',
 }: {
   role: Role;
   orgSlug: string;
   isGlobalPack?: boolean | undefined;
+  cardLayout?: 'drawer' | 'inline';
 }) {
   const t = useTranslations('integrations');
   const headingId = useId();
@@ -46,12 +48,14 @@ export function IntegrationsSection({
   const marketplaceProviders = useQuery(orpc.marketplace.providers.queryOptions());
   const marketplaceConnections = useQuery(orpc.marketplace.connections.list.queryOptions());
   const marketplace = marketplaceCardShown(marketplaceProviders.data?.adapters, marketplaceConnections.data);
+  const posList = useQuery({ ...orpc.marketplace.pos.list.queryOptions(), enabled: !isGlobalPack });
+  const posOffered = !isGlobalPack && posList.data !== undefined;
   const misaAmisStatus = useQuery({ ...orpc.misaAmis.status.queryOptions(), enabled: !isGlobalPack });
   const misaAmisConnections = useQuery({ ...orpc.misaAmis.connections.list.queryOptions(), enabled: !isGlobalPack });
   const misaAmis =
     !isGlobalPack &&
     misaAmisCardShown(misaAmisStatus.data?.offered === true || misaAmisStatus.data?.aspOffered === true, misaAmisConnections.data);
-  const shown = bank || einvoice || marketplace || misaAmis;
+  const shown = bank || einvoice || marketplace || posOffered || misaAmis;
   // A link to #integrations (the sales invoices screen sends owners here to connect a provider, #3602) scrolls here once the section is drawn.
   useEffect(() => {
     if (shown && window.location.hash === '#integrations') document.getElementById('integrations')?.scrollIntoView({ block: 'start' });
@@ -68,6 +72,7 @@ export function IntegrationsSection({
           <BankFeedsCard
             key={`bank-feeds:${orgSlug}`}
             role={role}
+            layout={cardLayout}
             isGlobal={isGlobalPack}
             orgSlug={orgSlug}
             offers={{
@@ -84,9 +89,10 @@ export function IntegrationsSection({
         {bank && !isGlobalPack && (
           <TingeeCollectionCard key={`tingee-collection:${orgSlug}`} role={role} tingeeOffered={tingeeOffered} />
         )}
-        {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} />}
-        {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} />}
-        {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} />}
+        {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} layout={cardLayout} />}
+        {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} layout={cardLayout} />}
+        {posOffered && <PosConnectionsSection key={`pos-connections:${orgSlug}`} role={role} connections={posList.data} />}
+        {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} layout={cardLayout} />}
       </div>
     </section>
   );

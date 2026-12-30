@@ -64,9 +64,12 @@ import { MeetingsHubTodayPanel } from '../components/meetings-hub-today.tsx';
 import { MeetingCompilationExportDialog, type MeetingCompilationScope } from '../components/meeting-compilation-export-dialog.tsx';
 import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
 import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
+import { DesktopNotetakerBar } from '../components/desktop-notetaker-controls.tsx';
+import { MeetingMediaDropzone } from '../components/meeting-media-dropzone.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, extractMeetingTranscriptDocx, orpc, queryClient, uploadMeetingMedia } from '../lib/api.ts';
+import { isMediaAlreadyRecorded, isMeetingUploadAborted, type MeetingMediaValidationError, type MeetingUploadProgress } from '../lib/meeting-upload.ts';
 import {
   applySavedViewFilters,
   buildFilteredReelSelection,
@@ -320,9 +323,11 @@ export function RetentionSettingsCard() {
 export function NewMeetingFormPanel({
   onClose,
   onCreated,
+  orgSlug,
 }: {
   onClose: () => void;
   onCreated: (meetingId: string) => void;
+  orgSlug?: string | null | undefined;
 }) {
   const t = useTranslations('meetings');
   const locale = resolveQuickTitleLocale(useLocale());
@@ -359,9 +364,53 @@ export function NewMeetingFormPanel({
   const transcriptPick = useRef(0);
   const transcriptAbort = useRef<AbortController | null>(null);
   const transcriptInputRef = useRef<HTMLInputElement | null>(null);
-  useEffect(() => () => {
-    transcriptAbort.current?.abort();
+  const mountedRef = useRef(true);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const abortedFilesByKindRef = useRef<{ audio: Set<File>; video: Set<File> }>({ audio: new Set(), video: new Set() });
+  const uploadProgressRef = useRef<{ kind: 'audio' | 'video'; progress: MeetingUploadProgress } | null>(null);
+  const uploadSeqRef = useRef(0);
+  const orgSlugRef = useRef(orgSlug);
+  orgSlugRef.current = orgSlug;
+  const [uploadProgress, setUploadProgress] = useState<{ kind: 'audio' | 'video'; progress: MeetingUploadProgress } | null>(null);
+  const [uploadCancelledKind, setUploadCancelledKind] = useState<'audio' | 'video' | null>(null);
+  const [uploadFailedKind, setUploadFailedKind] = useState<'audio' | 'video' | null>(null);
+  const [audioValidationError, setAudioValidationError] = useState<MeetingMediaValidationError | null>(null);
+  const [videoValidationError, setVideoValidationError] = useState<MeetingMediaValidationError | null>(null);
+  const [mediaResetCount, setMediaResetCount] = useState(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      transcriptAbort.current?.abort();
+    };
   }, []);
+  const prevOrgSlugRef = useRef(orgSlug);
+  useEffect(() => {
+    if (prevOrgSlugRef.current === orgSlug) return;
+    prevOrgSlugRef.current = orgSlug;
+    uploadSeqRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    abortedFilesByKindRef.current = { audio: new Set(), video: new Set() };
+    uploadProgressRef.current = null;
+    submittingRef.current = false;
+    createdIdRef.current = null;
+    uploadedRef.current = new Set();
+    transcriptAbort.current?.abort();
+    transcriptAbort.current = null;
+    setSubmitting(false);
+    setUploadProgress(null);
+    setUploadCancelledKind(null);
+    setUploadFailedKind(null);
+    setAudioValidationError(null);
+    setVideoValidationError(null);
+    setMeetingCreated(false);
+    setUploadedKinds([]);
+    setAudioFile(null);
+    setVideoFile(null);
+    setFormError(null);
+    setContext({ projectId: '', partyId: '', dealId: '' });
+  }, [orgSlug]);
   // One key per distinct transcript file picked in this open form: a double click, or a retry after a lost answer (even if re-picked), is the same request and makes one meeting.
   const transcriptKey = useRef(crypto.randomUUID());
   const transcriptKeysByContent = useRef(new Map<string, ReturnType<typeof crypto.randomUUID>>());
@@ -404,6 +453,8 @@ export function NewMeetingFormPanel({
 
   const pickMedia = (kind: 'audio' | 'video', file: File | null) => {
     if (file !== null) dropTranscriptForMedia();
+    setUploadCancelledKind((cur) => (cur === kind ? null : cur));
+    setUploadFailedKind((cur) => (cur === kind ? null : cur));
     if (kind === 'audio') setAudioFile(file);
     else setVideoFile(file);
   };
@@ -411,7 +462,18 @@ export function NewMeetingFormPanel({
   const toggleKeepVideo = (checked: boolean) => {
     setKeepVideo(checked);
     // A video chosen and then not kept would still turn the transcript input off and keep the form dirty.
-    if (!checked && !uploadedRef.current.has('video')) setVideoFile(null);
+    if (!checked && !uploadedRef.current.has('video')) {
+      setVideoFile(null);
+      setVideoValidationError(null);
+      setUploadCancelledKind((cur) => (cur === 'video' ? null : cur));
+      setUploadFailedKind((cur) => (cur === 'video' ? null : cur));
+    }
+  };
+
+  const cancelMediaUpload = () => {
+    const active = uploadProgressRef.current;
+    if (active !== null && active.progress.percent >= 100 && !active.progress.retrying) return;
+    uploadAbortRef.current?.abort();
   };
 
   const pickTranscript = async (file: File | null): Promise<void> => {
@@ -479,12 +541,16 @@ export function NewMeetingFormPanel({
     transcriptKey.current = key;
     setTranscriptFile(read.file);
     setTitle((current) => (current.trim() === '' ? titleFromFileName(read.file.name) : current));
+    setAudioValidationError(null);
+    setVideoValidationError(null);
+    setMediaResetCount((n) => n + 1);
   };
 
-  const handleCreate = async (e: FormEvent) => {
-    e.preventDefault();
+  const submitMeeting = async () => {
     if (submitting || submittingRef.current) return;
     setFormError(null);
+    setUploadCancelledKind(null);
+    setUploadFailedKind(null);
 
     if (!title.trim()) {
       setFormError(t('form.titleRequired'));
@@ -507,7 +573,25 @@ export function NewMeetingFormPanel({
       setFormError(t(`form.transcriptProblem.${transcriptProblem}`));
       return;
     }
+    const blockingMediaError = audioValidationError ?? (keepVideo ? videoValidationError : null);
+    if (blockingMediaError !== null) {
+      const errorKind = audioValidationError !== null ? 'audio' : 'video';
+      setFormError(
+        blockingMediaError === 'empty'
+          ? t('record.mediaUpload.errors.empty')
+          : blockingMediaError === 'type'
+            ? t(errorKind === 'audio' ? 'record.mediaUpload.errors.typeAudio' : 'record.mediaUpload.errors.typeVideo')
+            : t(errorKind === 'audio' ? 'record.mediaUpload.errors.tooLargeAudio' : 'record.mediaUpload.errors.tooLargeVideo'),
+      );
+      return;
+    }
 
+    const seq = ++uploadSeqRef.current;
+    const startOrgSlug = orgSlug;
+    // Same org and still the latest upload: may advance the upload sequence. Mounted too: may update UI or navigate.
+    const current = () => uploadSeqRef.current === seq && orgSlugRef.current === startOrgSlug;
+    const live = () => mountedRef.current && current();
+    let activeKind: 'audio' | 'video' | null = null;
     submittingRef.current = true;
     try {
       setSubmitting(true);
@@ -525,6 +609,7 @@ export function NewMeetingFormPanel({
           idempotencyKey: transcriptKey.current,
         });
         await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+        if (!live()) return;
         toast(t('created'), 'success');
         onCreated(imported.meetingId);
         return;
@@ -540,35 +625,120 @@ export function NewMeetingFormPanel({
           consentNoticeVersion: RECORDING_NOTICE.version,
           ...selectedContext,
         });
+        if (!current()) return;
         createdIdRef.current = made.meetingId;
-        setMeetingCreated(true);
+        if (live()) setMeetingCreated(true);
       }
       const created = { meetingId: createdIdRef.current };
 
       if (audioFile && !uploadedRef.current.has('audio')) {
-        await uploadMeetingMedia(created.meetingId, 'audio', audioFile);
+        activeKind = 'audio';
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        const initialProgress = { loaded: 0, total: audioFile.size, percent: 0 };
+        uploadProgressRef.current = { kind: 'audio', progress: initialProgress };
+        if (live()) setUploadProgress({ kind: 'audio', progress: initialProgress });
+        try {
+          await uploadMeetingMedia(created.meetingId, 'audio', audioFile, undefined, undefined, {
+            ...(startOrgSlug !== undefined ? { orgSlug: startOrgSlug } : {}),
+            signal: controller.signal,
+            onProgress: (progress) => {
+              if (!current()) return;
+              uploadProgressRef.current = { kind: 'audio', progress };
+              if (live()) setUploadProgress({ kind: 'audio', progress });
+            },
+          });
+        } catch (err) {
+          if (isMediaAlreadyRecorded(err)) {
+            const seen = abortedFilesByKindRef.current.audio;
+            if (Array.from(seen).some((prev) => prev !== audioFile) && live()) {
+              toast(t('record.mediaUpload.keptPrevious'), 'success');
+            }
+          } else {
+            throw err;
+          }
+        }
+        if (!current()) return;
+        abortedFilesByKindRef.current.audio.clear();
         uploadedRef.current.add('audio');
-        setUploadedKinds([...uploadedRef.current]);
+        if (live()) setUploadedKinds([...uploadedRef.current]);
       }
 
       if (keepVideo && videoFile && !uploadedRef.current.has('video')) {
-        await uploadMeetingMedia(created.meetingId, 'video', videoFile);
+        activeKind = 'video';
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        const initialProgress = { loaded: 0, total: videoFile.size, percent: 0 };
+        uploadProgressRef.current = { kind: 'video', progress: initialProgress };
+        if (live()) setUploadProgress({ kind: 'video', progress: initialProgress });
+        try {
+          await uploadMeetingMedia(created.meetingId, 'video', videoFile, undefined, undefined, {
+            ...(startOrgSlug !== undefined ? { orgSlug: startOrgSlug } : {}),
+            signal: controller.signal,
+            onProgress: (progress) => {
+              if (!current()) return;
+              uploadProgressRef.current = { kind: 'video', progress };
+              if (live()) setUploadProgress({ kind: 'video', progress });
+            },
+          });
+        } catch (err) {
+          if (isMediaAlreadyRecorded(err)) {
+            const seen = abortedFilesByKindRef.current.video;
+            if (Array.from(seen).some((prev) => prev !== videoFile) && live()) {
+              toast(t('record.mediaUpload.keptPrevious'), 'success');
+            }
+          } else {
+            throw err;
+          }
+        }
+        if (!current()) return;
+        abortedFilesByKindRef.current.video.clear();
         uploadedRef.current.add('video');
-        setUploadedKinds([...uploadedRef.current]);
+        if (live()) setUploadedKinds([...uploadedRef.current]);
       }
 
+      uploadAbortRef.current = null;
+      uploadProgressRef.current = null;
+      if (live()) setUploadProgress(null);
       await queryClient.invalidateQueries({ queryKey: orpc.meetings.key() });
+      if (!live()) return;
       toast(t('created'), 'success');
       onCreated(created.meetingId);
     } catch (err) {
+      if (!live()) return;
+      if (isMeetingUploadAborted(err)) {
+        if (activeKind !== null) {
+          const activeFile = activeKind === 'audio' ? audioFile : videoFile;
+          if (activeFile) abortedFilesByKindRef.current[activeKind].add(activeFile);
+          setUploadCancelledKind(activeKind);
+        }
+        return;
+      }
       if (isConsentMethodNotAllowed(err)) {
         void queryClient.invalidateQueries({ queryKey: orpc.meetings.consentPolicy.key() });
       }
+      if (activeKind !== null) {
+        const activeFile = activeKind === 'audio' ? audioFile : videoFile;
+        if (activeFile) abortedFilesByKindRef.current[activeKind].add(activeFile);
+        setUploadFailedKind(activeKind);
+      }
       setFormError(errorMessage(err));
     } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
+      if (uploadSeqRef.current === seq) {
+        uploadAbortRef.current = null;
+        uploadProgressRef.current = null;
+        submittingRef.current = false;
+      }
+      if (live()) {
+        setUploadProgress(null);
+        setSubmitting(false);
+      }
     }
+  };
+
+  const handleCreate = (e: FormEvent) => {
+    e.preventDefault();
+    void submitMeeting();
   };
 
   return (
@@ -584,10 +754,27 @@ export function NewMeetingFormPanel({
       onSubmit={(e) => void handleCreate(e)}
       footer={(requestClose) => (
         <>
-          <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
-            {t('form.cancel')}
-          </Button>
-          <Button type="submit" disabled={(strictConsent && (!consentAgreed || !effectiveConsentMethod)) || transcriptReading || transcriptProblem !== null || submitting} loading={submitting}>
+          {uploadProgress !== null && (uploadProgress.progress.percent < 100 || uploadProgress.progress.retrying === true) ? (
+            <Button type="button" variant="outline" onClick={cancelMediaUpload} data-testid="new-meeting-cancel-upload">
+              {t('record.mediaUpload.cancel')}
+            </Button>
+          ) : (
+            <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
+              {t('form.cancel')}
+            </Button>
+          )}
+          <Button
+            type="submit"
+            disabled={
+              (strictConsent && (!consentAgreed || !effectiveConsentMethod)) ||
+              transcriptReading ||
+              transcriptProblem !== null ||
+              audioValidationError !== null ||
+              (keepVideo && videoValidationError !== null) ||
+              submitting
+            }
+            loading={submitting}
+          >
             {t('form.submit')}
           </Button>
         </>
@@ -672,13 +859,20 @@ export function NewMeetingFormPanel({
 
       <div className="space-y-2">
         <Label htmlFor="meeting-audio">{t('form.audioFile')}</Label>
-        <Input
+        <MeetingMediaDropzone
           id="meeting-audio"
-          type="file"
-          accept="audio/*,video/*,.mp3,.m4a,.wav,.aac,.ogg,.webm,.opus,.mp4,.mov,.m4v"
-          aria-describedby="meeting-audio-hint"
-          onChange={(e) => pickMedia('audio', e.target.files?.[0] ?? null)}
+          kind="audio"
+          file={audioFile}
+          onFileChange={(file) => pickMedia('audio', file)}
+          onValidationErrorChange={setAudioValidationError}
           disabled={uploadedKinds.includes('audio') || transcriptFile !== null || transcriptReading || submitting}
+          uploaded={uploadedKinds.includes('audio')}
+          progress={uploadProgress?.kind === 'audio' ? uploadProgress.progress : null}
+          cancelled={uploadCancelledKind === 'audio'}
+          retryable={uploadFailedKind === 'audio'}
+          onRetry={() => void submitMeeting()}
+          describedBy="meeting-audio-hint"
+          resetKey={`${orgSlug ?? ''}:${mediaResetCount}`}
         />
         <p id="meeting-audio-hint" className="text-xs text-muted-foreground">
           {t('form.audioFileVideoHint')}
@@ -736,14 +930,21 @@ export function NewMeetingFormPanel({
         </div>
 
         {keepVideo && (
-          <div className="mt-2 space-y-1 pl-6">
+          <div className="mt-2 space-y-2 pl-6">
             <Label htmlFor="meeting-video">{t('form.videoFile')}</Label>
-            <Input
+            <MeetingMediaDropzone
               id="meeting-video"
-              type="file"
-              accept="video/*,.mp4,.mov,.webm,.m4v"
-              onChange={(e) => pickMedia('video', e.target.files?.[0] ?? null)}
+              kind="video"
+              file={videoFile}
+              onFileChange={(file) => pickMedia('video', file)}
+              onValidationErrorChange={setVideoValidationError}
               disabled={uploadedKinds.includes('video') || transcriptFile !== null || transcriptReading || submitting}
+              uploaded={uploadedKinds.includes('video')}
+              progress={uploadProgress?.kind === 'video' ? uploadProgress.progress : null}
+              cancelled={uploadCancelledKind === 'video'}
+              retryable={uploadFailedKind === 'video'}
+              onRetry={() => void submitMeeting()}
+              resetKey={`${orgSlug ?? ''}:${mediaResetCount}`}
             />
           </div>
         )}
@@ -1521,6 +1722,9 @@ export function MeetingsPage() {
           }
         />
       </div>
+
+      {/* Desktop Notetaker status & 1-click controls (visible only inside Ludy Desktop, #13825). */}
+      <DesktopNotetakerBar />
 
       {/* Recordings a meeting platform finished (C1, #3173): the member's own, imported with a click; the copied audio is claimed on the next visit to any Meetings page. */}
       <ImportAutoClaim />
@@ -2380,6 +2584,8 @@ export function MeetingsPage() {
       {/* New Meeting FormPanel with Mandatory Consent Gate */}
       {modalOpen && (
         <NewMeetingFormPanel
+          key={slug}
+          orgSlug={slug}
           onClose={() => setModalOpen(false)}
           onCreated={(meetingId) => {
             setModalOpen(false);

@@ -150,7 +150,7 @@ describe('EInvoiceConnectionsCard DOM behavior (#2565)', () => {
     const node: ReactNode = (
       <QueryClientProvider client={testState.queryClient}>
         <IntlProvider locale="en" messages={catalog('en')} timeZone="UTC">
-          <EInvoiceConnectionsCard role="owner" />
+          <EInvoiceConnectionsCard role="owner" layout="inline" />
         </IntlProvider>
       </QueryClientProvider>
     );

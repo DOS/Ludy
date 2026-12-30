@@ -275,7 +275,7 @@ describe('Wave 7 loading layout and live regions (#12441)', () => {
     { name: 'Accounting Overview', node: <AccountingOverviewPage />, skeleton: 'accounting-overview-skeleton', live: 'accounting-overview-live-status' },
     { name: 'Staff Advances', node: <StaffAdvancesCard slug="acme" ready />, skeleton: 'staff-advances-skeleton', live: 'staff-advances-live-status' },
     { name: 'CIT Estimate', node: <CitEstimateCard slug="acme" ready />, skeleton: 'cit-estimate-skeleton', live: 'cit-estimate-live-status' },
-    { name: 'Bank Feeds', node: <BankFeedsCard role="owner" />, skeleton: 'bank-feeds-skeleton', live: 'bank-feeds-live-status' },
+    { name: 'Bank Feeds', node: <BankFeedsCard role="owner" layout="inline" />, skeleton: 'bank-feeds-skeleton', live: 'bank-feeds-live-status' },
     { name: 'Unusual Entries', node: <UnusualEntriesCard slug="acme" ready />, skeleton: 'unusual-entries-skeleton', live: 'unusual-entries-live-status' },
   ];
 

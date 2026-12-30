@@ -235,3 +235,123 @@ export const marketplaceHookBaseUsable = (publicUrl: string | undefined): public
     return false;
   }
 };
+
+// Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5, Refs #13903).
+// Metadata rides in existing ludy_kernel.channel_connection rows (provider: pos_kiotviet | pos_sapo | pos_haravan);
+// credentials are sealed through the existing CredentialBroker and never returned in API responses or previews.
+export const POS_PLATFORM_KEYS = ['kiotviet', 'sapo', 'haravan'] as const;
+export const zPosPlatform = z.enum(POS_PLATFORM_KEYS);
+export type PosPlatformKey = z.infer<typeof zPosPlatform>;
+
+export const POS_PROVIDER_KEYS = ['pos_kiotviet', 'pos_sapo', 'pos_haravan'] as const;
+export const zPosProvider = z.enum(POS_PROVIDER_KEYS);
+export type PosProviderKey = z.infer<typeof zPosProvider>;
+
+export const POS_TEST_STATE_KEYS = ['works', 'wrong_credentials', 'rate_limited', 'unreachable', 'invalid_response'] as const;
+export const zPosTestState = z.enum(POS_TEST_STATE_KEYS);
+export type PosTestState = z.infer<typeof zPosTestState>;
+
+export const zPosConnectionSummary = z.object({
+  id: zId,
+  provider: zPosProvider,
+  platform: zPosPlatform,
+  displayName: z.string().min(1).max(200),
+  externalAccountId: z.string().min(1).max(200),
+  status: z.enum(['active', 'expired', 'revoked', 'error']),
+  lastTestState: zPosTestState.nullable(),
+  lastTestedAt: z.iso.datetime({ offset: true }).nullable(),
+  lastSyncedAt: z.iso.datetime({ offset: true }).nullable(),
+  lastOrderCount: z.number().int().nonnegative().nullable(),
+  readOnly: z.literal(true),
+  autoPosted: z.literal(false),
+});
+export type PosConnectionSummary = z.infer<typeof zPosConnectionSummary>;
+
+export const zPosDraftJournalLine = z.object({
+  account: z.string().regex(/^\d{3,6}$/),
+  debit: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  credit: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  memo: z.string().min(1).max(240),
+});
+export type PosDraftJournalLine = z.infer<typeof zPosDraftJournalLine>;
+
+export const zPosReconciliationPreview = z.object({
+  orgId: zId,
+  platform: zPosPlatform,
+  provider: zPosProvider,
+  periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  sourceDocumentId: z.string().min(1).max(120),
+  status: z.literal('draft_proposal'),
+  readOnly: z.literal(true),
+  autoPosted: z.literal(false),
+  inventoryMutated: z.literal(false),
+  posWritesPerformed: z.literal(0),
+  requiresHumanApproval: z.literal(true),
+  currencyCode: z.string().regex(/^[A-Z]{3}$/),
+  orderCount: z.number().int().nonnegative(),
+  skippedOrderCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  grossRevenue: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  returnsAndDiscounts: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  netRevenue: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  platformFees: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  shippingFees: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  netPayout: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  totalCodAmount: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  reconciledVariance: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/).nullable(),
+  falseShortfallSuppressed: z.boolean(),
+  doubleTaxWarning: z.boolean(),
+  requiresAccountantSignOff: z.boolean(),
+  draftLines: z.array(zPosDraftJournalLine).max(12),
+  warnings: z.array(z.string().max(500)).max(50),
+});
+export type PosReconciliationPreview = z.infer<typeof zPosReconciliationPreview>;
+
+const POS_RETAILER_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/;
+const POS_HARAVAN_SHOP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export const zPosKiotVietConnectInput = z
+  .strictObject({
+    platform: z.literal('kiotviet'),
+    retailer: z.string().trim().regex(POS_RETAILER_SLUG_RE),
+    clientId: z.string().trim().min(1).max(256).optional(),
+    clientSecret: z.string().trim().min(1).max(512).optional(),
+    accessToken: z.string().trim().min(1).max(4096).optional(),
+  })
+  .refine((v) => Boolean(v.accessToken) || Boolean(v.clientId && v.clientSecret), {
+    message: 'KiotViet requires either accessToken or both clientId and clientSecret.',
+  });
+
+export const zPosSapoConnectInput = z
+  .strictObject({
+    platform: z.literal('sapo'),
+    storeDomain: z.string().trim().min(1).max(253),
+    accessToken: z.string().trim().min(1).max(4096).optional(),
+    apiKey: z.string().trim().min(1).max(256).optional(),
+    apiSecret: z.string().trim().min(1).max(512).optional(),
+  })
+  .refine((v) => Boolean(v.accessToken) || Boolean(v.apiKey && v.apiSecret), {
+    message: 'Sapo requires either accessToken or both apiKey and apiSecret.',
+  });
+
+export const zPosHaravanConnectInput = z.strictObject({
+  platform: z.literal('haravan'),
+  shopId: z.string().trim().regex(POS_HARAVAN_SHOP_ID_RE),
+  shopName: z.string().trim().min(1).max(160).optional(),
+  accessToken: z.string().trim().min(1).max(4096),
+});
+
+export const zPosConnectInput = z.discriminatedUnion('platform', [
+  zPosKiotVietConnectInput,
+  zPosSapoConnectInput,
+  zPosHaravanConnectInput,
+]);
+export type PosConnectInput = z.infer<typeof zPosConnectInput>;
+
+export const zPosTestDraftResult = z.object({
+  state: zPosTestState,
+  platform: zPosPlatform,
+  checkedAt: z.iso.datetime({ offset: true }),
+  errorCode: z.string().max(64).optional(),
+});
+export type PosTestDraftResult = z.infer<typeof zPosTestDraftResult>;

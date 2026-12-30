@@ -6,7 +6,7 @@
 // Dropping on a lost stage asks for an optional reason first. Won and Lost show deals closed in the last 30 days as separate columns.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useParams } from '@tanstack/react-router';
-import { useId, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   BOARD_CLOSED_DAYS,
@@ -83,6 +83,16 @@ function ChevronDownIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
       <path d="M4.5 6.5 8 10l3.5-3.5" />
+    </svg>
+  );
+}
+
+function MoveArrowsIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d="m18 8 4 4-4 4" />
+      <path d="M2 12h20" />
+      <path d="m6 8-4 4 4 4" />
     </svg>
   );
 }
@@ -365,7 +375,9 @@ function Card({
               <MoreHorizontalIcon className="size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-auto min-w-48">
-              <DropdownMenuItem onClick={onOpen}>{t('board.openDetails')}</DropdownMenuItem>
+              <DropdownMenuItem onClick={onOpen} className="max-md:min-h-11">
+                {t('board.openDetails')}
+              </DropdownMenuItem>
               <DropdownMenuSeparator />
               <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{t('board.moveToStage')}</div>
               <DropdownMenuRadioGroup
@@ -381,6 +393,55 @@ function Card({
                     value={c.stage.id}
                     data-testid="deal-stage-option"
                     data-stage-id={c.stage.id}
+                    className="max-md:min-h-11"
+                  >
+                    {c.stage.name}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      )}
+
+      {canEdit && columns.length > 1 && (
+        <div className="border-t border-border/50 px-2 py-1.5 md:hidden">
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-label={t('board.moveStageOf', { title: deal.title })}
+                  data-testid="deal-card-move-stage"
+                  onClick={(e) => e.stopPropagation()}
+                  className="min-h-11 w-full justify-between gap-2 text-xs font-medium text-foreground"
+                />
+              }
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <MoveArrowsIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{t('board.moveToStage')}</span>
+              </span>
+              <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-auto min-w-52">
+              <div className="px-2 py-1 text-xs font-medium text-muted-foreground">{t('board.moveToStage')}</div>
+              <DropdownMenuRadioGroup
+                aria-label={t('board.moveStageOf', { title: deal.title })}
+                value={deal.stageId}
+                onValueChange={(nextStageId) => {
+                  if (typeof nextStageId === 'string' && nextStageId !== deal.stageId) onMove(nextStageId);
+                }}
+              >
+                {columns.map((c) => (
+                  <DropdownMenuRadioItem
+                    key={c.stage.id}
+                    value={c.stage.id}
+                    data-testid="deal-card-move-stage-option"
+                    data-stage-id={c.stage.id}
+                    className="min-h-11"
                   >
                     {c.stage.name}
                   </DropdownMenuRadioItem>
@@ -413,6 +474,7 @@ export function DealBoard({
   members,
   canEdit,
   enabled = true,
+  orgSlug,
   pipelineId,
   filters,
   sort = null,
@@ -428,6 +490,7 @@ export function DealBoard({
   canEdit: boolean;
   // Wait for initial pipeline setup on a brand-new org so the board does not cache empty columns before stages exist.
   enabled?: boolean | undefined;
+  orgSlug?: string | undefined;
   pipelineId?: string | undefined;
   // Opens the screen's "Thêm deal"; clicking a column's `+` button passes that stage's id.
   onAdd: (stageId?: string) => void;
@@ -470,6 +533,20 @@ export function DealBoard({
   const [losing, setLosing] = useState<{ deal: Deal; drop: Drop } | null>(null);
   const [reason, setReason] = useState('');
   const [failure, setFailure] = useState<unknown>(null);
+  const activeOrgRef = useRef(orgSlug ?? '');
+  const boardEpochRef = useRef(0);
+  useEffect(() => {
+    const nextOrg = orgSlug ?? '';
+    if (activeOrgRef.current !== nextOrg) {
+      activeOrgRef.current = nextOrg;
+      boardEpochRef.current += 1;
+      setFailure(null);
+      setLosing(null);
+      setReason('');
+      setDragging(null);
+      setOver(null);
+    }
+  }, [orgSlug]);
   // Near either edge of the board the columns scroll by themselves, so a card can be dragged to a column out of sight. The
   // snap points are off while dragging, or they would pull the scroll back.
   const scroller = useRef<HTMLDivElement>(null);
@@ -483,23 +560,34 @@ export function DealBoard({
   const move = useMutation(
     orpc.crm.deals.move.mutationOptions({
       onMutate: async (input: MoveInput) => {
-        await queryClient.cancelQueries({ queryKey: boardKey });
-        const previous = queryClient.getQueryData<Board>(boardKey);
+        const snapshotKey = boardKey;
+        const snapshotOrg = activeOrgRef.current;
+        const snapshotEpoch = boardEpochRef.current;
+        await queryClient.cancelQueries({ queryKey: snapshotKey });
+        const previous = queryClient.getQueryData<Board>(snapshotKey);
         const deal = previous?.columns.flatMap((c) => c.cards).find((c) => c.id === input.dealId);
-        if (previous && deal) {
+        if (previous && deal && activeOrgRef.current === snapshotOrg && boardEpochRef.current === snapshotEpoch) {
           runViewTransition(() => {
-            queryClient.setQueryData<Board>(boardKey, moveCard(previous, deal, { stageId: input.stageId, beforeDealId: input.beforeDealId ?? null }));
+            queryClient.setQueryData<Board>(snapshotKey, moveCard(previous, deal, { stageId: input.stageId, beforeDealId: input.beforeDealId ?? null }));
           });
         }
         setFailure(null);
-        return { previous };
+        return { previous, snapshotKey, snapshotOrg, snapshotEpoch };
       },
       onError: (error, _input, context) => {
-        if (context?.previous) queryClient.setQueryData(boardKey, context.previous);
-        toast(errorMessage(error), 'error');
-        setFailure(error);
+        if (context?.previous && context.snapshotEpoch === boardEpochRef.current) {
+          queryClient.setQueryData(context.snapshotKey, context.previous);
+        }
+        if (!context || (context.snapshotOrg === activeOrgRef.current && context.snapshotEpoch === boardEpochRef.current)) {
+          toast(errorMessage(error), 'error');
+          setFailure(error);
+        }
       },
-      onSettled: refreshDeals,
+      onSettled: (_data, _error, _input, context) => {
+        if (!context || context.snapshotEpoch === boardEpochRef.current) {
+          refreshDeals();
+        }
+      },
     }),
   );
 

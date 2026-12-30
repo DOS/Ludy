@@ -39,6 +39,10 @@ const hookDriver = vi.hoisted(
 const mockRefreshNotes = vi.hoisted(() => vi.fn<() => Promise<void>>(async () => undefined));
 const mockToast = vi.hoisted(() => vi.fn());
 const mockDeleteMutation = vi.hoisted(() => vi.fn(async (_id: string) => ({ deleted: true })));
+const mockUploadNoteAttachment = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<NoteAttachment>>());
+const mockFetchNoteAttachmentBlob = vi.hoisted(() =>
+  vi.fn<(...args: unknown[]) => Promise<Blob>>(async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'application/octet-stream' })),
+);
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>();
@@ -48,6 +52,10 @@ vi.mock('react', async (importOriginal) => {
       if (!hookDriver.inTarget) return actual.useId();
       return `:note-att-${hookDriver.idIdx++}:`;
     },
+    useCallback: (<T extends (...args: never[]) => unknown>(fn: T, deps: readonly unknown[]) => {
+      if (!hookDriver.inTarget) return actual.useCallback(fn, deps);
+      return fn;
+    }) as typeof actual.useCallback,
     useState: (<S,>(initial?: S | (() => S)) => {
       if (!hookDriver.inTarget) return actual.useState(initial as S);
       const idx = hookDriver.stateIdx++;
@@ -141,8 +149,8 @@ vi.mock('../src/lib/api.ts', async () => {
     ClientError: MockClientError,
     clientForOrg: () => ({ notes: { attachments: { delete: mockDeleteMutation } } }),
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
-    fetchNoteAttachmentBlob: vi.fn(async () => new Blob([new Uint8Array([1, 2, 3])], { type: 'application/octet-stream' })),
-    uploadNoteAttachment: vi.fn(async () => ({})),
+    fetchNoteAttachmentBlob: mockFetchNoteAttachmentBlob,
+    uploadNoteAttachment: mockUploadNoteAttachment,
   };
 });
 
@@ -163,12 +171,18 @@ const {
   NOTE_ATTACHMENT_POLL_MAX_ATTEMPTS,
   NOTE_ATTACHMENT_POLL_MAX_MS,
   NoteAttachments,
+  NoteInlineAttachmentImage,
+  acquireInlineImageUrl,
+  evictInlineImageCacheEntry,
+  evictSyncedUploadedAttachments,
   extractClipboardFiles,
   formatAttachmentBytes,
   isNotePdf,
   isSafeNoteAudio,
   isSafeNoteRasterImage,
   nextNoteAttachmentPollDelayMs,
+  releaseInlineImageUrl,
+  useNoteAttachmentUploader,
   validateNoteAttachmentFile,
 } = await import('../src/components/note-attachments.tsx');
 
@@ -227,12 +241,23 @@ function findElements(node: ReactNode, predicate: (el: ReactElement<Record<strin
   return matches;
 }
 
-function renderStatic(attachments: readonly NoteAttachment[], locale: 'vi' | 'en' = 'vi') {
+function renderStatic(
+  attachments: readonly NoteAttachment[],
+  locale: 'vi' | 'en' = 'vi',
+  onInsertImage?: (attachment: NoteAttachment) => void,
+) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} timeZone="Asia/Ho_Chi_Minh" messages={catalog(locale)}>
-        <NoteAttachments attachments={attachments} slug="demo-org" canUpload canDelete uploader={idleUploader} />
+        <NoteAttachments
+          attachments={attachments}
+          slug="demo-org"
+          canUpload
+          canDelete
+          uploader={idleUploader}
+          onInsertImage={onInsertImage}
+        />
       </IntlProvider>
     </QueryClientProvider>,
   );
@@ -334,6 +359,29 @@ describe('NoteAttachments helpers and backoff schedule (#4213)', () => {
 
     const enHtml = renderStatic([makeAttachment({ extractStatus: 'pending' })], 'en');
     expect(enHtml).toContain('Waiting for attachment text extraction...');
+  });
+
+  it('shows the Insert in note action only for safe raster images when onInsertImage is provided (#13800)', () => {
+    const viHtml = renderStatic(
+      [
+        makeAttachment({ id: 'att-img', filename: 'shot.png', contentType: 'image/png', extractStatus: 'skipped' }),
+        makeAttachment({ id: 'att-svg', filename: 'evil.svg', contentType: 'image/svg+xml', extractStatus: 'skipped' }),
+        makeAttachment({ id: 'att-pdf', filename: 'doc.pdf', contentType: 'application/pdf', extractStatus: 'done' }),
+      ],
+      'vi',
+      () => undefined,
+    );
+    expect(viHtml.match(/data-testid="note-attachment-insert-image"/g)).toHaveLength(1);
+    expect(viHtml).toContain('Chèn vào ghi chú: shot.png');
+    expect(viHtml).not.toContain('Chèn vào ghi chú: evil.svg');
+    expect(viHtml).not.toContain('Chèn vào ghi chú: doc.pdf');
+
+    const enHtml = renderStatic(
+      [makeAttachment({ id: 'att-img', filename: 'shot.png', contentType: 'image/png', extractStatus: 'skipped' })],
+      'en',
+      () => undefined,
+    );
+    expect(enHtml).toContain('Insert in note: shot.png');
   });
 });
 
@@ -530,5 +578,206 @@ describe('NoteAttachments bounded polling lifecycle and accessible retry recover
     rejectRetry(new Error('Post-unmount failure'));
     await rejectedPromise;
     expect(hookDriver.states).toEqual(rejectSnapshot);
+  });
+
+  it('continues uploading remaining files and refreshes notes after unmount while skipping stale onImageUploaded (#13800)', async () => {
+    const onImageUploaded = vi.fn();
+    let resolveFirst!: (att: NoteAttachment) => void;
+    const firstAtt = makeAttachment({ id: 'att-up-1', filename: 'one.png', contentType: 'image/png', extractStatus: 'skipped' });
+    const secondAtt = makeAttachment({ id: 'att-up-2', filename: 'two.png', contentType: 'image/png', extractStatus: 'skipped' });
+    mockUploadNoteAttachment
+      .mockReset()
+      .mockImplementationOnce(
+        () =>
+          new Promise<NoteAttachment>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(secondAtt);
+
+    let uploader!: ReturnType<typeof useNoteAttachmentUploader>;
+    function UploaderProbe() {
+      hookDriver.inTarget = true;
+      hookDriver.stateIdx = 0;
+      hookDriver.refIdx = 0;
+      hookDriver.memoIdx = 0;
+      hookDriver.idIdx = 0;
+      hookDriver.effectIdx = 0;
+      try {
+        uploader = useNoteAttachmentUploader({
+          noteId: '22222222-2222-4222-8222-222222222222',
+          slug: 'demo-org',
+          enabled: true,
+          onImageUploaded,
+        });
+        return null;
+      } finally {
+        hookDriver.inTarget = false;
+      }
+    }
+
+    renderToStaticMarkup(
+      <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+        <UploaderProbe />
+      </IntlProvider>,
+    );
+
+    const file1 = new File(['1'], 'one.png', { type: 'image/png' });
+    const file2 = new File(['2'], 'two.png', { type: 'image/png' });
+    const uploadPromise = uploader.uploadFiles([file1, file2], 'paste', { start: 0, end: 0, sourceBody: '' });
+    expect(mockUploadNoteAttachment).toHaveBeenCalledTimes(1);
+
+    // Simulate switching away from the note while file 1 is still uploading.
+    for (const entry of hookDriver.effects) entry.cleanup?.();
+    const stateSnapshot = [...hookDriver.states];
+
+    resolveFirst(firstAtt);
+    await uploadPromise;
+
+    expect(mockUploadNoteAttachment).toHaveBeenCalledTimes(2);
+    expect(mockRefreshNotes).toHaveBeenCalledTimes(1);
+    expect(onImageUploaded).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(hookDriver.states).toEqual(stateSnapshot);
+  });
+
+  it('retries transient fetch failures on remount while keeping disallowed MIME failures permanent (#13800)', async () => {
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    let urlCounter = 0;
+    URL.createObjectURL = vi.fn(() => `blob:inline-${++urlCounter}`);
+    URL.revokeObjectURL = vi.fn();
+
+    try {
+      const att = { id: 'att-retry-1', contentType: 'image/png' };
+      mockFetchNoteAttachmentBlob
+        .mockReset()
+        .mockRejectedValueOnce(new Error('network down'))
+        .mockResolvedValueOnce(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+
+      const first = acquireInlineImageUrl('demo-org', att);
+      expect(first.promise).not.toBeNull();
+      expect(await first.promise).toBeNull();
+      expect(first.entry.failed).toBe(true);
+      expect(first.entry.permanentFailure).toBe(false);
+      releaseInlineImageUrl('demo-org', att.id, first.entry);
+
+      // Second acquire after transient error must retry and succeed.
+      const second = acquireInlineImageUrl('demo-org', att);
+      expect(second.promise).not.toBeNull();
+      expect(await second.promise).toBe('blob:inline-1');
+      expect(second.entry.failed).toBe(false);
+      expect(mockFetchNoteAttachmentBlob).toHaveBeenCalledTimes(2);
+      releaseInlineImageUrl('demo-org', att.id, second.entry);
+      evictInlineImageCacheEntry('demo-org', att.id);
+
+      // Disallowed MIME type stays permanently failed without refetching.
+      const badMime = { id: 'att-svg-mime', contentType: 'image/png' };
+      mockFetchNoteAttachmentBlob.mockResolvedValueOnce(new Blob(['<svg/>'], { type: 'image/svg+xml' }));
+      const bad1 = acquireInlineImageUrl('demo-org', badMime);
+      expect(await bad1.promise).toBeNull();
+      expect(bad1.entry.permanentFailure).toBe(true);
+      releaseInlineImageUrl('demo-org', badMime.id, bad1.entry);
+
+      const bad2 = acquireInlineImageUrl('demo-org', badMime);
+      expect(bad2.promise).toBeNull();
+      expect(mockFetchNoteAttachmentBlob).toHaveBeenCalledTimes(3);
+      releaseInlineImageUrl('demo-org', badMime.id, bad2.entry);
+      evictInlineImageCacheEntry('demo-org', badMime.id);
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
+  });
+
+  it('evicts synced uploaded attachment entries once seen in server note.attachments so cross-tab deletes stay gone (#13881)', () => {
+    const attA = makeAttachment({ id: 'AAAAAAAA-1111-4111-8111-111111111111', filename: 'a.png', contentType: 'image/png' });
+    const attB = makeAttachment({ id: 'bbbbbbbb-2222-4222-8222-222222222222', filename: 'b.png', contentType: 'image/png' });
+    const uploaded: Readonly<Record<string, NoteAttachment>> = {
+      [attA.id.toLowerCase()]: attA,
+      [attB.id.toLowerCase()]: attB,
+    };
+
+    expect(evictSyncedUploadedAttachments(uploaded, undefined)).toBe(uploaded);
+    expect(evictSyncedUploadedAttachments(uploaded, [])).toBe(uploaded);
+
+    const attOther = makeAttachment({ id: 'cccccccc-3333-4333-8333-333333333333', filename: 'c.png', contentType: 'image/png' });
+    expect(evictSyncedUploadedAttachments(uploaded, [attOther])).toBe(uploaded);
+
+    // Server list now includes attA (mixed case): attA is evicted while unsynced attB remains.
+    const afterSync = evictSyncedUploadedAttachments(uploaded, [attA]);
+    expect(afterSync).not.toBe(uploaded);
+    expect(afterSync[attA.id.toLowerCase()]).toBeUndefined();
+    expect(afterSync[attB.id.toLowerCase()]).toBe(attB);
+
+    // After a cross-tab delete removes attA from serverAttachments, attA stays absent.
+    expect(evictSyncedUploadedAttachments(afterSync, [])).toBe(afterSync);
+    expect(afterSync[attA.id.toLowerCase()]).toBeUndefined();
+  });
+
+  it('marks in-flight evicted inline images as failed so mounted readers settle instead of spinning (#13881)', async () => {
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => 'blob:inline-evict');
+    URL.revokeObjectURL = vi.fn();
+
+    let resolveFetch!: (blob: Blob) => void;
+    const att = { id: 'att-evict-inflight', filename: 'shot.png', contentType: 'image/png' };
+    mockFetchNoteAttachmentBlob.mockReset().mockImplementationOnce(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    try {
+      const first = acquireInlineImageUrl('demo-org', att);
+      expect(first.promise).not.toBeNull();
+
+      // Evict while the blob fetch is still pending.
+      evictInlineImageCacheEntry('demo-org', att.id);
+      expect(first.entry.deleted).toBe(true);
+      expect(first.entry.failed).toBe(true);
+      expect(first.entry.permanentFailure).toBe(true);
+
+      const loadStates: Array<[string, boolean]> = [];
+      const onLoadStateChange = (id: string, loading: boolean) => {
+        loadStates.push([id, loading]);
+      };
+      function InlineProbe() {
+        hookDriver.inTarget = true;
+        hookDriver.stateIdx = 0;
+        hookDriver.refIdx = 0;
+        hookDriver.memoIdx = 0;
+        hookDriver.idIdx = 0;
+        hookDriver.effectIdx = 0;
+        try {
+          return NoteInlineAttachmentImage({ attachment: att, alt: 'shot', slug: 'demo-org', onLoadStateChange });
+        } finally {
+          hookDriver.inTarget = false;
+        }
+      }
+      const renderInline = () =>
+        renderToStaticMarkup(
+          <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+            <InlineProbe />
+          </IntlProvider>,
+        );
+
+      renderInline();
+      expect(loadStates).toEqual([[att.id, false]]);
+      const settledHtml = renderInline();
+      expect(settledHtml).toContain('data-testid="note-inline-image-unavailable"');
+      expect(settledHtml).not.toContain('data-testid="note-inline-image-loading"');
+
+      // Cleanup effects and settle the pending fetch.
+      for (const entry of hookDriver.effects) entry.cleanup?.();
+      releaseInlineImageUrl('demo-org', att.id, first.entry);
+      resolveFetch(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+      expect(await first.promise).toBeNull();
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 });

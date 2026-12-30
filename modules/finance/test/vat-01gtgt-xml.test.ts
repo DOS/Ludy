@@ -12,6 +12,7 @@ import {
   HTKK_01GTGT,
   buildForm01Xml,
   buildVat01Xml,
+  resolveXmlCustomsIndicators,
   xmlCarryForward,
   form01Indicators,
   form01XmlValues,
@@ -517,5 +518,108 @@ describe('buildVat01Xml with VAT in the other rate bucket', () => {
   it('still builds when the other bucket has taxable value but no VAT', () => {
     const d = declaration('2026-09', [], [invoice('HD004', [{ rate: 'other', taxable: '1000000', vat: '0' }])]);
     expect(() => buildVat01Xml(d, '2026-10-19')).not.toThrow();
+  });
+});
+
+describe('01/GTGT [23a]/[24a] customs auto-defaults and overrides (#13836)', () => {
+  it('populates [23a]/[24a] from customsDefaults additively onto domestic [23]/[24] while preserving [25] when unverified', () => {
+    const d = declaration('2026-09', [invoice('p-dom', [{ rate: '10', taxable: '1000000', vat: '100000' }])], sales);
+    const v = form01XmlValues(d.report.indicators, {
+      deductInput: true,
+      customsDefaults: {
+        importedGoodsValue: '50000000',
+        importedGoodsVat: '5000000',
+        basis: 'declarations_only',
+      },
+    });
+    expect(v['23a']).toBe('50000000');
+    expect(v['24a']).toBe('5000000');
+    // Domestic 1,000,000 + import 50,000,000 = 51,000,000; domestic VAT 100,000 + import VAT 5,000,000 = 5,100,000.
+    expect(v['23']).toBe('51000000');
+    expect(v['24']).toBe('5100000');
+    // Unverified declarations_only must NOT inflate [25] above domestic [24] (100,000).
+    expect(v['25']).toBe('100000');
+    expect(v['36']).toBe('1240000');
+  });
+
+  it('supports floor mode when customsIncludedInInput is true, allows overrides, and allows deductInput on gnt_verified_min', () => {
+    const d = declaration('2026-09', [invoice('p-dom', [{ rate: '10', taxable: '1000000', vat: '100000' }])], sales);
+    const verified = form01XmlValues(d.report.indicators, {
+      deductInput: true,
+      customsDefaults: {
+        importedGoodsValue: '50000000',
+        importedGoodsVat: '5000000',
+        basis: 'gnt_verified_min',
+      },
+    });
+    expect(verified['23a']).toBe('50000000');
+    expect(verified['24a']).toBe('5000000');
+    expect(verified['23']).toBe('51000000');
+    expect(verified['24']).toBe('5100000');
+    expect(verified['25']).toBe('5100000');
+
+    const floored = form01XmlValues(d.report.indicators, {
+      deductInput: true,
+      customsDefaults: {
+        importedGoodsValue: '50000000',
+        importedGoodsVat: '5000000',
+        basis: 'declarations_only',
+        customsIncludedInInput: true,
+      },
+    });
+    expect(floored['23']).toBe('50000000');
+    expect(floored['24']).toBe('5000000');
+    expect(floored['25']).toBe('100000');
+
+    const overridden = form01XmlValues(d.report.indicators, {
+      importedGoodsValue: '12000000',
+      importedGoodsVat: '1200000',
+      customsDefaults: {
+        importedGoodsValue: '50000000',
+        importedGoodsVat: '5000000',
+        basis: 'gnt_verified_min',
+      },
+    });
+    expect(overridden['23a']).toBe('12000000');
+    expect(overridden['24a']).toBe('1200000');
+    expect(overridden['23']).toBe('13000000');
+    expect(overridden['24']).toBe('1300000');
+  });
+
+  it('keeps [23a]/[24a] at 0 when neither defaults nor overrides are supplied (#13707 no_data parity)', () => {
+    const d = declaration('2026-09', [], []);
+    const xml = buildVat01Xml(d, '2026-10-19');
+    expect(paths(xml)).toEqual(EXPECTED_ORDER);
+    expect(valueOf(xml, 'ct23a')).toBe('0');
+    expect(valueOf(xml, 'ct24a')).toBe('0');
+    expect(resolveXmlCustomsIndicators(undefined)).toEqual({
+      importedGoodsValue: '0',
+      importedGoodsVat: '0',
+      ct23aSource: 'none',
+      ct24aSource: 'none',
+    });
+  });
+
+  it('rejects negative or malformed [23a]/[24a] values and reports source accurately', () => {
+    const defaults = { importedGoodsValue: '50000000', importedGoodsVat: '5000000', basis: 'gnt_verified_min' as const };
+    expect(resolveXmlCustomsIndicators(defaults)).toEqual({
+      importedGoodsValue: '50000000',
+      importedGoodsVat: '5000000',
+      ct23aSource: 'customs',
+      ct24aSource: 'customs',
+    });
+    expect(resolveXmlCustomsIndicators(defaults, { importedGoodsVat: '4500000' })).toEqual({
+      importedGoodsValue: '50000000',
+      importedGoodsVat: '4500000',
+      ct23aSource: 'customs',
+      ct24aSource: 'edited',
+    });
+    expect(() => resolveXmlCustomsIndicators(defaults, { importedGoodsValue: '-1' })).toThrow(
+      expect.objectContaining({ code: 'INVALID', status: 422 }),
+    );
+    expect(() => form01XmlValues([], { importedGoodsVat: '-5' })).toThrow(/24a/);
+    expect(() => buildVat01Xml(declaration('2026-09', [], []), '2026-10-19', { importedGoodsValue: '100000000000000' })).toThrow(
+      expect.objectContaining({ code: 'INVALID', status: 422 }),
+    );
   });
 });

@@ -295,6 +295,24 @@ const signBrandingGet = defineQuery({
   },
 });
 
+// The brand color alone, for the server's own work in other apps (#13858: the pictures of Creative Studio). No text, no logo.
+const signBrandingAccentColor = defineQuery({
+  name: 'sign.branding.accent_color',
+  input: z.strictObject({}),
+  access: 'system',
+  handler: async (ctx): Promise<{ accentColor: string | null }> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('SIGN_FORBIDDEN', 403, 'System context required');
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_sign.brand_settings')
+      .select('accent_color')
+      .where('org_id', '=', ctx.orgId)
+      .executeTakeFirst();
+    return { accentColor: row?.accent_color ?? null };
+  },
+});
+
 const signBrandingSave = defineCommand({
   name: 'sign.branding.save',
   input: zSignBrandingSaveInput,
@@ -475,4 +493,4 @@ const signBrandingReset = defineCommand({
 });
 
 export const signBrandingCommands: SignCommandList = [signBrandingSave, signBrandingReset];
-export const signBrandingQueries: SignQueryList = [signBrandingGet];
+export const signBrandingQueries: SignQueryList = [signBrandingGet, signBrandingAccentColor];

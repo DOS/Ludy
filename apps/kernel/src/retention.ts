@@ -401,6 +401,56 @@ export async function sweepCoworkerOrphanBlobs(
 }
 
 /**
+ * Returns keys still referenced by ludy_messenger.message_attachment or queued in
+ * ludy_messenger.message_attachment_blob_cleanup (via worker-only definer).
+ */
+export async function referencedMessengerBlobs(workerDb: Db, keys: readonly string[]): Promise<Set<string>> {
+  const keep = new Set<string>();
+  for (let i = 0; i < keys.length; i += ORG_REFERENCED_BATCH) {
+    const batch = keys.slice(i, i + ORG_REFERENCED_BATCH);
+    const { rows } = await sql<{ key: string }>`
+      SELECT ludy_messenger.message_attachment_referenced_keys(${batch}::text[]) AS key
+    `.execute(workerDb);
+    for (const row of rows) keep.add(row.key);
+  }
+  return keep;
+}
+
+/**
+ * Deletes unreferenced messenger/<org_id>/<id> orphan blobs older than ORG_ORPHAN_MAX_AGE_HOURS
+ * (#13802 Slice 2): catches blobs left behind by a crash between store.put and DB insert or a failed rollback delete.
+ */
+export async function sweepMessengerOrphanBlobs(
+  store: BlobStore,
+  workerDb: Db,
+  now: Date = new Date(),
+  log: Pick<Console, 'log' | 'error'> = console,
+  limits: { pageSize?: number; maxPages?: number; maxAgeHours?: number } = {},
+): Promise<BlobSweep | null> {
+  return sweepPrefix(store, {
+    prefix: 'messenger/',
+    label: 'orphan messenger attachment blobs',
+    cutoff: new Date(now.getTime() - (limits.maxAgeHours ?? ORG_ORPHAN_MAX_AGE_HOURS) * 3_600_000),
+    referenced: (blobs) => referencedMessengerBlobs(workerDb, blobs.map((b) => b.key)),
+    log,
+    pageSize: limits.pageSize ?? BLOB_SWEEP_PAGE,
+    maxPages: limits.maxPages ?? BLOB_SWEEP_MAX_PAGES,
+    initialAfter: async () => {
+      const { rows } = await sql<{ after_key: string | null }>`
+        SELECT ludy_kernel.storage_gc_cursor_get('messenger/') AS after_key
+      `.execute(workerDb);
+      return rows[0]?.after_key ?? null;
+    },
+    deleteOptions: { retention: 'expire' },
+    recheckBeforeDelete: true,
+    suppressMaxPagesAlert: true,
+    onProgress: async (nextAfter) => {
+      await sql`SELECT ludy_kernel.storage_gc_cursor_set('messenger/', ${nextAfter}::text)`.execute(workerDb);
+    },
+  });
+}
+
+/**
  * Deletes org export blobs (export/<org_id>/...) once no export record that has not expired lists them (plan §7.9:
  * 35 to 90 days). Each org's live keys come from its records (kernel.org.export.live_keys), so the expiry date the
  * owner was shown decides, plus a day of grace, whatever EXPORT_RETENTION_DAYS is now; blobs of failed attempts go

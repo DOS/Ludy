@@ -21,6 +21,7 @@ import { money } from '@ludy/l10n-vn';
 import { reconcilePeriod } from './portal-list.ts';
 import { defaultLegalEntityId, resolveLegalEntity } from './legal-entity.ts';
 import { vatPeriod } from './domain/vat-return.ts';
+import { isVatPeriodTooLarge } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const EDITORS: readonly MemberRole[] = ['owner', 'admin', 'member'];
@@ -146,7 +147,7 @@ export async function collectMissing(
     try {
       items = await load(period);
     } catch (error) {
-      if (error instanceof DomainError && error.code === 'PERIOD_TOO_LARGE') {
+      if (isVatPeriodTooLarge(error)) {
         skipped.push(period);
         continue;
       }

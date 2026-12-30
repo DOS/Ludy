@@ -18,6 +18,8 @@ import { AppRail } from '../components/app-rail.tsx';
 import { PhoneHeader } from '../components/phone-header.tsx';
 import { RouteTabStrip } from '../components/route-tab-strip.tsx';
 import { CommandPalette, type PaletteEntry } from '../components/command-palette.tsx';
+import { GlobalShortcutsDialog } from '../components/global-shortcuts-dialog.tsx';
+import { OfflineBanner } from '../components/offline-banner.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { QuickCaptureDialog } from '../components/todo-quick-add.tsx';
 import { OrgLeftNotice } from '../components/ui.tsx';
@@ -51,15 +53,22 @@ import { getConfig } from '../lib/auth.ts';
 import { effectiveModules, installedItems } from '../lib/modules.ts';
 import { installedModules, setOrgModules, useModulesVersion } from '../lib/org-modules.ts';
 import { shellBadges, unreadNotices } from '../lib/overview.ts';
-import { isPaletteShortcut, MAX_PALETTE_CONVERSATIONS, searchTerm } from '../lib/palette.ts';
+import { isPaletteShortcut, MAX_PALETTE_CONVERSATIONS, MAX_PALETTE_EXPANDED_RESULTS, searchTerm } from '../lib/palette.ts';
 import { notifyProjectViewSelect } from '../lib/project-nav-prefs.ts';
+import { browserTimeZone } from '../lib/my-work.ts';
 import {
+  buildCalendarEventPaletteEntries,
+  buildContactPaletteEntries,
   buildConversationPaletteEntries,
+  buildDealPaletteEntries,
   buildEmployeePaletteEntries,
   buildMessengerChannelPaletteEntries,
   buildMessengerMessagePaletteEntries,
+  buildProjectPaletteEntries,
   buildQuickActionEntries,
   buildRecentPaletteEntries,
+  buildSignEnvelopePaletteEntries,
+  buildTaskPaletteEntries,
   formatEmployeeRecentDetail,
   type HrQuickActionRole,
 } from '../lib/palette-entries.ts';
@@ -72,7 +81,8 @@ import {
   stripSearchAndHash,
   useRecentItems,
 } from '../lib/palette-recents.ts';
-import { hasOpenModalDialog, isQuickCaptureShortcut } from '../lib/quick-add.ts';
+import { hasOpenModalDialog, isQuickCaptureShortcut, OPEN_MODAL_DIALOG_SELECTOR } from '../lib/quick-add.ts';
+import { isGlobalShortcutsModalShortcut, isMacPlatform, isVyDrawerToggleShortcut } from '../lib/shell-shortcuts.ts';
 import { buildQuickCreateItems } from '../lib/quick-create.ts';
 import { currentScreenName, subscribeScreenName } from '../lib/screen-title.ts';
 import { documentNumber } from '../lib/search.ts';
@@ -97,6 +107,12 @@ import {
   type VyBackgroundRunStatus,
 } from '../lib/vy-floating-dock.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
+import {
+  isLudyDesktop,
+  isSafeWorkspaceRoute,
+  onDesktopNavigateRoute,
+  setDesktopBadgeCount,
+} from '../lib/desktop-bridge.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
 
@@ -255,7 +271,29 @@ export function OrgLayout() {
   // The kernel's and finance's (#671).
   const work = useWorkNotifications();
   // The bell counts what Home counts (#3591): a notice that a proposal waits is that proposal, already on the Inbox badge and in Home's list.
-  const workUnread = unreadLabel(unreadNotices(work.data) ?? 0);
+  const desktopBadgeCount = unreadNotices(work.data);
+  const workUnread = unreadLabel(desktopBadgeCount ?? 0);
+  useEffect(() => {
+    if (!isLudyDesktop()) return;
+    setDesktopBadgeCount(desktopBadgeCount ?? 0);
+  }, [desktopBadgeCount, slug, me.data?.userId]);
+  useEffect(() => {
+    if (!isLudyDesktop()) return;
+    return () => {
+      setDesktopBadgeCount(0);
+    };
+  }, []);
+  useEffect(() => {
+    if (!isLudyDesktop()) return;
+    return onDesktopNavigateRoute((route) => {
+      if (!isSafeWorkspaceRoute(route)) return;
+      try {
+        void navigate({ href: route });
+      } catch {
+        // Ignore invalid SPA navigation targets from desktop notifications.
+      }
+    });
+  }, [navigate]);
   const tp = useTranslations('palette');
   const tmw = useTranslations('myWork');
   const f = useFormat();
@@ -263,6 +301,7 @@ export function OrgLayout() {
   const [theme, setTheme] = useThemeSetting();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [vyDrawerOpen, setVyDrawerOpen] = useState(false);
   const [vyPrompt, setVyPrompt] = useState<string | null>(null);
   const [vyBgStatus, setVyBgStatus] = useState<VyBackgroundRunStatus>({ running: false, label: null });
@@ -280,6 +319,7 @@ export function OrgLayout() {
   useEffect(() => {
     setVyDrawerOpen(false);
     setVyPrompt(null);
+    setShortcutsOpen(false);
     setVyBgStatus({ running: false, label: null });
   }, [slug]);
   useEffect(() => {
@@ -301,6 +341,7 @@ export function OrgLayout() {
   // The org's search (#673): parties, documents and journal entries for what is typed in the palette, where finance runs;
   // notes where notes runs (#1675); comms where projects runs (#8340); and salary-safe HR employee directory for managers (#9515).
   const financeOn = NAV.some((n) => n.module === 'finance');
+  const crmOn = installedModules().includes('crm');
   const notesOn = installedModules().includes('notes');
   const projectsOn = installedModules().includes('projects');
   const messengerOn = installedModules().includes('messenger');
@@ -447,6 +488,7 @@ export function OrgLayout() {
     vyDrawerOpen ||
     paletteOpen ||
     quickCaptureOpen ||
+    shortcutsOpen ||
     menuOpen ||
     vyDockSuppressed ||
     isVyDockHiddenPath(pathname);
@@ -637,7 +679,7 @@ export function OrgLayout() {
   }, [slug, orgIdHere, userIdHere, me.isSuccess, resolvedPathname, modulesVersion, managerHere, hrMemberHere, showAiConnections, isGlobalOrg]);
 
   const [paletteQuery, setPaletteQuery] = useState('');
-  const typed = (financeOn || notesOn || projectsOn || messengerOn || socialOn || hrEmployeeSearchOn) && paletteOpen ? searchTerm(paletteQuery) : null;
+  const typed = paletteOpen ? searchTerm(paletteQuery) : null;
   const term = useSettled(typed, 250);
   // Documents and journal entries of the entity chosen in the shell (#1280), where the results link to.
   const entity = useChosenEntity();
@@ -677,6 +719,100 @@ export function OrgLayout() {
     enabled: hrOn && managerHere && entity.ready && term !== null && term === typed,
     staleTime: 30_000,
   });
+  // Expanded Cmd+K org-scoped search (#13835): CRM deals/contacts/companies, Projects, Tasks, eSign envelopes, and Calendar events.
+  // Each supplementary group is module-gated, capped at 5 hits, never retried on 403/disabled, and fails silently without console noise.
+  const dealsBaseOpts = orpc.crm.deals.list.queryOptions({
+    input: {
+      filters: { v: 1, all: [{ field: 'search', op: 'contains', value: term ?? '' }] },
+      limit: MAX_PALETTE_EXPANDED_RESULTS,
+    },
+  });
+  const dealsFound = useQuery({
+    ...dealsBaseOpts,
+    queryKey: [...dealsBaseOpts.queryKey, slug],
+    enabled: crmOn && Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const contactsBaseOpts = orpc.crm.contacts.list.queryOptions({
+    input: {
+      filters: { v: 1, all: [{ field: 'search', op: 'contains', value: term ?? '' }] },
+      limit: MAX_PALETTE_EXPANDED_RESULTS,
+    },
+  });
+  const contactsFound = useQuery({
+    ...contactsBaseOpts,
+    queryKey: [...contactsBaseOpts.queryKey, slug],
+    enabled: crmOn && Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const projectsPaletteBaseOpts = orpc.projects.list.queryOptions({ input: {} });
+  const projectsPaletteQuery = useQuery({
+    ...projectsPaletteBaseOpts,
+    queryKey: [...projectsPaletteBaseOpts.queryKey, slug],
+    enabled: projectsOn && Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const projectsTruncated = projectsPaletteQuery.data?.truncated === true;
+  const projectsSearchBaseOpts = orpc.projects.list.queryOptions({
+    input: { search: term ?? undefined, limit: MAX_PALETTE_EXPANDED_RESULTS },
+  });
+  const projectsSearchQuery = useQuery({
+    ...projectsSearchBaseOpts,
+    queryKey: [...projectsSearchBaseOpts.queryKey, slug],
+    enabled: projectsOn && Boolean(org) && projectsTruncated && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const tasksBaseOpts = orpc.tasks.list.queryOptions({
+    input: {
+      filters: { v: 1, all: [{ field: 'search', op: 'contains', value: term ?? '' }] },
+    },
+  });
+  const tasksFound = useQuery({
+    ...tasksBaseOpts,
+    queryKey: [...tasksBaseOpts.queryKey, slug],
+    enabled: Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const signPaletteBaseOpts = orpc.sign.envelope.list.queryOptions({
+    input: { search: term ?? '', limit: MAX_PALETTE_EXPANDED_RESULTS },
+  });
+  const signFound = useQuery({
+    ...signPaletteBaseOpts,
+    queryKey: [...signPaletteBaseOpts.queryKey, slug],
+    enabled: signOn && Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const calendarTimeZone = useMemo(() => browserTimeZone(), []);
+  const calendarDayBucket = Math.floor(Date.now() / 86_400_000);
+  const calendarWindow = useMemo(() => {
+    const dayMs = 86_400_000;
+    const anchor = calendarDayBucket * dayMs;
+    return {
+      from: new Date(anchor - 7 * dayMs).toISOString(),
+      to: new Date(anchor + 30 * dayMs).toISOString(),
+    };
+  }, [calendarDayBucket]);
+  const calendarBaseOpts = orpc.calendar.unifiedRange.queryOptions({
+    input: {
+      from: calendarWindow.from,
+      to: calendarWindow.to,
+      timeZone: calendarTimeZone,
+      layers: ['my_calendar'],
+    },
+  });
+  const calendarFound = useQuery({
+    ...calendarBaseOpts,
+    queryKey: [...calendarBaseOpts.queryKey, slug],
+    enabled: Boolean(org) && term !== null && term === typed,
+    staleTime: 30_000,
+    retry: false,
+  });
   const searchState =
     typed === null
       ? 'idle'
@@ -693,19 +829,73 @@ export function OrgLayout() {
             (projectsOn && commsFound.isFetching) ||
             (messengerOn && Boolean(org) && messengerMessagesFound.isFetching) ||
             (socialOn && Boolean(org) && conversationsFound.isFetching) ||
-            (hrEmployeeSearchOn && (!entity.ready || employeesFound.isFetching))
+            (hrEmployeeSearchOn && (!entity.ready || employeesFound.isFetching)) ||
+            (crmOn && Boolean(org) && (dealsFound.isFetching || contactsFound.isFetching)) ||
+            (projectsOn && Boolean(org) && (projectsPaletteQuery.isFetching || projectsSearchQuery.isFetching)) ||
+            (Boolean(org) && (tasksFound.isFetching || calendarFound.isFetching)) ||
+            (signOn && Boolean(org) && signFound.isFetching)
           ? 'searching'
           : 'idle';
-  const paletteKeys = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.userAgent) ? '⌘ K' : 'Ctrl K';
+  const isMac = isMacPlatform();
+  const paletteKeys = isMac ? '⌘ K' : 'Ctrl K';
 
   // Ctrl K (Cmd K on a Mac) opens or closes the command palette from any screen of the org.
+  // Ctrl J (Cmd J on a Mac) toggles the global Vy drawer outside /vy when no blocking modal is open (#13835).
+  // `?` toggles the global shortcuts cheat-sheet outside editable fields, deferring to route-level `?` handlers via defaultPrevented (#13835).
   // Alt+Q opens the quick capture modal when the notes module is active and focus is not in an editable field.
   // `[` toggles the desktop secondary sidebar menu when the route owns one and focus is not in an editable field.
   useEffect(() => {
+    let pendingShortcutTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearPendingShortcut = () => {
+      if (pendingShortcutTimer !== null) {
+        clearTimeout(pendingShortcutTimer);
+        pendingShortcutTimer = null;
+      }
+    };
     const onKey = (event: KeyboardEvent) => {
       if (isPaletteShortcut(event)) {
+        clearPendingShortcut();
         event.preventDefault();
+        setShortcutsOpen(false);
         setPaletteOpen((open) => !open);
+        return;
+      }
+      const doc = typeof document !== 'undefined' ? document : null;
+      const activeElement = doc ? doc.activeElement : null;
+      const vyMobileOpen = vyDrawerOpen && !isDesktopLgViewport();
+      const openDialogCount =
+        vyMobileOpen && doc && typeof doc.querySelectorAll === 'function'
+          ? doc.querySelectorAll(OPEN_MODAL_DIALOG_SELECTOR).length
+          : 0;
+      const vyModalBlocked =
+        paletteOpen ||
+        quickCaptureOpen ||
+        shortcutsOpen ||
+        menuOpen ||
+        (vyMobileOpen ? openDialogCount > 1 : hasOpenModalDialog(doc));
+      if (isVyDrawerToggleShortcut(event, { isVyWorkspace: isVyWorkspaceRef.current, modalOpen: vyModalBlocked })) {
+        clearPendingShortcut();
+        event.preventDefault();
+        if (vyDrawerOpen) setVyPrompt(null);
+        setVyDrawerOpen((open) => !open);
+        return;
+      }
+      if (
+        !shortcutsOpen &&
+        isGlobalShortcutsModalShortcut(event, {
+          shortcutsOpen: false,
+          modalOpen: paletteOpen || quickCaptureOpen || menuOpen || vyMobileOpen || hasOpenModalDialog(doc),
+          activeElement,
+        })
+      ) {
+        // Defer one macrotask (not microtask) so route-level bubble window `?` handlers mounted after OrgLayout
+        // (My Work, eSign envelopes, finance batch grids) finish running and can cancel via event.preventDefault().
+        clearPendingShortcut();
+        pendingShortcutTimer = setTimeout(() => {
+          pendingShortcutTimer = null;
+          if (event.defaultPrevented) return;
+          setShortcutsOpen(true);
+        }, 0);
         return;
       }
       if (
@@ -713,30 +903,32 @@ export function OrgLayout() {
           notesEnabled: notesOn,
           authenticated: me.isSuccess && Boolean(org),
           canWrite: roleHere !== 'viewer',
-          modalOpen: hasOpenModalDialog(typeof document !== 'undefined' ? document : null),
-          activeElement: typeof document !== 'undefined' ? document.activeElement : null,
+          modalOpen: shortcutsOpen || hasOpenModalDialog(doc),
+          activeElement,
         })
       ) {
+        clearPendingShortcut();
         event.preventDefault();
         setMenuOpen(false);
         setPaletteOpen(false);
         setQuickCaptureOpen(true);
         return;
       }
-      const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
       if (
         isSidebarToggleShortcut(event, {
           hasSecondary,
           modalOpen:
             paletteOpen ||
             quickCaptureOpen ||
+            shortcutsOpen ||
             menuOpen ||
-            (vyDrawerOpen && !isDesktopLgViewport()) ||
-            hasOpenModalDialog(typeof document !== 'undefined' ? document : null),
+            vyMobileOpen ||
+            hasOpenModalDialog(doc),
           isDesktop: typeof window === 'undefined' || !window.matchMedia ? true : window.matchMedia('(min-width: 768px)').matches,
           activeElement,
         })
       ) {
+        clearPendingShortcut();
         event.preventDefault();
         // secondarySidebarRef.current is only mounted when the desktop sidebar is expanded.
         const collapsingFromSecondary =
@@ -749,8 +941,27 @@ export function OrgLayout() {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [hasSecondary, notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+    return () => {
+      clearPendingShortcut();
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [hasSecondary, notesOn, me.isSuccess, org, roleHere, paletteOpen, quickCaptureOpen, shortcutsOpen, menuOpen, vyDrawerOpen, setUserCollapsed]);
+
+  // Capture-phase `?` handler active only while GlobalShortcutsDialog is open so pressing `?` closes it
+  // cleanly even on routes like Mail whose own document-level `?` handler would otherwise call preventDefault().
+  useEffect(() => {
+    if (!shortcutsOpen) return;
+    const onCaptureKey = (event: KeyboardEvent) => {
+      const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+      if (isGlobalShortcutsModalShortcut(event, { shortcutsOpen: true, activeElement })) {
+        event.preventDefault();
+        event.stopPropagation();
+        setShortcutsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onCaptureKey, true);
+    return () => window.removeEventListener('keydown', onCaptureKey, true);
+  }, [shortcutsOpen]);
 
   const recentEntries = useMemo<PaletteEntry[]>(
     () =>
@@ -1036,9 +1247,98 @@ export function OrgLayout() {
             });
           })
         : [];
+    const dealEntries =
+      settled && crmOn && Boolean(org) && !dealsFound.isError && Array.isArray(dealsFound.data?.items)
+        ? buildDealPaletteEntries({
+            deals: dealsFound.data.items,
+            formatMoney: (amount, currency) => f.money(amount, currency),
+            onSelect: (deal) => {
+              void navigate({ to: '/$slug/deals/$dealId', params: { slug, dealId: deal.id } });
+            },
+          })
+        : [];
+    const contactEntries =
+      settled && crmOn && Boolean(org) && !contactsFound.isError && Array.isArray(contactsFound.data?.items)
+        ? buildContactPaletteEntries({
+            contacts: contactsFound.data.items,
+            kindLabel: (kind) => tp(kind === 'organization' ? 'contactKindOrganization' : 'contactKindPerson'),
+            onSelect: (contact) => {
+              if (contact.kind === 'organization') {
+                void navigate({ to: '/$slug/companies/$companyId', params: { slug, companyId: contact.id } });
+              } else {
+                void navigate({ to: '/$slug/contacts/$contactId', params: { slug, contactId: contact.id } });
+              }
+            },
+          })
+        : [];
+    const projectEntries =
+      settled && projectsOn && Boolean(org) && term !== null && !projectsPaletteQuery.isError && Array.isArray(projectsPaletteQuery.data?.projects)
+        ? buildProjectPaletteEntries({
+            projects: (() => {
+              const baseProjects = projectsPaletteQuery.data.projects;
+              const extraProjects =
+                projectsTruncated && !projectsSearchQuery.isError && Array.isArray(projectsSearchQuery.data?.projects)
+                  ? projectsSearchQuery.data.projects
+                  : [];
+              if (extraProjects.length === 0) return baseProjects;
+              const seen = new Set(baseProjects.map((p) => p.id));
+              return [...baseProjects, ...extraProjects.filter((p) => !seen.has(p.id))];
+            })(),
+            query: term,
+            onSelect: (project) => {
+              void navigate({ to: '/$slug/projects/$id', params: { slug, id: project.id } });
+            },
+          })
+        : [];
+    const taskEntries =
+      settled && Boolean(org) && !tasksFound.isError && Array.isArray(tasksFound.data)
+        ? buildTaskPaletteEntries({
+            tasks: tasksFound.data,
+            formatDate: (iso) => f.date(iso),
+            onSelect: (task) => {
+              void navigate({ to: '/$slug/tasks/$id', params: { slug, id: task.id } });
+            },
+          })
+        : [];
+    const signEnvelopeEntries =
+      settled && signOn && Boolean(org) && !signFound.isError && Array.isArray(signFound.data?.items)
+        ? buildSignEnvelopePaletteEntries({
+            envelopes: signFound.data.items,
+            formatDate: (iso) => f.date(iso),
+            onSelect: (env) => {
+              void navigate({ to: '/$slug/sign/envelopes/$id', params: { slug, id: env.id } });
+            },
+          })
+        : [];
+    const calendarEventEntries =
+      settled && Boolean(org) && term !== null && !calendarFound.isError && Array.isArray(calendarFound.data?.items)
+        ? buildCalendarEventPaletteEntries({
+            events: calendarFound.data.items,
+            query: term,
+            timeZone: calendarTimeZone,
+            allDayLabel: tp('calendarAllDay'),
+            formatDate: (iso) => f.date(iso),
+            onSelect: (_event, dateYmd) => {
+              void navigate({
+                to: '/$slug/calendar',
+                params: { slug },
+                search: dateYmd ? { view: 'day', date: dateYmd } : {},
+              });
+            },
+          })
+        : [];
+    const expandedEntries = [
+      ...dealEntries,
+      ...contactEntries,
+      ...projectEntries,
+      ...taskEntries,
+      ...signEnvelopeEntries,
+      ...calendarEventEntries,
+    ];
     const data = settled && financeOn ? found.data : undefined;
     if (!data) {
       return [
+        ...expandedEntries,
         ...noteEntries,
         ...commsEntries,
         ...messengerChannelEntries,
@@ -1110,6 +1410,7 @@ export function OrgLayout() {
           },
         };
       }),
+      ...expandedEntries,
       ...noteEntries,
       ...commsEntries,
       ...messengerChannelEntries,
@@ -1117,7 +1418,7 @@ export function OrgLayout() {
       ...conversationEntries,
       ...employeeEntries,
     ];
-  }, [found.data, notesFound.data, commsFound.data, messengerChannelsQuery.data, messengerMessagesFound.data, conversationsFound.data, employeesFound.data, financeOn, notesOn, projectsOn, messengerOn, socialOn, hrEmployeeSearchOn, org, paletteOpen, paletteQuery, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
+  }, [found.data, notesFound.data, commsFound.data, messengerChannelsQuery.data, messengerMessagesFound.data, conversationsFound.data, employeesFound.data, dealsFound.data, dealsFound.isError, contactsFound.data, contactsFound.isError, projectsPaletteQuery.data, projectsPaletteQuery.isError, projectsTruncated, projectsSearchQuery.data, projectsSearchQuery.isError, tasksFound.data, tasksFound.isError, signFound.data, signFound.isError, calendarFound.data, calendarFound.isError, calendarTimeZone, financeOn, crmOn, notesOn, projectsOn, signOn, messengerOn, socialOn, hrEmployeeSearchOn, org, paletteOpen, paletteQuery, typed, term, slug, resolvedPathname, orgIdHere, userIdHere, tp, f, bookCurrency, navigate]);
 
   const shellNav = ({
     mode,
@@ -1188,6 +1489,7 @@ export function OrgLayout() {
       <div role="status" aria-live="polite" data-route-announcer className="sr-only">
         <span key={screenName.seq}>{screenName.name}</span>
       </div>
+      <OfflineBanner />
       <div ref={topChrome} className="app-shell-header sticky top-0 z-30 min-h-15 md:static md:min-h-10 md:shrink-0 print:hidden">
         <GlobalTopBar
           slug={slug}
@@ -1406,6 +1708,15 @@ export function OrgLayout() {
         onQueryChange={setPaletteQuery}
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
+      />
+      <GlobalShortcutsDialog
+        open={shortcutsOpen}
+        onOpenChange={setShortcutsOpen}
+        isMac={isMac}
+        notesEnabled={canQuickCapture}
+        hasSecondary={hasSecondary}
+        vyEnabled={!isVyWorkspace}
+        gmName={gmName}
       />
       {canQuickCapture && <QuickCaptureDialog slug={slug} open={quickCaptureOpen} onOpenChange={setQuickCaptureOpen} />}
     </div>

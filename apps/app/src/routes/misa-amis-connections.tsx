@@ -13,6 +13,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { IntegrationConfigDrawer, IntegrationSummaryCard } from '../components/finance/integration-config-drawer.tsx';
 import { MisaAmisPreviewPanel } from '../components/misa-amis-preview-panel.tsx';
 import { MisaAmisPushList } from '../components/misa-amis-push-panel.tsx';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
@@ -135,7 +136,17 @@ function ConnectionItem({ connection, entities, canManage, pushOffered }: { conn
 }
 
 // Connect: the entity (when the org has several without a connection) and the access code. What is typed goes to the server once, sealed there, and is cleared here at once.
-function ConnectForm({ entities, namesEntity, products }: { entities: readonly LegalEntity[]; namesEntity: boolean; products: readonly MisaAmisProduct[] }) {
+function ConnectForm({
+  entities,
+  namesEntity,
+  products,
+  onDirtyChange,
+}: {
+  entities: readonly LegalEntity[];
+  namesEntity: boolean;
+  products: readonly MisaAmisProduct[];
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const t = useTranslations('misaAmisConnections');
   const tp = useTranslations('connectorProbe');
   // The product is chosen only where the deployment offers both; with one, it is that one. A legal entity is on one product, never both (the server enforces it).
@@ -155,13 +166,19 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setAccessCode('');
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  useEffect(() => {
+    onDirtyChangeRef.current?.(accessCode.trim() !== '');
+  }, [accessCode]);
   const connect = useMutation({
     ...orpc.misaAmis.connections.connect.mutationOptions({
       onSuccess: async () => {
@@ -280,9 +297,18 @@ function ConnectForm({ entities, namesEntity, products }: { entities: readonly L
   );
 }
 
-export function MisaAmisConnectionsCard({ role }: { role: Role }) {
+export function MisaAmisConnectionsCard({
+  role,
+  layout = 'drawer',
+}: {
+  role: Role;
+  layout?: 'drawer' | 'inline';
+}) {
   const t = useTranslations('misaAmisConnections');
+  const tDrawer = useTranslations('integrationsHub.drawer');
   const headingId = useId();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
   const canManage = role === 'owner' || role === 'admin';
   const status = useQuery(orpc.misaAmis.status.queryOptions());
   const connections = useQuery(orpc.misaAmis.connections.list.queryOptions());
@@ -298,31 +324,96 @@ export function MisaAmisConnectionsCard({ role }: { role: Role }) {
   // The connector is not offered and nothing is connected: nothing to show.
   if (!loading && !failure && !misaAmisCardShown(offered, list)) return null;
   const free = connectableEntities(entities.data ?? [], list);
-  return (
-    <Card role="group" aria-labelledby={headingId} className="block p-4">
-      <p id={headingId} className="text-sm font-medium text-muted-foreground">
-        {both ? t('titleBoth') : t('title')}
-      </p>
-      <p className="mt-2 text-sm text-muted-foreground">{both ? t('introBoth') : t('intro')}</p>
-      {loading ? (
-        <RowsSkeleton />
-      ) : failure ? (
-        <ErrorText>{errorMessage(failure)}</ErrorText>
+  const cardTitle = both ? t('titleBoth') : t('title');
+  const cardIntro = both ? t('introBoth') : t('intro');
+  const needsAttention = (c: MisaAmisConnection) =>
+    c.status !== 'active' || (c.lastTestState !== null && c.lastTestState !== 'works');
+  const attentionCount = list.filter(needsAttention).length;
+  const activeCount = list.filter((c) => !needsAttention(c)).length;
+  const summaryStatusLabel = loading
+    ? undefined
+    : failure
+      ? tDrawer('loadErrorStatus')
+      : attentionCount > 0
+        ? tDrawer('attentionSummary', { count: String(attentionCount) })
+        : activeCount > 0
+          ? tDrawer('connectedSummary', { count: String(activeCount) })
+          : tDrawer('disconnectedSummary');
+  const summaryStatusVariant = failure
+    ? 'destructive'
+    : attentionCount > 0
+      ? 'warning'
+      : activeCount > 0
+        ? 'success'
+        : 'secondary';
+  const body = loading ? (
+    <RowsSkeleton />
+  ) : failure ? (
+    <ErrorText>{errorMessage(failure)}</ErrorText>
+  ) : (
+    <>
+      {!offered && <p className="mt-3 text-sm text-subtle-foreground">{t('off')}</p>}
+      {list.length === 0 ? (
+        <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
       ) : (
-        <>
-          {!offered && <p className="mt-3 text-sm text-subtle-foreground">{t('off')}</p>}
-          {list.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
-          ) : (
-            <ul className="mt-3 divide-y">
-              {list.map((c) => (
-                <ConnectionItem key={c.id} connection={c} entities={entities.data ?? []} canManage={canManage} pushOffered={c.product === 'asp' ? status.data?.aspPushOffered === true : status.data?.pushOffered === true} />
-              ))}
-            </ul>
-          )}
-          {canManage && offered && free.length > 0 && <ConnectForm key={`${products.join('+')}:${free.map((e) => e.id).join(',')}`} entities={free} namesEntity={(entities.data ?? []).length > 1} products={products} />}
-        </>
+        <ul className="mt-3 divide-y">
+          {list.map((c) => (
+            <ConnectionItem key={c.id} connection={c} entities={entities.data ?? []} canManage={canManage} pushOffered={c.product === 'asp' ? status.data?.aspPushOffered === true : status.data?.pushOffered === true} />
+          ))}
+        </ul>
       )}
-    </Card>
+      {canManage && offered && free.length > 0 && <ConnectForm key={`${products.join('+')}:${free.map((e) => e.id).join(',')}`} entities={free} namesEntity={(entities.data ?? []).length > 1} products={products} onDirtyChange={setFormDirty} />}
+    </>
+  );
+
+  if (layout === 'inline') {
+    return (
+      <Card role="group" aria-labelledby={headingId} className="block p-4">
+        <p id={headingId} className="text-sm font-medium text-muted-foreground">
+          {cardTitle}
+        </p>
+        <p className="mt-2 text-sm text-muted-foreground">{cardIntro}</p>
+        {body}
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <IntegrationSummaryCard
+        role="group"
+        ariaLabel={cardTitle}
+        testId="misa-summary-card"
+        triggerTestId="misa-open-drawer"
+        title={cardTitle}
+        description={failure ? errorMessage(failure) : cardIntro}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        meta={!failure && list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
+        actionVariant={failure || attentionCount > 0 ? 'default' : activeCount > 0 ? 'outline' : 'default'}
+        onOpen={() => setDrawerOpen(true)}
+      />
+      <IntegrationConfigDrawer
+        open={drawerOpen}
+        onClose={() => {
+          setFormDirty(false);
+          setDrawerOpen(false);
+        }}
+        title={cardTitle}
+        description={cardIntro}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        closeLabel={tDrawer('closeLabel')}
+        dirty={formDirty}
+        dirtyGuardTitle={tDrawer('dirtyTitle')}
+        dirtyDiscardLabel={tDrawer('dirtyDiscard')}
+        dirtyKeepEditingLabel={tDrawer('dirtyKeep')}
+        size="xl"
+        testId="misa-config-drawer"
+      >
+        {body}
+      </IntegrationConfigDrawer>
+    </>
   );
 }

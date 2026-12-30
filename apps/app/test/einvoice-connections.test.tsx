@@ -74,7 +74,7 @@ function card(role: Role, seed: Seed = {}): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <EInvoiceConnectionsCard role={role} />
+        <EInvoiceConnectionsCard role={role} layout="inline" />
       </IntlProvider>
     </QueryClientProvider>,
   );

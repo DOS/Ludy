@@ -100,6 +100,8 @@ describe('Issue #8359 Document Intake mobile safety & i18n invariants', () => {
     expect(INTAKE_ROUTE_SOURCE).toContain('uploadIntakeFilesWithConcurrency');
     expect(INTAKE_ROUTE_SOURCE).toContain('FINANCE_INTAKE_UPLOAD_CONCURRENCY');
     expect(INTAKE_ROUTE_SOURCE).toContain('itemIds: input.itemIds');
+    expect(INTAKE_ROUTE_SOURCE).toContain('data-testid="intake-accounting-period-input"');
+    expect(INTAKE_ROUTE_SOURCE).toContain('accountingPeriod: validAccountingPeriod');
     expect(INTAKE_ROUTE_SOURCE).toContain('role="status"');
   });
 

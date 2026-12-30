@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo } from '@ludy/kernel-contract';
+import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectInput, PosConnectionSummary, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
+import { IntegrationConfigDrawer, IntegrationSummaryCard } from '../components/finance/integration-config-drawer.tsx';
 import { MarketplacePartnerPush } from '../components/marketplace-partner-push.tsx';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
 import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
@@ -83,7 +84,21 @@ export function DisconnectControls({
   );
 }
 
-function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: { connection: MarketplaceConnection; adapters: readonly MarketplaceAdapterInfo[]; entities: readonly LegalEntity[]; canManage: boolean; orgSlug: string }) {
+function ConnectionItem({
+  connection,
+  adapters,
+  entities,
+  canManage,
+  orgSlug,
+  onOneTimeSecretChange,
+}: {
+  connection: MarketplaceConnection;
+  adapters: readonly MarketplaceAdapterInfo[];
+  entities: readonly LegalEntity[];
+  canManage: boolean;
+  orgSlug: string;
+  onOneTimeSecretChange?: (connectionId: string, visible: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections');
   const f = useFormat();
   const [confirming, setConfirming] = useState(false);
@@ -176,7 +191,13 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
             (signsShopeeInBrowser(connection) ? (
               // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API. A connection on Ludy's own partner app (#5491, slice 3)
               // needs no signature and has no key to type, so the plain Authorize button below is used for it; this is decided by CONNECTION, so one the seller made with their own app keeps the retype step.
-              <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
+              <ShopeeAuthorize
+                connectionId={connection.id}
+                orgSlug={orgSlug}
+                again={connection.authorizeState === 'authorized'}
+                highlight={notice !== null}
+                onDirtyChange={(dirty) => onOneTimeSecretChange?.(`shopee:${connection.id}`, dirty)}
+              />
             ) : (
               <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
                 {t(connection.authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize')}
@@ -226,7 +247,12 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A
           connection on Ludy's own partner app (#5491) has no address to make: it is said below instead. An own-app connection of the same deployment still has its own. */}
-      {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && (
+        <MarketplacePushHook
+          connection={connection}
+          onOneTimeSecretVisibleChange={(visible) => onOneTimeSecretChange?.(connection.id, visible)}
+        />
+      )}
       {/* Ludy's own partner app (#5491): Ludy receives the marketplace's notifications at the app's one address when this deployment can (the providers list says it pushes), else the orders are read on the schedule, said in plain words. */}
       {live &&
         connection.partnerApp === true &&
@@ -268,7 +294,17 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
 
 // Connect: the adapter (when the deployment offers more than one), the platform (an adapter serves), the entity it imports for (when the org has several) and the fields the adapter
 // names. What is typed goes to the server once, sealed there, and is cleared here at once.
-function ConnectForm({ adapters, platforms, entities }: { adapters: readonly MarketplaceAdapterInfo[]; platforms: readonly MarketplacePlatformInfo[]; entities: readonly LegalEntity[] }) {
+function ConnectForm({
+  adapters,
+  platforms,
+  entities,
+  onDirtyChange,
+}: {
+  adapters: readonly MarketplaceAdapterInfo[];
+  platforms: readonly MarketplacePlatformInfo[];
+  entities: readonly LegalEntity[];
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections');
   const tp = useTranslations('connectorProbe');
   const [adapterId, setAdapterId] = useState(adapters[0]?.id ?? '');
@@ -295,13 +331,20 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setFields({});
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  const isDirty = Object.values(fields).some((v) => v.trim() !== '');
+  useEffect(() => {
+    onDirtyChangeRef.current?.(isDirty);
+  }, [isDirty]);
   const connect = useMutation({
     ...orpc.marketplace.connections.connect.mutationOptions({
       onSuccess: async () => {
@@ -448,9 +491,39 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
   );
 }
 
-export function MarketplaceConnectionsCard({ role, orgSlug }: { role: Role; orgSlug: string }) {
+export function MarketplaceConnectionsCard({
+  role,
+  orgSlug,
+  layout = 'drawer',
+  posConnections,
+  posPreviews,
+  onPosTest,
+  onPosSyncPreview,
+}: {
+  role: Role;
+  orgSlug: string;
+  layout?: 'drawer' | 'inline';
+  posConnections?: readonly PosConnectionSummary[] | undefined;
+  posPreviews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
+  onPosTest?: ((connectionId: string) => void) | undefined;
+  onPosSyncPreview?: ((connectionId: string) => void) | undefined;
+}) {
   const t = useTranslations('marketplaceConnections');
+  const tDrawer = useTranslations('integrationsHub.drawer');
   const headingId = useId();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
+  const [visibleHookIds, setVisibleHookIds] = useState<ReadonlySet<string>>(() => new Set());
+  const handleHookVisibleChange = (connectionId: string, visible: boolean) => {
+    setVisibleHookIds((prev) => {
+      const has = prev.has(connectionId);
+      if (has === visible) return prev;
+      const next = new Set(prev);
+      if (visible) next.add(connectionId);
+      else next.delete(connectionId);
+      return next;
+    });
+  };
   const canManage = role === 'owner' || role === 'admin';
   const providers = useQuery(orpc.marketplace.providers.queryOptions());
   const connections = useQuery(orpc.marketplace.connections.list.queryOptions());
@@ -460,45 +533,686 @@ export function MarketplaceConnectionsCard({ role, orgSlug }: { role: Role; orgS
   const list = connections.data ?? [];
   const loading = providers.isLoading || connections.isLoading || (canManage && entities.isLoading);
   const failure = providers.error ?? connections.error ?? entities.error;
-  // No adapter on and nothing connected: nothing to show, so a deployment that offers none draws no card.
-  if (!loading && !failure && !marketplaceCardShown(adapters, list)) return null;
-  return (
-    <Card role="group" aria-labelledby={headingId} className="block p-4">
-      <p id={headingId} className="text-sm font-medium text-muted-foreground">
-        {t('title')}
-      </p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
-      {loading ? (
-        <RowsSkeleton />
-      ) : failure ? (
-        <ErrorText>{errorMessage(failure)}</ErrorText>
+  // No adapter on and nothing connected (and no POS connections supplied): nothing to show, so a deployment that offers none draws no card.
+  if (!loading && !failure && !marketplaceCardShown(adapters, list) && (posConnections?.length ?? 0) === 0) return null;
+  const now = new Date();
+  const needsAttention = (c: MarketplaceConnection) =>
+    c.status !== 'active' ||
+    (c.lastTestState !== null && c.lastTestState !== 'works') ||
+    (c.lastPollState !== null && c.lastPollState !== 'ok') ||
+    Boolean(c.lastIncomePollState && c.lastIncomePollState !== 'ok') ||
+    reauthorizeNotice(c, now) !== null ||
+    renewalFailingKey(c, canAuthorize(c, adapters)) !== null;
+  const attentionCount = list.filter(needsAttention).length;
+  const activeCount = list.filter((c) => !needsAttention(c)).length;
+  const summaryStatusLabel = loading
+    ? undefined
+    : failure
+      ? tDrawer('loadErrorStatus')
+      : attentionCount > 0
+        ? tDrawer('attentionSummary', { count: String(attentionCount) })
+        : activeCount > 0
+          ? tDrawer('connectedSummary', { count: String(activeCount) })
+          : tDrawer('disconnectedSummary');
+  const summaryStatusVariant = failure
+    ? 'destructive'
+    : attentionCount > 0
+      ? 'warning'
+      : activeCount > 0
+        ? 'success'
+        : 'secondary';
+  const body = loading ? (
+    <RowsSkeleton />
+  ) : failure ? (
+    <ErrorText>{errorMessage(failure)}</ErrorText>
+  ) : (
+    <>
+      <ul className="mt-3 divide-y" aria-label={t('platformsTitle')}>
+        {platforms.map((p) => {
+          // Only the test adapter serves it: say there is a test version, not that the marketplace can be connected.
+          const serving = adapters.filter((a) => a.platforms.includes(p.platform));
+          const testOnly = serving.length > 0 && serving.every((a) => a.offline);
+          return (
+            <li key={p.platform} data-testid="marketplace-platform" data-adapter={p.adapter ? 'true' : 'false'} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+              <span className={p.adapter ? 'font-medium' : 'font-medium text-muted-foreground'}>{t(PLATFORM_KEYS[p.platform])}</span>
+              {p.adapter ? <span className="text-muted-foreground">{t(testOnly ? 'adapterTest' : 'adapterOn')}</span> : <span className="text-subtle-foreground">{t('fileOnly')}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      {list.length === 0 ? (
+        <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
       ) : (
-        <>
-          <ul className="mt-3 divide-y" aria-label={t('platformsTitle')}>
-            {platforms.map((p) => {
-              // Only the test adapter serves it: say there is a test version, not that the marketplace can be connected.
-              const serving = adapters.filter((a) => a.platforms.includes(p.platform));
-              const testOnly = serving.length > 0 && serving.every((a) => a.offline);
-              return (
-                <li key={p.platform} data-testid="marketplace-platform" data-adapter={p.adapter ? 'true' : 'false'} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
-                  <span className={p.adapter ? 'font-medium' : 'font-medium text-muted-foreground'}>{t(PLATFORM_KEYS[p.platform])}</span>
-                  {p.adapter ? <span className="text-muted-foreground">{t(testOnly ? 'adapterTest' : 'adapterOn')}</span> : <span className="text-subtle-foreground">{t('fileOnly')}</span>}
-                </li>
-              );
-            })}
-          </ul>
-          {list.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
-          ) : (
-            <ul className="mt-3 divide-y">
-              {list.map((c) => (
-                <ConnectionItem key={c.id} connection={c} adapters={adapters} entities={entities.data ?? []} canManage={canManage} orgSlug={orgSlug} />
+        <ul className="mt-3 divide-y">
+          {list.map((c) => (
+            <ConnectionItem
+              key={c.id}
+              connection={c}
+              adapters={adapters}
+              entities={entities.data ?? []}
+              canManage={canManage}
+              orgSlug={orgSlug}
+              onOneTimeSecretChange={handleHookVisibleChange}
+            />
+          ))}
+        </ul>
+      )}
+      {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} onDirtyChange={setFormDirty} />}
+    </>
+  );
+
+  if (layout === 'inline') {
+    return (
+      <Card role="group" aria-labelledby={headingId} className="block p-4">
+        <p id={headingId} className="text-sm font-medium text-muted-foreground">
+          {t('title')}
+        </p>
+        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        {body}
+        {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
+          <PosConnectionsSection
+            role={role}
+            nested
+            connections={posConnections}
+            previews={posPreviews}
+            onTest={onPosTest}
+            onSyncPreview={onPosSyncPreview}
+          />
+        )}
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <IntegrationSummaryCard
+        role="group"
+        ariaLabel={t('title')}
+        testId="marketplace-summary-card"
+        triggerTestId="marketplace-open-drawer"
+        title={t('title')}
+        description={failure ? errorMessage(failure) : t('intro')}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        meta={!failure && list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
+        actionVariant={failure || attentionCount > 0 ? 'default' : activeCount > 0 ? 'outline' : 'default'}
+        onOpen={() => setDrawerOpen(true)}
+      />
+      <IntegrationConfigDrawer
+        open={drawerOpen}
+        onClose={() => {
+          setFormDirty(false);
+          setVisibleHookIds(new Set());
+          setDrawerOpen(false);
+        }}
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        closeLabel={tDrawer('closeLabel')}
+        dirty={formDirty || visibleHookIds.size > 0}
+        dirtyGuardTitle={tDrawer('dirtyTitle')}
+        dirtyDiscardLabel={tDrawer('dirtyDiscard')}
+        dirtyKeepEditingLabel={tDrawer('dirtyKeep')}
+        size="lg"
+        testId="marketplace-config-drawer"
+      >
+        {body}
+        {(posConnections !== undefined || posPreviews !== undefined || onPosTest !== undefined || onPosSyncPreview !== undefined) && (
+          <PosConnectionsSection
+            role={role}
+            nested
+            connections={posConnections}
+            previews={posPreviews}
+            onTest={onPosTest}
+            onSyncPreview={onPosSyncPreview}
+          />
+        )}
+      </IntegrationConfigDrawer>
+    </>
+  );
+}
+
+const POS_PINNED_HOSTS: Readonly<Record<PosPlatformKey, string>> = {
+  kiotviet: 'public.kiotapi.com',
+  sapo: '*.mysapo.net',
+  haravan: 'apis.haravan.com',
+};
+
+const POS_PLATFORMS_ORDER: readonly PosPlatformKey[] = ['kiotviet', 'sapo', 'haravan'];
+
+const refreshPos = async () => {
+  await queryClient.invalidateQueries({ queryKey: orpc.marketplace.pos.list.key() });
+};
+
+function PosConnectForm({ platform }: { platform: PosPlatformKey }) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const formId = useId();
+  const [retailer, setRetailer] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [storeDomain, setStoreDomain] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [apiSecret, setApiSecret] = useState('');
+  const [shopId, setShopId] = useState('');
+  const [shopName, setShopName] = useState('');
+  const [accessToken, setAccessToken] = useState('');
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const clearSecrets = () => {
+    setClientSecret('');
+    setApiSecret('');
+    setAccessToken('');
+  };
+
+  useEffect(() => clearSecrets, []);
+
+  const probe = useMutation({
+    ...orpc.marketplace.pos.testDraft.mutationOptions(),
+    gcTime: 0,
+  });
+
+  const connect = useMutation({
+    ...orpc.marketplace.pos.connect.mutationOptions({
+      onSuccess: async () => {
+        clearSecrets();
+        probe.reset();
+        setSavedNotice(true);
+        await refreshPos();
+      },
+    }),
+    gcTime: 0,
+  });
+
+  const buildInput = (): PosConnectInput | null => {
+    if (platform === 'kiotviet') {
+      const r = retailer.trim();
+      const cid = clientId.trim();
+      const csec = clientSecret.trim();
+      const tok = accessToken.trim();
+      if (!r || (!tok && !(cid && csec))) return null;
+      return {
+        platform: 'kiotviet',
+        retailer: r,
+        ...(cid ? { clientId: cid } : {}),
+        ...(csec ? { clientSecret: csec } : {}),
+        ...(tok ? { accessToken: tok } : {}),
+      };
+    }
+    if (platform === 'sapo') {
+      const d = storeDomain.trim();
+      const k = apiKey.trim();
+      const s = apiSecret.trim();
+      const tok = accessToken.trim();
+      if (!d || (!tok && !(k && s))) return null;
+      return {
+        platform: 'sapo',
+        storeDomain: d,
+        ...(k ? { apiKey: k } : {}),
+        ...(s ? { apiSecret: s } : {}),
+        ...(tok ? { accessToken: tok } : {}),
+      };
+    }
+    const sid = shopId.trim();
+    const tok = accessToken.trim();
+    const name = shopName.trim();
+    if (!sid || !tok) return null;
+    return {
+      platform: 'haravan',
+      shopId: sid,
+      accessToken: tok,
+      ...(name ? { shopName: name } : {}),
+    };
+  };
+
+  const payload = buildInput();
+  const platformName = t(`platforms.${platform}.name` as never);
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!payload) return;
+    setSavedNotice(false);
+    connect.mutate(payload);
+  };
+
+  return (
+    <form
+      className="space-y-2.5 rounded-md border p-3"
+      aria-label={t('formTitle', { platform: platformName })}
+      data-testid={`pos-connect-form-${platform}`}
+      onSubmit={handleSubmit}
+      noValidate
+    >
+      <p className="text-xs font-semibold text-foreground">{t('formTitle', { platform: platformName })}</p>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {platform === 'kiotviet' && (
+          <>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-retailer`} className="text-xs font-normal text-muted-foreground">{t('retailerLabel')}</Label>
+              <Input id={`${formId}-retailer`} className="min-h-11" autoComplete="off" value={retailer} onChange={(e) => { setRetailer(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-client-id`} className="text-xs font-normal text-muted-foreground">{t('clientIdLabel')}</Label>
+              <Input id={`${formId}-client-id`} className="min-h-11" autoComplete="off" value={clientId} onChange={(e) => { setClientId(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <Label htmlFor={`${formId}-client-secret`} className="text-xs font-normal text-muted-foreground">{t('clientSecretLabel')}</Label>
+              <Input id={`${formId}-client-secret`} className="min-h-11" type="password" autoComplete="off" value={clientSecret} onChange={(e) => { setClientSecret(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+          </>
+        )}
+        {platform === 'sapo' && (
+          <>
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <Label htmlFor={`${formId}-domain`} className="text-xs font-normal text-muted-foreground">{t('storeDomainLabel')}</Label>
+              <Input id={`${formId}-domain`} className="min-h-11" autoComplete="off" placeholder="my-store.mysapo.net" value={storeDomain} onChange={(e) => { setStoreDomain(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-api-key`} className="text-xs font-normal text-muted-foreground">{t('apiKeyLabel')}</Label>
+              <Input id={`${formId}-api-key`} className="min-h-11" autoComplete="off" value={apiKey} onChange={(e) => { setApiKey(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-api-secret`} className="text-xs font-normal text-muted-foreground">{t('apiSecretLabel')}</Label>
+              <Input id={`${formId}-api-secret`} className="min-h-11" type="password" autoComplete="off" value={apiSecret} onChange={(e) => { setApiSecret(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+          </>
+        )}
+        {platform === 'haravan' && (
+          <>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-shop-id`} className="text-xs font-normal text-muted-foreground">{t('shopIdLabel')}</Label>
+              <Input id={`${formId}-shop-id`} className="min-h-11" autoComplete="off" value={shopId} onChange={(e) => { setShopId(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-shop-name`} className="text-xs font-normal text-muted-foreground">{t('shopNameLabel')}</Label>
+              <Input id={`${formId}-shop-name`} className="min-h-11" autoComplete="off" value={shopName} onChange={(e) => { setShopName(e.target.value); setSavedNotice(false); }} />
+            </div>
+          </>
+        )}
+        <div className="flex flex-col gap-1 sm:col-span-2">
+          <Label htmlFor={`${formId}-token`} className="text-xs font-normal text-muted-foreground">{t('accessTokenLabel')}</Label>
+          <Input id={`${formId}-token`} className="min-h-11" type="password" autoComplete="off" value={accessToken} onChange={(e) => { setAccessToken(e.target.value); probe.reset(); setSavedNotice(false); }} />
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11"
+          loading={probe.isPending}
+          disabled={!payload || probe.isPending}
+          data-testid={`pos-test-draft-${platform}`}
+          onClick={() => payload && probe.mutate(payload)}
+        >
+          {probe.isPending ? t('testingAction') : t('testAction')}
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          className="min-h-11"
+          loading={connect.isPending}
+          disabled={!payload || connect.isPending}
+          data-testid={`pos-connect-submit-${platform}`}
+        >
+          {t('connectAction')}
+        </Button>
+      </div>
+      <p className="text-xs text-subtle-foreground">{t('fieldsNote')}</p>
+      {probe.data && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t(`testStates.${probe.data.state}` as never)}
+        </p>
+      )}
+      {savedNotice && (
+        <p role="status" className="text-xs text-success">
+          {t('connectedOk', { platform: platformName })}
+        </p>
+      )}
+      {probe.error && <ErrorText>{errorMessage(probe.error)}</ErrorText>}
+      {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
+    </form>
+  );
+}
+
+function PosConnectionRowActions({
+  conn,
+  onTest,
+  onSyncPreview,
+}: {
+  conn: PosConnectionSummary;
+  onTest?: ((connectionId: string) => void) | undefined;
+  onSyncPreview?: ((connectionId: string) => void) | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const [confirming, setConfirming] = useState(false);
+  const disconnect = useMutation(
+    orpc.marketplace.pos.disconnect.mutationOptions({
+      onSuccess: async () => {
+        setConfirming(false);
+        await refreshPos();
+      },
+    }),
+  );
+
+  return (
+    <div className="space-y-2 pt-1">
+      <div className="flex flex-wrap gap-2">
+        {conn.status === 'active' && onTest && (
+          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onTest(conn.id)}>
+            {t('testAction')}
+          </Button>
+        )}
+        {conn.status === 'active' && onSyncPreview && (
+          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onSyncPreview(conn.id)}>
+            {t('syncPreviewAction')}
+          </Button>
+        )}
+        {!confirming ? (
+          <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={() => setConfirming(true)}>
+            {t('disconnectAction')}
+          </Button>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              className="min-h-11"
+              loading={disconnect.isPending}
+              onClick={() => disconnect.mutate({ id: conn.id })}
+            >
+              {t('disconnectYes')}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={() => setConfirming(false)}>
+              {t('keepAction')}
+            </Button>
+          </div>
+        )}
+      </div>
+      {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
+    </div>
+  );
+}
+
+function PosPlatformDetailsBody({
+  platform,
+  connections,
+  preview,
+  canManage,
+  onTest,
+  onSyncPreview,
+}: {
+  platform: PosPlatformKey;
+  connections: readonly PosConnectionSummary[];
+  preview?: PosReconciliationPreview | undefined;
+  canManage: boolean;
+  onTest?: ((connectionId: string) => void) | undefined;
+  onSyncPreview?: ((connectionId: string) => void) | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const f = useFormat();
+  const platformName = t(`platforms.${platform}.name` as never);
+  return (
+    <div className="min-w-0 space-y-3 overflow-x-hidden">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline">{t('readOnlyBadge')}</Badge>
+        <Badge variant="secondary">{t('noAutoPostBadge')}</Badge>
+      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground break-words">
+        {t('hostLabel')}: <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{POS_PINNED_HOSTS[platform]}</code>
+      </p>
+      <p className="text-xs leading-relaxed text-muted-foreground break-words">
+        {t('readOnlyGuardrail', { platform: platformName })}
+      </p>
+      {connections.length === 0 ? (
+        <p className="text-xs text-subtle-foreground break-words">
+          {t('noConnectionYet', { platform: platformName })}
+        </p>
+      ) : (
+        <ul className="divide-y rounded-md border px-3">
+          {connections.map((conn) => {
+            const testedOk = conn.status === 'active' && conn.lastTestState === 'works';
+            const untested = conn.status === 'active' && conn.lastTestState === null;
+            const badgeVariant = testedOk ? 'success' : untested ? 'secondary' : 'warning';
+            const badgeLabel = testedOk
+              ? t('statusConnected', { count: '1' })
+              : untested
+                ? t('statusSavedNotTested')
+                : t('statusAttention');
+            return (
+              <li key={conn.id} className="space-y-1.5 py-3" data-testid={`pos-connection-${conn.id}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium break-words">{conn.displayName}</span>
+                  <Badge variant={badgeVariant}>{badgeLabel}</Badge>
+                </div>
+                <p className="text-xs text-muted-foreground break-words">
+                  {t('accountLabel', { account: conn.externalAccountId })}
+                </p>
+                {conn.lastTestState && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {t(`testStates.${conn.lastTestState}` as never)}
+                    {conn.lastTestedAt ? ` · ${t('lastTested', { when: f.dateTime(conn.lastTestedAt) })}` : ''}
+                  </p>
+                )}
+                {conn.lastSyncedAt && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {t('lastSynced', { when: f.dateTime(conn.lastSyncedAt) })}
+                    {conn.lastOrderCount !== null ? ` · ${t('lastOrders', { count: String(conn.lastOrderCount) })}` : ''}
+                  </p>
+                )}
+                {canManage && (
+                  <PosConnectionRowActions conn={conn} onTest={onTest} onSyncPreview={onSyncPreview} />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {canManage && <PosConnectForm platform={platform} />}
+      {preview && (
+        <div
+          className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs"
+          data-testid={`pos-preview-${platform}`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-foreground">{t('previewTitle', { period: preview.periodYm })}</span>
+            <Badge variant="outline">{t('previewDraftBadge')}</Badge>
+          </div>
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewGross')}</dt>
+              <dd className="font-medium tabular-nums">{preview.grossRevenue} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewDiscounts')}</dt>
+              <dd className="font-medium tabular-nums">{preview.returnsAndDiscounts} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewNetRevenue')}</dt>
+              <dd className="font-medium tabular-nums">{preview.netRevenue} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewFees')}</dt>
+              <dd className="font-medium tabular-nums">{preview.platformFees} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewShipping')}</dt>
+              <dd className="font-medium tabular-nums">{preview.shippingFees} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewNetPayout')}</dt>
+              <dd className="font-medium tabular-nums">{preview.netPayout} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewCod')}</dt>
+              <dd className="font-medium tabular-nums">{preview.totalCodAmount} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewVariance')}</dt>
+              <dd className="font-medium tabular-nums">
+                {preview.reconciledVariance === null
+                  ? t('previewVariancePending')
+                  : `${preview.reconciledVariance} ${preview.currencyCode}`}
+              </dd>
+            </div>
+          </dl>
+          <p className="text-muted-foreground">{t('previewDraftLines', { count: String(preview.draftLines.length) })}</p>
+          {preview.skippedOrderCount > 0 && (
+            <p className="text-muted-foreground">{t('previewSkippedOrders', { count: String(preview.skippedOrderCount) })}</p>
+          )}
+          {preview.truncated && <p className="font-medium text-warning">{t('previewTruncated')}</p>}
+          {preview.doubleTaxWarning && <p className="font-medium text-warning">{t('previewDoubleTaxWarning')}</p>}
+          {preview.warnings.length > 0 && (
+            <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+              {preview.warnings.map((warning, idx) => (
+                <li key={`${idx}-${warning.slice(0, 24)}`} className="break-words">{warning}</li>
               ))}
             </ul>
           )}
-          {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} />}
-        </>
+          {preview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
+        </div>
       )}
-    </Card>
+    </div>
+  );
+}
+
+/**
+ * Compact read-only POS connector summary cards for KiotViet, Sapo, and Haravan (Wave 39-5, Refs #13903).
+ * Uses #13840's IntegrationSummaryCard and IntegrationConfigDrawer when standalone, or clean expandable
+ * panels when nested inside MarketplaceConnectionsCard's drawer so mobile focus never traps nested modals.
+ */
+export function PosConnectionsSection({
+  role,
+  nested = false,
+  connections = [],
+  previews,
+  onTest,
+  onSyncPreview,
+}: {
+  role: Role;
+  nested?: boolean;
+  connections?: readonly PosConnectionSummary[] | undefined;
+  previews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
+  onTest?: ((connectionId: string) => void) | undefined;
+  onSyncPreview?: ((connectionId: string) => void) | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const tDrawer = useTranslations('integrationsHub.drawer');
+  const headingId = useId();
+  const [activePlatform, setActivePlatform] = useState<PosPlatformKey | null>(null);
+  const canManage = role === 'owner' || role === 'admin';
+
+  const statusForPlatform = (platform: PosPlatformKey) => {
+    const items = connections.filter((c) => c.platform === platform && c.status !== 'revoked');
+    const attention = items.filter((c) => c.status !== 'active' || (c.lastTestState !== null && c.lastTestState !== 'works')).length;
+    const testedOk = items.filter((c) => c.status === 'active' && c.lastTestState === 'works').length;
+    if (attention > 0) return { label: t('statusAttention'), variant: 'warning' as const, items };
+    if (testedOk > 0) return { label: t('statusConnected', { count: String(items.length) }), variant: 'success' as const, items };
+    if (items.length > 0) return { label: t('statusSavedNotTested'), variant: 'secondary' as const, items };
+    return { label: t('statusDisconnected'), variant: 'secondary' as const, items };
+  };
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      className={nested ? 'mt-4 min-w-0 space-y-3 border-t pt-4' : 'min-w-0 space-y-3'}
+      data-testid="pos-connections-section"
+    >
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h4 id={headingId} className="text-sm font-semibold text-foreground break-words">
+            {t('sectionTitle')}
+          </h4>
+          <Badge variant="outline">{t('readOnlyBadge')}</Badge>
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground break-words">{t('sectionIntro')}</p>
+      </div>
+
+      <div className="grid min-w-0 gap-3">
+        {POS_PLATFORMS_ORDER.map((platform) => {
+          const { label, variant, items } = statusForPlatform(platform);
+          const name = t(`platforms.${platform}.name` as never);
+          const desc = t(`platforms.${platform}.description` as never);
+          if (nested) {
+            const expanded = activePlatform === platform;
+            return (
+              <Card key={platform} padding="sm" className="min-w-0 space-y-2" data-testid={`pos-summary-card-${platform}`}>
+                <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-foreground break-words">{name}</span>
+                      <Badge variant={variant}>{label}</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground break-words">{desc}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 shrink-0"
+                    aria-expanded={expanded}
+                    data-testid={`pos-toggle-${platform}`}
+                    onClick={() => setActivePlatform(expanded ? null : platform)}
+                  >
+                    {canManage ? t('configure') : t('viewDetails')}
+                  </Button>
+                </div>
+                {expanded && (
+                  <div className="border-t pt-3">
+                    <PosPlatformDetailsBody
+                      platform={platform}
+                      connections={items}
+                      preview={previews?.[platform]}
+                      canManage={canManage}
+                      onTest={onTest}
+                      onSyncPreview={onSyncPreview}
+                    />
+                  </div>
+                )}
+              </Card>
+            );
+          }
+          return (
+            <IntegrationSummaryCard
+              key={platform}
+              testId={`pos-summary-card-${platform}`}
+              triggerTestId={`pos-open-drawer-${platform}`}
+              title={name}
+              description={desc}
+              statusLabel={label}
+              statusVariant={variant}
+              meta={<span>{POS_PINNED_HOSTS[platform]}</span>}
+              actionLabel={canManage ? t('configure') : t('viewDetails')}
+              onOpen={() => setActivePlatform(platform)}
+            />
+          );
+        })}
+      </div>
+
+      {!nested && activePlatform && (
+        <IntegrationConfigDrawer
+          open={activePlatform !== null}
+          onClose={() => setActivePlatform(null)}
+          title={t(`platforms.${activePlatform}.name` as never)}
+          description={t(`platforms.${activePlatform}.description` as never)}
+          statusLabel={statusForPlatform(activePlatform).label}
+          statusVariant={statusForPlatform(activePlatform).variant}
+          closeLabel={tDrawer('closeLabel')}
+          size="lg"
+          testId={`pos-config-drawer-${activePlatform}`}
+        >
+          <PosPlatformDetailsBody
+            platform={activePlatform}
+            connections={statusForPlatform(activePlatform).items}
+            preview={previews?.[activePlatform]}
+            canManage={canManage}
+            onTest={onTest}
+            onSyncPreview={onSyncPreview}
+          />
+        </IntegrationConfigDrawer>
+      )}
+    </section>
   );
 }

@@ -96,7 +96,7 @@ function card(role: Role, seed: Seed = {}): string {
   return renderToStaticMarkup(
     <QueryClientProvider client={qc}>
       <IntlProvider locale={locale} messages={catalog(locale)}>
-        <MarketplaceConnectionsCard role={role} orgSlug="acme" />
+        <MarketplaceConnectionsCard role={role} orgSlug="acme" layout="inline" />
       </IntlProvider>
     </QueryClientProvider>,
   );

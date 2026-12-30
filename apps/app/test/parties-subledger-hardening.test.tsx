@@ -138,6 +138,7 @@ vi.mock('../src/components/finance/virtual-account-panel.tsx', () => ({
 }));
 
 vi.mock('../src/components/party-edit.tsx', () => ({
+  DuplicateHints: () => null,
   EditParty: () => <div data-testid="mock-edit-party" />,
   MergeParty: () => <div data-testid="mock-merge-party" />,
   PartyDuplicates: () => null,

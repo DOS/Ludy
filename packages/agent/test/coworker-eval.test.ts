@@ -1970,7 +1970,7 @@ function createStubRuntime() {
     }),
     hrJourneyAudit: async () => ({
       output: {
-        summary: 'Đã hoàn thành 1/2 bước hội nhập, chưa có bước quá hạn, có 1 đề xuất bổ sung chờ duyệt.',
+        summary: 'Ưu tiên bổ sung đào tạo trước kỳ đánh giá.',
         proposedTemplateKeys: ['onb_d30_training_basics'],
       },
       usage: zeroUsage,

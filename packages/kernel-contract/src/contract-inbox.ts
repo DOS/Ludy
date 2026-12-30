@@ -11,6 +11,7 @@ import {
   zPartyTaxLookupSwitchInput,
 } from './tax-lookup.ts';
 import {
+  TASK_COMMENT_MENTIONS_MAX,
   zBulkApproveItems,
   zAgentBudget,
   zAiMeter,
@@ -48,6 +49,7 @@ import {
   zVendorCursor,
   zVendorPage,
   zDuplicateHint,
+  zDuplicateHintsInput,
   zProposalStatus,
   zPurchaseDocument,
   zDocumentExport,
@@ -472,7 +474,7 @@ export const inboxContractParts = {
     // Every role (K4, #2228): what happened to a contact, oldest first (fixed text, never a name or contact detail).
     timeline: oc.input(z.object({ partyId: zId })).output(zTimeline),
     // Owners, admins and members: pairs of parties that look like duplicates, strongest first.
-    duplicateHints: oc.input(z.object({})).output(z.array(zDuplicateHint)),
+    duplicateHints: oc.input(zDuplicateHintsInput).output(z.array(zDuplicateHint)),
     // TC1 (#4988): pluggable enterprise tax-code lookup (10 or 10-3 digits, writes nothing to party, refuses 12-digit citizen IDs)
     // and its per-org opt-in switch (off by default; owner or admin changes it; enabling acknowledges tax codes go to the configured provider).
     taxLookup: oc.input(zPartyTaxLookupInput).output(zPartyTaxLookupResult),
@@ -824,7 +826,16 @@ export const inboxContractParts = {
         }),
       )
       .output(z.object({ taskId: zId, revision: z.number().int().positive().optional() })),
-    comment: oc.input(z.object({ id: zId, body: z.string().trim().min(1).max(10000), idempotencyKey: zId })).output(z.object({ commentId: zId })),
+    comment: oc
+      .input(
+        z.object({
+          id: zId,
+          body: z.string().trim().min(1).max(10000),
+          mentionedUserIds: z.array(zId).max(TASK_COMMENT_MENTIONS_MAX).optional(),
+          idempotencyKey: zId,
+        }),
+      )
+      .output(z.object({ commentId: zId })),
     setStatus: oc.input(z.object({ id: zId, status: zTaskStatus, idempotencyKey: zId })).output(z.object({ taskId: zId, status: zTaskStatus })),
   },
 };

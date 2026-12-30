@@ -20,6 +20,10 @@ export const VY_LY_AGENT_DISPATCH_KINDS = [
   'month_end_close_pack',
   'ar_reminder_drafts',
   'ap_payout_batch_draft',
+  'tax_risk_audit_brief',
+  'recurring_expense_draft_pack',
+  'vat_tie_audit_brief',
+  'bank_unmatched_triage_pack',
 ] as const;
 export const VY_LY_AGENT_READ_TOOL_NAMES = [
   'ly_finance_overview',
@@ -57,6 +61,39 @@ export type VyLyAgentDispatchInput =
       readonly legalEntityId?: string | undefined;
       readonly asOfDate?: string | undefined;
       readonly maxItems?: number | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'tax_risk_audit_brief';
+      readonly month: string;
+      readonly legalEntityId?: string | undefined;
+      readonly lang?: 'vi' | 'en' | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'recurring_expense_draft_pack';
+      readonly month: string;
+      readonly legalEntityId?: string | undefined;
+      readonly maxTemplates?: number | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'vat_tie_audit_brief';
+      readonly period: string;
+      readonly legalEntityId?: string | undefined;
+      readonly lang?: 'vi' | 'en' | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'bank_unmatched_triage_pack';
+      readonly legalEntityId?: string | undefined;
+      readonly bankAccount?: string | undefined;
+      readonly asOfDate?: string | undefined;
+      readonly maxLines?: number | undefined;
       readonly idempotencyKey: string;
       readonly taintedAiInput?: boolean | undefined;
     };
@@ -120,6 +157,7 @@ export const VY_LY_PLAN_RATIONALE_MAX_CHARS = 220;
 export const VY_LY_PLAN_READ_TOOLS_MAX = 3;
 
 const zCloseMonthStr = z.string().regex(/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/);
+const zVatPeriodStr = z.string().regex(/^(?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4])$/);
 const zIsoDateStr = z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/);
 const zSafeIdemKey = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/);
 
@@ -130,7 +168,7 @@ const AUTONOMOUS_EXECUTION_CLAIM_RE =
 
 export const zVyLyDispatchPlanAiOut = z.strictObject({
   kind: z.enum(VY_LY_AGENT_DISPATCH_KINDS).nullable(),
-  month: zCloseMonthStr.nullable(),
+  month: z.union([zCloseMonthStr, zVatPeriodStr]).nullable(),
   stage: z.enum(['pre_due_3d', 'due', 'overdue']).nullable(),
   readTools: z.array(z.enum(VY_LY_AGENT_READ_TOOL_NAMES)).max(VY_LY_PLAN_READ_TOOLS_MAX),
   rationale: z.string().min(1).max(VY_LY_PLAN_RATIONALE_MAX_CHARS),
@@ -199,7 +237,10 @@ function allowedRationaleFigures(facts: VyLyDispatchPlanFacts, plannedMonth?: st
     if (!m) return;
     const parts = m.split('-');
     for (const part of parts) {
-      if (part) {
+      if (!part) continue;
+      if (/^q[1-4]$/i.test(part)) {
+        nums.add(part.slice(1));
+      } else if (/^\d+$/.test(part)) {
         nums.add(part);
         nums.add(String(Number(part)));
       }
@@ -255,9 +296,28 @@ function extractMonthFromText(text: string, defaultMonth: string): string {
   return defaultMonth;
 }
 
+function extractVatPeriodFromText(text: string, defaultMonth: string): string {
+  const yq = text.match(/\b(20\d{2}|2100)-q([1-4])\b/i);
+  if (yq) return `${yq[1]}-Q${yq[2]}`;
+  const qy = text.match(/\b(?:q|quy)\s*([1-4])\s*(?:[/-]|nam)?\s*(20\d{2}|2100)\b/i);
+  if (qy) return `${qy[2]}-Q${qy[1]}`;
+  const ym = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
+  if (ym) return `${ym[1]}-${ym[2]}`;
+  const mmyyyy = text.match(/\b(0?[1-9]|1[0-2])\/(20\d{2})\b/);
+  if (mmyyyy) return `${mmyyyy[2]}-${mmyyyy[1]!.padStart(2, '0')}`;
+  const qOnly = text.match(/\b(?:q|quy)\s*([1-4])(?![0-9])/i);
+  if (qOnly) {
+    const year = defaultMonth.slice(0, 4);
+    if (/^(?:20\d{2}|2100)$/.test(year)) {
+      return `${year}-Q${qOnly[1]}`;
+    }
+  }
+  return defaultMonth;
+}
+
 /**
  * 100% deterministic fallback planner working with AI OFF.
- * Classifies Vy -> Ly operational dispatch requests strictly into the 3 draft-only kinds.
+ * Classifies Vy -> Ly operational dispatch requests strictly into the 7 draft-only kinds.
  */
 export function deterministicVyLyDispatchPlanFallback(
   facts: VyLyDispatchPlanFacts,
@@ -266,8 +326,12 @@ export function deterministicVyLyDispatchPlanFallback(
   const isEn = facts.language === 'en';
 
   const matchesClose = /(?:khoa so|chot so|cuoi thang|month[- ]?end|close pack|autopilot|dong ky)/.test(text);
-  const matchesAp = /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|331)/.test(text);
-  const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|131)/.test(text);
+  const matchesVatTie = /(?:doi chieu (?:thue )?gtgt|doi chieu vat|so khop (?:thue )?gtgt|vat[- ]?tie|vat ledger|reconcile vat|vat reconcile|01\/gtgt|\b133\b.*\b3331\b|\b3331\b.*\b133\b|kiem tra thue gtgt)/.test(text);
+  const matchesBankTriage = /(?:sao ke chua khop|dong sao ke chua khop|giao dich ngan hang chua khop|phan loai sao ke|goi y hach toan sao ke|unmatched bank|bank[- ]?triage|bank unmatched|triage bank|triage unmatched)/.test(text);
+  const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);
+  const matchesRecurring = /(?:chi phi dinh ky|recurring expense|hoa don dinh ky|thieu hoa don dinh ky|bien dong chi phi dinh ky)/.test(text);
+  const matchesAp = /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|\b331\b)/.test(text);
+  const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|\b131\b)/.test(text);
   const matchesOverdueOnly = /(?:qua han|overdue)/.test(text);
 
   // Disambiguate AP vs AR before generic overdue keywords; return null if both AP and AR conflict.
@@ -280,6 +344,57 @@ export function deterministicVyLyDispatchPlanFallback(
       rationale: isEn
         ? 'Request mentions both payables and receivables; please clarify one draft action.'
         : 'Yêu cầu nhắc đến cả phải trả và phải thu; vui lòng chọn rõ một tác vụ nháp.',
+    };
+  }
+
+  if (matchesVatTie && !matchesAp && !matchesArStrong) {
+    const period = extractVatPeriodFromText(text, facts.defaultMonth);
+    return {
+      kind: 'vat_tie_audit_brief',
+      month: period,
+      stage: null,
+      readTools: ['ly_vat_position'],
+      rationale: isEn
+        ? `Prepare a review-only VAT tie-out brief for ${period}; nothing is posted or sent.`
+        : `Lập tóm tắt đối chiếu thuế GTGT kỳ ${period} để rà soát; không ghi sổ hay gửi ra ngoài.`,
+    };
+  }
+
+  if (matchesBankTriage && !matchesAp && !matchesArStrong) {
+    return {
+      kind: 'bank_unmatched_triage_pack',
+      month: null,
+      stage: null,
+      readTools: ['ly_finance_overview'],
+      rationale: isEn
+        ? 'Prepare a review-only unmatched bank line triage pack; nothing is posted or transferred.'
+        : 'Lập gói nháp phân loại dòng sao kê chưa khớp để rà soát; chưa ghi sổ hay chuyển khoản.',
+    };
+  }
+
+  if (matchesTaxRisk && !matchesAp && !matchesArStrong) {
+    const month = extractMonthFromText(text, facts.defaultMonth);
+    return {
+      kind: 'tax_risk_audit_brief',
+      month,
+      stage: null,
+      readTools: ['ly_vat_position'],
+      rationale: isEn
+        ? `Prepare a review-only tax risk audit brief for ${month}; nothing is posted or sent.`
+        : `Lập tóm tắt rủi ro thuế tháng ${month} để rà soát; không ghi sổ hay gửi ra ngoài.`,
+    };
+  }
+
+  if (matchesRecurring && !matchesAp && !matchesArStrong) {
+    const month = extractMonthFromText(text, facts.defaultMonth);
+    return {
+      kind: 'recurring_expense_draft_pack',
+      month,
+      stage: null,
+      readTools: ['ly_expense_variance'],
+      rationale: isEn
+        ? `Prepare a recurring expense variance draft pack for ${month}; nothing is posted or transferred.`
+        : `Lập gói nháp chi phí định kỳ tháng ${month} để rà soát; chưa ghi sổ hay chuyển khoản.`,
     };
   }
 
@@ -333,7 +448,7 @@ export function deterministicVyLyDispatchPlanFallback(
     readTools: [],
     rationale: isEn
       ? 'No supported draft-only Ly dispatch action matched this request.'
-      : 'Yêu cầu chưa khớp với 3 tác vụ nháp hỗ trợ giữa Vy và Ly.',
+      : 'Yêu cầu chưa khớp với 7 tác vụ nháp hỗ trợ giữa Vy và Ly.',
   };
 }
 
@@ -403,8 +518,14 @@ export function validateVyLyDispatchPlanOutput(
     }
   }
 
-  if (output.month !== null && !zCloseMonthStr.safeParse(output.month).success) {
-    return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
+  if (output.month !== null) {
+    const monthValid =
+      output.kind === 'vat_tie_audit_brief'
+        ? zVatPeriodStr.safeParse(output.month).success
+        : zCloseMonthStr.safeParse(output.month).success;
+    if (!monthValid) {
+      return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
+    }
   }
   if (isUnsafeRationale(rationale, facts, output.month)) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
@@ -418,7 +539,12 @@ export function validateVyLyDispatchPlanOutput(
   }
 
   const month =
-    output.kind === 'month_end_close_pack' ? (output.month ?? facts.defaultMonth) : null;
+    output.kind === 'month_end_close_pack' ||
+    output.kind === 'tax_risk_audit_brief' ||
+    output.kind === 'recurring_expense_draft_pack' ||
+    output.kind === 'vat_tie_audit_brief'
+      ? (output.month ?? facts.defaultMonth)
+      : null;
   const stage =
     output.kind === 'ar_reminder_drafts' ? (output.stage ?? 'overdue') : null;
 
@@ -569,6 +695,10 @@ export interface OrchestrateVyToLyDispatchInput {
 export interface OrchestrateVyToLyDispatchDeps extends PlanVyToLyDispatchDeps {
   readonly runtime: VyLyDispatchRuntimePort;
   readonly executeReadTool?: ((tool: VyLyAgentToolName, input: Record<string, unknown>) => Promise<unknown>) | undefined;
+  /** Optional metered cash-risk explainer reusing AI_FEATURES['finance.cash_forecast_explain']. Skipped when AI is off or kill-switched. */
+  readonly explainCashForecast?: ((input: { legalEntityId?: string | undefined; language: 'vi' | 'en' }) => Promise<string | null>) | undefined;
+  /** Optional metered tax-risk explainer reusing AI_FEATURES['finance.tax_risk_explanation_draft']. Skipped when AI is off or kill-switched. */
+  readonly draftTaxRiskExplanation?: ((input: { month: string; legalEntityId?: string | undefined; language: 'vi' | 'en' }) => Promise<string | null>) | undefined;
 }
 
 export type OrchestrateVyToLyDispatchOutcome =
@@ -595,6 +725,8 @@ export type OrchestrateVyToLyDispatchOutcome =
       readonly rationale: string;
       readonly tainted: boolean;
       readonly readResults: readonly { tool: VyLyAgentToolName; result: unknown }[];
+      readonly cashRiskNote?: string | null | undefined;
+      readonly taxRiskExplanationNote?: string | null | undefined;
       readonly result: VyLyAgentDispatchResult;
     };
 
@@ -757,6 +889,42 @@ export async function orchestrateVyToLyDispatch(
         idempotencyKey: input.idempotencyKey,
         taintedAiInput: planRes.tainted,
       };
+    } else if (planRes.plan.kind === 'tax_risk_audit_brief') {
+      dispatchInput = {
+        kind: 'tax_risk_audit_brief',
+        month: planRes.plan.month ?? input.defaultMonth,
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        lang: language,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
+    } else if (planRes.plan.kind === 'recurring_expense_draft_pack') {
+      dispatchInput = {
+        kind: 'recurring_expense_draft_pack',
+        month: planRes.plan.month ?? input.defaultMonth,
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        maxTemplates: 20,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
+    } else if (planRes.plan.kind === 'vat_tie_audit_brief') {
+      dispatchInput = {
+        kind: 'vat_tie_audit_brief',
+        period: planRes.plan.month ?? input.defaultMonth,
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        lang: language,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
+    } else if (planRes.plan.kind === 'bank_unmatched_triage_pack') {
+      dispatchInput = {
+        kind: 'bank_unmatched_triage_pack',
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        asOfDate: input.todayIso,
+        maxLines: 25,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
     } else if (planRes.plan.kind === 'ar_reminder_drafts') {
       dispatchInput = {
         kind: 'ar_reminder_drafts',
@@ -782,8 +950,16 @@ export async function orchestrateVyToLyDispatch(
   const readResults: Array<{ tool: VyLyAgentToolName; result: unknown }> = [];
   if (input.runReadPrecheck && deps.executeReadTool && readToolsToRun.length > 0) {
     const allowedReadTools = new Set<string>(readiness.readTools ?? VY_LY_AGENT_READ_TOOL_NAMES);
-    const targetMonth =
-      dispatchInput.kind === 'month_end_close_pack' ? dispatchInput.month : input.defaultMonth;
+    const targetPeriod =
+      dispatchInput.kind === 'month_end_close_pack' ||
+      dispatchInput.kind === 'tax_risk_audit_brief' ||
+      dispatchInput.kind === 'recurring_expense_draft_pack'
+        ? dispatchInput.month
+        : dispatchInput.kind === 'vat_tie_audit_brief'
+          ? dispatchInput.period
+          : input.defaultMonth;
+    // Quarter periods (YYYY-Qn) are valid for ly_vat_position, but month-scoped precheck tools require YYYY-MM.
+    const targetMonth = zCloseMonthStr.safeParse(targetPeriod).success ? targetPeriod : input.defaultMonth;
     const entityField = input.legalEntityId ? { legalEntityId: input.legalEntityId } : {};
     for (const tool of readToolsToRun) {
       if (!allowedReadTools.has(tool)) continue;
@@ -792,11 +968,43 @@ export async function orchestrateVyToLyDispatch(
         tool === 'ly_expense_variance' ||
         tool === 'ly_unusual_entries'
           ? { month: targetMonth, ...entityField }
-          : tool === 'ly_vat_position' || tool === 'ly_budget_variance'
-            ? { period: targetMonth, ...entityField }
-            : { ...entityField };
+          : tool === 'ly_vat_position'
+            ? { period: targetPeriod, ...entityField }
+            : tool === 'ly_budget_variance'
+              ? { period: targetMonth, ...entityField }
+              : { ...entityField };
       const res = await deps.executeReadTool(tool, toolInput);
       readResults.push({ tool, result: res });
+    }
+  }
+
+  // Detect explicit-request idempotent replays before calling optional metered explainers so
+  // retrying after a lost response never re-spends AI budget when Runtime.execute() returns the
+  // stored 'prepared' response verbatim.
+  let wasExplicitReplay = false;
+  if (
+    input.explicitRequest &&
+    !killSwitched &&
+    deps.config &&
+    (deps.explainCashForecast || deps.draftTaxRiskExplanation)
+  ) {
+    try {
+      const prior = await deps.runtime.query<VyLyAgentDispatchResult | null>(
+        VY_LY_AGENT_DISPATCH_LOOKUP_QUERY,
+        {
+          idempotencyKey: input.idempotencyKey,
+          ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+          expectedRequest: input.explicitRequest,
+        },
+      );
+      if (prior && typeof prior === 'object' && 'idempotencyKey' in prior) {
+        wasExplicitReplay = true;
+      }
+    } catch (err: unknown) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code !== 'QUERY_NOT_FOUND' && code !== 'UNKNOWN_QUERY' && code !== 'FORBIDDEN') {
+        throw err;
+      }
     }
   }
 
@@ -806,14 +1014,51 @@ export async function orchestrateVyToLyDispatch(
     input.idempotencyKey,
   );
 
+  // Reuse existing metered finance.cash_forecast_explain / finance.tax_risk_explanation_draft ports
+  // strictly when Ly is active, the 4-level finance kill switch is off, AI is enabled, AND execute
+  // prepared a new draft (skipping re-invocations on idempotent replays or empty results).
+  let cashRiskNote: string | null | undefined;
+  let taxRiskExplanationNote: string | null | undefined;
+  const sanitizeOptionalNote = (raw: string | null): string | null => {
+    if (!raw) return null;
+    const cleaned = plainLine(stripStealthControls(stripInvisibleFormat(raw)), 600)
+      .replace(/<[^>]*>/g, '')
+      .replace(/\u2014/g, '-')
+      .trim();
+    return cleaned.length > 0 ? cleaned : null;
+  };
+  if (!killSwitched && deps.config && !wasExplicitReplay && result.status === 'prepared') {
+    if (
+      deps.explainCashForecast &&
+      (dispatchInput.kind === 'month_end_close_pack' || dispatchInput.kind === 'recurring_expense_draft_pack')
+    ) {
+      const rawCashNote = await deps.explainCashForecast({
+        legalEntityId: result.legalEntityId,
+        language,
+      }).catch(() => null);
+      cashRiskNote = sanitizeOptionalNote(rawCashNote);
+    }
+    if (deps.draftTaxRiskExplanation && dispatchInput.kind === 'tax_risk_audit_brief') {
+      const rawTaxNote = await deps.draftTaxRiskExplanation({
+        month: dispatchInput.month,
+        legalEntityId: result.legalEntityId,
+        language,
+      }).catch(() => null);
+      taxRiskExplanationNote = sanitizeOptionalNote(rawTaxNote);
+    }
+  }
+  const hasAiNote = Boolean(cashRiskNote) || Boolean(taxRiskExplanationNote);
+
   return {
     status: result.status,
     dispatched: true,
     ai: aiStatus,
     killSwitched,
     rationale,
-    tainted: result.tainted,
+    tainted: result.tainted || hasAiNote,
     readResults,
+    ...(cashRiskNote !== undefined ? { cashRiskNote } : {}),
+    ...(taxRiskExplanationNote !== undefined ? { taxRiskExplanationNote } : {}),
     result,
   };
 }

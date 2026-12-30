@@ -67,11 +67,11 @@ export const EXPORT_TABLES = {
   // Runs triggered by confidential eSign/meeting events stay out of org exports (docs/plan/ludy-flows.md §2.6).
   'kernel.automation_flow': { from: 'ludy_kernel.automation_flow', omit: [] },
   'kernel.automation_flow_run': {
-    from: "(SELECT r.* FROM ludy_kernel.automation_flow_run r WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'meetings.minutes.published'))",
+    from: "(SELECT r.* FROM ludy_kernel.automation_flow_run r WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'sign.obligation.renewal_due', 'sign.installment.due', 'meetings.minutes.published'))",
     omit: [],
   },
   'kernel.automation_flow_step_run': {
-    from: "(SELECT s.* FROM ludy_kernel.automation_flow_step_run s JOIN ludy_kernel.automation_flow_run r ON r.org_id = s.org_id AND r.id = s.run_id WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'meetings.minutes.published'))",
+    from: "(SELECT s.* FROM ludy_kernel.automation_flow_step_run s JOIN ludy_kernel.automation_flow_run r ON r.org_id = s.org_id AND r.id = s.run_id WHERE r.trigger_event_type NOT IN ('sign.envelope.completed', 'sign.envelope.expiring_soon', 'sign.obligation.renewal_due', 'sign.installment.due', 'meetings.minutes.published'))",
     omit: [],
   },
   'kernel.activity': { from: 'ludy_kernel.activity', omit: [] },
@@ -498,7 +498,7 @@ export const EXPORT_TABLES = {
   'mail.shared_folder': { from: 'ludy_kernel.mail_shared_folder_export_rows()', omit: [] },
   'mail.shared_thread': { from: 'ludy_kernel.mail_shared_thread_export_rows()', omit: [] },
   'mail.shared_thread_folder': { from: 'ludy_kernel.mail_shared_thread_folder_export_rows()', omit: [] },
-  'mail.shared_message': { from: 'ludy_kernel.mail_shared_message_export_rows()', omit: [] },
+  'mail.shared_message': { from: 'ludy_kernel.mail_shared_message_export_rows_v2()', omit: [] },
   'mail.shared_attachment': { from: 'ludy_kernel.mail_shared_attachment_export_rows()', omit: [] },
   'mail.shared_thread_link': { from: 'ludy_kernel.mail_shared_thread_link_export_rows()', omit: [] },
   'mail.private_count': { from: 'ludy_kernel.mail_private_counts()', omit: [] },

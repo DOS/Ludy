@@ -3,6 +3,8 @@
 import { oc } from '@orpc/contract';
 import { z } from 'zod';
 import {
+  zMessengerAttachmentListInput,
+  zMessengerAttachmentListResult,
   zMessengerChannelArchiveInput,
   zMessengerChannelCreateRpcInput,
   zMessengerChannelGetInput,
@@ -83,6 +85,7 @@ export const messengerContract = {
   messageList: oc.input(zMessengerMessageListInput).output(zMessengerMessageListResult),
   messageGet: oc.input(zMessengerMessageGetInput).output(zMessengerMessageView),
   messageSearch: oc.input(zMessengerMessageSearchInput).output(zMessengerMessageSearchResult),
+  attachmentList: oc.input(zMessengerAttachmentListInput).output(zMessengerAttachmentListResult),
   messageSend: oc.input(zMessengerMessageSendRpcInput).output(zMessengerMessageSendResult),
   messageEdit: oc
     .input(zMessengerMessageEditInput.extend({ idempotencyKey: zIdempotencyKey }))

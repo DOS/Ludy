@@ -635,6 +635,30 @@ export function resolveSavedReplyEscape({
   return 'cancel_form';
 }
 
+// Shared read hook for the org's saved replies so SavedRepliesPanel and the Inbox `/` composer autocomplete share one cache entry (#13811).
+export function useSavedRepliesQuery(enabled = true) {
+  const opts = orpc.conversations?.savedReplies?.queryOptions?.({ input: {} });
+  const query = useQuery({
+    ...(opts ?? {
+      queryKey: ['conversations', 'savedReplies', {}] as const,
+      queryFn: () => Promise.resolve({ replies: [] as SavedReplyView[] }),
+    }),
+    enabled: Boolean(opts) && enabled,
+  });
+  const data: unknown = query.data;
+  const replies: readonly SavedReplyView[] =
+    data && typeof data === 'object' && 'replies' in data && Array.isArray((data as { replies?: unknown }).replies)
+      ? (data as { replies: SavedReplyView[] }).replies
+      : [];
+  return {
+    replies,
+    isLoading: Boolean(opts) && enabled && query.isLoading,
+    isError: Boolean(opts) && enabled && query.isError,
+    error: query.error,
+    available: Boolean(opts),
+  };
+}
+
 // The org's saved replies: a list with an edit form. Every member reads them; owners, admins and members write them.
 export function SavedRepliesPanel({ canWrite, state }: { canWrite: boolean; state: SavedRepliesState }) {
   const t = useTranslations('conversations');

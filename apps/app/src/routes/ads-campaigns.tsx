@@ -10,10 +10,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { adProviderDefaultObjective, adProviderRequiresFacebookPage, type AdsCampaignDraftView, type AdsCreativeAssetView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button } from '@ludy/ui/components/button';
+import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
+import { cn } from '@ludy/ui/lib/utils';
 import { AdsRunStatus } from '../components/ads-run-status.tsx';
 import { AdsAutopilotDraftBuilder } from '../components/ads-autopilot-draft-builder.tsx';
 import { AdsOptimizationPanel } from '../components/ads-optimization-panel.tsx';
@@ -196,7 +197,7 @@ export function AdsCampaignsPage() {
         <Empty
           title={t('campaigns.noAccount')}
           action={
-            <Link to="/$slug/ads" params={{ slug }} className="text-link hover:underline">
+            <Link to="/$slug/ads" params={{ slug }} className={cn(buttonVariants({ variant: 'outline', size: 'lg' }), TOUCH_BUTTON)}>
               {t('campaigns.openAds')}
             </Link>
           }

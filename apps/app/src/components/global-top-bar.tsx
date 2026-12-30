@@ -13,6 +13,8 @@ import { cn } from '@ludy/ui/lib/utils';
 import { parseOrgPathname } from '../lib/org-path.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
 import { isVyWorkspacePath, showTopBarAiPill } from '../lib/vy.ts';
+import { DesktopNotetakerPill } from './desktop-notetaker-controls.tsx';
+import { NotificationCenterPopover } from './notification-center-popover.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { Logo } from './ui.tsx';
 
@@ -174,8 +176,9 @@ export function GlobalTopBar({
         </Tooltip>
       </div>
 
-      {/* Right compact utility cluster: conditional AI budget pill -> slim icon-only Vy (non-/vy) -> + quick create -> Notifications bell */}
+      {/* Right compact utility cluster: desktop Notetaker pill -> conditional AI budget pill -> slim icon-only Vy (non-/vy) -> + quick create -> Notifications bell */}
       <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
+        <DesktopNotetakerPill slug={slug} />
         {showAiPill &&
           (canViewAiBudgets ? (
             <Tooltip>
@@ -267,33 +270,13 @@ export function GlobalTopBar({
           />
         ) : null}
 
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Link
-                to="/$slug/notifications"
-                params={{ slug }}
-                activeOptions={{ exact: true }}
-                aria-current={notificationsSelected ? 'page' : undefined}
-                data-testid="topbar-notifications-link"
-                className={iconLinkClass(notificationsSelected)}
-              />
-            }
-          >
-            <span className="sr-only">{bellLabel}</span>
-            <NavIcon name="alerts" className="size-4" />
-            {unreadNotices && (
-              <span
-                aria-hidden="true"
-                data-testid="topbar-notifications-badge"
-                className="absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar"
-              >
-                {unreadNotices}
-              </span>
-            )}
-          </TooltipTrigger>
-          <TooltipContent side="bottom" align="end">{bellLabel}</TooltipContent>
-        </Tooltip>
+        <NotificationCenterPopover
+          slug={slug}
+          bellLabel={bellLabel}
+          unreadNotices={unreadNotices}
+          active={notificationsSelected}
+          triggerClassName={iconLinkClass(notificationsSelected)}
+        />
       </div>
     </header>
   );

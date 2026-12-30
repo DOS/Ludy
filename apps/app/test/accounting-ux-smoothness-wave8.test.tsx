@@ -101,6 +101,7 @@ vi.mock('../src/components/party-balance-confirmation-dialog.tsx', () => ({
   PartyBalanceConfirmationDialog: () => null,
 }));
 vi.mock('../src/components/party-edit.tsx', () => ({
+  DuplicateHints: () => null,
   EditParty: () => null,
   MergeParty: () => null,
   PartyDuplicates: () => null,

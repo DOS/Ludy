@@ -147,6 +147,7 @@ export const mailManifest = defineModule({
           to_addresses: 'contact',
           cc_addresses: 'contact',
           bcc_addresses: 'contact',
+          reply_to_addresses: 'contact',
           subject: 'pii',
           body_text: 'pii',
           search_tsv: 'pii',

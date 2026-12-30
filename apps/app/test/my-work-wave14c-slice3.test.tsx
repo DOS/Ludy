@@ -167,6 +167,7 @@ function makeTodo(overrides: Partial<Todo> & { id: string; title: string }): Tod
 const originalWindow = globalThis.window;
 
 afterEach(() => {
+  vi.useRealTimers();
   if (originalWindow === undefined) {
     Reflect.deleteProperty(globalThis, 'window');
   } else {
@@ -422,5 +423,120 @@ describe('Wave 14C Slice 3 (#6951): 2-column Task Detail Modal and Split-View Ca
     expect(htmlVi).toContain('data-testid="split-rail-nav"');
     expect(htmlVi).toContain('data-testid="split-rail-vy-plan"');
     expect(htmlVi).toContain('Vy sắp lịch hôm nay');
+  });
+
+  it('renders custom reminder mode picker, date/time fields, presets, timezone label, and mobile 44px targets (#13815)', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-29T10:00:00.000Z') });
+    state.client.clear();
+    const customTodo = makeTodo({
+      id: 'todo-custom-remind-1',
+      title: 'Send client invoice',
+      dueOn: '2026-12-30',
+      dueAt: '2026-12-30T14:00:00.000Z',
+      dueTime: '09:00',
+      timeZone: 'America/New_York',
+      remindAt: '2026-12-30T13:45:00.000Z',
+    });
+
+    const htmlEn = renderWithIntl(
+      'en',
+      <TodoDetailEditor
+        todo={customTodo}
+        lists={[]}
+        writer={true}
+        onClose={() => {}}
+        onOpenTimeblock={() => {}}
+        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+        renderSourceDetail={({ sourceNote, slug }) => <TodoSourceDetail sourceNote={sourceNote} slug={slug} />}
+      />,
+    );
+
+    expect(htmlEn).toContain('data-testid="todo-remind"');
+    expect(htmlEn).toContain('role="radiogroup"');
+    expect(htmlEn).toContain('data-testid="todo-remind-mode-off"');
+    expect(htmlEn).toContain('data-testid="todo-remind-mode-auto"');
+    expect(htmlEn).toContain('data-testid="todo-remind-mode-custom"');
+    expect(htmlEn).toContain('data-testid="todo-remind-custom-fields"');
+    expect(htmlEn).toContain('data-testid="todo-remind-custom-date"');
+    expect(htmlEn).toContain('data-testid="todo-remind-custom-time"');
+    expect(htmlEn).toContain('data-testid="todo-remind-presets"');
+    expect(htmlEn).toContain('data-testid="todo-remind-preset-15"');
+    expect(htmlEn).toContain('data-testid="todo-remind-preset-30"');
+    expect(htmlEn).toContain('data-testid="todo-remind-preset-60"');
+    expect(htmlEn).toContain('data-testid="todo-remind-timezone"');
+    expect(htmlEn).toContain('Time zone: America/New_York');
+    expect(htmlEn).toContain('30/12/2026');
+    expect(htmlEn).toContain('08:45');
+    // todo-remind-current renders in todo's active time zone (08:45 America/New_York), not browser/UTC default
+    expect(htmlEn).toContain('data-testid="todo-remind-current"');
+    expect(htmlEn).toContain('Reminds at 30/12/2026, 08:45');
+    expect(htmlEn).toContain('min-h-11');
+    expect(htmlEn).toContain('max-md:min-h-11');
+
+    const htmlVi = renderWithIntl(
+      'vi',
+      <TodoDetailEditor
+        todo={customTodo}
+        lists={[]}
+        writer={true}
+        onClose={() => {}}
+        onOpenTimeblock={() => {}}
+        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+        renderSourceDetail={({ sourceNote, slug }) => <TodoSourceDetail sourceNote={sourceNote} slug={slug} />}
+      />,
+    );
+
+    expect(htmlVi).toContain('Tùy chỉnh');
+    expect(htmlVi).toContain('Trước 15 phút');
+    expect(htmlVi).toContain('Trước 30 phút');
+    expect(htmlVi).toContain('Trước 1 giờ');
+    expect(htmlVi).toContain('Múi giờ: America/New_York');
+  });
+
+  it('renders off mode when a due-dated to-do has remindAt null, and auto mode when undated (#13815)', () => {
+    state.client.clear();
+    const offTodo = makeTodo({
+      id: 'todo-remind-off-1',
+      title: 'Draft memo',
+      dueOn: '2026-12-30',
+      remindAt: null,
+    });
+    const htmlOff = renderWithIntl(
+      'en',
+      <TodoDetailEditor
+        todo={offTodo}
+        lists={[]}
+        writer={true}
+        onClose={() => {}}
+        onOpenTimeblock={() => {}}
+        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+        renderSourceDetail={({ sourceNote, slug }) => <TodoSourceDetail sourceNote={sourceNote} slug={slug} />}
+      />,
+    );
+    expect(htmlOff).toContain('data-testid="todo-remind-off-hint"');
+    expect(htmlOff).not.toContain('data-testid="todo-remind-custom-fields"');
+
+    const undatedTodo = makeTodo({
+      id: 'todo-remind-undated-1',
+      title: 'Read docs',
+      dueOn: null,
+      remindAt: null,
+    });
+    const htmlUndated = renderWithIntl(
+      'en',
+      <TodoDetailEditor
+        todo={undatedTodo}
+        lists={[]}
+        writer={true}
+        onClose={() => {}}
+        onOpenTimeblock={() => {}}
+        renderRecurrenceField={({ value, onChange }) => <TodoRecurrenceField value={value} onChange={onChange} />}
+        renderSourceDetail={({ sourceNote, slug }) => <TodoSourceDetail sourceNote={sourceNote} slug={slug} />}
+      />,
+    );
+    expect(htmlUndated).toContain('data-testid="todo-remind-auto-hint"');
+    expect(htmlUndated).toContain('Will remind automatically once you set a due day.');
+    // Off option is disabled for an undated to-do with no reminder, matching backend null+no-due=auto semantics
+    expect(htmlUndated).toMatch(/disabled=""[^>]*data-testid="todo-remind-mode-off"|data-testid="todo-remind-mode-off"[^>]*disabled=""/);
   });
 });

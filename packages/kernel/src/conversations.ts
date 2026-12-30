@@ -59,6 +59,16 @@ import {
   formatLeadBody,
   googleBusinessPollDelayMinutes,
   conversationRules,
+  conversationOutboundMediaRules,
+  type ConversationOutboundMediaKind,
+  type ConversationOutboundType,
+  CONVERSATION_IMAGE_TYPES,
+  CONVERSATION_OUTBOUND_FILE_TYPES,
+  CONVERSATION_OUTBOUND_MEDIA_KINDS,
+  CONVERSATION_OUTBOUND_TYPES,
+  CONVERSATION_VIDEO_TYPES,
+  CONVERSATION_VIDEO_MAX_BYTES,
+  isConversationOutboundType,
   zConversationAssign,
   zConversationAvatars,
   type ConversationAvatarsResult,
@@ -366,10 +376,12 @@ interface MessageRow {
   auto_reply_kind: string | null;
   auto_hidden_reason: string | null;
   template_kind: string | null;
+  attachments: string[];
+  send_error_code: string | null;
 }
 const MESSAGE_COLUMNS = [
   'id', 'conversation_id', 'channel_connection_id', 'kind', 'seq', 'direction', 'external_message_id', 'body', 'send_state', 'send_attempt',
-  'hidden_at', 'hidden_by', 'auto_hidden_reason', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'template_kind',
+  'hidden_at', 'hidden_by', 'auto_hidden_reason', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'template_kind', 'attachments', 'send_error_code',
 ] as const;
 
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
@@ -393,7 +405,7 @@ async function inMcpEngageWrite(ctx: CommandContext): Promise<boolean> {
 
 // A member with kernel.conversation.direct.read passes WRITERS and lockConversation/lockMessage SELECT policies on direct and email
 // threads, so write commands verify conversation_access(..., true) (or the engage-write MCP company context, matching write RLS) up front.
-async function requireConversationWriteAccess(ctx: CommandContext, kind: string, channelConnectionId: string): Promise<void> {
+async function requireConversationWriteAccess(ctx: Pick<CommandContext, 'trx'>, kind: string, channelConnectionId: string): Promise<void> {
   const access = await sql<{ ok: boolean }>`SELECT (ludy_kernel.conversation_access(${kind}, ${channelConnectionId}::uuid, true) OR ludy_kernel.ctx_mcp_engage_write()) AS ok`.execute(ctx.trx);
   if (!access.rows[0]?.ok) {
     throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên hội thoại này');
@@ -2900,21 +2912,34 @@ async function applyDeliveryFailed(ctx: CommandContext, connectionId: string, ev
         )
     ) AS found`.execute(ctx.trx);
   const inFlight = probe[0]?.found === true;
-  const message = await ctx.trx
+  // Primary lookup uses the unique B-tree index conversation_message_external_uq.
+  let message = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select(['id', 'direction', 'author_kind', 'send_state'])
+    .select(['id', 'direction', 'author_kind', 'send_state', 'external_message_ids'])
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
+  // Fallback for secondary parts of a multi-part outbound media reply using the partial GIN index (#13812).
+  if (!message) {
+    message = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(['id', 'direction', 'author_kind', 'send_state', 'external_message_ids'])
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .forUpdate()
+      .executeTakeFirst();
+  }
   if (!message) return inFlight ? 'deferred' : 'ignored';
   if (message.direction !== 'out' || message.author_kind !== 'member') return 'ignored';
   if (message.send_state === 'failed') return 'duplicates';
   if (message.send_state !== 'sent') return 'ignored';
+  const isMultiPart = message.external_message_ids.length > 1;
   await ctx.trx
     .updateTable('ludy_kernel.conversation_message')
-    .set({ send_state: 'failed', send_error_code: event.deliveryFailed?.code ?? 'FAILED' })
+    .set({ send_state: 'failed', send_error_code: isMultiPart ? 'WA_PARTIAL_MEDIA' : (event.deliveryFailed?.code ?? 'FAILED') })
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', message.id)
     .execute();
@@ -3322,6 +3347,17 @@ async function ingestEvent(
     .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
+  // Separate indexed fallback for secondary parts of multi-part outbound echoes (#13812).
+  if (!existing && event.direction === 'out') {
+    const secondary = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .executeTakeFirst();
+    if (secondary) return 'duplicates';
+  }
   if (existing) {
     // The platform says it was removed: the body goes (plan section 10), once, even if the author or k1 tombstone carries erased_at.
     if (event.removed && !existing.platform_removed_at) {
@@ -3697,6 +3733,8 @@ async function ingestEvent(
         .where('send_state', 'in', ['sending', 'unknown'])
         .where('body', '=', event.text)
         .where('external_message_id', 'is', null)
+        // Multi-part outbound media replies must wait for reply_record so a text echo cannot mask a partial media failure (#13812).
+        .where(sql<boolean>`pg_catalog.cardinality(attachments) = 0`)
         .where('received_at', '<=', new Date(sentAt.getTime() + 5 * 60_000))
         .where('received_at', '>=', new Date(sentAt.getTime() - 24 * HOUR_MS))
         .orderBy('received_at')
@@ -3825,6 +3863,16 @@ async function ingestEvent(
     .where('external_message_id', '=', event.messageId)
     .executeTakeFirst();
   if (again) return 'duplicates';
+  if (event.direction === 'out') {
+    const againSecondary = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .executeTakeFirst();
+    if (againSecondary) return 'duplicates';
+  }
 
   // Backfill first-touch Meta ad referral on an existing thread only when none was recorded yet (never overwrite existing attribution).
   if (referralAdId !== null && conversation.referral_ad_id === null) {
@@ -3873,6 +3921,8 @@ async function ingestEvent(
       .where('send_state', 'in', ['sending', 'unknown'])
       .where('body', '=', event.text)
       .where('external_message_id', 'is', null)
+      // Multi-part outbound media replies must wait for reply_record so a text echo cannot mask a partial media failure (#13812).
+      .where(sql<boolean>`pg_catalog.cardinality(attachments) = 0`)
       // An echo belongs to the reply it follows: not one stored after the platform dated the echo (clock skew aside), nor one
       // queued more than a day before it.
       .where('received_at', '<=', new Date(sentAt.getTime() + 5 * 60_000))
@@ -3898,6 +3948,25 @@ async function ingestEvent(
       await recordReviewAskSentIfNeeded(ctx, ours.id);
       return 'stored';
     }
+    // Defer unmatched outbound echoes while a multi-part outbound media reply on this conversation is actively sending,
+    // so echoes arriving before reply_record commits never create phantom rows (#13812).
+    const { rows: mediaInFlight } = await sql<{ found: boolean }>`
+      SELECT EXISTS (
+        SELECT 1 FROM ludy_kernel.conversation_message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.conversation_id = ${conversation.id}::uuid
+          AND m.direction = 'out'
+          AND m.send_state = 'sending'
+          AND pg_catalog.cardinality(m.attachments) > 0
+          AND EXISTS (
+            SELECT 1 FROM ludy_kernel.external_call c
+            WHERE c.org_id = m.org_id
+              AND c.key = 'conversation.reply:' || m.id::text || ':' || m.send_attempt::text
+              AND c.state = 'started'
+              AND c.started_at > ${new Date(ctx.now.getTime() - DELIVERY_FAILED_DEFER_MS).toISOString()}::timestamptz
+          )
+      ) AS found`.execute(ctx.trx);
+    if (mediaInFlight[0]?.found) return 'deferred';
   }
 
   const seq = conversation.last_seq + 1;
@@ -5458,6 +5527,42 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       if (connection.provider === 'tiktok_shop' && !connection.scopes.includes(TIKTOK_SHOP_CS_WRITE_SCOPE)) {
         throw new DomainError('TIKTOK_SHOP_WRITE_SCOPE_MISSING', 409, 'Kết nối TikTok Shop này chưa có quyền trả lời tin nhắn khách hàng; hãy cấp quyền lại');
       }
+      const requestedAttachmentIds = input.attachmentIds ?? [];
+      if (requestedAttachmentIds.length > 0) {
+        const mediaRules = conversationOutboundMediaRules(connection.provider, conversation.kind);
+        if (!mediaRules.supported) {
+          throw new DomainError('ATTACHMENTS_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ gửi ảnh, PDF hoặc video');
+        }
+        // Pre-check metadata without FOR UPDATE (ludy_tenant has no UPDATE grant on conversation_outbound_staging).
+        // Locking, expiry, ownership, and atomic promotion happen inside conversation_outbound_attachment_attach().
+        const stagedRows = await sql<{ id: string; media_kind: string; content_type: string; size_bytes: number }>`
+          SELECT s.id, s.media_kind, s.content_type, s.size_bytes
+          FROM ludy_kernel.conversation_outbound_staging s
+          WHERE s.org_id = ${ctx.orgId}::uuid
+            AND s.conversation_id = ${conversation.id}::uuid
+            AND s.channel_connection_id = ${conversation.channel_connection_id}::uuid
+            AND s.kind = ${conversation.kind}
+            AND s.uploaded_by = ${me}::uuid
+            AND s.id = ANY(${requestedAttachmentIds}::uuid[])
+            AND s.claimed_message_id IS NULL
+            AND s.expires_at > ${ctx.now}`.execute(ctx.trx);
+        if (stagedRows.rows.length !== requestedAttachmentIds.length) {
+          throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm hoặc tệp đã hết hạn');
+        }
+        for (const row of stagedRows.rows) {
+          const mediaKind = row.media_kind as ConversationOutboundMediaKind;
+          if (!mediaRules.kinds.includes(mediaKind)) {
+            throw new DomainError('ATTACHMENT_KIND_NOT_SUPPORTED', 422, 'Kênh này không hỗ trợ loại tệp đã chọn', { mediaKind });
+          }
+          if (mediaRules.allowedTypes && !mediaRules.allowedTypes[mediaKind].includes(row.content_type as ConversationOutboundType)) {
+            throw new DomainError('INVALID_ATTACHMENT_TYPE', 422, 'Kênh này không hỗ trợ định dạng tệp đã chọn', { contentType: row.content_type });
+          }
+          const maxBytes = mediaRules.maxBytes[mediaKind];
+          if (row.size_bytes > maxBytes) {
+            throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Tệp đính kèm vượt quá giới hạn dung lượng của kênh này', { maxBytes: String(maxBytes) });
+          }
+        }
+      }
       const replyMax =
         connection.provider === 'facebook_page' && conversation.kind === 'direct'
           ? CONVERSATION_FACEBOOK_DIRECT_MAX
@@ -5556,6 +5661,22 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       })
       .returning('id')
       .executeTakeFirstOrThrow();
+    if (requestedAttachmentIds.length > 0) {
+      try {
+        await sql`
+          SELECT * FROM ludy_kernel.conversation_outbound_attachment_attach(
+            ${conversation.id}::uuid,
+            ${message.id}::uuid,
+            ${requestedAttachmentIds}::uuid[]
+          )`.execute(ctx.trx);
+      } catch (error) {
+        const pgCode = (error as { code?: string } | null)?.code;
+        if (pgCode === 'P0002') throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm hoặc tệp đã hết hạn');
+        if (pgCode === '42501') throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền gửi tệp đính kèm trong hội thoại này');
+        if (pgCode === '22023') throw new DomainError('VALIDATION', 422, 'Danh sách tệp đính kèm không hợp lệ');
+        throw error;
+      }
+    }
     const isMcpWrite = await inMcpEngageWrite(ctx);
     await ctx.trx
       .updateTable('ludy_kernel.conversation')
@@ -5586,6 +5707,7 @@ export function conversationReplyCommand(options: ConversationQuotaOptions = {})
       conversation_id: conversation.id,
       message_id: message.id,
       length: input.body.length,
+      ...(requestedAttachmentIds.length > 0 ? { attachment_count: requestedAttachmentIds.length } : {}),
       assist_mode: replyAssistMode,
       ...(usedLiveDraft ? { draft_id: usedLiveDraft.id, edit_band: editBand } : {}),
     });
@@ -5823,6 +5945,17 @@ async function queueEmailReply(ctx: CommandContext, conversation: ConversationRo
     .execute();
 }
 
+export interface ReplyWorkAttachment {
+  id: string;
+  mediaKind: ConversationOutboundMediaKind;
+  contentType: ConversationOutboundType;
+  fileName: string | null;
+  sizeBytes: number;
+  sha256: string;
+  generation: string;
+  storageKey: string;
+}
+
 export interface ReplyWork {
   action: 'none' | 'call';
   reason?: 'in_flight' | 'settled' | 'channel_inactive' | 'quota_blocked' | 'quota_org_budget';
@@ -5837,6 +5970,7 @@ export interface ReplyWork {
   contactId?: string;
   lastInboundAt?: string | null;
   text?: string;
+  attachments?: ReplyWorkAttachment[];
   isAutoReply?: boolean;
   shareInfoCard?: { title: string; subtitle: string };
 }
@@ -6033,6 +6167,72 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
         shareInfoCard = { title: setting.title, subtitle: setting.subtitle };
       }
     }
+    const confirmedAttachmentIds = message.attachments;
+    const attachments: ReplyWorkAttachment[] = [];
+    if (confirmedAttachmentIds.length > 0) {
+      const uniqueConfirmedIds = [...new Set(confirmedAttachmentIds)];
+      const storedAttachments = await ctx.trx
+        .selectFrom('ludy_kernel.conversation_attachment')
+        .select(['id', 'media_kind', 'content_type', 'file_name', 'size_bytes', 'sha256', 'generation', 'storage_key'])
+        .where('org_id', '=', ctx.orgId)
+        .where('message_id', '=', message.id)
+        .where('state', '=', 'stored')
+        .where('id', 'in', uniqueConfirmedIds)
+        .execute();
+      const storedById = new Map(storedAttachments.map((a) => [a.id, a]));
+      const failMissingAttachment = async (): Promise<ReplyWork> => {
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_message')
+          .set({ send_state: 'failed', send_error_code: 'ATTACHMENT_MISSING' })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.id)
+          .execute();
+        await updateCommentKeywordLog('failed', 'ATTACHMENT_MISSING');
+        return { action: 'none', reason: 'settled' };
+      };
+      if (uniqueConfirmedIds.length !== confirmedAttachmentIds.length || storedAttachments.length !== confirmedAttachmentIds.length) {
+        return failMissingAttachment();
+      }
+      for (const confirmedId of confirmedAttachmentIds) {
+        const a = storedById.get(confirmedId);
+        const mediaKindValid =
+          a !== undefined &&
+          (a.media_kind === 'image' || a.media_kind === 'file' || a.media_kind === 'video');
+        const contentTypeMatchesKind =
+          a !== undefined &&
+          a.content_type !== null &&
+          isConversationOutboundType(a.content_type) &&
+          ((a.media_kind === 'image' && (CONVERSATION_IMAGE_TYPES as readonly string[]).includes(a.content_type)) ||
+            (a.media_kind === 'file' && (CONVERSATION_OUTBOUND_FILE_TYPES as readonly string[]).includes(a.content_type)) ||
+            (a.media_kind === 'video' && (CONVERSATION_VIDEO_TYPES as readonly string[]).includes(a.content_type)));
+        if (
+          !a ||
+          !mediaKindValid ||
+          !contentTypeMatchesKind ||
+          typeof a.size_bytes !== 'number' ||
+          !Number.isInteger(a.size_bytes) ||
+          a.size_bytes <= 0 ||
+          typeof a.sha256 !== 'string' ||
+          a.sha256.length === 0 ||
+          typeof a.generation !== 'string' ||
+          a.generation.length === 0 ||
+          typeof a.storage_key !== 'string' ||
+          a.storage_key.length === 0
+        ) {
+          return failMissingAttachment();
+        }
+        attachments.push({
+          id: a.id,
+          mediaKind: a.media_kind as ConversationOutboundMediaKind,
+          contentType: a.content_type as ConversationOutboundType,
+          fileName: a.file_name,
+          sizeBytes: a.size_bytes,
+          sha256: a.sha256,
+          generation: a.generation,
+          storageKey: a.storage_key,
+        });
+      }
+    }
     const callKey = replyCallKey(message.id, message.send_attempt);
     await ctx.trx
       .insertInto('ludy_kernel.external_call')
@@ -6056,6 +6256,7 @@ export function conversationReplyBeginCommand(options: ConversationQuotaOptions 
       contactId: conversation.contact,
       lastInboundAt: conversation.lastInboundAt ? conversation.lastInboundAt.toISOString() : null,
       text: message.body,
+      ...(attachments.length > 0 ? { attachments } : {}),
       ...(message.is_auto_reply ? { isAutoReply: true } : {}),
       ...(shareInfoCard ? { shareInfoCard } : {}),
     };
@@ -6083,10 +6284,11 @@ const zCallResult = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('accepted'),
     externalId: z.string().min(1).max(300),
+    externalIds: z.array(z.string().min(1).max(300)).min(1).max(6).optional(),
     recipientId: z.string().min(1).max(200).refine((value) => !value.includes('\u0000'), 'NUL character').optional(),
   }),
   z.strictObject({ kind: z.literal('rejected'), error: zErrorKind, code: z.string().max(200).optional(), retryAt: z.iso.datetime({ offset: true }).optional() }),
-  z.strictObject({ kind: z.literal('unknown'), code: z.string().max(200).optional() }),
+  z.strictObject({ kind: z.literal('unknown'), code: z.string().max(200).optional(), externalIds: z.array(z.string().min(1).max(300)).min(1).max(6).optional() }),
 ]);
 
 // Stores what the platform answered for a reply; an answer for a call that is no longer the message's current one changes
@@ -6201,6 +6403,35 @@ export const conversationReplyRecord = defineCommand({
     if (input.callKey !== current) return { state: message.send_state ?? 'none' };
     if (message.send_state === 'sent') {
       await linkPrivateRecipient();
+      // If a text echo already marked the message sent before reply_record arrived with *_PARTIAL_MEDIA,
+      // transition sent -> failed (allowed by conversation_message_update_guard) so the partial failure is visible.
+      if (result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
+        const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
+        const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_message')
+          .set({ send_state: 'failed', send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.id)
+          .execute();
+        await ctx.trx
+          .updateTable('ludy_kernel.external_call')
+          .set({ state: 'ambiguous', error_kind: 'unknown', error_code: failure, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('key', '=', current)
+          .where('state', 'in', ['started', 'ambiguous'])
+          .execute();
+        return { state: 'failed' };
+      }
+      if (result.kind === 'accepted' && result.externalIds && result.externalIds.length > 1) {
+        const allIds = [...new Set([result.externalId, ...result.externalIds])].slice(0, 6);
+        await ctx.trx
+          .updateTable('ludy_kernel.conversation_message')
+          .set({ external_message_ids: allIds })
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', message.id)
+          .execute();
+      }
       await ctx.trx
         .updateTable('ludy_kernel.external_call')
         .set({ state: 'succeeded', finished_at: ctx.now, updated_at: ctx.now, ...(result.kind === 'accepted' ? { external_ref: callRefOf(ownChannel?.provider, result.externalId) } : {}) })
@@ -6209,6 +6440,19 @@ export const conversationReplyRecord = defineCommand({
         .where('state', 'in', ['started', 'ambiguous'])
         .execute();
       return { state: 'sent' };
+    }
+    // A worker slower than the stale limit may report *_PARTIAL_MEDIA after WORKER_LOST: upgrade the code and persist any
+    // collected part IDs so the no-resend guard and echo dedupe still hold (#13812).
+    if (message.send_state === 'unknown' && result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
+      const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
+      const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+      await ctx.trx
+        .updateTable('ludy_kernel.conversation_message')
+        .set({ send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', message.id)
+        .execute();
+      return { state: 'unknown' };
     }
     // A worker slower than the stale limit may answer after its message was marked unclear: an accepted answer for the current call
     // still means it went out, so a person is not asked to send it again.
@@ -6230,9 +6474,15 @@ export const conversationReplyRecord = defineCommand({
         .where('channel_connection_id', '=', message.channel_connection_id)
         .where('external_message_id', '=', result.externalId)
         .executeTakeFirst();
+      const allExternalIds = [...new Set([result.externalId, ...(result.externalIds ?? [])])].slice(0, 6);
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ send_state: 'sent', send_error_code: null, ...(clash ? {} : { external_message_id: result.externalId }) })
+        .set({
+          send_state: 'sent',
+          send_error_code: null,
+          external_message_ids: allExternalIds.length > 1 ? allExternalIds : [],
+          ...(clash ? {} : { external_message_id: result.externalId }),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -6297,7 +6547,17 @@ export const conversationReplyRecord = defineCommand({
       }
       return { state: 'failed' };
     }
-    await ctx.trx.updateTable('ludy_kernel.conversation_message').set({ send_state: 'unknown', send_error_code: code(result.code, 'UNKNOWN') }).where('org_id', '=', ctx.orgId).where('id', '=', message.id).execute();
+    const unknownIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+    await ctx.trx
+      .updateTable('ludy_kernel.conversation_message')
+      .set({
+        send_state: 'unknown',
+        send_error_code: code(result.code, 'UNKNOWN'),
+        ...(unknownIds.length > 0 ? { external_message_ids: unknownIds } : {}),
+      })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', message.id)
+      .execute();
     await call({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown') });
     return { state: 'unknown' };
   },
@@ -6371,7 +6631,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       // that attempt (Meta delivers at least once) cannot flip the answer back. Not for an email, whose id is its Message-ID.
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ send_state: 'sent', send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null }) })
+        .set({ send_state: 'sent', send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null, external_message_ids: [] }) })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
@@ -6385,6 +6645,20 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
       await recordReviewAskSentIfNeeded(ctx, message.id);
       ctx.audit({ message_id: message.id, action: 'mark_sent' });
       return { messageId: message.id, state: 'sent' };
+    }
+    // A reply whose confirmed attachment was erased or invalidated cannot be retried (#13812).
+    if (message.send_state === 'failed' && message.send_error_code === 'ATTACHMENT_MISSING') {
+      throw new DomainError('ATTACHMENT_NOT_FOUND', 404, 'Không tìm thấy tệp đính kèm nên không thể gửi lại tin nhắn này');
+    }
+    // Never blindly resend a multi-part media reply where earlier parts may already have reached the customer (#13812),
+    // including when the worker died mid-send (WORKER_LOST / ADAPTER_ERROR) with attachments present.
+    if (
+      (typeof message.send_error_code === 'string' && message.send_error_code.endsWith('_PARTIAL_MEDIA')) ||
+      (message.send_state === 'unknown' &&
+        (message.send_error_code === 'WORKER_LOST' || message.send_error_code === 'ADAPTER_ERROR') &&
+        message.attachments.length > 0)
+    ) {
+      throw new DomainError('SEND_UNKNOWN_NO_RESEND', 409, 'Một phần tệp đính kèm có thể đã đến khách. Hãy kiểm tra trên kênh rồi đánh dấu là đã gửi, không gửi lại bằng nút');
     }
     // An email whose send is unknown may have gone out: it is not sent again blindly (a second copy would reach the customer), a person marks it sent.
     if (message.kind === 'email' && message.send_state === 'unknown') {
@@ -6418,7 +6692,7 @@ export function conversationReplySettleCommand(options: ConversationQuotaOptions
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       // A new attempt has no platform id yet: the earlier attempt's id would let its late status mark this one (and a failed attempt keeps none a status could use).
-      .set({ send_state: 'queued', send_attempt: message.send_attempt + 1, send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null }) })
+      .set({ send_state: 'queued', send_attempt: message.send_attempt + 1, send_error_code: null, ...(message.kind === 'email' ? {} : { external_message_id: null, external_message_ids: [] }) })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
@@ -11233,6 +11507,165 @@ export const flowConversationAddNote = defineCommand({
 });
 
 // oxlint-disable-next-line typescript/no-explicit-any -- matches Runtime.register() and keeps the kernel's command union under the TS2590 limit (#3139 added one more member).
+export interface OutboundMediaContext {
+  conversationId: string;
+  channelConnectionId: string;
+  kind: ConversationKind;
+  provider: string;
+  pendingCount: number;
+}
+
+// Verifies the caller may upload an outbound attachment for this conversation (#13812) and returns provider/kind metadata.
+export const conversationOutboundMediaContext = defineQuery({
+  name: 'kernel.conversation.outbound_media_context',
+  input: z.strictObject({ conversationId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<OutboundMediaContext> => {
+    const me = requireUser(ctx);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.conversation')
+      .select(['id', 'channel_connection_id', 'kind', 'external_thread_id', 'last_inbound_at', 'reply_window_until'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.conversationId)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+    await requireConversationWriteAccess(ctx, row.kind as ConversationKind, row.channel_connection_id);
+    const connection = await connectionOf(ctx, row.channel_connection_id);
+    if (!connection || connection.status !== 'active') {
+      throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kênh này không còn hoạt động, hãy kết nối lại');
+    }
+    if (row.kind === 'lead' || (row.external_thread_id.startsWith('private:') && row.last_inbound_at === null)) {
+      throw new DomainError('ATTACHMENTS_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ gửi ảnh, PDF hoặc video');
+    }
+    const rules = conversationOutboundMediaRules(connection.provider, row.kind as ConversationKind);
+    if (!rules.supported) {
+      throw new DomainError('ATTACHMENTS_NOT_SUPPORTED', 409, 'Kênh này chưa hỗ trợ gửi ảnh, PDF hoặc video');
+    }
+    const now = new Date();
+    if (isReplyWindowClosed(connection.provider, row.kind as ConversationKind, row.external_thread_id, row.reply_window_until, row.last_inbound_at, now.getTime())) {
+      throw new DomainError('REPLY_WINDOW_CLOSED', 409, 'Đã quá thời gian nền tảng cho phép trả lời cuộc trò chuyện này');
+    }
+    const { rows: countRows } = await sql<{ n: string }>`
+      SELECT pg_catalog.count(*)::text AS n
+      FROM ludy_kernel.conversation_outbound_staging
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND conversation_id = ${row.id}::uuid
+        AND uploaded_by = ${me}::uuid
+        AND claimed_message_id IS NULL
+        AND expires_at > ${now}`.execute(ctx.trx);
+    return {
+      conversationId: row.id,
+      channelConnectionId: row.channel_connection_id,
+      kind: row.kind as ConversationKind,
+      provider: connection.provider,
+      pendingCount: Number(countRows[0]?.n ?? 0),
+    };
+  },
+});
+
+const zOutboundStagingInsert = z.strictObject({
+  conversationId: zId,
+  channelConnectionId: zId,
+  kind: z.enum(['comment_thread', 'direct', 'email']),
+  mediaKind: z.enum(CONVERSATION_OUTBOUND_MEDIA_KINDS),
+  fileName: z.string().trim().min(1).max(255).nullable(),
+  storageKey: z.string().regex(/^conversation\/[0-9a-f-]{36}\/[0-9a-f]{64}$/),
+  generation: z.string().min(1).max(1030),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  contentType: z.enum(CONVERSATION_OUTBOUND_TYPES),
+  sizeBytes: z.number().int().min(1).max(CONVERSATION_VIDEO_MAX_BYTES),
+  width: z.number().int().min(1).max(100_000).nullable(),
+  height: z.number().int().min(1).max(100_000).nullable(),
+});
+
+// Records a verified staged outbound upload inside sealed user context via SECURITY DEFINER helper (raw INSERT stays revoked).
+export const conversationOutboundStagingInsert = defineCommand({
+  name: 'kernel.conversation.outbound_staging_insert',
+  input: zOutboundStagingInsert,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ id: string }> => {
+    requireUser(ctx);
+    await requireConversationWriteAccess(ctx, input.kind, input.channelConnectionId);
+    let id: string | undefined;
+    try {
+      const { rows } = await sql<{ id: string }>`
+        SELECT ludy_kernel.conversation_outbound_staging_insert(
+          ${input.conversationId}::uuid,
+          ${input.channelConnectionId}::uuid,
+          ${input.kind},
+          ${input.mediaKind},
+          ${input.fileName},
+          ${input.storageKey},
+          ${input.generation},
+          ${input.sha256},
+          ${input.contentType},
+          ${input.sizeBytes}::int,
+          ${input.width}::int,
+          ${input.height}::int
+        ) AS id`.execute(ctx.trx);
+      id = rows[0]?.id;
+    } catch (error) {
+      const pgCode = (error as { code?: string } | null)?.code;
+      if (pgCode === '54000') throw new DomainError('RATE_LIMITED', 429, 'Bạn đang có quá nhiều tệp chờ gửi trong hội thoại này');
+      if (pgCode === 'P0002') throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+      if (pgCode === '42501') throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên hội thoại này');
+      if (pgCode === '22023') throw new DomainError('VALIDATION', 422, 'Thông tin tệp đính kèm không hợp lệ');
+      throw error;
+    }
+    if (!id) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+    ctx.audit({ conversation_id: input.conversationId, attachment_id: id, media_kind: input.mediaKind, size_bytes: input.sizeBytes });
+    return { id };
+  },
+});
+
+export const conversationOutboundStagingGet = defineQuery({
+  name: 'kernel.conversation.outbound_staging_get',
+  input: z.strictObject({ conversationId: zId, attachmentId: zId }),
+  access: WRITERS,
+  handler: async (ctx, input): Promise<{ id: string } | null> => {
+    const me = requireUser(ctx);
+    const { rows } = await sql<{ id: string; channel_connection_id: string; kind: string }>`
+      SELECT id, channel_connection_id, kind
+      FROM ludy_kernel.conversation_outbound_staging
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ${input.attachmentId}::uuid
+        AND conversation_id = ${input.conversationId}::uuid
+        AND uploaded_by = ${me}::uuid
+        AND claimed_message_id IS NULL`.execute(ctx.trx);
+    const row = rows[0];
+    if (!row) return null;
+    await requireConversationWriteAccess(ctx, row.kind as ConversationKind, row.channel_connection_id);
+    return { id: row.id };
+  },
+});
+
+export const conversationOutboundStagingDelete = defineCommand({
+  name: 'kernel.conversation.outbound_staging_delete',
+  input: z.strictObject({ conversationId: zId, attachmentId: zId }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: WRITERS,
+  target: (input) => ({ type: 'kernel.conversation', id: input.conversationId }),
+  handler: async (ctx, input): Promise<{ deleted: boolean }> => {
+    requireUser(ctx);
+    try {
+      const { rows } = await sql<{ deleted: boolean }>`
+        SELECT ludy_kernel.conversation_outbound_staging_delete(
+          ${input.conversationId}::uuid,
+          ${input.attachmentId}::uuid
+        ) AS deleted`.execute(ctx.trx);
+      return { deleted: Boolean(rows[0]?.deleted) };
+    } catch (error) {
+      const pgCode = (error as { code?: string } | null)?.code;
+      if (pgCode === '42501') throw new DomainError('FORBIDDEN', 403, 'Bạn không có quyền thao tác trên hội thoại này');
+      throw error;
+    }
+  },
+});
+
 export function buildConversationCommands(options: ConversationQuotaOptions = {}): CommandDef<any, any>[] {
   const hasCustomBudget = options.youtubeOrgDailyBudget !== undefined;
   return [
@@ -11283,6 +11716,8 @@ export function buildConversationCommands(options: ConversationQuotaOptions = {}
     conversationSyncRequest,
     conversationAttachmentRequest,
     conversationAttachmentRecord,
+    conversationOutboundStagingInsert,
+    conversationOutboundStagingDelete,
     conversationAttachmentAiRequest,
     conversationAttachmentAiEnqueue,
     conversationAttachmentAiBegin,
@@ -11331,6 +11766,8 @@ export function buildConversationQueries(options: ConversationQuotaOptions & { n
     conversationChannelCounts,
     conversationAttachmentSource,
     conversationAttachmentGet,
+    conversationOutboundMediaContext,
+    conversationOutboundStagingGet,
     conversationSavedReplyList,
     conversationAutoDraft,
     conversationAutoAttachmentAi,

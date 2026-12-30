@@ -9,6 +9,9 @@ import {
   TODO_TITLE_MAX,
   addTodoLocalDays,
   isTimeZone,
+  todoAutoReminder,
+  todoDueInstant,
+  todoLocalTime,
   weekdayOf,
   zonedDate,
   zonedInstant,
@@ -18,10 +21,12 @@ import {
   type TodoDueGroup,
   type TodoListSection,
   type TodoRecurrence,
+  type TodoReminder,
   type TodoStep,
   type TodoSummary,
 } from '@ludy/kernel-contract';
 import { FORMAT_LOCALE, type Locale } from '../i18n/locale.ts';
+import { parseDateText, parseTimeText } from './date-input.ts';
 import { taskTitleText } from './task-title.ts';
 
 export interface TodoGroup {
@@ -601,4 +606,149 @@ export function mergeMyWorkCalendarItems(input: {
     byDay[d]?.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin || a.id.localeCompare(b.id));
   }
   return byDay;
+}
+
+export const TODO_REMINDER_MODES = ['off', 'auto', 'custom'] as const;
+export type TodoReminderMode = (typeof TODO_REMINDER_MODES)[number];
+export const TODO_REMINDER_PRESET_MINUTES = [15, 30, 60] as const;
+
+export interface TodoReminderDraft {
+  mode: TodoReminderMode;
+  customDate: string;
+  customTime: string;
+  // Preserves the exact UTC instant when selected via a preset so DST fall-back repeated wall times stay exact.
+  presetIso?: string | null;
+}
+
+/** Projects a valid ISO instant into local YYYY-MM-DD and HH:mm strings in `timeZone`. */
+export function projectInstantToLocal(iso: string | null | undefined, timeZone: string): { date: string; time: string } {
+  if (!iso) return { date: '', time: '' };
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return { date: '', time: '' };
+  const tz = isTimeZone(timeZone) ? timeZone : browserTimeZone();
+  return {
+    date: zonedDate(tz, ms),
+    time: todoLocalTime(new Date(ms), tz),
+  };
+}
+
+/** Formats an ISO instant in `timeZone` using the active UI locale, matching the modal's time zone label. */
+export function formatInstantInTimeZone(iso: string, timeZone: string, locale: Locale): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return iso;
+  const tz = isTimeZone(timeZone) ? timeZone : browserTimeZone();
+  return new Intl.DateTimeFormat(FORMAT_LOCALE[locale], {
+    timeZone: tz,
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(new Date(ms));
+}
+
+/**
+ * Effective IANA time zone for editing a to-do's due time and custom reminder:
+ * follows browserTimeZone() when dueOn changes, otherwise keeps todo.timeZone (when valid).
+ */
+export function effectiveTodoTimeZone(
+  todoTimeZone: string,
+  dueOn: string,
+  originalDueOn: string | null,
+): string {
+  const candidate = dueOn && dueOn !== (originalDueOn ?? '') ? browserTimeZone() : todoTimeZone;
+  return isTimeZone(candidate) ? candidate : browserTimeZone();
+}
+
+/**
+ * Derives the initial reminder editor state from a loaded Todo, matching the backend's `wasAuto`
+ * heuristic in modules/notes/src/todos.ts without needing an extra column.
+ */
+export function initialTodoReminderState(
+  todo: Pick<TodoSummary, 'dueOn' | 'dueAt' | 'timeZone' | 'remindAt'>,
+): TodoReminderDraft {
+  if (todo.remindAt === null) {
+    return { mode: todo.dueOn === null ? 'auto' : 'off', customDate: '', customTime: '' };
+  }
+  const ms = Date.parse(todo.remindAt);
+  if (!Number.isFinite(ms)) {
+    return { mode: todo.dueOn === null ? 'auto' : 'off', customDate: '', customTime: '' };
+  }
+  const dueAtDate = todo.dueAt !== null && Number.isFinite(Date.parse(todo.dueAt)) ? new Date(todo.dueAt) : null;
+  const autoAt = todoAutoReminder({ dueOn: todo.dueOn, dueAt: dueAtDate, timeZone: todo.timeZone });
+  if (autoAt !== null && ms === autoAt.getTime()) {
+    return { mode: 'auto', customDate: '', customTime: '' };
+  }
+  const projected = projectInstantToLocal(todo.remindAt, todo.timeZone);
+  return {
+    mode: 'custom',
+    customDate: projected.date,
+    customTime: projected.time,
+  };
+}
+
+/**
+ * Computes a custom reminder local date/time `minutesBefore` a valid due date+time in `timeZone`.
+ * Returns null when dueOn/dueTime are absent or malformed.
+ */
+export function computeReminderPreset(
+  dueOn: string,
+  dueTime: string,
+  timeZone: string,
+  minutesBefore: number,
+): { date: string; time: string; iso: string } | null {
+  const validDate = parseDateText(dueOn, 'day');
+  const validTime = parseTimeText(dueTime);
+  if (!validDate || !validTime || !Number.isFinite(minutesBefore) || minutesBefore < 0) return null;
+  const tz = isTimeZone(timeZone) ? timeZone : browserTimeZone();
+  const dueMs = todoDueInstant(validDate, validTime, tz).getTime();
+  const targetMs = dueMs - minutesBefore * 60_000;
+  if (!Number.isFinite(targetMs)) return null;
+  return {
+    date: zonedDate(tz, targetMs),
+    time: todoLocalTime(new Date(targetMs), tz),
+    iso: new Date(targetMs).toISOString(),
+  };
+}
+
+export type TodoReminderResolution =
+  | { ok: true; reminder: TodoReminder | undefined; iso: string | null }
+  | { ok: false; error: 'missing' | 'invalid' | 'past' };
+
+/**
+ * Validates and converts the reminder draft into the `zTodoUpdate.reminder` payload.
+ * When `touched` is false, omits `reminder` so the backend preserves existing reminders.
+ */
+export function resolveTodoReminder(
+  draft: TodoReminderDraft,
+  timeZone: string,
+  touched: boolean,
+  now: Date = new Date(),
+  rawInvalid = false,
+): TodoReminderResolution {
+  if (!touched) return { ok: true, reminder: undefined, iso: null };
+  if (draft.mode === 'off') return { ok: true, reminder: 'off', iso: null };
+  if (draft.mode === 'auto') return { ok: true, reminder: 'auto', iso: null };
+  if (rawInvalid) return { ok: false, error: 'invalid' };
+  const dateTrimmed = draft.customDate.trim();
+  const timeTrimmed = draft.customTime.trim();
+  if (!dateTrimmed || !timeTrimmed) return { ok: false, error: 'missing' };
+  if (draft.presetIso) {
+    const presetMs = Date.parse(draft.presetIso);
+    if (!Number.isFinite(presetMs)) return { ok: false, error: 'invalid' };
+    if (presetMs <= now.getTime()) return { ok: false, error: 'past' };
+    const iso = new Date(presetMs).toISOString();
+    return { ok: true, reminder: { at: iso }, iso };
+  }
+  const validDate = parseDateText(dateTrimmed, 'day');
+  const validTime = parseTimeText(timeTrimmed);
+  if (!validDate || !validTime) return { ok: false, error: 'invalid' };
+  const tz = isTimeZone(timeZone) ? timeZone : browserTimeZone();
+  const instant = todoDueInstant(validDate, validTime, tz);
+  const ms = instant.getTime();
+  if (!Number.isFinite(ms)) return { ok: false, error: 'invalid' };
+  if (ms <= now.getTime()) return { ok: false, error: 'past' };
+  const iso = instant.toISOString();
+  return { ok: true, reminder: { at: iso }, iso };
 }

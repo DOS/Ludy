@@ -95,6 +95,8 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         return t('text.messenger_mention');
       case 'kernel.task_assigned':
         return t('text.task_assigned', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
+      case 'kernel.task_comment_mention':
+        return t('text.task_comment_mention', { title: taskTitleText({ title: n.detail.title ?? '', tainted: n.tainted }) });
       case 'kernel.task_rerouted':
         return n.detail.count
           ? t('text.tasks_rerouted', { count: Number(n.detail.count) })
@@ -284,8 +286,35 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
       }
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
-      case 'kernel.flow_notice':
+      case 'kernel.flow_notice': {
+        const cat = n.detail.category;
+        const month = n.detail.month;
+        const status = n.detail.status;
+        if (cat && month && (status === 'warning' || status === 'over')) {
+          const allowed = new Set([
+            'rent',
+            'payroll_bhxh',
+            'ads',
+            'saas_software',
+            'utilities',
+            'logistics',
+            'office_other',
+          ]);
+          const categoryLabel = allowed.has(cat) ? t(`text.flow_budget_cat_${cat}` as never) : cat;
+          const pct = n.detail.percentUsed;
+          const baseText = pct
+            ? t(
+                status === 'over'
+                  ? 'text.flow_notice_budget_over'
+                  : 'text.flow_notice_budget_warning',
+                { category: categoryLabel, month, percent: pct },
+              )
+            : t('text.flow_notice_budget_no_cap', { category: categoryLabel, month });
+          const summary = n.detail.summary?.trim();
+          return summary ? `${baseText} ${summary}` : baseText;
+        }
         return t('text.flow_notice');
+      }
       case 'kernel.flow_paused': {
         const reason = n.detail.reason;
         if (reason === 'actor_permission_lost') return t('text.flow_paused_permission_lost');
@@ -384,6 +413,8 @@ export function useNotificationTitle() {
         return titles('kernel_file_unreadable');
       case 'kernel.task_assigned':
         return titles('kernel_task_assigned');
+      case 'kernel.task_comment_mention':
+        return titles('kernel_task_comment_mention');
       case 'kernel.task_rerouted':
         return titles('kernel_task_rerouted');
       case 'kernel.original_flagged':

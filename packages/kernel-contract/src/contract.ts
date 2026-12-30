@@ -94,9 +94,12 @@ export type ContractRouter = {
   financeMonthClose: typeof financeContractParts.financeMonthClose;
   financeCloseAutopilot: typeof financeContractParts.financeCloseAutopilot;
   financeCfoFlash: typeof financeContractParts.financeCfoFlash;
+  financeCloseIntelligence: typeof financeContractParts.financeCloseIntelligence;
   financeClosingDossier: typeof financeContractParts.financeClosingDossier;
   financeExpenseCatRules: typeof financeContractParts.financeExpenseCatRules;
   financeMonthEnd: typeof financeContractParts.financeMonthEnd;
+  financeCustoms: typeof financeContractParts.financeCustoms;
+  financeHtkkDraft: typeof financeContractParts.financeHtkkDraft;
   financePeriodic: typeof financeContractParts.financePeriodic;
   financeCosting: typeof financeContractParts.financeCosting;
   financeWorkingCapital: typeof financeContractParts.financeWorkingCapital;
@@ -223,9 +226,12 @@ export const contract: ContractRouter = {
   financeMonthClose: financeContractParts.financeMonthClose,
   financeCloseAutopilot: financeContractParts.financeCloseAutopilot,
   financeCfoFlash: financeContractParts.financeCfoFlash,
+  financeCloseIntelligence: financeContractParts.financeCloseIntelligence,
   financeClosingDossier: financeContractParts.financeClosingDossier,
   financeExpenseCatRules: financeContractParts.financeExpenseCatRules,
   financeMonthEnd: financeContractParts.financeMonthEnd,
+  financeCustoms: financeContractParts.financeCustoms,
+  financeHtkkDraft: financeContractParts.financeHtkkDraft,
   financePeriodic: financeContractParts.financePeriodic,
   financeCosting: financeContractParts.financeCosting,
   financeWorkingCapital: financeContractParts.financeWorkingCapital,

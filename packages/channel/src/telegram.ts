@@ -172,13 +172,13 @@ export class TelegramClient {
 
   // One Bot API method, its arguments as JSON, or as a multipart form when it uploads files (each named by its key and
   // referred to as attach://<key>). The token is in the path, as the API takes it, and never logged.
-  async call<T>(token: string, method: string, args: Record<string, unknown>, files?: ReadonlyMap<string, { bytes: Uint8Array; mime: string }>): Promise<T> {
+  async call<T>(token: string, method: string, args: Record<string, unknown>, files?: ReadonlyMap<string, { bytes: Uint8Array; mime: string; fileName?: string }>): Promise<T> {
     let body: string | FormData;
     const headers: Record<string, string> = { accept: 'application/json' };
     if (files && files.size > 0) {
       const form = new FormData();
       for (const [key, value] of Object.entries(args)) form.append(key, typeof value === 'string' ? value : JSON.stringify(value));
-      for (const [key, file] of files) form.append(key, new Blob([file.bytes as Uint8Array<ArrayBuffer>], { type: file.mime }), key);
+      for (const [key, file] of files) form.append(key, new Blob([file.bytes as Uint8Array<ArrayBuffer>], { type: file.mime }), file.fileName || key);
       body = form;
     } else {
       headers['content-type'] = 'application/json';

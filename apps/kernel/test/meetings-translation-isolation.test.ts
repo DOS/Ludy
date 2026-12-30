@@ -601,6 +601,10 @@ describe('a translation is never a source: the migrations (E1, #3184)', () => {
       'ludy_kernel_member_vy_channel.sql',
       // #13619 (Rich post-meeting summary email Slice 3, Refs #13392): org_purge restates the full table list adding ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting after ludy_meetings.morning_notice, preserving the meetings translation policy intact.
       'ludy_kernel_summary_mail_briefing_context.sql',
+      // #13812 (Outbound Inbox reply media attachments): org_purge restates the full table list adding ludy_kernel.conversation_outbound_staging and unioning unclaimed staging storage keys, preserving the meetings translation policy intact.
+      'ludy_kernel_conversation_outbound_attachment.sql',
+      // #13802 (Messenger Slice 2 isolated attachments): org_purge restates the full table list adding ludy_messenger.message_attachment ahead of ludy_messenger.message and collecting messenger/<org_id>/% storage keys, preserving the meetings translation policy intact.
+      'ludy_messenger_attachments.sql',
     ]);
   });
 });

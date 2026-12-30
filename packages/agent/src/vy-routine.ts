@@ -101,8 +101,20 @@ export function buildDeterministicRoutineSummary(input: VyRoutineSynthesisInput)
   return parts.join('\n').slice(0, SUMMARY_MAX_CHARS);
 }
 
+function exactDecimalDisplayForms(raw: string): string[] {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!match) return [raw];
+  const intPart = match[1]!;
+  const fracPart = match[2] ?? '';
+  const groupedEn = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const groupedVi = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  if (!fracPart) return [raw, groupedEn, groupedVi];
+  return [raw, `${groupedEn}.${fracPart}`, `${groupedVi},${fracPart}`];
+}
+
 function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string> {
   const allowed = new Set<string>();
+  const blockedMagnitudes = new Set<string>();
   const addFromString = (text: string) => {
     for (const match of text.matchAll(DIGIT_TOKEN_RE)) {
       const tok = match[0];
@@ -113,16 +125,50 @@ function collectAllowedNumberTokens(input: VyRoutineSynthesisInput): Set<string>
       }
     }
   };
+  const recordBlockedMagnitude = (absStr: string) => {
+    for (const match of absStr.matchAll(DIGIT_TOKEN_RE)) {
+      const tok = match[0];
+      blockedMagnitudes.add(tok);
+      if (/^\d+$/.test(tok)) {
+        blockedMagnitudes.add(String(Number(tok)));
+      }
+    }
+    for (const form of exactDecimalDisplayForms(absStr)) {
+      blockedMagnitudes.add(form);
+    }
+  };
   addFromString(input.scheduledOn);
   for (const value of Object.values(input.deterministicCounts)) {
     if (typeof value === 'number' && Number.isFinite(value)) {
+      if (value < 0) {
+        recordBlockedMagnitude(String(Math.abs(value)));
+        continue;
+      }
       allowed.add(String(value));
       allowed.add(new Intl.NumberFormat('vi-VN').format(value));
       allowed.add(new Intl.NumberFormat('en-US').format(value));
+    } else if (typeof value === 'string' && value.length > 0) {
+      // Never allow-list the bare magnitude of a negative numeric string (e.g. '-2000000'), even when
+      // another field happens to share the same positive magnitude (e.g. approved AP = '2000000').
+      if (/^-\d+(?:\.\d+)?$/.test(value)) {
+        recordBlockedMagnitude(value.slice(1));
+        continue;
+      }
+      // Preserve exact decimal precision without converting money strings through JS Number/Intl.
+      if (/^\d+(?:\.\d+)?$/.test(value)) {
+        for (const form of exactDecimalDisplayForms(value)) {
+          allowed.add(form);
+        }
+        continue;
+      }
+      addFromString(value);
     }
   }
   for (const step of input.steps) {
     allowed.add(String(step.recordsReadCount));
+  }
+  for (const blocked of blockedMagnitudes) {
+    allowed.delete(blocked);
   }
   return allowed;
 }
@@ -272,11 +318,15 @@ export const VY_ROUTINE_DRAFT_DOMAIN_READS = [
   'today_weekly',
   'finance_overview',
   'finance_receivables',
+  'finance_cash_risk',
+  'finance_month_close_status',
   'crm_sales_week',
   'social_summary',
   'ads_summary',
   'projects_today',
   'signals_open',
+  'hr_operations_pulse',
+  'sign_ops_pulse',
 ] as const;
 export type VyRoutineDraftDomainRead = (typeof VY_ROUTINE_DRAFT_DOMAIN_READS)[number];
 
@@ -390,6 +440,7 @@ const DEFAULT_STEP_BY_READ: Readonly<Record<VyRoutineDraftDomainRead, VyRoutineD
   today_weekly: { stepKey: 'vy_weekly', coworkerKey: 'gm', domainRead: 'today_weekly', actionKind: 'none' },
   projects_today: { stepKey: 'vy_projects', coworkerKey: 'gm', domainRead: 'projects_today', actionKind: 'review_task' },
   signals_open: { stepKey: 'vy_signals', coworkerKey: 'gm', domainRead: 'signals_open', actionKind: 'none' },
+  hr_operations_pulse: { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
   finance_overview: { stepKey: 'ly_finance', coworkerKey: 'finance', domainRead: 'finance_overview', actionKind: 'none' },
   finance_receivables: {
     stepKey: 'ly_receivables',
@@ -397,9 +448,22 @@ const DEFAULT_STEP_BY_READ: Readonly<Record<VyRoutineDraftDomainRead, VyRoutineD
     domainRead: 'finance_receivables',
     actionKind: 'review_task',
   },
+  finance_cash_risk: {
+    stepKey: 'ly_cash_risk',
+    coworkerKey: 'finance',
+    domainRead: 'finance_cash_risk',
+    actionKind: 'none',
+  },
+  finance_month_close_status: {
+    stepKey: 'ly_month_close',
+    coworkerKey: 'finance',
+    domainRead: 'finance_month_close_status',
+    actionKind: 'none',
+  },
   crm_sales_week: { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
   social_summary: { stepKey: 'uy_social', coworkerKey: 'marketing', domainRead: 'social_summary', actionKind: 'none' },
   ads_summary: { stepKey: 'uy_ads', coworkerKey: 'marketing', domainRead: 'ads_summary', actionKind: 'none' },
+  sign_ops_pulse: { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
 });
 
 function isValidDraftIanaTimezone(tz: string | undefined | null): tz is string {
@@ -844,7 +908,7 @@ function extractScheduleFromPrompt(
   return { scheduleKind: 'weekdays', cronExpr: `${minute} ${hour} * * 1-5` };
 }
 
-function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
+function extractPlanFromFolded(accentedLower: string, folded: string): VyRoutineDraftPlanStep[] {
   const steps: VyRoutineDraftPlanStep[] = [];
   const usedKeys = new Set<string>();
   const addStep = (read: VyRoutineDraftDomainRead, actionKind?: VyRoutineDraftActionKind) => {
@@ -863,16 +927,59 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
 
   const foldedForCoworkerNames = folded.replace(VI_COMPOUND_FALSE_COWORKER_RE, ' ');
 
+  // HR operations pulse (Vy coordinates aggregate counts-only read; never creates shared tasks)
+  const hasExplicitHrCue =
+    /\b(?:nhip\s+van\s+hanh\s+nhan\s+su|van\s+hanh\s+nhan\s+su|hr\s+(?:ops|operations|pulse|approvals?|pending|lifecycle|onboarding|offboarding|probation|journey|contracts?)|pending\s+hr\s+approvals?|hr\s+pending\s+approvals?|pending\s+approvals?\s+(?:in|for)\s+hr|probation(?:\s+(?:ending|alerts?|expir\w*))?|exit\s+journey|employee\s+offboarding|onboarding\s+journey|de\s+xuat\s+nhan\s+su|duyet\s+nhan\s+su|phe\s+duyet\s+nhan\s+su|thu\s+viec(?:\s+sap\s+het\s+han)?|hop\s+dong\s+lao\s+dong|hop\s+dong\s+(?:nhan\s+vien|nhan\s+su)\s+(?:sap\s+)?het\s+han|employee\s+contracts?\s+expir\w*|hanh\s+trinh\s+(?:nhan\s+su|hoi\s+nhap|nghi\s+viec)|nghi\s+viec(?:\s+chua\s+xong|\s+con\s+thieu|\s+ban\s+giao)?)\b/.test(
+      folded,
+    ) ||
+    /(?<!\bbang\s)(?<!\bluong\s)(?<!\bpayroll\s)\bnhan\s+su(?:\s+(?:cua|dang|trong|bi)){0,2}\s+(?:cho\s+duyet|phe\s+duyet|sap\s+het\s+han|qua\s+han|con\s+thieu|chua\s+xong)\b/.test(
+      folded,
+    ) ||
+    /\b(?:cho\s+duyet|phe\s+duyet|sap\s+het\s+han|qua\s+han|con\s+thieu|chua\s+xong)(?:\s+(?:cua|ben|phong|bo\s+phan|cho|o))?\s+nhan\s+su\b/.test(
+      folded,
+    );
+  const hasNonHrContractOrOnboardingCue =
+    /\b(?:esign|khach\s+hang|nha\s+cung\s+cap|doi\s+tac|dich\s+vu|customers?|clients?|vendors?|partners?|suppliers?)\b/.test(
+      folded,
+    );
+  const hasAmbiguousHrTerm =
+    /\b(?:contracts?\s+expir\w*|hop\s+dong\s+(?:sap\s+het\s+han|het\s+han)|onboarding(?:\s+(?:gaps?|checklist))?|offboarding(?:\s+(?:gaps?|checklist))?|journey\s+gaps?|hoi\s+nhap)\b/.test(
+      folded,
+    );
+  const hasHrPulse =
+    hasExplicitHrCue ||
+    (hasAmbiguousHrTerm &&
+      (!hasNonHrContractOrOnboardingCue ||
+        /\b(?:nhan\s+su|hr|nhan\s+vien|employee|lao\s+dong)\b/.test(folded)));
+
   // Ly (finance)
   const hasReceivables = /\b(?:cong\s+no|phai\s+thu|hoa\s+don\s+qua\s+han|thu\s+hoi|receivables?|overdue\s+invoices?|ar\s+aging)\b/.test(
     folded,
   );
-  const hasFinanceOverview = /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|nhan\s+su|cash\s*flow|accounting|finance|payroll)\b/.test(
+  const hasCashRisk = /\b(?:rui\s+ro\s+dong\s+tien|can\s+tien|am\s+quy|so\s+du\s+thap\s+nhat|cash\s*risk|cash\s*shortfall|low\s*point|cash\s*forecast)\b/.test(
     folded,
   );
+  const hasMonthClose = /\b(?:chot\s+so|khoa\s+so|month[- ]?close|month[- ]?end\s+status|closing\s+blockers?)\b/.test(
+    folded,
+  );
+  // Strip accented non-payroll homographs ("số lượng", "chất lượng", "khối lượng") before folding
+  // so real payroll terms like "sổ lương" and "hồ sơ lương" continue to match finance_overview.
+  const hasAccentedVi = VI_ACCENT_RE.test(accentedLower);
+  const foldedForFinance = hasAccentedVi
+    ? foldVietnamese(accentedLower.replace(/\b(?:số|chất|khối)\s+lượng\b/gu, ' '))
+    : folded.replace(/\b(?:so|chat|khoi)\s+luong\b/g, ' ');
+  const hasFinanceOverview =
+    /\b(?:dong\s+tien|tien\s+mat|ke\s+toan|so\s+sach|thue|vat|luong|cash\s*flow|accounting|finance|payroll)\b/.test(
+      foldedForFinance,
+    ) ||
+    (!hasHrPulse && /\bnhan\s+su\b/.test(folded));
   const mentionsLy = /\bly\b/.test(foldedForCoworkerNames);
   if (hasReceivables) addStep('finance_receivables', reviewAction);
-  if (hasFinanceOverview || (mentionsLy && !hasReceivables)) addStep('finance_overview', 'none');
+  if (hasCashRisk) addStep('finance_cash_risk', 'none');
+  if (hasMonthClose) addStep('finance_month_close_status', 'none');
+  if ((hasFinanceOverview && !hasCashRisk && !hasMonthClose) || (mentionsLy && !hasReceivables && !hasCashRisk && !hasMonthClose)) {
+    addStep('finance_overview', 'none');
+  }
 
   // Dy (sales / CRM)
   const hasSales = /\b(?:dy|deal|deals|pipeline|co\s+hoi|ban\s+hang|bao\s+gia|khach\s+hang|crm|sales|lead|leads|inbox|stale)\b/.test(
@@ -894,10 +1001,19 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
   // Vy (gm / projects / weekly / signals)
   const hasProjects = /\b(?:du\s+an|dau\s+viec|teamwork|cham\s+tien\s+do|blocker|blockers|tasks?|project|projects)\b/.test(folded);
   const hasWeeklySummary = /\b(?:tong\s+ket\s+tuan|weekly\s+(?:summary|brief|report))\b/.test(folded);
-  const hasSignals = /\b(?:canh\s+bao|signals?|alerts?)\b/.test(folded);
+  const foldedForSignals = hasHrPulse
+    ? folded.replace(
+        /\b(?:(?:probation|hr|contract|lifecycle|onboarding|offboarding|journey)\s+alerts?|canh\s+bao\s+(?:nhan\s+su|thu\s+viec|hop\s+dong|hoi\s+nhap|nghi\s+viec))\b/g,
+        ' ',
+      )
+    : folded;
+  const hasSignals = /\b(?:canh\s+bao|signals?|alerts?)\b/.test(foldedForSignals);
+  const hasSignOps = /\b(?:esign|ky\s+ket(?!\s+chuyen)|gia\s+han\s+hop\s+dong|niem\s+phong|post[- ]?seal|contract\s+renewals?)\b/.test(folded);
   if (hasProjects) addStep('projects_today', reviewAction);
   if (hasWeeklySummary) addStep('today_weekly', 'none');
   if (hasSignals) addStep('signals_open', 'none');
+  if (hasHrPulse) addStep('hr_operations_pulse', 'none');
+  if (hasSignOps) addStep('sign_ops_pulse', 'none');
 
   // Always include Vy coordination step first when none of Vy's steps were explicitly matched.
   const hasGmStep = steps.some((s) => s.coworkerKey === 'gm');
@@ -907,6 +1023,12 @@ function extractPlanFromFolded(folded: string): VyRoutineDraftPlanStep[] {
     } else {
       steps[steps.length - 1] = { ...DEFAULT_STEP_BY_READ.today_summary };
     }
+  }
+
+  // Any routine containing hr_operations_pulse never creates shared tasks at runtime,
+  // so normalize every step's actionKind to 'none' to keep previews truthful.
+  if (steps.some((s) => s.domainRead === 'hr_operations_pulse')) {
+    return steps.map((s) => (s.actionKind === 'none' ? s : { ...s, actionKind: 'none' }));
   }
 
   return steps;
@@ -924,16 +1046,22 @@ function sanitizeDraftFreeText(raw: string, maxLen: number): string {
   return Array.from(cleaned).slice(0, maxLen).join('').trim();
 }
 
-function buildFallbackTitle(coworkers: readonly VyRoutineDraftCoworker[], locale: 'vi' | 'en'): string {
+function buildFallbackTitle(
+  coworkers: readonly VyRoutineDraftCoworker[],
+  coworkerPlan: readonly VyRoutineDraftPlanStep[],
+  locale: 'vi' | 'en',
+): string {
   const hasLy = coworkers.includes('finance');
   const hasDy = coworkers.includes('sales');
   const hasUy = coworkers.includes('marketing');
+  const hasHrPulse = coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse');
   if (locale === 'en') {
     if (hasLy && hasDy) return 'Receivables & stale deals check-in';
     if (hasLy && hasUy) return 'Finance & marketing pace check-in';
     if (hasLy) return 'Finance & overdue receivables review';
     if (hasDy) return 'Sales pipeline & stale deals review';
     if (hasUy) return 'Content & ad campaign pace review';
+    if (hasHrPulse) return 'HR operations pulse review';
     return 'Scheduled Vy check-in';
   }
   if (hasLy && hasDy) return 'Rà soát công nợ & deal kẹt định kỳ';
@@ -941,6 +1069,7 @@ function buildFallbackTitle(coworkers: readonly VyRoutineDraftCoworker[], locale
   if (hasLy) return 'Rà soát công nợ & tài chính định kỳ';
   if (hasDy) return 'Rà soát pipeline & cơ hội bán hàng';
   if (hasUy) return 'Theo dõi nội dung & chiến dịch marketing';
+  if (hasHrPulse) return 'Nhịp vận hành nhân sự định kỳ';
   return 'Tổng hợp rà soát định kỳ cùng Vy';
 }
 
@@ -971,7 +1100,7 @@ export function parseVyRoutineDraftDeterministic(
   const folded = foldVietnamese(boundedRaw);
 
   const { scheduleKind, cronExpr } = extractScheduleFromPrompt(accentedLower, folded);
-  const coworkerPlan = extractPlanFromFolded(folded);
+  const coworkerPlan = extractPlanFromFolded(accentedLower, folded);
   const coworkers = deriveCoworkersFromPlan(coworkerPlan);
 
   let unhiredPolicy: VyRoutineDraftUnhiredPolicy = 'deterministic_fallback';
@@ -993,7 +1122,7 @@ export function parseVyRoutineDraftDeterministic(
       ? sanitizedGoal
       : buildFallbackGoalPrompt(coworkers, locale);
 
-  const title = buildFallbackTitle(coworkers, locale);
+  const title = buildFallbackTitle(coworkers, coworkerPlan, locale);
   const scheduleSummary = formatVyRoutineDraftScheduleSummary(scheduleKind, cronExpr, timezone, locale);
   const description =
     locale === 'en'
@@ -1028,7 +1157,7 @@ export function vyRoutineDraftParseInstructions(locale: 'vi' | 'en'): string {
     'Strict rules:',
     '1. scheduleKind must be one of: daily, weekdays, weekly, monthly, custom_cron, manual.',
     '2. cronExpr must be null for manual, or a valid 5-field cron whose minute field is ONE integer 0..59 (minimum cadence >= 60 minutes, e.g. "0 8 * * 1"). Never use */5 or * in the minute field.',
-    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, crm_sales_week, social_summary, ads_summary, projects_today, signals_open] and actionKind in [none, review_task].',
+    '3. coworkerPlan must have 1 to 6 steps using ONLY coworkerKey in [gm, finance, sales, marketing] (Vy=gm, Ly=finance, Dy=sales, Uy=marketing) and domainRead in [today_summary, today_weekly, finance_overview, finance_receivables, finance_cash_risk, finance_month_close_status, crm_sales_week, social_summary, ads_summary, projects_today, signals_open, hr_operations_pulse, sign_ops_pulse] and actionKind in [none, review_task] (if any step uses hr_operations_pulse, every step must use actionKind "none").',
     '4. stepKey must match ^[a-z][a-z0-9_]{0,47}$.',
     '5. Never include URLs, email addresses, phone numbers, markdown, or claims of automatically approving, paying, or sending messages.',
     '6. This is a preview draft only; never claim the routine was saved or activated.',
@@ -1159,7 +1288,10 @@ export function validateVyRoutineDraftAiOutput(
   }
   if (coworkerPlan.length === 0) return null;
 
-  const coworkers = deriveCoworkersFromPlan(coworkerPlan);
+  const normalizedPlan = coworkerPlan.some((s) => s.domainRead === 'hr_operations_pulse')
+    ? coworkerPlan.map((s) => (s.actionKind === 'none' ? s : { ...s, actionKind: 'none' as const }))
+    : coworkerPlan;
+  const coworkers = deriveCoworkersFromPlan(normalizedPlan);
   const scheduleSummary = formatVyRoutineDraftScheduleSummary(scheduleKind, cronExpr, timezone, locale);
 
   return {
@@ -1170,7 +1302,7 @@ export function validateVyRoutineDraftAiOutput(
     scheduleSummary,
     timezone,
     coworkers,
-    coworkerPlan,
+    coworkerPlan: normalizedPlan,
     goalPrompt,
     approvalMode: 'safe_default',
     unhiredPolicy: data.unhiredPolicy ?? 'deterministic_fallback',

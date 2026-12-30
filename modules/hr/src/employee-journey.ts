@@ -308,11 +308,13 @@ export const journeySelfList = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', emp.id)
       .executeTakeFirst();
+    // Double defense-in-depth with RLS employee_journey_item_select: hide exit steps until ended_on is set.
+    if (input.journeyKind === 'exit' && (!empRow || empRow.ended_on === null)) {
+      return buildJourneyListResult(emp.id, input.journeyKind, todayIso, null, []);
+    }
     const anchorDate = empRow
       ? await resolveDefaultAnchorDate(ctx, empRow, input.journeyKind, todayIso)
-      : input.journeyKind === 'exit'
-        ? null
-        : todayIso;
+      : todayIso;
     // Double defense-in-depth with RLS employee_journey_item_select (is_sensitive = false).
     const rows = await loadJourneyRows(ctx, emp.id, input.journeyKind, true);
     return buildJourneyListResult(emp.id, input.journeyKind, todayIso, anchorDate, rows);

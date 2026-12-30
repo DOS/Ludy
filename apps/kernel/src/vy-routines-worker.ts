@@ -160,7 +160,16 @@ function formatScheduledOn(iso: string, timeZone: string): string {
 }
 
 function moduleForStep(step: VyRoutinePlanStep): string | null {
-  if (step.coworkerKey === 'finance' || step.domainRead === 'finance_overview' || step.domainRead === 'finance_receivables') {
+  if (step.domainRead === 'hr_operations_pulse') {
+    return 'hr';
+  }
+  if (
+    step.coworkerKey === 'finance' ||
+    step.domainRead === 'finance_overview' ||
+    step.domainRead === 'finance_receivables' ||
+    step.domainRead === 'finance_cash_risk' ||
+    step.domainRead === 'finance_month_close_status'
+  ) {
     return 'finance';
   }
   if (step.coworkerKey === 'sales' || step.domainRead === 'crm_sales_week') {
@@ -174,6 +183,9 @@ function moduleForStep(step: VyRoutinePlanStep): string | null {
   }
   if (step.domainRead === 'projects_today') {
     return 'projects';
+  }
+  if (step.domainRead === 'sign_ops_pulse') {
+    return 'sign';
   }
   return null;
 }
@@ -207,7 +219,11 @@ async function runDeterministicDomainRead(
   if (cached) return cached;
 
   let result: VyRoutineDomainReadResult;
-  if (vy) {
+  // Route sign_ops_pulse through domain_read_system even in Mode A because restrictive RLS on
+  // the eSign envelope_installment and envelope_post_seal_state tables only allows system or non-agent
+  // user contexts; domain_read_system still enforces owner eligibility, wholeOrg fail-closed,
+  // org_app_on('sign'), and strict confidential exclusions (#13797).
+  if (vy && domainRead !== 'sign_ops_pulse') {
     result = await vy.query<VyRoutineDomainReadResult>('kernel.vy.routine.domain_read', {
       domainRead,
       legalEntityId: routine.legalEntityId,
@@ -276,7 +292,7 @@ export async function executeVyRoutineRunModeA(
   let totalReads = 0;
   let succeededReadSteps = 0;
   let failedReadSteps = 0;
-  let privateRead = false;
+  let privateRead = stepsPlan.some((step) => step.domainRead === 'hr_operations_pulse');
   let completedReviewTaskStep = false;
   let memberVyFatalCode: MemberVyRunErrorCode | null = null;
   let storedResultFailed = false;
@@ -418,6 +434,9 @@ export async function executeVyRoutineRunModeA(
           haltedByPolicy = { errorCode: 'MODULE_KILL_SWITCH', summary: msg };
           break;
         }
+        // Force deterministic summary when any module kill switch fires so killed-module metrics
+        // (such as finance_cash_risk balances) never reach the AI synthesis prompt.
+        aiBlockedByGate = true;
         // Deterministic count fallback without coworker AI.
         const readRes = await runDeterministicDomainRead(deps, orgId, routine, vy, step.domainRead, readCache).catch(
           (): VyRoutineDomainReadResult => ({
@@ -743,7 +762,8 @@ export async function executeVyRoutineRunModeA(
     }
 
     let linkedTaskId: string | null = run.linkedTaskId;
-    if (completedReviewTaskStep && !privateRead && run.triggerKind !== 'manual_test' && !linkedTaskId) {
+    const hasHrPulseStep = stepsPlan.some((step) => step.domainRead === 'hr_operations_pulse');
+    if (completedReviewTaskStep && !privateRead && !hasHrPulseStep && run.triggerKind !== 'manual_test' && !linkedTaskId) {
       const taskRes = await deps.runtime.execute<{ taskId: string; created: boolean }>(
         'kernel.task.create_from_routine_run',
         {

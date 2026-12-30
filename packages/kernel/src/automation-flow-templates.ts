@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (12 one-click templates)
-// for Ludy Flows (#13534, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (22 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -635,6 +635,450 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
             postId: '{{trigger.variant.postId}}',
             variantId: '{{trigger.variant.id}}',
           },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'sign_renewal_draft_proposal',
+    titleVi: 'Hợp đồng sắp gia hạn (30/14/7 ngày) -> Tóm tắt & đề xuất bản nháp eSign',
+    titleEn: 'Signed contract renewal due (30/14/7d) -> Brief & draft proposal',
+    descriptionVi:
+      'Quét nghĩa vụ gia hạn đã xác nhận ở mốc 30, 14 và 7 ngày (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư), Vy tóm tắt ngắn từ siêu dữ liệu không mật (có mẫu dự phòng khi tắt AI) và đưa đề xuất bản nháp eSign vào Hộp duyệt.',
+    descriptionEn:
+      'Scan confirmed renewal obligations at 30, 14, and 7-day buckets (strictly excluding HR contracts, meeting minutes, and private retained envelopes), summarize sanitized non-confidential metadata with deterministic AI-off fallback, and queue a human-approved draft-only eSign proposal.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.obligation.renewal_due',
+    triggerConfig: { withinDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: () => [
+      {
+        id: 'summarize_renewal',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: false },
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          purpose: 'renewal_brief',
+          instruction:
+            'Tóm tắt ngắn gọn bằng tiếng Việt thông tin gia hạn hợp đồng đã ký từ siêu dữ liệu không mật để chuẩn bị bản nháp gia hạn.',
+        },
+      },
+      {
+        id: 'propose_renewal_draft',
+        kind: 'action',
+        actionType: 'sign.envelope_draft.create_approved',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: false },
+        config: {
+          title:
+            'Đề xuất bản nháp gia hạn hợp đồng (mốc {{trigger.obligation.bucket}}, hết hạn {{trigger.obligation.expiryDate}})',
+          payload: {
+            sourceEnvelopeId: '{{trigger.envelope.id}}',
+            relationshipKind: 'renewal',
+            renewalBrief: '{{steps.summarize_renewal.summary}}',
+          },
+        },
+      },
+      {
+        id: 'notify_multidoc_template',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        when: { kind: 'rule', field: 'envelope.isMultiDocument', op: 'eq', value: true },
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'sign_installment_due_followup',
+    titleVi: 'Đợt thanh toán eSign đến hạn/quá hạn -> Tạo việc rà soát thu hồi',
+    titleEn: 'eSign installment due/overdue -> Create collection review task',
+    descriptionVi:
+      'Quét các đợt thanh toán hợp đồng eSign đến hạn trong 7 ngày hoặc quá hạn (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư) và tự động tạo đầu việc rà soát nội bộ (R1) kèm số tiền chính xác. Không bao giờ tự gửi email hoặc tin nhắn.',
+    descriptionEn:
+      'Scan pending or overdue eSign contract installments due within 7 days (strictly excluding HR contracts, meeting minutes, and private retained envelopes) and create an R1 internal collection review task with exact decimal amounts. Never auto-sends emails or messages.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.installment.due',
+    triggerConfig: { withinDays: 7 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_collection_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title:
+            'Rà soát đợt thanh toán #{{trigger.installment.seq}} ({{trigger.installment.bucket}}, hạn {{trigger.installment.dueDate}})',
+          description:
+            'Hợp đồng eSign {{trigger.envelope.id}} có đợt thanh toán #{{trigger.installment.seq}} trị giá {{trigger.installment.amount}} {{trigger.installment.currency}} (hạn {{trigger.installment.dueDate}}, mốc {{trigger.installment.bucket}}, số ngày quá hạn: {{trigger.installment.overdueDays}}). Vui lòng mở Ludy eSign để kiểm tra sao kê và xác nhận hoặc nhắc thanh toán thủ công. Không tự động gửi email hay tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_probation_ending_review',
+    titleVi: 'Thử việc sắp hết hạn (60 ngày) -> Tóm tắt & tạo việc đánh giá',
+    titleEn: 'Probation ending soon (60 days) -> Summary & review task',
+    descriptionVi:
+      'Quét nhân sự sắp hết hạn thử việc (Điều 25 BLLĐ 2019), tóm tắt không chứa lương/PII (có mẫu dự phòng khi tắt AI), tạo việc đánh giá và gửi thông báo chỉ kèm liên kết. Quyết định chính thức do quản lý thực hiện trong Ludy.',
+    descriptionEn:
+      'Scan employees approaching probation end (Labor Code 2019 Art. 25), create a zero-PII/zero-salary summary with deterministic Vietnamese fallback when AI is off, open a review task, and send a link-only notice. Humans decide in Ludy.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.probation.ending_soon',
+    triggerConfig: { horizonDays: 60 },
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'probation.daysLeft', op: 'lte', value: 60 }],
+    },
+    requiredModules: ['hr'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_probation',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch đánh giá thử việc theo Điều 25 BLLĐ 2019 dựa trên mốc ngày còn lại. Tuyệt đối không nêu mã nhân viên, tên, lương, CCCD, BHXH hoặc tự quyết định.',
+          fallbackText:
+            'Nhắc lịch đánh giá thử việc (Điều 25 BLLĐ 2019): có hồ sơ đến hạn ngày {{trigger.probation.dueDate}} (mốc {{trigger.probation.daysLeftBucket}}). Vui lòng mở Ludy Nhân sự để thực hiện đánh giá và quyết định.',
+        },
+      },
+      {
+        id: 'create_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đánh giá thử việc (mốc {{trigger.probation.daysLeftBucket}})',
+          description:
+            '{{steps.summarize_probation.summary}}\nMở Ludy Nhân sự (chỉ quản lý có quyền xem hồ sơ) để thực hiện đánh giá thử việc (hr.probation.decide). Hệ thống không tự động duyệt hoặc chấm dứt.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_hr',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_contract_expiring_renewal',
+    titleVi: 'Hợp đồng sắp hết hạn (30 ngày) -> Tóm tắt & tạo việc gia hạn',
+    titleEn: 'Fixed-term contract expiring soon (30 days) -> Summary & renewal task',
+    descriptionVi:
+      'Quét hợp đồng xác định thời hạn sắp hết hạn (thông báo trước 30 ngày & trần 2 lần theo Điều 20(2) BLLĐ 2019), tóm tắt không chứa lương/PII (có mẫu dự phòng khi tắt AI), tạo việc rà soát và gửi thông báo chỉ kèm liên kết. Gia hạn do quản lý thực hiện trong Ludy.',
+    descriptionEn:
+      'Scan fixed-term contracts approaching expiry (30-day notice & Art. 20(2) 2-term cap), create a zero-PII/zero-salary summary with deterministic Vietnamese fallback when AI is off, open a renewal task, and send a link-only notice. Humans renew in Ludy.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.contract.expiring_soon',
+    triggerConfig: { horizonDays: 30 },
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'contract.daysLeft', op: 'lte', value: 30 }],
+    },
+    requiredModules: ['hr'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_renewal',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn bằng tiếng Việt nhắc lịch rà soát gia hạn hợp đồng lao động theo Điều 20(2) BLLĐ 2019 dựa trên mốc ngày còn lại và thứ tự hợp đồng. Tuyệt đối không nêu mã nhân viên, tên, lương, CCCD, BHXH hoặc tự gia hạn.',
+          fallbackText:
+            'Nhắc lịch gia hạn hợp đồng lao động (Điều 20(2) BLLĐ 2019): có hợp đồng đến hạn ngày {{trigger.contract.dueDate}} (mốc {{trigger.contract.daysLeftBucket}}, lần HĐ thứ {{trigger.contract.fixedTermSequence}}). Vui lòng mở Ludy Nhân sự để kiểm tra trần 2 lần và gia hạn.',
+        },
+      },
+      {
+        id: 'create_renewal_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát gia hạn HĐLĐ (mốc {{trigger.contract.daysLeftBucket}})',
+          description:
+            '{{steps.summarize_renewal.summary}}\nMở Ludy Nhân sự (chỉ quản lý có quyền xem hồ sơ) để thực hiện gia hạn hợp đồng (hr.contract.renew). Hệ thống không tự động gia hạn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_hr',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'expense_budget_threshold_alert',
+    titleVi: 'Ngân sách chi phí chạm 80%/100% -> Cảnh báo chủ doanh nghiệp',
+    titleEn: 'Expense budget 80%/100% -> Owner threshold alert',
+    descriptionVi:
+      'Định kỳ kiểm tra nhóm chi phí vượt ngưỡng cảnh báo (mặc định 80%) hoặc 100% ngân sách tháng. Ly tóm tắt số liệu tổng hợp (không có tên đối tác/MST) kèm bản dự phòng khi tắt AI và gửi thông báo cho chủ doanh nghiệp.',
+    descriptionEn:
+      'Periodically checks operating expense categories crossing the warning threshold (default 80%) or 100% monthly cap. Ly writes a hedged aggregate-only alert (no party names or tax codes) with deterministic fallback and notifies owners.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.expense_budget.threshold_crossed',
+    triggerConfig: { minThreshold: 'warning' },
+    // finance.flow.budget_alerts already filters by per-category warningPct (50..99) and minThreshold;
+    // keep conditions empty so custom warningPct < 80% is never skipped as CONDITIONS_NOT_MET.
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: () => [
+      {
+        id: 'summarize_budget_alert',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          purpose: 'finance.budget_alert',
+          instruction: 'Viết cảnh báo ngắn có rào đón về nhóm chi phí tiệm cận hoặc vượt ngân sách tháng.',
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_approval_waiting_notify',
+    titleVi: 'Đơn nhân sự chờ duyệt -> Nhắc nội bộ & tạo việc kiểm tra',
+    titleEn: 'HR request awaiting approval -> Internal nudge & review task',
+    descriptionVi:
+      'Khi có đơn nhân sự mới chờ duyệt (nghỉ phép, tăng ca, giải trình công, công tác, tạm ứng, chi phí, hoa hồng hoặc ngân sách lương), tạo đầu việc nhắc rà soát nội bộ và gửi thông báo chỉ kèm liên kết (không chứa tên, lương, email, CCCD, lý do hay mã hồ sơ; không gọi AI).',
+    descriptionEn:
+      'When an HR request awaits approval (leave, overtime, attendance correction, business trip, salary advance, staff expense, commission, or payroll budget), create a content-free internal review task and send a link-only notice (zero names, salary, email, ID, reason, or UUIDs; zero AI calls).',
+    category: 'operations_hr',
+    triggerType: 'event',
+    triggerEvent: 'hr.approval.waiting',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Kiểm tra đơn nhân sự đang chờ duyệt',
+          description:
+            'Có yêu cầu nhân sự mới đang chờ xem xét. Mở Ludy Nhân sự (Hàng chờ duyệt) để kiểm tra và phê duyệt. Thông báo này không chứa thông tin cá nhân hay số tiền lương.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_approvers',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_payslip_published_close_tasks',
+    titleVi: 'Phát hành phiếu lương -> Tạo checklist BHXH & thuế TNCN',
+    titleEn: 'Payslips published -> Monthly BHXH & PIT close checklist',
+    descriptionVi:
+      'Sau khi phát hành phiếu lương, tự động tạo việc checklist chốt sau kỳ lương (đối soát BHXH/BHYT/BHTN, thuế TNCN và lưu trữ chứng từ) kèm thông báo chỉ kèm liên kết. Không chứa số tiền lương hay thông tin nhân viên và không gọi AI.',
+    descriptionEn:
+      'After payslips are published, automatically create a post-payroll close checklist task (BHXH/BHYT/BHTN reconciliation, PIT filing check, and archival) with a link-only notice. Contains zero salary or employee PII and makes zero AI calls.',
+    category: 'operations_hr',
+    triggerType: 'event',
+    triggerEvent: 'hr.payslip.published',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_close_checklist',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Checklist sau kỳ lương: BHXH & thuế TNCN',
+          description:
+            'Phiếu lương đã được phát hành. Vui lòng hoàn tất các bước sau kỳ lương trong Ludy Nhân sự / Kế toán:\n- Đối soát danh sách trích nộp BHXH, BHYT, BHTN và kinh phí công đoàn\n- Kiểm tra tờ khai và lịch nộp thuế TNCN theo kỳ\n- Đối chiếu chi trả ngân hàng và lưu trữ chứng từ kỳ lương\nThông báo này không chứa số tiền lương hay dữ liệu cá nhân.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'recurring_expense_due_voucher_draft',
+    titleVi: 'Chi phí định kỳ đến hạn -> Tạo đề xuất phiếu chi nháp',
+    titleEn: 'Recurring expense due -> Queue draft voucher proposal',
+    descriptionVi:
+      'Định kỳ quét các mẫu chi phí cố định đến hạn trong tháng chưa có chứng từ nháp và đưa đề xuất phiếu chi/báo Nợ vào Hộp duyệt (R3/MFA). Không bao giờ tự động ghi sổ.',
+    descriptionEn:
+      'Periodically scans due recurring fixed-expense templates without an active draft and queues proposal-only cash/bank payment vouchers for human R3/MFA approval. Never auto-posts.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.recurring_expense.due',
+    triggerConfig: { leadDays: 0 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: false,
+    buildSteps: () => [
+      {
+        id: 'propose_recurring_voucher',
+        kind: 'action',
+        actionType: 'finance.voucher.record',
+        config: {
+          title: 'Đề xuất phiếu chi định kỳ ({{trigger.recurring.month}})',
+          payload: {
+            templateId: '{{trigger.recurring.templateId}}',
+            month: '{{trigger.recurring.month}}',
+            type: '{{trigger.recurring.voucherType}}',
+            date: '{{trigger.recurring.voucherDate}}',
+            cashAccount: '{{trigger.recurring.cashAccount}}',
+            partyId: '{{trigger.recurring.partyId}}',
+            description: '{{trigger.recurring.description}}',
+            legalEntityId: '{{trigger.recurring.legalEntityId}}',
+            lines: [
+              {
+                account: '{{trigger.recurring.expenseAccount}}',
+                amount: '{{trigger.recurring.amount}}',
+              },
+            ],
+          },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'bank_import_triage_review',
+    titleVi: 'Nhập sao kê ngân hàng -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Bank statement imported -> Summary & review task',
+    descriptionVi:
+      'Khi sao kê ngân hàng vừa nhập có dòng cần xem, tạo ngay công việc rà soát nội bộ (R1) kèm bản tóm tắt số lượng tổng hợp và cờ trạng thái (có mẫu dự phòng khi tắt AI). Không chứa số tài khoản thô và không tự động ghi sổ.',
+    descriptionEn:
+      'When an imported bank statement has lines requiring attention, creates an R1 internal review task with an optional metered flows.summarize brief using aggregate counts and flags only (deterministic fallback when AI is off). Zero raw account numbers and zero auto-posting.',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'finance.bank.imported',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bank_import',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn số lượng dòng sao kê ngân hàng cần rà soát dựa trên số liệu tổng hợp và cờ trạng thái. Tuyệt đối không nêu số tài khoản, mã ngân hàng, thông tin mật hoặc tự động hạch toán.',
+          fallbackText:
+            'Sao kê ngân hàng vừa nhập có {{trigger.bankImport.totalLines}} dòng ({{trigger.bankImport.ambiguousCount}} dòng cần rà soát, {{trigger.bankImport.conflictCount}} dòng xung đột tham chiếu). Vui lòng mở Ludy Tài chính để kiểm tra và duyệt hạch toán thủ công.',
+        },
+      },
+      {
+        id: 'create_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát sao kê ngân hàng vừa nhập ({{trigger.bankImport.ambiguousCount}} dòng cần xem)',
+          description:
+            '{{steps.summarize_bank_import.summary}}\nMở Ludy Tài chính để đối chiếu và tự tay xác nhận hạch toán. Luồng không tự động ghi sổ hoặc gửi tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'portal_list_reconcile_review',
+    titleVi: 'Ghi nhận bảng kê cổng thuế -> Tóm tắt & tạo việc đối chiếu',
+    titleEn: 'GDT portal list recorded -> Summary & reconciliation task',
+    descriptionVi:
+      'Kích hoạt sau khi người dùng hoàn tất bước nhập bảng kê từ cổng thuế (giữ nguyên ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA). Tạo công việc đối chiếu nội bộ (R1) kèm bản tóm tắt số liệu tổng hợp có mẫu dự phòng khi tắt AI.',
+    descriptionEn:
+      'Triggers after human-assisted GDT portal list import, keeping ADR-0036 O3 intact with zero stored portal passwords or CAPTCHA handling. Creates an R1 internal reconciliation review task with an optional metered flows.summarize brief using aggregate counts and flags only (deterministic fallback when AI is off). Zero auto-posting.',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'finance.portal_list.recorded',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_portal_list',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn bảng kê hóa đơn cổng thuế vừa nhập thủ công dựa trên số lượng tổng hợp và cờ trạng thái. Tuyệt đối không nêu mã số thuế, thông tin đăng nhập cổng thuế, dữ liệu mật hoặc tự động hạch toán.',
+          fallbackText:
+            'Bảng kê cổng thuế kỳ {{trigger.portalList.period}} (trạng thái: {{trigger.portalList.status}}): {{trigger.portalList.rowCount}} hóa đơn, {{trigger.portalList.skippedCount}} bỏ qua, {{trigger.portalList.ownSalesCount}} dòng khác chiều đã bỏ qua, {{trigger.portalList.otherBuyerCount}} khác người mua. Mở Ludy Tài chính để kiểm tra và đối chiếu.',
+        },
+      },
+      {
+        id: 'create_reconcile_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Đối chiếu bảng kê cổng thuế kỳ {{trigger.portalList.period}}',
+          description:
+            '{{steps.summarize_portal_list.summary}}\nBảng kê được nhập sau bước hỗ trợ của người dùng (ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA). Luồng không tự động ghi sổ hoặc gửi tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
     ],

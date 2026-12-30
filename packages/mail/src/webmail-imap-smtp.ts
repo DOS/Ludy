@@ -422,25 +422,161 @@ async function readSmtpResponse(reader: LineSocketReader): Promise<{ code: numbe
   throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'SMTP response exceeded max line count');
 }
 
-function classifyImapFolder(flags: string, name: string): { kind: WebmailFolderKind; sortOrder: number } {
-  const lowerFlags = flags.toLowerCase();
-  const lowerName = name.trim().toLowerCase();
-  if (lowerName === 'inbox') return { kind: 'inbox', sortOrder: 10 };
-  if (lowerFlags.includes('\\sent') || lowerName === 'sent' || lowerName === 'sent items') return { kind: 'sent', sortOrder: 20 };
-  if (lowerFlags.includes('\\drafts') || lowerName === 'drafts') return { kind: 'drafts', sortOrder: 30 };
-  if (lowerFlags.includes('\\archive') || lowerName === 'archive') return { kind: 'archive', sortOrder: 40 };
-  if (lowerFlags.includes('\\junk') || lowerName === 'spam' || lowerName === 'junk') return { kind: 'spam', sortOrder: 50 };
-  if (lowerFlags.includes('\\trash') || lowerName === 'trash' || lowerName === 'deleted items') return { kind: 'trash', sortOrder: 60 };
-  return { kind: 'custom', sortOrder: 100 };
+type ImapSystemFolderKind = Exclude<WebmailFolderKind, 'inbox' | 'custom'>;
+
+const IMAP_KIND_SORT_ORDER: Record<ImapSystemFolderKind, number> = {
+  sent: 20,
+  drafts: 30,
+  archive: 40,
+  spam: 50,
+  trash: 60,
+};
+
+// RFC 6154 special-use attributes. They win over the folder's name.
+const IMAP_SPECIAL_USE_KINDS: ReadonlyMap<string, ImapSystemFolderKind> = new Map([
+  ['\\sent', 'sent'],
+  ['\\drafts', 'drafts'],
+  ['\\archive', 'archive'],
+  ['\\junk', 'spam'],
+  ['\\trash', 'trash'],
+]);
+
+// Names servers and mail programs give their system folders when they send no special-use attribute:
+// lowercase, NFC, English and Vietnamese (both spellings of "xóa").
+const IMAP_SYSTEM_FOLDER_NAMES: ReadonlyMap<string, ImapSystemFolderKind> = new Map(
+  (
+    [
+      ['sent', ['sent', 'sent items', 'sent messages', 'sent mail', 'đã gửi', 'thư đã gửi', 'mục đã gửi']],
+      ['drafts', ['drafts', 'draft', 'nháp', 'thư nháp', 'bản nháp']],
+      ['archive', ['archive', 'archives', 'lưu trữ']],
+      ['spam', ['spam', 'junk', 'junk e-mail', 'junk email', 'junk mail', 'bulk mail', 'thư rác']],
+      [
+        'trash',
+        [
+          'trash',
+          'deleted items',
+          'deleted messages',
+          'thùng rác',
+          'đã xóa',
+          'đã xoá',
+          'thư đã xóa',
+          'thư đã xoá',
+          'mục đã xóa',
+          'mục đã xoá',
+        ],
+      ],
+    ] satisfies Array<[ImapSystemFolderKind, string[]]>
+  ).flatMap(([kind, names]) => names.map((name) => [name.normalize('NFC'), kind] as const)),
+);
+
+// The plain names most servers use themselves; the others are mostly folders a mail program added next to them.
+const IMAP_USUAL_FOLDER_NAMES: ReadonlySet<string> = new Set([
+  'sent',
+  'sent items',
+  'drafts',
+  'archive',
+  'spam',
+  'junk',
+  'trash',
+  'deleted items',
+]);
+
+/** How sure a match is, lowest first: 0 special-use flag, 1 usual top-level name, 2 usual name under INBOX, 3 other. */
+type ImapFolderMatch = { kind: WebmailFolderKind; rank: 0 | 1 | 2 | 3 };
+
+/**
+ * Decodes an IMAP folder name from modified UTF-7 (RFC 3501 section 5.1.3), for display and name matching only:
+ * commands must keep the name exactly as the server gave it. A name that does not decode to clean text (invalid
+ * base64, control or bidirectional characters, lone surrogates) is returned unchanged.
+ */
+export function decodeImapFolderName(wireName: string): string {
+  let valid = true;
+  const decoded = wireName.replace(/&([A-Za-z0-9+,]*)-/g, (_run, encoded: string) => {
+    if (encoded === '') return '&';
+    const bytes = Buffer.from(encoded.replace(/,/g, '/'), 'base64');
+    if (bytes.length === 0 || bytes.length % 2 !== 0) {
+      valid = false;
+      return '';
+    }
+    return bytes.swap16().toString('utf16le');
+  });
+  return valid && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u.test(decoded) ? decoded : wireName;
 }
 
-function parseImapListLine(line: string): { flags: string; name: string } | null {
-  const match = /^\* LIST \(([^)]*)\) (?:"(?:\\.|[^"])*"|NIL) (?:"((?:\\.|[^"])*)"|(\S+))$/i.exec(line);
+function classifyImapFolder(
+  flags: ReadonlySet<string>,
+  name: string,
+  delimiter: string | null,
+): ImapFolderMatch {
+  const fullName = name.trim().normalize('NFC').toLowerCase();
+  if (fullName === 'inbox') return { kind: 'inbox', rank: 0 };
+  for (const flag of flags) {
+    const kind = IMAP_SPECIAL_USE_KINDS.get(flag);
+    if (kind) return { kind, rank: 0 };
+  }
+  // Many hosts keep every folder under the inbox ("INBOX.Sent"). Only a direct child counts as a system folder.
+  const inboxPrefix = delimiter ? `inbox${delimiter.toLowerCase()}` : null;
+  const underInbox = inboxPrefix !== null && fullName.startsWith(inboxPrefix);
+  const ownName = underInbox ? fullName.slice(inboxPrefix.length) : fullName;
+  const kind = IMAP_SYSTEM_FOLDER_NAMES.get(ownName) ?? 'custom';
+  if (!IMAP_USUAL_FOLDER_NAMES.has(ownName)) return { kind, rank: 3 };
+  return { kind, rank: underInbox ? 2 : 1 };
+}
+
+function parseImapListLine(line: string): { flags: Set<string>; delimiter: string | null; name: string } | null {
+  // The server is untrusted: the two branches of the quoted name must not overlap, or backtracking is exponential.
+  const match = /^\* LIST \(([^)]*)\) (?:"(\\?.)?"|NIL) (?:"((?:\\.|[^"\\])*)"|([^\s"]\S*))$/i.exec(line);
   if (!match) return null;
-  const flags = match[1] ?? '';
-  const rawName = match[2] !== undefined ? match[2].replace(/\\(["\\])/g, '$1') : (match[3] ?? '');
-  if (!rawName) return null;
-  return { flags, name: rawName };
+  const unquote = (value: string) => value.replace(/\\(["\\])/g, '$1');
+  const name = match[3] !== undefined ? unquote(match[3]) : (match[4] ?? '');
+  if (!name) return null;
+  return {
+    flags: new Set((match[1] ?? '').toLowerCase().split(/\s+/).filter(Boolean)),
+    delimiter: match[2] ? unquote(match[2]) : null,
+    name,
+  };
+}
+
+/**
+ * Turns LIST answers into folders, surest match of each kind first. The sync worker reads only the first few
+ * system folders, so a second "sent" or "spam" folder is sorted after every kind's first one, never before.
+ */
+function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSummary[] {
+  const found: Array<ImapFolderMatch & { wireName: string; name: string }> = [];
+  for (const line of listLines) {
+    if (found.length >= MAX_LIST_FOLDERS) break;
+    const parsed = parseImapListLine(line);
+    if (!parsed || parsed.flags.has('\\noselect') || parsed.flags.has('\\nonexistent')) continue;
+    const name = decodeImapFolderName(parsed.name);
+    found.push({ wireName: parsed.name, name, ...classifyImapFolder(parsed.flags, name, parsed.delimiter) });
+  }
+
+  const firstOfKind = new Map<WebmailFolderKind, (typeof found)[number]>();
+  for (const folder of found) {
+    const first = firstOfKind.get(folder.kind);
+    if (!first || folder.rank < first.rank) firstOfKind.set(folder.kind, folder);
+  }
+
+  let customSort = 100;
+  return found
+    .map((folder) => {
+      let sortOrder: number;
+      if (folder.kind === 'custom') sortOrder = customSort++;
+      else if (folder.kind === 'inbox') sortOrder = 10;
+      else {
+        const base = IMAP_KIND_SORT_ORDER[folder.kind];
+        // Duplicates come after every first folder (10 to 60) and before custom folders (100 and up), sure ones first.
+        const duplicateBase = folder.rank <= 1 ? 60 : 70;
+        sortOrder = firstOfKind.get(folder.kind) === folder ? base : duplicateBase + base / 10;
+      }
+      return {
+        providerFolderId: folder.wireName.slice(0, 256),
+        name: folder.name.slice(0, 200),
+        kind: folder.kind,
+        sortOrder,
+      };
+    })
+    .sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
 function dotStuffSmtpBody(rawRfc822: string): string {
@@ -558,28 +694,32 @@ export class LudyMailImapSmtpConnector {
         throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
       }
       reader.setOperationTimeout(this.timeoutMs);
-      socket.write('A002 LIST "" "*"\r\n');
-      const list = await readImapTagged(reader, 'A002');
-      if (list.status !== 'OK') {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP LIST command failed');
-      }
-      socket.write('A003 LOGOUT\r\n');
+      socket.write('A002 CAPABILITY\r\n');
+      const capability = await readImapTagged(reader, 'A002');
+      const supportsSpecialUse = capability.untagged.some(
+        (line) => /^\* CAPABILITY /i.test(line) && line.toUpperCase().split(/\s+/).includes('SPECIAL-USE'),
+      );
 
-      const folders: WebmailFolderSummary[] = [];
-      let customSort = 100;
-      for (const line of list.untagged) {
-        if (folders.length >= MAX_LIST_FOLDERS) break;
-        const parsed = parseImapListLine(line);
-        if (!parsed || parsed.flags.toLowerCase().includes('\\noselect')) continue;
-        const cls = classifyImapFolder(parsed.flags, parsed.name);
-        folders.push({
-          providerFolderId: parsed.name.slice(0, 256),
-          name: parsed.name.slice(0, 200),
-          kind: cls.kind,
-          sortOrder: cls.kind === 'custom' ? customSort++ : cls.sortOrder,
-        });
+      // RFC 6154: a server may send special-use attributes only when asked. Fall back to the plain LIST when it refuses.
+      let listLines: string[] | null = null;
+      if (supportsSpecialUse) {
+        reader.setOperationTimeout(this.timeoutMs);
+        socket.write('A003 LIST "" "*" RETURN (SPECIAL-USE)\r\n');
+        const extended = await readImapTagged(reader, 'A003');
+        if (extended.status === 'OK') listLines = extended.untagged;
       }
-      return folders.sort((a, b) => a.sortOrder - b.sortOrder);
+      if (listLines === null) {
+        reader.setOperationTimeout(this.timeoutMs);
+        socket.write('A004 LIST "" "*"\r\n');
+        const list = await readImapTagged(reader, 'A004');
+        if (list.status !== 'OK') {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP LIST command failed');
+        }
+        listLines = list.untagged;
+      }
+      socket.write('A005 LOGOUT\r\n');
+
+      return buildImapFolderSummaries(listLines);
     } finally {
       reader.dispose();
       socket.destroy();

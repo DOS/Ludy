@@ -21,6 +21,7 @@ import {
   MailThreadList,
   MailThreadReader,
   MailWorkspace,
+  differentReplyTo,
   formatAttachmentSize,
   formatMailAddress,
   formatMailTimestamp,
@@ -1599,6 +1600,102 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     });
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-to-khach@partner.example"]')).not.toBeNull();
     expect(draftSkipContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+
+    // 5b. An email with a Reply-To is answered there, and the open email says so before anything is sent (#13785).
+    await domHarness.teardownScopedDom();
+    const { container: replyToContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={{
+          ...SAMPLE_THREAD_DETAIL,
+          messages: [
+            {
+              ...SAMPLE_MESSAGE_HTML,
+              from: { address: 'noreply@forms.example', name: 'Website' },
+              replyTo: [{ address: 'lan@customer.example', name: 'Lan' }],
+            },
+          ],
+        }}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    expect(replyToContainer.querySelector('[data-testid="mail-message-reply-to-msg-1"]')?.textContent).toContain(
+      'Lan <lan@customer.example>',
+    );
+    await act(async () => {
+      clickNode(replyToContainer.querySelector('button[data-testid="mail-reader-reply-all-btn"]')!);
+    });
+    expect(replyToContainer.querySelector('[data-testid="mail-chip-to-lan@customer.example"]')).not.toBeNull();
+    expect(replyToContainer.querySelector('[data-testid="mail-chip-to-noreply@forms.example"]')).toBeNull();
+    expect(replyToContainer.querySelector('[data-testid="mail-chip-cc-ketoan@company.test"]')).not.toBeNull();
+    // Shown only when it is where the answer really goes.
+    const seen = (from: string, to: string, replyTo: string, direction: 'inbound' | 'outbound' = 'inbound') =>
+      differentReplyTo(
+        { direction, from: { address: from }, to: [{ address: to }], replyTo: [{ address: replyTo }] },
+        'an@company.test',
+      ).map((a) => a.address);
+    expect(seen('a@x.test', 'an@company.test', 'A@x.test')).toEqual([]);
+    expect(seen('a@x.test', 'an@company.test', 'an@company.test')).toEqual([]);
+    expect(seen('an@company.test', 'buyer@x.test', 'support@company.test', 'outbound')).toEqual([]);
+    expect(seen('an@company.test', 'an@company.test', 'lan@x.test')).toEqual(['lan@x.test']);
+
+    // Older messages show a neutral Reply-To label; only the latest non-draft says where Reply sends.
+    await domHarness.teardownScopedDom();
+    const { container: multiReplyContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        activeThreadDetail={{
+          ...SAMPLE_THREAD_DETAIL,
+          messages: [
+            {
+              ...SAMPLE_MESSAGE_HTML,
+              id: 'msg-old',
+              from: { address: 'noreply@forms.example', name: 'Website' },
+              replyTo: [{ address: 'old@customer.example', name: 'Old' }],
+            },
+            {
+              ...SAMPLE_MESSAGE_HTML,
+              id: 'msg-new',
+              from: { address: 'noreply@forms.example', name: 'Website' },
+              replyTo: [{ address: 'new@customer.example', name: 'New' }],
+            },
+          ],
+        }}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      clickNode(multiReplyContainer.querySelector('button[data-testid="mail-message-toggle-msg-old"]')!);
+    });
+    expect(multiReplyContainer.querySelector('[data-testid="mail-message-reply-to-msg-old"]')?.textContent).toBe(
+      'Reply-To: Old <old@customer.example>',
+    );
+    expect(multiReplyContainer.querySelector('[data-testid="mail-message-reply-to-msg-new"]')?.textContent).toContain(
+      'Trả lời sẽ gửi đến: New <new@customer.example>',
+    );
+
+    // Reply waits until thread messages load so it never falls back to summary participants without Reply-To.
+    await domHarness.teardownScopedDom();
+    const onLoadingReplyDraft = vi.fn();
+    const { container: loadingReplyContainer } = await mountNode(
+      <MailWorkspace
+        mailboxes={SAMPLE_MAILBOXES}
+        folders={SAMPLE_FOLDERS}
+        threads={SAMPLE_THREADS}
+        selectedThreadId="th-1"
+        activeThreadDetail={null}
+        onComposerDraftChange={onLoadingReplyDraft}
+        onSendEmail={vi.fn()}
+      />,
+    );
+    await act(async () => {
+      clickNode(loadingReplyContainer.querySelector('button[data-testid="mail-reader-reply-btn"]')!);
+    });
+    expect(onLoadingReplyDraft).not.toHaveBeenCalled();
 
     // 6. Switching viewed thread keeps in-progress MailComposer edits intact for the same composer session (#13569).
     await domHarness.teardownScopedDom();

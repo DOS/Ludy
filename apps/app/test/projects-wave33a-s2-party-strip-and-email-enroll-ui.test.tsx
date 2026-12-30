@@ -127,7 +127,12 @@ vi.mock('../src/components/notes-panel.tsx', () => ({
   RecordNotesPanel: () => null,
   notesInstalled: () => false,
 }));
-vi.mock('../src/components/party-edit.tsx', () => ({ EditParty: () => null }));
+vi.mock('../src/components/party-edit.tsx', () => ({
+  DuplicateHints: () => null,
+  EditParty: () => null,
+  MergeParty: () => null,
+  PartyDuplicates: () => null,
+}));
 vi.mock('../src/components/conversation-tasks.tsx', () => ({ ConversationTasks: () => null }));
 vi.mock('../src/components/roadmap-signal-modal.tsx', () => ({ RoadmapSignalModal: () => null }));
 vi.mock('../src/components/conversation-erase.tsx', () => ({ PersonalDataSection: () => null }));

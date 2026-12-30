@@ -1,0 +1,325 @@
+name: mobile-eas-build
+
+# Ludy Mobile (@ludy/mobile) manual Expo EAS Cloud build workflow (#13826, docs/mobile/testflight-play-runbook.md):
+# - Triggered strictly by hand (`workflow_dispatch`). No push or pull_request triggers and no store auto-submit.
+# - `mode=validate` (default) is completely secret-free: checks inputs, runs @ludy/mobile typecheck and unit tests,
+#   and validates apps/mobile/eas.json and apps/mobile/app.config.ts. Works on any branch.
+# - `mode=build` runs the same validation first, then runs `eas-build` inside a protected GitHub Environment:
+#   - `profile=preview`: restricted to `refs/heads/dev` or `refs/heads/main`, environment `mobile-preview`.
+#   - `profile=production`: restricted to `refs/heads/main`, environment `mobile-release`.
+#   Each environment holds owner-supplied `EXPO_TOKEN`, `EXPO_PUBLIC_EAS_PROJECT_ID`, and optional
+#   `EXPO_PUBLIC_EAS_UPDATES_URL` with required reviewers and matching deployment branch policies.
+# - `EXPO_PUBLIC_EAS_PROJECT_ID` and `EXPO_PUBLIC_EAS_UPDATES_URL` must also be set in the matching Expo EAS
+#   Environment so the remote EAS builder preserves `extra.eas.projectId` and `updates.url` (never put `EXPO_TOKEN` there).
+# - Never stores tokens, certificates, keys, or project IDs in this repository, and never calls `eas submit` or `--auto-submit`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Execution mode (validate runs secret-free checks; build queues an Expo EAS Cloud build)
+        type: choice
+        options: [validate, build]
+        default: validate
+      platform:
+        description: Target mobile platform (android, ios, or all)
+        type: choice
+        options: [android, ios, all]
+        default: all
+      profile:
+        description: EAS build profile (preview on dev/main, production on main only)
+        type: choice
+        options: [preview, production]
+        default: preview
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-eas-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate mobile app and EAS config (no secrets)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate workflow inputs and branch guard
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != 'workflow_dispatch' ]; then
+            echo "::error::mobile-eas-build runs only via workflow_dispatch (got $EVENT)"
+            exit 1
+          fi
+          case "$INPUT_MODE" in
+            validate|build) ;;
+            *)
+              echo "::error::unsupported mode '$INPUT_MODE' (expected validate or build)"
+              exit 1
+              ;;
+          esac
+          case "$INPUT_PLATFORM" in
+            android|ios|all) ;;
+            *)
+              echo "::error::unsupported platform '$INPUT_PLATFORM' (expected android, ios, or all)"
+              exit 1
+              ;;
+          esac
+          case "$INPUT_PROFILE" in
+            preview|production) ;;
+            *)
+              echo "::error::unsupported profile '$INPUT_PROFILE' (expected preview or production)"
+              exit 1
+              ;;
+          esac
+          if [ "$INPUT_MODE" = 'build' ]; then
+            if [ "$INPUT_PROFILE" = 'production' ] && [ "$REF" != 'refs/heads/main' ]; then
+              echo "::error::production EAS builds run only from refs/heads/main (got $REF)"
+              exit 1
+            fi
+            if [ "$INPUT_PROFILE" = 'preview' ] && [ "$REF" != 'refs/heads/dev' ] && [ "$REF" != 'refs/heads/main' ]; then
+              echo "::error::preview EAS builds run only from refs/heads/dev or refs/heads/main (got $REF)"
+              exit 1
+            fi
+          fi
+          echo "Validated inputs: mode=$INPUT_MODE platform=$INPUT_PLATFORM profile=$INPUT_PROFILE ref=$REF"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.34.7 --no-fund --no-audit
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter "@ludy/mobile..." --filter "ludy-monorepo"
+
+      - name: Typecheck
+        run: pnpm --filter "@ludy/mobile" typecheck
+
+      - name: Unit tests
+        run: pnpm exec vitest run --project unit apps/mobile
+
+      - name: Sanity-check eas.json and app.config.ts
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { pathToFileURL } from "node:url";
+
+            const pkg = JSON.parse(fs.readFileSync("apps/mobile/package.json", "utf8"));
+            const rawEas = fs.readFileSync("apps/mobile/eas.json", "utf8");
+            const eas = JSON.parse(rawEas);
+
+            if (eas.cli?.appVersionSource !== "local" || !eas.cli?.version) {
+              throw new Error("eas.json cli.appVersionSource must be local and cli.version must be set");
+            }
+            for (const profile of ["development", "preview", "production"]) {
+              const cfg = eas.build?.[profile];
+              if (!cfg) throw new Error("Missing eas.json build profile: " + profile);
+              if (cfg.channel !== profile) throw new Error("eas.json channel mismatch for " + profile);
+              if (cfg.autoIncrement !== false) throw new Error("eas.json autoIncrement must be false for " + profile);
+            }
+            if (eas.build.development.distribution !== "internal") throw new Error("development distribution must be internal");
+            if (eas.build.development.env?.EXPO_PUBLIC_LUDY_CUSTOM_SERVER !== "1") throw new Error("development EXPO_PUBLIC_LUDY_CUSTOM_SERVER mismatch");
+            if (eas.build.preview.distribution !== "internal") throw new Error("preview distribution must be internal");
+            if (eas.build.production.distribution !== "store") throw new Error("production distribution must be store");
+            if (eas.build.production.android?.buildType !== "app-bundle") throw new Error("production android.buildType must be app-bundle");
+            if (eas.build.preview.env?.EXPO_PUBLIC_LUDY_URL !== "https://api.ludy.vn") throw new Error("preview EXPO_PUBLIC_LUDY_URL mismatch");
+            if (eas.build.preview.env?.EXPO_PUBLIC_LUDY_APP_URL !== "https://app.ludy.vn") throw new Error("preview EXPO_PUBLIC_LUDY_APP_URL mismatch");
+            if (eas.build.production.env?.EXPO_PUBLIC_LUDY_URL !== "https://api.ludy.vn") throw new Error("production EXPO_PUBLIC_LUDY_URL mismatch");
+            if (eas.build.production.env?.EXPO_PUBLIC_LUDY_APP_URL !== "https://app.ludy.vn") throw new Error("production EXPO_PUBLIC_LUDY_APP_URL mismatch");
+            if (!eas.submit?.production || Object.keys(eas.submit.production).length !== 0) {
+              throw new Error("eas.json submit.production must remain an empty object");
+            }
+            if (/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(rawEas)) {
+              throw new Error("eas.json must not contain a UUID or projectId");
+            }
+            const lowerEas = rawEas.toLowerCase();
+            for (const word of ["secret", "password", "apikey", "api_key", "token", "privatekey", "appleid", "ascappid"]) {
+              if (lowerEas.includes(word)) throw new Error("eas.json must not contain secret-like field: " + word);
+            }
+
+            const mod = await import(pathToFileURL("apps/mobile/app.config.ts").href);
+            const cfg = mod.default;
+            if (cfg.scheme !== "vn.ludy.app") throw new Error("app.config.ts scheme mismatch: " + cfg.scheme);
+            if (cfg.ios?.bundleIdentifier !== "vn.ludy.app") throw new Error("app.config.ts ios.bundleIdentifier mismatch");
+            if (cfg.android?.package !== "vn.ludy.app") throw new Error("app.config.ts android.package mismatch");
+            if (cfg.android?.allowBackup !== false) throw new Error("app.config.ts android.allowBackup must be false");
+            if (cfg.version !== pkg.version) throw new Error("app.config.ts version does not match apps/mobile/package.json");
+            if (cfg.runtimeVersion?.policy !== "appVersion") throw new Error("app.config.ts runtimeVersion.policy must be appVersion");
+            if (cfg.extra !== undefined) throw new Error("app.config.ts extra must be undefined when EXPO_PUBLIC_EAS_PROJECT_ID is unset");
+            const lowerCfg = JSON.stringify(cfg).toLowerCase();
+            for (const word of ["secret", "password", "apikey", "api_key", "token", "privatekey"]) {
+              if (lowerCfg.includes(word)) throw new Error("app.config.ts must not contain secret-like field: " + word);
+            }
+            console.log("Validated apps/mobile/eas.json and app.config.ts (version=" + cfg.version + ", id=vn.ludy.app, scheme=" + cfg.scheme + ")");
+          '
+          {
+            echo "### Ludy Mobile validation passed"
+            echo ""
+            echo "- mode: \`$INPUT_MODE\`"
+            echo "- platform: \`$INPUT_PLATFORM\`"
+            echo "- profile: \`$INPUT_PROFILE\`"
+            echo "- app id / scheme: \`vn.ludy.app\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  eas-build:
+    name: Trigger Expo EAS cloud build
+    needs: validate
+    if: >-
+      inputs.mode == 'build' && (
+        (inputs.profile == 'production' && github.ref == 'refs/heads/main') ||
+        (inputs.profile == 'preview' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: ${{ inputs.profile == 'production' && 'mobile-release' || 'mobile-preview' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate inputs, branch guard, and required EAS secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+          INPUT_PROFILE: ${{ inputs.profile }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_EAS_PROJECT_ID: ${{ secrets.EXPO_PUBLIC_EAS_PROJECT_ID }}
+          EXPO_PUBLIC_EAS_UPDATES_URL: ${{ secrets.EXPO_PUBLIC_EAS_UPDATES_URL }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != 'workflow_dispatch' ] || [ "$INPUT_MODE" != 'build' ]; then
+            echo "::error::eas-build runs only via workflow_dispatch with mode=build"
+            exit 1
+          fi
+          case "$INPUT_PLATFORM" in
+            android|ios|all) ;;
+            *)
+              echo "::error::unsupported platform '$INPUT_PLATFORM'"
+              exit 1
+              ;;
+          esac
+          case "$INPUT_PROFILE" in
+            preview|production) ;;
+            *)
+              echo "::error::unsupported profile '$INPUT_PROFILE'"
+              exit 1
+              ;;
+          esac
+          if [ "$INPUT_PROFILE" = 'production' ] && [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::production EAS builds run only from refs/heads/main (got $REF)"
+            exit 1
+          fi
+          if [ "$INPUT_PROFILE" = 'preview' ] && [ "$REF" != 'refs/heads/dev' ] && [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::preview EAS builds run only from refs/heads/dev or refs/heads/main (got $REF)"
+            exit 1
+          fi
+          token_trimmed="${EXPO_TOKEN:-}"
+          token_trimmed="${token_trimmed//[[:space:]]/}"
+          if [ -z "$token_trimmed" ]; then
+            echo "::error::Missing EXPO_TOKEN secret in the selected mobile GitHub Environment (mobile-preview or mobile-release). See docs/mobile/testflight-play-runbook.md."
+            exit 1
+          fi
+          project_id="${EXPO_PUBLIC_EAS_PROJECT_ID:-}"
+          project_id="${project_id//[[:space:]]/}"
+          if [ -z "$project_id" ]; then
+            echo "::error::Missing EXPO_PUBLIC_EAS_PROJECT_ID secret in the selected mobile GitHub Environment. apps/mobile/eas.json intentionally omits projectId (see docs/mobile/testflight-play-runbook.md)."
+            exit 1
+          fi
+          if ! [[ "$project_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::EXPO_PUBLIC_EAS_PROJECT_ID must be a valid UUID."
+            exit 1
+          fi
+          updates_url_trimmed="${EXPO_PUBLIC_EAS_UPDATES_URL:-}"
+          updates_url_trimmed="${updates_url_trimmed//[[:space:]]/}"
+          if [ -n "$updates_url_trimmed" ]; then
+            node -e '
+              const parsed = new URL(process.env.EXPO_PUBLIC_EAS_UPDATES_URL.trim());
+              if (parsed.protocol !== "https:" || parsed.username !== "" || parsed.password !== "") {
+                throw new Error("EXPO_PUBLIC_EAS_UPDATES_URL must be an https URL without credentials.");
+              }
+            '
+          fi
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.34.7 --no-fund --no-audit
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --filter "@ludy/mobile..." --filter "ludy-monorepo"
+
+      - name: Queue Expo EAS cloud build (no auto-submit)
+        working-directory: apps/mobile
+        env:
+          EXPO_NO_TELEMETRY: '1'
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_EAS_PROJECT_ID: ${{ secrets.EXPO_PUBLIC_EAS_PROJECT_ID }}
+          EXPO_PUBLIC_EAS_UPDATES_URL: ${{ secrets.EXPO_PUBLIC_EAS_UPDATES_URL }}
+          PLATFORM: ${{ inputs.platform }}
+          PROFILE: ${{ inputs.profile }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$PLATFORM" in
+            android|ios|all) ;;
+            *)
+              echo "::error::unsupported platform '$PLATFORM'"
+              exit 1
+              ;;
+          esac
+          case "$PROFILE" in
+            preview|production) ;;
+            *)
+              echo "::error::unsupported profile '$PROFILE'"
+              exit 1
+              ;;
+          esac
+          if [ "$PROFILE" = 'production' ] && [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::production EAS builds run only from refs/heads/main (got $REF)"
+            exit 1
+          fi
+          if [ "$PROFILE" = 'preview' ] && [ "$REF" != 'refs/heads/dev' ] && [ "$REF" != 'refs/heads/main' ]; then
+            echo "::error::preview EAS builds run only from refs/heads/dev or refs/heads/main (got $REF)"
+            exit 1
+          fi
+          npx --yes --package=eas-cli@28.5.0 eas build \
+            --platform "$PLATFORM" \
+            --profile "$PROFILE" \
+            --non-interactive \
+            --no-wait
+          {
+            echo "### Expo EAS cloud build queued"
+            echo ""
+            echo "- ref: \`$REF\`"
+            echo "- commit: \`$SHA\`"
+            echo "- platform: \`$PLATFORM\`"
+            echo "- profile: \`$PROFILE\`"
+            echo "- auto-submit: disabled (manual owner submission only)"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Regression & authorization tests for the full-page "Ứng dụng" catalog inside the unified "Ứng dụng & AI" Hub (#13388):
-// - Role-based authorization: owners/admins see inline Add/Remove org module switches, disabled org modules, and Setup links;
-//   non-admin members/viewers NEVER see org-level add/remove switches, disabled apps, or admin Setup links.
-// - Fail-closed org tenancy: when org.data.slug mismatches URL slug, org switches & rail customization stay hidden.
-// - Search (Vietnamese diacritic-insensitive + English), category filtering, pinned rail strip, and disable confirmation dialog.
-// - VI/EN i18n parity and zero em dashes in appsHubPage & coworker card strings.
+// Regression & authorization tests for the WeCom compact 4-column "Ứng dụng" launcher (#13777, #13388):
+// - Compact launcher grid renders only active apps (no pinned strip, no redundant Open AI coworkers button).
+// - Role-based authorization inside the Manage slide-over drawer: owners/admins see org module switches,
+//   multi-module sub-switches, disabled org modules, and Setup links; members/viewers NEVER see org-level
+//   switches, disabled apps, or admin Setup links (they only see personal rail pin toggles and Reset).
+// - Fail-closed org tenancy: when org.data.slug mismatches URL slug, Manage drawer & rail customization stay hidden.
+// - Search (Vietnamese diacritic-insensitive + English), category filtering, tile pin toggle, and disable confirm dialog.
+// - VI/EN i18n parity and zero em dashes in appsHubPage strings.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -118,6 +120,65 @@ vi.mock('../src/components/confirm-dialog.tsx', () => ({
     ) : null,
 }));
 
+vi.mock('@ludy/ui/components/sheet', async () => {
+  const { createContext, createElement: h, useContext } = await import('react');
+  const SheetContext = createContext<{ open: boolean; onOpenChange?: ((open: boolean) => void) | undefined }>({
+    open: false,
+  });
+  return {
+    Sheet: ({
+      open = false,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (open: boolean) => void;
+      children?: ReactNode;
+    }) => h(SheetContext.Provider, { value: { open, onOpenChange } }, children),
+    SheetContent: ({
+      children,
+      closeLabel,
+      ...rest
+    }: {
+      children?: ReactNode;
+      closeLabel?: string;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(SheetContext);
+      if (!ctx.open) return null;
+      return h(
+        'div',
+        { role: 'dialog', ...rest },
+        children,
+        h(
+          'button',
+          {
+            type: 'button',
+            'data-testid': 'apps-hub-manage-close',
+            'aria-label': closeLabel,
+            onClick: () => ctx.onOpenChange?.(false),
+          },
+          closeLabel,
+        ),
+      );
+    },
+    SheetHeader: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('h2', rest, children),
+    SheetDescription: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('p', rest, children),
+    SheetBody: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+    SheetFooter: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => h('div', rest, children),
+  };
+});
+
+vi.mock('@ludy/ui/components/tooltip', () => ({
+  Tooltip: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  TooltipTrigger: ({ children, render }: { children?: ReactNode; render?: ReactNode }) =>
+    render ? <>{render}</> : <>{children}</>,
+  TooltipContent: ({ children }: { children?: ReactNode }) => (
+    <div data-testid="tooltip-content">{children}</div>
+  ),
+}));
+
 vi.mock('@ludy/ui/components/switch', async () => {
   const { createElement: h } = await import('react');
   return {
@@ -201,7 +262,7 @@ function seedQueries(opts: {
   });
 }
 
-describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
+describe('AppsPage (WeCom compact 4-column launcher + Manage drawer, #13777)', () => {
   const domHarness = createScopedDomHarness();
 
   beforeEach(() => {
@@ -218,7 +279,7 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows inline Add/Remove switches, disabled org apps, and Setup links ONLY to owners/admins', () => {
+  it('renders clean compact launcher tiles with no pinned strip, no AI coworkers button, and keeps org switches out of cards', () => {
     seedQueries({ role: 'owner', canChange: true });
     const ownerHtml = renderToStaticMarkup(
       <QueryClientProvider client={state.qc}>
@@ -230,52 +291,30 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
       </QueryClientProvider>,
     );
 
-    // Owner sees active apps AND turned-off org apps (HR) so they can turn them back on.
+    expect(ownerHtml).toContain('data-testid="apps-hub-grid"');
     expect(ownerHtml).toContain('data-testid="apps-hub-card-finance"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-card-hr"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-status-hr"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-org-toggle-finance"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-org-toggle-hr"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-open-finance"');
+    expect(ownerHtml).toContain('data-testid="apps-hub-pin-finance"');
     expect(ownerHtml).toContain('data-testid="apps-hub-card-work"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-submodules-work"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-org-toggle-projects"');
-    expect(ownerHtml).not.toContain('data-testid="apps-hub-status-work"');
     expect(ownerHtml).toContain('data-testid="apps-hub-card-notes"');
     expect(ownerHtml).toContain('data-testid="apps-hub-card-meetings"');
     expect(ownerHtml).toContain('data-testid="apps-hub-card-calendar"');
-    expect(ownerHtml).not.toContain('data-testid="apps-hub-submodules-teamwork"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-submodules-marketing"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-setup-finance"');
-    expect(ownerHtml).toContain('href="/acme/settings/accounting"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-setup-crm"');
-    expect(ownerHtml).toContain('href="/acme/settings/sales"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-pinned-strip"');
-    expect(ownerHtml).toContain('data-testid="apps-hub-open-agents"');
-    // Does not render a redundant card for `ai` itself.
+    expect(ownerHtml).toContain('data-testid="apps-hub-manage-trigger"');
+    expect(ownerHtml).toContain('pb-24');
+    // Removed clutter from Option A WeCom redesign:
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-pinned-strip"');
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-open-agents"');
     expect(ownerHtml).not.toContain('data-testid="apps-hub-card-ai"');
-
-    // Member sees ONLY active apps + Open + Pin controls; ZERO org switches, disabled org apps, or admin Setup links.
-    seedQueries({ role: 'member', canChange: false });
-    const memberHtml = renderToStaticMarkup(
-      <QueryClientProvider client={state.qc}>
-        <IntlProvider locale="vi" messages={catalog('vi')}>
-          <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
-            <AppsPage />
-          </AppRailPinProvider>
-        </IntlProvider>
-      </QueryClientProvider>,
-    );
-
-    expect(memberHtml).toContain('data-testid="apps-hub-card-finance"');
-    expect(memberHtml).toContain('data-testid="apps-hub-open-finance"');
-    expect(memberHtml).toContain('data-testid="apps-hub-pin-finance"');
-    expect(memberHtml).not.toContain('data-testid="apps-hub-card-hr"');
-    expect(memberHtml).not.toContain('data-testid="apps-hub-org-toggle-');
-    expect(memberHtml).not.toContain('data-testid="apps-hub-submodules-');
-    expect(memberHtml).not.toContain('data-testid="apps-hub-setup-');
+    // Disabled org app (HR), org toggles, and Setup links stay inside the Manage drawer (closed on initial load).
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-card-hr"');
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-org-toggle-');
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-submodules-');
+    expect(ownerHtml).not.toContain('data-testid="apps-hub-setup-');
+    // Zero nested interactive buttons inside anchor tags.
+    expect(ownerHtml).not.toMatch(/<a\b[^>]*>(?:(?!<\/a>)[\s\S])*<button\b/i);
   });
 
-  it('fails closed when org.data.slug mismatches URL slug or member sees stale canChange=true cache', () => {
+  it('fails closed when org.data.slug mismatches URL slug or member sees stale canChange=true cache', async () => {
     seedQueries({ slug: 'other-org', orgSlug: 'acme', role: 'owner', canChange: true });
     const mismatchHtml = renderToStaticMarkup(
       <QueryClientProvider client={state.qc}>
@@ -287,42 +326,58 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
       </QueryClientProvider>,
     );
 
+    expect(mismatchHtml).not.toContain('data-testid="apps-hub-manage-trigger"');
     expect(mismatchHtml).not.toContain('data-testid="apps-hub-org-toggle-');
     expect(mismatchHtml).not.toContain('data-testid="apps-hub-setup-');
-    expect(mismatchHtml).not.toContain('data-testid="apps-hub-pinned-strip"');
+    expect(mismatchHtml).not.toContain('data-testid="apps-hub-pin-');
 
     // Defense-in-depth cache race: org.get settled as member on Org B while org.apps still holds stale canChange=true.
     seedQueries({ slug: 'acme', orgSlug: 'acme', role: 'member', canChange: true });
-    const raceHtml = renderToStaticMarkup(
-      <QueryClientProvider client={state.qc}>
-        <IntlProvider locale="vi" messages={catalog('vi')}>
-          <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
-            <AppsPage />
-          </AppRailPinProvider>
-        </IntlProvider>
-      </QueryClientProvider>,
-    );
+    const body = domHarness.installScopedDom();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    domHarness.setMountedRoot(root);
 
-    expect(raceHtml).not.toContain('data-testid="apps-hub-org-toggle-');
-    expect(raceHtml).not.toContain('data-testid="apps-hub-setup-');
-    expect(raceHtml).not.toContain('data-testid="apps-hub-card-hr"');
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
+              <AppsPage />
+            </AppRailPinProvider>
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
 
-    // While org.get is still pending (member in me.orgs but org.data missing), Reset stays hidden so
-    // clicking it can never wipe Model B1 defaults via a resetAppHidden() fallback (#13691).
-    state.qc.removeQueries({ queryKey: ['org', 'get'] });
-    const pendingHtml = renderToStaticMarkup(
-      <QueryClientProvider client={state.qc}>
-        <IntlProvider locale="vi" messages={catalog('vi')}>
-          <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
-            <AppsPage />
-          </AppRailPinProvider>
-        </IntlProvider>
-      </QueryClientProvider>,
-    );
-    expect(pendingHtml).not.toContain('data-testid="apps-hub-reset-rail"');
+    const manageBtn = body.querySelector('[data-testid="apps-hub-manage-trigger"]')!;
+    await act(async () => {
+      manageBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    expect(body.querySelector('[data-testid="apps-hub-manage-drawer"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-manage-pin-row-finance"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-org-toggle-finance"]')).toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-setup-finance"]')).toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-manage-row-hr"]')).toBeNull();
+
+    // While org.get is still pending (member in me.orgs but org.data missing), Reset stays hidden.
+    await act(async () => {
+      state.qc.removeQueries({ queryKey: ['org', 'get'] });
+      root.render(
+        <QueryClientProvider client={state.qc}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <AppRailPinProvider value={{ pinnedPaths: new Set(), togglePin: vi.fn() }}>
+              <AppsPage />
+            </AppRailPinProvider>
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+    });
+    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')).toBeNull();
   });
 
-  it('supports Vietnamese diacritic-insensitive search, category filtering, pin toggle, and org-module confirm off', async () => {
+  it('supports search, category filtering, tile pin toggle, and Manage drawer org switches + confirm off + reset rail', async () => {
     seedQueries({ role: 'owner', canChange: true });
     const body = domHarness.installScopedDom();
     const store = new Map<string, string>();
@@ -354,7 +409,7 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
       );
     });
 
-    // Category filter: Operations keeps Finance/HR/eSign and hides CRM/Teamwork.
+    // Category filter: Operations keeps Finance/eSign and hides CRM/Chat.
     const opsTab = body.querySelector('[data-testid="apps-hub-category-operations"]')!;
     await act(async () => {
       opsTab.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
@@ -378,16 +433,31 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(body.querySelector('[data-testid="apps-hub-card-finance"]')).not.toBeNull();
     expect(body.querySelector('[data-testid="apps-hub-card-messenger"]')).toBeNull();
 
-    // Unpin Finance via card pin button -> persists in ludy-app-rail-hidden:acme and removes pinned chip.
-    expect(body.querySelector('[data-testid="apps-hub-pinned-chip-finance"]')).not.toBeNull();
+    // Unpin Finance via tile pin button -> persists in ludy-app-rail-hidden:acme.
     const pinBtn = body.querySelector('[data-testid="apps-hub-pin-finance"]')!;
+    expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
     await act(async () => {
       pinBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
     });
     expect(store.get('ludy-app-rail-hidden:acme')).toBe(JSON.stringify(['finance']));
-    expect(body.querySelector('[data-testid="apps-hub-pinned-chip-finance"]')).toBeNull();
+    expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
 
-    // Turn off Finance via inline org switch -> opens confirmation dialog first, then mutates on confirm.
+    // Open Manage slide-over drawer -> shows disabled HR, sub-modules, Setup links, and org switches.
+    const manageBtn = body.querySelector('[data-testid="apps-hub-manage-trigger"]')!;
+    await act(async () => {
+      manageBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+    });
+    expect(body.querySelector('[data-testid="apps-hub-manage-drawer"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-manage-row-hr"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-status-hr"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-org-toggle-hr"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-submodules-work"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-org-toggle-projects"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-submodules-marketing"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-setup-finance"]')?.getAttribute('href')).toBe('/acme/settings/accounting');
+    expect(body.querySelector('[data-testid="apps-hub-setup-crm"]')?.getAttribute('href')).toBe('/acme/settings/sales');
+
+    // Turn off Finance via org switch inside Manage drawer -> opens ConfirmDialog first, mutates on confirm.
     const financeSwitch = body
       .querySelector('[data-testid="apps-hub-org-toggle-finance"]')
       ?.querySelector('[role="switch"]');
@@ -405,7 +475,7 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(state.setAppMutate).toHaveBeenCalledWith({ module: 'finance', enabled: false });
     expect(body.querySelector('[data-testid="apps-hub-confirm-dialog"]')).toBeNull();
 
-    // Reset rail prefs restores Model B1 default (Finance pinned, other Business Suites unpinned).
+    // Reset rail prefs restores Model B1 default (Finance pinned, other Business Suites unpinned) and disables button.
     const resetBtn = body.querySelector('[data-testid="apps-hub-reset-rail"]')!;
     await act(async () => {
       resetBtn.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
@@ -413,22 +483,19 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(store.get('ludy-app-rail-hidden:acme')).toBe(
       JSON.stringify(['crm', 'marketing', 'hr', 'sign', 'analytics']),
     );
-    expect(body.querySelector('[data-testid="apps-hub-pinned-chip-finance"]')).not.toBeNull();
-    expect(body.querySelector('[data-testid="apps-hub-pinned-chip-crm"]')).toBeNull();
-    // Already matching the Model B1 default preset hides the Reset button cleanly.
-    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')).toBeNull();
+    expect(pinBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')?.hasAttribute('disabled')).toBe(true);
 
-    // Customizing again (pinning CRM) reveals the Reset button immediately.
+    // Customizing again (pinning CRM) re-enables the Reset button immediately.
     await act(async () => {
       setAppRailHidden('acme', ['marketing', 'hr', 'sign', 'analytics']);
     });
-    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')).not.toBeNull();
+    expect(body.querySelector('[data-testid="apps-hub-reset-rail"]')?.hasAttribute('disabled')).toBe(false);
   });
 
-  it('exposes Mail and Calendar as standalone app cards (no duplicate quick-pin pills) (#13691)', async () => {
+  it('exposes Mail and Calendar as standalone app tiles (no duplicate quick-pin pills) (#13691)', () => {
     const togglePin = vi.fn();
 
-    // When mail module is NOT installed/enabled, no Mail card or duplicate quick-pin pill renders.
     seedQueries({ role: 'member', canChange: false });
     const withoutMailHtml = renderToStaticMarkup(
       <QueryClientProvider client={state.qc}>
@@ -443,7 +510,6 @@ describe('AppsPage (full-page Ứng dụng catalog, #13388)', () => {
     expect(withoutMailHtml).not.toContain('data-testid="apps-hub-card-mail"');
     expect(withoutMailHtml).toContain('data-testid="apps-hub-card-calendar"');
 
-    // When mail module IS enabled, Mail and Calendar render as standalone cards with normal app pin controls.
     const modsWithMail = ['kernel', 'finance', 'crm', 'social', 'sign', 'notes', 'projects', 'meetings', 'messenger', 'analytics', 'mail'];
     seedQueries({ role: 'member', canChange: false, activeModules: modsWithMail });
     const withMailHtml = renderToStaticMarkup(

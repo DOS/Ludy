@@ -551,22 +551,48 @@ export function VyDrawer({
     }
   }, [open, isDesktop]);
 
+  const hadDockedFocusRef = useRef(false);
+  const prevDesktopOpenRef = useRef(open);
+  const restoreDockedFocus = () => {
+    if (typeof document === 'undefined') return;
+    const opener = openerRef.current;
+    requestAnimationFrame(() => {
+      if (opener && opener.isConnected) {
+        opener.focus({ preventScroll: true });
+        return;
+      }
+      const trigger = document.querySelector<HTMLElement>('[data-testid="topbar-vy-btn"]');
+      trigger?.focus({ preventScroll: true });
+    });
+  };
+
+  // Restore focus when desktop docked Vy closes externally (e.g., Cmd/Ctrl+J or top bar toggle)
+  // while focus was inside the drawer before `inert` blurs it.
+  useEffect(() => {
+    const wasOpen = prevDesktopOpenRef.current;
+    prevDesktopOpenRef.current = open;
+    if (!isDesktop || !wasOpen || open) return;
+    const shouldRestore =
+      hadDockedFocusRef.current ||
+      (typeof document !== 'undefined' &&
+        asideRef.current !== null &&
+        asideRef.current.contains(document.activeElement));
+    hadDockedFocusRef.current = false;
+    if (shouldRestore) {
+      restoreDockedFocus();
+    }
+  }, [open, isDesktop]);
+
   const closeDocked = () => {
     const hadFocus =
-      typeof document !== 'undefined' &&
-      asideRef.current !== null &&
-      asideRef.current.contains(document.activeElement);
+      hadDockedFocusRef.current ||
+      (typeof document !== 'undefined' &&
+        asideRef.current !== null &&
+        asideRef.current.contains(document.activeElement));
+    hadDockedFocusRef.current = false;
     onOpenChange(false);
-    if (hadFocus && typeof document !== 'undefined') {
-      const opener = openerRef.current;
-      requestAnimationFrame(() => {
-        if (opener && opener.isConnected) {
-          opener.focus({ preventScroll: true });
-          return;
-        }
-        const trigger = document.querySelector<HTMLElement>('[data-testid="topbar-vy-btn"]');
-        trigger?.focus({ preventScroll: true });
-      });
+    if (hadFocus) {
+      restoreDockedFocus();
     }
   };
 
@@ -580,6 +606,18 @@ export function VyDrawer({
         aria-label={t('title', { name: gmName })}
         aria-hidden={!open}
         inert={!open}
+        onFocusCapture={() => {
+          hadDockedFocusRef.current = true;
+        }}
+        onBlurCapture={(event) => {
+          // When React flips `inert` to true on close, browsers fire blur with relatedTarget=null
+          // before the close effect runs; keep hadDockedFocusRef intact so focus restores to opener.
+          if (!open || event.currentTarget.inert) return;
+          const next = event.relatedTarget as Node | null;
+          if (!next || !asideRef.current?.contains(next)) {
+            hadDockedFocusRef.current = false;
+          }
+        }}
         onKeyDown={(event) => {
           if (open && event.key === 'Escape' && !event.nativeEvent.isComposing) {
             event.stopPropagation();

@@ -26,6 +26,7 @@ import { invoiceSymbol, type PortalRow } from './domain/portal-reconcile.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { reconcilePeriod } from './portal-list.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
+import { isVatPeriodTooLarge } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const RESOLVERS: readonly MemberRole[] = ['owner', 'admin'];
@@ -74,10 +75,6 @@ async function readFilingPeriod(ctx: QueryContext): Promise<VatFilingPeriod | nu
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
   return (org?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
-}
-
-function isPeriodTooLargeError(err: unknown): boolean {
-  return err instanceof DomainError && err.code === 'PERIOD_TOO_LARGE';
 }
 
 // Stable opaque sourceRef for a missing portal invoice (#8817): preserves reconciliation's
@@ -157,7 +154,7 @@ export async function snapshotPeriodCarryForward(
       });
     }
   } catch (err) {
-    if (!isPeriodTooLargeError(err)) throw err;
+    if (!isVatPeriodTooLarge(err)) throw err;
     incompleteStages.push('tax_risk_audit');
     drafts.push({
       itemKind: 'unresolved_finding',
@@ -214,7 +211,7 @@ export async function snapshotPeriodCarryForward(
           });
         }
       } catch (err) {
-        if (!isPeriodTooLargeError(err)) throw err;
+        if (!isVatPeriodTooLarge(err)) throw err;
         incompleteStages.push(`portal_${direction}`);
         if (drafts.length < CARRY_FORWARD_CAP) {
           drafts.push({

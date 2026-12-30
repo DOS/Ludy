@@ -7,12 +7,15 @@
 // - aria-live="polite" region announcing navigation, sync, remote-image, and composer state changes.
 // - 100% functional with AI off; zero coworker chatbots or separate AI chat drawers.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { resolveMailReplyRecipients } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Switch } from '@ludy/ui/components/switch';
 import { cn } from '@ludy/ui/lib/utils';
 import { hasOpenModalDialog } from '../../lib/quick-add.ts';
+import type { MailComposerLabels } from './mail-composer.tsx';
 import { MailFolderRail } from './mail-folder-rail.tsx';
+import type { MailContactSuggestion } from './mail-contact-suggestions.ts';
 import {
   buildForwardContent,
   latestForwardableMessage,
@@ -20,8 +23,10 @@ import {
   threadMatchesQuickFilter,
   type MailForwardLanguage,
 } from './mail-mappers.ts';
-import { MailThreadList } from './mail-thread-list.tsx';
-import { MailThreadReader } from './mail-thread-reader.tsx';
+import { MailThreadList, type MailThreadListLabels } from './mail-thread-list.tsx';
+import type { MailThreadPrintLabels } from './mail-thread-print-dialog.tsx';
+import { MailThreadReader, type MailThreadReaderLabels } from './mail-thread-reader.tsx';
+import { parseMailSearchQuery, threadMatchesParsedSearch } from './mail-search-filters.ts';
 import {
   MAIL_FOLDER_LABELS,
   MAIL_SHORTCUTS,
@@ -66,6 +71,7 @@ export interface MailWorkspaceProps {
   aiDraftLabel?: string | undefined;
   syncStatus?: MailSyncStatus | undefined;
   signatures?: MailSignatureOption[] | undefined;
+  contactSuggestions?: readonly MailContactSuggestion[] | undefined;
   composerDraft?: MailComposerDraft | null | undefined;
   /** Incremented whenever a parked draft is restored on mailbox switch so mobile opens the composer (#13694). */
   restoredDraftNonce?: number | null | undefined;
@@ -101,6 +107,7 @@ export interface MailWorkspaceProps {
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
+  onDropFiles?: ((files: File[]) => void) | undefined;
   onRemoveAttachment?: ((attachmentId: string) => void) | undefined;
   onRequestAiDraft?: (() => void) | undefined;
   onComposerDraftChange?: ((draft: MailComposerDraft | null) => void) | undefined;
@@ -134,6 +141,11 @@ export interface MailWorkspaceProps {
   onDiscardComposer?: (() => void) | undefined;
   onReopenFailed?: ((messageId: string) => void) | undefined;
   onMessageExpand?: ((messageId: string) => void) | undefined;
+  onExportEml?: ((thread: MailThreadDetailView) => void) | undefined;
+  listLabels?: Partial<MailThreadListLabels> | undefined;
+  readerLabels?: Partial<MailThreadReaderLabels> | undefined;
+  printLabels?: Partial<MailThreadPrintLabels> | undefined;
+  composerLabels?: Partial<MailComposerLabels> | undefined;
   readerOverrideSlot?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -180,43 +192,31 @@ function buildReplyDraft(
   const ccSet = new Set<string>();
 
   if (mode !== 'forward') {
-    const latestFrom = latestMessage?.from.address.trim().toLowerCase() ?? '';
-    const isSelfSent = Boolean(
-      latestMessage && (latestMessage.direction === 'outbound' || (selfEmail && latestFrom === selfEmail)),
-    );
-
-    if (latestMessage && isSelfSent) {
-      for (const addr of latestMessage.to) {
-        const lower = addr.address.trim().toLowerCase();
-        if (lower && lower !== selfEmail) toSet.add(lower);
-      }
+    if (latestMessage) {
+      const recipients = resolveMailReplyRecipients({
+        direction: latestMessage.direction,
+        from: { email: latestMessage.from.address },
+        to: latestMessage.to.map((addr) => ({ email: addr.address })),
+        cc: latestMessage.cc.map((addr) => ({ email: addr.address })),
+        replyTo: (latestMessage.replyTo ?? []).map((addr) => ({ email: addr.address })),
+        selfEmail,
+        replyAll: mode === 'reply_all',
+      });
+      for (const addr of recipients.to) toSet.add(addr.email);
       if (toSet.size === 0) {
         const fallback =
           threadSummary?.participants.find((p) => {
             const lower = p.address.trim().toLowerCase();
-            return lower && lower !== selfEmail;
+            return lower && lower !== selfEmail && lower !== 'redacted@erased.invalid';
           })?.address ??
-          latestMessage.to[0]?.address ??
-          latestFrom;
+          [...latestMessage.to, latestMessage.from].find((a) => {
+            const lower = a.address.trim().toLowerCase();
+            return lower && lower !== 'redacted@erased.invalid';
+          })?.address;
         if (fallback) toSet.add(fallback.trim().toLowerCase());
       }
-      if (mode === 'reply_all') {
-        for (const addr of latestMessage.cc) {
-          const lower = addr.address.trim().toLowerCase();
-          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
-        }
-      }
-    } else if (latestMessage) {
-      if (latestFrom) toSet.add(latestFrom);
-      if (mode === 'reply_all') {
-        for (const addr of latestMessage.to) {
-          const lower = addr.address.trim().toLowerCase();
-          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
-        }
-        for (const addr of latestMessage.cc) {
-          const lower = addr.address.trim().toLowerCase();
-          if (lower && lower !== selfEmail && !toSet.has(lower)) ccSet.add(lower);
-        }
+      for (const addr of recipients.cc) {
+        if (!toSet.has(addr.email)) ccSet.add(addr.email);
       }
     } else if (threadSummary?.participants.length) {
       const nonSelf = threadSummary.participants
@@ -272,6 +272,7 @@ export function MailWorkspace({
   aiDraftLabel,
   syncStatus,
   signatures = [],
+  contactSuggestions = [],
   composerDraft,
   restoredDraftNonce = null,
   composerConflict = null,
@@ -300,6 +301,7 @@ export function MailWorkspace({
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
+  onDropFiles,
   onRemoveAttachment,
   onRequestAiDraft,
   onComposerDraftChange,
@@ -332,6 +334,11 @@ export function MailWorkspace({
   onDiscardComposer,
   onReopenFailed,
   onMessageExpand,
+  onExportEml,
+  listLabels,
+  readerLabels,
+  printLabels,
+  composerLabels,
   readerOverrideSlot,
   className,
 }: MailWorkspaceProps) {
@@ -439,19 +446,12 @@ export function MailWorkspace({
   );
 
   const filteredThreads = useMemo(() => {
-    const query = onSearchChange ? '' : searchQuery.trim().toLowerCase();
     const localFilter = controlledQuickFilter === undefined ? quickFilter : 'all';
+    const parsed = onSearchChange ? null : parseMailSearchQuery(searchQuery);
     return mailboxThreads.filter((thread) => {
       if (!threadMatchesQuickFilter(thread, localFilter)) return false;
-      if (!query) return true;
-      const hay = [
-        thread.subject,
-        thread.snippet,
-        ...thread.participants.map((p) => `${p.name ?? ''} ${p.address}`),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(query);
+      if (!parsed) return true;
+      return threadMatchesParsedSearch(thread, parsed);
     });
   }, [controlledQuickFilter, mailboxThreads, onSearchChange, quickFilter, searchQuery]);
 
@@ -627,6 +627,10 @@ export function MailWorkspace({
         setAnnouncement('Chưa có nội dung thư để chuyển tiếp. Hãy đợi thư tải xong rồi thử lại.');
         return;
       }
+      if (mode !== 'forward' && !resolvedThreadDetail?.messages.some((m) => m.status !== 'draft')) {
+        setAnnouncement('Chưa có nội dung thư để trả lời. Hãy đợi thư tải xong rồi thử lại.');
+        return;
+      }
       composeNonceRef.current += 1;
       setDraft(
         {
@@ -740,11 +744,22 @@ export function MailWorkspace({
     });
   }, []);
 
+  const handleToggleSelectAll = useCallback(
+    (checked: boolean) => {
+      if (!checked) {
+        setSelectedBulkIds([]);
+        return;
+      }
+      setSelectedBulkIds(filteredThreads.map((t) => t.id));
+    },
+    [filteredThreads],
+  );
+
   const handleArchive = useCallback(
     (ids: string[]) => {
       if (!canArchive || !onArchiveThreads || ids.length === 0) return;
       onArchiveThreads(ids);
-      setSelectedBulkIds([]);
+      setSelectedBulkIds((prev) => prev.filter((id) => !ids.includes(id)));
       setAnnouncement(`Đã lưu trữ ${ids.length} hội thoại.`);
     },
     [canArchive, onArchiveThreads],
@@ -754,7 +769,7 @@ export function MailWorkspace({
     (ids: string[]) => {
       if (!canTrash || !onTrashThreads || ids.length === 0) return;
       onTrashThreads(ids);
-      setSelectedBulkIds([]);
+      setSelectedBulkIds((prev) => prev.filter((id) => !ids.includes(id)));
       setAnnouncement(`Đã chuyển ${ids.length} hội thoại vào thùng rác.`);
     },
     [canTrash, onTrashThreads],
@@ -1011,6 +1026,7 @@ export function MailWorkspace({
           onSelectThread={handleSelectThread}
           onToggleStar={canSend ? onToggleStar : undefined}
           onToggleBulkSelect={canSend ? handleToggleBulkSelect : undefined}
+          onToggleSelectAll={canSend ? handleToggleSelectAll : undefined}
           hasMore={hasMoreThreads}
           loadingMore={loadingMoreThreads}
           onLoadMore={onLoadMoreThreads}
@@ -1023,13 +1039,14 @@ export function MailWorkspace({
             canSend && onMarkThreadsRead
               ? (ids) => {
                   onMarkThreadsRead(ids);
-                  setSelectedBulkIds([]);
+                  untick(ids);
                   setAnnouncement(`Đã đánh dấu đã đọc ${ids.length} hội thoại.`);
                 }
               : undefined
           }
           onOpenFolders={() => setMobilePane('folders')}
           onCompose={handleStartCompose}
+          labels={listLabels}
         />
       </div>
 
@@ -1049,9 +1066,11 @@ export function MailWorkspace({
           composerSending={composerSending}
           composerSaving={composerSaving}
           signatures={signatures}
+          contactSuggestions={contactSuggestions}
           attachmentSlot={attachmentSlot}
           threadLinksSlot={threadLinksSlot}
           sendingFinanceAttachmentId={sendingFinanceAttachmentId}
+          mailboxEmail={activeMailbox?.emailAddress}
           onBack={handleBackToList}
           onStartReply={handleStartReply}
           onOpenAiDraft={handleOpenAiDraft}
@@ -1118,6 +1137,7 @@ export function MailWorkspace({
           onReloadDraft={onReloadDraft}
           onOverwriteDraft={onOverwriteDraft}
           onAttachFiles={onAttachFiles}
+          onDropFiles={onDropFiles}
           onRemoveAttachment={onRemoveAttachment}
           onRequestAiDraft={onRequestAiDraft}
           onCloseComposer={handleCloseComposer}
@@ -1134,6 +1154,10 @@ export function MailWorkspace({
               : undefined
           }
           onMessageExpand={onMessageExpand}
+          onExportEml={onExportEml}
+          labels={readerLabels}
+          printLabels={printLabels}
+          composerLabels={composerLabels}
           overrideContent={readerOverrideSlot}
           pendingThreadState={pendingThreadState}
         />

@@ -14,7 +14,19 @@ import { errorMessage, orpc } from '../lib/api.ts';
 import { rememberOAuthAttempt } from '../lib/oauth.ts';
 import { shopeeConsentState, signShopeeConsentUrl } from '../lib/shopee-consent.ts';
 
-export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { connectionId: string; orgSlug: string; again: boolean; highlight: boolean }) {
+export function ShopeeAuthorize({
+  connectionId,
+  orgSlug,
+  again,
+  highlight,
+  onDirtyChange,
+}: {
+  connectionId: string;
+  orgSlug: string;
+  again: boolean;
+  highlight: boolean;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections');
   const keyId = useId();
   const noteId = useId();
@@ -30,6 +42,12 @@ export function ShopeeAuthorize({ connectionId, orgSlug, again, highlight }: { c
     if (wasOpen.current && !open) openButton.current?.focus();
     wasOpen.current = open;
   }, [open]);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => {
+    onDirtyChangeRef.current?.(partnerKey !== '');
+  }, [partnerKey]);
+  useEffect(() => () => onDirtyChangeRef.current?.(false), []);
   // The mutation's variables stay in its cache: they hold the connection's id only.
   const start = useMutation(orpc.marketplace.connections.authorizeStart.mutationOptions());
 

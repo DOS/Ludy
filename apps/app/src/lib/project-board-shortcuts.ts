@@ -8,6 +8,9 @@ export type ProjectBoardShortcutAction =
   | 'next_task'
   | 'prev_task'
   | 'edit_task'
+  | 'assign_task'
+  | 'set_priority'
+  | 'set_status'
   | 'toggle_select'
   | 'toggle_filter'
   | 'toggle_display'
@@ -64,7 +67,7 @@ export function isImeComposingEvent(
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const INTERACTIVE_ENTER_TAGS = new Set(['BUTTON', 'A', 'SUMMARY']);
 const OVERLAY_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"], [data-slot="dialog-content"]';
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-content"], [data-slot="dialog-content"], [data-testid="task-inline-title-form"]';
 
 function asTargetLike(target: EventTarget | ShortcutTargetLike | null): ShortcutTargetLike | null {
   if (!target || typeof target !== 'object') return null;
@@ -142,6 +145,12 @@ export function resolveProjectBoardShortcutAction(
       return 'edit_task';
     case 'e':
       return 'edit_task';
+    case 'a':
+      return 'assign_task';
+    case 'p':
+      return 'set_priority';
+    case 's':
+      return 'set_status';
     case 'x':
       return 'toggle_select';
     case 'f':
@@ -200,7 +209,9 @@ export function useProjectBoardShortcuts({
       if (event.defaultPrevented || isImeComposingEvent(event)) return;
       const hasOpenOverlay =
         typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"]') !== null;
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [data-slot="dialog-content"], [data-slot="popover-content"]',
+        ) !== null;
       const action = resolveProjectBoardShortcutAction(event, {
         shortcutsDialogOpen,
         hasOpenOverlay,

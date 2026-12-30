@@ -43,8 +43,9 @@ import { canonical } from './domain/money.ts';
 import { checkCitPriorVoucher, checkCitVoucher, citTrueUpVoucherRequest, citVoucherRequest, lockCitYearClosing, refuseSecondCitEntry } from './cit-proposal.ts';
 import { carryResultVoucherRequest, checkCarryResultVoucher, lockCarryResultTaxProfile, refuseSecondCarryResult } from './carry-result.ts';
 import { checkVatOffsetVoucher, refuseSecondVatOffset, vatOffsetKeyReserved, vatOffsetVoucherRequest } from './vat-offset.ts';
-import { FCT_KEY_PREFIX, checkFctVoucher, fctKeyReserved, fctVoucherRequest, markFctAssessmentPosted, refuseSecondFctEntry } from './fct.ts';
+import { refuseSecondFctEntry, FCT_KEY_PREFIX, checkFctVoucher, fctKeyReserved, fctVoucherRequest, markFctAssessmentPosted } from './fct.ts';
 import { refuseSecondBadDebtProvision } from './bad-debt-provision-entry.ts';
+import { consumeCustomsGrant, customsKeyReserved, refuseSecondCustomsEntry } from './customs.ts';
 import { checkOverheadAllocationAtApproval, consumeOverheadAllocationGrant, overheadKeyReserved, refuseSecondOverheadAllocation } from './costing-overhead.ts';
 import { refuseSecondFxRevaluation } from './fx-revaluation-entry.ts';
 import { VAT_OFFSET_KEY_PREFIX } from './domain/vat-offset.ts';
@@ -284,6 +285,13 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondVatOffset(ctx, legalEntityId, input.description);
     // Foreign Contractor Tax assessment posting (#8573 FCT-1): one standing or pending proposal per assessment.
     await refuseSecondFctEntry(ctx, legalEntityId, input.description);
+    // VNACCS customs proposal guard (#13836): reserve [CUSTOMS:...] for finance.customs.stage_proposal via transaction-local grant.
+    if (plainRequest && input.description.includes('[CUSTOMS:')) {
+      await consumeCustomsGrant(ctx, legalEntityId, input.description);
+    } else if (!plainRequest && input.description.includes('[CUSTOMS:')) {
+      throw customsKeyReserved();
+    }
+    await refuseSecondCustomsEntry(ctx, legalEntityId, input.description);
     // The year-end revaluation of foreign-currency balances (#6934): one standing at a time, one waiting per entity and reporting date.
     await refuseSecondFxRevaluation(ctx, legalEntityId, input.description);
     // The year-end bad-debt provision entry (#8159): one standing at a time, one waiting per entity and reporting date.
@@ -472,6 +480,8 @@ export const recordJournalVoucher = defineCommand({
     if (payload.legalEntityId) await refuseSecondBadDebtProvision(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // Foreign Contractor Tax assessment posting (#8573 FCT-1): refuse duplicate posted entry or concurrent proposal.
     if (payload.legalEntityId) await refuseSecondFctEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
+    // VNACCS customs proposal guard (#13836): refuse duplicate posted entry or concurrent proposal at approval time.
+    if (payload.legalEntityId) await refuseSecondCustomsEntry(ctx, payload.legalEntityId, payload.description, ctx.proposalId);
     // Inventory provision entry ([DPHTK:<asOf>], #11094 / #11231): re-checked under advisory lock at approval time to prevent concurrent double-posting and stale TK 2294 over-reversals.
     const provisionLegalEntityId = await resolveLegalEntity(ctx, payload.legalEntityId);
     await refuseSecondInventoryProvision(

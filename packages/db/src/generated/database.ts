@@ -411,6 +411,7 @@ export interface LudyKernelSchema {
   'ludy_kernel.conversation_identity': KernelConversationIdentityTable;
   'ludy_kernel.conversation_message': KernelConversationMessageTable;
   'ludy_kernel.conversation_note': KernelConversationNoteTable;
+  'ludy_kernel.conversation_outbound_staging': KernelConversationOutboundStagingTable;
   'ludy_kernel.conversation_read': KernelConversationReadTable;
   'ludy_kernel.conversation_routing_cursor': KernelConversationRoutingCursorTable;
   'ludy_kernel.conversation_routing_rule': KernelConversationRoutingRuleTable;
@@ -547,6 +548,7 @@ export interface LudyMessengerSchema {
   'ludy_messenger.channel': MessengerChannelTable;
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
+  'ludy_messenger.message_attachment': MessengerMessageAttachmentTable;
   'ludy_messenger.message_reaction': MessengerMessageReactionTable;
   'ludy_messenger.read_cursor': MessengerReadCursorTable;
 }
@@ -8469,6 +8471,7 @@ export interface KernelConversationMessageTable {
   auto_reply_kind: ColumnType<string | null, string | null, NotGranted>;
   auto_reply_rule_id: ColumnType<string | null, string | null, NotGranted>;
   auto_hidden_reason: string | null;
+  external_message_ids: Generated<string[]>;
 }
 
 /** ludy_kernel.conversation_note */
@@ -8482,6 +8485,28 @@ export interface KernelConversationNoteTable {
   actor_origin: ColumnType<string, string | undefined, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   mentioned_user_ids: ColumnType<string[], string[] | undefined, NotGranted>;
+}
+
+/** ludy_kernel.conversation_outbound_staging */
+export interface KernelConversationOutboundStagingTable {
+  org_id: ColumnType<string, NotGranted, NotGranted>;
+  id: ColumnType<string, NotGranted, NotGranted>;
+  conversation_id: ColumnType<string, NotGranted, NotGranted>;
+  channel_connection_id: ColumnType<string, NotGranted, NotGranted>;
+  kind: ColumnType<string, NotGranted, NotGranted>;
+  uploaded_by: ColumnType<string, NotGranted, NotGranted>;
+  media_kind: ColumnType<string, NotGranted, NotGranted>;
+  file_name: ColumnType<string | null, NotGranted, NotGranted>;
+  storage_key: ColumnType<string, NotGranted, NotGranted>;
+  generation: ColumnType<string, NotGranted, NotGranted>;
+  sha256: ColumnType<string, NotGranted, NotGranted>;
+  content_type: ColumnType<string, NotGranted, NotGranted>;
+  size_bytes: ColumnType<number, NotGranted, NotGranted>;
+  width: ColumnType<number | null, NotGranted, NotGranted>;
+  height: ColumnType<number | null, NotGranted, NotGranted>;
+  claimed_message_id: ColumnType<string | null, NotGranted, NotGranted>;
+  created_at: ColumnType<Date, NotGranted, NotGranted>;
+  expires_at: ColumnType<Date, NotGranted, NotGranted>;
 }
 
 /** ludy_kernel.conversation_read */
@@ -9483,6 +9508,7 @@ export interface KernelTaskCommentTable {
   run_id: ColumnType<string | null, string | null, NotGranted>;
   tainted: ColumnType<boolean, boolean | undefined, NotGranted>;
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  mentioned_user_ids: ColumnType<string[], string[] | undefined, NotGranted>;
 }
 
 /** ludy_kernel.task */
@@ -9562,6 +9588,7 @@ export interface KernelTenantMemberTable {
   user_id: ColumnType<string, NotGranted, NotGranted>;
   role: ColumnType<string, NotGranted, string>;
   created_at: ColumnType<Date, NotGranted, NotGranted>;
+  avatar_file_id: ColumnType<string | null, NotGranted, string | null>;
 }
 
 /** ludy_kernel.tenant */
@@ -9954,6 +9981,7 @@ export interface MailMessageTable {
   send_attempt: Generated<number>;
   provider_uid: string | null;
   pii_erased_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  reply_to_addresses: ColumnType<unknown, string | undefined, string>;
 }
 
 /** ludy_mail.thread_folder */
@@ -10510,6 +10538,23 @@ export interface MessengerChannelTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_messenger.message_attachment */
+export interface MessengerMessageAttachmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  channel_id: ColumnType<string, string, NotGranted>;
+  message_id: string | null;
+  author_user_id: ColumnType<string | null, string | null, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  size_bytes: ColumnType<number, number, NotGranted>;
+  sha256: ColumnType<string, string, NotGranted>;
+  storage_key: ColumnType<string, string, NotGranted>;
+  image_width: ColumnType<number | null, number | null, NotGranted>;
+  image_height: ColumnType<number | null, number | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_messenger.message_reaction */
 export interface MessengerMessageReactionTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -10543,6 +10588,7 @@ export interface MessengerMessageTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   app_name: string | null;
   app_card: ColumnType<unknown, string | null | undefined, string | null>;
+  has_attachments: Generated<boolean>;
 }
 
 /** ludy_messenger.read_cursor */
@@ -12602,6 +12648,7 @@ export interface ProjectsTaskAttachmentTable {
   created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
   portal_curated: Generated<boolean>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+  comment_id: ColumnType<string | null, string | null, NotGranted>;
 }
 
 /** ludy_projects.task_dependency */

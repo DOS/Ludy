@@ -28,18 +28,71 @@
 }
 
 @container ludy-pane (max-width: 34rem) {
-  .ludy-thread-header-row {
-    flex-direction: column;
-    align-items: stretch;
-    height: auto;
-  }
-
-  .ludy-thread-actions {
-    justify-content: flex-start;
-  }
-
   .ludy-msg-bubble {
     max-width: 90%;
+  }
+}
+
+/* Keep the stacked two-row header only below the split desktop breakpoint (< xl),
+   so narrow reading panes beside the open CRM drawer stay aligned to 48px (#13784). */
+@media (width < 80rem) {
+  @container ludy-pane (max-width: 34rem) {
+    .ludy-thread-header-row {
+      flex-direction: column;
+      align-items: stretch;
+      height: auto;
+    }
+
+    .ludy-thread-actions {
+      justify-content: flex-start;
+    }
+  }
+}
+
+.ludy-thread-resolve-icon {
+  display: none;
+}
+
+/* On split desktop (>= xl), compact header actions to icon + tooltip when the open CRM drawer narrows the reading pane. */
+@media (width >= 80rem) {
+  @container ludy-pane (max-width: 36rem) {
+    .ludy-thread-header-row {
+      padding-inline: 0.75rem;
+    }
+
+    .ludy-thread-actions {
+      gap: 0.375rem;
+    }
+
+    .ludy-thread-resolve {
+      padding-inline: 0.5rem;
+    }
+
+    .ludy-thread-crm-toggle {
+      width: 1.75rem;
+      padding-inline: 0;
+      gap: 0;
+    }
+
+    .ludy-thread-crm-toggle-label {
+      display: none;
+    }
+  }
+
+  @container ludy-pane (max-width: 28rem) {
+    .ludy-thread-resolve {
+      width: 1.75rem;
+      padding-inline: 0;
+      gap: 0;
+    }
+
+    .ludy-thread-resolve-icon {
+      display: block;
+    }
+
+    .ludy-thread-resolve-label {
+      display: none;
+    }
   }
 }
 

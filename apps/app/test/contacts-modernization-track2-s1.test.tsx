@@ -154,7 +154,10 @@ vi.mock('../src/components/projects/contact-projects-strip.tsx', () => ({
   ),
 }));
 vi.mock('../src/components/party-edit.tsx', () => ({
+  DuplicateHints: () => null,
   EditParty: () => <div data-testid="edit-party-stub" />,
+  MergeParty: () => null,
+  PartyDuplicates: () => null,
   refreshParties: () => undefined,
 }));
 

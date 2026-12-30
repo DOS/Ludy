@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071):
 // Folder, thread, message, search, and preview-source queries + thread state mutations.
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import type { MemberRole } from '@ludy/db';
 import {
   MAIL_INLINE_PICTURE_TYPES,
@@ -253,6 +253,7 @@ export function toMessageView(
     to_addresses: unknown;
     cc_addresses: unknown;
     bcc_addresses: unknown;
+    reply_to_addresses: unknown;
     subject: string;
     body_text: string;
     sanitized_html_key: string | null;
@@ -287,6 +288,7 @@ export function toMessageView(
     toAddresses: parseAddressList(row.to_addresses),
     ccAddresses: parseAddressList(row.cc_addresses),
     bccAddresses: parseAddressList(row.bcc_addresses),
+    replyToAddresses: parseAddressList(row.reply_to_addresses),
     subject: row.subject,
     bodyText: row.body_text,
     hasSanitizedHtml: row.sanitized_html_key !== null,
@@ -530,6 +532,37 @@ export async function refreshFolderUnreadCounts(
 // Queries
 // ============================================================================
 
+// The letters ludy_kernel.search_fold keeps: a to z and the Vietnamese ones. It turns any other letter into a space.
+const FOLDED_LETTERS = 'a-zàáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ';
+const OTHER_LETTER = new RegExp(`[^\\P{L}${FOLDED_LETTERS}]`, 'u');
+const FOLDED_WORD = new RegExp(`[0-9${FOLDED_LETTERS}]+`, 'gu');
+// ludy_kernel.search_query reads the first 8 words only.
+const SEARCH_QUERY_WORDS = 8;
+
+/**
+ * The words of a search that can be matched without accents (#13745). None when it holds a letter folding would drop
+ * (Chinese, "ü"...): such a search keeps to the words as typed instead of matching on what is left of them.
+ */
+function foldableWords(search: string): string[] {
+  const text = search.normalize('NFC').toLowerCase();
+  return OTHER_LETTER.test(text) ? [] : (text.match(FOLDED_WORD) ?? []);
+}
+
+/** What the person typed, as a tsquery for search_tsv: every word as typed, or every word without accents and by its start. */
+function mailSearchQuery(search: string): RawBuilder<unknown> {
+  const asTyped = sql`pg_catalog.plainto_tsquery('pg_catalog.simple', ${search.normalize('NFC')})`;
+  // A repeated word, or one that starts another ("a" in "a an"), adds nothing but cost.
+  const words = foldableWords(search).filter(
+    (word, i, all) => !all.some((other, j) => other.startsWith(word) && (other !== word || j < i)),
+  );
+  if (words.length === 0) return asTyped;
+  const parts: RawBuilder<unknown>[] = [];
+  for (let i = 0; i < words.length; i += SEARCH_QUERY_WORDS) {
+    parts.push(sql`ludy_kernel.search_query(${words.slice(i, i + SEARCH_QUERY_WORDS).join(' ')})`);
+  }
+  return sql`(${asTyped} || (${sql.join(parts, sql` && `)}))`;
+}
+
 export const mailFolderList = defineQuery({
   name: 'mail.folder.list',
   input: zMailFolderListInput,
@@ -647,6 +680,39 @@ export const mailThreadList = defineQuery({
       q = q.where('t.has_attachments', '=', true);
     }
 
+    const sender = input.sender?.trim();
+    if (sender && sender.length > 0) {
+      // Sender filtering runs strictly through RLS-protected ludy_mail.message on from_address/from_name
+      // so To/Cc/subject/body matches and other users' author_only drafts are never returned (#13864).
+      const escapedSender = sender.replace(/[%_\\]/g, '\\$&');
+      const senderPattern = `%${escapedSender}%`;
+      const looksLikeAddressOrDomain = !/\s/.test(sender) && /[@.]/.test(sender);
+      const foldedSenderWords = looksLikeAddressOrDomain
+        ? []
+        : foldableWords(sender).slice(0, SEARCH_QUERY_WORDS);
+      q = q.where(sql<boolean>`EXISTS (
+        SELECT 1 FROM ludy_mail.message m
+        WHERE m.org_id = t.org_id
+          AND m.mailbox_id = t.mailbox_id
+          AND m.thread_id = t.id
+          AND (
+            m.from_address ILIKE ${senderPattern} ESCAPE '\\'
+            OR m.from_name ILIKE ${senderPattern} ESCAPE '\\'
+            ${
+              foldedSenderWords.length > 0
+                ? sql`OR (${sql.join(
+                    foldedSenderWords.map(
+                      (word) =>
+                        sql`pg_catalog.strpos(ludy_kernel.search_fold(m.from_address || ' ' || COALESCE(m.from_name, '')), ludy_kernel.search_fold(${word})) > 0`,
+                    ),
+                    sql` AND `,
+                  )})`
+                : sql``
+            }
+          )
+      )`);
+    }
+
     const search = input.search?.trim();
     if (search && search.length > 0) {
       // Search runs through RLS-protected ludy_mail.message so other users' author_only drafts are never matched.
@@ -655,7 +721,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
-          AND m.search_tsv @@ pg_catalog.plainto_tsquery('pg_catalog.simple', ${search})
+          AND m.search_tsv @@ ${mailSearchQuery(search)}
       )`);
     }
 
@@ -1028,11 +1094,18 @@ export const mailAttachmentList = defineQuery({
     if (input.search) {
       const escaped = input.search.replace(/[%_\\]/g, '\\$&');
       const pattern = `%${escaped}%`;
+      const foldedWords = foldableWords(input.search);
       query = query.where((eb) =>
         eb.or([
           sql<boolean>`a.filename ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`t.subject ILIKE ${pattern} ESCAPE '\\'`,
           sql<boolean>`m.from_address ILIKE ${pattern} ESCAPE '\\'`,
+          sql<boolean>`m.from_name ILIKE ${pattern} ESCAPE '\\'`,
+          ...(foldedWords.length > 0
+            ? [
+                sql<boolean>`pg_catalog.strpos(ludy_kernel.search_fold(a.filename || ' ' || t.subject || ' ' || m.from_address || ' ' || COALESCE(m.from_name, '')), ludy_kernel.search_fold(${foldedWords.join(' ')})) > 0`,
+              ]
+            : []),
         ]),
       );
     }

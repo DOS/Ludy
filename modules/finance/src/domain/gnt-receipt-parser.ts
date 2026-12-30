@@ -315,6 +315,7 @@ export function normalizeGntTaxPeriod(raw: string): string | null {
 function normalizeTaxCode(raw: string | null): string | null {
   if (!raw) return null;
   const cleaned = raw.trim().replace(/\s+/g, '');
+  if (/^\d{12}$/.test(cleaned)) return cleaned;
   const match = /^(\d{10})(?:-?(\d{3}))?$/.exec(cleaned);
   if (!match?.[1]) return null;
   return match[2] ? `${match[1]}-${match[2]}` : match[1];
@@ -930,9 +931,9 @@ export function parseGntReceiptPdfText(rawText: string): GntReceiptParseResult {
     }
   }
 
-  // Taxpayer MST (supports 10-digit MST and 13-digit branch MST with or without hyphen).
+  // Taxpayer MST (supports 10-digit MST, 12-digit personal ID, and 13-digit branch MST with or without hyphen).
   const mstRaw = extractAfterLabel(lines, [
-    /(?:Mã\s*số\s*thuế|Ma\s*so\s*thue|\bMST\b)\s*[:#-]?\s*(\d{10}(?:-?\d{3})?)(?!\d)/i,
+    /(?:Mã\s*số\s*thuế|Ma\s*so\s*thue|\bMST\b)\s*[:#-]?\s*(\d{12}|\d{10}(?:-?\d{3})?)(?!\d)/i,
   ]);
   const taxpayerTaxCode = normalizeTaxCode(mstRaw);
 

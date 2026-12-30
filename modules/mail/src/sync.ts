@@ -11,6 +11,7 @@ import {
   type MailSyncImapStateView,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
+import { isValidRfc5322Email } from './drafts-send.ts';
 import {
   recomputeThreadMetadata,
   refreshFolderUnreadCounts,
@@ -23,6 +24,8 @@ const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 export const MAIL_MAILBOX_SYNC_REQUESTED_EVENT = 'mail.mailbox.sync_requested';
 export const MAIL_THREAD_TRIAGE_REQUESTED_EVENT = 'mail.thread.triage_requested';
 const MAX_TRIAGE_EMITS_PER_SYNC = 50;
+// Mail filed long ago in the user's own folders is history: triaging it on first sync would only spend AI budget.
+const CUSTOM_FOLDER_TRIAGE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
 function assertOrgMailKey(orgId: string, key: string, expectedSha256?: string): void {
   const prefix = `mail/${orgId.toLowerCase()}/`;
@@ -419,6 +422,8 @@ export const mailSyncApply = defineCommand({
             to_addresses: JSON.stringify(msg.toAddresses),
             cc_addresses: JSON.stringify(msg.ccAddresses),
             bcc_addresses: JSON.stringify(msg.bccAddresses),
+            // Only addresses a send accepts, so an unusable Reply-To falls back to the sender (#13785).
+            reply_to_addresses: JSON.stringify(msg.replyToAddresses.filter((a) => isValidRfc5322Email(a.email))),
             subject: msg.subject.slice(0, 1000),
             body_text: msg.bodyText.slice(0, 200_000),
             sanitized_html_key: msg.sanitizedHtmlKey ?? null,
@@ -462,7 +467,11 @@ export const mailSyncApply = defineCommand({
           !folderIds.some((fid) => {
             const kind = folderKindById.get(fid);
             return kind === 'spam' || kind === 'trash';
-          })
+          }) &&
+          !(
+            ctx.now.getTime() - sentAt.getTime() > CUSTOM_FOLDER_TRIAGE_MAX_AGE_MS &&
+            folderIds.every((fid) => folderKindById.get(fid) === 'custom')
+          )
         ) {
           newlySyncedInboundThreads.add(effectiveThreadId);
         }

@@ -12,19 +12,20 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import {
   RECORDING_HEALTH_COPY,
   SILENCE_WARNING_THRESHOLD_MS,
-  computeRmsFromByteTimeDomain,
-  computeRmsFromTimeDomain,
+  attachStreamAnalyser,
   createInitialLiveAudioHealthState,
   describeRecoverableRecording,
   dismissLiveAudioWarning,
   evaluateLiveAudioHealth,
   inspectStreamAudioTrack,
   normalizeAudioInputDevices,
+  prefersReducedMotion,
   requestUserMediaWithAudioFallback,
   resolveRecordingHealthLocale,
   rmsToMeterPercent,
   smoothMeterPercent,
   stopMediaStreamTracks,
+  type AnalyserHandle,
   type AudioInputOption,
   type LiveAudioHealthState,
   type LiveAudioWarningKind,
@@ -92,113 +93,6 @@ function AlertTriangleIcon({ className }: { className?: string | undefined }) {
       <line x1="12" x2="12.01" y1="17" y2="17" />
     </svg>
   );
-}
-
-type AudioContextConstructor = new () => AudioContext;
-
-function getAudioContextConstructor(): AudioContextConstructor | null {
-  const scope = globalThis as typeof globalThis & {
-    AudioContext?: AudioContextConstructor;
-    webkitAudioContext?: AudioContextConstructor;
-  };
-  const fromGlobal = typeof scope.AudioContext === 'function' ? scope.AudioContext : scope.webkitAudioContext;
-  if (typeof fromGlobal === 'function') return fromGlobal;
-  if (typeof window === 'undefined') return null;
-  const win = window as Window & {
-    AudioContext?: AudioContextConstructor;
-    webkitAudioContext?: AudioContextConstructor;
-  };
-  const fromWindow = typeof win.AudioContext === 'function' ? win.AudioContext : win.webkitAudioContext;
-  return typeof fromWindow === 'function' ? fromWindow : null;
-}
-
-interface AnalyserHandle {
-  readRms: () => number | null;
-  close: () => void;
-}
-
-function attachStreamAnalyser(stream: MediaStream): AnalyserHandle | null {
-  const AudioCtx = getAudioContextConstructor();
-  if (!AudioCtx) return null;
-  let context: AudioContext | null = null;
-  let source: MediaStreamAudioSourceNode | null = null;
-  let analyser: AnalyserNode | null = null;
-  try {
-    context = new AudioCtx();
-    if (typeof context.createMediaStreamSource !== 'function' || typeof context.createAnalyser !== 'function') {
-      void Promise.resolve(context.close?.()).catch(() => undefined);
-      return null;
-    }
-    source = context.createMediaStreamSource(stream);
-    analyser = context.createAnalyser();
-    analyser.fftSize = 256;
-    source.connect(analyser);
-    if (typeof context.resume === 'function' && context.state === 'suspended') {
-      void Promise.resolve(context.resume()).catch(() => undefined);
-    }
-  } catch {
-    try {
-      source?.disconnect();
-    } catch {
-      // Ignore disconnect errors during fallback cleanup.
-    }
-    try {
-      void Promise.resolve(context?.close?.()).catch(() => undefined);
-    } catch {
-      // Ignore AudioContext close errors during fallback cleanup.
-    }
-    return null;
-  }
-
-  const binCount = typeof analyser.fftSize === 'number' && analyser.fftSize > 0 ? analyser.fftSize : 256;
-  const floatBuffer = typeof analyser.getFloatTimeDomainData === 'function' ? new Float32Array(binCount) : null;
-  const byteBuffer = typeof analyser.getByteTimeDomainData === 'function' ? new Uint8Array(binCount) : null;
-
-  return {
-    readRms: () => {
-      if (!analyser) return null;
-      // Ignore zero-filled samples while AudioContext is suspended/closed so autoplay restrictions never trigger false silence warnings.
-      if (context && typeof context.state === 'string' && context.state !== 'running') {
-        if (context.state === 'suspended' && typeof context.resume === 'function') {
-          void Promise.resolve(context.resume()).catch(() => undefined);
-        }
-        return null;
-      }
-      try {
-        if (floatBuffer && typeof analyser.getFloatTimeDomainData === 'function') {
-          analyser.getFloatTimeDomainData(floatBuffer);
-          return computeRmsFromTimeDomain(floatBuffer);
-        }
-        if (byteBuffer && typeof analyser.getByteTimeDomainData === 'function') {
-          analyser.getByteTimeDomainData(byteBuffer);
-          return computeRmsFromByteTimeDomain(byteBuffer);
-        }
-      } catch {
-        return null;
-      }
-      return null;
-    },
-    close: () => {
-      try {
-        source?.disconnect();
-      } catch {
-        // Ignore disconnect errors during cleanup.
-      }
-      try {
-        analyser?.disconnect();
-      } catch {
-        // Ignore analyser disconnect errors during cleanup.
-      }
-      try {
-        void Promise.resolve(context?.close?.()).catch(() => undefined);
-      } catch {
-        // Ignore AudioContext close errors during cleanup.
-      }
-      source = null;
-      analyser = null;
-      context = null;
-    },
-  };
 }
 
 export interface MeetingPreRecordAudioCheckProps {
@@ -421,7 +315,7 @@ export function MeetingPreRecordAudioCheck({
                 data-testid="record-mic-check-meter"
               >
                 <div
-                  className="h-full rounded-full bg-primary transition-[width] duration-75"
+                  className="h-full rounded-full bg-primary transition-[width] duration-75 motion-reduce:transition-none"
                   style={{ width: `${meterLevel}%` }}
                 />
               </div>
@@ -612,6 +506,32 @@ export function MeetingLiveAudioWatchdog({
     evaluateTick(Date.now());
     const interval = setInterval(() => evaluateTick(Date.now()), pollIntervalMs);
 
+    let rafId: number | null = null;
+    let lastFrameAt = 0;
+    const reduceMotion = prefersReducedMotion();
+    if (
+      analyser !== null &&
+      !reduceMotion &&
+      typeof requestAnimationFrame === 'function' &&
+      typeof cancelAnimationFrame === 'function'
+    ) {
+      const tickFrame = (timestamp: number) => {
+        if (timestamp - lastFrameAt >= 60) {
+          lastFrameAt = timestamp;
+          const rms = analyser.readRms(false);
+          if (rms !== null) {
+            const nextPercent = smoothMeterPercent(smoothedRef.current, rmsToMeterPercent(rms));
+            if (nextPercent !== smoothedRef.current) {
+              smoothedRef.current = nextPercent;
+              setMeterLevel(nextPercent);
+            }
+          }
+        }
+        rafId = requestAnimationFrame(tickFrame);
+      };
+      rafId = requestAnimationFrame(tickFrame);
+    }
+
     const handleTrackEvent = () => evaluateTick(Date.now());
     const tracks: MediaStreamTrack[] = [];
     if (stream) {
@@ -638,6 +558,10 @@ export function MeetingLiveAudioWatchdog({
     }
 
     return () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       clearInterval(interval);
       for (const track of tracks) {
         try {
@@ -690,9 +614,10 @@ export function MeetingLiveAudioWatchdog({
               aria-valuetext={meterValueText}
               className="h-2 w-20 overflow-hidden rounded-full bg-muted"
               data-testid="live-audio-meter"
+              data-meter-active={analyserActive ? 'true' : 'false'}
             >
               <div
-                className={`h-full rounded-full transition-[width] duration-75 ${
+                className={`h-full rounded-full transition-[width] duration-75 motion-reduce:transition-none ${
                   activeWarning !== null ? 'bg-warning' : 'bg-primary'
                 }`}
                 style={{ width: `${meterDisplayValue}%` }}

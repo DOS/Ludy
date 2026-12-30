@@ -4,17 +4,26 @@
 // picker popover, unified @ mention trigger (listing @Vy, hired AI coworkers, and teammates),
 // expand/collapse mode, and inside-box Send button.
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import { useTranslations } from 'use-intl';
-import type { MessengerMentionCandidatesResult } from '@ludy/kernel-contract';
+import {
+  MESSENGER_DOC_MAX_BYTES,
+  MESSENGER_IMAGE_MAX_BYTES,
+  MESSENGER_INLINE_IMAGE_TYPES,
+  MESSENGER_MAX_ATTACHMENTS,
+  type MessengerMentionCandidatesResult,
+} from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@ludy/ui/components/popover';
@@ -22,7 +31,14 @@ import { Textarea } from '@ludy/ui/components/textarea';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import type { AiAvailabilityStatus } from '../../lib/ai-availability.ts';
+import { errorMessage } from '../../lib/api.ts';
+import {
+  deleteMessengerDraftAttachment,
+  extractClipboardFiles,
+  uploadMessengerAttachment,
+} from '../../lib/attachments.ts';
 import { resolveMessengerVyStatus } from '../../lib/messenger.ts';
+import { toast } from '../../lib/toast.ts';
 import {
   MESSENGER_EMOJI_CATEGORIES,
   applyMessengerFormat,
@@ -45,8 +61,14 @@ import {
   type UnifiedMentionCandidate,
 } from '../../lib/messenger-mentions.ts';
 import { MessengerMentionPopover } from './mention-popover.tsx';
+import {
+  MessengerDraftAttachments,
+  type MessengerDraftAttachment,
+} from './message-attachments.tsx';
 
 export interface MessengerComposerProps {
+  channelId?: string | undefined;
+  orgSlug?: string | undefined;
   channelName: string;
   isDm?: boolean;
   placeholderOverride?: string;
@@ -59,13 +81,27 @@ export interface MessengerComposerProps {
   currentUserId?: string | undefined;
   disabled?: boolean;
   sending?: boolean;
-  onSend: (body: string, mentions?: string[]) => void | Promise<unknown>;
+  onSend: (
+    body: string,
+    mentions?: string[],
+    attachmentFileIds?: string[],
+    clientIdempotencyKey?: string,
+  ) => void | Promise<unknown>;
   prefillDraft?: { text: string; seq: number } | null;
   testIdPrefix?: string;
 }
 
 const MAX_MESSAGE_LENGTH = 10_000;
 const AUTO_GROW_MAX_PX = 160;
+const INLINE_IMAGE_SET: ReadonlySet<string> = new Set(MESSENGER_INLINE_IMAGE_TYPES);
+const BLOCKED_ACTIVE_EXTENSIONS = /\.(?:svg|svgz|html?|xhtml|xml|xsl|xslt|js|mjs|cjs|jsx|ts|tsx|css|php|phtml|asp|aspx|jsp|sh|bat|cmd|ps1|exe|dll|msi|scr|jar|vbs|vbe|hta|lnk|pif|wsf|wsh|reg|inf)$/i;
+const FILE_INPUT_ACCEPT =
+  'image/jpeg,image/png,image/webp,image/gif,application/pdf,.docx,.xlsx,.zip,.txt,.csv,.md';
+
+function normalizeFilenameForCheck(rawName: string): string {
+  // oxlint-disable-next-line no-control-regex
+  return rawName.replace(/[\u0000-\u001f\u007f]/g, '').replace(/[.\s]+$/g, '').trim().toLowerCase();
+}
 
 const ICON_SVG_PROPS = {
   viewBox: '0 0 24 24',
@@ -183,6 +219,8 @@ function focusAndSelect(el: HTMLTextAreaElement | null, start: number, end: numb
 }
 
 export function MessengerComposer({
+  channelId,
+  orgSlug,
   channelName,
   isDm = false,
   placeholderOverride,
@@ -200,7 +238,10 @@ export function MessengerComposer({
   testIdPrefix = 'messenger-composer',
 }: MessengerComposerProps) {
   const t = useTranslations('messenger.composer');
+  const tAtt = useTranslations('messenger.attachments');
   const [draft, setDraft] = useState('');
+  const [draftAttachments, setDraftAttachments] = useState<MessengerDraftAttachment[]>([]);
+  const [dragActive, setDragActive] = useState(false);
   const [pickedHumans, setPickedHumans] = useState<PickedHumanMention[]>([]);
   const [pickedCoworkerAliases, setPickedCoworkerAliases] = useState<string[]>([]);
   const [mentionRange, setMentionRange] = useState<MentionQueryRange | null>(null);
@@ -212,19 +253,212 @@ export function MessengerComposer({
   const [emojiCategory, setEmojiCategory] = useState<MessengerEmojiCategory['id']>('smileys');
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const previewUrlsRef = useRef<Set<string>>(new Set());
+  const reservedCountRef = useRef(0);
+  const removedDraftIdsRef = useRef<Set<string>>(new Set());
+  const sentFileIdsRef = useRef<Set<string>>(new Set());
+  const pendingIdempotencyRef = useRef<{ signature: string; key: string } | null>(null);
+  const draftAttachmentsRef = useRef<MessengerDraftAttachment[]>([]);
+  draftAttachmentsRef.current = draftAttachments;
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const isComposingRef = useRef(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listboxId = useId();
+  const canAttach = Boolean(channelId && !disabled);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (blurTimerRef.current !== null) {
         clearTimeout(blurTimerRef.current);
         blurTimerRef.current = null;
       }
+      for (const url of previewUrlsRef.current) {
+        URL.revokeObjectURL(url);
+      }
+      previewUrlsRef.current.clear();
+      if (channelId) {
+        for (const entry of draftAttachmentsRef.current) {
+          if (entry.status === 'ready' && entry.uploaded && !sentFileIdsRef.current.has(entry.uploaded.fileId)) {
+            void deleteMessengerDraftAttachment(channelId, entry.uploaded.fileId, orgSlug).catch(() => {});
+          }
+        }
+      }
     };
+  }, [channelId, orgSlug]);
+
+  const revokePreviewUrl = useCallback((url: string | null) => {
+    if (!url) return;
+    if (previewUrlsRef.current.has(url)) {
+      previewUrlsRef.current.delete(url);
+    }
+    URL.revokeObjectURL(url);
   }, []);
+
+  const handleFilesSelected = useCallback(
+    (incoming: readonly File[]) => {
+      if (!channelId || disabled || incoming.length === 0) return;
+      const existingCount = Math.max(draftAttachmentsRef.current.length, reservedCountRef.current);
+      const remaining = MESSENGER_MAX_ATTACHMENTS - existingCount;
+      if (remaining <= 0) {
+        toast(tAtt('tooManyFiles', { max: String(MESSENGER_MAX_ATTACHMENTS) }), 'error');
+        return;
+      }
+      const batch = incoming.slice(0, remaining);
+      if (incoming.length > remaining) {
+        toast(tAtt('tooManyFiles', { max: String(MESSENGER_MAX_ATTACHMENTS) }), 'error');
+      }
+
+      for (const file of batch) {
+        const lowerName = normalizeFilenameForCheck(file.name || '');
+        const lowerMime = (file.type || '').split(';')[0]?.trim().toLowerCase() ?? '';
+        if (file.size < 1) {
+          toast(tAtt('emptyFile'), 'error');
+          continue;
+        }
+        if (
+          BLOCKED_ACTIVE_EXTENSIONS.test(lowerName) ||
+          lowerMime === 'image/svg+xml' ||
+          lowerMime === 'text/html' ||
+          lowerMime === 'application/xhtml+xml' ||
+          lowerMime === 'application/xml' ||
+          lowerMime === 'text/xml' ||
+          lowerMime === 'text/javascript' ||
+          lowerMime === 'application/javascript' ||
+          lowerMime === 'text/css'
+        ) {
+          toast(tAtt('unsupportedType'), 'error');
+          continue;
+        }
+        const isImage = INLINE_IMAGE_SET.has(lowerMime);
+        const maxBytes = isImage ? MESSENGER_IMAGE_MAX_BYTES : MESSENGER_DOC_MAX_BYTES;
+        if (file.size > maxBytes) {
+          toast(
+            tAtt(isImage ? 'imageTooLarge' : 'fileTooLarge', { name: file.name || 'dinh-kem' }),
+            'error',
+          );
+          continue;
+        }
+
+        const itemId =
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const previewUrl =
+          isImage && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(file)
+            : null;
+        if (previewUrl) previewUrlsRef.current.add(previewUrl);
+
+        reservedCountRef.current += 1;
+        const nextItem: MessengerDraftAttachment = {
+          id: itemId,
+          file,
+          filename: file.name || 'dinh-kem',
+          sizeBytes: file.size,
+          contentType: lowerMime || 'application/octet-stream',
+          previewUrl,
+          status: 'uploading',
+        };
+        setDraftAttachments((prev) => [...prev, nextItem]);
+
+        void uploadMessengerAttachment(channelId, file, orgSlug)
+          .then((uploaded) => {
+            if (!mountedRef.current || removedDraftIdsRef.current.has(itemId)) {
+              removedDraftIdsRef.current.delete(itemId);
+              void deleteMessengerDraftAttachment(channelId, uploaded.fileId, orgSlug).catch(() => {});
+              return;
+            }
+            setDraftAttachments((prev) =>
+              prev.map((entry) =>
+                entry.id === itemId
+                  ? {
+                      ...entry,
+                      filename: uploaded.filename,
+                      sizeBytes: uploaded.sizeBytes,
+                      contentType: uploaded.contentType,
+                      status: 'ready',
+                      uploaded,
+                    }
+                  : entry,
+              ),
+            );
+          })
+          .catch((err) => {
+            if (!mountedRef.current) return;
+            setDraftAttachments((prev) =>
+              prev.map((entry) =>
+                entry.id === itemId
+                  ? { ...entry, status: 'error', errorText: errorMessage(err) }
+                  : entry,
+              ),
+            );
+          });
+      }
+    },
+    [channelId, disabled, orgSlug, tAtt],
+  );
+
+  const handleRemoveDraftAttachment = useCallback(
+    (id: string) => {
+      const target = draftAttachmentsRef.current.find((entry) => entry.id === id);
+      if (target?.status === 'uploading') {
+        removedDraftIdsRef.current.add(id);
+      }
+      const draftToDelete = target?.status === 'ready' && target.uploaded ? target.uploaded.fileId : null;
+      if (target?.previewUrl) revokePreviewUrl(target.previewUrl);
+      setDraftAttachments((prev) => {
+        const next = prev.filter((entry) => entry.id !== id);
+        reservedCountRef.current = next.length;
+        return next;
+      });
+      if (draftToDelete && channelId) {
+        void deleteMessengerDraftAttachment(channelId, draftToDelete, orgSlug).catch(() => {});
+      }
+    },
+    [channelId, orgSlug, revokePreviewUrl],
+  );
+
+  const handlePaste = useCallback(
+    (event: ClipboardEvent<HTMLTextAreaElement>) => {
+      if (!canAttach) return;
+      // Copies from Excel/Word often carry both plain text and a rendered PNG; preserve text paste.
+      if ((event.clipboardData?.getData('text/plain') ?? '').length > 0) return;
+      const files = extractClipboardFiles(event.clipboardData);
+      if (files.length === 0) return;
+      event.preventDefault();
+      handleFilesSelected(files);
+    },
+    [canAttach, handleFilesSelected],
+  );
+
+  const handleDragOver = (event: DragEvent<HTMLFormElement>) => {
+    if (!canAttach) return;
+    if (event.dataTransfer?.types && !Array.from(event.dataTransfer.types).includes('Files')) {
+      return;
+    }
+    event.preventDefault();
+    if (!dragActive) setDragActive(true);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLFormElement>) => {
+    if (!dragActive) return;
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragActive(false);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLFormElement>) => {
+    if (!canAttach) return;
+    event.preventDefault();
+    setDragActive(false);
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    if (dropped.length > 0) {
+      handleFilesSelected(dropped);
+    }
+  };
 
   useEffect(() => {
     if (!prefillDraft) return;
@@ -396,18 +630,42 @@ export function MessengerComposer({
     focusAndSelect(textareaRef.current, inserted.nextCursor, inserted.nextCursor);
   };
 
+  const hasUploadingAttachment = draftAttachments.some((item) => item.status === 'uploading');
+  const hasErrorAttachment = draftAttachments.some((item) => item.status === 'error');
+  const readyAttachments = draftAttachments.filter(
+    (item): item is MessengerDraftAttachment & { uploaded: NonNullable<MessengerDraftAttachment['uploaded']> } =>
+      item.status === 'ready' && item.uploaded !== undefined,
+  );
+
   const submit = () => {
     const trimmed = draft.trim();
-    if (!trimmed || disabled || sending) return;
+    if ((!trimmed && readyAttachments.length === 0) || hasUploadingAttachment || hasErrorAttachment || disabled || sending) return;
     const savedHumans = pickedHumans;
     const savedCoworkerAliases = pickedCoworkerAliases;
+    const savedAttachments = draftAttachments;
+    const attachmentFileIds = readyAttachments.map((item) => item.uploaded.fileId);
+    for (const id of attachmentFileIds) sentFileIdsRef.current.add(id);
     const resolvedMentions = resolveSubmissionMentions(
       trimmed,
       savedHumans,
       mentionCandidates,
       new Set(savedCoworkerAliases),
     );
+    const submitSignature = JSON.stringify({
+      body: trimmed,
+      mentions: resolvedMentions,
+      attachmentFileIds,
+    });
+    const clientIdempotencyKey =
+      pendingIdempotencyRef.current && pendingIdempotencyRef.current.signature === submitSignature
+        ? pendingIdempotencyRef.current.key
+        : typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    pendingIdempotencyRef.current = { signature: submitSignature, key: clientIdempotencyKey };
     setDraft('');
+    setDraftAttachments([]);
+    reservedCountRef.current = 0;
     selectionRef.current = { start: 0, end: 0 };
     setPickedHumans([]);
     setPickedCoworkerAliases([]);
@@ -415,12 +673,45 @@ export function MessengerComposer({
     setDismissedAt(null);
     setActiveIndex(0);
     setExpanded(false);
-    Promise.resolve(onSend(trimmed, resolvedMentions.length > 0 ? resolvedMentions : undefined)).catch(() => {
-      // Restore draft and tracked mentions when optimistic send fails so the user does not lose typed text.
-      setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
-      setPickedHumans((prev) => (prev.length === 0 ? savedHumans : prev));
-      setPickedCoworkerAliases((prev) => (prev.length === 0 ? savedCoworkerAliases : prev));
-    });
+    Promise.resolve(
+      onSend(
+        trimmed,
+        resolvedMentions.length > 0 ? resolvedMentions : undefined,
+        attachmentFileIds.length > 0 ? attachmentFileIds : undefined,
+        clientIdempotencyKey,
+      ),
+    )
+      .then(() => {
+        if (pendingIdempotencyRef.current?.key === clientIdempotencyKey) {
+          pendingIdempotencyRef.current = null;
+        }
+        for (const item of savedAttachments) {
+          if (item.previewUrl) revokePreviewUrl(item.previewUrl);
+        }
+      })
+      .catch(() => {
+        for (const id of attachmentFileIds) sentFileIdsRef.current.delete(id);
+        // Restore draft, tracked mentions, and attachments when send fails (keeping pendingIdempotencyRef for retry).
+        setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
+        setDraftAttachments((prev) => {
+          if (prev.length === 0) {
+            reservedCountRef.current = savedAttachments.length;
+            return savedAttachments;
+          }
+          if (pendingIdempotencyRef.current?.key === clientIdempotencyKey) {
+            pendingIdempotencyRef.current = null;
+          }
+          for (const item of savedAttachments) {
+            if (item.previewUrl) revokePreviewUrl(item.previewUrl);
+            if (item.status === 'ready' && item.uploaded && channelId) {
+              void deleteMessengerDraftAttachment(channelId, item.uploaded.fileId, orgSlug).catch(() => {});
+            }
+          }
+          return prev;
+        });
+        setPickedHumans((prev) => (prev.length === 0 ? savedHumans : prev));
+        setPickedCoworkerAliases((prev) => (prev.length === 0 ? savedCoworkerAliases : prev));
+      });
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -554,12 +845,20 @@ export function MessengerComposer({
     vyEnabled && !unhiredMentioned && (mentionedCoworkers.length > 0 || mentionsVy);
 
   const hasDraft = draft.trim().length > 0;
-  const canSubmit = hasDraft && !disabled && !sending;
+  const canSubmit =
+    (hasDraft || readyAttachments.length > 0) &&
+    !hasUploadingAttachment &&
+    !hasErrorAttachment &&
+    !disabled &&
+    !sending;
 
   return (
     <TooltipProvider delay={300}>
       <form
         onSubmit={handleSubmit}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
         className="border-t border-border/70 bg-background px-3 py-2"
         data-testid={testIdPrefix}
       >
@@ -582,10 +881,34 @@ export function MessengerComposer({
           <div
             className={cn(
               'rounded-xl border border-border bg-background transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20 motion-reduce:transition-none',
+              dragActive && 'border-primary ring-2 ring-primary/30 bg-primary/5',
               disabled && 'bg-muted/30 opacity-80',
             )}
             data-testid={`${testIdPrefix}-box`}
           >
+            {dragActive ? (
+              <div
+                className="border-b border-primary/40 px-3 py-1.5 text-center text-xs font-medium text-primary"
+                data-testid={`${testIdPrefix}-drop-hint`}
+              >
+                {tAtt('dropHint')}
+              </div>
+            ) : null}
+
+            <MessengerDraftAttachments
+              items={draftAttachments}
+              onRemove={handleRemoveDraftAttachment}
+              testIdPrefix={testIdPrefix}
+            />
+            {hasErrorAttachment ? (
+              <p
+                role="alert"
+                className="border-b border-destructive/30 bg-destructive/5 px-3 py-1.5 text-xs text-destructive"
+                data-testid={`${testIdPrefix}-attachment-error-hint`}
+              >
+                {tAtt('resolveFailedAttachment')}
+              </p>
+            ) : null}
             {formatOpen ? (
               <div
                 role="toolbar"
@@ -698,6 +1021,7 @@ export function MessengerComposer({
                   }, 150);
                 }}
                 onKeyDown={handleKeyDown}
+                onPaste={handlePaste}
                 placeholder={placeholder}
                 aria-label={placeholder}
                 disabled={disabled}
@@ -720,6 +1044,45 @@ export function MessengerComposer({
                 data-testid={`${testIdPrefix}-toolbar`}
               >
                 <div className="flex items-center gap-0.5">
+                  {channelId ? (
+                    <>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        accept={FILE_INPUT_ACCEPT}
+                        aria-label={tAtt('attachButton')}
+                        className="sr-only"
+                        data-testid={`${testIdPrefix}-file-input`}
+                        onChange={(e) => {
+                          const selected = Array.from(e.target.files ?? []);
+                          e.currentTarget.value = '';
+                          if (selected.length > 0) handleFilesSelected(selected);
+                        }}
+                      />
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              disabled={!canAttach}
+                              onClick={() => fileInputRef.current?.click()}
+                              aria-label={tAtt('attachButton')}
+                              className="min-h-11 min-w-11 text-muted-foreground hover:text-foreground motion-reduce:transition-none md:min-h-8 md:min-w-8"
+                              data-testid={`${testIdPrefix}-attach-btn`}
+                            />
+                          }
+                        >
+                          <svg {...ICON_SVG_PROPS}>
+                            <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                          </svg>
+                        </TooltipTrigger>
+                        <TooltipContent side="top">{tAtt('attachButton')}</TooltipContent>
+                      </Tooltip>
+                    </>
+                  ) : null}
                   <Tooltip>
                     <TooltipTrigger
                       render={

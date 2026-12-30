@@ -30,7 +30,7 @@ import {
 import { DomainError, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import {
   detectR2R3ActionIntent,
-  extractCoworkerSegment,
+  extractCoworkerSegmentInfo,
   type CoworkerActionIntent,
   type CoworkerCustomNames,
 } from '@ludy/mod-messenger';
@@ -353,11 +353,16 @@ export async function dispatchMessengerCoworkerMention(
 
   // Extract the prompt segment scoped specifically to this coworker (preserving inline/fenced code and isolating
   // multi-coworker messages such as "@Ly chuyển khoản 5 triệu; @Dy gửi báo giá" including org-customized names).
-  const prompt = extractCoworkerSegment(opts.body, coworkerKey, customNames, mentionedHumanNames);
+  const { prompt, classificationText } = extractCoworkerSegmentInfo(
+    opts.body,
+    coworkerKey,
+    customNames,
+    mentionedHumanNames,
+  );
 
   // Deterministic R2/R3 guardrail: money, ad spend, or external outbound actions NEVER execute directly.
   // Always enqueue a tainted ludy_kernel.proposal and post a thread reply referencing the proposal card (0 AI tokens).
-  const r2r3Intent = detectR2R3ActionIntent(prompt);
+  const r2r3Intent = detectR2R3ActionIntent(classificationText);
   if (r2r3Intent) {
     try {
       const proposalIdempotencyKey = `coworker-proposal:${coworkerKey}:${opts.triggerMessageId}`;

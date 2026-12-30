@@ -359,7 +359,10 @@ const {
   findUnhiredAddOnCoworkers,
   formatMicroUsdToUsdString,
   formatRoutineDateTimeInTimezone,
+  isPrivateHrPulseStarter,
+  isRoutineStarterActive,
   parseSchedulePresetFromRoutine,
+  resolveStarterPersistedKind,
 } = await import('../src/lib/vy-routines.ts');
 const { VyRoutinesPanel } = await import('../src/components/vy/vy-routines-panel.tsx');
 const { VyProgressTimeline } = await import('../src/components/vy/vy-progress-timeline.tsx');
@@ -491,6 +494,35 @@ describe('Vy Routines helpers (#13543)', () => {
 
     const unhired = findUnhiredAddOnCoworkers(coworkers, mockState.coworkers, true);
     expect(unhired).toEqual(['sales']);
+
+    const hrStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'weekly_hr_operations_pulse');
+    expect(hrStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(hrStarter!)).toBe(true);
+    expect(resolveStarterPersistedKind(hrStarter!)).toBe('custom');
+    expect(hrStarter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+    ]);
+
+    const unrelatedCustom = makeRoutine({
+      id: 'r-custom-other',
+      starterKind: 'custom',
+      status: 'active',
+      coworkerPlan: [{ stepKey: 'vy_today', coworkerKey: 'gm', domainRead: 'today_summary', actionKind: 'none' }],
+    });
+    const hrCustomActive = makeRoutine({
+      id: 'r-custom-hr',
+      starterKind: 'custom',
+      status: 'active',
+      coworkerPlan: [{ stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' }],
+    });
+    const hrCustomArchived = makeRoutine({
+      ...hrCustomActive,
+      id: 'r-custom-hr-archived',
+      status: 'archived',
+    });
+    expect(isRoutineStarterActive(hrStarter!, [unrelatedCustom])).toBe(false);
+    expect(isRoutineStarterActive(hrStarter!, [hrCustomArchived])).toBe(false);
+    expect(isRoutineStarterActive(hrStarter!, [unrelatedCustom, hrCustomActive])).toBe(true);
   });
 });
 
@@ -635,7 +667,7 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
     expect(mockState.archiveHandler).toHaveBeenCalledWith({ routineId: 'r-paused' });
   });
 
-  it('renders all 5 starters, activates in 1 click, and gates /$slug/agents coworker link strictly to owner/admin', async () => {
+  it('renders all 6 starters, activates in 1 click, gates /$slug/agents and private HR starter strictly to owner/admin', async () => {
     // 1. Owner/admin sees /$slug/agents link for starters with unhired Dy/Uy.
     const ownerContainer = await mountNode(
       <VyRoutinesPanel
@@ -672,9 +704,26 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       }),
     );
 
+    // Zero-setup HR operations pulse starter persists as 'custom' (0 migrations) with Vy ('gm') only.
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-weekly_hr_operations_pulse"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+        ],
+      }),
+    );
+    expect(ownerContainer.querySelector('[data-testid="vy-starter-admin-only-weekly_hr_operations_pulse"]')).toBeNull();
+
     await domHarness.teardownScopedDom();
 
-    // 2. Non-admin member sees unhired fallback note, but ZERO /$slug/agents activation links.
+    // 2. Non-admin member sees unhired fallback note, ZERO /$slug/agents links, and cannot activate HR pulse starter.
     const memberContainer = await mountNode(
       <VyRoutinesPanel
         orgId="org-1"
@@ -690,6 +739,8 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
 
     expect(memberContainer.querySelector('[data-testid="vy-starter-unhired-note-weekly_pipeline_stale_deals"]')).not.toBeNull();
     expect(memberContainer.querySelector('[data-testid="vy-starter-activate-agents-weekly_pipeline_stale_deals"]')).toBeNull();
+    expect(memberContainer.querySelector('[data-testid="vy-starter-admin-only-weekly_hr_operations_pulse"]')).not.toBeNull();
+    expect(memberContainer.querySelector('[data-testid="vy-starter-activate-weekly_hr_operations_pulse"]')?.disabled).toBe(true);
   });
 
   it('expands recent routine run detail with summary, cost, and proposal deep links, and opens editor dialog', async () => {
