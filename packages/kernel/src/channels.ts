@@ -2504,7 +2504,7 @@ export const posConnectionsList = defineQuery({
         lastTestState: state.lastTestState,
         lastTestedAt: state.lastTestedAt,
         lastSyncedAt: state.lastSyncedAt,
-        lastOrderCount: state.lastOrderCount,
+        lastOrderCount: wholeScope ? state.lastOrderCount : null,
         lastPeriodYm: state.lastPeriodYm,
         lastPreviewSha256: wholeScope ? state.previewSha256 : null,
       };

@@ -65,7 +65,13 @@ import { refuseSecondFeeAccrual } from './marketplace-fee-accrual-guard.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { checkSurplusVoucher, surplusVoucherRequest } from './stock-surplus.ts';
 import { consumeFixedAssetEndGrant, lockFixedAssetDepreciation, prepareFixedAssetDisposalApproval, recordFixedAssetDisposalLink } from './fixed-asset-disposal.ts';
-import { POS_PREVIEW_TAG_PREFIX, consumePosPreviewProposalGrant, posPreviewTagReserved, refuseSecondPosPreviewProposal } from './pos-preview-proposal.ts';
+import {
+  POS_PREVIEW_TAG_PREFIX,
+  consumePosPreviewProposalGrant,
+  posPreviewTagReserved,
+  refuseSecondPosPreviewProposal,
+  verifyPosPreviewConnectionCurrent,
+} from './pos-preview-proposal.ts';
 
 const REQUESTERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const INVENTORY_PROVISION_TAG_RE = /\[DPHTK:((?:20\d{2}|2100)-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))\]/i;
@@ -308,7 +314,10 @@ export const prepareJournalVoucher = defineCommand({
     await refuseSecondOverheadAllocation(ctx, legalEntityId, input.description);
     // POS preview draft voucher proposal ([POS-PREVIEW:<shopKey>:<YYYY-MM>], Wave 41-3 #14018): reserved via exact-payload single-use grant; one active/standing proposal per shop and period.
     if (plainRequest && input.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
-      consumePosPreviewProposalGrant(ctx, { date: input.date, description: input.description, legalEntityId, lines }, legalEntityId);
+      const grant = consumePosPreviewProposalGrant(ctx, { date: input.date, description: input.description, legalEntityId, lines }, legalEntityId);
+      if (grant) {
+        await verifyPosPreviewConnectionCurrent(ctx, grant);
+      }
     } else if (!plainRequest && input.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
       throw posPreviewTagReserved();
     }

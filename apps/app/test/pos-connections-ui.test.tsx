@@ -27,7 +27,9 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
 });
 
-const { PosConnectionsSection } = await import('../src/routes/marketplace-connections.tsx');
+const { PosConnectionsSection, PosPlatformDetailsBody, selectLatestSyncedPosByPlatform } = await import(
+  '../src/routes/marketplace-connections.tsx'
+);
 
 const sampleConnections: PosConnectionSummary[] = [
   {
@@ -142,11 +144,147 @@ describe('PosConnectionsSection UI', () => {
     expect(nestedHtml).toContain('min-h-11');
   });
 
+  it('picks newest-synced active shop per platform before reading previews and never falls back to another shop', () => {
+    const olderShop: PosConnectionSummary = {
+      id: '00000000-0000-4000-8000-000000000011',
+      provider: 'pos_kiotviet',
+      platform: 'kiotviet',
+      displayName: 'KiotViet Older Shop',
+      externalAccountId: 'kiotviet:older-shop',
+      status: 'active',
+      lastTestState: 'works',
+      lastTestedAt: '2026-12-29T08:00:00.000Z',
+      lastSyncedAt: '2026-12-29T08:00:00.000Z',
+      lastOrderCount: 5,
+      lastPreviewSha256: 'b'.repeat(64),
+      readOnly: true,
+      autoPosted: false,
+    };
+    const newerShop: PosConnectionSummary = {
+      id: '00000000-0000-4000-8000-000000000012',
+      provider: 'pos_kiotviet',
+      platform: 'kiotviet',
+      displayName: 'KiotViet Newer Shop',
+      externalAccountId: 'kiotviet:newer-shop',
+      status: 'active',
+      lastTestState: 'works',
+      lastTestedAt: '2026-12-30T10:00:00.000Z',
+      lastSyncedAt: '2026-12-30T10:00:00.000Z',
+      lastOrderCount: 12,
+      lastPreviewSha256: null,
+      readOnly: true,
+      autoPosted: false,
+    };
+    const revokedNewest: PosConnectionSummary = {
+      ...newerShop,
+      id: '00000000-0000-4000-8000-000000000013',
+      status: 'revoked',
+      lastSyncedAt: '2026-12-31T10:00:00.000Z',
+    };
+    const selected = selectLatestSyncedPosByPlatform([olderShop, newerShop, revokedNewest]);
+    expect(selected.get('kiotviet')?.id).toBe(newerShop.id);
+
+    const isDisabledButton = (html: string, testId: string): boolean => {
+      const tag = html.match(new RegExp(`<button\\b[^>]*\\bdata-testid="${testId}"[^>]*>`))?.[0] ?? '';
+      expect(tag, `button ${testId} should be rendered`).not.toBe('');
+      return /\sdisabled(?:=""|(?=\s|>))/.test(tag);
+    };
+
+    const renderDetails = (props: {
+      connections?: PosConnectionSummary[];
+      preview?: PosReconciliationPreview | undefined;
+      previewConnectionId?: string | undefined;
+      previewFetching?: boolean | undefined;
+      previewError?: boolean | undefined;
+    }) =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={client.current}>
+          <IntlProvider locale="vi" messages={catalog('vi')}>
+            <PosPlatformDetailsBody
+              platform="kiotviet"
+              connections={props.connections ?? [olderShop, newerShop]}
+              preview={props.preview}
+              previewConnectionId={props.previewConnectionId}
+              previewFetching={props.previewFetching}
+              previewError={props.previewError}
+              canManage
+              canPropose
+            />
+          </IntlProvider>
+        </QueryClientProvider>,
+      );
+
+    // Loading or errored newest shop must NOT show the older shop's preview or an enabled propose CTA.
+    const loadingHtml = renderDetails({
+      preview: undefined,
+      previewConnectionId: newerShop.id,
+      previewFetching: true,
+      previewError: false,
+    });
+    expect(loadingHtml).not.toContain('pos-preview-kiotviet');
+    expect(loadingHtml).not.toContain('pos-propose-draft-kiotviet');
+
+    const errorHtml = renderDetails({
+      preview: undefined,
+      previewConnectionId: newerShop.id,
+      previewFetching: false,
+      previewError: true,
+    });
+    expect(errorHtml).not.toContain('pos-preview-kiotviet');
+    expect(errorHtml).not.toContain('pos-propose-draft-kiotviet');
+
+    // Ready preview displays the selected shop identity clearly and enables Propose Draft.
+    const readyNewerShop: PosConnectionSummary = { ...newerShop, lastPreviewSha256: 'a'.repeat(64) };
+    const readyHtml = renderDetails({
+      connections: [olderShop, readyNewerShop],
+      preview: samplePreview,
+      previewConnectionId: readyNewerShop.id,
+      previewFetching: false,
+      previewError: false,
+    });
+    expect(readyHtml).toContain('pos-preview-shop-kiotviet');
+    expect(readyHtml).toContain('KiotViet Newer Shop');
+    expect(readyHtml).toContain('kiotviet:newer-shop');
+    expect(readyHtml).not.toContain('KiotViet Older Shop (kiotviet:older-shop)');
+    expect(isDisabledButton(readyHtml, 'pos-propose-draft-kiotviet')).toBe(false);
+
+    // Refetching or erroring while stale preview is present must disable Propose Draft.
+    const refetchHtml = renderDetails({
+      connections: [olderShop, readyNewerShop],
+      preview: samplePreview,
+      previewConnectionId: readyNewerShop.id,
+      previewFetching: true,
+      previewError: false,
+    });
+    expect(isDisabledButton(refetchHtml, 'pos-propose-draft-kiotviet')).toBe(true);
+
+    const staleErrHtml = renderDetails({
+      connections: [olderShop, readyNewerShop],
+      preview: samplePreview,
+      previewConnectionId: readyNewerShop.id,
+      previewFetching: false,
+      previewError: true,
+    });
+    expect(isDisabledButton(staleErrHtml, 'pos-propose-draft-kiotviet')).toBe(true);
+
+    // Non-matching or inactive previewConnectionId must never fall back to another shop.
+    const mismatchHtml = renderDetails({
+      preview: samplePreview,
+      previewConnectionId: revokedNewest.id,
+      previewFetching: false,
+      previewError: false,
+    });
+    expect(mismatchHtml).not.toContain('pos-preview-kiotviet');
+    expect(mismatchHtml).not.toContain('pos-propose-draft-kiotviet');
+  });
+
   it('keeps IntegrationConfigDrawer wiring, live credential form, and contains zero forbidden UI strings or em dashes', () => {
     const src = readFileSync(resolve(import.meta.dirname, '../src/routes/marketplace-connections.tsx'), 'utf8');
     expect(src).toContain('IntegrationConfigDrawer');
     expect(src).toContain('IntegrationSummaryCard');
     expect(src).toContain('PosConnectForm');
+    expect(src).toContain('selectLatestSyncedPosByPlatform');
+    expect(src).toContain('Boolean(conn.lastPreviewSha256)');
     expect(src).toContain('orpc.marketplace.pos.connect');
     expect(src).toContain('orpc.marketplace.pos.testDraft');
     expect(src).toContain('orpc.marketplace.pos.test');

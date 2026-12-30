@@ -12,7 +12,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
+import { createOrg, encodePosStatusState, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { PosReconciliationPreview } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import {
@@ -92,6 +92,41 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     const orgB = await makeOrgWithOwner('b');
     const shop1Account = 'kiotviet:shop-one';
     const shop2Account = 'kiotviet:shop-two';
+    const shop1PreviewSha = '1'.repeat(64);
+    const shop2PreviewSha = '2'.repeat(64);
+    const shop2UpdatedPreviewSha = '3'.repeat(64);
+    const encodeReadyState = (previewSha256: string) =>
+      encodePosStatusState({
+        lastTestState: 'works',
+        lastTestedAt: '2026-12-30T08:00:00.000Z',
+        lastSyncedAt: '2026-12-30T08:00:00.000Z',
+        lastOrderCount: 10,
+        lastPeriodYm: '2026-12',
+        previewSha256,
+      });
+
+    const shop1ConnectionId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, status_reason, connected_by)
+             VALUES ($1, 'pos_kiotviet', $2, 'KiotViet Shop 1', 'active', $3, $4)
+             RETURNING id`,
+            [orgA.orgId, shop1Account, encodeReadyState(shop1PreviewSha), orgA.owner],
+          )
+        ).rows[0]!.id,
+    );
+    const shop2ConnectionId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.channel_connection (org_id, provider, external_account_id, display_name, status, status_reason, connected_by)
+             VALUES ($1, 'pos_kiotviet', $2, 'KiotViet Shop 2', 'active', $3, $4)
+             RETURNING id`,
+            [orgA.orgId, shop2Account, encodeReadyState(shop2PreviewSha), orgA.owner],
+          )
+        ).rows[0]!.id,
+    );
 
     const preview: PosReconciliationPreview = {
       orgId: orgA.orgId,
@@ -161,6 +196,8 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
       {
         orgId: orgA.orgId,
         userId: orgA.owner,
+        connectionId: shop1ConnectionId,
+        expectedPreviewSha256: shop1PreviewSha,
         shopKey: prepCtx.shopKey,
         periodYm: preview.periodYm,
         legalEntityId: prepCtx.legalEntityId,
@@ -199,6 +236,8 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
         {
           orgId: orgA.orgId,
           userId: orgA.owner,
+          connectionId: shop1ConnectionId,
+          expectedPreviewSha256: shop1PreviewSha,
           shopKey: reconnectedCtx.shopKey,
           periodYm: preview.periodYm,
           legalEntityId: prepCtx.legalEntityId,
@@ -224,12 +263,111 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     ).rejects.toMatchObject({ code: 'POS_PREVIEW_ALREADY_PROPOSED', details: { proposalId: created.proposalId } });
 
     // Second distinct shop with identical totals must NOT collide with shop 1.
-    const shop2Ctx = await rt.query<{ existing: { id: string } | null }>(
+    const shop2Ctx = await rt.query<{ shopKey: string; existing: { id: string } | null }>(
       'finance.pos_preview.proposal_context',
       { provider: 'pos_kiotviet', externalAccountId: shop2Account, periodYm: preview.periodYm },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(shop2Ctx.existing).toBeNull();
+
+    // Mutate shop 2's preview SHA-256 right before proposal creation (simulating concurrent re-sync during AI call):
+    // must reject inside the proposal transaction with POS_PREVIEW_STALE (409) and create zero proposals for shop 2.
+    const shop2Built = buildPosPreviewJournalLines(preview, {
+      shopKey: shop2Ctx.shopKey,
+      regime: prepCtx.regime,
+      bookCurrency: prepCtx.bookCurrency,
+      lang: 'vi',
+    });
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.channel_connection SET status_reason = $1 WHERE org_id = $2 AND id = $3`, [
+        encodeReadyState(shop2UpdatedPreviewSha),
+        orgA.orgId,
+        shop2ConnectionId,
+      ]),
+    );
+    await expect(
+      withPosPreviewProposalAuth(
+        {
+          orgId: orgA.orgId,
+          userId: orgA.owner,
+          connectionId: shop2ConnectionId,
+          expectedPreviewSha256: shop2PreviewSha,
+          shopKey: shop2Ctx.shopKey,
+          periodYm: preview.periodYm,
+          legalEntityId: prepCtx.legalEntityId,
+          date: shop2Built.date,
+          description: shop2Built.description,
+          lines: shop2Built.lines,
+        },
+        () =>
+          rt.execute(
+            'kernel.proposal.request',
+            {
+              command: 'finance.journal_voucher.record',
+              input: {
+                date: shop2Built.date,
+                description: shop2Built.description,
+                legalEntityId: prepCtx.legalEntityId,
+                lines: shop2Built.lines,
+              },
+            },
+            { actor: asUser(orgA.owner), orgId: orgA.orgId },
+          ),
+      ),
+    ).rejects.toMatchObject({ code: 'POS_PREVIEW_STALE', status: 409 });
+
+    // Disconnect shop 2 (status = 'revoked') while holding the updated hash: must also reject with POS_PREVIEW_STALE (409).
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.channel_connection SET status = 'revoked' WHERE org_id = $1 AND id = $2`, [
+        orgA.orgId,
+        shop2ConnectionId,
+      ]),
+    );
+    await expect(
+      withPosPreviewProposalAuth(
+        {
+          orgId: orgA.orgId,
+          userId: orgA.owner,
+          connectionId: shop2ConnectionId,
+          expectedPreviewSha256: shop2UpdatedPreviewSha,
+          shopKey: shop2Ctx.shopKey,
+          periodYm: preview.periodYm,
+          legalEntityId: prepCtx.legalEntityId,
+          date: shop2Built.date,
+          description: shop2Built.description,
+          lines: shop2Built.lines,
+        },
+        () =>
+          rt.execute(
+            'kernel.proposal.request',
+            {
+              command: 'finance.journal_voucher.record',
+              input: {
+                date: shop2Built.date,
+                description: shop2Built.description,
+                legalEntityId: prepCtx.legalEntityId,
+                lines: shop2Built.lines,
+              },
+            },
+            { actor: asUser(orgA.owner), orgId: orgA.orgId },
+          ),
+      ),
+    ).rejects.toMatchObject({ code: 'POS_PREVIEW_STALE', status: 409 });
+
+    const shop2ProposalCount = await admin(
+      async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_kernel.proposal
+               WHERE org_id = $1 AND command = 'finance.journal_voucher.record'
+                 AND strpos(lower(COALESCE(payload->>'description', '')), lower($2)) > 0`,
+              [orgA.orgId, shop2Ctx.shopKey],
+            )
+          ).rows[0]?.n ?? '0',
+        ),
+    );
+    expect(shop2ProposalCount).toBe(0);
 
     // Cross-org context query cannot see orgA's proposal.
     const otherCtx = await rt.query<{ existing: { id: string } | null }>(

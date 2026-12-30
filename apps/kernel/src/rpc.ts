@@ -15947,6 +15947,8 @@ export function createRpcHandler(
                 {
                   orgId,
                   userId: actor.userId,
+                  connectionId: input.id,
+                  expectedPreviewSha256: row.previewSha256,
                   shopKey: prepCtx.shopKey,
                   periodYm: preview.periodYm,
                   legalEntityId: prepCtx.legalEntityId,

@@ -302,6 +302,17 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
       rt.query('kernel.pos.preview_ref', { connectionId }, { actor: asUser(limitedMember), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
+    const limitedList = await rt.query<
+      Array<{
+        id: string;
+        lastOrderCount: number | null;
+        lastPreviewSha256: string | null;
+      }>
+    >('kernel.pos.list', { connectionId }, { actor: asUser(limitedMember), orgId: orgA.orgId });
+    expect(limitedList).toHaveLength(1);
+    expect(limitedList[0]?.lastOrderCount).toBeNull();
+    expect(limitedList[0]?.lastPreviewSha256).toBeNull();
+
     const previewFileId = await admin(
       async (c) =>
         (
