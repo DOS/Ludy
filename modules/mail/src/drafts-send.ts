@@ -5,6 +5,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { MemberRole } from '@ludy/db';
 import {
+  MAIL_ATTACHMENTS_MAX_BYTES,
+  MAIL_ATTACHMENTS_MAX_COUNT,
+  zMailDraftAttachCheckInput,
+  zMailDraftAttachCheckResult,
   zMailDraftAttachInput,
   zMailDraftAttachResult,
   zMailDraftDiscardInput,
@@ -18,6 +22,7 @@ import {
   zMailMessageSendInput,
   zMailMessageSendResult,
   type MailAddress,
+  type MailDraftAttachCheckResult,
   type MailDraftAttachResult,
   type MailDraftDiscardResult,
   type MailDraftSaveResult,
@@ -26,7 +31,7 @@ import {
   type MailMessageSendResult,
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
-import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import {
   parseAddressList,
   recomputeThreadMetadata,
@@ -47,8 +52,8 @@ export const MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT = 'mail.message.send_ambiguous';
 export const MAIL_MESSAGE_SEND_FAILED_EVENT = 'mail.message.send_failed';
 
 const MAX_TOTAL_RECIPIENTS = 100;
-const MAX_ATTACHMENTS = 20;
-const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024;
+const MAX_ATTACHMENTS = MAIL_ATTACHMENTS_MAX_COUNT;
+const MAX_ATTACHMENT_TOTAL_BYTES = MAIL_ATTACHMENTS_MAX_BYTES;
 
 const LOCAL_ALLOWED = new Set(
   "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!#$%&'*+/=?^_`{|}~-".split(''),
@@ -1365,6 +1370,67 @@ export const mailMessageRecordSend = defineCommand({
   },
 });
 
+function assertDraftTakesFiles(
+  draft: { status: string; draft_visibility: string; draft_author_user_id: string | null; draft_version: number },
+  userId: string,
+  expectedDraftVersion: number | undefined,
+): void {
+  if (draft.status !== 'draft') {
+    throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã được đưa vào hàng đợi hoặc đã gửi');
+  }
+  if (draft.draft_visibility === 'author_only' && draft.draft_author_user_id !== userId) {
+    throw new DomainError('FORBIDDEN', 403, 'Không có quyền sửa bản nháp riêng của thành viên khác');
+  }
+  if (expectedDraftVersion !== undefined && draft.draft_version !== expectedDraftVersion) {
+    throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã bị thay đổi bởi phiên khác; vui lòng tải lại');
+  }
+}
+
+/**
+ * Asked before the upload route reads a file (#14033), so a refused file is neither read nor stored. It locks nothing:
+ * mail.draft.attach checks all of it again.
+ */
+export const mailDraftAttachCheck = defineQuery({
+  name: 'mail.draft.attach_check',
+  input: zMailDraftAttachCheckInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailDraftAttachCheckResult> => {
+    requireHumanMailUser(ctx);
+    const draft = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['id', 'mailbox_id', 'status', 'draft_visibility', 'draft_author_user_id', 'draft_version'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!draft) {
+      throw new DomainError('MAIL_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp');
+    }
+    const { mailbox, userId } = await requireMailboxAccess(ctx, draft.mailbox_id, 'write');
+    if (mailbox.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động');
+    }
+    assertDraftTakesFiles(draft, userId, input.expectedDraftVersion);
+
+    const held = await ctx.trx
+      .selectFrom('ludy_mail.message_attachment')
+      .select([
+        sql<number>`pg_catalog.count(*)::int`.as('files'),
+        sql<string>`COALESCE(pg_catalog.sum(size_bytes), 0)::text`.as('bytes'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('message_id', '=', draft.id)
+      .executeTakeFirstOrThrow();
+    if (held.files >= MAX_ATTACHMENTS) {
+      throw new DomainError('MAIL_TOO_MANY_ATTACHMENTS', 422, `Mỗi thư chỉ được đính kèm tối đa ${MAX_ATTACHMENTS} tệp`);
+    }
+    const remainingBytes = MAX_ATTACHMENT_TOTAL_BYTES - Number(held.bytes);
+    if (remainingBytes < 1) {
+      throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+    }
+    return zMailDraftAttachCheckResult.parse({ mailboxId: mailbox.id, remainingBytes });
+  },
+});
+
 export const mailDraftAttach = defineCommand({
   name: 'mail.draft.attach',
   input: zMailDraftAttachInput,
@@ -1393,15 +1459,7 @@ export const mailDraftAttach = defineCommand({
     if (!existing) {
       throw new DomainError('MAIL_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp');
     }
-    if (existing.status !== 'draft') {
-      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã được đưa vào hàng đợi hoặc đã gửi');
-    }
-    if (existing.draft_visibility === 'author_only' && existing.draft_author_user_id !== userId) {
-      throw new DomainError('FORBIDDEN', 403, 'Không có quyền sửa bản nháp riêng của thành viên khác');
-    }
-    if (input.expectedDraftVersion !== undefined && existing.draft_version !== input.expectedDraftVersion) {
-      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã bị thay đổi bởi phiên khác; vui lòng tải lại');
-    }
+    assertDraftTakesFiles(existing, userId, input.expectedDraftVersion);
 
     const currentAttachments = await ctx.trx
       .selectFrom('ludy_mail.message_attachment')
@@ -1611,3 +1669,5 @@ export const draftSendCommands = [
   mailMessageBeginSend,
   mailMessageRecordSend,
 ] as const;
+
+export const draftSendQueries = [mailDraftAttachCheck] as const;

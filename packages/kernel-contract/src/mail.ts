@@ -1232,6 +1232,8 @@ export const zMailFinishOAuthInput = z.strictObject({
 });
 export type MailFinishOAuthInput = z.infer<typeof zMailFinishOAuthInput>;
 
+// The RPC body is capped at 1 MB. The app uploads through POST /api/mail/drafts/:messageId/attachments (#14033); this
+// procedure stays for app tabs opened before that.
 export const MAIL_RPC_ATTACHMENT_MAX_BYTES = 700 * 1024;
 
 export const zMailDraftAttachInput = z.strictObject({
@@ -1252,6 +1254,23 @@ export const zMailDraftAttachResult = z.strictObject({
   draftContentHash: z.string().regex(SHA256_RE),
 });
 export type MailDraftAttachResult = z.infer<typeof zMailDraftAttachResult>;
+
+/** Largest file, and largest total of all files, one email can carry (docs/plan/ludy-mail.md 4.3). */
+export const MAIL_ATTACHMENTS_MAX_BYTES = 25 * 1024 * 1024;
+export const MAIL_ATTACHMENTS_MAX_COUNT = 20;
+
+export const zMailDraftAttachCheckInput = z.strictObject({
+  messageId: zId,
+  expectedDraftVersion: z.number().int().min(1).optional(),
+});
+export type MailDraftAttachCheckInput = z.infer<typeof zMailDraftAttachCheckInput>;
+
+/** The draft can take one more file, of at most `remainingBytes`. */
+export const zMailDraftAttachCheckResult = z.strictObject({
+  mailboxId: zId,
+  remainingBytes: z.number().int().min(1).max(MAIL_ATTACHMENTS_MAX_BYTES),
+});
+export type MailDraftAttachCheckResult = z.infer<typeof zMailDraftAttachCheckResult>;
 
 export const zMailAttachmentUploadInput = z.strictObject({
   mailboxId: zId,

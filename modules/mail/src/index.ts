@@ -3,7 +3,7 @@
 import { hostedDomainCommands, hostedDomainQueries } from './hosted-domains.ts';
 import { mailboxCommands, mailboxQueries } from './mailboxes.ts';
 import { threadCommands, threadQueries } from './threads.ts';
-import { draftSendCommands } from './drafts-send.ts';
+import { draftSendCommands, draftSendQueries } from './drafts-send.ts';
 import { syncCommands, syncQueries } from './sync.ts';
 import { aiCommands, aiQueries } from './ai.ts';
 import { crossAppCommands, crossAppQueries } from './cross-app.ts';
@@ -79,6 +79,7 @@ export const mailQueries = [
   ...mailboxQueries,
   ...hostedDomainQueries,
   ...threadQueries,
+  ...draftSendQueries,
   ...syncQueries,
   ...aiQueries,
   ...crossAppQueries,

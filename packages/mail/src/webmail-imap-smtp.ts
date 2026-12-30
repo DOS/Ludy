@@ -25,6 +25,7 @@ import type {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MESSAGE_TIMEOUT_MS = 30_000;
 const DEFAULT_SYNC_CEILING_MS = 120_000;
+const SMTP_SLOW_UPLOAD_BYTES_PER_SECOND = 400 * 1024;
 // Saving the copy of a sent email (#13942) holds the send worker, so it gets a shorter ceiling.
 const SENT_COPY_CEILING_MS = 60_000;
 const DEFAULT_SENT_COPY_RECHECK_MS = 2_000;
@@ -978,12 +979,16 @@ export class LudyMailImapSmtpConnector {
           smtpCode: dataStart.code,
         });
       }
-      reader.setOperationTimeout(this.messageTimeoutMs);
+      // A large email needs longer than the default to leave a small server; overallDeadline still ends it.
+      reader.setOperationTimeout(
+        Math.max(this.messageTimeoutMs, Math.ceil(stuffed.length / SMTP_SLOW_UPLOAD_BYTES_PER_SECOND) * 1000),
+      );
       socket.write(`${stuffed}\r\n.\r\n`);
       const dataDone = await readSmtpResponse(reader);
       if (dataDone.code !== 250) {
         throw new DomainError('MAILBOX_SEND_FAILED', 503, `SMTP message delivery failed (${dataDone.code})`, {
-          definite: false,
+          // 552: the server took no email because it is over its size limit. Any other answer here stays uncertain.
+          definite: dataDone.code === 552,
           phase: 'post_data',
           smtpCode: dataDone.code,
         });

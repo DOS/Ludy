@@ -8,7 +8,7 @@ import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  MAIL_RPC_ATTACHMENT_MAX_BYTES,
+  MAIL_ATTACHMENTS_MAX_BYTES,
   type MailAttachmentCursor,
   type MailAttachmentFinderItem,
   type MailMailboxView,
@@ -139,6 +139,7 @@ import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, clientForOrg, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
+import { uploadMailDraftAttachment } from '../lib/attachments.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { toast } from '../lib/toast.ts';
@@ -160,16 +161,6 @@ export interface MailRouteSearch {
   thread?: string | undefined;
   filter?: Exclude<MailQuickFilter, 'all'> | undefined;
   view?: 'attachments' | undefined;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
 }
 
 interface QueuedUndoSend {
@@ -2383,7 +2374,7 @@ export function MailPage() {
       const reportError = (targetFile: AttachmentFileIdentity, reason: string) => {
         recordAttachmentError(sessionId, targetFile, reason);
       };
-      if (file.size > MAIL_RPC_ATTACHMENT_MAX_BYTES) {
+      if (file.size > MAIL_ATTACHMENTS_MAX_BYTES) {
         reportError(file, t('attachmentsUploadTooLarge'));
         return 'failed';
       }
@@ -2396,11 +2387,6 @@ export function MailPage() {
       activeAttachmentUploadsRef.current += 1;
       setUploadingAttachmentCount(activeAttachmentUploadsRef.current);
       try {
-        // Read and encode file bytes before joining the unified draft FIFO queue
-        // so no await occurs between acquiring the slot, reading draftVersion, and uploading.
-        const buffer = await file.arrayBuffer();
-        if (sessionId !== composerSessionIdRef.current) return 'aborted';
-        const contentBase64 = arrayBufferToBase64(buffer);
         const previousOp = draftOpQueueRef.current;
         let releaseOp: () => void = () => undefined;
         draftOpQueueRef.current = new Promise<void>((resolve) => {
@@ -2419,6 +2405,12 @@ export function MailPage() {
           if (composerConflictRef.current) {
             reportError(file, t('attachmentsUploadError'));
             return 'conflict';
+          }
+
+          const attachedBytes = currentDraft.attachments.reduce((sum, att) => sum + att.sizeBytes, 0);
+          if (attachedBytes + file.size > MAIL_ATTACHMENTS_MAX_BYTES) {
+            reportError(file, t('attachmentsUploadTotalTooLarge'));
+            return 'failed';
           }
 
           let messageId = currentDraft.draftId ?? null;
@@ -2440,14 +2432,7 @@ export function MailPage() {
             draftThreadId = latestDraftRef.current.threadId ?? draftThreadId;
           }
 
-          const uploaded = await client.mail.attachmentUpload({
-            mailboxId: activeMailboxId,
-            messageId,
-            filename: file.name,
-            contentType: file.type || 'application/octet-stream',
-            contentBase64,
-            expectedDraftVersion: draftVersion,
-          });
+          const uploaded = await uploadMailDraftAttachment(messageId, draftVersion, file, slug);
           const uploadedAttachment = {
             id: uploaded.attachment.id,
             filename: uploaded.attachment.filename,
@@ -2614,7 +2599,7 @@ export function MailPage() {
       const startDraftId = latestDraftRef.current?.draftId ?? composerDraft?.draftId ?? null;
       const { accepted, oversized } = partitionDroppedFilesBySize(
         files,
-        MAIL_RPC_ATTACHMENT_MAX_BYTES,
+        MAIL_ATTACHMENTS_MAX_BYTES,
       );
       for (const file of oversized) {
         recordAttachmentError(startSessionId, file, t('attachmentsUploadTooLarge'));
