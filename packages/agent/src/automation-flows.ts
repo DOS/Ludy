@@ -1142,9 +1142,9 @@ const CURRENCY_WORD_PREFIX_RE = new RegExp(
   `(?<![\\p{L}\\p{N}])(${CURRENCY_WORD_NO_WON_ALT})[ \\t]*:?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'giu',
 );
-// Require explicit "bằng đồng:" / "won:" before a colon so Vietnamese "hợp đồng: 25/12/2026" never false-positives.
+// Require explicit "bằng đồng:" / "bằng đô:" / "bằng tệ:" / "won:" before a colon so Vietnamese "hợp đồng: 25/12/2026" never false-positives.
 const CURRENCY_WORD_PREFIX_COLON_RE = new RegExp(
-  `(?<![\\p{L}\\p{N}])(?:won|(?:bằng|bang)[ \\t]+(?:đồng|dong))[ \\t]*:[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  `(?<![\\p{L}\\p{N}])(?:won|(?:bằng|bang)[ \\t]+(đồng|dong|đô|do|tệ))[ \\t]*:[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'giu',
 );
 // Bracketed currencies such as "5,000,000 (USD)", "5,000,000 (in USD)", "Amount due (USD): 5,000,000",
@@ -1198,6 +1198,12 @@ function isInstallmentAmountOrCurrencyMismatch(
   );
 }
 
+const INSTALLMENT_AMOUNT_TOKEN_RE = /(?<!\d)(?<!\d[.,])\d+(?:[.,]\d+)*/g;
+
+function recordVerifiedSpan(spans: Set<string>, start: number, len: number): void {
+  spans.add(`${start}:${start + len}`);
+}
+
 function hasMismatchedInstallmentAmount(
   text: string,
   facts: Readonly<Record<string, string | number | boolean | null>>,
@@ -1222,20 +1228,23 @@ function hasMismatchedInstallmentAmount(
       : null;
 
   const nfkc = text.normalize('NFKC');
+  const verifiedAmountSpans = new Set<string>();
+
   for (const re of [AMOUNT_BEFORE_CURRENCY_RE, UPPERCASE_ISO_SUFFIX_RE]) {
     re.lastIndex = 0;
     for (const match of nfkc.matchAll(re)) {
       const numTok = match[1];
       const sep = match[2];
       const currTok = match[3];
-      if (!numTok || !currTok) continue;
+      if (!numTok || !currTok || match.index === undefined) continue;
       // Avoid misreading "Installment #2 - VND 5,000,000" as "2 - VND" when a separator precedes a currency with its own amount.
-      if (sep && match.index !== undefined && /^[ \t]*[-:/]?[ \t]*\d/.test(nfkc.slice(match.index + match[0].length))) {
+      if (sep && /^[ \t]*[-:/]?[ \t]*\d/.test(nfkc.slice(match.index + match[0].length))) {
         continue;
       }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
         return true;
       }
+      recordVerifiedSpan(verifiedAmountSpans, match.index, numTok.length);
     }
   }
   for (const re of [CURRENCY_PREFIX_AMOUNT_RE, UPPERCASE_ISO_PREFIX_RE]) {
@@ -1244,40 +1253,42 @@ function hasMismatchedInstallmentAmount(
       const currTok = match[1];
       const sep = match[2];
       const numTok = match[3];
-      if (!currTok || !numTok) continue;
+      if (!currTok || !numTok || match.index === undefined) continue;
       // Avoid misreading "5.000.000 VND - 25/12/2026" as "VND - 25" when a separator follows a currency already attached to an amount.
-      if (sep && match.index !== undefined && /\d[ \t]*$/.test(nfkc.slice(0, match.index))) {
+      if (sep && /\d[ \t]*$/.test(nfkc.slice(0, match.index))) {
         continue;
       }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
         return true;
       }
+      recordVerifiedSpan(verifiedAmountSpans, match.index + match[0].length - numTok.length, numTok.length);
     }
   }
   CURRENCY_WORD_PREFIX_RE.lastIndex = 0;
   for (const match of nfkc.matchAll(CURRENCY_WORD_PREFIX_RE)) {
     const currTok = match[1];
     const numTok = match[2];
-    if (!currTok || !numTok) continue;
-    if (match.index !== undefined && /\d[ \t]*$/.test(nfkc.slice(0, match.index))) {
+    if (!currTok || !numTok || match.index === undefined) continue;
+    if (/\d[ \t]*$/.test(nfkc.slice(0, match.index))) {
       continue;
     }
     if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
       return true;
     }
+    recordVerifiedSpan(verifiedAmountSpans, match.index + match[0].length - numTok.length, numTok.length);
   }
   CURRENCY_WORD_PREFIX_COLON_RE.lastIndex = 0;
   for (const match of nfkc.matchAll(CURRENCY_WORD_PREFIX_COLON_RE)) {
-    const rawMatched = match[0];
-    const numTok = match[1];
-    if (!rawMatched || !numTok) continue;
-    if (match.index !== undefined && /\d[ \t]*$/.test(nfkc.slice(0, match.index))) {
+    const currTok = match[1] ?? 'won';
+    const numTok = match[2];
+    if (!numTok || match.index === undefined) continue;
+    if (/\d[ \t]*$/.test(nfkc.slice(0, match.index))) {
       continue;
     }
-    const currTok = /^won\b/i.test(rawMatched) ? 'won' : 'đồng';
     if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
       return true;
     }
+    recordVerifiedSpan(verifiedAmountSpans, match.index + match[0].length - numTok.length, numTok.length);
   }
   for (const re of [AMOUNT_BRACKET_CURRENCY_RE, UPPERCASE_ISO_AFTER_BRACKET_RE]) {
     re.lastIndex = 0;
@@ -1286,10 +1297,26 @@ function hasMismatchedInstallmentAmount(
       const open = match[2];
       const currTok = match[3];
       const close = match[4];
-      if (!numTok || !open || !currTok || !close || !hasMatchingBracketPair(open, close)) continue;
+      if (!numTok || !open || !currTok || !close || match.index === undefined || !hasMatchingBracketPair(open, close)) {
+        continue;
+      }
+      // For "Đợt 2 (VND): 5.000.000" / "Đợt 2 (USD): 5.000.000", validate the amount after ":" instead of the installment number "2".
+      const afterEnd = match.index + match[0].length;
+      const followingAmtMatch = /^[ \t]*:[ \t]*(\d+(?:[.,]\d+)*)/.exec(nfkc.slice(afterEnd));
+      if (followingAmtMatch) {
+        const followNumTok = followingAmtMatch[1];
+        if (!followNumTok) continue;
+        if (isInstallmentAmountOrCurrencyMismatch(followNumTok, currTok, expectedCanonical, expectedCurrency)) {
+          return true;
+        }
+        const followStart = afterEnd + followingAmtMatch[0].length - followNumTok.length;
+        recordVerifiedSpan(verifiedAmountSpans, followStart, followNumTok.length);
+        continue;
+      }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
         return true;
       }
+      recordVerifiedSpan(verifiedAmountSpans, match.index, numTok.length);
     }
   }
   for (const re of [CURRENCY_BRACKET_AMOUNT_RE, UPPERCASE_ISO_BEFORE_BRACKET_RE]) {
@@ -1299,10 +1326,13 @@ function hasMismatchedInstallmentAmount(
       const currTok = match[2];
       const close = match[3];
       const numTok = match[4];
-      if (!open || !currTok || !close || !numTok || !hasMatchingBracketPair(open, close)) continue;
+      if (!open || !currTok || !close || !numTok || match.index === undefined || !hasMatchingBracketPair(open, close)) {
+        continue;
+      }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
         return true;
       }
+      recordVerifiedSpan(verifiedAmountSpans, match.index + match[0].length - numTok.length, numTok.length);
     }
   }
   LABELED_AMOUNT_RE.lastIndex = 0;
@@ -1311,6 +1341,20 @@ function hasMismatchedInstallmentAmount(
     if (!tok) continue;
     if (expectedCanonical === null || !canonicalNumberValues(tok).includes(expectedCanonical)) {
       return true;
+    }
+  }
+  // Fail closed: every numeric occurrence equal to the expected installment amount must carry
+  // an adjacent (prefix, suffix, or bracketed) token that normalizes to expectedCurrency.
+  if (expectedCanonical !== null) {
+    INSTALLMENT_AMOUNT_TOKEN_RE.lastIndex = 0;
+    for (const match of nfkc.matchAll(INSTALLMENT_AMOUNT_TOKEN_RE)) {
+      const tok = match[0];
+      if (match.index === undefined || !canonicalNumberValues(tok).includes(expectedCanonical)) {
+        continue;
+      }
+      if (!verifiedAmountSpans.has(`${match.index}:${match.index + tok.length}`)) {
+        return true;
+      }
     }
   }
   return false;
