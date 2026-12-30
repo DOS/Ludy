@@ -230,9 +230,10 @@ export interface PosApiConnectorOptions {
 
 const ZERO_DECIMAL: DecimalValue = money(0);
 // Bounded below @ludy/l10n-vn Decimal precision (40 significant digits):
-// a single value has at most 20 integer + 18 fractional digits (38 digits), keeping
-// double-serialized JSON numbers (e.g. 0.30000000000000004, 3333.3333333333335) valid
-// without silent rounding; period totals in finalizePosSyncResult sum 2-dp formatted strings.
+// integers above 20 digits are rejected with POS_INVALID_MONEY, while fractional digits
+// beyond 18 decimal places are truncated toward zero before calling money() so noisy
+// JSON/decimal residue (e.g. 5.820766091346741e-11, 28-digit .NET decimals) never aborts
+// a tenant's period sync and never silently rounds inside Decimal(40).
 export const MAX_POS_DECIMAL_INT_DIGITS = 20;
 export const MAX_POS_DECIMAL_FRAC_DIGITS = 18;
 
@@ -317,17 +318,17 @@ export function parseExactDecimal(
   }
   const sign = m[1] ?? '';
   const sigInt = (m[2] ?? '0').replace(/^0+/, '');
-  const rawFrac = m[3] ?? '';
-  let fracEnd = rawFrac.length;
-  while (fracEnd > 0 && rawFrac.charCodeAt(fracEnd - 1) === 48) fracEnd -= 1;
-  const sigFrac = rawFrac.slice(0, fracEnd);
-  if (sigInt.length > MAX_POS_DECIMAL_INT_DIGITS || sigFrac.length > MAX_POS_DECIMAL_FRAC_DIGITS) {
+  if (sigInt.length > MAX_POS_DECIMAL_INT_DIGITS) {
     throw new PosConnectorError(
       'POS_INVALID_MONEY',
-      `Monetary value for "${fieldName}" from ${platform} exceeds supported precision (max ${MAX_POS_DECIMAL_INT_DIGITS} integer digits, ${MAX_POS_DECIMAL_FRAC_DIGITS} fractional digits).`,
+      `Monetary value for "${fieldName}" from ${platform} exceeds supported precision (max ${MAX_POS_DECIMAL_INT_DIGITS} integer digits).`,
       { status: 502, platform },
     );
   }
+  const rawFrac = (m[3] ?? '').slice(0, MAX_POS_DECIMAL_FRAC_DIGITS);
+  let fracEnd = rawFrac.length;
+  while (fracEnd > 0 && rawFrac.charCodeAt(fracEnd - 1) === 48) fracEnd -= 1;
+  const sigFrac = rawFrac.slice(0, fracEnd);
   if (!sigInt && !sigFrac) return ZERO_DECIMAL;
   const normalized = `${sign}${sigInt || '0'}${sigFrac ? `.${sigFrac}` : ''}`;
   return money(normalized);
