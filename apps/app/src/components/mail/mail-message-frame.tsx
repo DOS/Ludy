@@ -4,12 +4,13 @@
 // - Renders pre-sanitized preview URL strictly inside <iframe sandbox="allow-popups allow-popups-to-escape-sandbox" referrerPolicy="no-referrer">.
 // - Blocks remote images by default with explicit per-message user opt-in banner.
 // - Safe plain-text fallback and sanitized attachment strip.
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { cn } from '@ludy/ui/lib/utils';
 import { MailImageOffIcon, MailPaperclipIcon } from './mail-icons.tsx';
+import { splitReplyQuote } from './mail-reply-quote.ts';
 import {
   MAIL_SANDBOX_POLICY,
   formatAttachmentSize,
@@ -27,6 +28,8 @@ export interface MailMessageFrameProps {
   onDownloadAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
   onPreviewAttachment?: ((attachment: MailAttachmentView) => void) | undefined;
   onSendAttachmentToFinance?: ((attachment: MailAttachmentView) => void) | undefined;
+  quoteShowLabel?: string | undefined;
+  quoteHideLabel?: string | undefined;
   className?: string | undefined;
 }
 
@@ -38,6 +41,8 @@ export function MailMessageFrame({
   onDownloadAttachment,
   onPreviewAttachment,
   onSendAttachmentToFinance,
+  quoteShowLabel = 'Xem nội dung thư gốc',
+  quoteHideLabel = 'Ẩn nội dung thư gốc',
   className,
 }: MailMessageFrameProps) {
   const [allowedMessageIds, setAllowedMessageIds] = useState<Record<string, boolean>>({});
@@ -58,6 +63,13 @@ export function MailMessageFrame({
     previewUrl && loadedFrame && loadedFrame.cacheKey === frameCacheKey
       ? loadedFrame.url
       : previewUrl;
+  // A quoted original repeats an email shown above in the conversation, so it starts folded.
+  const reply = useMemo(
+    () => (previewUrl ? null : splitReplyQuote(message.bodyText)),
+    [message.bodyText, previewUrl],
+  );
+  const [quoteOpen, setQuoteOpen] = useState(false);
+  const quoteId = useId();
   const visibleAttachments = message.attachments.filter((att) => !att.isInline);
 
   const toggleRemoteImages = (nextAllow: boolean) => {
@@ -130,9 +142,36 @@ export function MailMessageFrame({
           data-testid="mail-message-plaintext"
           className="rounded-lg border border-border bg-background p-4"
         >
-          <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
-            {message.bodyText || '(Thư không có nội dung văn bản)'}
-          </pre>
+          {(!reply || reply.note.trim()) && (
+            <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
+              {(reply ? reply.note : message.bodyText) || '(Thư không có nội dung văn bản)'}
+            </pre>
+          )}
+          {reply && (
+            <div className="mt-2 flex flex-col items-start gap-2">
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-expanded={quoteOpen}
+                aria-controls={quoteOpen ? quoteId : undefined}
+                onClick={() => setQuoteOpen((open) => !open)}
+                data-testid={`mail-message-quote-btn-${message.id}`}
+                className="max-md:min-h-11"
+              >
+                {quoteOpen ? quoteHideLabel : quoteShowLabel}
+              </Button>
+              {quoteOpen && (
+                <pre
+                  id={quoteId}
+                  className="w-full whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-muted-foreground"
+                  data-testid={`mail-message-quote-${message.id}`}
+                >
+                  {reply.quote}
+                </pre>
+              )}
+            </div>
+          )}
         </div>
       )}
 

@@ -25,6 +25,7 @@ import {
   appendSignatureToBody,
   buildAutoMarkReadKey,
   buildForwardContent,
+  buildOutgoingBody,
   buildMailboxSignatures,
   canDisconnectMailbox,
   computePreviewTicketRefreshDelayMs,
@@ -45,6 +46,7 @@ import {
   nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
+  quoteForSavedReply,
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
@@ -62,6 +64,12 @@ import {
   threadIdToReleaseFromHeldUnread,
   type ParkedMailDraft,
 } from '../src/components/mail/mail-mappers.ts';
+import {
+  MAIL_BODY_MAX_CHARS,
+  buildReplyQuote,
+  hasReplyQuote,
+  splitReplyQuote,
+} from '../src/components/mail/mail-reply-quote.ts';
 import { MailThreadReader } from '../src/components/mail/mail-thread-reader.tsx';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
@@ -497,6 +505,83 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
         }),
       ),
     ).toEqual(['t-10', 't-09', 't-08', 't-05']);
+  });
+
+  it('quotes the original below the answer and the signature, once (#14065)', () => {
+    const original = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      fromName: 'Đối tác\nBcc: x@evil.example',
+      bccAddresses: [{ email: 'hidden@company.test', name: null }],
+      bodyText: 'Chào anh,\r\n\r\nGiá là 5 triệu.\n> câu hỏi cũ\n',
+    };
+    const quote = buildReplyQuote(mapMessageToUi(original, {}), 'vi')!;
+    expect(quote).toMatch(/^Vào .*2026.*, Đối tác Bcc: x@evil\.example <partner@sandbox\.example> đã viết:\n> Chào anh,\n>\n> Giá là 5 triệu\.\n>> câu hỏi cũ$/);
+    expect(quote).not.toContain('hidden@company.test');
+    expect(buildReplyQuote(mapMessageToUi(original, {}), 'en')).toMatch(/^On .* wrote:\n> Chào anh,/);
+    expect(buildReplyQuote(mapMessageToUi({ ...original, bodyText: ' \n' }, {}), 'vi')).toBeNull();
+    expect(buildReplyQuote(mapMessageToUi({ ...original, status: 'failed' }, {}), 'vi')).toBeNull();
+
+    const sigs = buildMailboxSignatures(SAMPLE_CONTRACT_MAILBOX);
+    const signature = sigs[0]!.markdown.trim();
+    const draft = { bodyText: 'Em đồng ý.', signatureId: sigs[0]!.id, quotedText: quote };
+    const body = buildOutgoingBody(draft, sigs);
+    expect(body).toBe(`Em đồng ý.\n\n--\n${signature}\n\n${quote}`);
+    expect(buildOutgoingBody({ ...draft, quoteOmitted: true }, sigs)).toBe(`Em đồng ý.\n\n--\n${signature}`);
+    expect(buildOutgoingBody({ ...draft, bodyText: '', signatureId: null }, sigs)).toBe(quote);
+    expect(splitReplyQuote(body)).toEqual({ note: `Em đồng ý.\n\n--\n${signature}`, quote });
+    // A quoted original that holds the same signature does not stop the answer from being signed.
+    expect(buildOutgoingBody({ ...draft, quotedText: `${quote}\n> ${signature}` }, sigs)).toContain(
+      `Em đồng ý.\n\n--\n${signature}\n\nVào `,
+    );
+    // Signing a body that already holds the quote keeps the signature above it.
+    expect(appendSignatureToBody(`Em đồng ý.\n\n${quote}`, sigs[0]!.id, sigs)).toBe(body);
+
+    // A saved reply is quoted again when opened, unless its stored body already holds the quote.
+    const saved = {
+      ...SAMPLE_CONTRACT_MESSAGE,
+      id: 'draft-1',
+      status: 'draft' as const,
+      rfcMessageId: null,
+      inReplyTo: original.rfcMessageId,
+      draftAuthorUserId: '55555555-5555-4555-8555-555555555555',
+      bodyText: 'Em đồng ý.',
+    };
+    expect(quoteForSavedReply(saved, [original, saved], 'vi')).toBe(quote);
+    expect(quoteForSavedReply({ ...saved, bodyText: body }, [original, saved], 'vi')).toBeNull();
+    expect(quoteForSavedReply({ ...saved, bodyText: `${body}\n\nThêm một ý.` }, [original, saved], 'en')).toBeNull();
+    expect(quoteForSavedReply({ ...saved, inReplyTo: null }, [original], 'vi')).toBeNull();
+    expect(quoteForSavedReply({ ...saved, draftAuthorUserId: null }, [original], 'vi')).toBeNull();
+    expect(mapFailedMessageToComposer({ ...saved, status: 'failed', bodyText: body }, 1).quotedText).toBeUndefined();
+  });
+
+  it('cuts a long quoted original and never the answer (#14065)', () => {
+    const message = mapMessageToUi(SAMPLE_CONTRACT_MESSAGE, {});
+    const note = '> [Nội dung thư gốc quá dài nên đã được cắt bớt]';
+    for (const bodyText of ['x'.repeat(300_000), 'dòng\n'.repeat(80_000)]) {
+      const quote = buildReplyQuote({ ...message, bodyText }, 'vi')!;
+      expect(quote.length).toBeLessThanOrEqual(100_000);
+      expect(quote.endsWith(`\n${note}`)).toBe(true);
+      const long = 'a'.repeat(150_000);
+      const body = buildOutgoingBody({ bodyText: long, signatureId: null, quotedText: quote }, []);
+      expect(body.startsWith(`${long}\n\nVào `)).toBe(true);
+      expect(body.length).toBeLessThanOrEqual(MAIL_BODY_MAX_CHARS);
+      const full = 'a'.repeat(MAIL_BODY_MAX_CHARS);
+      expect(buildOutgoingBody({ bodyText: full, signatureId: null, quotedText: quote }, [])).toBe(full);
+    }
+  });
+
+  it('finds a quoted original only where there is one (#14065)', () => {
+    const gmail = 'Dạ vâng.\n\nOn Mon, 28 Dec 2026 at 10:00, Sales <sales@company.test>\nwrote:\n\n> Báo giá\n>\n> 5 triệu\n';
+    expect(splitReplyQuote(gmail)).toEqual({
+      note: 'Dạ vâng.',
+      quote: 'On Mon, 28 Dec 2026 at 10:00, Sales <sales@company.test>\nwrote:\n\n> Báo giá\n>\n> 5 triệu',
+    });
+    // An answer written below or between the quoted lines is never folded.
+    expect(splitReplyQuote(`${gmail}\nEm trả lời ở dưới.`)).toBeNull();
+    expect(hasReplyQuote(`${gmail}\nEm trả lời ở dưới.`)).toBe(true);
+    expect(splitReplyQuote('> chỉ là trích dẫn')).toBeNull();
+    expect(hasReplyQuote('Anh ấy đã viết:\nkhông có gì')).toBe(false);
+    expect(splitReplyQuote('')).toBeNull();
   });
 
   it('forwards the original text and files, never Bcc, and signs above the forwarded message (#13633)', () => {

@@ -14,7 +14,8 @@ import type {
   MailThreadDetailView as ContractMailThreadDetailView,
   MailThreadSummaryView as ContractMailThreadSummaryView,
 } from '@ludy/kernel-contract';
-import { formatMailAddress, isSafePreviewUrl } from './mail-utils.ts';
+import { appendReplyQuote, buildReplyQuote, hasReplyQuote, splitReplyQuote } from './mail-reply-quote.ts';
+import { formatMailAddress, formatOriginalDate, isSafePreviewUrl, toOneLine } from './mail-utils.ts';
 import type {
   MailAccountStatus,
   MailAccountView,
@@ -488,24 +489,6 @@ function findForwardMarker(bodyText: string): number {
   return found.length > 0 ? Math.min(...found) : -1;
 }
 
-function oneLine(value: string): string {
-  return value.replace(/\s+/g, ' ').trim();
-}
-
-function formatForwardDate(iso: string, language: MailForwardLanguage): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : 'vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-    timeZoneName: 'short',
-  }).format(date);
-}
-
 /** Latest sent or received message of a loaded thread. A failed or still queued message is not one to pass on. */
 export function latestForwardableMessage(thread: MailThreadDetailView | null | undefined): MailMessageView | null {
   return thread?.messages.findLast((message) => message.status === 'sent' || message.status === 'received') ?? null;
@@ -520,7 +503,7 @@ export function buildForwardContent(
   language: MailForwardLanguage,
 ): Pick<MailComposerDraft, 'bodyText' | 'attachments'> {
   const labels = FORWARD_LABELS[language];
-  const addressLine = (list: MailAddress[]) => oneLine(list.map(formatMailAddress).join(', '));
+  const addressLine = (list: MailAddress[]) => toOneLine(list.map(formatMailAddress).join(', '));
   const stored = message.attachments.filter((att) => att.sha256 && att.storageKey);
   const files: MailAttachmentView[] = [];
   let totalBytes = 0;
@@ -533,9 +516,9 @@ export function buildForwardContent(
 
   const header = [
     labels.marker,
-    `${labels.from}: ${oneLine(formatMailAddress(message.from))}`,
-    `${labels.date}: ${formatForwardDate(message.sentAt, language)}`,
-    `${labels.subject}: ${oneLine(message.subject)}`,
+    `${labels.from}: ${toOneLine(formatMailAddress(message.from))}`,
+    `${labels.date}: ${formatOriginalDate(message.sentAt, language)}`,
+    `${labels.subject}: ${toOneLine(message.subject)}`,
     ...(message.to.length > 0 ? [`${labels.to}: ${addressLine(message.to)}`] : []),
     ...(message.cc.length > 0 ? [`${labels.cc}: ${addressLine(message.cc)}`] : []),
     ...(droppedFiles > 0 ? [labels.filesDropped(droppedFiles)] : []),
@@ -594,13 +577,38 @@ export function appendSignatureToBody(
   const sig = signatures.find((item) => item.id === signatureId);
   if (!sig || !sig.markdown.trim()) return bodyText;
   const trimmedSig = sig.markdown.trim();
-  // Sign the sender's own note, above a forwarded message that may hold the same signature.
+  // Sign the sender's own note, above a forwarded or quoted message that may hold the same signature.
   const forwardAt = findForwardMarker(bodyText);
-  const note = forwardAt >= 0 ? bodyText.slice(0, forwardAt) : bodyText;
-  const forwarded = forwardAt >= 0 ? `\n\n${bodyText.slice(forwardAt).trimStart()}` : '';
+  const reply = forwardAt >= 0 ? null : splitReplyQuote(bodyText);
+  const note = forwardAt >= 0 ? bodyText.slice(0, forwardAt) : (reply?.note ?? bodyText);
+  const original = forwardAt >= 0 ? bodyText.slice(forwardAt).trimStart() : reply?.quote;
   if (note.includes(trimmedSig)) return bodyText;
   const signed = note.trim().length > 0 ? `${note.trimEnd()}\n\n--\n${trimmedSig}` : `--\n${trimmedSig}`;
-  return `${signed}${forwarded}`;
+  return original ? `${signed}\n\n${original}` : signed;
+}
+
+/** Body of an email as it is sent: the person's text, the signature, then the quoted original. */
+export function buildOutgoingBody(
+  draft: Pick<MailComposerDraft, 'bodyText' | 'signatureId' | 'quotedText' | 'quoteOmitted'>,
+  signatures: readonly MailSignatureOption[],
+): string {
+  const signed = appendSignatureToBody(draft.bodyText, draft.signatureId, signatures);
+  return draft.quoteOmitted ? signed : appendReplyQuote(signed, draft.quotedText);
+}
+
+/**
+ * The original a saved reply answers, quoted again when the draft is opened: the server keeps only the person's text.
+ * Null when the body already holds a quote (a send stopped halfway stored it), and for a draft made in another mail app.
+ */
+export function quoteForSavedReply(
+  draft: Pick<ContractMailMessageView, 'bodyText' | 'inReplyTo' | 'draftAuthorUserId'>,
+  messages: readonly ContractMailMessageView[],
+  language: MailForwardLanguage,
+): string | null {
+  if (!draft.inReplyTo || !draft.draftAuthorUserId) return null;
+  if (findForwardMarker(draft.bodyText) >= 0 || hasReplyQuote(draft.bodyText)) return null;
+  const original = messages.findLast((m) => m.status !== 'draft' && m.rfcMessageId === draft.inReplyTo);
+  return original ? buildReplyQuote(mapMessageToUi(original, {}), language) : null;
 }
 
 export function mergeComposerFieldChange(

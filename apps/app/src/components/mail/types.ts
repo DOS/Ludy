@@ -187,6 +187,10 @@ export interface MailComposerDraft {
   bodyText: string;
   attachments: MailComposerAttachment[];
   signatureId: string | null;
+  /** The original a reply answers, kept apart from `bodyText` and added below the signature when it is sent. */
+  quotedText?: string | null | undefined;
+  /** The person chose to leave the original out. */
+  quoteOmitted?: boolean | undefined;
   draftVersion: number;
   draftContentHash: string;
   visibility: MailDraftVisibility;
@@ -210,6 +214,8 @@ export interface MailComposerSendPayload {
   bodyText: string;
   attachments: MailComposerAttachment[];
   signatureId: string | null;
+  /** The original a reply answers, kept apart from `bodyText` and added below the signature when it is sent. */
+  quotedText?: string | null | undefined;
   expectedDraftVersion: number;
   expectedContentHash: string;
 }

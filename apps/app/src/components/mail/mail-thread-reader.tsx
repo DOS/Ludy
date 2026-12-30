@@ -62,6 +62,8 @@ export interface MailThreadReaderLabels {
   exportEmlAria: string;
   important: string;
   markImportant: string;
+  showQuote: string;
+  hideQuote: string;
 }
 
 const DEFAULT_READER_LABELS: MailThreadReaderLabels = {
@@ -74,6 +76,8 @@ const DEFAULT_READER_LABELS: MailThreadReaderLabels = {
   exportEmlAria: 'Tải xuống tệp .eml lưu trữ hội thoại',
   important: 'Quan trọng',
   markImportant: 'Đánh dấu hội thoại quan trọng',
+  showQuote: 'Xem nội dung thư gốc',
+  hideQuote: 'Ẩn nội dung thư gốc',
 };
 
 export interface MailThreadReaderProps {
@@ -1018,6 +1022,8 @@ export function MailThreadReader({
                     <MailMessageFrame
                       message={message}
                       sendingFinanceAttachmentId={sendingFinanceAttachmentId}
+                      quoteShowLabel={readerLabels.showQuote}
+                      quoteHideLabel={readerLabels.hideQuote}
                       onAllowRemoteImagesChange={onAllowRemoteImagesChange}
                       onDownloadAttachment={onDownloadAttachment}
                       onPreviewAttachment={onPreviewAttachment}

@@ -23,6 +23,7 @@ import {
   threadMatchesQuickFilter,
   type MailForwardLanguage,
 } from './mail-mappers.ts';
+import { buildReplyQuote, hasReplyQuote } from './mail-reply-quote.ts';
 import { MailThreadList, type MailThreadListLabels } from './mail-thread-list.tsx';
 import type { MailThreadPrintLabels } from './mail-thread-print-dialog.tsx';
 import { MailThreadReader, type MailThreadReaderLabels } from './mail-thread-reader.tsx';
@@ -252,6 +253,7 @@ function buildReplyDraft(
     bcc: [],
     subject: normalizedSubject,
     ...content,
+    quotedText: mode !== 'forward' && latestMessage ? buildReplyQuote(latestMessage, forwardLanguage) : null,
     signatureId: defaultSignatureId,
     draftVersion: 1,
     draftContentHash: '',
@@ -708,6 +710,7 @@ export function MailWorkspace({
           bcc: proposal.bcc !== undefined ? proposal.bcc : base.bcc,
           subject: proposal.subject || base.subject,
           bodyText: proposal.bodyText,
+          quotedText: proposal.mode === 'new' || hasReplyQuote(proposal.bodyText) ? null : base.quotedText,
           attachments: proposal.attachments !== undefined ? proposal.attachments : base.attachments,
           signatureId: null,
           draftVersion: proposal.draftVersion,

@@ -267,6 +267,26 @@ export function formatParticipantLabel(participants: MailAddress[]): string {
   return names.join(', ');
 }
 
+/** Folds a header value to one line, so a sender name cannot add header lines to quoted text. */
+export function toOneLine(value: string): string {
+  return value.replace(/\s+/g, ' ').trim();
+}
+
+/** Full date of a forwarded or quoted email, with its time zone. */
+export function formatOriginalDate(iso: string, language: 'vi' | 'en'): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat(language === 'en' ? 'en-GB' : 'vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZoneName: 'short',
+  }).format(date);
+}
+
 export function formatMailTimestamp(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;

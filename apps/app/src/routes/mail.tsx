@@ -81,9 +81,9 @@ import {
   MailThreadLinksStrip,
 } from '../components/mail/mail-cross-app-dialogs.tsx';
 import {
-  appendSignatureToBody,
   buildAutoMarkReadKey,
   buildMailboxSignatures,
+  buildOutgoingBody,
   computePreviewTicketRefreshDelayMs,
   computePreviewTicketRetryDelayMs,
   extractDraftConflict,
@@ -102,6 +102,7 @@ import {
   nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
+  quoteForSavedReply,
   recordDraftEdit,
   recordDraftSaved,
   resolveActiveThreadId,
@@ -121,6 +122,7 @@ import {
 } from '../components/mail/mail-mappers.ts';
 import { MailRecipientSearchProvider } from '../components/mail/mail-recipient-search.tsx';
 import { MailReconnectNotice, canReconnectMailbox } from '../components/mail/mail-reconnect.tsx';
+import { hasReplyQuote } from '../components/mail/mail-reply-quote.ts';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, isWideMailLayout, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
 import { MailWorkspace } from '../components/mail/mail-workspace.tsx';
@@ -1142,11 +1144,13 @@ export function MailPage() {
       }
       pendingAutosaveSessionAfterUploadRef.current = null;
       composerSessionIdRef.current += 1;
-      const nextDraft = mapAiDraftResultToComposer(
-        res,
-        vars.replyAll ? 'reply_all' : 'reply',
-        composerSessionIdRef.current,
-      );
+      const nextDraft: MailComposerDraft = {
+        ...mapAiDraftResultToComposer(res, vars.replyAll ? 'reply_all' : 'reply', composerSessionIdRef.current),
+        quotedText:
+          quoteForSavedReply(res.draft.message, threadDetailQuery.data?.messages ?? [], aiLanguage) ??
+          (hasReplyQuote(res.draft.message.bodyText) ? null : latestDraftRef.current?.quotedText),
+        quoteOmitted: latestDraftRef.current?.quoteOmitted,
+      };
       composerReplyContextRef.current = {
         threadId: res.draft.threadId,
         inReplyTo: res.draft.message.inReplyTo ?? undefined,
@@ -1391,7 +1395,7 @@ export function MailPage() {
               : draft;
 
         const finalBody = applySignature
-          ? appendSignatureToBody(effectiveDraft.bodyText, effectiveDraft.signatureId, signatures)
+          ? buildOutgoingBody(effectiveDraft, signatures)
           : effectiveDraft.bodyText;
         const capturedReply = sameSession ? composerReplyContextRef.current : capturedReplyAtEnqueue;
         const resolvedThreadId = resolveDraftSaveThreadId(
@@ -1760,6 +1764,7 @@ export function MailPage() {
           bodyText: payload.bodyText,
           attachments: latest?.attachments ?? payload.attachments,
           signatureId: payload.signatureId,
+          quotedText: payload.quotedText,
           draftVersion: latest?.draftId ? latest.draftVersion : payload.expectedDraftVersion,
           draftContentHash: latest?.draftId ? latest.draftContentHash : payload.expectedContentHash,
           visibility: latest?.visibility ?? composerDraft?.visibility ?? 'author_only',
@@ -2232,12 +2237,11 @@ export function MailPage() {
           : null;
       composerSessionIdRef.current += 1;
       const nextSessionId = composerSessionIdRef.current;
-      const next = mapServerDraftToComposer(
-        serverDraft,
-        current.mode,
-        current.signatureId,
-        nextSessionId,
-      );
+      const next: MailComposerDraft = {
+        ...mapServerDraftToComposer(serverDraft, current.mode, current.signatureId, nextSessionId),
+        quotedText: hasReplyQuote(serverDraft.bodyText) ? null : current.quotedText,
+        quoteOmitted: current.quoteOmitted,
+      };
       setComposerDraft(next);
       latestDraftRef.current = next;
       activeDraftTokenRef.current = null;
@@ -2777,11 +2781,7 @@ export function MailPage() {
     async (queued: QueuedUndoSend, applySignature: boolean) => {
       const effectiveDraft = mergeQueuedDraftWithLatest(queued);
       const bodyText = applySignature
-        ? appendSignatureToBody(
-            queued.payload.bodyText,
-            queued.payload.signatureId,
-            queued.signaturesSnapshot,
-          )
+        ? buildOutgoingBody(queued.payload, queued.signaturesSnapshot)
         : queued.payload.bodyText;
       const resolvedThreadId = resolveDraftSaveThreadId(
         effectiveDraft,
@@ -2963,6 +2963,7 @@ export function MailPage() {
             bodyText: pending.payload.bodyText,
             attachments: [...pending.payload.attachments],
             signatureId: pending.payload.signatureId,
+            quotedText: pending.payload.quotedText,
             draftVersion: pending.payload.expectedDraftVersion,
             draftContentHash: pending.payload.expectedContentHash,
             visibility: 'author_only',
@@ -3870,14 +3871,15 @@ export function MailPage() {
                 (m) => m.id === messageId && m.status === 'draft',
               );
               if (!serverDraft) return;
-              openMessageInComposer(serverDraft, (resetNonce) =>
-                mapServerDraftToComposer(
+              openMessageInComposer(serverDraft, (resetNonce) => ({
+                ...mapServerDraftToComposer(
                   serverDraft,
                   resolveServerDraftMode(serverDraft),
                   serverDraft.tainted ? null : (signatures[0]?.id ?? null),
                   resetNonce,
                 ),
-              );
+                quotedText: quoteForSavedReply(serverDraft, threadDetailQuery.data?.messages ?? [], aiLanguage),
+              }));
             }}
             onDiscardDraft={(messageId) => {
               if (inFlightSendDraftIdsRef.current.has(messageId)) return;
@@ -4068,6 +4070,8 @@ export function MailPage() {
               exportEmlAria: t('exportEmlAria'),
               important: t('searchTokenImportant'),
               markImportant: t('markImportantAria'),
+              showQuote: t('quoteShow'),
+              hideQuote: t('quoteHide'),
             }}
             printLabels={{
               title: t('printDialogTitle'),
@@ -4110,6 +4114,10 @@ export function MailPage() {
               linkErrorControlChars: t('composerLinkErrorControlChars'),
               linkErrorInvalidScheme: t('composerLinkErrorInvalidScheme'),
               linkErrorInvalidUrl: t('composerLinkErrorInvalidUrl'),
+              quoteToggle: t('composerQuoteToggle'),
+              quoteShow: t('quoteShow'),
+              quoteHide: t('quoteHide'),
+              quoteRegion: t('composerQuoteRegion'),
               dropzoneTitle: t('composerDropzoneTitle'),
               dropzoneHint: t('composerDropzoneHint'),
             }}
