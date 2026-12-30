@@ -85,6 +85,7 @@ import {
   type MeetingSmartChip,
   type SaveMeetingHubViewResult,
 } from '../lib/meeting-hub-views.ts';
+import { COMPILATION_EXPORT_COPY } from '../lib/meeting-compilation-export.ts';
 import { formatQuickMeetingTitle, QUICK_TITLE_MAX_CHARS, resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
 import { getMeetingReelCopy } from '../lib/meeting-reel.ts';
 import { getTeamInsightsCopy } from '../lib/meeting-team-insights.ts';
@@ -122,6 +123,7 @@ import {
 } from '../lib/meetings-list.ts';
 import '../styles/meetings-ux.css';
 import { isImeComposing } from '../lib/ime.ts';
+import { vietnamDayForMs } from '../lib/meeting-prep-copy.ts';
 import { toast } from '../lib/toast.ts';
 import { startSafeViewTransition } from '../lib/view-transition.ts';
 
@@ -1048,6 +1050,9 @@ export function MeetingsPage() {
     setActiveChip('all');
     setGroupBy('none');
     setActiveSavedViewId(null);
+    setHubDialogMode(null);
+    setExportDialogOpen(false);
+    setToolsMenuOpen(false);
   }
   const nonSearchSyncKey = (f: MeetingListFilter, s: MeetingSort): string =>
     JSON.stringify([
@@ -1216,6 +1221,7 @@ export function MeetingsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const toolsTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Deduplicated with MeetingAsk's own query so ?tool=ask focus waits until the ask textarea mounts.
   const askStatusResolved =
@@ -1349,6 +1355,24 @@ export function MeetingsPage() {
     refetchOnWindowFocus: false,
   });
 
+  // Refetch Today and Upcoming badge counts if the page stays open across midnight Vietnam time.
+  const lastVnDayRef = useRef<string>(vietnamDayForMs(Date.now()));
+  const todayEnabled = todayAgendaQuery.isEnabled;
+  const refetchUpcoming = upcomingAgendaQuery.refetch;
+  const refetchToday = todayAgendaQuery.refetch;
+  useEffect(() => {
+    if (!meetingsOn) return;
+    const id = setInterval(() => {
+      const nextDay = vietnamDayForMs(Date.now());
+      if (nextDay !== lastVnDayRef.current) {
+        lastVnDayRef.current = nextDay;
+        void refetchUpcoming();
+        if (todayEnabled) void refetchToday();
+      }
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [meetingsOn, todayEnabled, refetchUpcoming, refetchToday]);
+
   // The labels the recorders put on the meetings the person reads (#4955): each row of the list carries them (#4966), so the list shows them, filters by them, offers the choices of the meetings it holds, and
   // the search asks the server for the lines of the labelled meetings (#4965).
   const allMeetings = meetingsQuery.data ?? [];
@@ -1401,7 +1425,8 @@ export function MeetingsPage() {
     (filter.dateRange !== 'all' ? 1 : 0) +
     (activeChip !== 'all' ? 1 : 0) +
     (groupBy !== 'none' ? 1 : 0);
-  const filterOrSearchActive = hasActiveMeetingFilter(filter) || activeChip !== 'all' || groupBy !== 'none';
+  const filterOrSearchActive = hasActiveMeetingFilter(filter) || activeChip !== 'all';
+  const hasAnyFilterOrGroup = filterOrSearchActive || groupBy !== 'none';
 
   const resetAllFiltersAndGrouping = () => {
     setFilter(EMPTY_MEETING_FILTER);
@@ -1770,7 +1795,7 @@ export function MeetingsPage() {
                       disabled={!compilationSourceReady}
                       onClick={() => setExportDialogOpen(true)}
                     >
-                      {locale === 'en' ? 'Export summary pack' : 'Xuất hồ sơ tổng hợp'}
+                      {COMPILATION_EXPORT_COPY[locale].triggerLabel}
                     </MenuItem>
                   )}
                 </MenuContent>
@@ -1827,8 +1852,10 @@ export function MeetingsPage() {
         />
       )}
 
-      {/* Slim 1-line next-meeting banner shown ONLY when a meeting is running now or upcoming today (#14037). */}
-      <MeetingsNextBanner slug={slug} onOpenTodayTab={() => handleTabChange('today')} />
+      {/* Slim 1-line next-meeting banner shown ONLY on Recorded tab when a meeting is running now or upcoming today (#14037). */}
+      {activeTab === 'recorded' && (
+        <MeetingsNextBanner slug={slug} onOpenTodayTab={() => handleTabChange('today')} />
+      )}
 
       <Tabs value={activeTab} onValueChange={handleTabChange} data-testid="meetings-tabs" className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1878,6 +1905,7 @@ export function MeetingsPage() {
                 aria-expanded={toolsMenuOpen}
                 render={
                   <Button
+                    ref={toolsTriggerRef}
                     type="button"
                     variant={activeTool !== null && activeTool !== 'ask' ? 'secondary' : 'outline'}
                     size="sm"
@@ -1993,6 +2021,7 @@ export function MeetingsPage() {
                     setAskDeepLinkActive(false);
                     clearAskToolUrl();
                     setActiveTool(null);
+                    toolsTriggerRef.current?.focus?.({ preventScroll: true });
                   }}
                 >
                   {t('closeTool')}
@@ -2076,7 +2105,7 @@ export function MeetingsPage() {
                   reelSelection={filteredReelSelection}
                   onCompileFilteredReel={handleCompileFilteredReel}
                   onResetAll={resetAllFiltersAndGrouping}
-                  hasAnyActive={filterOrSearchActive}
+                  hasAnyActive={hasAnyFilterOrGroup}
                 />
               }
               actions={

@@ -287,7 +287,7 @@ export function MeetingCompilationExportDialog({
   const [prevFenceKey, setPrevFenceKey] = useState(scopeFenceKey);
   if (prevFenceKey !== scopeFenceKey) {
     setPrevFenceKey(scopeFenceKey);
-    setOpen(false);
+    if (controlledOpen === undefined) setInternalOpen(false);
     setDateRange(initialDateRange);
     setIncludePrivateMarkers(false);
     setIncludeMinutesLinks(false);
@@ -301,6 +301,16 @@ export function MeetingCompilationExportDialog({
     setLiveLinkByMeetingId({});
     setStatusNotice(null);
   }
+
+  // Notify controlled parents after render so changing scope filters never triggers a render-phase setState warning.
+  const prevEffectFenceRef = useRef(scopeFenceKey);
+  useEffect(() => {
+    if (prevEffectFenceRef.current === scopeFenceKey) return;
+    prevEffectFenceRef.current = scopeFenceKey;
+    if (controlledOpen) {
+      controlledOnOpenChange?.(false);
+    }
+  }, [scopeFenceKey, controlledOpen, controlledOnOpenChange]);
 
   // Sync initialDateRange when closed so opening from Meetings Hub reflects active Hub date filter.
   const [prevInitialDateRange, setPrevInitialDateRange] = useState(initialDateRange);

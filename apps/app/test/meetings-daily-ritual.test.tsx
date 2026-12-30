@@ -457,7 +457,7 @@ describe('MeetingsPage Daily Ritual integration (#12634)', () => {
 
       expect(mockState.fetchedRoutes).toContain('meetings.today.facts');
       expect(container.querySelector('[data-testid="meetings-tab-today"]')?.textContent).toContain('2');
-      expect(container.querySelector('[data-testid="meetings-daily-ritual-bar"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid="meetings-daily-ritual-bar"]')).toBeNull();
 
       // Header primary CTA remains singular
       const primaryButtons = container
@@ -465,8 +465,13 @@ describe('MeetingsPage Daily Ritual integration (#12634)', () => {
         .filter((el) => el.className.includes('bg-primary'));
       expect(primaryButtons).toHaveLength(1);
 
-      // Filter toggle filters the list
-      const filterBtn = container.querySelector('[data-testid="meetings-ritual-filter-open"]');
+      // Filter toggle inside unified Filter & Group popover filters the list
+      const filterTrigger = container.querySelector('[data-testid="meetings-filter-trigger"]');
+      expect(filterTrigger).not.toBeNull();
+      await act(async () => {
+        filterTrigger?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
+      });
+      const filterBtn = container.querySelector('[data-testid="meetings-preset-open-actions"]');
       expect(filterBtn?.getAttribute('aria-pressed')).toBe('false');
       await act(async () => {
         filterBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
@@ -474,8 +479,8 @@ describe('MeetingsPage Daily Ritual integration (#12634)', () => {
       expect(filterBtn?.getAttribute('aria-pressed')).toBe('true');
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(1);
 
-      // Jump to Actions tab
-      const actionsBtn = container.querySelector('[data-testid="meetings-ritual-open-actions-tab"]');
+      // Jump to Actions tab directly
+      const actionsBtn = container.querySelector('[data-testid="meetings-tab-actions"]');
       await act(async () => {
         actionsBtn?.dispatchEvent({ type: 'click', button: 0, bubbles: true, cancelable: true });
       });

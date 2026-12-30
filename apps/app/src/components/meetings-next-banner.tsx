@@ -69,7 +69,7 @@ export function MeetingsNextBanner({ slug, onOpenTodayTab, nowMs }: MeetingsNext
         {' - '}
         {f.time(next.endsAt)}
       </span>
-      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+      <span className="min-w-0 flex-1 basis-40 truncate font-medium text-foreground">
         {next.title || tAgenda('untitled')}
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">

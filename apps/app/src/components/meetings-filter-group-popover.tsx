@@ -36,13 +36,6 @@ import {
 } from '../lib/meeting-hub-views.ts';
 import { type MeetingListFilter, type MeetingMediaFilter } from '../lib/meetings-list.ts';
 
-export interface MeetingsFilterChoice {
-  readonly label?: string;
-  readonly id?: string;
-  readonly name?: string;
-  readonly count: number;
-}
-
 export interface MeetingsFilterGroupPopoverProps {
   readonly filter: MeetingListFilter;
   readonly setFilter: Dispatch<SetStateAction<MeetingListFilter>>;
@@ -156,7 +149,7 @@ export function MeetingsFilterGroupPopover({
       <PopoverContent
         align="start"
         data-testid="meetings-filter-popover"
-        className="max-h-[min(80vh,42rem)] w-[min(calc(100vw-2rem),26rem)] space-y-4 overflow-y-auto"
+        className="max-h-[min(var(--available-height,80vh),42rem)] w-[min(calc(100vw-2rem),26rem)] space-y-4 overflow-y-auto"
       >
         <div className="flex items-center justify-between gap-2">
           <PopoverTitle>{t('filterAndGroup')}</PopoverTitle>
