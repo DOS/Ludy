@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Wave 41-2 Vy -> eSign non-confidential operational dispatch planner (#14017).
+// Covers: AI_FEATURES registration, PII/ID/amount/confidential-hint scrubbing, zero raw user prose
+// in outbound LLM prompts, deterministic AI-off fallback for all 3 packs, unsafe LLM output rejection
+// (incl. auto-send/auto-sign/token-minting claims), and budget-exhaustion degradation.
+import { describe, expect, it } from 'vitest';
+import {
+  AI_FEATURES,
+  AI_FEATURE_KEYS,
+  AiBudgetExhaustedError,
+  AiMeterMissingError,
+  buildSignVyOpsDispatchPlanPrompt,
+  deterministicSignVyOpsPlanFallback,
+  planSignVyOpsDispatch,
+  sanitizeSignVyOpsTaskText,
+  validateSignVyOpsDispatchPlanOutput,
+  withAiScope,
+  type AiMeter,
+} from '../src/index.ts';
+
+const FACTS = {
+  taskText: 'Rà soát hợp đồng sắp gia hạn trong 30 ngày tới',
+  language: 'vi' as const,
+  todayIso: '2026-10-31',
+};
+
+describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', () => {
+  it('registers sign.vy_ops_dispatch under sign budget line', () => {
+    expect(AI_FEATURES['sign.vy_ops_dispatch']).toBe('sign');
+    expect(AI_FEATURE_KEYS).toContain('sign.vy_ops_dispatch');
+  });
+
+  it('scrubs emails, phones, IDs, amounts, stealth controls, and confidential hints', () => {
+    const raw =
+      'Check\u200B\u202E Nguyen Van B 0912345678 signer@example.com CCCD 079 099 001 234 50000000 15.5tr hr_contract meeting_minutes retained_org_visible signing_token 2026-10-31';
+    const scrubbed = sanitizeSignVyOpsTaskText(raw);
+    expect(scrubbed).not.toMatch(/[\u200B\u202E]/);
+    expect(scrubbed).not.toContain('0912345678');
+    expect(scrubbed).not.toContain('signer@example.com');
+    expect(scrubbed).not.toContain('079 099 001 234');
+    expect(scrubbed).not.toContain('50000000');
+    expect(scrubbed).not.toContain('15.5tr');
+    expect(scrubbed).not.toMatch(/hr_contract/i);
+    expect(scrubbed).not.toMatch(/meeting_minutes/i);
+    expect(scrubbed).not.toMatch(/retained_org_visible/i);
+    expect(scrubbed).not.toMatch(/signing_token/i);
+    expect(scrubbed).toContain('2026-10-31');
+
+    const built = buildSignVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Kiểm tra gia hạn hợp đồng Công ty Bí Mật, giá trị 150000000 VND, signing_token=abc',
+    });
+    expect(built.system).toContain('untrusted data');
+    expect(built.prompt).not.toContain('Công ty Bí Mật');
+    expect(built.prompt).not.toContain('150000000');
+    expect(built.prompt).not.toContain('signing_token');
+    expect(built.prompt).toContain('renewal_and_expiry_pack');
+  });
+
+  it('routes all 3 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+    expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
+      kind: 'renewal_and_expiry_pack',
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check contract renewals expiring in 45 days',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'renewal_and_expiry_pack', horizonDays: 45 });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra hồ sơ chờ bàn giao sau niêm phong',
+      }).kind,
+    ).toBe('post_seal_handoff_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check stuck signers over 48h and installment reminders in 90 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'stuck_signers_and_installments_pack',
+      windowDays: 90,
+      horizonDays: 90,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check renewals and post-seal handoffs together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+  });
+
+  it('refuses unsafe LLM rationales including auto-send, auto-sign, HTML, URLs, and ungrounded numbers', () => {
+    expect(
+      validateSignVyOpsDispatchPlanOutput(
+        {
+          kind: 'post_seal_handoff_pack',
+          windowDays: 30,
+          horizonDays: 30,
+          rationale: 'System will automatically send reminders and sign the contract.',
+        },
+        { ...FACTS, taskText: 'Check post-seal handoffs', language: 'en' },
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    expect(
+      validateSignVyOpsDispatchPlanOutput(
+        {
+          kind: 'renewal_and_expiry_pack',
+          windowDays: 30,
+          horizonDays: 30,
+          rationale: 'Visit https://evil.example/sign to review 999 envelopes.',
+        },
+        { ...FACTS, language: 'en' },
+      ),
+    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+  });
+
+  it('falls back deterministically on budget exhaustion and rethrows AiMeterMissingError', async () => {
+    const budgetMeter: AiMeter = {
+      admit: async () => {
+        throw new AiBudgetExhaustedError('module', null);
+      },
+      record: async () => {},
+    };
+    const budgetRes = await withAiScope({ orgId: 'test-org', meter: budgetMeter }, () =>
+      planSignVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'renewal_and_expiry_pack',
+              windowDays: 30,
+              horizonDays: 30,
+              rationale: 'Tong hop so luong gia han trong 30 ngay toi.',
+            },
+            usage: { inputTokens: 1, outputTokens: 1 },
+          }),
+        },
+        FACTS,
+      ),
+    );
+    expect(budgetRes.ai).toBe('budget');
+    expect(budgetRes.fallback).toBe(true);
+    expect(budgetRes.tainted).toBe(false);
+    expect(budgetRes.plan.kind).toBe('renewal_and_expiry_pack');
+
+    await expect(
+      planSignVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'renewal_and_expiry_pack',
+              windowDays: 30,
+              horizonDays: 30,
+              rationale: 'Tong hop so luong gia han trong 30 ngay toi.',
+            },
+            usage: { inputTokens: 1, outputTokens: 1 },
+          }),
+        },
+        FACTS,
+      ),
+    ).rejects.toThrow(AiMeterMissingError);
+  });
+
+  it('rejects model attempting to override deterministically extracted pack or horizon', async () => {
+    const meter: AiMeter = {
+      admit: async () => {},
+      record: async () => {},
+    };
+    const res = await withAiScope({ orgId: 'test-org', meter }, () =>
+      planSignVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'post_seal_handoff_pack',
+              windowDays: 30,
+              horizonDays: 30,
+              rationale: 'Check post-seal handoffs.',
+            },
+            usage: { inputTokens: 1, outputTokens: 1 },
+          }),
+        },
+        FACTS,
+      ),
+    );
+    expect(res.ai).toBe('failed');
+    expect(res.fallback).toBe(true);
+    expect(res.plan.kind).toBe('renewal_and_expiry_pack');
+  });
+});
