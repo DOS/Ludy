@@ -9,7 +9,11 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IntlProvider } from 'use-intl';
 import { describe, expect, it, vi } from 'vitest';
-import type { AnalyticsOverviewSeriesView, AnalyticsSourceView } from '@ludy/kernel-contract';
+import type {
+  AnalyticsAlertView,
+  AnalyticsOverviewSeriesView,
+  AnalyticsSourceView,
+} from '@ludy/kernel-contract';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
 
@@ -44,6 +48,7 @@ vi.mock('../src/lib/api.ts', async () => {
   return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
 });
 
+const { AnalyticsAlertsSection } = await import('../src/components/analytics-alerts.tsx');
 const {
   AnalyticsFunnelsEmpty,
   AnalyticsOverviewPanel,
@@ -367,5 +372,240 @@ describe('Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841)', () => {
     const savedEn = render(<AnalyticsSavedViewsEmpty onOpenOverview={() => undefined} />, 'en');
     expect(savedEn).toContain('No saved views yet');
     expect(savedEn).toContain('Back to Overview');
+  });
+
+  it('wires live backend comparison KPI deltas, zero-baseline states, withholding, and timezone badge (#13893)', () => {
+    const seriesWithComparison: AnalyticsOverviewSeriesView = {
+      ...sampleSeries,
+      from: '2026-10-01',
+      to: '2026-10-31',
+      currencyCode: 'USD',
+      finance: {
+        available: true,
+        revenue: '125000',
+        expenses: '45000',
+        profit: '80000',
+        cash: '310000',
+      },
+      marketing: {
+        available: true,
+        adAccountsCount: 2,
+        adSpend: '25000',
+        blendedRoas: '5',
+      },
+      crm: {
+        available: true,
+        openDealsCount: 7,
+        wonDealsCount: 4,
+        pipelineAmount: '85000',
+        wonAmount: '60000',
+      },
+      comparison: {
+        timeZone: 'America/New_York',
+        previousFrom: '2026-09-01',
+        previousTo: '2026-09-30',
+        finance: {
+          available: true,
+          from: '2026-10-01',
+          to: '2026-10-31',
+          previousFrom: '2026-09-01',
+          previousTo: '2026-09-30',
+          snapshotFrom: '2026-10-01',
+          snapshotTo: '2026-10-31',
+          snapshotPreviousFrom: '2026-09-01',
+          snapshotPreviousTo: '2026-09-30',
+          revenue: { current: '125000', previous: '100000', delta: '25000', deltaPct: '25' },
+          expenses: { current: '45000', previous: '50000', delta: '-5000', deltaPct: '-10' },
+          profit: { current: '80000', previous: '50000', delta: '30000', deltaPct: '60' },
+          cash: { current: '310000', previous: '300000', delta: '10000', deltaPct: '3.33' },
+        },
+        marketing: {
+          available: true,
+          from: '2026-10-01',
+          to: '2026-10-31',
+          previousFrom: '2026-09-01',
+          previousTo: '2026-09-30',
+          adSpend: { current: '25000', previous: '0', delta: '25000', deltaPct: null },
+          blendedRoas: { current: '5', previous: '4', delta: '1', deltaPct: '25' },
+        },
+        crm: {
+          available: true,
+          from: '2026-10-01',
+          to: '2026-10-31',
+          previousFrom: '2026-09-01',
+          previousTo: '2026-09-30',
+          wonDealsCount: { current: '4', previous: '2', delta: '2', deltaPct: null },
+          wonAmount: { current: '60000', previous: '30000', delta: '30000', deltaPct: null },
+          truncated: true,
+        },
+      },
+    };
+
+    const htmlEn = render(
+      <AnalyticsOverviewPanel
+        data={seriesWithComparison}
+        windowDays={30}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'en',
+    );
+    expect(htmlEn).toContain('TZ: America/New_York');
+    expect(htmlEn).toContain('+3.3%');
+    expect(htmlEn).toContain('+25%');
+    expect(htmlEn).toContain('New');
+    expect(htmlEn).toContain('N/A');
+    expect(htmlEn).toContain('ROAS +25%');
+    expect(htmlEn).toContain('Sample truncated');
+    expect(htmlEn).toContain('Won in period: 4 vs 2');
+    expect(htmlEn).not.toContain('\u2014');
+    expect(htmlEn).not.toContain('title="');
+
+    const htmlVi = render(
+      <AnalyticsOverviewPanel
+        data={{
+          ...seriesWithComparison,
+          finance: { ...seriesWithComparison.finance, available: false },
+          comparison: {
+            ...seriesWithComparison.comparison!,
+            finance: { ...seriesWithComparison.comparison!.finance, available: false },
+          },
+        }}
+        windowDays={30}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'vi',
+    );
+    expect(htmlVi).toContain('Ứng dụng này chưa bật');
+    expect(htmlVi).toContain('Chưa có');
+    expect(htmlVi).toContain('Múi giờ: America/New_York');
+    expect(htmlVi).toContain('Dữ liệu mẫu bị giới hạn');
+    expect(htmlVi).not.toContain('\u2014');
+  });
+
+  it('renders anomaly alert cards with role-gated acknowledge, currency formatting, escaped AI summary, and empty/error states (#13893)', () => {
+    const sampleAlerts: AnalyticsAlertView[] = [
+      {
+        id: '01950000-0000-7000-8000-000000000101',
+        sourceId: null,
+        metricKey: 'revenue',
+        metricDate: '2026-12-15',
+        baselineValue: '1000',
+        actualValue: '600',
+        deltaPct: '-40',
+        currencyCode: 'USD',
+        severity: 'critical',
+        aiSummary: '<script>alert(1)</script> Revenue dropped sharply after campaign pause.',
+        acknowledgedAt: null,
+        createdAt: '2026-12-15T09:00:00.000Z',
+        updatedAt: '2026-12-15T09:00:00.000Z',
+      },
+      {
+        id: '01950000-0000-7000-8000-000000000102',
+        sourceId: null,
+        metricKey: 'orders',
+        metricDate: '2026-12-14',
+        baselineValue: '100',
+        actualValue: '140',
+        deltaPct: '40',
+        currencyCode: 'VND',
+        severity: 'warning',
+        aiSummary: null,
+        acknowledgedAt: '2026-12-14T10:30:00.000Z',
+        createdAt: '2026-12-14T09:00:00.000Z',
+        updatedAt: '2026-12-14T10:30:00.000Z',
+      },
+    ];
+
+    const memberHtml = render(
+      <AnalyticsAlertsSection
+        items={sampleAlerts}
+        unacknowledgedCount={1}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+      />,
+      'en',
+    );
+    expect(memberHtml).toContain('Anomaly alerts');
+    expect(memberHtml).toContain('1 unacknowledged');
+    expect(memberHtml).toContain('Critical');
+    expect(memberHtml).toContain('-40%');
+    expect(memberHtml).toContain('analytics-alert-ack-01950000-0000-7000-8000-000000000101');
+    expect(memberHtml).toContain('aria-label="Acknowledge Revenue alert for');
+    expect(memberHtml).not.toContain('analytics-alert-ack-01950000-0000-7000-8000-000000000102');
+    expect(memberHtml).toContain('Acknowledged');
+    expect(memberHtml).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(memberHtml).not.toContain('<script>alert(1)</script>');
+    expect(memberHtml).toContain('max-md:min-h-11');
+    expect(memberHtml).not.toContain('title="');
+    expect(memberHtml).not.toContain('\u2014');
+
+    const viewerHtml = render(
+      <AnalyticsAlertsSection
+        items={sampleAlerts}
+        unacknowledgedCount={1}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={false}
+        onAcknowledge={() => undefined}
+      />,
+      'vi',
+    );
+    expect(viewerHtml).toContain('1 chưa xác nhận');
+    expect(viewerHtml).toContain('Bạn đang ở quyền xem');
+    expect(viewerHtml).not.toContain('analytics-alert-ack-01950000-0000-7000-8000-000000000101');
+    expect(viewerHtml).not.toContain('\u2014');
+
+    const caughtUpHtml = render(
+      <AnalyticsAlertsSection
+        items={[]}
+        unacknowledgedCount={0}
+        filter="unacknowledged"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+      />,
+      'en',
+    );
+    expect(caughtUpHtml).toContain('All caught up');
+    expect(caughtUpHtml).toContain('All anomaly alerts have been acknowledged.');
+
+    const pendingRoleHtml = render(
+      <AnalyticsAlertsSection
+        items={sampleAlerts}
+        unacknowledgedCount={1}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={false}
+        showReadOnlyHint={false}
+        onAcknowledge={() => undefined}
+      />,
+      'en',
+    );
+    expect(pendingRoleHtml).not.toContain('analytics-alert-ack-01950000-0000-7000-8000-000000000101');
+    expect(pendingRoleHtml).not.toContain('Read-only access');
+
+    const errorHtml = render(
+      <AnalyticsAlertsSection
+        items={[]}
+        unacknowledgedCount={0}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+        error="Network error"
+        onRetry={() => undefined}
+      />,
+      'en',
+    );
+    expect(errorHtml).toContain('Network error');
+    expect(errorHtml).toContain('Retry');
   });
 });

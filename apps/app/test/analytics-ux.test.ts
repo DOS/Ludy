@@ -4,10 +4,12 @@
 // custom date validation & URL search sync, EN/VI metric label mapping + humanize fallback,
 // multi-currency-safe series grouping, and SVG chart geometry (empty/single/flat/negative/multi-point).
 import { describe, expect, it } from 'vitest';
-import { ANALYTICS_SERIES_MAX_DAYS, type AnalyticsDailyMetricPoint } from '@ludy/kernel-contract';
+import { ANALYTICS_SERIES_MAX_DAYS, type AnalyticsAlertListView, type AnalyticsDailyMetricPoint } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   KNOWN_METRIC_KEYS,
+  alertToPeriodDelta,
+  applyOptimisticAlertAcknowledge,
   buildAnalyticsUrlSearch,
   buildChartGeometry,
   comparisonValueForMetricCurrency,
@@ -20,13 +22,18 @@ import {
   isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isMonetaryMetricKey,
+  isUnacknowledgedOnlyAlertQueryKey,
   isValidCalendarDate,
   metricAggregationMode,
+  periodDeltaFromKpiDelta,
   previousPeriodRange,
   rangeForWindow,
   readAnalyticsUrlState,
+  resolveViewerTimeZone,
+  revertOptimisticAlertAcknowledge,
   shouldSyncAnalyticsUrl,
   sumSeriesForMetricCurrency,
+  todayInTimeZone,
   validateCustomDateRange,
 } from '../src/lib/analytics-ux.ts';
 
@@ -236,9 +243,237 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(delta.diff).toBe('0.1234');
       expect(delta.isTinyChange).toBe(true);
     });
+
+    it('maps backend AnalyticsKpiDelta faithfully and honors deltaPct withholding (#13893)', () => {
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '125000000',
+          previous: '100000000',
+          delta: '25000000',
+          deltaPct: '25',
+        }),
+      ).toMatchObject({
+        status: 'up',
+        absPctRounded: '25',
+        isTinyChange: false,
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '1000000.5',
+          previous: '1000000',
+          delta: '0.5',
+          deltaPct: '0.00',
+        }),
+      ).toMatchObject({
+        status: 'up',
+        isTinyChange: true,
+        absPctRounded: '0.1',
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '500',
+          previous: '0',
+          delta: '500',
+          deltaPct: null,
+        }),
+      ).toMatchObject({
+        status: 'new_from_zero',
+        pct: null,
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '0',
+          previous: '0',
+          delta: '0',
+          deltaPct: null,
+        }),
+      ).toMatchObject({
+        status: 'zero_both',
+        pct: '0',
+      });
+
+      // Backend explicitly withheld deltaPct despite non-zero baseline (incomplete month / truncated CRM).
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '120000000',
+          previous: '100000000',
+          delta: '20000000',
+          deltaPct: null,
+        }),
+      ).toMatchObject({
+        status: 'unavailable',
+        pct: null,
+      });
+
+      // Explicit withheld flag overrides even a zero baseline.
+      expect(
+        periodDeltaFromKpiDelta(
+          { current: '500', previous: '0', delta: '500', deltaPct: null },
+          { withheld: true },
+        ),
+      ).toMatchObject({
+        status: 'unavailable',
+        pct: null,
+      });
+    });
+
+    it('converts anomaly alerts to PeriodDelta with zero-baseline safety (#13893)', () => {
+      expect(
+        alertToPeriodDelta({
+          actualValue: '600000',
+          baselineValue: '1000000',
+          deltaPct: '-40',
+        }),
+      ).toMatchObject({
+        status: 'down',
+        absPctRounded: '40',
+      });
+
+      expect(
+        alertToPeriodDelta({
+          actualValue: '500000',
+          baselineValue: '0',
+          deltaPct: '0',
+        }),
+      ).toMatchObject({
+        status: 'new_from_zero',
+        pct: null,
+      });
+    });
+
+    it('applies and reverts optimistic alert acknowledge cache transforms safely (#13893)', () => {
+      const alertA = {
+        id: 'alert-a',
+        sourceId: null,
+        metricKey: 'revenue',
+        metricDate: '2026-12-15',
+        baselineValue: '100',
+        actualValue: '50',
+        deltaPct: '-50',
+        currencyCode: 'USD',
+        severity: 'critical' as const,
+        aiSummary: null,
+        acknowledgedAt: null,
+        createdAt: '2026-12-15T00:00:00.000Z',
+        updatedAt: '2026-12-15T00:00:00.000Z',
+      };
+      const alertB = { ...alertA, id: 'alert-b', metricKey: 'orders' };
+      const initial: AnalyticsAlertListView = { items: [alertA, alertB], unacknowledgedCount: 2 };
+      const t1 = '2026-12-15T01:00:00.000Z';
+
+      // Detects unacknowledgedOnly query keys.
+      expect(
+        isUnacknowledgedOnlyAlertQueryKey([
+          ['analytics', 'alert', 'list'],
+          { input: { unacknowledgedOnly: true, limit: 50 } },
+        ]),
+      ).toBe(true);
+      expect(
+        isUnacknowledgedOnlyAlertQueryKey([
+          ['analytics', 'alert', 'list'],
+          { input: { limit: 50 } },
+        ]),
+      ).toBe(false);
+
+      // All-filter cache marks item acknowledged without removing it.
+      const appliedAll = applyOptimisticAlertAcknowledge(initial, 'alert-a', t1, {
+        isUnackOnly: false,
+        knownUnacknowledged: true,
+      });
+      expect(appliedAll?.next.unacknowledgedCount).toBe(1);
+      expect(appliedAll?.next.items[0]?.acknowledgedAt).toBe(t1);
+      expect(appliedAll?.next.items[1]?.acknowledgedAt).toBeNull();
+
+      // Reverts cleanly when acknowledgedAt matches optimisticAt.
+      const revertedAll = revertOptimisticAlertAcknowledge(
+        appliedAll!.next,
+        'alert-a',
+        t1,
+        appliedAll!.rollback,
+      );
+      expect(revertedAll?.unacknowledgedCount).toBe(2);
+      expect(revertedAll?.items[0]?.acknowledgedAt).toBeNull();
+
+      // Skips rollback when a newer server timestamp replaced optimisticAt.
+      const serverUpdated = {
+        ...appliedAll!.next,
+        items: [{ ...alertA, acknowledgedAt: '2026-12-15T01:05:00.000Z' }, alertB],
+      };
+      expect(
+        revertOptimisticAlertAcknowledge(serverUpdated, 'alert-a', t1, appliedAll!.rollback),
+      ).toBe(serverUpdated);
+
+      // Unacknowledged-only cache removes the item on apply and re-inserts at original index on revert.
+      const appliedUnack = applyOptimisticAlertAcknowledge(initial, 'alert-a', t1, {
+        isUnackOnly: true,
+        knownUnacknowledged: true,
+      });
+      expect(appliedUnack?.next.items.map((i) => i.id)).toEqual(['alert-b']);
+      expect(appliedUnack?.next.unacknowledgedCount).toBe(1);
+      const revertedUnack = revertOptimisticAlertAcknowledge(
+        appliedUnack!.next,
+        'alert-a',
+        t1,
+        appliedUnack!.rollback,
+      );
+      expect(revertedUnack?.items.map((i) => i.id)).toEqual(['alert-a', 'alert-b']);
+      expect(revertedUnack?.unacknowledgedCount).toBe(2);
+
+      // Alternate cached filter missing the target alert still decrements/restores count when known unacknowledged.
+      const otherCache: AnalyticsAlertListView = { items: [alertB], unacknowledgedCount: 2 };
+      const appliedOther = applyOptimisticAlertAcknowledge(otherCache, 'alert-a', t1, {
+        isUnackOnly: false,
+        knownUnacknowledged: true,
+      });
+      expect(appliedOther?.next.unacknowledgedCount).toBe(1);
+      expect(appliedOther?.next.items).toEqual([alertB]);
+      const revertedOther = revertOptimisticAlertAcknowledge(
+        appliedOther!.next,
+        'alert-a',
+        t1,
+        appliedOther!.rollback,
+      );
+      expect(revertedOther?.unacknowledgedCount).toBe(2);
+    });
+  });
+
+  describe('timezone helpers (#13893)', () => {
+    it('formats today in explicit IANA timezones and falls back safely on invalid input', () => {
+      const sampleInstant = new Date('2026-12-31T20:00:00Z');
+      expect(todayInTimeZone('Asia/Ho_Chi_Minh', sampleInstant)).toBe('2027-01-01');
+      expect(todayInTimeZone('America/New_York', sampleInstant)).toBe('2026-12-31');
+      expect(todayInTimeZone('Invalid/Zone', sampleInstant)).toBe('2027-01-01');
+      expect(resolveViewerTimeZone('UTC').length).toBeGreaterThan(0);
+    });
   });
 
   describe('metric labels and EN/VI catalog parity', () => {
+    it('keeps full EN/VI key parity with zero em dashes across analyticsPage (#13893)', () => {
+      const collectLeaves = (obj: Record<string, unknown>, prefix = ''): Record<string, string> => {
+        const out: Record<string, string> = {};
+        for (const [k, v] of Object.entries(obj)) {
+          const path = prefix ? `${prefix}.${k}` : k;
+          if (typeof v === 'string') {
+            out[path] = v;
+          } else if (v && typeof v === 'object') {
+            Object.assign(out, collectLeaves(v as Record<string, unknown>, path));
+          }
+        }
+        return out;
+      };
+      const enLeaves = collectLeaves((catalog('en') as { analyticsPage: Record<string, unknown> }).analyticsPage);
+      const viLeaves = collectLeaves((catalog('vi') as { analyticsPage: Record<string, unknown> }).analyticsPage);
+      expect(Object.keys(enLeaves).sort()).toEqual(Object.keys(viLeaves).sort());
+      for (const [path, value] of Object.entries(enLeaves)) {
+        expect(value, `EN em dash in ${path}`).not.toContain('\u2014');
+      }
+      for (const [path, value] of Object.entries(viLeaves)) {
+        expect(value, `VI em dash in ${path}`).not.toContain('\u2014');
+      }
+    });
     it('defines every KNOWN_METRIC_KEYS entry in both EN and VI catalogs without em dashes', () => {
       const enMetrics = (catalog('en') as { analyticsPage: { metrics: Record<string, string> } }).analyticsPage.metrics;
       const viMetrics = (catalog('vi') as { analyticsPage: { metrics: Record<string, string> } }).analyticsPage.metrics;
