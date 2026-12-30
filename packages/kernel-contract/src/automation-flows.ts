@@ -72,6 +72,7 @@ export const FLOW_EVENT_TRIGGER_EVENTS = [
   'hr.approval.waiting',
   'hr.payslip.published',
   'kernel.conversation.inbound_recorded',
+  'kernel.proposal.original_flagged',
   'social.variant.outperforming',
 ] as const;
 export type FlowEventTriggerEvent = (typeof FLOW_EVENT_TRIGGER_EVENTS)[number];

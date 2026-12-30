@@ -459,6 +459,18 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'party.kind': { kind: 'string' },
     },
   },
+  'kernel.proposal.original_flagged': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'original.proposalId': { kind: 'string' },
+      'original.fileId': { kind: 'string' },
+      'original.legalEntityId': { kind: 'string' },
+      'original.differs': { kind: 'boolean' },
+      'original.signature': { kind: 'string' },
+      'original.needsReview': { kind: 'boolean' },
+    },
+  },
   'social.variant.outperforming': {
     module: 'social',
     confidential: false,
@@ -1132,6 +1144,22 @@ export function normalizeTriggerEvent(
         recordId: conversationId,
         ids: { conversationId, messageId, partyId },
         scalars: { provider, kind, isAutoReply, fromBot },
+      };
+    }
+    case 'kernel.proposal.original_flagged': {
+      // Strictly drop raw XML text, filenames, amounts, tax codes, and vendor names.
+      // Differs/signature/entity facts are hydrated authoritatively from extraction and proposal rows.
+      const proposalId = readUuid(rawPayload, 'proposalId', 'proposal_id');
+      const fileId = readUuid(rawPayload, 'fileId', 'file_id');
+      const differs = readBool(rawPayload, 'differs');
+      const rawSignature = readStr(rawPayload, 'signature');
+      const signature =
+        rawSignature === 'unverified' || rawSignature === 'none' ? rawSignature : null;
+      return {
+        eventType,
+        recordId: proposalId,
+        ids: { proposalId, fileId },
+        scalars: { differs, signature },
       };
     }
     case 'social.variant.outperforming': {

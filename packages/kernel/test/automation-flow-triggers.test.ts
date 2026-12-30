@@ -1202,3 +1202,94 @@ describe('Wave 42-5 PDPL-safe hr.journey.overdue trigger and template (#14048)',
     expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
   });
 });
+
+describe('Wave 43-1 kernel.proposal.original_flagged trigger and template (#14060)', () => {
+  const PROPOSAL_ID = '00000000-0000-4000-8000-000000000701';
+  const FILE_ID = '00000000-0000-4000-8000-000000000702';
+
+  it('declares finance module, non-confidential closed flags only, and zero XML/amount fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['kernel.proposal.original_flagged'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'original.differs',
+      'original.fileId',
+      'original.legalEntityId',
+      'original.needsReview',
+      'original.proposalId',
+      'original.signature',
+    ]);
+  });
+
+  it('normalizes kernel.proposal.original_flagged (camelCase & snake_case) while dropping raw XML, filenames, amounts, and tax codes', () => {
+    const camel = normalizeTriggerEvent('kernel.proposal.original_flagged', {
+      proposalId: PROPOSAL_ID,
+      fileId: FILE_ID,
+      differs: true,
+      signature: 'unverified',
+      rawXml: '<HDon><TgTTTBSo>999999999</TgTTTBSo></HDon>',
+      filename: 'secret-invoice.xml',
+      total: '999999999',
+      taxCode: '0109998887',
+      vendorName: 'Secret Vendor Co',
+    });
+    expect(camel).toEqual({
+      eventType: 'kernel.proposal.original_flagged',
+      recordId: PROPOSAL_ID,
+      ids: { proposalId: PROPOSAL_ID, fileId: FILE_ID },
+      scalars: { differs: true, signature: 'unverified' },
+    });
+    const serialized = JSON.stringify(camel);
+    expect(serialized).not.toContain('HDon');
+    expect(serialized).not.toContain('secret-invoice.xml');
+    expect(serialized).not.toContain('999999999');
+    expect(serialized).not.toContain('0109998887');
+    expect(serialized).not.toContain('Secret Vendor Co');
+
+    const snake = normalizeTriggerEvent('kernel.proposal.original_flagged', {
+      proposal_id: PROPOSAL_ID,
+      file_id: FILE_ID,
+      differs: false,
+      signature: 'none',
+    });
+    expect(snake).toEqual({
+      eventType: 'kernel.proposal.original_flagged',
+      recordId: PROPOSAL_ID,
+      ids: { proposalId: PROPOSAL_ID, fileId: FILE_ID },
+      scalars: { differs: false, signature: 'none' },
+    });
+
+    const invalidSig = normalizeTriggerEvent('kernel.proposal.original_flagged', {
+      proposalId: PROPOSAL_ID,
+      fileId: FILE_ID,
+      differs: true,
+      signature: 'verified',
+    });
+    expect(invalidSig.scalars.signature).toBeNull();
+  });
+
+  it('registers original_invoice_mismatch_recovery with AI summary fallback, R1 task, link-only notice, zero em dashes, and zero Ask copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('original_invoice_mismatch_recovery');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('event');
+    expect(tpl!.triggerEvent).toBe('kernel.proposal.original_flagged');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toContain('\u2014');
+    expect(copy).not.toMatch(/Hỏi\s+\w+/i);
+    expect(copy).not.toMatch(/Ask\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
