@@ -250,6 +250,28 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'recurring.description': { kind: 'string' },
     },
   },
+  'finance.month_end.approaching': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'monthEnd.legalEntityId': { kind: 'string' },
+      'monthEnd.period': { kind: 'string' },
+      'monthEnd.window': { kind: 'string' },
+      'monthEnd.daysUntilEnd': { kind: 'number' },
+      'monthEnd.monthEndDate': { kind: 'string' },
+      'monthEnd.hasData': { kind: 'boolean' },
+      'monthEnd.status': { kind: 'string' },
+      'monthEnd.statusLabel': { kind: 'string' },
+      'monthEnd.windowLabel': { kind: 'string' },
+      'monthEnd.pendingProposals': { kind: 'number' },
+      'monthEnd.unbookedBankLines': { kind: 'number' },
+      'monthEnd.portalListsCount': { kind: 'number' },
+      'monthEnd.stockCloseOpen': { kind: 'boolean' },
+      'monthEnd.stockCloseLabel': { kind: 'string' },
+      'monthEnd.openItemsCount': { kind: 'number' },
+      'monthEnd.isFirstWindowForPeriod': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -385,6 +407,134 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
     },
   },
 };
+
+export const MONTH_END_WINDOW_KEYS = ['d15', 'd7', 'd3', 'd1', 'd0', 'post_end'] as const;
+export type MonthEndWindowKey = (typeof MONTH_END_WINDOW_KEYS)[number];
+
+export interface MonthEndWindowMatch {
+  readonly period: string;
+  readonly monthFrom: string;
+  readonly monthNext: string;
+  readonly monthEndDate: string;
+  readonly daysUntilEnd: number;
+  readonly window: MonthEndWindowKey;
+}
+
+const MONTH_END_DATE_ISO_RE = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+const MONTH_END_PERIOD_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
+
+function clampMonthEndOffsetDays(value: unknown, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(Math.floor(value), 15));
+}
+
+function formatUtcDate(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function monthEndWindowBucket(daysUntilEnd: number): MonthEndWindowKey {
+  if (daysUntilEnd < 0) return 'post_end';
+  if (daysUntilEnd === 0) return 'd0';
+  if (daysUntilEnd === 1) return 'd1';
+  if (daysUntilEnd <= 3) return 'd3';
+  if (daysUntilEnd <= 7) return 'd7';
+  return 'd15';
+}
+
+export function formatMonthEndWindowLabel(
+  daysUntilEnd: number,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const days = Math.trunc(daysUntilEnd);
+  if (days > 0) {
+    return language === 'en'
+      ? `${days} ${days === 1 ? 'day' : 'days'} left`
+      : `còn ${days} ngày`;
+  }
+  if (days === 0) {
+    return language === 'en' ? 'month end' : 'cuối kỳ';
+  }
+  return language === 'en' ? 'post month end' : 'sau cuối kỳ';
+}
+
+export function monthEndPeriodBounds(
+  periodYm: string,
+  todayIso: string,
+): MonthEndWindowMatch | null {
+  const pm = MONTH_END_PERIOD_RE.exec(periodYm);
+  const tm = MONTH_END_DATE_ISO_RE.exec(todayIso);
+  if (!pm || !tm) return null;
+  const pYear = Number(pm[1]);
+  const pMonth = Number(pm[2]);
+  const tYear = Number(tm[1]);
+  const tMonth = Number(tm[2]);
+  const tDay = Number(tm[3]);
+
+  const monthStart = new Date(Date.UTC(pYear, pMonth - 1, 1));
+  const nextMonthStart = new Date(Date.UTC(pYear, pMonth, 1));
+  const monthEnd = new Date(Date.UTC(pYear, pMonth, 0));
+  const todayUtc = new Date(Date.UTC(tYear, tMonth - 1, tDay));
+  if (
+    todayUtc.getUTCFullYear() !== tYear ||
+    todayUtc.getUTCMonth() !== tMonth - 1 ||
+    todayUtc.getUTCDate() !== tDay
+  ) {
+    return null;
+  }
+
+  const daysUntilEnd = Math.round((monthEnd.getTime() - todayUtc.getTime()) / 86_400_000);
+  return {
+    period: periodYm,
+    monthFrom: formatUtcDate(monthStart),
+    monthNext: formatUtcDate(nextMonthStart),
+    monthEndDate: formatUtcDate(monthEnd),
+    daysUntilEnd,
+    window: monthEndWindowBucket(daysUntilEnd),
+  };
+}
+
+export function evaluateMonthEndWindow(
+  todayIso: string,
+  config?: { readonly leadDays?: unknown; readonly graceDaysAfter?: unknown },
+): MonthEndWindowMatch[] {
+  const tm = MONTH_END_DATE_ISO_RE.exec(todayIso);
+  if (!tm) return [];
+  const tYear = Number(tm[1]);
+  const tMonth = Number(tm[2]);
+  const tDay = Number(tm[3]);
+  const todayUtc = new Date(Date.UTC(tYear, tMonth - 1, tDay));
+  if (
+    todayUtc.getUTCFullYear() !== tYear ||
+    todayUtc.getUTCMonth() !== tMonth - 1 ||
+    todayUtc.getUTCDate() !== tDay
+  ) {
+    return [];
+  }
+
+  const leadDays = clampMonthEndOffsetDays(config?.leadDays, 5);
+  const graceDaysAfter = clampMonthEndOffsetDays(config?.graceDaysAfter, 5);
+  const matches: MonthEndWindowMatch[] = [];
+
+  const currentPeriod = `${tYear}-${String(tMonth).padStart(2, '0')}`;
+  const current = monthEndPeriodBounds(currentPeriod, todayIso);
+  if (current && current.daysUntilEnd >= 0 && current.daysUntilEnd <= leadDays) {
+    matches.push(current);
+  }
+
+  if (graceDaysAfter > 0 && tDay <= graceDaysAfter) {
+    const prevDate = new Date(Date.UTC(tYear, tMonth - 2, 1));
+    const prevPeriod = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const prev = monthEndPeriodBounds(prevPeriod, todayIso);
+    if (prev && prev.daysUntilEnd < 0 && -prev.daysUntilEnd <= graceDaysAfter) {
+      matches.push(prev);
+    }
+  }
+
+  return matches;
+}
 
 export interface NormalizedTriggerRef {
   readonly eventType: FlowTriggerEvent;
@@ -620,6 +770,21 @@ export function normalizeTriggerEvent(
         recordId: templateId,
         ids: { templateId, legalEntityId },
         scalars: { month, voucherDate },
+      };
+    }
+    case 'finance.month_end.approaching': {
+      // Strictly exclude caller-supplied counts, raw bank accounts, party names, tax codes, or secrets.
+      // Readiness counts and hasData/status are always hydrated authoritatively from the database.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const period = readStr(rawPayload, 'period', 'periodYm', 'period_ym');
+      const windowKey = readStr(rawPayload, 'window', 'windowBucket', 'window_bucket');
+      const monthEndDate = readStr(rawPayload, 'monthEndDate', 'month_end_date');
+      const daysUntilEnd = readNum(rawPayload, 'daysUntilEnd', 'days_until_end');
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { period, window: windowKey, monthEndDate, daysUntilEnd },
       };
     }
     case 'projects.task.created': {

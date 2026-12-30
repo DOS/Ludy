@@ -482,6 +482,21 @@ function parsePublicInstallments(
   return items.length > 0 ? items : undefined;
 }
 
+function parsePublicCountersignerMeta(
+  raw: unknown,
+): { hasCountersigner: boolean; countersignerRoleLabel: string | null } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as { hasCountersigner?: unknown; countersignerRoleLabel?: unknown };
+  const hasCountersigner = obj.hasCountersigner === true;
+  const countersignerRoleLabel =
+    hasCountersigner &&
+    typeof obj.countersignerRoleLabel === 'string' &&
+    obj.countersignerRoleLabel.trim().length > 0
+      ? obj.countersignerRoleLabel.trim()
+      : null;
+  return { hasCountersigner, countersignerRoleLabel };
+}
+
 export async function runSignView(
   runtime: Runtime,
   billing: SignBilling,
@@ -559,6 +574,19 @@ export async function runSignView(
           (view as { sellerContact?: unknown }).sellerContact,
           branding?.displayName || view.orgName,
         );
+    let countersignerMeta: { hasCountersigner: boolean; countersignerRoleLabel: string | null } | null = null;
+    if (!inPerson) {
+      try {
+        countersignerMeta = await runtime.orgless(async (db) => {
+          const { rows } = await sql<{ meta: unknown }>`
+            SELECT ludy_sign.public_countersigner_meta(${tokenHash}) AS meta
+          `.execute(db);
+          return parsePublicCountersignerMeta(rows[0]?.meta);
+        });
+      } catch {
+        countersignerMeta = null;
+      }
+    }
     return {
       status: 'ok',
       view: {
@@ -571,6 +599,7 @@ export async function runSignView(
         ...(typeof view.commentsEnabled === 'boolean' ? { commentsEnabled: view.commentsEnabled } : {}),
         ...(Array.isArray(view.comments) ? { comments: view.comments } : {}),
         ...(installments ? { installments, installmentBank } : {}),
+        ...(countersignerMeta ? countersignerMeta : {}),
         sharedSummary,
         ...(inPerson ? { inPerson: true } : {}),
       },
@@ -627,6 +656,19 @@ export async function runSignView(
           rawCompleted.sellerContact,
           branding?.displayName || (typeof rawCompleted.orgName === 'string' ? rawCompleted.orgName : null),
         );
+    let countersignerMeta: { hasCountersigner: boolean; countersignerRoleLabel: string | null } | null = null;
+    if (!inPerson && view.status !== 'completed') {
+      try {
+        countersignerMeta = await runtime.orgless(async (db) => {
+          const { rows } = await sql<{ meta: unknown }>`
+            SELECT ludy_sign.public_countersigner_meta(${tokenHash}) AS meta
+          `.execute(db);
+          return parsePublicCountersignerMeta(rows[0]?.meta);
+        });
+      } catch {
+        countersignerMeta = null;
+      }
+    }
     return {
       status: 'ok',
       view: {
@@ -640,6 +682,7 @@ export async function runSignView(
         completedAt,
         hasSealedPdf,
         hasCertificate,
+        ...(countersignerMeta ? countersignerMeta : {}),
         ...(signers ? { signers } : {}),
         deposit,
         ...(installments ? { installments, installmentBank } : {}),
@@ -1282,6 +1325,20 @@ export async function runSignSubmit(
   if (res.status === 'error') throwSqlDomainError(res);
 
   const deposit = parsePublicDepositSummary((res as { deposit?: unknown }).deposit ?? null);
+  let countersignerMeta: { hasCountersigner: boolean; countersignerRoleLabel: string | null } | null = null;
+  if (!res.completed && !res.inPerson && !resolved.inPerson) {
+    try {
+      countersignerMeta = await runtime.orgless(async (db) => {
+        const { rows } = await sql<{ meta: unknown }>`
+          SELECT ludy_sign.public_countersigner_meta(${tokenHash}) AS meta
+        `.execute(db);
+        return parsePublicCountersignerMeta(rows[0]?.meta);
+      });
+    } catch {
+      // Receipt metadata is optional; never fail an already-committed signature submission.
+      countersignerMeta = null;
+    }
+  }
 
   return {
     status: 'ok',
@@ -1291,6 +1348,7 @@ export async function runSignSubmit(
       envelopeStatus: res.envelopeStatus,
       completed: res.completed,
       signedAt: res.signedAt,
+      ...(countersignerMeta ? countersignerMeta : {}),
       ...(res.inPerson || resolved.inPerson ? { inPerson: true } : {}),
       ...(deposit ? { deposit } : {}),
     },

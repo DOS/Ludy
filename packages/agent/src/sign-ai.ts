@@ -13691,7 +13691,7 @@ export function buildSignInstallmentReminderDraftDeterministic(
   return { subject, body: lines.join('\n').slice(0, 1400) };
 }
 
-function signInstallmentReminderDraftInstructions(
+export function signInstallmentReminderDraftInstructions(
   language: 'vi' | 'en',
   channel: 'email' | 'zalo_oa',
 ): string {
@@ -13708,7 +13708,7 @@ function signInstallmentReminderDraftInstructions(
   ].join('\n');
 }
 
-function signInstallmentReminderDraftPrompt(request: SignInstallmentReminderDraftRequest): string {
+export function signInstallmentReminderDraftPrompt(request: SignInstallmentReminderDraftRequest): string {
   return [
     `Language: ${request.language}`,
     `Channel: ${request.channel ?? 'email'}`,

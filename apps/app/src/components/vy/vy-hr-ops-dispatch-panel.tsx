@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Wave 40-4 Vy -> HR PDPL-safe operational dispatch surface inside Vy Workspace v2 (#13968).
+// Hard DESIGN.md 1.1 rule: Vy (gm) is the sole conversational interface. Zero "Hoi Ly" buttons
+// and zero separate HR chat drawer. Strictly gated to owner/admin in the UI and server-side.
+import { useRef, useState, type FormEvent } from 'react';
+import { Link } from '@tanstack/react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useTranslations } from 'use-intl';
+import {
+  HR_VY_OPS_DISPATCH_KINDS,
+  type HrVyOpsDispatchKind,
+  type HrVyOpsDispatchResult,
+} from '@ludy/kernel-contract';
+import { Badge } from '@ludy/ui/components/badge';
+import { Button } from '@ludy/ui/components/button';
+import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
+import { cn } from '@ludy/ui/lib/utils';
+import { useLocaleSetting } from '../../i18n/provider.tsx';
+import { errorMessage, orpc } from '../../lib/api.ts';
+import { PHONE_TARGET } from '../../lib/touch-target.ts';
+import { ErrorText } from '../ui.tsx';
+
+export interface VyHrOpsDispatchPanelProps {
+  orgId: string;
+  slug: string;
+  canManage: boolean;
+}
+
+const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
+  payroll_close_readiness_pack: '/$slug/hr/payroll',
+  probation_contract_renewal_pack: '/$slug/hr/employees',
+  onboarding_offboarding_gaps_pack: '/$slug/hr/employees',
+  attendance_approval_triage_pack: '/$slug/hr/attendance',
+};
+
+export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatchPanelProps) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  const { locale } = useLocaleSetting();
+  const language: 'vi' | 'en' = locale.startsWith('en') ? 'en' : 'vi';
+
+  const [selectedKind, setSelectedKind] = useState<HrVyOpsDispatchKind>('payroll_close_readiness_pack');
+  const [taskText, setTaskText] = useState('');
+  const [stageTasks, setStageTasks] = useState(false);
+  const [lastResult, setLastResult] = useState<HrVyOpsDispatchResult | null>(null);
+  const pendingKeyRef = useRef<{ sig: string; key: string } | null>(null);
+
+  const readiness = useQuery({
+    ...orpc.hr.vyOps.readiness.queryOptions({ input: {} }),
+    enabled: canManage && Boolean(orgId),
+    retry: false,
+  });
+
+  const dispatchMutation = useMutation(
+    orpc.hr.vyOps.dispatch.mutationOptions({
+      onSuccess: (data) => {
+        pendingKeyRef.current = null;
+        setLastResult(data);
+      },
+    }),
+  );
+
+  if (!canManage) return null;
+
+  const hrUnavailable =
+    readiness.isError || (readiness.data !== undefined && !readiness.data.appEnabled);
+
+  const handleRunSelected = () => {
+    const sig = `${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
+    let nonce: string;
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      nonce = crypto.randomUUID();
+    } else if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      nonce = `${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
+    }
+    const idempotencyKey =
+      pendingKeyRef.current?.sig === sig
+        ? pendingKeyRef.current.key
+        : `hr-vy-${nonce}`;
+    pendingKeyRef.current = { sig, key: idempotencyKey };
+    dispatchMutation.mutate({
+      kind: selectedKind,
+      stageTasks,
+      language,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      idempotencyKey,
+    });
+  };
+
+  const handleRunPrompt = () => {
+    const trimmed = taskText.trim();
+    if (!trimmed) return;
+    // Omit horizonDays and journeyFilter so extracted natural-language values are preserved.
+    dispatchMutation.mutate({
+      taskText: trimmed,
+      stageTasks,
+      language,
+    });
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (taskText.trim().length > 0) {
+      handleRunPrompt();
+    } else {
+      handleRunSelected();
+    }
+  };
+
+  return (
+    <section
+      data-testid="vy-hr-ops-dispatch-panel"
+      aria-labelledby="vy-hr-ops-dispatch-heading"
+      className="space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0 space-y-0.5">
+          <h2
+            id="vy-hr-ops-dispatch-heading"
+            className="text-sm font-semibold text-foreground"
+          >
+            {t('heading')}
+          </h2>
+          <p className="text-xs text-muted-foreground">{t('subtitle')}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="outline">{t('pdplBadge')}</Badge>
+          <Badge variant="secondary">{t('adminOnlyBadge')}</Badge>
+        </div>
+      </div>
+
+      {hrUnavailable ? (
+        <Card className="p-3.5 text-xs text-muted-foreground">
+          {language === 'en'
+            ? (readiness.data?.actionHintEn ?? t('hrUnavailable'))
+            : (readiness.data?.actionHintVi ?? t('hrUnavailable'))}
+        </Card>
+      ) : (
+        <Card className="space-y-3 p-3.5">
+          <form onSubmit={handleSubmit} className="space-y-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {HR_VY_OPS_DISPATCH_KINDS.map((kind) => {
+                const active = selectedKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSelectedKind(kind)}
+                    data-testid={`vy-hr-ops-pack-${kind}`}
+                    className={cn(
+                      'flex min-h-11 w-full flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors',
+                      active
+                        ? 'border-primary bg-accent text-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+                    )}
+                  >
+                    <span className="text-xs font-medium text-foreground">{t(`packs.${kind}.title`)}</span>
+                    <span className="text-xs text-muted-foreground">{t(`packs.${kind}.hint`)}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2">
+              <label htmlFor="vy-hr-ops-task-input" className="block text-xs font-medium text-foreground">
+                {t('promptLabel')}
+              </label>
+              <input
+                id="vy-hr-ops-task-input"
+                type="text"
+                value={taskText}
+                onChange={(e) => setTaskText(e.target.value)}
+                maxLength={600}
+                placeholder={t('promptPlaceholder')}
+                data-testid="vy-hr-ops-task-input"
+                className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            </div>
+
+            <label
+              htmlFor="vy-hr-ops-stage-tasks"
+              className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+            >
+              <Checkbox
+                id="vy-hr-ops-stage-tasks"
+                checked={stageTasks}
+                onCheckedChange={(checked) => setStageTasks(checked === true)}
+                data-testid="vy-hr-ops-stage-tasks"
+              />
+              <span>{t('stageTasksLabel')}</span>
+            </label>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={dispatchMutation.isPending}
+                onClick={handleRunSelected}
+                data-testid="vy-hr-ops-run-selected"
+                className={cn('min-h-11 px-3 text-xs', PHONE_TARGET)}
+              >
+                {dispatchMutation.isPending ? t('running') : t('runSelected')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={dispatchMutation.isPending || taskText.trim().length === 0}
+                data-testid="vy-hr-ops-run-prompt"
+                className={cn('min-h-11 px-3 text-xs', PHONE_TARGET)}
+              >
+                {t('runPrompt')}
+              </Button>
+            </div>
+          </form>
+
+          {dispatchMutation.isError ? (
+            <ErrorText>{errorMessage(dispatchMutation.error)}</ErrorText>
+          ) : null}
+
+          {lastResult ? (
+            <div
+              data-testid="vy-hr-ops-result"
+              className="space-y-2.5 rounded-md border border-border bg-muted/30 p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="outline">{t(`packs.${lastResult.kind}.title`)}</Badge>
+                  <Badge variant="secondary">{t(`aiStates.${lastResult.ai}`)}</Badge>
+                  <Badge variant="warning">{t('reviewOnlyBadge')}</Badge>
+                </div>
+                <span className="text-xs text-muted-foreground tabular-nums">{lastResult.asOf}</span>
+              </div>
+
+              <p className="text-xs text-foreground">
+                {language === 'en' ? lastResult.summaryEn : lastResult.summaryVi}
+              </p>
+
+              {lastResult.rationale ? (
+                <p className="text-xs text-muted-foreground">{lastResult.rationale}</p>
+              ) : null}
+
+              {lastResult.pack.kind === 'probation_contract_renewal_pack' &&
+              lastResult.pack.alerts.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {lastResult.pack.alerts.slice(0, 12).map((alert, idx) => (
+                    <Badge key={`${alert.alias}-${alert.kind}-${idx}`} variant="outline" className="tabular-nums">
+                      {alert.alias}: {t(`alertKinds.${alert.kind}`)} ({t(`dayBuckets.${alert.dayBucket}`)})
+                    </Badge>
+                  ))}
+                </div>
+              ) : null}
+
+              {lastResult.draftTasks.length > 0 ? (
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">{t('draftTasksHeading')}</p>
+                  <ul className="space-y-1 text-xs text-foreground">
+                    {lastResult.draftTasks.map((task) => (
+                      <li key={task.key} className="flex flex-wrap items-center justify-between gap-1">
+                        <span>{language === 'en' ? task.titleEn : task.titleVi}</span>
+                        <Badge variant="outline">{t(`priorities.${task.priority}`)}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {lastResult.stagedTaskIds.length > 0 ? (
+                <p className="text-xs font-medium text-foreground tabular-nums">
+                  {t('stagedTasksNote', { count: String(lastResult.stagedTaskIds.length) })}
+                </p>
+              ) : null}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-xs text-muted-foreground">{t('noSideEffectsNote')}</span>
+                <Link
+                  to={PACK_LINKS[lastResult.kind]}
+                  params={{ slug }}
+                  className={cn('text-xs font-medium text-primary underline underline-offset-4', PHONE_TARGET)}
+                >
+                  {t('openHrScreen')}
+                </Link>
+              </div>
+            </div>
+          ) : null}
+        </Card>
+      )}
+    </section>
+  );
+}

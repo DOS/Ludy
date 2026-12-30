@@ -623,6 +623,8 @@ export const AI_FEATURES = {
   'hr.attendance_workbench_brief': 'hr',
   // Ly's pseudonymized Stage 46 recruiting pipeline brief (#13064 Stage 46 S46-2): reads C1..Cn / O1..On / D1..Dn aliases, localization pack, ISO date, stage enums, dwell days, overdue hours, expiry days, and integer counts only (0 candidate names, emails, phones, notes, job titles, salaries, or IDs); tainted output, human approval required, deterministic VI/EN AI-off fallback, and #1210 Vy-only refusal guard.
   'hr.recruiting_pipeline_brief': 'hr',
+  // Wave 40-4 Vy -> HR PDPL-safe operational dispatch planner (#13968): routes owner/admin HR operations prompts to the 4 aggregate packs with PiiShield/CCCD/salary/contract-text scrubbing, deterministic AI-off fallback, zero auto-approve/terminate/send.
+  'hr.vy_ops_dispatch': 'hr',
   // Vy (the general manager) proposing signing field placements on a draft eSign PDF (#3351): one call over page sizes, declared signer role keys and bounded page text per ask, the member waiting for it. A key of its own, so field proposals never cut off risky clause summaries or other AI features.
   'sign.field_propose': 'sign',
   // Vy (the general manager) summarizing risky clauses with exact verbatim quotes from a draft eSign PDF (#3351): one call over bounded page text per ask, the member waiting for it.

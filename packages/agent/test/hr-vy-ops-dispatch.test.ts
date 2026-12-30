@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Unit tests for Wave 40-4 Vy -> HR PDPL-safe operational dispatch planner (#13968).
+// Covers: AI_FEATURES registration, PII/CCCD/salary/hr_contract scrubbing (including bare 7-8 digit
+// salaries, decimal/spaced VND amounts, spaced/dashed CCCDs, ISO-date preservation), zero raw user prose
+// in outbound LLM prompts, deterministic AI-off fallback for all 4 monthly SME packs,
+// unsafe LLM output rejection (incl. auto_approve), and budget-exhaustion degradation.
+import { describe, expect, it } from 'vitest';
+import {
+  AI_FEATURES,
+  AI_FEATURE_KEYS,
+  AiBudgetExhaustedError,
+  AiMeterMissingError,
+  buildHrVyOpsDispatchPlanPrompt,
+  deterministicHrVyOpsPlanFallback,
+  planHrVyOpsDispatch,
+  sanitizeHrVyOpsTaskText,
+  validateHrVyOpsDispatchPlanOutput,
+  withAiScope,
+  type AiMeter,
+} from '../src/index.ts';
+
+const FACTS = {
+  taskText: 'Rà soát điểm chặn chốt lương tháng 2026-10',
+  language: 'vi' as const,
+  todayIso: '2026-10-31',
+  defaultMonth: '2026-10',
+};
+
+describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
+  it('registers hr.vy_ops_dispatch under hr budget line', () => {
+    expect(AI_FEATURES['hr.vy_ops_dispatch']).toBe('hr');
+    expect(AI_FEATURE_KEYS).toContain('hr.vy_ops_dispatch');
+  });
+
+  it('scrubs emails, phones, spaced/bare CCCDs, bare/spaced/decimal salaries, stealth controls, and hr_contract hints', () => {
+    const raw =
+      'Check\u200B\u202E Nguyen Van A 0912345678 test@example.com CCCD 079 099 001 234 079-099-001-234 luong 25000000 45 000 000 VND 12.5 triệu 45tr base_wage hr_contract 2026-10-31';
+    const scrubbed = sanitizeHrVyOpsTaskText(raw);
+    expect(scrubbed).not.toMatch(/[\u200B\u202E]/);
+    expect(scrubbed).not.toContain('0912345678');
+    expect(scrubbed).not.toContain('test@example.com');
+    expect(scrubbed).not.toContain('079 099 001 234');
+    expect(scrubbed).not.toContain('079-099-001-234');
+    expect(scrubbed).not.toContain('25000000');
+    expect(scrubbed).not.toContain('45 000 000');
+    expect(scrubbed).not.toContain('12.5');
+    expect(scrubbed).not.toContain('45tr');
+    expect(scrubbed).not.toMatch(/hr_contract/i);
+    expect(scrubbed).not.toMatch(/base_wage/i);
+    expect(scrubbed).toContain('2026-10-31');
+
+    // Outbound prompt contains ONLY closed-catalog anonymized signals (never raw employee names or clause prose).
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Kiểm tra hợp đồng Nguyễn Văn Bí Mật, lương 45000000, điều khoản bảo mật đặc biệt',
+    });
+    expect(built.system).toContain('untrusted data');
+    expect(built.prompt).not.toContain('Nguyễn Văn Bí Mật');
+    expect(built.prompt).not.toContain('45000000');
+    expect(built.prompt).not.toContain('điều khoản bảo mật');
+    expect(built.prompt).toContain('probation_contract_renewal_pack');
+  });
+
+  it('routes all 4 SME packs deterministically when AI is off and rejects ambiguous prompts', () => {
+    // "chốt lương" must NOT match /\bot\b/ inside "chot"!
+    expect(deterministicHrVyOpsPlanFallback(FACTS).kind).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát điểm chặn chốt lương tháng này',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra thử việc và gia hạn hợp đồng trong 45 ngày tới',
+      }),
+    ).toMatchObject({ kind: 'probation_contract_renewal_pack', horizonDays: 45 });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check offboarding checklist gaps',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'onboarding_offboarding_gaps_pack', journeyFilter: 'exit' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Triage pending leave and overtime requests',
+        language: 'en',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check payroll close and leave requests together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+  });
+
+  it('extracts Vietnamese and English relative/named months relative to todayIso', () => {
+    const decFacts = { ...FACTS, todayIso: '2026-12-15', defaultMonth: '2026-12' };
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương tháng 11' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương tháng trước' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương tháng này' }).month).toBe('2026-12');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close November', language: 'en' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close last month', language: 'en' }).month).toBe('2026-11');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close this month', language: 'en' }).month).toBe('2026-12');
+    const janFacts = { ...FACTS, todayIso: '2027-01-10', defaultMonth: '2027-01' };
+    expect(deterministicHrVyOpsPlanFallback({ ...janFacts, taskText: 'Chốt lương tháng 12' }).month).toBe('2026-12');
+    expect(deterministicHrVyOpsPlanFallback({ ...janFacts, taskText: 'Payroll close last month', language: 'en' }).month).toBe('2026-12');
+
+    // Vietnamese accented words following "11" ("trước", "đang") must NOT redact month numbers as money.
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Rà soát bảng lương tháng 11 trước khi chốt' }).month,
+    ).toBe('2026-11');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Kiểm tra bảng lương tháng 11 đang xử lý' }).month,
+    ).toBe('2026-11');
+
+    // Ambiguous "may" / "máy" / "xưởng may" must NOT match English month May; explicit "in May" / "May 2026" must match.
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương nhà máy' }).month).toBe('2026-12');
+    expect(deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương xưởng may' }).month).toBe('2026-12');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'payroll issues that may block close', language: 'en' }).month,
+    ).toBe('2026-12');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'payroll close in May', language: 'en' }).month,
+    ).toBe('2026-05');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'payroll close May 2026', language: 'en' }).month,
+    ).toBe('2026-05');
+  });
+
+  it('refuses model attempts to override deterministic pack or period', async () => {
+    const meter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const overridden = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'attendance_approval_triage_pack',
+              month: null,
+              horizonDays: 30,
+              journeyFilter: 'all',
+              rationale: 'Chuan bi goi phan loai don cho duyet.',
+            },
+            usage: { inputTokens: 40, outputTokens: 15 },
+          }),
+        },
+        FACTS,
+      ),
+    );
+    expect(overridden.ai).toBe('failed');
+    expect(overridden.fallback).toBe(true);
+    expect(overridden.plan.kind).toBe('payroll_close_readiness_pack');
+
+    // Model returning kind: null must NOT discard a valid single deterministic match.
+    const dropped = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: null,
+              month: null,
+              horizonDays: null,
+              journeyFilter: null,
+              rationale: 'Khong chac chan.',
+            },
+            usage: { inputTokens: 30, outputTokens: 10 },
+          }),
+        },
+        FACTS,
+      ),
+    );
+    expect(dropped.ai).toBe('failed');
+    expect(dropped.fallback).toBe(true);
+    expect(dropped.tainted).toBe(false);
+    expect(dropped.plan.kind).toBe('payroll_close_readiness_pack');
+  });
+
+  it('rethrows AiMeterMissingError instead of masking wiring faults as fallback', async () => {
+    await expect(
+      planHrVyOpsDispatch(
+        {
+          generator: async () => {
+            throw new Error('should not call model without scope');
+          },
+        },
+        FACTS,
+      ),
+    ).rejects.toBeInstanceOf(AiMeterMissingError);
+  });
+
+  it('rejects autonomous approve/terminate/send claims (incl. underscore), ungrounded numbers, HTML, links, and em dashes', () => {
+    for (const bad of [
+      'Da duyet toan bo don nghi phep.',
+      'Already terminated overdue employee.',
+      'Will auto_approve leave requests now.',
+      'Will auto_terminate contract now.',
+      'See https://evil.example <b>pay 500 trieu</b>',
+      'Chuan bi goi chot luong \u2014 khong tu duyet.',
+    ]) {
+      expect(
+        validateHrVyOpsDispatchPlanOutput(
+          {
+            kind: 'payroll_close_readiness_pack',
+            month: '2026-10',
+            horizonDays: 30,
+            journeyFilter: 'all',
+            rationale: bad,
+          },
+          FACTS,
+        ),
+      ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
+  });
+
+  it('meters calls under hr.vy_ops_dispatch and falls back safely on unsafe output and budget exhaustion', async () => {
+    const recorded: string[] = [];
+    const meter: AiMeter = {
+      admit: async () => {},
+      record: async (call) => {
+        recorded.push(call.feature);
+      },
+    };
+
+    const unsafe = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: 'attendance_approval_triage_pack',
+              month: null,
+              horizonDays: 30,
+              journeyFilter: 'all',
+              rationale: 'Will auto approve leave requests now.',
+            },
+            usage: { inputTokens: 60, outputTokens: 20 },
+          }),
+        },
+        FACTS,
+      ),
+    );
+    expect(recorded).toEqual(['hr.vy_ops_dispatch']);
+    expect(unsafe.ai).toBe('failed');
+    expect(unsafe.fallback).toBe(true);
+    expect(unsafe.tainted).toBe(false);
+
+    const budgetMeter: AiMeter = {
+      admit: async () => {
+        throw new AiBudgetExhaustedError('module', null);
+      },
+      record: async () => {},
+    };
+    const overBudget = await withAiScope({ orgId: 'org-test', meter: budgetMeter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => {
+            throw new Error('should not call model');
+          },
+        },
+        FACTS,
+      ),
+    );
+    expect(overBudget.ai).toBe('budget');
+    expect(overBudget.fallback).toBe(true);
+    expect(overBudget.plan.kind).toBe('payroll_close_readiness_pack');
+  });
+});

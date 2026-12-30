@@ -686,7 +686,7 @@ export function DealsPage() {
     <div
       className={
         view === 'board'
-          ? 'flex flex-col px-4 py-3 md:h-[calc(100dvh-var(--shell-topbar-h))] md:overflow-hidden md:px-6'
+          ? 'relative flex flex-col px-4 py-3 md:h-[calc(100dvh-var(--shell-topbar-h))] md:overflow-hidden md:px-6'
           : 'px-4 py-3 md:px-6'
       }
     >

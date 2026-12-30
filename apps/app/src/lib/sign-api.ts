@@ -793,6 +793,8 @@ export type PublicSignViewState =
         formulaFieldKey: string;
         depositPercent: number;
       } | null | undefined;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       sharedSummary?: SignSharedSummary | null;
       commentsEnabled?: boolean;
       comments?: readonly SignPublicCommentItem[];
@@ -3223,6 +3225,10 @@ export const publicSignApi = {
               },
             }
           : {}),
+        ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
+        ...(raw.countersignerRoleLabel !== undefined
+          ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }
+          : {}),
         ...(sharedSummary ? { sharedSummary } : {}),
         ...(typeof raw.commentsEnabled === 'boolean' ? { commentsEnabled: raw.commentsEnabled } : {}),
         ...(Array.isArray(raw.comments)
@@ -3274,6 +3280,10 @@ export const publicSignApi = {
         hasCertificate: raw.hasCertificate === true,
         ...(typeof raw.sealedSha256 === 'string' && raw.sealedSha256.trim()
           ? { sealedSha256: raw.sealedSha256.trim() }
+          : {}),
+        ...(typeof raw.hasCountersigner === 'boolean' ? { hasCountersigner: raw.hasCountersigner } : {}),
+        ...(raw.countersignerRoleLabel !== undefined
+          ? { countersignerRoleLabel: typeof raw.countersignerRoleLabel === 'string' ? raw.countersignerRoleLabel : null }
           : {}),
         ...(rawSigners && rawSigners.length > 0 ? { signers: rawSigners } : {}),
         deposit: normalizePublicDepositSummary(raw.deposit),
@@ -3372,6 +3382,8 @@ export const publicSignApi = {
       envelopeStatus: 'sent' | 'in_progress' | 'completed';
       completed: boolean;
       signedAt: string;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
       inPerson?: boolean;
       deposit?: SignPublicDepositSummary | null;
       installments?: readonly SignPublicInstallmentItem[];

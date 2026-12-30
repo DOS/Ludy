@@ -47,7 +47,7 @@ import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { CIT_PRIOR_PATTERN } from './domain/cit-proposal.ts';
 import { latestRevision } from './source-entry.ts';
 import { ledgerVatTurnover } from './vat-ledger-tie.ts';
-import { loadVatReport } from './vat.ts';
+import { loadMonthlyNotDeductibleVat, loadVatCarryForward, loadVatReport } from './vat.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -773,14 +773,21 @@ export async function computeCashflowTaxTrends(
 
   const windowStartDate = monthBounds(windowPeriods[0]!).from;
   const isVn = !isInternationalRegime(effBooks.regime);
-  const [movements, cashFlows, closingByPeriod, monthlyVatTurnover, vatReports, openingVatRow] = await Promise.all([
+  const [
+    movements,
+    cashFlows,
+    closingByPeriod,
+    monthlyVatTurnover,
+    monthlyNotDeductible,
+    openingCarryForward,
+    openingVatRow,
+  ] = await Promise.all([
     readPeriodMovements(ctx, entity, windowPeriods, map),
     readMonthlyCashFlows(ctx, entity, windowPeriods, map.cash),
     readMonthlyClosingBalances(ctx, entity, windowPeriods, map),
     readMonthlyVatTurnover(ctx, entity, windowPeriods, map, isVn),
-    isVn
-      ? Promise.all(windowPeriods.map((p) => loadVatReport(ctx, p, entity)))
-      : Promise.resolve(null),
+    isVn ? loadMonthlyNotDeductibleVat(ctx, entity, windowPeriods) : Promise.resolve(null),
+    isVn ? loadVatCarryForward(ctx, windowPeriods[0]!, entity) : Promise.resolve(null),
     isVn
       ? sql<{ input: string; output: string }>`
           SELECT
@@ -798,20 +805,13 @@ export async function computeCashflowTaxTrends(
       : Promise.resolve(null),
   ]);
 
-  const seedVatReport = vatReports?.[0] ?? null;
-  const notDeductibleByPeriod = new Map<string, string>();
-  if (vatReports) {
-    for (let i = 0; i < windowPeriods.length; i++) {
-      const report = vatReports[i];
-      if (report) notDeductibleByPeriod.set(windowPeriods[i]!, report.paymentChecks.notDeductibleVat);
-    }
-  }
+  const notDeductibleByPeriod = monthlyNotDeductible ?? new Map<string, string>();
 
   // Seed opening VAT credit from the greater of filed carry-forward and prior ledger turnover credit
   // so changing lookback window length (3 vs 6 months) keeps monthly vatPayable consistent.
   const filedCredit =
-    seedVatReport && money(seedVatReport.carryForward.amount).greaterThan(0)
-      ? money(seedVatReport.carryForward.amount)
+    openingCarryForward && money(openingCarryForward.amount).greaterThan(0)
+      ? money(openingCarryForward.amount)
       : money('0');
   const openRow = openingVatRow?.rows[0];
   const openLedgerNetCredit = openRow

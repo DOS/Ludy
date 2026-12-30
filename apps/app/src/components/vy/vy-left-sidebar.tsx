@@ -278,7 +278,7 @@ function VyLeftSidebarContent({
       </div>
 
       {/* Scrollable daily shortcuts + divider + pinned/recent threads */}
-      <div className="app-shell-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2">
+      <div className="app-shell-scroll relative flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2">
         {/* Daily workspace shortcuts (no redundant heading) */}
         <nav aria-label={t('shortcutsHeading')} data-testid="vy-sidebar-shortcuts" className="shrink-0 space-y-0.5 px-1">
           <Link

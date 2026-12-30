@@ -178,6 +178,7 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
     requireEmailOtp: boolean;
     maxUses?: number | null;
     includeCc?: boolean;
+    includeCountersigner?: boolean;
   }): Promise<{
     templateId: string;
     pdfBytes: Uint8Array;
@@ -203,7 +204,11 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
 
     const created = await runtime.execute<{ templateId: string }>(
       'sign.template.create',
-      { title: opts.title, sourceFileId: fileId, routingMode: 'parallel' },
+      {
+        title: opts.title,
+        sourceFileId: fileId,
+        routingMode: opts.includeCountersigner ? 'sequential' : 'parallel',
+      },
       { actor: asUser, orgId },
     );
 
@@ -231,13 +236,26 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
             deliveryMode: 'link',
             requireEmailOtp: false,
           },
+          ...(opts.includeCountersigner
+            ? [
+                {
+                  roleKey: 'r2',
+                  signerRole: 'signer' as const,
+                  roleLabel: 'Dai dien Ben A',
+                  routingOrder: 2,
+                  deliveryMode: 'link' as const,
+                  requireEmailOtp: false,
+                  fixedUserId: userId,
+                },
+              ]
+            : []),
           ...(opts.includeCc
             ? [
                 {
                   roleKey: 'cc1',
                   signerRole: 'cc' as const,
                   roleLabel: 'Ke toan CC',
-                  routingOrder: 2,
+                  routingOrder: opts.includeCountersigner ? 3 : 2,
                   deliveryMode: 'link' as const,
                   requireEmailOtp: false,
                 },
@@ -263,6 +281,20 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
             hNorm: 0.1,
             required: true,
           },
+          ...(opts.includeCountersigner
+            ? [
+                {
+                  roleKey: 'r2',
+                  fieldType: 'signature' as const,
+                  pageNumber: 1,
+                  xNorm: 0.6,
+                  yNorm: 0.7,
+                  wNorm: 0.25,
+                  hNorm: 0.1,
+                  required: true,
+                },
+              ]
+            : []),
         ],
       },
       { actor: asUser, orgId },
@@ -828,5 +860,87 @@ suite('eSign Slice 2a A1 direct signing HTTP edge invariants (#3551)', () => {
     );
     expect(prepSubmit.status).toBe(409);
     await expect(prepSubmit.json()).resolves.toMatchObject({ code: 'SIGN_DOCUMENT_NOT_INSPECTED' });
+  });
+
+  it('returns non-PII countersigner receipt metadata on /api/sign/view and /api/sign/submit (#13954)', async () => {
+    const tpl = await setupDirectTemplate({
+      title: 'Countersigner Metadata Ceremony',
+      requireEmailOtp: false,
+      includeCountersigner: true,
+      maxUses: 1,
+    });
+    const ip = '198.51.100.91';
+
+    const startRes = await postSign(
+      app,
+      '/api/sign/direct/start',
+      {
+        token: tpl.directToken,
+        name: 'Khach Hang Cross Origin',
+        email: 'cross-origin@direct.test',
+      },
+      ip,
+    );
+    expect(startRes.status).toBe(200);
+    const started = (await startRes.json()) as { signingToken: string };
+
+    // Invalid token hashes always fail closed to NULL in SQL helper.
+    const invalidMeta = await admin(async (c) => {
+      const { rows } = await c.query<{ meta: unknown }>(
+        'SELECT ludy_sign.public_countersigner_meta($1) AS meta',
+        ['0'.repeat(64)],
+      );
+      return rows[0]?.meta ?? null;
+    });
+    expect(invalidMeta).toBeNull();
+
+    const ownerEmail = await admin(async (c) => {
+      const { rows } = await c.query<{ email: string }>(
+        'SELECT email FROM ludy_kernel.user_account WHERE id = $1',
+        [userId],
+      );
+      return rows[0]?.email ?? '';
+    });
+    expect(ownerEmail.length).toBeGreaterThan(0);
+
+    // Pre-submit /api/sign/view returns countersigner role label without exposing internal user ID or email.
+    const viewRes = await postSign(app, '/api/sign/view', { token: started.signingToken }, ip);
+    expect(viewRes.status).toBe(200);
+    const viewJson = (await viewRes.json()) as {
+      state: string;
+      hasCountersigner?: boolean;
+      countersignerRoleLabel?: string | null;
+      fields: Array<{ id: string }>;
+    };
+    expect(viewJson).toMatchObject({
+      state: 'ready',
+      hasCountersigner: true,
+      countersignerRoleLabel: 'Dai dien Ben A',
+    });
+    expect(JSON.stringify(viewJson)).not.toContain(userId);
+    expect(JSON.stringify(viewJson)).not.toContain(ownerEmail);
+
+    // Post-submit /api/sign/submit also carries countersigner metadata so cross-origin receipts need no sessionStorage.
+    const submitRes = await postSign(
+      app,
+      '/api/sign/submit',
+      {
+        token: started.signingToken,
+        consentAccepted: true,
+        signatureKind: 'draw',
+        fields: [{ fieldId: viewJson.fields[0]!.id, signaturePngBase64: VALID_PNG_BASE64 }],
+      },
+      ip,
+    );
+    expect(submitRes.status).toBe(200);
+    const submitJson = (await submitRes.json()) as Record<string, unknown>;
+    expect(submitJson).toMatchObject({
+      completed: false,
+      envelopeStatus: 'in_progress',
+      hasCountersigner: true,
+      countersignerRoleLabel: 'Dai dien Ben A',
+    });
+    expect(JSON.stringify(submitJson)).not.toContain(userId);
+    expect(JSON.stringify(submitJson)).not.toContain(ownerEmail);
   });
 });

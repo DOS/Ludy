@@ -183,7 +183,7 @@ import {
   type BillingSnapshotResult,
 } from './billing-http.ts';
 import { startBillingInvalidateListener } from './billing-invalidate.ts';
-import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
+import { AVAILABLE_MODULES, appUrl, assertExportKey, assertSplitRoles, extractConcurrency, isLocalUrl, resolveMailOAuthConfig, usageLimits, zaloMediaHostsOf, type Config, type ModuleId } from './config.ts';
 import { resolveContextTokenKey } from './context-token-key.ts';
 import { registerRuntimeExtractClient } from './hr-id-ocr.ts';
 import { createCredentialBroker, noCredentialBroker } from './credentials.ts';
@@ -1729,25 +1729,12 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
     const stops: Array<() => Promise<void>> = [];
     // Shared Ludy Mail provider bundle so API connect/sandbox-seeding and worker sync share the same sandbox instance in `all` mode (#13558).
     const sharedMailProvisioning = buildMailProvisioningFromConfig(config);
+    const mailOAuth = resolveMailOAuthConfig(config);
     const sharedMailProviders: MailProvidersBundle = {
       imapSmtp: new LudyMailImapSmtpConnector(),
       sandbox: new LudyMailSandboxConnector(),
-      ...(config.CRM_GMAIL_CLIENT_ID && config.CRM_GMAIL_CLIENT_SECRET
-        ? {
-            gmail: new LudyMailGmailConnector({
-              clientId: config.CRM_GMAIL_CLIENT_ID,
-              clientSecret: config.CRM_GMAIL_CLIENT_SECRET,
-            }),
-          }
-        : {}),
-      ...(config.CRM_OUTLOOK_CLIENT_ID && config.CRM_OUTLOOK_CLIENT_SECRET
-        ? {
-            outlook: new LudyMailOutlookConnector({
-              clientId: config.CRM_OUTLOOK_CLIENT_ID,
-              clientSecret: config.CRM_OUTLOOK_CLIENT_SECRET,
-            }),
-          }
-        : {}),
+      ...(mailOAuth.gmail ? { gmail: new LudyMailGmailConnector(mailOAuth.gmail) } : {}),
+      ...(mailOAuth.outlook ? { outlook: new LudyMailOutlookConnector(mailOAuth.outlook) } : {}),
     };
     // Run last (stops run in reverse): the alerts the other stops raised are posted before the process ends, within 5 s
     // in all, so the container's stop grace period holds.
