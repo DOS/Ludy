@@ -207,7 +207,14 @@ export function MailAttachmentsPanel({
             </ul>
             {error && (
               <Alert variant="destructive" data-testid="mail-attachments-error" className="mt-3">
-                <AlertDescription>{error}</AlertDescription>
+                <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                  <span>{error}</span>
+                  {onRetry && !hasMore && (
+                    <Button type="button" size="sm" variant="outline" onClick={onRetry} className="max-md:min-h-11">
+                      {t('attachmentsRetry')}
+                    </Button>
+                  )}
+                </AlertDescription>
               </Alert>
             )}
             {hasMore && onLoadMore && (

@@ -808,6 +808,9 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(failedNext).toContain('f-2.pdf');
     expect(failedNext).toContain('Mất kết nối');
     expect(failedNext).toContain('mail-attachments-load-more');
+    expect(failedNext).not.toContain('Thử lại');
+    // A complete list that fails to refresh has no such button, so it offers a retry.
+    expect(render({ error: 'Mất kết nối' })).toContain('Thử lại');
     const failedFirst = render({ items: [], error: 'Mất kết nối' });
     expect(failedFirst).toContain('Thử lại');
     expect(failedFirst).not.toContain('mail-attachments-empty');
