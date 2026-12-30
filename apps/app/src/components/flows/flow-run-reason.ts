@@ -17,6 +17,7 @@ export const FLOW_REASON_CODES = [
   'LOOP_DEPTH_EXCEEDED',
   'LOOP_SELF_BLOCKED',
   'MODULE_DISABLED',
+  'PERIOD_LOCKED',
   'RATE_LIMITED',
   'RECORD_UNREADABLE',
   // A step was skipped or refused.

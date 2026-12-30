@@ -1213,6 +1213,7 @@ export const en = {
         LOOP_DEPTH_EXCEEDED: 'Flows triggered each other too many times in a row, so this run was blocked.',
         LOOP_SELF_BLOCKED: 'This flow caused the event itself, so the run was blocked to avoid an endless loop.',
         MODULE_DISABLED: 'An app this flow needs is turned off. Turn it on for the flow to run.',
+        PERIOD_LOCKED: 'This accounting period is already locked, so no close kickoff run was executed.',
         RATE_LIMITED: 'The flow or the company reached its run limit, so this event was not processed.',
         RECORD_UNREADABLE: 'The person who enabled the flow cannot see this record, or it is gone or belongs to another legal entity.',
         ACTION_NOT_ALLOWED: 'This action may not run in an automation flow. Edit the flow and choose another action.',

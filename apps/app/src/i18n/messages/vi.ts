@@ -1243,6 +1243,7 @@ export const vi = {
         LOOP_DEPTH_EXCEEDED: 'Các luồng đang kích hoạt nối tiếp nhau quá nhiều lần nên lượt này bị chặn.',
         LOOP_SELF_BLOCKED: 'Sự kiện này do chính luồng tạo ra nên bị chặn để tránh lặp vô hạn.',
         MODULE_DISABLED: 'Một ứng dụng mà luồng cần đang tắt. Hãy bật lại ứng dụng đó để luồng chạy.',
+        PERIOD_LOCKED: 'Kỳ kế toán này đã được khóa sổ nên luồng không tạo lượt rà soát.',
         RATE_LIMITED: 'Luồng hoặc cả công ty đã chạm giới hạn số lượt chạy nên sự kiện này không được xử lý.',
         RECORD_UNREADABLE: 'Người bật luồng không xem được bản ghi này, hoặc bản ghi không còn hay thuộc pháp nhân khác.',
         ACTION_NOT_ALLOWED: 'Hành động của bước này không được phép chạy trong luồng tự động. Hãy sửa luồng và chọn hành động khác.',
