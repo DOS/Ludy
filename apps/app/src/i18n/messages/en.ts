@@ -32659,7 +32659,7 @@ export const en = {
       disconnectConfirm: 'Disconnect this? Sealed credentials will be deleted.',
       disconnectYes: 'Confirm disconnect',
       keepAction: 'Keep',
-      fieldsNote: 'Credentials are sealed on the server and never shown again.',
+      fieldsNote: 'Credentials are encrypted as soon as they are sent and never shown again.',
       connectedOk: 'Saved {platform} connection.',
       previewDraftLines: 'Draft journal lines: {count}',
       previewSkippedOrders: 'Skipped orders: {count}',
