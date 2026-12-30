@@ -402,11 +402,15 @@ describe('AppRail', () => {
     expect(html).not.toContain('md:w-[200px]');
     expect(html).not.toContain('max-md:fixed');
 
-    // Seamless outer L-frame rail background (bg-sidebar, no desktop border-r) & comfortable spacing (#13348).
+    // Seamless outer L-frame rail background (bg-sidebar, no desktop border-r) & compact vertical spacing (#13348, #13971).
     expect(html).toContain('bg-sidebar');
     expect(html).not.toContain('border-r border-sidebar-border');
-    expect(html).toContain('gap-1.5 px-1 py-2.5');
-    expect(html).toContain('min-h-[54px] w-full flex-col justify-center gap-1 px-0 py-1.5 focus-visible:ring-inset');
+    expect(html).toContain('gap-0.5 px-1 py-1.5 [scrollbar-width:none] [&amp;::-webkit-scrollbar]:hidden');
+    expect(html).toContain('min-h-[46px] w-full flex-col justify-center gap-0.5 px-0.5 py-1 focus-visible:ring-inset [@media(max-height:900px)]:min-h-[44px] [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5');
+    expect(html).not.toContain('gap-1.5 px-1 py-2.5');
+    expect(html).not.toContain('min-h-[54px]');
+    expect(html).not.toContain('min-h-[50px]');
+    expect(html).toMatch(/data-testid="rail-apps-list"[^>]*class="flex shrink-0 flex-col gap-0\.5"/);
 
     // Single outer active card box with no inner tinted square behind the icon (#13236, #13449).
     expect(html).toContain('bg-card font-medium text-foreground shadow-xs ring-1 ring-border/70 dark:bg-foreground/10 dark:text-foreground dark:ring-foreground/10');
@@ -424,8 +428,9 @@ describe('AppRail', () => {
         new RegExp(`<span class="[^"]*\\btruncate\\b[^"]*\\btext-center\\b[^"]*\\btext-xs\\b[^"]*tracking-\\[-0\\.01em\\][^"]*">${label}</span>`),
       );
     }
-    // The badge anchors on the 32x32 icon slot (-top-1 -right-1.5), before the name, so it cannot cover the name.
-    expect(html).toMatch(/<span class="relative flex size-8 shrink-0[^"]*">(?:(?!<\/a>).)*-top-1 -right-1\.5[^>]*aria-hidden="true">2<\/span><\/span><span[^>]*>apps\.work<\/span>/s);
+    // Badges anchor on the 24x24 icon slot (count: -top-1 -right-2, dot: -top-0.5 -right-1), before the name, so they cannot cover the name (#13971).
+    expect(html).toMatch(/<span class="relative flex size-6 shrink-0[^"]*">(?:(?!<\/a>).)*-top-1 -right-2[^>]*aria-hidden="true">2<\/span><\/span><span[^>]*>apps\.work<\/span>/s);
+    expect(html).toMatch(/<span class="relative flex size-6 shrink-0[^"]*">(?:(?!<\/a>).)*-top-0\.5 -right-1 size-2\.5[^>]*aria-hidden="true"><\/span><\/span><span[^>]*>apps\.finance<\/span>/s);
     expect(html).toContain('aria-label="apps.work (2)"');
     expect(html).toContain('aria-label="apps.finance (unreadBadge)"');
     expect((html.match(/aria-current="page"/g) || []).length).toBe(1);
@@ -884,6 +889,8 @@ describe('AppRail', () => {
       />,
     );
     expect(desktopHtml).toContain('overflow-y-auto');
+    expect(desktopHtml).toMatch(/data-testid="rail-pinned-section"[^>]*class="[^"]*\bgap-0\.5\b[^"]*"/);
+    expect(desktopHtml).not.toMatch(/data-testid="rail-pinned-section"[^>]*class="[^"]*\bgap-1\.5\b[^"]*"/);
     expect(desktopHtml).toContain('data-testid="rail-settings-link"');
     for (const item of manyPins) {
       expect(desktopHtml).toContain(`data-testid="rail-pinned-item-${item.label}"`);

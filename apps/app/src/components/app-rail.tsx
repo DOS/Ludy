@@ -88,10 +88,10 @@ type RailLayout = 'icon' | 'stacked' | 'row';
 const RAIL_ITEM_CLASS: Record<RailLayout, string> = {
   // Mobile drawer: icon only, 44px targets; the names are in the menu beside it.
   icon: 'min-h-[44px] min-w-[44px] justify-center',
-  // Collapsed desktop rail: generous vertical breathing room like Lark/Slack (#11755, #12674),
-  // compacting smoothly on shorter viewports (<= 900px tall, e.g. 1366x768) so all apps fit above the fold.
+  // Collapsed desktop rail: compact vertical rhythm like WeCom so ~13-14 apps fit without scrolling (#13971),
+  // keeping every touch/click target at >= 44px on shorter viewports (<= 900px tall).
   stacked:
-    'min-h-[54px] w-full flex-col justify-center gap-1 px-0 py-1.5 focus-visible:ring-inset [@media(max-height:900px)]:min-h-[50px] [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5',
+    'min-h-[46px] w-full flex-col justify-center gap-0.5 px-0.5 py-1 focus-visible:ring-inset [@media(max-height:900px)]:min-h-[44px] [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5',
   // Expanded desktop rail.
   row: 'h-10 w-full gap-3 px-2.5',
 };
@@ -135,16 +135,16 @@ function railBadgeClass(layout: RailLayout, isDotOnly = false): string {
   if (isDotOnly) {
     return cn(
       'absolute rounded-full bg-primary ring-2 ring-sidebar',
-      layout === 'stacked' ? '-top-0.5 -right-0.5 size-2.5' : 'top-1.5 right-1.5 size-2.5',
+      layout === 'stacked' ? '-top-0.5 -right-1 size-2.5' : 'top-1.5 right-1.5 size-2.5',
     );
   }
   return cn(
     'absolute flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-sidebar',
-    layout === 'stacked' ? '-top-1 -right-1.5' : 'top-1.5 right-1.5',
+    layout === 'stacked' ? '-top-1 -right-2' : 'top-1.5 right-1.5',
   );
 }
 
-/** The inside of one rail item. A stacked item centers its icon inside a 32x32 slot to anchor badges cleanly above the label without nested boxes (#13236). */
+/** The inside of one rail item. A stacked item centers its icon inside a 24x24 slot to anchor badges cleanly above the label without nested boxes (#13236, #13971). */
 function RailItemBody({
   layout,
   icon,
@@ -165,7 +165,7 @@ function RailItemBody({
       <>
         <span
           className={cn(
-            'relative flex size-8 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none [@media(max-height:900px)]:size-7',
+            'relative flex size-6 shrink-0 items-center justify-center transition-colors motion-reduce:transition-none',
             isSelected ? 'text-primary' : 'text-muted-foreground group-hover:text-foreground',
           )}
         >
@@ -1297,7 +1297,7 @@ export function AppRail({
           isDrawer
             ? 'items-center gap-1'
             : isCollapsed
-              ? 'gap-1.5 px-1 py-2.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-1.5'
+              ? 'gap-0.5 px-1 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
               : 'gap-1 p-2',
         )}
       >
@@ -1364,7 +1364,7 @@ export function AppRail({
               isDrawer
                 ? 'w-full items-center gap-1'
                 : isCollapsed
-                  ? 'gap-1.5 [@media(max-height:900px)]:gap-0.5 [@media(max-height:900px)]:py-0.5'
+                  ? 'gap-0.5 [@media(max-height:900px)]:py-0.5'
                   : 'gap-1',
             )}
           >
@@ -1406,7 +1406,7 @@ export function AppRail({
             isDrawer
               ? 'w-full items-center gap-1'
               : isCollapsed
-                ? 'gap-1.5 [@media(max-height:900px)]:gap-0.5'
+                ? 'gap-0.5'
                 : 'gap-1',
           )}
         >
