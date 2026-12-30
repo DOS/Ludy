@@ -422,6 +422,7 @@ export function HtkkXmlDraftCard({
         setDraft(out);
         if (out.status === 'draft' && out.taxPayableAmount !== null && expectedAmount.trim() === '') {
           setExpectedAmount(out.taxPayableAmount);
+          clearPreview();
         }
       }
     } catch (err) {
