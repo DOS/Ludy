@@ -46,6 +46,7 @@ export const FLOW_REASON_CODES = [
   'AUTO_DRAFT_OFF',
   'CONFIDENTIAL_AI_BLOCKED',
   'COWORKER_NOT_ENTITLED',
+  'NON_INTEGER_VND_AMOUNT',
 ] as const;
 export type FlowReasonCode = (typeof FLOW_REASON_CODES)[number];
 
@@ -61,6 +62,7 @@ const AI_REASONS: ReadonlySet<string> = new Set<FlowReasonCode>([
   'AUTO_DRAFT_OFF',
   'CONFIDENTIAL_AI_BLOCKED',
   'COWORKER_NOT_ENTITLED',
+  'NON_INTEGER_VND_AMOUNT',
 ]);
 
 // error: something could not be done; warning: a guard stopped the run; note: it went as set up.

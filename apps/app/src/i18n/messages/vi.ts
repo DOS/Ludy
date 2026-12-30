@@ -1268,6 +1268,7 @@ export const vi = {
         AUTO_DRAFT_OFF: 'Tính năng AI tự soạn nháp trả lời đang tắt.',
         CONFIDENTIAL_AI_BLOCKED: 'Nguồn bảo mật nên không gửi nội dung cho AI.',
         COWORKER_NOT_ENTITLED: 'Đồng nghiệp AI của bước này chưa được thuê hoặc đang tạm ngưng.',
+        NON_INTEGER_VND_AMOUNT: 'Số tiền lẻ hoặc khác VND nên dùng mẫu cố định thay vì AI.',
         SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Không được dùng hợp đồng lao động, biên bản họp hoặc hồ sơ riêng tư trong đề xuất tạo nháp.',
       },
       aiOutcome: {
@@ -83201,6 +83202,12 @@ export const vi = {
           instruction: 'Tổng hợp số đề xuất chờ duyệt, thử việc/hợp đồng hết hạn 30 ngày và bước hành trình chưa xong. Chỉ đếm ẩn danh, không nêu tên.',
           scheduleLabel: 'Thứ Hai, 08:00',
           adminOnlyNote: 'Chỉ chủ sở hữu hoặc quản trị viên mới bật và chạy được mẫu riêng tư này.',
+        },
+        weekly_sign_ops_pulse: {
+          name: 'Nhịp vận hành ký kết hàng tuần',
+          description: '{gm} tổng hợp gia hạn 30 ngày, sau niêm phong, quá hạn và xem quá 48 giờ (chỉ số đếm không mật).',
+          instruction: 'Tổng hợp số gia hạn 30 ngày, hồ sơ sau niêm phong, đợt quá hạn và hồ sơ xem quá 48 giờ. Chỉ số đếm không mật.',
+          scheduleLabel: 'Thứ Hai, 08:00',
         },
       },
       runStatuses: {

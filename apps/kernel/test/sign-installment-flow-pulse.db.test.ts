@@ -12,6 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { FlowAiDraftRequest, FlowAiRunner } from '@ludy/agent';
 import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
@@ -34,6 +35,9 @@ import {
 import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { signCommands, signQueries } from '@ludy/mod-sign';
+import { systemMeter } from '../src/ai-meter.ts';
+import { runAutomationFlowAiJob } from '../src/automation-flows-ai-worker.ts';
+import { runAutomationFlowJob } from '../src/automation-flows-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -684,13 +688,13 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     }
   });
 
-  it('installs sign_installment_due_followup in one click with zero setup and no auto-send', async () => {
+  it('installs sign_installment_due_followup in one click with optional ai.draft step and no auto-send', async () => {
     expect(FLOW_SCHEDULE_TRIGGER_EVENTS).toContain('sign.installment.due');
     expect(VY_ROUTINE_DOMAIN_READS).toContain('sign_ops_pulse');
 
     const spec = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_installment_due_followup');
     expect(spec).toBeDefined();
-    expect(spec!.hasAiStep).toBe(false);
+    expect(spec!.hasAiStep).toBe(true);
 
     const templates = await app.query<FlowTemplateView[]>(
       'kernel.flow.templates.list',
@@ -701,7 +705,7 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     expect(entry).toBeDefined();
     expect(entry!.readyForOrg).toBe(true);
     expect(entry!.maxRisk).toBe('R1');
-    expect(entry!.hasAiStep).toBe(false);
+    expect(entry!.hasAiStep).toBe(true);
     expect(entry!.triggerEvent).toBe('sign.installment.due');
     expect(entry!.proposalActionCount).toBe(0);
 
@@ -717,6 +721,8 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     expect(flow.triggerEvent).toBe('sign.installment.due');
     expect(flow.maxRisk).toBe('R1');
     expect(flow.legalEntityId).toBeNull();
+    expect(flow.steps[0]?.actionType).toBe('ai.draft');
+    expect(flow.steps[0]?.config.purpose).toBe('sign_installment_reminder');
   });
 
   it('sweeps eligible installments idempotently, excludes confidential/settled/closed rows, and creates R1 task only', async () => {
@@ -780,22 +786,73 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     )!;
     expect(d7Candidate.rawPayload.bucket).toBe('d7');
 
-    // Dispatch all candidates once; verify internal review task created and ZERO mail/proposals sent.
+    // Dispatch all candidates once through waiting_ai -> ai.draft (AI-off fallback or stubbed AI) -> resume.
+    // Verify internal review task includes Vietnamese reminder draft and ZERO mail/proposals are sent.
+    const capturedDraftReqs: FlowAiDraftRequest[] = [];
+    const stubDraftRunner: FlowAiRunner = {
+      executeStep: async (req) => {
+        if (req.kind === 'ai.draft') capturedDraftReqs.push(req);
+        return {
+          mode: 'ai_executed',
+          tainted: true,
+          output: {
+            subject: 'Nhắc thanh toán đợt 1 (bản nháp AI)',
+            body: 'Chào anh/chị, xin phép nhắc thanh toán 5.000.000 VND theo hợp đồng eSign (chờ kiểm tra thủ công).',
+          },
+          tokensIn: 30,
+          tokensOut: 22,
+          reasonCode: null,
+        };
+      },
+    };
+    const meter = systemMeter(worker, { defaultMonthlyBudget: '100' });
     for (const cand of firstSweep.candidates) {
-      const dispatched = await worker.execute<FlowDispatchResult>(
-        'kernel.flow.dispatch',
+      const firstPass = await runAutomationFlowJob(
+        { runtime: worker },
         {
+          orgId: orgA,
           flowId: flow.id,
           triggerEventId: cand.triggerEventId,
           triggerEventType: 'sign.installment.due',
           rawPayload: cand.rawPayload,
           idempotencyKey: cand.idempotencyKey,
         },
-        { actor: SYSTEM_ACTOR, orgId: orgA },
       );
-      expect(dispatched.status).toBe('succeeded');
-      expect(dispatched.proposalsEnqueued).toHaveLength(0);
+      expect(firstPass.status).toBe('waiting_ai');
+      expect(firstPass.runId).toBeTruthy();
+
+      const useStubAi = cand.rawPayload.installmentId === instDueTodayCompleted;
+      const aiRes = await runAutomationFlowAiJob(
+        {
+          runtime: worker,
+          flowAiRunner: useStubAi ? stubDraftRunner : null,
+          aiMeter: meter,
+        },
+        {
+          orgId: orgA,
+          flowId: flow.id,
+          runId: firstPass.runId!,
+          stepIndex: 0,
+          idempotencyKey: cand.idempotencyKey,
+          triggerEventId: cand.triggerEventId,
+          triggerEventType: 'sign.installment.due',
+          rawPayload: cand.rawPayload,
+        },
+      );
+      expect(aiRes.resume).toBe(true);
+      expect(aiRes.executionMode).toBe(useStubAi ? 'ai_executed' : 'ai_fallback');
+      expect(aiRes.dispatchJob).toBeDefined();
+
+      const resumed = await runAutomationFlowJob({ runtime: worker }, aiRes.dispatchJob!);
+      expect(resumed.status).toBe('succeeded');
+      expect(resumed.proposalsEnqueued).toHaveLength(0);
     }
+
+    expect(capturedDraftReqs).toHaveLength(1);
+    expect(capturedDraftReqs[0]?.purpose).toBe('sign_installment_reminder');
+    expect(capturedDraftReqs[0]?.facts['installment.amount']).toBe('5000000');
+    expect(JSON.stringify(capturedDraftReqs[0])).not.toContain('CK-INST');
+    expect(JSON.stringify(capturedDraftReqs[0])).not.toContain('SECRET-');
 
     await admin(async (c) => {
       const tasks = await c.query<{ title: string; description: string }>(
@@ -807,7 +864,15 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
       const overdueTask = tasks.rows.find((t) => t.description.includes('123456789012 VND'));
       expect(overdueTask).toBeDefined();
       expect(overdueTask!.description).toContain('số ngày quá hạn: 5');
+      expect(overdueTask!.description).toContain('Bản nháp nhắc thanh toán');
+      expect(overdueTask!.description).toContain('KHÔNG tự động gửi');
+      expect(overdueTask!.description).toContain('123.456.789.012 VND');
+      expect(overdueTask!.description).toContain('Chúng tôi xin phép');
+      expect(overdueTask!.description).not.toContain('Ludy xin phép');
       expect(overdueTask!.description).not.toContain('CK-INST');
+
+      const aiDraftedTask = tasks.rows.find((t) => t.description.includes('bản nháp AI'));
+      expect(aiDraftedTask).toBeDefined();
 
       const mailCount = await c.query<{ cnt: string }>(
         `SELECT count(*)::text AS cnt FROM ludy_kernel.mail_message WHERE org_id = $1`,
@@ -1018,5 +1083,159 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
       sign_stuck_viewed_48h: 0,
     });
     expect(pulseBOff.recordsReadCount).toBe(0);
+  });
+
+  it('installs sign_envelope_expiring_soon_review with confidentiality exclusions and branch-scope fail-closed (#13967)', async () => {
+    const fQuote = await seedPdfFile(orgA, ownerA, 'exp-quote');
+    const fHrExp = await seedPdfFile(orgA, ownerA, 'exp-hr');
+    const fMinExp = await seedPdfFile(orgA, ownerA, 'exp-minutes');
+    const soonIso = new Date(Date.now() + 2 * 86_400_000).toISOString();
+
+    let expNormalId = '';
+    let expHrId = '';
+    let expMinutesId = '';
+    await admin(async (c) => {
+      // Note: envelope_retained_scope_check requires retained_org_visible/retained_reader_ids to be NULL
+      // for status = 'sent'; the SQL filter `retained_org_visible IS DISTINCT FROM false` is defense-in-depth.
+      expNormalId = await seedEnvelope(c, {
+        orgId: orgA,
+        userId: ownerA,
+        title: 'Expiring quote envelope',
+        status: 'sent',
+        sourceKind: 'crm_quote',
+        file: fQuote,
+      });
+      expHrId = await seedEnvelope(c, {
+        orgId: orgA,
+        userId: ownerA,
+        title: 'SECRET-HR-EXPIRING',
+        status: 'sent',
+        sourceKind: 'hr_contract',
+        file: fHrExp,
+      });
+      expMinutesId = await seedEnvelope(c, {
+        orgId: orgA,
+        userId: ownerA,
+        title: 'SECRET-MINUTES-EXPIRING',
+        status: 'sent',
+        sourceKind: 'meeting_minutes',
+        file: fMinExp,
+      });
+      await c.query(
+        `UPDATE ludy_sign.envelope
+         SET expires_at = $2::timestamptz
+         WHERE org_id = $1 AND id = ANY($3::uuid[])`,
+        [orgA, soonIso, [expNormalId, expHrId, expMinutesId]],
+      );
+    });
+
+    const expFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'sign_envelope_expiring_soon_review', enable: true },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(expFlow.status).toBe('enabled');
+    expect(expFlow.triggerEvent).toBe('sign.envelope.expiring_soon');
+    expect(expFlow.maxRisk).toBe('R1');
+
+    const sweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: expFlow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    const ids = sweep.candidates.map((c) => c.rawPayload.envelopeId);
+    expect(ids).toContain(expNormalId);
+    expect(ids).not.toContain(expHrId);
+    expect(ids).not.toContain(expMinutesId);
+
+    const normalCand = sweep.candidates.find((c) => c.rawPayload.envelopeId === expNormalId)!;
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: expFlow.id,
+        triggerEventId: normalCand.triggerEventId,
+        triggerEventType: 'sign.envelope.expiring_soon',
+        rawPayload: normalCand.rawPayload,
+        idempotencyKey: normalCand.idempotencyKey,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(dispatched.status).toBe('succeeded');
+    expect(dispatched.proposalsEnqueued).toHaveLength(0);
+
+    // Direct dispatch of hr_contract and meeting_minutes is rejected.
+    for (const badId of [expHrId, expMinutesId]) {
+      const blocked = await worker.execute<FlowDispatchResult>(
+        'kernel.flow.dispatch',
+        {
+          flowId: expFlow.id,
+          triggerEventId: randomUUID(),
+          triggerEventType: 'sign.envelope.expiring_soon',
+          rawPayload: { envelopeId: badId, daysUntilExpiry: 2 },
+          idempotencyKey: `exp-blocked:${badId}`,
+        },
+        { actor: SYSTEM_ACTOR, orgId: orgA },
+      );
+      expect(blocked.status).toBe('blocked');
+      expect(blocked.reasonCode).toBe('RECORD_UNREADABLE');
+    }
+
+    // Second sweep deduplicates cleanly.
+    const sweep2 = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: expFlow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweep2.candidates.filter((c) => c.rawPayload.envelopeId === expNormalId)).toHaveLength(0);
+
+    // Dry run returns only non-confidential expiring envelopes for whole-org admin, failing closed for entity scope.
+    const expDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: expFlow.id, limit: 20 },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(expDryRun.samples.map((s) => s.summary.envelopeId)).toContain(expNormalId);
+    expect(expDryRun.samples.map((s) => s.summary.envelopeId)).not.toContain(expHrId);
+    expect(expDryRun.samples.map((s) => s.summary.envelopeId)).not.toContain(expMinutesId);
+
+    const expEntityDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        triggerType: 'schedule',
+        triggerEvent: 'sign.envelope.expiring_soon',
+        legalEntityId: branchEntityA,
+        limit: 20,
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(expEntityDryRun.checked).toBe(0);
+    expect(expEntityDryRun.samples).toEqual([]);
+
+    // Branch/entity-scoped expiring_soon flow fails closed.
+    const scopedExpFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Scoped expiring flow',
+        triggerType: 'schedule',
+        triggerEvent: 'sign.envelope.expiring_soon',
+        legalEntityId: branchEntityA,
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    await app.execute('kernel.flow.enable', { flowId: scopedExpFlow.id }, { actor: asUser(ownerA), orgId: orgA });
+    const scopedSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: scopedExpFlow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(scopedSweep.candidates).toEqual([]);
   });
 });

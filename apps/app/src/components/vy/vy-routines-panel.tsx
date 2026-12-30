@@ -2,7 +2,7 @@
 // Vy Routines Slice 3 Panel inside Vy Workspace v2 (/$slug/vy, #13543, Refs #13366):
 // - Active / paused / halted routines list with status pills, org-timezone next run, 1-click Pause/Resume,
 //   Edit/Archive, and 1-click "Chạy thử ngay" (kernel.vy.routine.run_now).
-// - 5 Curated Starter Routines Gallery (1-click activation < 30s) with COWORKER_ROSTER badges and
+// - Curated Starter Routines Gallery (1-click activation < 30s) with COWORKER_ROSTER badges and
 //   unhired fallback note (/$slug/agents activation link gated strictly to owner/admin).
 // - Recent routine runs list & expandable run detail with proposal deep links and jump to VyActivityDrawer.
 // Hard DESIGN.md 1.1 rule: zero "Hỏi Ly" / "Hỏi Dy" / "Hỏi Uy" buttons or separate coworker chat drawers.
@@ -174,6 +174,13 @@ function resolveStarterCopy(
         description: t('starters.weekly_hr_operations_pulse.description'),
         instruction: t('starters.weekly_hr_operations_pulse.instruction'),
         scheduleLabel: t('starters.weekly_hr_operations_pulse.scheduleLabel'),
+      };
+    case 'weekly_sign_ops_pulse':
+      return {
+        name: t('starters.weekly_sign_ops_pulse.name'),
+        description: t('starters.weekly_sign_ops_pulse.description'),
+        instruction: t('starters.weekly_sign_ops_pulse.instruction'),
+        scheduleLabel: t('starters.weekly_sign_ops_pulse.scheduleLabel'),
       };
   }
 }
@@ -912,7 +919,7 @@ export function VyRoutinesPanel({
           )}
         </section>
 
-        {/* Section 2: 5 Curated Starter Routines Gallery (Zero Setup < 30s) */}
+        {/* Section 2: Curated Starter Routines Gallery (Zero Setup < 30s) */}
         <section aria-labelledby="vy-routines-starters-heading" data-testid="vy-routines-starter-gallery" className="space-y-3">
           <div className="space-y-0.5">
             <h2 id="vy-routines-starters-heading" className="text-sm font-semibold text-foreground">
