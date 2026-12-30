@@ -168,13 +168,16 @@ const RESERVED_TOP_LEVEL_SLUGS = new Set([
   'static',
   'www',
   'system',
-  // Unified public org subdomain reservations (#13922).
+  // Unified public org subdomain reservations (#13922, #13954).
   'beta',
+  'beta-api',
+  'beta-app',
   'billing',
   'cdn',
   'cloud',
   'dev',
   'mail',
+  'preview',
   'staging',
   'test',
   'ws',

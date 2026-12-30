@@ -207,6 +207,9 @@ describe('share-link helpers and api-base with VITE_PUBLIC_SUBDOMAIN_* (#13922)'
     expect(publicBoardEmbedSnippet('acme-vn', 'product', 'Roadmap')).toContain(
       'src="https://selfhost.example/-/roadmap/acme-vn/product?embed=1"',
     );
+    expect(publicBoardShareUrl('beta-app', 'product')).toBe('https://selfhost.example/-/roadmap/beta-app/product');
+    expect(publicBoardShareUrl('beta-api', 'product')).toBe('https://selfhost.example/-/roadmap/beta-api/product');
+    expect(publicBoardShareUrl('preview', 'product')).toBe('https://selfhost.example/-/roadmap/preview/product');
     expect(bookingLinkOf('https://selfhost.example', 'acme-vn', 'tu-van', 'deal-1')).toBe(
       'https://selfhost.example/-/b/acme-vn/tu-van?deal=deal-1',
     );
@@ -272,6 +275,27 @@ describe('share-link helpers and api-base with VITE_PUBLIC_SUBDOMAIN_* (#13922)'
     // Unmapped origin falls back to VITE_PUBLIC_SUBDOMAIN_BASE (ludy.vn).
     expect(bookingLinkOf('https://app.ludy.vn', 'acme-vn', 'tu-van')).toBe('https://acme-vn.ludy.vn/book/tu-van');
     expect(help.publicHelpCenterUrl('https://app.ludy.vn', 'acme-vn')).toBe('https://acme-vn.ludy.vn/help');
+  });
+
+  it('aligns publicBoardEmbedSnippet fallback origin with serverOrigin() on split deployments when subdomain env is unset (#13954)', async () => {
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_BASE', '');
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_MAP', '');
+    vi.stubEnv('VITE_API_URL', 'https://api.ludy.vn');
+    vi.stubEnv('VITE_API_URL_ALIASES', 'https://app.ludy.so=https://api.ludy.so');
+    vi.stubGlobal('window', { location: { origin: 'https://app.ludy.so' } });
+    vi.resetModules();
+
+    const [{ publicBoardEmbedSnippet }, help] = await Promise.all([
+      import('../src/components/project-roadmap-panel.tsx'),
+      import('../src/lib/help-center-public.ts'),
+    ]);
+
+    expect(publicBoardEmbedSnippet('acme-vn', 'product', 'Roadmap')).toContain(
+      'src="https://api.ludy.vn/-/roadmap/acme-vn/product?embed=1"',
+    );
+    expect(help.helpCenterEmbedSnippet('acme-vn', 'Help')).toContain(
+      'src="https://api.ludy.vn/-/help/acme-vn?embed=1"',
+    );
   });
 
   it('never treats beta-app.ludy.vn as a customer org subdomain when listed in VITE_PUBLIC_SUBDOMAIN_MAP or VITE_API_URL_ALIASES', async () => {

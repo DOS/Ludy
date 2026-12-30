@@ -482,6 +482,29 @@ function parsePublicInstallments(
   return items.length > 0 ? items : undefined;
 }
 
+async function loadPublicCountersignerMeta(
+  runtime: Runtime,
+  tokenHash: string,
+): Promise<{ hasCountersigner: boolean; countersignerRoleLabel: string | null } | null> {
+  return runtime.orgless(async (db) => {
+    const { rows } = await sql<{
+      meta: { hasCountersigner?: unknown; countersignerRoleLabel?: unknown } | null;
+    }>`
+      SELECT ludy_sign.public_countersigner_meta(${tokenHash}) AS meta
+    `.execute(db);
+    const meta = rows[0]?.meta;
+    if (!meta || typeof meta !== 'object') return null;
+    const hasCountersigner = meta.hasCountersigner === true;
+    const countersignerRoleLabel =
+      hasCountersigner &&
+      typeof meta.countersignerRoleLabel === 'string' &&
+      meta.countersignerRoleLabel.trim().length > 0
+        ? meta.countersignerRoleLabel.trim()
+        : null;
+    return { hasCountersigner, countersignerRoleLabel };
+  });
+}
+
 export async function runSignView(
   runtime: Runtime,
   billing: SignBilling,
@@ -559,6 +582,7 @@ export async function runSignView(
           (view as { sellerContact?: unknown }).sellerContact,
           branding?.displayName || view.orgName,
         );
+    const countersignerMeta = inPerson ? null : await loadPublicCountersignerMeta(runtime, tokenHash);
     return {
       status: 'ok',
       view: {
@@ -571,6 +595,7 @@ export async function runSignView(
         ...(typeof view.commentsEnabled === 'boolean' ? { commentsEnabled: view.commentsEnabled } : {}),
         ...(Array.isArray(view.comments) ? { comments: view.comments } : {}),
         ...(installments ? { installments, installmentBank } : {}),
+        ...(countersignerMeta ? countersignerMeta : {}),
         sharedSummary,
         ...(inPerson ? { inPerson: true } : {}),
       },
@@ -627,6 +652,8 @@ export async function runSignView(
           rawCompleted.sellerContact,
           branding?.displayName || (typeof rawCompleted.orgName === 'string' ? rawCompleted.orgName : null),
         );
+    const countersignerMeta =
+      !inPerson && view.status !== 'completed' ? await loadPublicCountersignerMeta(runtime, tokenHash) : null;
     return {
       status: 'ok',
       view: {
@@ -640,6 +667,7 @@ export async function runSignView(
         completedAt,
         hasSealedPdf,
         hasCertificate,
+        ...(countersignerMeta ? countersignerMeta : {}),
         ...(signers ? { signers } : {}),
         deposit,
         ...(installments ? { installments, installmentBank } : {}),
@@ -1282,6 +1310,10 @@ export async function runSignSubmit(
   if (res.status === 'error') throwSqlDomainError(res);
 
   const deposit = parsePublicDepositSummary((res as { deposit?: unknown }).deposit ?? null);
+  const countersignerMeta =
+    !res.completed && !res.inPerson && !resolved.inPerson
+      ? await loadPublicCountersignerMeta(runtime, tokenHash)
+      : null;
 
   return {
     status: 'ok',
@@ -1291,6 +1323,7 @@ export async function runSignSubmit(
       envelopeStatus: res.envelopeStatus,
       completed: res.completed,
       signedAt: res.signedAt,
+      ...(countersignerMeta ? countersignerMeta : {}),
       ...(res.inPerson || resolved.inPerson ? { inPerson: true } : {}),
       ...(deposit ? { deposit } : {}),
     },
