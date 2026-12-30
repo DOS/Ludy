@@ -213,7 +213,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     await expect(
       rt.execute(
         'crm.party_profile.set',
-        { partyId: orgA.partyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1995 },
+        { partyId: orgA.partyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1996 },
         { actor: asUser(orgA.viewer), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
@@ -221,12 +221,12 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     // Owner sets upcoming birthday on opted-in partyId AND on never-subscribed neverSubPartyId.
     await rt.execute(
       'crm.party_profile.set',
-      { partyId: orgA.partyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1995 },
+      { partyId: orgA.partyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1996 },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     await rt.execute(
       'crm.party_profile.set',
-      { partyId: orgA.neverSubPartyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1995 },
+      { partyId: orgA.neverSubPartyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1996 },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
 
@@ -372,7 +372,7 @@ suite('Customer Birthday Perks & Consumable Reorder Cadence Security Invariants 
     );
     await rt.execute(
       'crm.party_profile.set',
-      { partyId: orgB.partyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1993 },
+      { partyId: orgB.partyId, lifecycleStage: 'customer', birthMonth: upcoming.month, birthDay: upcoming.day, birthYear: 1992 },
       { actor: asUser(orgB.owner), orgId: orgB.orgId },
     );
 
