@@ -123,6 +123,7 @@ export function mapThreadSummaryToUi(thread: ContractMailThreadSummaryView): Mai
     aiSummary: thread.aiSummary ?? null,
     ...(aiActionItems ? { aiActionItems } : {}),
     aiTainted: thread.aiTainted === true,
+    ...(thread.folderIds ? { folderIds: thread.folderIds } : {}),
   };
 }
 

@@ -57,6 +57,8 @@ import {
   composeMailServerSearchQuery,
   composeMailServerSenderQuery,
   parseMailSearchQuery,
+  resolveMailSearchScope,
+  type MailSearchScope,
 } from '../components/mail/mail-search-filters.ts';
 import {
   allocateUndoSendRecordId,
@@ -224,6 +226,8 @@ export function MailPage() {
   const financeEnabled = useFinanceAppEnabled();
 
   const [searchInput, setSearchInput] = useState('');
+  // What the person chose for the current search; null keeps the default of the open folder.
+  const [chosenSearchScope, setChosenSearchScope] = useState<MailSearchScope | null>(null);
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [attachmentSearch, setAttachmentSearch] = useState('');
   const [debouncedAttachmentSearch, setDebouncedAttachmentSearch] = useState('');
@@ -388,7 +392,11 @@ export function MailPage() {
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
+    const timer = setTimeout(() => {
+      const next = searchInput.trim();
+      setDebouncedSearch(next);
+      if (!next) setChosenSearchScope(null);
+    }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
@@ -468,6 +476,12 @@ export function MailPage() {
   const parsedSearch = useMemo(() => parseMailSearchQuery(debouncedSearch), [debouncedSearch]);
   const serverSearchQuery = useMemo(() => composeMailServerSearchQuery(parsedSearch), [parsedSearch]);
   const serverSenderQuery = useMemo(() => composeMailServerSenderQuery(parsedSearch), [parsedSearch]);
+  const searchScope = resolveMailSearchScope({
+    parsed: parsedSearch,
+    chosen: chosenSearchScope,
+    folderKind: activeFolder?.kind,
+  });
+  const searchesMailbox = searchScope === 'mailbox';
   const effectiveFilterFlags = useMemo(() => {
     const base = quickFilterToThreadListInput(quickFilter);
     return {
@@ -496,18 +510,18 @@ export function MailPage() {
     setKeptThreads([]);
     setCursorOverride(undefined);
     setLoadingMore(false);
-  }, [activeMailboxId, activeFolderId, debouncedSearch, quickFilter]);
+  }, [activeMailboxId, activeFolderId, debouncedSearch, quickFilter, searchesMailbox]);
 
   const threadListInput = useMemo(
     () => ({
       ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
-      ...(activeFolderId ? { folderId: activeFolderId } : {}),
+      ...(searchesMailbox ? { folder: 'all_mail' as const } : activeFolderId ? { folderId: activeFolderId } : {}),
       ...(serverSenderQuery ? { sender: serverSenderQuery } : {}),
       ...(serverSearchQuery ? { search: serverSearchQuery } : {}),
       ...effectiveFilterFlags,
       limit: 30,
     }),
-    [activeFolderId, activeMailboxId, effectiveFilterFlags, serverSearchQuery, serverSenderQuery],
+    [activeFolderId, activeMailboxId, effectiveFilterFlags, searchesMailbox, serverSearchQuery, serverSenderQuery],
   );
 
   const threadsQuery = useQuery({
@@ -548,12 +562,14 @@ export function MailPage() {
 
   const activeThreadId = useMemo(() => {
     if (attachmentsViewActive) return null;
+    // Opening marks an email read, so typing never opens the first result of a search over the whole mailbox.
+    if (searchesMailbox && !search.thread) return null;
     return resolveActiveThreadId({
       requestedThreadId: search.thread,
       threads: mergedContractThreads,
       quickFilter: effectiveQuickFilter,
     });
-  }, [attachmentsViewActive, effectiveQuickFilter, mergedContractThreads, search.thread]);
+  }, [attachmentsViewActive, effectiveQuickFilter, mergedContractThreads, search.thread, searchesMailbox]);
   activeThreadIdRef.current = activeThreadId;
 
   const keepOpenedThread = useCallback(
@@ -585,7 +601,13 @@ export function MailPage() {
   const openThreadKept = keptThreads.some((item) => item.id === openThreadRow?.id);
   useEffect(() => {
     if (!openThreadRow || !openThreadKept) return;
-    setKeptThreads((prev) => prev.map((item) => (item.id === openThreadRow.id ? openThreadRow : item)));
+    setKeptThreads((prev) =>
+      prev.map((item) =>
+        item.id === openThreadRow.id
+          ? { ...openThreadRow, ...(item.folderIds ? { folderIds: item.folderIds } : {}) }
+          : item,
+      ),
+    );
   }, [openThreadKept, openThreadRow]);
 
   const threadLinksQuery = useQuery({
@@ -3229,7 +3251,7 @@ export function MailPage() {
     [handleDownloadAttachment, revokeActivePreviewBlobUrl, t],
   );
 
-  threadQueryKeyRef.current = `${activeMailboxId ?? ''}:${activeFolderId ?? ''}:${quickFilter}:${debouncedSearch}`;
+  threadQueryKeyRef.current = `${activeMailboxId ?? ''}:${activeFolderId ?? ''}:${quickFilter}:${searchScope ?? ''}:${debouncedSearch}`;
 
   const handleLoadMoreThreads = useCallback(async () => {
     if (!nextCursor || loadingMore || !activeMailboxId) return;
@@ -3650,6 +3672,18 @@ export function MailPage() {
           onSearchChange={(query) => {
             flushComposerDraftEdits();
             setSearchInput(query);
+            if (!query.trim()) return;
+            // A reply to the thread opened by default keeps that thread while the results load.
+            const replyThreadId =
+              composerDraft && composerDraft.mode !== 'new' ? (composerDraft.threadId ?? undefined) : undefined;
+            if (replyThreadId && !search.thread && !search.view && isWideMailLayout()) {
+              updateSearch({ thread: replyThreadId }, { replace: true });
+            }
+          }}
+          searchScope={searchScope}
+          onSearchScopeChange={(scope) => {
+            flushComposerDraftEdits();
+            setChosenSearchScope(scope);
           }}
           quickFilter={quickFilter}
           onQuickFilterChange={(filter) => {
@@ -3680,10 +3714,12 @@ export function MailPage() {
           onTogglePin={railOrgKey ? handleToggleRailPin : undefined}
           onSelectMailbox={(mailboxId) => {
             // The composer closes when the mailbox changes (see the layout effect above).
+            setChosenSearchScope(null);
             updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
           }}
           onSelectFolder={(folderId) => {
             flushComposerDraftEdits();
+            if (searchInput.trim()) setChosenSearchScope('folder');
             updateSearch({ folder: folderId, thread: undefined, view: undefined });
           }}
           onSelectThread={(threadId) => {
@@ -3974,6 +4010,11 @@ export function MailPage() {
             tokenFlagged: t('searchTokenFlagged'),
             tokenImportant: t('searchTokenImportant'),
             tokenFromPrefix: t('searchTokenFromPrefix'),
+            searchResultsTitle: t('searchResultsTitle'),
+            searchScopeAria: t('searchScopeAria'),
+            searchScopeMailbox: t('searchScopeMailbox'),
+            searchScopeMailboxNote: t('searchScopeMailboxNote'),
+            searchScopeFolderEmpty: t('searchScopeFolderEmpty'),
           }}
           readerLabels={{
             expandAll: t('expandAllMessages'),

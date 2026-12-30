@@ -1059,6 +1059,17 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     );
     expect(shown()).toEqual(['restore', 'unread', 'archive', 'spam']);
 
+    // A search over the whole mailbox lists threads of any folder: the reader still follows the open one (#13965).
+    await rerender(
+      <MailWorkspace
+        {...props}
+        selectedFolderId="f-inbox"
+        searchScope="mailbox"
+        activeThreadDetail={{ ...SAMPLE_THREAD_DETAIL, folderIds: ['f-trash'] }}
+      />,
+    );
+    expect(shown()).toEqual(['restore', 'unread', 'archive', 'spam']);
+
     // Restoring a parked draft alongside a mailbox switch opens the composer on mobile instead of leaving the list visible (#13694).
     await rerender(
       <MailWorkspace

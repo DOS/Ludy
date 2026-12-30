@@ -563,6 +563,22 @@ function mailSearchQuery(search: string): RawBuilder<unknown> {
   return sql`(${asTyped} || (${sql.join(parts, sql` && `)}))`;
 }
 
+/**
+ * For a query that names ludy_mail.thread_folder "tf" and ludy_mail.folder "f": Drafts counts only when the caller can
+ * read a message kept there (a draft, or an email not sent yet). In a shared mailbox the placement can stand for another
+ * member's private draft (#13741).
+ */
+const placementVisible = sql<boolean>`(
+  f.kind <> 'drafts'
+  OR EXISTS (
+    SELECT 1 FROM ludy_mail.message m
+    WHERE m.org_id = tf.org_id
+      AND m.mailbox_id = tf.mailbox_id
+      AND m.thread_id = tf.thread_id
+      AND m.folder_id = tf.folder_id
+  )
+)`;
+
 export const mailFolderList = defineQuery({
   name: 'mail.folder.list',
   input: zMailFolderListInput,
@@ -624,8 +640,6 @@ export const mailThreadList = defineQuery({
     }
 
     if (input.folderId) {
-      // Drafts lists only threads where the caller can read a message kept there (a draft, or an email not sent yet):
-      // in a shared mailbox the placement can stand for another member's private draft (#13741).
       q = q.where(sql<boolean>`EXISTS (
         SELECT 1
         FROM ludy_mail.thread_folder tf
@@ -637,16 +651,7 @@ export const mailThreadList = defineQuery({
           AND tf.mailbox_id = t.mailbox_id
           AND tf.thread_id = t.id
           AND tf.folder_id = ${input.folderId}::uuid
-          AND (
-            f.kind <> 'drafts'
-            OR EXISTS (
-              SELECT 1 FROM ludy_mail.message m
-              WHERE m.org_id = tf.org_id
-                AND m.mailbox_id = tf.mailbox_id
-                AND m.thread_id = tf.thread_id
-                AND m.folder_id = tf.folder_id
-            )
-          )
+          AND ${placementVisible}
       )`);
     } else if (input.folder) {
       if (input.folder === 'starred') {
@@ -659,6 +664,21 @@ export const mailThreadList = defineQuery({
             AND m.mailbox_id = t.mailbox_id
             AND m.thread_id = t.id
             AND m.status = 'draft'
+        )`);
+      } else if (input.folder === 'all_mail') {
+        // A thread also kept outside Spam and Trash is listed: one deleted email must not hide the rest (#13965).
+        q = q.where(sql<boolean>`EXISTS (
+          SELECT 1
+          FROM ludy_mail.thread_folder tf
+          JOIN ludy_mail.folder f
+            ON f.org_id = tf.org_id
+           AND f.mailbox_id = tf.mailbox_id
+           AND f.id = tf.folder_id
+          WHERE tf.org_id = t.org_id
+            AND tf.mailbox_id = t.mailbox_id
+            AND tf.thread_id = t.id
+            AND f.kind NOT IN ('spam', 'trash')
+            AND ${placementVisible}
         )`);
       } else {
         const folderKind: MailFolderKind = input.folder;
@@ -750,7 +770,32 @@ export const mailThreadList = defineQuery({
 
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
-    const items = pageRows.map((row) => toThreadSummaryView(row));
+    let items = pageRows.map((row) => toThreadSummaryView(row));
+    if (input.folder === 'all_mail' && !input.folderId && items.length > 0) {
+      const placements = await ctx.trx
+        .selectFrom('ludy_mail.thread_folder as tf')
+        .innerJoin('ludy_mail.folder as f', (join) =>
+          join
+            .onRef('f.org_id', '=', 'tf.org_id')
+            .onRef('f.mailbox_id', '=', 'tf.mailbox_id')
+            .onRef('f.id', '=', 'tf.folder_id'),
+        )
+        .select(['tf.thread_id', 'tf.folder_id'])
+        .where('tf.org_id', '=', ctx.orgId)
+        .where('tf.mailbox_id', 'in', [...new Set(items.map((item) => item.mailboxId))])
+        .where('tf.thread_id', 'in', items.map((item) => item.id))
+        .where(placementVisible)
+        .orderBy('f.sort_order', 'asc')
+        .orderBy('f.id', 'asc')
+        .execute();
+      const folderIdsByThread = new Map<string, string[]>();
+      for (const row of placements) {
+        const ids = folderIdsByThread.get(row.thread_id);
+        if (ids) ids.push(row.folder_id);
+        else folderIdsByThread.set(row.thread_id, [row.folder_id]);
+      }
+      items = items.map((item) => ({ ...item, folderIds: folderIdsByThread.get(item.id) ?? [] }));
+    }
     const last = items[items.length - 1];
     return zMailThreadListResult.parse({
       items,
