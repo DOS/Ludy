@@ -883,7 +883,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, parseStatementDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildHtkkDraft01Cnkd, buildHtkkDraft03Tndn, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, parseStatementDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type EntityTaxpayerInfo, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { cashForecastColumnsAi, proposeCashForecastColumns } from './finance-cash-forecast-columns-ai.ts';
@@ -933,7 +933,7 @@ import { advanceSettleAi, proposeAdvanceSettle } from './finance-advance-settle-
 import { intakeClassifyAi, runIntakeTier2Ai } from './finance-intake-ai.ts';
 import { exportTemplateSuggestAi, suggestExportTemplateDraft } from './finance-export-template-suggest-ai.ts';
 import { lyActionDraftAi, runLyActionDraftTier2Ai } from './finance-ly-draft-ai.ts';
-import type { AdvanceSettleCandidates, CapitalizationGuardReport, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
+import type { AdvanceSettleCandidates, CapitalizationGuardReport, EtaxReceiptMatchPreviewOut, FctAssessmentViewContract, FctPeriodReportContract, FctVoidResultContract, FinanceCitEstimate, FinanceQuarterSummary, Form01TndnContractReport, HouseholdCnkd, IntakeItemContract, OpeningInvoiceDraftSource, SignInPersonStatusOutput, TaxCalendarHubInput, TaxCalendarHubOut, TaxProfile, RecurringSalesInvoiceSummary } from '@ludy/kernel-contract';
 import { explainVatLate, vatLateAi } from './finance-vat-ai.ts';
 import { explainVatWorking, vatWorkingAi } from './finance-vat-working-ai.ts';
 import { marketplaceColumnsAi, proposeMarketplaceColumns } from './finance-marketplace-columns-ai.ts';
@@ -14114,6 +14114,78 @@ export function createRpcHandler(
           );
           return out;
         }),
+      ),
+    },
+    financeHtkkDraft: {
+      cnkd: os.financeHtkkDraft.cnkd.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          // Enforce cnkdPeriodEnded server-side just like the Excel export path (forExport: true).
+          const sheet = await runtime.query<HouseholdCnkd>('finance.household.cnkd', { ...input, forExport: true }, { actor, orgId });
+          return buildHtkkDraft01Cnkd(sheet, { today: vietnamToday() });
+        }),
+      ),
+      cit03: os.financeHtkkDraft.cit03.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const estimate = await runtime.query<FinanceCitEstimate>(
+            'finance.cit.estimate',
+            { quarter: input.quarter, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const taxpayer = await runtime.query<EntityTaxpayerInfo>(
+            'finance.tax.entity_taxpayer',
+            input.legalEntityId ? { legalEntityId: input.legalEntityId } : {},
+            { actor, orgId },
+          );
+          const form01 = await runtime.query<Form01TndnContractReport>(
+            'finance.tax.form_01_tndn',
+            { from: estimate.from, to: estimate.to, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+            { actor, orgId },
+          );
+          const provisional =
+            estimate.calendarYear && estimate.quarter.endsWith('-Q4') && estimate.quarterEnded && !estimate.empty
+              ? await runtime.query<{
+                  paidByJan30: string;
+                  paidByFilingDeadline: string;
+                  unattributedPostYearEndCount: number;
+                }>(
+                  'finance.tax.cit_provisional_paid',
+                  { year: estimate.year, ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}) },
+                  { actor, orgId },
+                )
+              : null;
+          return buildHtkkDraft03Tndn(
+            estimate,
+            { name: taxpayer.name, taxCode: taxpayer.taxCode, address: taxpayer.address },
+            {
+              today: vietnamToday(),
+              adjustments: {
+                nonDeductibleExpenses: input.nonDeductibleExpenses,
+                otherAdjustmentsIncrease: input.otherAdjustmentsIncrease,
+                adjustmentsDecrease: input.adjustmentsDecrease,
+                exemptIncome: input.exemptIncome,
+                lossCarryForward: input.lossCarryForward,
+                scienceTechFund: input.scienceTechFund,
+                citExemptionReduction: input.citExemptionReduction,
+                incentiveHumanConfirmed: input.incentiveHumanConfirmed,
+                provisionalCitPaid: input.provisionalCitPaid,
+              },
+              provisionalCitPaidByJan30: provisional?.paidByJan30,
+              provisionalCitPaid3334: provisional?.paidByFilingDeadline,
+              unattributedPostYearEnd3334Count: provisional?.unattributedPostYearEndCount,
+              form01TndnMemo: {
+                rowCount: form01.rowCount,
+                totalAmount: form01.totalAmount,
+                missingSellerInfoCount: form01.missingSellerInfoCount,
+                truncated: form01.truncated,
+              },
+            },
+          );
+        }),
+      ),
+      matchEtaxReceipt: os.financeHtkkDraft.matchEtaxReceipt.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) =>
+          runtime.query<EtaxReceiptMatchPreviewOut>('finance.tax_filing_receipt.match_preview', input, { actor, orgId }),
+        ),
       ),
     },
     financeBadDebtProvision: {

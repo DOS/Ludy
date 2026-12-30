@@ -29,6 +29,7 @@ import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { citQuarterParts, citQuarters } from '../lib/cit-estimate.ts';
 import { DateInput } from '../components/date-input.tsx';
+import { HtkkXmlDraftCard } from '../components/finance/htkk-xml-draft-card.tsx';
 import { ErrorText, LoadError } from '../components/ui.tsx';
 
 function Figure({ label, value, hint }: { label: string; value: string; hint?: string | undefined }) {
@@ -783,6 +784,15 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
             {data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty && !/^0+(\.0+)?$/.test(data.toBook) && (
               <CitProposePanel key={`${quarter}:${legalEntityId ?? ''}`} slug={slug} year={String(data.year)} legalEntityId={legalEntityId} amount={data.toBook} />
             )}
+            <HtkkXmlDraftCard
+              key={`${legalEntityId ?? ''}:${quarter}`}
+              form="03/TNDN"
+              legalEntityId={legalEntityId}
+              citQuarter={quarter}
+              disabled={!data.calendarYear || !data.quarterEnded || !quarter.endsWith('-Q4')}
+              defaultPeriod={String(data.year)}
+              defaultExpectedAmount=""
+            />
           </div>
         )}
       </Card>
