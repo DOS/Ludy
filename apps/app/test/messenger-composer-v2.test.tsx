@@ -915,8 +915,6 @@ describe('MessengerComposer inside-box controls & invariants (#13701)', () => {
       expect(src).not.toMatch(/\btitle=/);
     }
     expect(composerSrc).not.toContain('vy-btn');
-    expect(composerSrc).not.toContain('upload');
-    expect(composerSrc).not.toContain('file-input');
     expect(composerSrc).toContain('aria-label=');
   });
 });

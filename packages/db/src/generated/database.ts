@@ -548,6 +548,7 @@ export interface LudyMessengerSchema {
   'ludy_messenger.channel': MessengerChannelTable;
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
+  'ludy_messenger.message_attachment': MessengerMessageAttachmentTable;
   'ludy_messenger.message_reaction': MessengerMessageReactionTable;
   'ludy_messenger.read_cursor': MessengerReadCursorTable;
 }
@@ -10537,6 +10538,23 @@ export interface MessengerChannelTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_messenger.message_attachment */
+export interface MessengerMessageAttachmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  channel_id: ColumnType<string, string, NotGranted>;
+  message_id: string | null;
+  author_user_id: ColumnType<string | null, string | null, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  size_bytes: ColumnType<number, number, NotGranted>;
+  sha256: ColumnType<string, string, NotGranted>;
+  storage_key: ColumnType<string, string, NotGranted>;
+  image_width: ColumnType<number | null, number | null, NotGranted>;
+  image_height: ColumnType<number | null, number | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_messenger.message_reaction */
 export interface MessengerMessageReactionTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -10570,6 +10588,7 @@ export interface MessengerMessageTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   app_name: string | null;
   app_card: ColumnType<unknown, string | null | undefined, string | null>;
+  has_attachments: Generated<boolean>;
 }
 
 /** ludy_messenger.read_cursor */

@@ -50,6 +50,7 @@ import { toast } from '../../lib/toast.ts';
 import { MoreHorizontalIcon } from '../sign/sign-icons.tsx';
 import { MessengerAppCard } from './app-card.tsx';
 import { MessengerApprovalCard } from './approval-card.tsx';
+import { MessengerMessageAttachments } from './message-attachments.tsx';
 import { MessengerProfilePopover, type MessengerProfileSubject } from './profile-popover.tsx';
 import { MessengerRecordPreviewCard } from './record-preview-card.tsx';
 import { UserAvatar } from './user-avatar.tsx';
@@ -672,6 +673,14 @@ export function MessengerMessageItem({
               testId={`messenger-message-body-${message.id}`}
             />
           )}
+
+          {!isDeleted && !editing && message.attachments && message.attachments.length > 0 ? (
+            <MessengerMessageAttachments
+              slug={slug}
+              channelId={message.channelId}
+              attachments={message.attachments}
+            />
+          ) : null}
 
           {compact && !isDeleted && !editing && (message.editedAt || optimistic) ? (
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">

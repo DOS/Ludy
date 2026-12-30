@@ -348,10 +348,7 @@ const PENDING_TABLES = new Set<string>([
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to active RLS checks.
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
-  // #13802 (Slice 2 Step 0): isolated Messenger file/image attachment table (drafts nullable message_id, bound once on send).
-  'ludy_messenger.message_attachment',
-  // #13802 (Slice 2 Step 0b): definer-only async BlobStore delete queue for Messenger attachments.
-  'ludy_messenger.message_attachment_blob_cleanup',
+  // #13802 (Slice 2, graduated from Step 0 #13890 and Step 0b #13892): ludy_messenger.message_attachment and ludy_messenger.message_attachment_blob_cleanup graduated to active RLS checks.
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -18595,7 +18592,7 @@ suite('generated cross-org RLS matrix on PostgreSQL (T8)', () => {
         });
       }
 
-      if (table === 'ludy_projects.task_attachment_blob_cleanup') {
+      if (table === 'ludy_projects.task_attachment_blob_cleanup' || table === 'ludy_messenger.message_attachment_blob_cleanup') {
         it('has RLS enabled, unconditional agent_write_guard enabled, and zero table, column, MAINTAIN, or PUBLIC grants', async () => {
           const { rows: metaRows } = await admin.query<{ rls: boolean; has_guard: boolean }>(
             `SELECT c.relrowsecurity AS rls,

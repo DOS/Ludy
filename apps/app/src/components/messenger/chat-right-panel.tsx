@@ -34,10 +34,20 @@ import {
   objectRecordPath,
 } from '../../lib/messenger.ts';
 import { captureCurrentOrg } from '../../lib/project-optimistic.ts';
+import { formatFileSize } from '../../lib/format.ts';
+import { fetchMessengerAttachmentBlob, triggerBlobDownload } from '../../lib/attachments.ts';
+import { useLocale } from 'use-intl';
+import type { Locale } from '../../i18n/locale.ts';
 import { toast } from '../../lib/toast.ts';
 import { CoworkerAttribution } from '../proposal-surface.tsx';
 import { ErrorText } from '../ui.tsx';
 import { VyDrawerBody } from '../vy-drawer.tsx';
+import {
+  MessengerImageThumbnail,
+  MessengerLightboxModal,
+  isSafeMessengerInlineImage,
+  type LightboxImageState,
+} from './message-attachments.tsx';
 import type { MessengerProfileSubject } from './profile-popover.tsx';
 import type { MessengerOrgMember } from './start-dm-dialog.tsx';
 import { MessengerThreadPanel } from './thread-panel.tsx';
@@ -1295,20 +1305,48 @@ function ChannelSearchPanelBody({
 }
 
 function FilesLinksPanelBody({
+  slug,
+  channel,
   messages,
   memberNames,
   gmName,
   mentionCandidates,
 }: {
+  slug: string;
+  channel: MessengerChannelView;
   messages: readonly MessengerMessageView[];
   memberNames: ReadonlyMap<string, string>;
   gmName: string;
   mentionCandidates?: MessengerMentionCandidatesResult | undefined;
 }) {
   const t = useTranslations('messenger.files');
+  const tAtt = useTranslations('messenger.attachments');
+  const locale: Locale = useLocale() === 'en' ? 'en' : 'vi';
   const f = useFormat();
   const [tab, setTab] = useState<'files' | 'links'>('links');
+  const [lightbox, setLightbox] = useState<LightboxImageState | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const links = useMemo(() => extractLinksFromMessages(messages), [messages]);
+
+  const filesQuery = useQuery({
+    ...orpc.messenger.attachmentList.queryOptions({
+      input: { channelId: channel.id, limit: 50 },
+    }),
+    staleTime: 15_000,
+  });
+  const sharedFiles = filesQuery.data?.items ?? [];
+
+  const handleDownloadSharedFile = async (fileId: string, filename: string) => {
+    setDownloadingId(fileId);
+    try {
+      const blob = await fetchMessengerAttachmentBlob(channel.id, fileId, slug);
+      triggerBlobDownload(blob, filename);
+    } catch {
+      toast(tAtt('downloadFailed'), 'error');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   return (
     <div className="flex h-full flex-col" data-testid="messenger-files-panel">
@@ -1344,7 +1382,11 @@ function FilesLinksPanelBody({
           )}
           data-testid="messenger-files-tab-files"
         >
-          {t('filesTab')}
+          {filesQuery.data
+            ? filesQuery.data.hasMore
+              ? t('filesTabCountMore', { count: String(sharedFiles.length) })
+              : t('filesTabCount', { count: String(sharedFiles.length) })
+            : t('filesTab')}
           {tab === 'files' ? (
             <span aria-hidden="true" className="absolute right-0 bottom-0 left-0 h-0.5 bg-primary" />
           ) : null}
@@ -1353,11 +1395,89 @@ function FilesLinksPanelBody({
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {tab === 'files' ? (
-          <div className="flex flex-col items-center justify-center space-y-2 px-3 py-10 text-center">
-            <ProjectIcon name="file" className="size-8 text-muted-foreground/60" />
-            <p className="text-xs font-medium text-foreground">{t('emptyFilesTitle')}</p>
-            <p className="text-xs text-muted-foreground">{t('emptyFilesBody')}</p>
-          </div>
+          filesQuery.isPending ? (
+            <div aria-busy="true" className="space-y-2">
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className="h-14 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : filesQuery.error ? (
+            <div className="space-y-2 py-2">
+              <ErrorText>{errorMessage(filesQuery.error)}</ErrorText>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void filesQuery.refetch()}
+                className="min-h-11 text-xs md:min-h-8"
+              >
+                {t('retry')}
+              </Button>
+            </div>
+          ) : sharedFiles.length === 0 ? (
+            <div className="flex flex-col items-center justify-center space-y-2 px-3 py-10 text-center">
+              <ProjectIcon name="file" className="size-8 text-muted-foreground/60" />
+              <p className="text-xs font-medium text-foreground">{t('emptyFilesTitle')}</p>
+              <p className="text-xs text-muted-foreground">{t('emptyFilesBody')}</p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <ul className="space-y-2" data-testid="messenger-shared-files-list">
+                {sharedFiles.map((file) => {
+                  const authorLabel = file.authorUserId
+                    ? memberNames.get(file.authorUserId) ??
+                      memberNames.get(file.authorUserId.toLowerCase()) ??
+                      t('unknownSender')
+                    : t('unknownSender');
+                  const isImage = isSafeMessengerInlineImage(file.contentType);
+                  return (
+                    <li
+                      key={`${file.messageId}:${file.fileId}`}
+                      className="flex items-center gap-2.5 rounded-lg border border-border/70 bg-background/70 p-2"
+                      data-testid={`messenger-shared-file-${file.fileId}`}
+                    >
+                      {isImage ? (
+                        <MessengerImageThumbnail
+                          slug={slug}
+                          channelId={channel.id}
+                          attachment={file}
+                          compact
+                          onOpenLightbox={setLightbox}
+                        />
+                      ) : (
+                        <div className="flex size-11 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                          <ProjectIcon name="file" className="size-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-foreground">{file.filename}</p>
+                        <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">
+                          {formatFileSize(file.sizeBytes, locale)} · {authorLabel} · {f.date(file.createdAt)}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        disabled={downloadingId === file.fileId}
+                        onClick={() => void handleDownloadSharedFile(file.fileId, file.filename)}
+                        aria-label={tAtt('downloadFile', { name: file.filename })}
+                        className="min-h-11 min-w-11 shrink-0 text-muted-foreground hover:text-foreground md:min-h-8 md:min-w-8"
+                        data-testid={`messenger-shared-file-download-${file.fileId}`}
+                      >
+                        <ProjectIcon name="download" className="size-4" />
+                      </Button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {filesQuery.data?.hasMore ? (
+                <p className="px-1 text-center text-xs text-muted-foreground">
+                  {t('recentFilesNote', { count: String(sharedFiles.length) })}
+                </p>
+              ) : null}
+            </div>
+          )
         ) : links.length === 0 ? (
           <div className="flex flex-col items-center justify-center space-y-2 px-3 py-10 text-center">
             <ProjectIcon name="link" className="size-8 text-muted-foreground/60" />
@@ -1397,6 +1517,7 @@ function FilesLinksPanelBody({
           </ul>
         )}
       </div>
+      <MessengerLightboxModal image={lightbox} slug={slug} onClose={() => setLightbox(null)} />
     </div>
   );
 }
@@ -1793,6 +1914,9 @@ export function MessengerChatRightPanel({
                 />
               ) : panel.kind === 'files' ? (
                 <FilesLinksPanelBody
+                  key={channel.id}
+                  slug={slug}
+                  channel={channel}
                   messages={messages}
                   memberNames={memberNames}
                   gmName={gmName}

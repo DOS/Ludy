@@ -6657,6 +6657,20 @@ export const MESSENGER_CHANNEL_MEMBER_ROLES = ['owner', 'member'] as const;
 export type MessengerChannelMemberRole = (typeof MESSENGER_CHANNEL_MEMBER_ROLES)[number];
 export const MESSENGER_MESSAGE_SENDER_KINDS = ['user', 'vy', 'system', 'app'] as const;
 export type MessengerMessageSenderKind = (typeof MESSENGER_MESSAGE_SENDER_KINDS)[number];
+export const MESSENGER_ATTACHMENT_CONTENT_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/zip',
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+] as const;
+export type MessengerAttachmentContentType = (typeof MESSENGER_ATTACHMENT_CONTENT_TYPES)[number];
 
 export type MessengerChannelTable = Refine<
   G.MessengerChannelTable,
@@ -6676,6 +6690,12 @@ export type MessengerMessageTable = Refine<
   {
     sender_kind: Generated<MessengerMessageSenderKind>;
     object_type: MessengerObjectType | null;
+  }
+>;
+export type MessengerMessageAttachmentTable = Refine<
+  G.MessengerMessageAttachmentTable,
+  {
+    content_type: MessengerAttachmentContentType;
   }
 >;
 
@@ -6762,6 +6782,7 @@ type Refined = Tables<{
   'ludy_messenger.channel': MessengerChannelTable;
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
+  'ludy_messenger.message_attachment': MessengerMessageAttachmentTable;
   'ludy_email.audience': EmailAudienceTable;
   'ludy_email.audience_member': EmailAudienceMemberTable;
   'ludy_email.campaign': EmailCampaignTable;
