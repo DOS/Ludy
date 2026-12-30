@@ -1,9 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Regression tests for Messenger thumbnail concurrency queue (#13802 Slice 2) and failed-send merge (#13911).
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MESSENGER_MAX_ATTACHMENTS } from '@ludy/kernel-contract';
-import { runWithThumbConcurrency } from '../src/components/messenger/message-attachments.tsx';
-import { mergeRestoredDraftAttachments } from '../src/components/messenger/message-composer.tsx';
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'http://localhost:8080',
+  apiUrl: (path: string) => path,
+  apiFetch: vi.fn(),
+  apiErrorFromResponse: vi.fn(),
+  retryWhileBusy: vi.fn(),
+  getCurrentOrg: () => 'acme',
+}));
+
+const { runWithThumbConcurrency } = await import('../src/components/messenger/message-attachments.tsx');
+const { mergeRestoredDraftAttachments } = await import('../src/components/messenger/message-composer.tsx');
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

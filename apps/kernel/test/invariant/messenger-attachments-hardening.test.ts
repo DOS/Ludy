@@ -3,6 +3,7 @@
 // 1. sweepMessengerAttachmentBlobs / sweepBlobBatchQueue expire retention tag forwarding
 // 2. inspectGif pure bounded parser (single-frame, animated, embedded 0x2C in extension, frame/pixel/block caps, malformed)
 // 3. assertMessengerMessageImagePixelBudget per-image and per-message aggregate pixel budget
+// Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test.
 import { describe, expect, it } from 'vitest';
 import type { Db } from '@ludy/db';
 import {
@@ -13,9 +14,9 @@ import {
 } from '@ludy/kernel-contract';
 import type { BlobDeleteOptions, BlobStore } from '@ludy/kernel-runtime';
 import { assertMessengerMessageImagePixelBudget } from '@ludy/mod-messenger';
-import { sweepBlobBatchQueue } from '../src/blob-sweep.ts';
-import { inspectGif } from '../src/messenger-attachments-http.ts';
-import { sweepMessengerAttachmentBlobs } from '../src/messenger-attachments-worker.ts';
+import { sweepBlobBatchQueue } from '../../src/blob-sweep.ts';
+import { inspectGif } from '../../src/messenger-attachments-http.ts';
+import { sweepMessengerAttachmentBlobs } from '../../src/messenger-attachments-worker.ts';
 
 function buildGif(options: {
   signature?: 'GIF87a' | 'GIF89a';
@@ -256,6 +257,20 @@ describe('inspectGif (#13911)', () => {
     const res = inspectGif(gif);
     expect(res?.exceeded).toBe('frame_pixels');
     expect(res?.totalFramePixels).toBeGreaterThan(MESSENGER_GIF_MAX_TOTAL_PIXELS);
+  });
+
+  it('rejects animated GIFs with a large logical screen and tiny 1x1 sub-frames', () => {
+    const gif = buildGif({
+      width: 5_000,
+      height: 5_000, // 25 MP logical screen -> 2 frames charge 50 MP > 40 MP
+      frames: [
+        { width: 1, height: 1 },
+        { width: 1, height: 1 },
+      ],
+    });
+    const res = inspectGif(gif);
+    expect(res?.exceeded).toBe('frame_pixels');
+    expect(res?.totalFramePixels).toBe(50_000_000);
   });
 
   it('rejects GIFs with a tiny logical screen and an oversized frame descriptor', () => {

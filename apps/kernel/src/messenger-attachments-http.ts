@@ -115,6 +115,7 @@ export function inspectGif(bytes: Uint8Array, limits: GifProbeLimits = {}): GifP
 
   let frames = 0;
   let totalFramePixels = 0;
+  const screenPixels = width * height;
   let maxWidth = width;
   let maxHeight = height;
   let sawTrailer = false;
@@ -158,7 +159,7 @@ export function inspectGif(bytes: Uint8Array, limits: GifProbeLimits = {}): GifP
       }
       if (frameWidth > maxWidth) maxWidth = frameWidth;
       if (frameHeight > maxHeight) maxHeight = frameHeight;
-      totalFramePixels += frameWidth * frameHeight;
+      totalFramePixels += Math.max(screenPixels, frameWidth * frameHeight);
       if (totalFramePixels > maxTotalPixels) {
         return { width: maxWidth, height: maxHeight, frames, totalFramePixels, exceeded: 'frame_pixels' };
       }
@@ -459,7 +460,7 @@ export function mountMessengerAttachmentRoutes(
             { actor: actorOf(user), orgId },
           );
         } catch (error) {
-          await store.delete(storageKey).catch((cleanupErr: unknown) => {
+          await store.delete(storageKey, { retention: 'expire' }).catch((cleanupErr: unknown) => {
             console.error(
               '[messenger-attachments] failed to roll back uploaded blob',
               cleanupErr instanceof Error ? cleanupErr.name : 'error',
