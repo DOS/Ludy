@@ -1238,6 +1238,7 @@ export const en = {
         AUTO_DRAFT_OFF: 'Automatic AI reply drafts are turned off.',
         CONFIDENTIAL_AI_BLOCKED: 'The source is confidential, so its content was not sent to AI.',
         COWORKER_NOT_ENTITLED: 'The AI coworker of this step is not hired or is paused.',
+        NON_INTEGER_VND_AMOUNT: 'Fractional or non-VND amounts use the deterministic template instead of AI.',
         SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Confidential HR contract, meeting minutes, or private retained envelopes cannot be used in draft proposals.',
       },
       aiOutcome: {
@@ -83131,8 +83132,8 @@ export const en = {
         },
         weekly_sign_ops_pulse: {
           name: 'Weekly eSign operations pulse',
-          description: '{gm} summarizes upcoming contract renewals (30 days), pending post-seal envelopes, overdue installments, and envelopes viewed >48h (excludes HR contracts and meeting minutes).',
-          instruction: 'Summarize non-confidential counts for upcoming renewals in 30 days, pending post-seal envelopes, overdue installments, and viewed-not-signed envelopes over 48 hours. Strictly exclude HR contracts and meeting minutes.',
+          description: '{gm} summarizes 30-day renewals, pending post-seal, overdue installments, and viewed >48h counts (non-confidential only).',
+          instruction: 'Summarize 30-day renewals, pending post-seal, overdue installments, and viewed >48h counts. Non-confidential counts only.',
           scheduleLabel: 'Monday, 08:00',
         },
       },

@@ -189,6 +189,27 @@ describe('Ludy Flows AI prompt fencing', () => {
     expect(validVi).not.toBeNull();
     expect(validVi?.subject).toBe('Nhắc thanh toán đợt 2');
 
+    // Common polite Vietnamese variants (with "xin", "rồi", missing comma, or unaccented).
+    for (const variantBody of [
+      'Số tiền: 5.000.000 VND. Nếu Quý khách đã thanh toán, xin vui lòng bỏ qua.',
+      'Số tiền: 5.000.000 VND. Nếu anh/chị đã thanh toán rồi, vui lòng bỏ qua.',
+      'So tien: 5.000.000 VND. Neu anh/chi da chuyen khoan vui long bo qua.',
+    ]) {
+      const okVariant = validateFlowDraftOutput(
+        { subject: 'Nhắc thanh toán', body: variantBody },
+        {
+          kind: 'ai.draft',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          sourceText: 'installment amount 5000000 VND',
+          facts: { 'installment.amount': '5000000', 'installment.currency': 'VND' },
+          includeSubject: true,
+          forbidNewNumbers: true,
+        },
+      );
+      expect(okVariant, variantBody).not.toBeNull();
+    }
+
     const validNoSubject = validateFlowDraftOutput(
       {
         subject: null,

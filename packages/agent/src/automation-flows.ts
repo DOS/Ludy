@@ -898,7 +898,7 @@ export function validateFlowSummarizeOutput(
 }
 
 const REMINDER_DISREGARD_CLAUSE_RE =
-  /(?:nếu\s+(?:anh\/chị|quý\s+khách|bạn)\s+đã\s+(?:chuyển\s+khoản|thanh\s+toán)(?:\s+trước\s+đó)?\s*,\s*vui\s+lòng\s+bỏ\s+qua|\bif\s+you\s+have\s+already\s+(?:paid|transferred|wired)(?:\s+this\s+amount)?\s*,\s*please\s+(?:disregard|ignore))[^.!?\n]*/giu;
+  /(?:n(?:ếu|eu)\s+(?:anh\/ch(?:ị|i)|qu(?:ý|y)\s+kh(?:ách|ach)|b(?:ạn|an))\s+[d\u0111](?:ã|a)\s+(?:chuy(?:ển|en)\s+kho(?:ản|an)|thanh\s+to(?:án|an))(?:\s+(?:tr(?:ước|uoc)\s+[d\u0111](?:ó|o)|r(?:ồi|oi)))?\s*,?\s*(?:xin\s+)?vui\s+l(?:òng|ong)\s+b(?:ỏ|o)\s+qua|\bif\s+you\s+have\s+already\s+(?:paid|transferred|wired)(?:\s+this\s+amount)?\s*,?\s*please\s+(?:disregard|ignore))[^.!?\n]*/giu;
 
 export function validateFlowDraftOutput(
   raw: z.infer<typeof zDraftSchema>,
