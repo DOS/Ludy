@@ -32,7 +32,14 @@ const MAX_CONCURRENT_THUMB_FETCHES = 6;
 let activeThumbFetches = 0;
 const thumbFetchWaiters: Array<() => void> = [];
 
-function runWithThumbConcurrency<T>(
+function drainThumbWaiters(): void {
+  while (activeThumbFetches < MAX_CONCURRENT_THUMB_FETCHES && thumbFetchWaiters.length > 0) {
+    const next = thumbFetchWaiters.shift()!;
+    next();
+  }
+}
+
+export function runWithThumbConcurrency<T>(
   task: () => Promise<T>,
   isCancelled: () => boolean,
 ): Promise<T | null> {
@@ -47,12 +54,12 @@ function runWithThumbConcurrency<T>(
         .then(resolve, reject)
         .finally(() => {
           activeThumbFetches = Math.max(0, activeThumbFetches - 1);
-          const next = thumbFetchWaiters.shift();
-          if (next) next();
+          drainThumbWaiters();
         });
     };
     if (activeThumbFetches < MAX_CONCURRENT_THUMB_FETCHES) {
       start();
+      if (isCancelled()) drainThumbWaiters();
     } else {
       thumbFetchWaiters.push(start);
     }

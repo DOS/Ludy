@@ -1046,12 +1046,38 @@ export const messengerMessageSend = defineCommand({
         .forUpdate()
         .execute();
       if (attRows.length !== attachmentFileIds.length) {
+        const raced = await findExistingByKey();
+        if (raced) {
+          const racedAtts =
+            raced.has_attachments && raced.deleted_at === null
+              ? (await loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [raced.id])).get(raced.id) ?? []
+              : [];
+          return {
+            message: toMessageView(raced, [], approvalCard, racedAtts),
+            deduplicated: true,
+            vyDispatch: { status: 'none', replyMessageId: null, note: null },
+          };
+        }
         throw new DomainError('VALIDATION', 422, 'One or more draft attachments could not be found in this channel');
       }
       const attById = new Map(attRows.map((r) => [r.id.toLowerCase(), r]));
       for (const fileId of attachmentFileIds) {
         const att = attById.get(fileId);
         if (!att || att.channel_id !== channel.id || att.message_id !== null) {
+          if (att?.message_id !== null) {
+            const raced = await findExistingByKey();
+            if (raced) {
+              const racedAtts =
+                raced.has_attachments && raced.deleted_at === null
+                  ? (await loadMessageAttachmentsByMessageIds(ctx.trx, ctx.orgId, [raced.id])).get(raced.id) ?? []
+                  : [];
+              return {
+                message: toMessageView(raced, [], approvalCard, racedAtts),
+                deduplicated: true,
+                vyDispatch: { status: 'none', replyMessageId: null, note: null },
+              };
+            }
+          }
           throw new DomainError('VALIDATION', 422, 'One or more attachments are already attached or belong to another channel');
         }
         if (att.author_user_id !== userId) {

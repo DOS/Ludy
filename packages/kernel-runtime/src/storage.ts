@@ -145,7 +145,7 @@ export interface EvidenceHolds {
 
 // The prefixes the retention job sweeps: raw inbound mail, org exports, temporary sealed videos, unreferenced
 // org/ blobs past the orphan grace window (#5009), coworker attachments, and Ludy Mail blobs. Never staging/ (its own sweep).
-export type ListPrefix = 'inbound/' | 'export/' | 'tmp/' | 'org/' | 'coworker/' | 'mail/';
+export type ListPrefix = 'inbound/' | 'export/' | 'tmp/' | 'org/' | 'coworker/' | 'mail/' | 'messenger/';
 
 export interface ListedBlob {
   key: string;
@@ -557,6 +557,7 @@ const LISTED_KEY: Record<ListPrefix, RegExp> = {
   'org/': /^org\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
   'coworker/': /^coworker\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
   'mail/': /^mail\/[0-9a-f-]{36}\/[0-9a-f]{64}$/,
+  'messenger/': /^messenger\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/,
 };
 
 // Every store accepts the same keys: org/<org_id>/<sha256> (plan §7.6), export/<org_id>/<sha256>,

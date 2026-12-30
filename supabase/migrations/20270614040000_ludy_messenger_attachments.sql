@@ -1191,3 +1191,33 @@ END $$;
 REVOKE ALL ON FUNCTION ludy_messenger.message_attachment_sweep_drafts(integer, integer)
   FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;
 GRANT EXECUTE ON FUNCTION ludy_messenger.message_attachment_sweep_drafts(integer, integer) TO ludy_worker;
+
+-- ============================================================================
+-- 9. Worker-only referenced-key lookup for orphan messenger/ blob sweeps
+-- ============================================================================
+CREATE OR REPLACE FUNCTION ludy_messenger.message_attachment_referenced_keys(p_keys text[])
+RETURNS SETOF text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(SESSION_USER, 'ludy_worker', 'MEMBER') OR ludy_kernel.ctx_org_id() IS NOT NULL THEN
+    RAISE EXCEPTION 'MESSENGER_WORKER_ONLY' USING ERRCODE = '42501';
+  END IF;
+  IF p_keys IS NULL OR pg_catalog.cardinality(p_keys) = 0 THEN
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT a.storage_key
+      FROM ludy_messenger.message_attachment a
+     WHERE a.storage_key = ANY (p_keys)
+    UNION
+    SELECT d.storage_key
+      FROM ludy_messenger.message_attachment_blob_cleanup d
+     WHERE d.storage_key = ANY (p_keys);
+END $$;
+
+REVOKE ALL ON FUNCTION ludy_messenger.message_attachment_referenced_keys(text[])
+  FROM PUBLIC, ludy_tenant, ludy_app, ludy_definer_tenant;
+GRANT EXECUTE ON FUNCTION ludy_messenger.message_attachment_referenced_keys(text[]) TO ludy_worker;

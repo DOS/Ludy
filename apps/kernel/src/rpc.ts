@@ -17,7 +17,6 @@ import {
   type MessengerCoworkerDispatchView,
   type MessengerIncomingWebhookRecord,
   type MessengerMessageSendResult,
-  type MessengerMessageView,
   type MessengerOutgoingWebhookRecord,
   type PartnerAuditListItem,
   type PartnerDocumentRequestFulfillResult,

@@ -425,6 +425,8 @@ export function MessengerComposer({
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (!canAttach) return;
+      // Copies from Excel/Word often carry both plain text and a rendered PNG; preserve text paste.
+      if ((event.clipboardData?.getData('text/plain') ?? '').length > 0) return;
       const files = extractClipboardFiles(event.clipboardData);
       if (files.length === 0) return;
       event.preventDefault();

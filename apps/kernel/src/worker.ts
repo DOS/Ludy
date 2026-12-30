@@ -159,7 +159,7 @@ import { runPushJob, type PushSender } from './web-push.ts';
 import { NATIVE_PUSH_SWEEP_MS, enqueueNativePushes, runNativePushJob, type NativePushJob, type NativePushSender } from './native-push.ts';
 import { DEFAULT_EXPORT_RETENTION_DAYS, runOrgExport } from './org-export.ts';
 import { archiveOutbox } from './outbox-retention.ts';
-import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
+import { RETENTION_CRON, RETENTION_TZ, expireExports, runRetention, sweepCoworkerOrphanBlobs, sweepExpiredCoworkerAttachments, sweepInboundBlobs, sweepMessengerOrphanBlobs, sweepOrgOrphanBlobs, sweepStaging, sweepTmpBlobs } from './retention.ts';
 import {
   VY_ROUTINE_SWEEP_CRON,
   VY_ROUTINE_SWEEP_EXPIRE_SECONDS,
@@ -2665,6 +2665,9 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
         opsAlert('[retention] ALERT coworker attachment expiry sweep failed; the error is in the worker log', error);
       });
       await sweepCoworkerOrphanBlobs(deps.store, deps.workerDb);
+      await sweepMessengerOrphanBlobs(deps.store, deps.workerDb).catch((error: unknown) => {
+        opsAlert('[retention] ALERT messenger orphan attachment blob sweep failed; the error is in the worker log', error);
+      });
       await sweepOrgOrphanBlobs(deps.store, deps.workerDb);
       await expireExports(deps.store, deps.runtime, exportRetentionDays);
       // Outbox events past their keep period (#997): archived to the WORM store, then deleted. Needs the archive.
