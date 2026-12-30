@@ -4720,7 +4720,7 @@ async function hydrateTriggerSnapshot(
         typeof cfg?.minDaysOverdue === 'number' &&
         Number.isFinite(cfg.minDaysOverdue) &&
         cfg.minDaysOverdue >= 1
-          ? Math.min(Math.floor(cfg.minDaysOverdue), 365)
+          ? Math.min(Math.floor(cfg.minDaysOverdue), 89)
           : 1;
       const journeyKindFilter =
         cfg?.journeyKind === 'onboarding' || cfg?.journeyKind === 'exit'
@@ -7829,7 +7829,7 @@ async function loadDryRunSamples(
         typeof triggerConfig?.minDaysOverdue === 'number' &&
         Number.isFinite(triggerConfig.minDaysOverdue) &&
         triggerConfig.minDaysOverdue >= 1
-          ? Math.min(Math.floor(triggerConfig.minDaysOverdue), 365)
+          ? Math.min(Math.floor(triggerConfig.minDaysOverdue), 89)
           : 1;
       const journeyKind =
         triggerConfig?.journeyKind === 'onboarding' || triggerConfig?.journeyKind === 'exit'
@@ -11187,7 +11187,7 @@ export const flowScheduleCandidates = defineCommand({
           typeof cfg.minDaysOverdue === 'number' &&
           Number.isFinite(cfg.minDaysOverdue) &&
           cfg.minDaysOverdue >= 1
-            ? Math.min(Math.floor(cfg.minDaysOverdue), 365)
+            ? Math.min(Math.floor(cfg.minDaysOverdue), 89)
             : 1;
         const journeyKind =
           cfg.journeyKind === 'onboarding' || cfg.journeyKind === 'exit'
@@ -11202,7 +11202,7 @@ export const flowScheduleCandidates = defineCommand({
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
           ORDER BY r.started_at DESC
-          LIMIT 500`.execute(ctx.trx);
+          LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
         for (const runRow of existingRuns) {
           if (runRow.idempotency_key.startsWith(keyPrefix)) {
@@ -11215,19 +11215,18 @@ export const flowScheduleCandidates = defineCommand({
         let afterDueOn: string | null = null;
         let afterItemId: string | null = null;
         for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
-          const journeyRows = await ctx.run<HrFlowOverdueJourneyCandidate[]>(
-            'hr.flow.overdue_journey_candidates',
-            {
-              asOfDate: clock.date,
-              legalEntityId: flow.legal_entity_id,
-              minDaysOverdue,
-              journeyKind,
-              limit: pageSize,
-              excludeRunKeys,
-              afterDueOn,
-              afterItemId,
-            },
-          );
+          const journeyRows: HrFlowOverdueJourneyCandidate[] = await ctx.run<
+            HrFlowOverdueJourneyCandidate[]
+          >('hr.flow.overdue_journey_candidates', {
+            asOfDate: clock.date,
+            legalEntityId: flow.legal_entity_id,
+            minDaysOverdue,
+            journeyKind,
+            limit: pageSize,
+            excludeRunKeys,
+            afterDueOn,
+            afterItemId,
+          });
           if (journeyRows.length === 0) break;
 
           const pageEntries = journeyRows
@@ -11277,7 +11276,7 @@ export const flowScheduleCandidates = defineCommand({
           }
 
           if (journeyRows.length < pageSize) break;
-          const last = journeyRows[journeyRows.length - 1]!;
+          const last: HrFlowOverdueJourneyCandidate = journeyRows[journeyRows.length - 1]!;
           afterDueOn = last.dueOn;
           afterItemId = last.journeyItemId;
         }

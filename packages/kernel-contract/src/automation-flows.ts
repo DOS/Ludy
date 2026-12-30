@@ -658,7 +658,7 @@ export type HrJourneyOverdueBucket = (typeof HR_JOURNEY_OVERDUE_BUCKETS)[number]
 export const zHrFlowOverdueJourneyCandidatesInput = z.strictObject({
   asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   legalEntityId: zId.nullable().optional(),
-  minDaysOverdue: z.number().int().min(1).max(365).default(1),
+  minDaysOverdue: z.number().int().min(1).max(89).default(1),
   journeyKind: z.enum(HR_JOURNEY_KINDS).nullable().optional(),
   journeyItemId: zId.nullable().optional(),
   excludeRunKeys: z.array(z.string().max(180)).max(2000).optional(),
