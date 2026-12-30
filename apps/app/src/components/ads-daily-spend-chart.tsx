@@ -14,15 +14,29 @@ export function AdsDailySpendChart({
   days,
   currency,
   rangeLabel,
+  from,
+  to,
+  syncedThrough,
+  settledThrough,
+  backfillFrom,
 }: {
   days: AdsSummary['days'];
   currency: string;
   rangeLabel?: string | undefined;
+  from?: string | undefined;
+  to?: string | undefined;
+  syncedThrough?: string | null | undefined;
+  settledThrough?: string | null | undefined;
+  backfillFrom?: string | null | undefined;
 }) {
   const t = useTranslations('ads.dailyChart');
   const f = useFormat();
   const headingId = useId();
-  const data = buildDailySpendChart(days, currency);
+  const data = buildDailySpendChart(
+    days,
+    currency,
+    from && to ? { from, to, syncedThrough, settledThrough, backfillFrom } : undefined,
+  );
   if (!data) return null;
 
   const firstDay = data.bars[0]!;

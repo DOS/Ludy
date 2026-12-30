@@ -14,6 +14,7 @@ import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 import { I18nProvider } from '../src/i18n/provider.tsx';
 import { catalog, setActiveLocale } from '../src/i18n/runtime.ts';
+import { parseAdsSearch } from '../src/lib/ads.ts';
 import {
   barRectGeometry,
   buildDailySpendChart,
@@ -214,6 +215,39 @@ describe('buildDailySpendChart and geometry', () => {
     expect(data!.bars.map((b) => b.heightPct)).toEqual([33.33, 66.67, 100]);
   });
 
+  it('fills sparse calendar gaps as zero-spend days when a window is provided', () => {
+    const sparse = [makeDay('2026-11-01', '100.00', true), makeDay('2026-11-10', '100.00', false)];
+    const data = buildDailySpendChart(sparse, 'USD', {
+      from: '2026-11-01',
+      to: '2026-11-12',
+      syncedThrough: '2026-11-10',
+      settledThrough: '2026-11-08',
+      backfillFrom: '2026-01-01',
+    });
+    expect(data).not.toBeNull();
+    // Stops at syncedThrough (Nov 10), not to (Nov 12), and fills Nov 2..9 with 0 spend.
+    expect(data!.bars).toHaveLength(10);
+    expect(data!.totalSpend).toBe('200.00');
+    expect(data!.avgSpend).toBe('20.00');
+    expect(data!.bars[1]).toEqual({ day: '2026-11-02', spend: '0.00', heightPct: 0, settled: true });
+    expect(data!.bars[8]).toEqual({ day: '2026-11-09', spend: '0.00', heightPct: 0, settled: false });
+    expect(data!.unsettledCount).toBe(2);
+    expect(data!.latestDay).toEqual({ day: '2026-11-10', spend: '100.00', settled: false });
+  });
+
+  it('respects backfillFrom so days before history start are not filled as zero spend', () => {
+    const data = buildDailySpendChart([makeDay('2026-11-05', '50.00', true)], 'USD', {
+      from: '2026-11-01',
+      to: '2026-11-06',
+      syncedThrough: '2026-11-06',
+      settledThrough: '2026-11-06',
+      backfillFrom: '2026-11-05',
+    });
+    expect(data!.bars).toHaveLength(2);
+    expect(data!.bars[0]!.day).toBe('2026-11-05');
+    expect(data!.avgSpend).toBe('25.00');
+  });
+
   it('handles all-zero spend days without NaN', () => {
     const data = buildDailySpendChart([makeDay('2026-11-01', '0', true), makeDay('2026-11-02', '0', false)], 'USD');
     expect(data!.bars.every((b) => b.heightPct === 0)).toBe(true);
@@ -283,14 +317,22 @@ describe('flag metadata helpers', () => {
     expect(flagSeverity(dayAcc)).toBe('destructive');
     expect(flagSeverity(cprFlag)).toBe('warning');
 
-    expect(flagTargetSearch(paceOrg)).toEqual({ settings: true });
+    expect(flagTargetSearch(paceOrg, '2026-11', { account: accId, range: 'lastMonth' })).toEqual({
+      account: accId,
+      range: 'lastMonth',
+      settings: true,
+      tab: 'running',
+    });
     expect(flagTargetSearch(dayAcc, '2026-11')).toEqual({ account: accId, range: 'thisMonth' });
     expect(flagTargetSearch(dayAcc, '2026-12')).toEqual({ account: accId, range: 'lastMonth' });
-    expect(flagTargetSearch(cprFlag)).toEqual({ account: accId });
+    expect(flagTargetSearch(dayAcc, '2027-01')).toEqual({ account: accId, range: 'last3Months' });
+    expect(flagTargetSearch(cprFlag, '2026-12')).toEqual({ account: accId, range: 'last3Months' });
     expect(flagTargetSearch({ ...paceOrg, scope: 'account', adAccountId: accId, accountName: 'Main USD' })).toEqual({
       account: accId,
       range: 'thisMonth',
     });
+    expect(parseAdsSearch({ settings: true, tab: 'running' })).toEqual({ settings: true, tab: 'running' });
+    expect(parseAdsSearch({ settings: true, tab: 'invalid' })).toEqual({ settings: true });
   });
 
   it('classifies weekly spend delta tones safely', () => {
@@ -318,6 +360,11 @@ describe('Ads overview SSR components', () => {
     const withRevenue = render(<Totals summary={makeSummary()} currency="USD" canManage={false} attributedRevenue="325.00" />);
     expect(withRevenue).toContain('3.25x');
     expect(withRevenue).not.toContain(en.ads.totals.roasNoRevenue);
+
+    const withAttrLink = render(<Totals summary={makeSummary()} currency="USD" canManage={false} slug="acme" crmOn />);
+    expect(withAttrLink).toContain('data-testid="ads-roas-attribution-link"');
+    expect(withAttrLink).toContain('/acme/reports?area=attribution');
+    expect(withAttrLink).not.toContain('<button');
   });
 
   it('renders AdsDailySpendChart with summary stats, unsettled legend, and zero native title tooltips', () => {
@@ -370,19 +417,33 @@ describe('Ads overview SSR components', () => {
       },
     ];
     client.current.setQueryData(['ads', 'flags'], flags);
-    const html = render(<AdsFlagsCard slug="acme" />);
+    // 2026-12-01T00:30:00Z is already Dec in UTC and Asia/Ho_Chi_Minh, so Nov 10 maps to lastMonth;
+    // in America/Los_Angeles it is still Nov 30, so Nov 10 maps to thisMonth.
+    const fixedNow = new Date('2026-12-01T00:30:00Z');
+    const html = render(
+      <AdsFlagsCard
+        slug="acme"
+        accounts={[{ id: accId, timeZone: 'Asia/Ho_Chi_Minh' }]}
+        currentSearch={{ account: accId, range: 'lastMonth' }}
+        now={fixedNow}
+      />,
+    );
     expect(html).toContain('data-testid="ads-flags-card"');
     expect(html).toContain('data-testid="ads-flag-item-day"');
     expect(html).toContain('data-testid="ads-flag-item-pace"');
     expect(html).toContain('2 alerts');
     expect(html).toContain('2.50x');
     expect(html).toContain('min-h-11');
-    expect(html).toContain(`/acme/ads?account=${accId}`);
-    expect(html).toContain('#ads-account-panel');
-    expect(html).toContain('/acme/ads?settings=true');
+    expect(html).toContain(`/acme/ads?account=${accId}&amp;range=lastMonth#ads-account-panel`);
+    expect(html).toContain('settings=true&amp;tab=running');
     expect(html).not.toContain('title=');
 
-    const viHtml = render(<AdsFlagsCard slug="acme" />, 'vi');
+    const laHtml = render(
+      <AdsFlagsCard slug="acme" accounts={[{ id: accId, timeZone: 'America/Los_Angeles' }]} now={fixedNow} />,
+    );
+    expect(laHtml).toContain(`/acme/ads?account=${accId}&amp;range=thisMonth#ads-account-panel`);
+
+    const viHtml = render(<AdsFlagsCard slug="acme" now={fixedNow} />, 'vi');
     expect(viHtml).toContain('2 cảnh báo');
     expect(viHtml).toContain(viMessages.ads.flags.openDailySpend);
     expect(viHtml).toContain(viMessages.ads.flags.reviewCaps);
@@ -456,6 +517,7 @@ describe('Ads overview SSR components', () => {
           noImpressionsYet: en.ads.totals.noImpressionsYet,
           noClicksYet: en.ads.totals.noClicksYet,
           roasNoRevenue: en.ads.totals.roasNoRevenue,
+          openAttribution: en.ads.totals.openAttribution,
           roasNoSpend: en.ads.totals.roasNoSpend,
         },
         {
@@ -469,6 +531,7 @@ describe('Ads overview SSR components', () => {
           noImpressionsYet: viMessages.ads.totals.noImpressionsYet,
           noClicksYet: viMessages.ads.totals.noClicksYet,
           roasNoRevenue: viMessages.ads.totals.roasNoRevenue,
+          openAttribution: viMessages.ads.totals.openAttribution,
           roasNoSpend: viMessages.ads.totals.roasNoSpend,
         },
       ],

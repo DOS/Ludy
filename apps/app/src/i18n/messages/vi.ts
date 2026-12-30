@@ -36389,7 +36389,8 @@ export const vi = {
       roasHint: 'Doanh thu quy đổi chia cho chi phí quảng cáo.',
       noImpressionsYet: 'Chưa có lượt hiển thị.',
       noClicksYet: 'Chưa có lượt nhấp.',
-      roasNoRevenue: 'Chưa có dữ liệu doanh thu quy đổi.',
+      roasNoRevenue: 'Chưa có doanh thu theo từng tài khoản.',
+      openAttribution: 'Mở báo cáo quy đổi',
       roasNoSpend: 'Chưa có chi phí trong kỳ này.',
     },
     dailyChart: {

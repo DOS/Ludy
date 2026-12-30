@@ -90,13 +90,71 @@ export function computeAdsKpis(
   return { ctrPercent, cpc, roas };
 }
 
+export interface DailySpendWindow {
+  from: string;
+  to: string;
+  syncedThrough?: string | null | undefined;
+  settledThrough?: string | null | undefined;
+  backfillFrom?: string | null | undefined;
+}
+
+const DAY_MS = 86_400_000;
+const MAX_CALENDAR_DAYS = 450;
+
+function addUtcDays(isoDay: string, delta: number): string {
+  const ms = Date.parse(`${isoDay}T00:00:00Z`) + delta * DAY_MS;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+function prevMonthKey(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number) as [number, number];
+  const idx = y * 12 + (m - 1) - 1;
+  return `${String(Math.floor(idx / 12)).padStart(4, '0')}-${String((idx % 12) + 1).padStart(2, '0')}`;
+}
+
+function fillCalendarDays(
+  days: AdsSummary['days'],
+  window?: DailySpendWindow,
+): Array<{ day: string; spend: string; settled: boolean }> {
+  if (!window) {
+    return days.map((d) => ({ day: d.day, spend: d.spend, settled: d.settled }));
+  }
+  const start = window.backfillFrom && window.backfillFrom > window.from ? window.backfillFrom : window.from;
+  const end = window.syncedThrough && window.syncedThrough < window.to ? window.syncedThrough : window.to;
+  if (!start || !end || start > end) {
+    return days.map((d) => ({ day: d.day, spend: d.spend, settled: d.settled }));
+  }
+  const span = Math.floor((Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY_MS) + 1;
+  if (!Number.isFinite(span) || span <= 0 || span > MAX_CALENDAR_DAYS) {
+    return days.map((d) => ({ day: d.day, spend: d.spend, settled: d.settled }));
+  }
+  const byDay = new Map(days.map((d) => [d.day, d] as const));
+  const out: Array<{ day: string; spend: string; settled: boolean }> = [];
+  for (let i = 0; i < span; i++) {
+    const day = addUtcDays(start, i);
+    const existing = byDay.get(day);
+    if (existing) {
+      out.push({ day, spend: existing.spend, settled: existing.settled });
+    } else {
+      const settled = Boolean(window.settledThrough && day <= window.settledThrough);
+      out.push({ day, spend: '0', settled });
+    }
+  }
+  return out;
+}
+
 // Builds normalized daily spend bar data and summary statistics using Decimal arithmetic.
+// Fills missing calendar dates within [max(from, backfillFrom), min(to, syncedThrough)] as zero-spend
+// days when `window` is provided, because summary.days only returns stored rows (sparse).
 // Returns null when there are no days to plot.
 export function buildDailySpendChart(
   days: AdsSummary['days'],
   currency: string | null | undefined,
+  window?: DailySpendWindow,
 ): DailySpendChartData | null {
   if (days.length === 0) return null;
+  const series = fillCalendarDays(days, window);
+  if (series.length === 0) return null;
   const places = currencyDecimals(currency);
   const zero = new Decimal(0);
 
@@ -105,7 +163,7 @@ export function buildDailySpendChart(
   let peakIndex = 0;
   let unsettledCount = 0;
 
-  const amounts = days.map((entry, index) => {
+  const amounts = series.map((entry, index) => {
     const val = parseNonNegativeDecimal(entry.spend) ?? zero;
     total = total.plus(val);
     if (val.gt(max)) {
@@ -116,10 +174,10 @@ export function buildDailySpendChart(
     return val;
   });
 
-  const avg = total.div(days.length);
+  const avg = total.div(series.length);
   const hasPositiveMax = max.gt(0);
 
-  const bars: DailySpendBar[] = days.map((entry, index) => {
+  const bars: DailySpendBar[] = series.map((entry, index) => {
     const val = amounts[index] ?? zero;
     const rawPct = hasPositiveMax && val.gt(0) ? val.div(max).times(100).toNumber() : 0;
     const heightPct = val.gt(0) && hasPositiveMax ? Math.max(2, clampPct(rawPct)) : 0;
@@ -131,10 +189,10 @@ export function buildDailySpendChart(
     };
   });
 
-  const peak = days[peakIndex]!;
-  const latest = days[days.length - 1]!;
+  const peak = series[peakIndex]!;
+  const latest = series[series.length - 1]!;
   const avgLinePct =
-    days.length > 1 && hasPositiveMax && avg.gt(0)
+    series.length > 1 && hasPositiveMax && avg.gt(0)
       ? clampPct(avg.div(max).times(100).toNumber())
       : null;
 
@@ -150,7 +208,7 @@ export function buildDailySpendChart(
     },
     latestDay: {
       day: latest.day,
-      spend: (amounts[days.length - 1] ?? zero).toDecimalPlaces(places, Decimal.ROUND_HALF_UP).toFixed(places),
+      spend: (amounts[series.length - 1] ?? zero).toDecimalPlaces(places, Decimal.ROUND_HALF_UP).toFixed(places),
       settled: latest.settled,
     },
     unsettledCount,
@@ -175,16 +233,32 @@ export function flagSeverity(flag: AdsFlag): AdsFlagSeverity {
 }
 
 // Destination search params when jumping from an alert card straight to the relevant Ads view or cap settings.
-export function flagTargetSearch(flag: AdsFlag, currentMonth?: string): AdsSearch {
-  if (flag.kind === 'cpr') return { account: flag.adAccountId };
+export function flagTargetSearch(
+  flag: AdsFlag,
+  currentMonth?: string,
+  keep?: Pick<AdsSearch, 'account' | 'range'>,
+): AdsSearch {
+  // CPR flags judge the 3 days ending on flag.day (yesterday), which can span a month boundary on the 1st/2nd.
+  if (flag.kind === 'cpr') return { account: flag.adAccountId, range: 'last3Months' };
   if (flag.adAccountId) {
     if (flag.kind === 'pace') return { account: flag.adAccountId, range: 'thisMonth' };
-    if (currentMonth && flag.day.slice(0, 7) < currentMonth) {
-      return { account: flag.adAccountId, range: 'lastMonth' };
+    if (currentMonth) {
+      const flagMonth = flag.day.slice(0, 7);
+      if (flagMonth < prevMonthKey(currentMonth)) {
+        return { account: flag.adAccountId, range: 'last3Months' };
+      }
+      if (flagMonth < currentMonth) {
+        return { account: flag.adAccountId, range: 'lastMonth' };
+      }
     }
     return { account: flag.adAccountId, range: 'thisMonth' };
   }
-  return { settings: true };
+  return {
+    ...(keep?.account ? { account: keep.account } : {}),
+    ...(keep?.range ? { range: keep.range } : {}),
+    settings: true,
+    tab: 'running',
+  };
 }
 
 export function weeklySpendDeltaTone(amount: string): 'neutral' | 'positive' | 'negative' {

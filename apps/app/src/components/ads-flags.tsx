@@ -6,12 +6,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { AdsFlag } from '@ludy/kernel-contract';
+import type { AdAccountView, AdsFlag } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { cn } from '@ludy/ui/lib/utils';
 import { useFormat } from '../i18n/provider.tsx';
+import { todayIn, type AdsSearch } from '../lib/ads.ts';
 import { flagKey, flagText } from '../lib/ads-flags.ts';
 import { flagSeverity, flagTargetSearch } from '../lib/ads-overview.ts';
 import { orpc } from '../lib/api.ts';
@@ -23,7 +24,17 @@ function flagActionLabelKey(flag: AdsFlag): 'openAccount' | 'openDailySpend' | '
   return flag.kind === 'day' ? 'openDailySpend' : 'openAccount';
 }
 
-export function AdsFlagsCard({ slug }: { slug?: string | undefined }) {
+export function AdsFlagsCard({
+  slug,
+  accounts,
+  currentSearch,
+  now,
+}: {
+  slug?: string | undefined;
+  accounts?: readonly Pick<AdAccountView, 'id' | 'timeZone'>[] | undefined;
+  currentSearch?: Pick<AdsSearch, 'account' | 'range'> | undefined;
+  now?: Date | undefined;
+}) {
   const t = useTranslations('ads.flags');
   const root = useTranslations();
   const f = useFormat();
@@ -41,7 +52,8 @@ export function AdsFlagsCard({ slug }: { slug?: string | undefined }) {
   }
   const list = flags.data;
   if (list.length === 0) return null;
-  const nowMonth = new Date().toISOString().slice(0, 7);
+  const clock = now ?? new Date();
+  const zoneByAccount = new Map((accounts ?? []).map((a) => [a.id, a.timeZone] as const));
   return (
     <section aria-labelledby="ads-flags-title" className="min-w-0 space-y-3" data-testid="ads-flags-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -58,7 +70,9 @@ export function AdsFlagsCard({ slug }: { slug?: string | undefined }) {
       <ul className="grid gap-3 md:grid-cols-2" role="list">
         {list.map((flag) => {
           const severity = flagSeverity(flag);
-          const search = flagTargetSearch(flag, nowMonth);
+          const timeZone = flag.adAccountId ? (zoneByAccount.get(flag.adAccountId) ?? null) : null;
+          const accountMonth = todayIn(timeZone, clock).slice(0, 7);
+          const search = flagTargetSearch(flag, accountMonth, currentSearch);
           const targetName =
             flag.kind === 'cpr' ? flag.accountName : flag.scope === 'org' ? t('scopeOrg') : (flag.accountName ?? t('scopeAccount'));
           return (

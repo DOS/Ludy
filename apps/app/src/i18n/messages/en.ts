@@ -36362,7 +36362,8 @@ export const en = {
       roasHint: 'Attributed revenue divided by ad spend.',
       noImpressionsYet: 'No impressions yet.',
       noClicksYet: 'No clicks yet.',
-      roasNoRevenue: 'Revenue attribution not linked yet.',
+      roasNoRevenue: 'Account-level revenue is not in this summary.',
+      openAttribution: 'Open attribution report',
       roasNoSpend: 'No ad spend in this period.',
     },
     dailyChart: {

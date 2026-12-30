@@ -69,6 +69,7 @@ import {
   todayIn,
   type AdsRangeKind,
   type AdsSearch,
+  type AdsSettingsTab,
   type KeyHolder,
 } from '../lib/ads.ts';
 import { disconnectConfirmText, hasOpenWriteConnection } from '../lib/ads-write.ts';
@@ -417,6 +418,8 @@ export function Totals({
   onChooseResult,
   period,
   attributedRevenue,
+  slug,
+  crmOn = false,
 }: {
   summary: AdsSummary;
   currency: string;
@@ -424,6 +427,8 @@ export function Totals({
   onChooseResult?: () => void;
   period?: { kind: AdsRangeKind; from: string; to: string };
   attributedRevenue?: string | null | undefined;
+  slug?: string | undefined;
+  crmOn?: boolean | undefined;
 }) {
   const t = useTranslations('ads');
   const f = useFormat();
@@ -432,6 +437,27 @@ export function Totals({
   const { total } = summary;
   const kpis = computeAdsKpis(total, currency, attributedRevenue);
   const hasRevenue = attributedRevenue !== null && attributedRevenue !== undefined && attributedRevenue.trim() !== '';
+  const roasHint =
+    kpis.roas !== null ? (
+      t('totals.roasHint')
+    ) : hasRevenue ? (
+      t('totals.roasNoSpend')
+    ) : slug && crmOn ? (
+      <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span>{t('totals.roasNoRevenue')}</span>
+        <Link
+          to="/$slug/reports"
+          params={{ slug }}
+          search={{ area: 'attribution' }}
+          className="inline-flex items-center font-medium text-foreground underline underline-offset-2 max-md:min-h-11"
+          data-testid="ads-roas-attribution-link"
+        >
+          {t('totals.openAttribution')}
+        </Link>
+      </span>
+    ) : (
+      t('totals.roasNoRevenue')
+    );
   return (
     <section aria-labelledby={headingId} className="min-w-0 space-y-3">
       <h2 id={headingId} className={H2}>
@@ -486,7 +512,7 @@ export function Totals({
           className="min-w-0 [overflow-wrap:anywhere]"
           label={t('totals.roas')}
           value={kpis.roas === null ? t('totals.notAvailable') : `${f.decimal(kpis.roas, 2)}x`}
-          hint={kpis.roas !== null ? t('totals.roasHint') : hasRevenue ? t('totals.roasNoSpend') : t('totals.roasNoRevenue')}
+          hint={roasHint}
         />
       </StatStrip>
       <p className="text-xs text-subtle-foreground">{t('howToRead')}</p>
@@ -831,6 +857,7 @@ function AccountPanel({
   role,
   entities,
   financeOn,
+  crmOn = false,
   slug,
   reconnect,
   googleReconnect,
@@ -847,6 +874,7 @@ function AccountPanel({
   role: string | undefined;
   entities: readonly LegalEntity[];
   financeOn: boolean;
+  crmOn?: boolean;
   slug: string;
   // Where a paused Meta account is connected again: the org's address, when the deployment has its Meta ads app (#2219).
   reconnect: { slug: string } | undefined;
@@ -932,8 +960,19 @@ function AccountPanel({
             </div>
           ) : (
             <>
-              <Totals summary={summary.data} currency={currency} canManage={canManage} period={{ kind: range, from: days.from, to: days.to }} {...(onOpenSettings ? { onChooseResult: onOpenSettings } : {})} />
-              {summary.data.days.length > 0 && <AdsDailySpendChart days={summary.data.days} currency={currency} rangeLabel={t(`ranges.${range}`)} />}
+              <Totals summary={summary.data} currency={currency} canManage={canManage} period={{ kind: range, from: days.from, to: days.to }} slug={slug} crmOn={crmOn} {...(onOpenSettings ? { onChooseResult: onOpenSettings } : {})} />
+              {summary.data.days.length > 0 && (
+                <AdsDailySpendChart
+                  days={summary.data.days}
+                  currency={currency}
+                  rangeLabel={t(`ranges.${range}`)}
+                  from={summary.data.from}
+                  to={summary.data.to}
+                  syncedThrough={summary.data.syncedThrough}
+                  settledThrough={summary.data.settledThrough}
+                  backfillFrom={account.backfillFrom}
+                />
+              )}
               <AdsManagedSpendCard month={range === 'lastMonth' ? days.from.slice(0, 7) : todayIn(account.timeZone, now).slice(0, 7)} />
               {canManage && <AdsCommittedStrip account={account} month={todayIn(account.timeZone, now).slice(0, 7)} />}
               {summary.data.days.length === 0 ? (
@@ -973,7 +1012,9 @@ export function AdsPage() {
   const xOffered = readOAuth.includes('x_ads');
   const writeOffer = adWriteOffer(config);
   useModulesVersion(); // the apps of the org can change while this screen is open
-  const financeOn = installedModules().includes('finance');
+  const installed = installedModules();
+  const financeOn = installed.includes('finance');
+  const crmOn = installed.includes('crm');
   const me = useQuery(orpc.me.get.queryOptions());
   const role = me.data?.orgs.find((o) => o.slug === slug)?.role;
   const canManage = role === 'owner' || role === 'admin';
@@ -997,6 +1038,7 @@ export function AdsPage() {
   const account = list.find((a) => a.id === search.account) ?? list[0];
   // The Ads settings (#3640) are for owners and admins; anyone else asking for them gets the figures.
   const inSettings = canManage && search.settings === true;
+  const settingsTab: AdsSettingsTab = search.tab ?? 'account';
   const go = (next: AdsSearch) => void navigate({ to: '/$slug/ads', params: { slug }, search: { ...(inSettings ? { settings: true as const } : {}), ...next } });
   // The account and the period travel to the settings and back, so a trip there does not reset the figures the owner was reading.
   const keep: AdsSearch = { ...(account ? { account: account.id } : {}), ...(search.range ? { range: search.range } : {}) };
@@ -1062,7 +1104,12 @@ export function AdsPage() {
             onConnected={connected}
             another
           />
-          <Tabs defaultValue="account" className="space-y-4" data-testid="ads-settings-tabs">
+          <Tabs
+            value={settingsTab}
+            onValueChange={(value) => go({ ...keep, tab: value as AdsSettingsTab })}
+            className="space-y-4"
+            data-testid="ads-settings-tabs"
+          >
             <div className="scroll-fade-x overflow-x-auto [scroll-padding-inline:0.75rem]">
               <TabsList className="inline-flex h-auto min-w-max flex-nowrap justify-start gap-1">
                 <TabsTrigger value="account" className="flex-none px-3 py-1.5 max-md:min-h-11">
@@ -1099,6 +1146,7 @@ export function AdsPage() {
                 role={role}
                 entities={entities.data ?? []}
                 financeOn={financeOn}
+                crmOn={crmOn}
                 slug={slug}
                 reconnect={metaOffered ? { slug } : undefined}
                 googleReconnect={googleOffered ? { slug } : undefined}
@@ -1125,7 +1173,7 @@ export function AdsPage() {
       ) : (
         <div className="space-y-8">
           <AdsWeeklyNoteCard slug={slug} />
-          {canManage && <AdsFlagsCard slug={slug} />}
+          {canManage && <AdsFlagsCard slug={slug} accounts={list} currentSearch={keep} />}
           {list.length > 1 && (
             <Field label={t('accountLabel')} className="max-w-sm">
               {(control) => (
@@ -1147,6 +1195,7 @@ export function AdsPage() {
             role={role}
             entities={entities.data ?? []}
             financeOn={financeOn}
+            crmOn={crmOn}
             slug={slug}
             reconnect={metaOffered ? { slug } : undefined}
             googleReconnect={googleOffered ? { slug } : undefined}
