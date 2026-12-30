@@ -292,6 +292,14 @@ suite('Wave 43-5 hr.overtime.cap_warning trigger & PDPL-safe template (#14064)',
 
   it('denies ludy_app and non-system context on snapshot, and matches pure Art. 107 evaluator', async () => {
     await expect(
+      appPool.query(`SELECT * FROM ludy_hr.flow_overtime_cap_snapshot(NULL::date, NULL)`),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
+      workerPool.query(`SELECT * FROM ludy_hr.flow_overtime_cap_snapshot(NULL::date, NULL)`),
+    ).rejects.toMatchObject({ code: '42501' });
+
+    await expect(
       appPool.query(`SELECT * FROM ludy_hr.flow_overtime_cap_snapshot($1::date, NULL)`, [todayIso]),
     ).rejects.toMatchObject({ code: '42501' });
 
@@ -396,6 +404,12 @@ suite('Wave 43-5 hr.overtime.cap_warning trigger & PDPL-safe template (#14064)',
     );
     expect(dry.checked).toBe(1);
     expect(dry.matched).toBe(1);
+    expect(dry.samples[0]?.summary).toMatchObject({
+      periodMonth,
+      bucket: 'near',
+      nearMonthlyCount: 1,
+      annualCapHours: 200,
+    });
     expectZeroPiiKeysAndValues(dry, [empNearMonthly, empErased, secretName, secretReason]);
 
     // First sweep emits bucket 'near' once.
@@ -571,5 +585,94 @@ suite('Wave 43-5 hr.overtime.cap_warning trigger & PDPL-safe template (#14064)',
     );
     expect(leakRes.status).toBe('failed');
     expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
+  });
+
+  it('does not burn the bucket idempotency key when conditions are not met yet, and surfaces overDaily12hCount in dry-run summary', async () => {
+    const condFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'HR OT Cap Condition Flow',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.overtime.cap_warning',
+        legalEntityId: entityA,
+        conditions: {
+          combinator: 'and',
+          rules: [{ field: 'overtime.overMonthlyCount', op: 'gte', value: 2 }],
+        },
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await app.execute('kernel.flow.enable', { flowId: condFlow.id }, { actor: asUser(owner), orgId });
+
+    // Entity A currently has only 1 employee >40h monthly -> must not emit candidate or burn key.
+    const beforeSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: condFlow.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(beforeSweep.candidates).toHaveLength(0);
+
+    // Seed a 2nd employee exceeding 40h monthly in entity A.
+    const empSecondOver = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (
+         org_id, id, legal_entity_id, display_name, status, created_by
+       )
+       VALUES ($1, $2, $3, 'Second Over Employee', 'active', $4)`,
+      [orgId, empSecondOver, entityA, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.overtime_request (
+         org_id, id, legal_entity_id, employee_id, month, work_date, hours, day_type, status, reason, created_by
+       )
+       VALUES
+         ($1, $2, $3, $4, $5, $6::date, 22.00, 'weekday', 'approved', 'Batch 1', $7),
+         ($1, $8, $3, $4, $5, $9::date, 22.00, 'weekday', 'approved', 'Batch 2', $7)`,
+      [orgId, randomUUID(), entityA, empSecondOver, periodMonth, d1, owner, randomUUID(), d2],
+    );
+
+    const afterSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: condFlow.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(afterSweep.candidates).toHaveLength(1);
+    expect(afterSweep.candidates[0]!.rawPayload.overMonthlyCount).toBe(2);
+
+    // Entity B dry-run surfaces overDaily12hCount within the first 6 summary entries (non-zero prioritized).
+    const entityBFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'HR OT Cap Entity B Preview',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.overtime.cap_warning',
+        legalEntityId: entityB,
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId },
+    );
+    const dryB = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: entityBFlow.id },
+      { actor: asUser(owner), orgId },
+    );
+    expect(dryB.samples).toHaveLength(1);
+    expect(Object.keys(dryB.samples[0]!.summary!).slice(0, 6)).toContain('overDaily12hCount');
+    expect(dryB.samples[0]!.summary!.overDaily12hCount).toBe(1);
   });
 });

@@ -8499,7 +8499,13 @@ async function loadDryRunSamples(
 
     case 'hr.overtime.cap_warning': {
       // Defense-in-depth with RLS hr_overtime_request_select: only human owner/admin may preview.
+      // Aggregates directly in PostgreSQL under the caller's RLS scope so large orgs never load
+      // full-year OT rows into JS memory. Thresholds mirror modules/hr/src/overtime-caps.ts and
+      // ludy_hr.flow_overtime_cap_snapshot (daily 720 min, monthly 40h/32h, annual 200h/300h at 80%).
       if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        return [];
+      }
+      if (effectiveEntityIds !== null && effectiveEntityIds.length === 0) {
         return [];
       }
       const { rows: appRows } = await sql<{ enabled: boolean }>`
@@ -8511,12 +8517,7 @@ async function loadDryRunSamples(
         .where('org_id', '=', ctx.orgId)
         .executeTakeFirst();
       const annualCapHours: 200 | 300 = tenantRow?.hr_overtime_annual_cap_hours === 300 ? 300 : 200;
-      const ZERO = money(0);
-      const DAILY_CAP = money(12);
-      const MONTHLY_CAP = money(40);
-      const MONTHLY_NEAR = money(32);
-      const ANNUAL_CAP = money(annualCapHours);
-      const ANNUAL_NEAR = ANNUAL_CAP.mul(80).div(100);
+      const annualNearHours = annualCapHours === 300 ? 240 : 160;
 
       const todayIso = vietnamDateIso(new Date());
       const year = Number(todayIso.slice(0, 4));
@@ -8527,167 +8528,167 @@ async function loadDryRunSamples(
       const monthStart = `${periodMonth}-01`;
       const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
       const monthEnd = `${periodMonth}-${String(lastDay).padStart(2, '0')}`;
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`o.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
 
-      let otQ = ctx.trx
-        .selectFrom('ludy_hr.overtime_request as o')
-        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
-          join
-            .onRef('e.org_id', '=', 'o.org_id')
-            .onRef('e.id', '=', 'o.employee_id')
-            .onRef('e.legal_entity_id', '=', 'o.legal_entity_id'),
+      const { rows } = await sql<HrOvertimeCapSnapshotRow>`
+        WITH active_ot AS (
+          SELECT
+            o.legal_entity_id AS le_id,
+            o.employee_id AS emp_id,
+            o.work_date,
+            o.month,
+            o.hours::numeric AS hours
+          FROM ludy_hr.overtime_request o
+          INNER JOIN ludy_hr.payroll_employee e
+            ON e.org_id = o.org_id
+           AND e.id = o.employee_id
+           AND e.legal_entity_id = o.legal_entity_id
+          WHERE o.org_id = ${ctx.orgId}::uuid
+            AND e.org_id = ${ctx.orgId}::uuid
+            AND e.erased_at IS NULL
+            AND o.status IN ('pending_l1', 'pending_final', 'approved')
+            AND o.work_date >= ${yearStart}::date
+            AND o.work_date <= ${yearEnd}::date
+            AND ${entityClause}
+        ),
+        daily_ot AS (
+          SELECT
+            a.le_id,
+            a.emp_id,
+            a.work_date,
+            SUM(a.hours)::numeric AS ot_hours
+          FROM active_ot a
+          WHERE a.month = ${periodMonth}
+          GROUP BY a.le_id, a.emp_id, a.work_date
+        ),
+        daily_shift AS (
+          SELECT
+            sa.legal_entity_id AS le_id,
+            sa.employee_id AS emp_id,
+            sa.work_date,
+            SUM(
+              GREATEST(
+                0,
+                (CASE
+                  WHEN st.crosses_midnight THEN 1440 - st.start_minute + st.end_minute
+                  ELSE st.end_minute - st.start_minute
+                END) - GREATEST(0, st.break_minutes)
+              )
+            )::numeric AS shift_minutes
+          FROM ludy_hr.shift_assignment sa
+          INNER JOIN ludy_hr.shift_template st
+            ON st.org_id = sa.org_id
+           AND st.legal_entity_id = sa.legal_entity_id
+           AND st.id = sa.shift_template_id
+          WHERE sa.org_id = ${ctx.orgId}::uuid
+            AND sa.work_date >= ${monthStart}::date
+            AND sa.work_date <= ${monthEnd}::date
+            AND EXISTS (
+              SELECT 1
+              FROM daily_ot d
+              WHERE d.le_id = sa.legal_entity_id
+                AND d.emp_id = sa.employee_id
+                AND d.work_date = sa.work_date
+            )
+          GROUP BY sa.legal_entity_id, sa.employee_id, sa.work_date
+        ),
+        emp_daily_over AS (
+          SELECT DISTINCT d.le_id, d.emp_id
+          FROM daily_ot d
+          LEFT JOIN daily_shift s
+            ON s.le_id = d.le_id
+           AND s.emp_id = d.emp_id
+           AND s.work_date = d.work_date
+          WHERE (COALESCE(s.shift_minutes, 0::numeric) + (d.ot_hours * 60::numeric)) > 720::numeric
+        ),
+        emp_totals AS (
+          SELECT
+            a.le_id,
+            a.emp_id,
+            SUM(CASE WHEN a.month = ${periodMonth} THEN a.hours ELSE 0::numeric END)::numeric AS month_hours,
+            SUM(a.hours)::numeric AS year_hours
+          FROM active_ot a
+          GROUP BY a.le_id, a.emp_id
+        ),
+        entity_counts AS (
+          SELECT
+            et.le_id,
+            COUNT(*) FILTER (WHERE et.month_hours >= 32::numeric AND et.month_hours <= 40::numeric)::integer AS near_monthly_cnt,
+            COUNT(*) FILTER (WHERE et.month_hours > 40::numeric)::integer AS over_monthly_cnt,
+            COUNT(*) FILTER (WHERE et.year_hours >= ${annualNearHours}::numeric AND et.year_hours <= ${annualCapHours}::numeric)::integer AS near_annual_cnt,
+            COUNT(*) FILTER (WHERE et.year_hours > ${annualCapHours}::numeric)::integer AS over_annual_cnt,
+            COUNT(*) FILTER (WHERE edo.emp_id IS NOT NULL)::integer AS over_daily_cnt
+          FROM emp_totals et
+          LEFT JOIN emp_daily_over edo
+            ON edo.le_id = et.le_id
+           AND edo.emp_id = et.emp_id
+          GROUP BY et.le_id
         )
-        .select([
-          'o.legal_entity_id',
-          'o.employee_id',
-          'o.work_date',
-          'o.month',
-          'o.hours',
-        ])
-        .where('o.org_id', '=', ctx.orgId)
-        .where('e.org_id', '=', ctx.orgId)
-        .where('e.erased_at', 'is', null)
-        .where('o.status', 'in', ['pending_l1', 'pending_final', 'approved'])
-        .where('o.work_date', '>=', yearStart)
-        .where('o.work_date', '<=', yearEnd);
-      if (effectiveEntityIds !== null) {
-        otQ = otQ.where('o.legal_entity_id', 'in', [...effectiveEntityIds]);
-      }
-      const otRows = await otQ.execute();
-      if (otRows.length === 0) return [];
+        SELECT
+          ec.le_id AS legal_entity_id,
+          ${periodMonth}::text AS period_month,
+          ${annualCapHours}::integer AS annual_cap_hours,
+          ec.near_monthly_cnt AS near_monthly_count,
+          ec.over_monthly_cnt AS over_monthly_count,
+          ec.near_annual_cnt AS near_annual_count,
+          ec.over_annual_cnt AS over_annual_count,
+          ec.over_daily_cnt AS over_daily_12h_count,
+          CASE
+            WHEN ec.over_monthly_cnt > 0 OR ec.over_annual_cnt > 0 OR ec.over_daily_cnt > 0 THEN 'over'::text
+            ELSE 'near'::text
+          END AS bucket
+        FROM entity_counts ec
+        WHERE ec.near_monthly_cnt > 0
+           OR ec.over_monthly_cnt > 0
+           OR ec.near_annual_cnt > 0
+           OR ec.over_annual_cnt > 0
+           OR ec.over_daily_cnt > 0
+        ORDER BY ec.le_id ASC
+        LIMIT ${limit}
+      `.execute(ctx.trx);
 
-      const empMonthOt = new Map<string, Decimal>();
-      const empYearOt = new Map<string, Decimal>();
-      const empDailyOt = new Map<string, Decimal>();
-      const empLe = new Map<string, string>();
-      const monthEmpIds = new Set<string>();
-      const monthDates = new Set<string>();
-
-      for (const r of otRows) {
-        const h = money(String(r.hours));
-        const empKey = `${r.legal_entity_id}:${r.employee_id}`;
-        empLe.set(empKey, r.legal_entity_id);
-        empYearOt.set(empKey, (empYearOt.get(empKey) ?? ZERO).plus(h));
-        if (r.month === periodMonth) {
-          const dIso = normalizeSqlDateIso(r.work_date);
-          empMonthOt.set(empKey, (empMonthOt.get(empKey) ?? ZERO).plus(h));
-          const dKey = `${empKey}:${dIso}`;
-          empDailyOt.set(dKey, (empDailyOt.get(dKey) ?? ZERO).plus(h));
-          monthEmpIds.add(r.employee_id);
-          monthDates.add(dIso);
-        }
-      }
-
-      const shiftHours = new Map<string, Decimal>();
-      if (monthEmpIds.size > 0 && monthDates.size > 0) {
-        let saQ = ctx.trx
-          .selectFrom('ludy_hr.shift_assignment as sa')
-          .innerJoin('ludy_hr.shift_template as st', (join) =>
-            join
-              .onRef('st.org_id', '=', 'sa.org_id')
-              .onRef('st.legal_entity_id', '=', 'sa.legal_entity_id')
-              .onRef('st.id', '=', 'sa.shift_template_id'),
-          )
-          .select([
-            'sa.legal_entity_id',
-            'sa.employee_id',
-            'sa.work_date',
-            'st.start_minute',
-            'st.end_minute',
-            'st.break_minutes',
-            'st.crosses_midnight',
-          ])
-          .where('sa.org_id', '=', ctx.orgId)
-          .where('sa.employee_id', 'in', [...monthEmpIds])
-          .where('sa.work_date', '>=', monthStart)
-          .where('sa.work_date', '<=', monthEnd);
-        if (effectiveEntityIds !== null) {
-          saQ = saQ.where('sa.legal_entity_id', 'in', [...effectiveEntityIds]);
-        }
-        const saRows = await saQ.execute();
-        for (const s of saRows) {
-          const spanMin = s.crosses_midnight
-            ? 1440 - s.start_minute + s.end_minute
-            : s.end_minute - s.start_minute;
-          const netMin = Math.max(0, spanMin - Math.max(0, s.break_minutes));
-          const dIso = normalizeSqlDateIso(s.work_date);
-          const dKey = `${s.legal_entity_id}:${s.employee_id}:${dIso}`;
-          shiftHours.set(dKey, (shiftHours.get(dKey) ?? ZERO).plus(money(netMin).div(60)));
-        }
-      }
-
-      const dailyOverEmps = new Set<string>();
-      for (const [dKey, otH] of empDailyOt.entries()) {
-        const combined = (shiftHours.get(dKey) ?? ZERO).plus(otH);
-        if (combined.gt(DAILY_CAP)) {
-          const empKey = dKey.slice(0, dKey.lastIndexOf(':'));
-          dailyOverEmps.add(empKey);
-        }
-      }
-
-      const byEntity = new Map<
-        string,
-        {
-          nearMonthlyCount: number;
-          overMonthlyCount: number;
-          nearAnnualCount: number;
-          overAnnualCount: number;
-          overDaily12hCount: number;
-        }
-      >();
-      for (const [empKey, leId] of empLe.entries()) {
-        const mH = empMonthOt.get(empKey) ?? ZERO;
-        const yH = empYearOt.get(empKey) ?? ZERO;
-        const overMonthly = mH.gt(MONTHLY_CAP);
-        const nearMonthly = !overMonthly && mH.gte(MONTHLY_NEAR);
-        const overAnnual = yH.gt(ANNUAL_CAP);
-        const nearAnnual = !overAnnual && yH.gte(ANNUAL_NEAR);
-        const overDaily = dailyOverEmps.has(empKey);
-        if (!overMonthly && !nearMonthly && !overAnnual && !nearAnnual && !overDaily) continue;
-        const acc = byEntity.get(leId) ?? {
-          nearMonthlyCount: 0,
-          overMonthlyCount: 0,
-          nearAnnualCount: 0,
-          overAnnualCount: 0,
-          overDaily12hCount: 0,
+      return rows.map((row) => {
+        const nearMonthlyCount = Math.max(0, Number(row.near_monthly_count));
+        const overMonthlyCount = Math.max(0, Number(row.over_monthly_count));
+        const nearAnnualCount = Math.max(0, Number(row.near_annual_count));
+        const overAnnualCount = Math.max(0, Number(row.over_annual_count));
+        const overDaily12hCount = Math.max(0, Number(row.over_daily_12h_count));
+        const bucket =
+          overtimeCapBucketOfCounts({
+            nearMonthlyCount,
+            overMonthlyCount,
+            nearAnnualCount,
+            overAnnualCount,
+            overDaily12hCount,
+          }) ?? 'near';
+        return {
+          recordId: row.legal_entity_id,
+          values: {
+            'overtime.legalEntityId': row.legal_entity_id,
+            'overtime.periodMonth': row.period_month,
+            'overtime.annualCapHours': annualCapHours,
+            'overtime.nearMonthlyCount': nearMonthlyCount,
+            'overtime.overMonthlyCount': overMonthlyCount,
+            'overtime.nearAnnualCount': nearAnnualCount,
+            'overtime.overAnnualCount': overAnnualCount,
+            'overtime.overDaily12hCount': overDaily12hCount,
+            'overtime.bucket': bucket,
+          },
+          summary: {
+            periodMonth: row.period_month,
+            bucket,
+            ...(overMonthlyCount > 0 ? { overMonthlyCount } : {}),
+            ...(nearMonthlyCount > 0 ? { nearMonthlyCount } : {}),
+            ...(overAnnualCount > 0 ? { overAnnualCount } : {}),
+            ...(nearAnnualCount > 0 ? { nearAnnualCount } : {}),
+            ...(overDaily12hCount > 0 ? { overDaily12hCount } : {}),
+            annualCapHours,
+          },
         };
-        if (overMonthly) acc.overMonthlyCount += 1;
-        else if (nearMonthly) acc.nearMonthlyCount += 1;
-        if (overAnnual) acc.overAnnualCount += 1;
-        else if (nearAnnual) acc.nearAnnualCount += 1;
-        if (overDaily) acc.overDaily12hCount += 1;
-        byEntity.set(leId, acc);
-      }
-
-      return [...byEntity.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .slice(0, limit)
-        .map(([leId, counts]) => {
-          const bucket = overtimeCapBucketOfCounts(counts) ?? 'near';
-          return {
-            recordId: leId,
-            values: {
-              'overtime.legalEntityId': leId,
-              'overtime.periodMonth': periodMonth,
-              'overtime.annualCapHours': annualCapHours,
-              'overtime.nearMonthlyCount': counts.nearMonthlyCount,
-              'overtime.overMonthlyCount': counts.overMonthlyCount,
-              'overtime.nearAnnualCount': counts.nearAnnualCount,
-              'overtime.overAnnualCount': counts.overAnnualCount,
-              'overtime.overDaily12hCount': counts.overDaily12hCount,
-              'overtime.bucket': bucket,
-            },
-            summary: {
-              periodMonth,
-              annualCapHours,
-              nearMonthlyCount: counts.nearMonthlyCount,
-              overMonthlyCount: counts.overMonthlyCount,
-              nearAnnualCount: counts.nearAnnualCount,
-              overAnnualCount: counts.overAnnualCount,
-              overDaily12hCount: counts.overDaily12hCount,
-              bucket,
-            },
-          };
-        });
+      });
     }
 
     case 'finance.voucher.recorded': {
@@ -12421,8 +12422,30 @@ async function evaluateFlowScheduleCandidates(
 
         const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
         const keyPrefix = `sched:${flow.id}:otcap:`;
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
         const entries = warningRows
           .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+          .filter((row) => {
+            const triggerMap = new Map<string, unknown>([
+              ['overtime.legalEntityId', row.legalEntityId],
+              ['overtime.periodMonth', row.periodMonth],
+              ['overtime.annualCapHours', row.annualCapHours],
+              ['overtime.nearMonthlyCount', row.nearMonthlyCount],
+              ['overtime.overMonthlyCount', row.overMonthlyCount],
+              ['overtime.nearAnnualCount', row.nearAnnualCount],
+              ['overtime.overAnnualCount', row.overAnnualCount],
+              ['overtime.overDaily12hCount', row.overDaily12hCount],
+              ['overtime.bucket', row.bucket],
+            ]);
+            return evaluateFlowConditions(
+              flowConditions,
+              triggerMap,
+              FLOW_TRIGGER_SPECS['hr.overtime.cap_warning'].fields,
+            );
+          })
           .map((row) => ({
             row,
             idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.periodMonth.replace('-', '')}:${row.bucket}`,

@@ -6,6 +6,8 @@
 -- SystemActor flow sweeps and dispatch read ONLY non-PII aggregate counts per
 -- (legal_entity_id, period_month): zero employee names, UUIDs, CCCDs, salaries, or OT rows.
 -- Strictly excludes erased employees (erased_at IS NOT NULL) and respects org_id / hr app active checks.
+-- Thresholds mirror evaluateLaborCodeArt107Caps in modules/hr/src/overtime-caps.ts
+-- (daily 12h = 720 min, monthly 40h / 32h near, annual 200h or 300h / 80% near).
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_hr.flow_overtime_cap_snapshot(
@@ -37,7 +39,7 @@ DECLARE
   v_annual_near numeric := 160::numeric;
   v_monthly_cap numeric := 40::numeric;
   v_monthly_near numeric := 32::numeric;
-  v_daily_cap numeric := 12::numeric;
+  v_daily_cap_minutes numeric := 720::numeric;
   v_year integer;
   v_month integer;
   v_period_month text;
@@ -116,8 +118,8 @@ BEGIN
             WHEN st.crosses_midnight THEN 1440 - st.start_minute + st.end_minute
             ELSE st.end_minute - st.start_minute
           END) - GREATEST(0, st.break_minutes)
-        )::numeric / 60::numeric
-      )::numeric AS shift_hours
+        )
+      )::numeric AS shift_minutes
     FROM ludy_hr.shift_assignment sa
     INNER JOIN ludy_hr.shift_template st
       ON st.org_id = sa.org_id
@@ -127,6 +129,13 @@ BEGIN
       AND sa.work_date >= v_month_start
       AND sa.work_date <= v_month_end
       AND (p_legal_entity_id IS NULL OR sa.legal_entity_id = p_legal_entity_id)
+      AND EXISTS (
+        SELECT 1
+          FROM daily_ot d
+         WHERE d.le_id = sa.legal_entity_id
+           AND d.emp_id = sa.employee_id
+           AND d.work_date = sa.work_date
+      )
     GROUP BY sa.legal_entity_id, sa.employee_id, sa.work_date
   ),
   emp_daily_over AS (
@@ -138,7 +147,7 @@ BEGIN
       ON s.le_id = d.le_id
      AND s.emp_id = d.emp_id
      AND s.work_date = d.work_date
-    WHERE (COALESCE(s.shift_hours, 0::numeric) + d.ot_hours) > v_daily_cap
+    WHERE (COALESCE(s.shift_minutes, 0::numeric) + (d.ot_hours * 60::numeric)) > v_daily_cap_minutes
   ),
   emp_totals AS (
     SELECT
