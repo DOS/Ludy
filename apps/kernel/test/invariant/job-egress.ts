@@ -35,9 +35,32 @@ const GUARDS: ReadonlySet<string> = new Set(['guardedFetch', 'guardedRequest', '
 // What @ludy/channel exports that reaches no platform: its constants, its errors and these helpers. Anything else
 // (publishers, connectors, refreshers, logins, checks, send helpers) reaches one: Telegram or Discord when it names
 // them, provider:channel otherwise.
-const CHANNEL_PURE: ReadonlySet<string> = new Set(['capOptions', 'discordChatTargetOf', 'isChannelProvider', 'newOAuthAttempt', 'oauthStateHash', 'postTypeOf', 'sandbox', 'telegramChatTargetOf', 'withCallSignal']);
+const CHANNEL_PURE: ReadonlySet<string> = new Set([
+  'capOptions',
+  'discordChatTargetOf',
+  'isChannelProvider',
+  'isPosPlatform',
+  'isPosProviderId',
+  'mapErrorToTestState',
+  'newOAuthAttempt',
+  'normalizeSapoStoreDomain',
+  'oauthStateHash',
+  'postTypeOf',
+  'sandbox',
+  'telegramChatTargetOf',
+  'validatePosCredentials',
+  'withCallSignal',
+]);
 const channelReach = (name: string): Reach | null =>
-  /^[A-Z][A-Z0-9_]*$/.test(name) || name.endsWith('Error') || CHANNEL_PURE.has(name) ? null : /telegram/i.test(name) ? 'provider:telegram' : /discord/i.test(name) ? 'provider:discord' : 'provider:channel';
+  /^[A-Z][A-Z0-9_]*$/.test(name) || name.endsWith('Error') || CHANNEL_PURE.has(name)
+    ? null
+    : name === 'createPosApiConnector'
+      ? 'provider:marketplace'
+      : /telegram/i.test(name)
+        ? 'provider:telegram'
+        : /discord/i.test(name)
+          ? 'provider:discord'
+          : 'provider:channel';
 const GLOBAL_OBJECTS: ReadonlySet<string> = new Set(['globalThis', 'global', 'window', 'self']);
 // Node's own network modules: a job reaches the network only through the guard or an adapter.
 const NETWORK_MODULES = /^(node:)?(http|https|http2|net|tls|dgram|dns)$|^undici$/;
@@ -162,6 +185,10 @@ export const DEPS_REACH: Readonly<Record<string, readonly Reach[]>> = {
   'channels.einvoiceProviders': ['provider:einvoice'],
   // The marketplace providers of modules/finance (#2519): the offline sandbox reaches no host, and a real adapter binds its API and token calls to its platform's allowlisted hosts through hostBoundFetch. Only the poll job reaches the field.
   'channels.marketplaceProviders': ['provider:marketplace'],
+  // Optional read-only Vietnamese SME POS connector options (KiotViet, Sapo, Haravan; Wave 40-2, Refs #13957):
+  // strictly pinned HTTPS hosts on QUEUES.marketplacePoll, zero writes, optional injected fetchImpl for DB tests.
+  // Classified before the field exists (step 0: the base copy of this suite must know it when #13957 lands).
+  'channels.posConnectorOptions': ['provider:marketplace'],
   // The marketplace stock write-back writers of modules/finance (#7360, Build 14e-1, step 0; Refs #2525): write-only stock adapters separate from the read-only order readers.
   // The offline sandbox reaches no host, and dormant real writers bind strictly to their platform's allowlisted hosts via hostBoundFetch (zero redirects). Only the stock push job reaches the field.
   // Classified before the field exists (step 0, as for channels.misaAmis and channels.shippingCarriers: the base copy of this suite must know it when the field lands).
