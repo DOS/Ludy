@@ -32678,7 +32678,7 @@ export const en = {
         works: 'Connection works',
         wrong_credentials: 'Invalid credentials',
         rate_limited: 'Rate limited by POS API',
-        request_rejected: 'POS API rejected the request (4xx)',
+        request_rejected: 'POS rejected this request',
         unreachable: 'Could not reach POS host',
         invalid_response: 'Unexpected POS API response',
       },

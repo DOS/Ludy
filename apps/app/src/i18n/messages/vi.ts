@@ -32707,7 +32707,7 @@ export const vi = {
         works: 'Kết nối hoạt động bình thường',
         wrong_credentials: 'Sai thông tin xác thực',
         rate_limited: 'Đang bị giới hạn tốc độ gọi API',
-        request_rejected: 'Máy chủ POS từ chối yêu cầu (4xx)',
+        request_rejected: 'POS từ chối yêu cầu này',
         unreachable: 'Không thể kết nối tới POS',
         invalid_response: 'Phản hồi từ POS không hợp lệ',
       },
