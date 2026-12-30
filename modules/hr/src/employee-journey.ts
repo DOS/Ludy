@@ -390,7 +390,8 @@ export const journeyCreateFromTemplate = defineCommand({
       .where('journey_kind', '=', input.journeyKind)
       .execute();
     const existingPersistedAnchor = pickPersistedAnchorDate(existingRows);
-    const persistedAnchor = existingPersistedAnchor ?? input.anchorDate ?? null;
+    const customAnchorDate = input.anchorDate ?? null;
+    const persistedAnchor = existingPersistedAnchor ?? customAnchorDate;
     const anchorDate =
       persistedAnchor ??
       (await resolveDefaultAnchorDate(ctx, emp, input.journeyKind, todayIso));
@@ -400,11 +401,11 @@ export const journeyCreateFromTemplate = defineCommand({
     if (toInsert.length > 0 && existingRows.length + toInsert.length > JOURNEY_READ_LIMIT) {
       throw journeyLimitReached();
     }
-    if (existingPersistedAnchor === null && input.anchorDate !== undefined && existingRows.length > 0) {
+    if (existingPersistedAnchor === null && customAnchorDate !== null && existingRows.length > 0) {
       // Backfill NULL-anchored existing rows so deleting newly inserted items cannot drop the custom anchorDate.
       await ctx.trx
         .updateTable('ludy_hr.employee_journey_item')
-        .set({ anchor_date: input.anchorDate, updated_at: ctx.now })
+        .set({ anchor_date: customAnchorDate, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
         .where('legal_entity_id', '=', emp.legal_entity_id)
         .where('employee_id', '=', emp.id)
@@ -418,7 +419,7 @@ export const journeyCreateFromTemplate = defineCommand({
         if (row.status !== 'pending' || row.due_on !== null || row.template_key === null) return [];
         const entry = HR_JOURNEY_CATALOG_BY_KEY.get(row.template_key);
         if (!entry || entry.journeyKind !== input.journeyKind) return [];
-        return [{ key: entry.templateKey, dueOn: addIsoDays(input.anchorDate!, entry.offsetDays) }];
+        return [{ key: entry.templateKey, dueOn: addIsoDays(customAnchorDate, entry.offsetDays) }];
       });
       if (pendingTemplateBackfills.length > 0) {
         const dueCase = sql<string>`CASE template_key ${sql.join(

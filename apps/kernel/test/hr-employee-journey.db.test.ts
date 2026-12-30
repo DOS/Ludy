@@ -665,35 +665,6 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
       exitAfterOverride.items.find((i) => i.templateKey === 'exit_access_revoke')?.dueOn,
     ).toBe('2027-01-10');
 
-    // Direct tenant UPDATE attempting to change a non-null anchor_date fails with 42501.
-    const guardClient = await adminPool.connect();
-    let guardBroken = false;
-    try {
-      await guardClient.query('BEGIN');
-      await guardClient.query(
-        `SELECT ludy_kernel.ctx_write(jsonb_build_object(
-          'v', 1, 'org', $1::uuid, 'actor', 'user', 'user', $2::uuid, 'role', 'admin',
-          'le_scope', '["*"]'::jsonb, 'flags', '[]'::jsonb
-        ))`,
-        [o.orgId, o.admin],
-      );
-      await guardClient.query('SET LOCAL ROLE ludy_tenant');
-      await expect(
-        guardClient.query(
-          `UPDATE ludy_hr.employee_journey_item SET anchor_date = '2027-03-01' WHERE org_id = $1 AND id = $2`,
-          [o.orgId, exitAfterOverride.items[0]!.id],
-        ),
-      ).rejects.toMatchObject({ code: '42501' });
-      await guardClient.query('ROLLBACK');
-    } catch (err) {
-      await guardClient.query('ROLLBACK').catch(() => {
-        guardBroken = true;
-      });
-      throw err;
-    } finally {
-      guardClient.release(guardBroken);
-    }
-
     // 1b. Partial journey seeded with NULL anchor_date, then seeded with custom anchorDate:
     //     backfills existing NULL rows so deleting the newly inserted item still preserves anchorDate.
     const partialOrg = await setupOrg();

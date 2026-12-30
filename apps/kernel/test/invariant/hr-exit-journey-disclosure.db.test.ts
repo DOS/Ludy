@@ -393,4 +393,76 @@ describe.skipIf(!ADMIN)('HR exit journey ended_on RLS disclosure invariants (#13
       });
     }
   });
+
+  it('enforces write-once immutability on non-null anchor_date via employee_journey_item_write_guard (#13749)', async () => {
+    const o = await setupOrg('anchor-guard');
+
+    // Seed exit journey with custom anchorDate (non-null anchor_date).
+    await o.exec<HrJourneyCreateFromTemplateResult>(
+      o.admin,
+      'hr.journey.create_from_template',
+      { employeeId: o.employeeId, journeyKind: 'exit', anchorDate: '2027-01-10', language: 'en' },
+    );
+    const exitList = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+    });
+    const anchoredItemId = exitList.items[0]!.id;
+
+    // Seed onboarding journey without custom anchorDate (anchor_date IS NULL).
+    await o.exec<HrJourneyCreateFromTemplateResult>(
+      o.admin,
+      'hr.journey.create_from_template',
+      { employeeId: o.employeeId, journeyKind: 'onboarding', language: 'vi' },
+    );
+    const onbList = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'onboarding',
+    });
+    const unanchoredItemId = onbList.items[0]!.id;
+
+    // Direct ludy_tenant UPDATE changing or clearing a non-null anchor_date is rejected with 42501.
+    await withTenantContext(o.orgId, o.admin, 'admin', async (client) => {
+      await expect(
+        client.query(
+          `UPDATE ${ids.schema('hr')}.employee_journey_item
+              SET anchor_date = '2027-03-01'
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, anchoredItemId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+    await withTenantContext(o.orgId, o.admin, 'admin', async (client) => {
+      await expect(
+        client.query(
+          `UPDATE ${ids.schema('hr')}.employee_journey_item
+              SET anchor_date = NULL
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, anchoredItemId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+
+    // Write-once NULL -> custom date backfill is allowed, then locked against further changes.
+    await withTenantContext(o.orgId, o.admin, 'admin', async (client) => {
+      const updated = await client.query<{ anchor_date: string }>(
+        `UPDATE ${ids.schema('hr')}.employee_journey_item
+            SET anchor_date = '2026-12-15'
+          WHERE org_id = $1 AND id = $2
+          RETURNING anchor_date::text AS anchor_date`,
+        [o.orgId, unanchoredItemId],
+      );
+      expect(updated.rows[0]?.anchor_date).toBe('2026-12-15');
+    });
+    await withTenantContext(o.orgId, o.admin, 'admin', async (client) => {
+      await expect(
+        client.query(
+          `UPDATE ${ids.schema('hr')}.employee_journey_item
+              SET anchor_date = '2026-12-20'
+            WHERE org_id = $1 AND id = $2`,
+          [o.orgId, unanchoredItemId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    });
+  });
 });
