@@ -169,6 +169,7 @@ export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
   'weekly_hr_operations_pulse',
   'weekly_sign_ops_pulse',
   'weekly_tax_calendar_readiness',
+  'monthly_finance_close_check',
 ] as const;
 export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
 
@@ -289,6 +290,20 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     scheduleCron: '0 8 * * 1',
     coworkerPlan: [
       { stepKey: 'ly_tax_calendar', coworkerKey: 'finance', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'monthly_finance_close_check',
+    persistedStarterKind: 'custom',
+    name: 'Kiểm tra trạng thái chốt sổ đầu tháng',
+    description:
+      'Vy phối hợp Ly rà soát nhanh 5 nhóm chốt sổ lõi của tháng trước (đề xuất chờ duyệt, sao kê chưa hạch toán, khóa kho, tờ khai GTGT và khóa kỳ) vào sáng mùng 1 hàng tháng. Không tự ghi sổ hay khóa kỳ.',
+    instruction:
+      'Kiểm tra trạng thái chốt sổ tháng trước (đề xuất tài chính chờ duyệt, dòng sao kê chưa hạch toán, khóa kho, tờ khai GTGT và khóa kỳ). Chỉ nêu tóm tắt kiểm tra nhanh 5 nhóm lõi và nhắc mở màn hình Chốt sổ cuối tháng để rà soát đủ.',
+    scheduleKind: 'monthly',
+    scheduleCron: '0 8 1 * *',
+    coworkerPlan: [
+      { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
     ],
   },
 ]);
