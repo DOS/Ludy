@@ -1155,9 +1155,13 @@ function buildPayrollVarianceReviewPack(
   //   employee names, and department names. Emit only D1..Dn / E1..En aliases and closed enums.
   const hasBaseline = core.baselineRun !== null;
   // A freshly opened draft run with zero pay/adjustment lines would otherwise flag every
-  // baseline employee as a leaver (-100% net delta). Degrade cleanly to empty state.
+  // baseline employee as a leaver (-100% net delta). Preserve hasRun/runStatus with empty deltas.
   if (core.headcount.current === 0) {
-    return buildEmptyPayrollVarianceReviewPack(month);
+    return {
+      ...buildEmptyPayrollVarianceReviewPack(month),
+      hasRun: true,
+      runStatus: core.targetRun.status,
+    };
   }
   const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const hasAnyMoneyDelta = (row: PayrollVarianceCoreResult['allRows'][number]): boolean =>
@@ -1651,6 +1655,12 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
         return {
           summaryVi: `Biến động lương ${pack.month}: chưa có bảng lương cho tháng này.`,
           summaryEn: `Payroll variance ${pack.month}: no payroll run for this month.`,
+        };
+      }
+      if (pack.headcount.current === 0) {
+        return {
+          summaryVi: `Biến động lương ${pack.month}: bảng lương chưa có dòng nhân sự nào.`,
+          summaryEn: `Payroll variance ${pack.month}: payroll run has no employee lines yet.`,
         };
       }
       if (!pack.hasBaseline) {

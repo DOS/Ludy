@@ -79,7 +79,7 @@ const PAYROLL_CLOSE_EXPLICIT_RE =
   /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
 const PAYROLL_VARIANCE_RE =
   /(?:(?:bien dong|so sanh|chenh lech|tang giam)\s+(?:bang\s+)?luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+(?:payroll|variance)|compare\s+payroll)/;
-const RELATIVE_MONTH_RE = /(?:\bthang\s+truoc\b|\bthang\s+nay\b|\blast\s+month\b|\bthis\s+month\b)/;
+const RELATIVE_MONTH_RE = /(?:\bthang\s+truoc\b|\blast\s+month\b)/;
 const VARIANCE_COMPARISON_CLAUSE_RE =
   /\s*(?:so\s+voi|doi\s+chieu\s+voi|(?<!doi\s)\bvoi|vs\.?|versus|compared\s+(?:to|with)|against)\s+(?:(?:thang\s*)?(?:19|20)\d{2}-(?:0[1-9]|1[0-2])\b|(?:thang\s*)?(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}\b|thang\s*(?:1[0-2]|0?[1-9])(?!\d)(?:\s*(?:\/|-|nam)\s*(?:19|20)\d{2})?|thang\s+truoc\b|thang\s+nay\b|last\s+month\b|this\s+month\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+(?:19|20)\d{2})?)/gi;
 const PROBATION_CONTRACT_RE =
@@ -267,7 +267,12 @@ function extractMonthFromText(normalizedText: string, originalSanitized: string,
   return null;
 }
 
-function extractLatestMonthFromText(normalizedText: string, originalSanitized: string, todayIso: string): string | null {
+function extractLatestMonthFromText(
+  normalizedText: string,
+  originalSanitized: string,
+  todayIso: string,
+  allowBareMayNearConnector = false,
+): string | null {
   const curYm = todayIso.slice(0, 7);
   const found = new Set<string>();
   if (/(?:\bthang\s+truoc\b|\blast\s+month\b)/.test(normalizedText)) {
@@ -298,6 +303,13 @@ function extractLatestMonthFromText(normalizedText: string, originalSanitized: s
   }
   for (const m of originalSanitized.matchAll(/\bmay\s+((?:19|20)\d{2})\b/gi)) {
     found.add(resolveRelativeMonth(5, m[1] ? Number(m[1]) : null, todayIso));
+  }
+  if (allowBareMayNearConnector) {
+    for (const _m of originalSanitized.matchAll(
+      /\bmay\b(?=\s+(?:vs\.?|versus|compared\s+(?:to|with)|against)\b)|(?:vs\.?|versus|compared\s+(?:to|with)|against)\s+may\b/gi,
+    )) {
+      found.add(resolveRelativeMonth(5, null, todayIso));
+    }
   }
   if (found.size === 0) return null;
   return [...found].sort().at(-1) ?? null;
@@ -354,7 +366,7 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
     // Only use full-text latest month when a target month exists outside the comparison clause
     // AND the comparison clause names an explicit month (not a relative month like "last month",
     // which resolves against today rather than the target month).
-    const stripped = extractLatestMonthFromText(monthNormText, monthOrigText, todayIso);
+    const stripped = extractLatestMonthFromText(monthNormText, monthOrigText, todayIso, true);
     const clauses = text.match(VARIANCE_COMPARISON_CLAUSE_RE) ?? [];
     const hasRelativeComparison = clauses.some((c) => RELATIVE_MONTH_RE.test(c));
     extractedMonth =
@@ -362,7 +374,7 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
         ? null
         : hasRelativeComparison
           ? stripped
-          : extractLatestMonthFromText(text, sanitized, todayIso);
+          : extractLatestMonthFromText(text, sanitized, todayIso, true);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso);
   }
@@ -517,8 +529,8 @@ export function deterministicHrVyOpsPlanFallback(
       horizonDays: 30,
       journeyFilter: 'all',
       rationale: isEn
-        ? `Prepare anonymized month-over-month payroll variance deltas by department for ${month}; no individual salaries leave Ludy and nothing is approved.`
-        : `Tổng hợp biến động lương theo phòng ban tháng ${month} với bí danh ẩn danh; không gửi lương cá nhân cho AI và không tự duyệt.`,
+        ? `Prepare anonymized payroll variance deltas for ${month} vs nearest prior period; no individual salaries leave Ludy and nothing is approved.`
+        : `Tổng hợp biến động lương tháng ${month} so với kỳ gần nhất trước đó với bí danh ẩn danh; không gửi lương cá nhân cho AI và không tự duyệt.`,
     };
   }
 

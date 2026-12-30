@@ -222,9 +222,9 @@ function PayrollVarianceBadges({ pack }: { pack: HrVyOpsPayrollVarianceReviewPac
                 : ''}
             </Badge>
           ))}
-          {pack.movers.length > 12 ? (
+          {pack.totalMoverCount > 12 ? (
             <Badge variant="outline" className="tabular-nums">
-              +{String(pack.movers.length - 12)}
+              +{String(pack.totalMoverCount - 12)}
             </Badge>
           ) : null}
         </>
