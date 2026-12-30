@@ -123,6 +123,8 @@ export interface WebmailSyncBatchResult {
   deletedProviderUids?: Array<{ providerFolderId: string; uid: number }>;
   flagUpdates: WebmailFlagUpdate[];
   folderSyncState?: WebmailFolderSyncState[];
+  /** Per-folder Outlook delta link updates (`providerFolderId` -> URL, or `null` to clear). */
+  folderDeltaLinks?: Record<string, string | null>;
   nextCursor: string | null;
 }
 

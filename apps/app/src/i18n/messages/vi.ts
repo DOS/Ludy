@@ -63720,6 +63720,7 @@ export const vi = {
       sync: {
         apply: 'Áp dụng lô đồng bộ hộp thư trong Mail (hệ thống)',
         imap_state: 'Đọc trạng thái đồng bộ IMAP của hộp thư (hệ thống)',
+        outlook_state: 'Đọc trạng thái đồng bộ Outlook của hộp thư (hệ thống)',
       },
       ai: {
         check_status: 'Kiểm tra công tắc dừng AI của Mail (hệ thống)',

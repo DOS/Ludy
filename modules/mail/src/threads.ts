@@ -571,7 +571,17 @@ export const mailFolderList = defineQuery({
     await requireMailboxAccess(ctx, input.mailboxId, 'read');
     const rows = await ctx.trx
       .selectFrom('ludy_mail.folder')
-      .selectAll()
+      .select([
+        'id',
+        'mailbox_id',
+        'kind',
+        'name',
+        'provider_folder_id',
+        'unread_count',
+        'sort_order',
+        'created_at',
+        'updated_at',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .orderBy('sort_order', 'asc')
