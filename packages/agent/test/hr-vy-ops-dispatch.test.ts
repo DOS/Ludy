@@ -155,6 +155,29 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(overridden.ai).toBe('failed');
     expect(overridden.fallback).toBe(true);
     expect(overridden.plan.kind).toBe('payroll_close_readiness_pack');
+
+    // Model returning kind: null must NOT discard a valid single deterministic match.
+    const dropped = await withAiScope({ orgId: 'org-test', meter }, () =>
+      planHrVyOpsDispatch(
+        {
+          generator: async () => ({
+            output: {
+              kind: null,
+              month: null,
+              horizonDays: null,
+              journeyFilter: null,
+              rationale: 'Khong chac chan.',
+            },
+            usage: { inputTokens: 30, outputTokens: 10 },
+          }),
+        },
+        FACTS,
+      ),
+    );
+    expect(dropped.ai).toBe('failed');
+    expect(dropped.fallback).toBe(true);
+    expect(dropped.tainted).toBe(false);
+    expect(dropped.plan.kind).toBe('payroll_close_readiness_pack');
   });
 
   it('rethrows AiMeterMissingError instead of masking wiring faults as fallback', async () => {

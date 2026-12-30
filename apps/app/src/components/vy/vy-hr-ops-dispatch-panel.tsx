@@ -2,7 +2,7 @@
 // Wave 40-4 Vy -> HR PDPL-safe operational dispatch surface inside Vy Workspace v2 (#13968).
 // Hard DESIGN.md 1.1 rule: Vy (gm) is the sole conversational interface. Zero "Hoi Ly" buttons
 // and zero separate HR chat drawer. Strictly gated to owner/admin in the UI and server-side.
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -43,6 +43,7 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
   const [taskText, setTaskText] = useState('');
   const [stageTasks, setStageTasks] = useState(false);
   const [lastResult, setLastResult] = useState<HrVyOpsDispatchResult | null>(null);
+  const pendingKeyRef = useRef<{ sig: string; key: string } | null>(null);
 
   const readiness = useQuery({
     ...orpc.hr.vyOps.readiness.queryOptions({ input: {} }),
@@ -53,6 +54,7 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
   const dispatchMutation = useMutation(
     orpc.hr.vyOps.dispatch.mutationOptions({
       onSuccess: (data) => {
+        pendingKeyRef.current = null;
         setLastResult(data);
       },
     }),
@@ -64,12 +66,19 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
     readiness.isError || (readiness.data !== undefined && !readiness.data.appEnabled);
 
   const handleRunSelected = () => {
+    const sig = `${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
+    const idempotencyKey =
+      pendingKeyRef.current?.sig === sig
+        ? pendingKeyRef.current.key
+        : `hr-vy-${crypto.randomUUID()}`;
+    pendingKeyRef.current = { sig, key: idempotencyKey };
     dispatchMutation.mutate({
       kind: selectedKind,
       stageTasks,
       language,
       horizonDays: 30,
       journeyFilter: 'all',
+      idempotencyKey,
     });
   };
 

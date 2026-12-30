@@ -585,15 +585,10 @@ export async function planHrVyOpsDispatch(
       };
     }
     if (checked.kind === 'none') {
+      // Deterministic rules matched exactly one topic; never let the model discard a valid dispatch.
       return {
-        ai: 'used',
-        plan: {
-          kind: null,
-          month: null,
-          horizonDays: 30,
-          journeyFilter: 'all',
-          rationale: fallback.rationale,
-        },
+        ai: 'failed',
+        plan: fallback,
         fallback: true,
         tainted: false,
       };

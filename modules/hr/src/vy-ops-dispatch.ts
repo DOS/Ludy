@@ -47,6 +47,7 @@ import {
   analyzeContractRenewalHistory,
   deriveFixedTermEndDateIso,
   diffCalendarDays,
+  evaluateArt20OverdueConversion,
   parseIsoCalendarDate,
 } from '@ludy/l10n-vn';
 import {
@@ -58,6 +59,7 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
+import { isProbationReviewStillActive } from './contract-renewal.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
@@ -296,18 +298,29 @@ async function buildProbationContractPack(
     .innerJoin('ludy_hr.payroll_employee as e', (j) =>
       j.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.employee_id'),
     )
-    .select(['a.employee_id', 'a.effective_on'])
+    .select(['a.employee_id', 'a.employment_id', 'a.addendum_number', 'a.status', 'a.effective_on'])
     .where('a.org_id', '=', ctx.orgId)
     .where('e.org_id', '=', ctx.orgId)
     .where('e.status', '=', 'active')
     .where('e.erased_at', 'is', null)
-    .where('a.status', '=', 'draft')
+    .where('a.status', 'in', ['draft', 'issued'])
     .where(legalEntityScopeSql('a.legal_entity_id'))
     .where(legalEntityScopeSql('e.legal_entity_id'))
     .$if(legalEntityId !== null, (q) =>
       q.where('a.legal_entity_id', '=', legalEntityId!).where('e.legal_entity_id', '=', legalEntityId!),
     )
     .execute();
+
+  const art20ExceptionEmploymentIds = new Set<string>();
+  const draftAddendumRows: Array<{ employee_id: string; effective_on: Date | string }> = [];
+  for (const add of addendumRows) {
+    if (add.employment_id && add.addendum_number.toUpperCase().startsWith('ART20-')) {
+      art20ExceptionEmploymentIds.add(add.employment_id);
+    }
+    if (add.status === 'draft') {
+      draftAddendumRows.push(add);
+    }
+  }
 
   const toIsoDate = (v: Date | string | null | undefined): string | null => {
     if (v === null || v === undefined) return null;
@@ -342,6 +355,7 @@ async function buildProbationContractPack(
   const rawAlerts: RawAlert[] = [];
   let probationDay30Count = 0;
   let probationEndWarningCount = 0;
+  let probationEndingCount = 0;
   let probationOverdueCount = 0;
   let contractExpiredCount = 0;
   let contractExpiringCount = 0;
@@ -353,33 +367,25 @@ async function buildProbationContractPack(
     const latestTerm = empTerms[empTerms.length - 1];
     if (!latestTerm) continue;
     const latestEff = toIsoDate(latestTerm.effective_from)!;
-    const latestReview = latestReviewByEmp.get(employeeId) ?? null;
+    const rawLatestReview = latestReviewByEmp.get(employeeId) ?? null;
+    const termsCreatedAsc = empTerms.map((t) => ({
+      effectiveFrom: toIsoDate(t.effective_from)!,
+      probationEndOn: toIsoDate(t.probation_end_on),
+      createdAt: t.created_at instanceof Date ? t.created_at.toISOString() : String(t.created_at),
+    }));
+    const activeReview =
+      rawLatestReview !== null && isProbationReviewStillActive(rawLatestReview, termsCreatedAsc)
+        ? rawLatestReview
+        : null;
 
-    // 1. Probation alert logic matching modules/hr/src/probation.ts canonical rules.
+    // 1. Probation alert logic matching modules/hr/src/probation.ts canonical rules (ending takes priority over day-30).
     const rawProbEnd = toIsoDate(latestTerm.probation_end_on);
     let effectiveProbEnd = rawProbEnd;
-    if (rawProbEnd !== null && latestReview !== null) {
-      const reviewAnchor =
-        toIsoDate(latestReview.extended_until) ??
-        toIsoDate(latestReview.probation_end_on) ??
-        toIsoDate(latestReview.period_end);
-      const revStart = toIsoDate(latestReview.period_start);
-      const revDecided = latestReview.decided_at ? new Date(latestReview.decided_at).getTime() : null;
-      const convertedAfter = empTerms.some((t) => {
-        if (toIsoDate(t.probation_end_on) !== null) return false;
-        const tEff = toIsoDate(t.effective_from)!;
-        const tCreated = t.created_at ? new Date(t.created_at).getTime() : 0;
-        return (
-          (reviewAnchor !== null && tEff > reviewAnchor) ||
-          (revDecided !== null && revStart !== null && tCreated > revDecided && tEff > revStart)
-        );
-      });
-      if (!convertedAfter) {
-        if (latestReview.decision === 'pass' || latestReview.decision === 'terminate') {
-          effectiveProbEnd = null;
-        } else if (latestReview.decision === 'extend') {
-          effectiveProbEnd = toIsoDate(latestReview.extended_until) ?? rawProbEnd;
-        }
+    if (rawProbEnd !== null && activeReview !== null) {
+      if (activeReview.decision === 'pass' || activeReview.decision === 'terminate') {
+        effectiveProbEnd = null;
+      } else if (activeReview.decision === 'extend') {
+        effectiveProbEnd = toIsoDate(activeReview.extended_until) ?? rawProbEnd;
       }
     }
 
@@ -402,7 +408,10 @@ async function buildProbationContractPack(
         } else if (daysToEnd <= 7 && daysToEnd <= horizonDays) {
           probationEndWarningCount += 1;
           rawAlerts.push({ employeeId, kind: 'probation_end_7d_warning', daysUntil: daysToEnd, mustConvert: false });
-        } else if (!latestReview && spanDays > 35) {
+        } else if (daysToEnd <= horizonDays) {
+          probationEndingCount += 1;
+          rawAlerts.push({ employeeId, kind: 'probation_ending', daysUntil: daysToEnd, mustConvert: false });
+        } else if (!activeReview && spanDays > 35) {
           const day30Date = addCalendarDaysIso(latestEff, 30);
           const day30Cal = day30Date ? parseIsoCalendarDate(day30Date) : null;
           if (day30Date && day30Cal && day30Date >= day30WindowStart && day30Date <= horizonEnd) {
@@ -413,16 +422,15 @@ async function buildProbationContractPack(
               daysUntil: diffCalendarDays(todayCal, day30Cal),
               mustConvert: false,
             });
-          } else if (daysToEnd <= horizonDays) {
-            rawAlerts.push({ employeeId, kind: 'probation_ending', daysUntil: daysToEnd, mustConvert: false });
           }
-        } else if (daysToEnd <= horizonDays) {
-          rawAlerts.push({ employeeId, kind: 'probation_ending', daysUntil: daysToEnd, mustConvert: false });
         }
       }
     }
 
-    // 2. Contract expiry & Art. 20 check using canonical analyzeContractRenewalHistory.
+    // 2. Skip contract renewal/Art. 20 alerts when employee is already marked for termination.
+    if (activeReview?.decision === 'terminate') continue;
+
+    // 3. Contract expiry & Art. 20 check using canonical analyzeContractRenewalHistory + evaluateArt20OverdueConversion.
     const art20 = analyzeContractRenewalHistory(
       empTerms.map((t) => ({
         effectiveFrom: toIsoDate(t.effective_from)!,
@@ -447,7 +455,7 @@ async function buildProbationContractPack(
         explicitEnd ??
         (latestTerm.contract_type === 'fixed_term' && latestTerm.term_months !== null
           ? deriveFixedTermEndDateIso(latestEff, latestTerm.term_months)
-          : null);
+          : art20.activeFixedTermEndOn);
       if (contractEndOn !== null) {
         const cEndCal = parseIsoCalendarDate(contractEndOn);
         if (cEndCal !== null) {
@@ -466,7 +474,13 @@ async function buildProbationContractPack(
           if (renewedFuture) continue;
           const daysDelta = diffCalendarDays(todayCal, cEndCal);
           if (daysDelta <= horizonDays) {
-            const mustConvert = art20.mustConvertToIndefinite;
+            const art20Eval = evaluateArt20OverdueConversion({
+              contractEndOn,
+              asOf,
+              consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
+            });
+            const hasArt20Exception = art20ExceptionEmploymentIds.has(latestTerm.id);
+            const mustConvert = !hasArt20Exception && art20Eval.mustConvertToIndefinite;
             if (mustConvert) mustConvertEmployees.add(employeeId);
             if (daysDelta < 0) {
               contractExpiredCount += 1;
@@ -481,7 +495,7 @@ async function buildProbationContractPack(
     }
   }
 
-  for (const add of addendumRows) {
+  for (const add of draftAddendumRows) {
     addendumPendingCount += 1;
     const eff = toIsoDate(add.effective_on);
     const effCal = eff ? parseIsoCalendarDate(eff) : null;
@@ -519,6 +533,7 @@ async function buildProbationContractPack(
     counts: {
       probationDay30Count,
       probationEndWarningCount,
+      probationEndingCount,
       probationOverdueCount,
       contractExpiredCount,
       contractExpiringCount,
@@ -717,15 +732,19 @@ async function buildAttendanceTriagePack(
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
-      // Avoid double-counting refused_lines / rules_commentary already included in obstacles[].
+      // Avoid double-counting refused_lines/rules_commentary (already in flaggedCount/blockingRulesCount)
+      // and unsynced_commissions/scheduled_pay_changes_due (already in unsyncedSources).
       const uncountedObstacles = pack.obstacles.filter(
-        (o) => o !== 'refused_lines' && o !== 'rules_commentary',
+        (o) =>
+          o !== 'refused_lines' &&
+          o !== 'rules_commentary' &&
+          o !== 'unsynced_commissions' &&
+          o !== 'scheduled_pay_changes_due',
       ).length;
       const blockers =
         uncountedObstacles +
         pack.onboardingBlockersCount +
         pack.variance.flaggedCount +
-        pack.variance.refusedCount +
         pack.variance.blockingRulesCount +
         pack.unsyncedSources.leavePending +
         pack.unsyncedSources.overtimePending +
@@ -745,7 +764,10 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
     }
     case 'probation_contract_renewal_pack': {
       const tasks: HrVyOpsDraftTaskSpec[] = [];
-      const probCount = pack.counts.probationOverdueCount + pack.counts.probationEndWarningCount;
+      const probCount =
+        pack.counts.probationOverdueCount +
+        pack.counts.probationEndWarningCount +
+        pack.counts.probationEndingCount;
       if (probCount > 0) {
         tasks.push({
           key: 'probation.review_due',
@@ -802,11 +824,13 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
         summaryVi: `Chốt lương ${pack.month}: trạng thái ${pack.runState}, ${pack.onboardingBlockersCount} thiếu hồ sơ, ${pack.variance.flaggedCount} dòng cảnh báo, ${pack.variance.blockingRulesCount} lỗi chặn, ${pack.unsyncedSources.leavePending} đơn phép và ${pack.unsyncedSources.overtimePending} đơn tăng ca chờ đồng bộ.`,
         summaryEn: `Payroll close ${pack.month}: state ${pack.runState}, ${pack.onboardingBlockersCount} onboarding blockers, ${pack.variance.flaggedCount} flagged lines, ${pack.variance.blockingRulesCount} blocking rules, ${pack.unsyncedSources.leavePending} pending leave and ${pack.unsyncedSources.overtimePending} pending OT.`,
       };
-    case 'probation_contract_renewal_pack':
+    case 'probation_contract_renewal_pack': {
+      const probSoon = pack.counts.probationEndWarningCount + pack.counts.probationEndingCount;
       return {
-        summaryVi: `Thử việc & HĐ (${pack.horizonDays} ngày): ${pack.counts.probationOverdueCount} thử việc quá hạn, ${pack.counts.probationEndWarningCount} sắp hết hạn, ${pack.counts.contractExpiredCount} HĐ hết hạn, ${pack.counts.contractExpiringCount} sắp hết hạn, ${pack.counts.art20MustConvertCount} trường hợp cần rà soát chuyển KXDTH (Điều 20).`,
-        summaryEn: `Probation & contracts (${pack.horizonDays}d): ${pack.counts.probationOverdueCount} overdue probation, ${pack.counts.probationEndWarningCount} ending soon, ${pack.counts.contractExpiredCount} expired contracts, ${pack.counts.contractExpiringCount} expiring, ${pack.counts.art20MustConvertCount} Art. 20 conversion reviews.`,
+        summaryVi: `Thử việc & HĐ (${pack.horizonDays} ngày): ${pack.counts.probationOverdueCount} thử việc quá hạn, ${probSoon} sắp hết hạn, ${pack.counts.contractExpiredCount} HĐ hết hạn, ${pack.counts.contractExpiringCount} sắp hết hạn, ${pack.counts.art20MustConvertCount} trường hợp cần rà soát chuyển KXDTH (Điều 20).`,
+        summaryEn: `Probation & contracts (${pack.horizonDays}d): ${pack.counts.probationOverdueCount} overdue probation, ${probSoon} ending soon, ${pack.counts.contractExpiredCount} expired contracts, ${pack.counts.contractExpiringCount} expiring, ${pack.counts.art20MustConvertCount} Art. 20 conversion reviews.`,
       };
+    }
     case 'onboarding_offboarding_gaps_pack':
       return {
         summaryVi: `Hành trình nhân sự (chỉ mục không nhạy cảm và nghỉ việc đã công bố): ${pack.counts.totalPending} bước chưa xong (${pack.counts.totalOverdue} quá hạn); nhận việc ${pack.counts.onboardingPending}, nghỉ việc ${pack.counts.exitPending}.`,

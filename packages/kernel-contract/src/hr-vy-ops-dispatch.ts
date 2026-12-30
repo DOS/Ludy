@@ -147,6 +147,7 @@ export const zHrVyOpsProbationContractPack = z.strictObject({
   counts: z.strictObject({
     probationDay30Count: z.number().int().nonnegative(),
     probationEndWarningCount: z.number().int().nonnegative(),
+    probationEndingCount: z.number().int().nonnegative(),
     probationOverdueCount: z.number().int().nonnegative(),
     contractExpiredCount: z.number().int().nonnegative(),
     contractExpiringCount: z.number().int().nonnegative(),
