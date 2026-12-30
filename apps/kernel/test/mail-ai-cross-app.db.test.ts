@@ -23,6 +23,7 @@ import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type {
   MailCrossAppCreateTaskResult,
+  MailCrossAppCrmMatchesResult,
   MailCrossAppForwardToChatResult,
   MailCrossAppLinkCrmResult,
   MailMailboxView,
@@ -478,6 +479,95 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(detail.thread.aiSummary).toContain('Doi tac gui hoa don');
     expect(detail.thread.aiCategory).toBe('customer');
     expect(detail.thread.aiTainted).toBe(true);
+  });
+
+  it("offers the company's open deals when its employee writes, reads Reply-To and follows merged contacts (#13958)", async () => {
+    const createParty = async (input: Record<string, unknown>) =>
+      (await api.execute<{ partyId: string }>('kernel.party.create', input, { actor: asOwner(), orgId })).partyId;
+    const createDeal = async (partyId: string, title: string) =>
+      (await api.execute<{ id: string }>('crm.deal.create', { partyId, title, amount: '1000000', expectedClose: null }, { actor: asOwner(), orgId })).id;
+
+    const company = await createParty({ kind: 'organization', name: 'An Phat JSC' });
+    const employee = await createParty({ kind: 'person', name: 'Chi Hoa', email: 'Hoa@anphat.test' });
+    const colleague = await createParty({ kind: 'person', name: 'Anh Binh', email: 'binh@anphat.test' });
+    const formCustomer = await createParty({ kind: 'person', name: 'Khach Web', email: 'web@customer.test' });
+    const kept = await createParty({ kind: 'person', name: 'Lan Moi', email: 'lan@new.test' });
+    const duplicate = await createParty({ kind: 'person', name: 'Lan Cu', email: 'lan@old.test' });
+    const erased = await createParty({ kind: 'person', name: 'Da Xoa', email: 'erased@anphat.test' });
+    const companyDeal = await createDeal(company, 'Hop dong An Phat');
+    const keptDeal = await createDeal(kept, 'Don hang moi');
+    const duplicateDeal = await createDeal(duplicate, 'Don hang cu');
+    await withAdmin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.party SET company_id = $2 WHERE org_id = $1 AND id = ANY($3::uuid[])`, [
+        orgId,
+        company,
+        [employee, colleague],
+      ]);
+      await c.query(`UPDATE ludy_kernel.party SET duplicate_of = $2 WHERE org_id = $1 AND id = $3`, [orgId, kept, duplicate]);
+      await c.query(`UPDATE ludy_kernel.party SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`, [orgId, erased]);
+    });
+
+    const message = (key: string, fromAddress: string, extra: Record<string, unknown> = {}) => ({
+      providerMessageId: `flow-crm-${key}`,
+      providerThreadId: `flow-thread-crm-${key}`,
+      providerFolderIds: ['INBOX'],
+      direction: 'inbound' as const,
+      fromAddress,
+      toAddresses: [{ email: 'support@flow.test', name: null }],
+      subject: 'Hoi ve don hang',
+      bodyText: 'Nho ho tro.',
+      sentAt: '2026-12-30T03:00:00.000Z',
+      ...extra,
+    });
+    await workerRuntime.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: sharedBox.id,
+        folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 }],
+        messages: [
+          message('company', 'hoa@anphat.test', {
+            ccAddresses: [
+              { email: 'binh@anphat.test', name: null },
+              { email: 'erased@anphat.test', name: null },
+            ],
+          }),
+          message('form', 'noreply@forms.test', { replyToAddresses: [{ email: 'web@customer.test', name: null }] }),
+          message('merged', 'lan@old.test'),
+        ],
+      },
+      { actor: SYSTEM_SYNC, orgId },
+    );
+    const threadIdOf = (key: string) =>
+      withAdmin(async (c) => {
+        const { rows } = await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.thread WHERE org_id = $1 AND provider_thread_id = $2`,
+          [orgId, `flow-thread-crm-${key}`],
+        );
+        return rows[0]!.id;
+      });
+    const matchesOf = async (key: string) => {
+      const res = await api.query<MailCrossAppCrmMatchesResult>(
+        'mail.cross_app.crm_matches',
+        { threadId: await threadIdOf(key) },
+        { actor: asOwner(), orgId },
+      );
+      return res.matches.map((m) => ({ partyId: m.partyId, deals: m.openDeals.map((d) => d.id) }));
+    };
+
+    expect(await matchesOf('company')).toEqual([
+      { partyId: colleague, deals: [] },
+      { partyId: employee, deals: [] },
+      { partyId: company, deals: [companyDeal] },
+    ]);
+    expect(await matchesOf('form')).toEqual([{ partyId: formCustomer, deals: [] }]);
+    expect(await matchesOf('merged')).toEqual([{ partyId: kept, deals: [keptDeal, duplicateDeal] }]);
+
+    const linked = await api.execute<MailCrossAppLinkCrmResult>(
+      'mail.cross_app.link_crm',
+      { threadId: await threadIdOf('company'), targetKind: 'crm_deal', targetId: companyDeal, logActivity: true },
+      { actor: asOwner(), orgId },
+    );
+    expect(linked).toMatchObject({ dealId: companyDeal, partyId: company, alreadyLinked: false });
   });
 
   it('keeps Reply-To, answers it in the reply Vy drafts, and erases it with the person (#13785)', async () => {

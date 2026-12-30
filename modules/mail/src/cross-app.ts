@@ -153,6 +153,77 @@ function stripControlChars(raw: string, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+const MAX_MATCH_PARTIES = 20;
+const MAX_MATCH_COMPANIES = 10;
+const MAX_MATCH_DEALS = 10;
+
+interface MatchedParty {
+  id: string;
+  name: string;
+  kind: string;
+  email: string;
+  // The kept record first, then the merged duplicates that led to it: a merge leaves deals on the record they were made for.
+  recordIds: string[];
+}
+
+/**
+ * The contacts whose email is in the list, then the companies those people work at (#13958): a deal usually belongs to
+ * the company while the email comes from a person. A merged duplicate stands for the contact that was kept.
+ */
+async function matchParties(
+  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  emails: readonly string[],
+): Promise<MatchedParty[]> {
+  const matched = new Map<string, MatchedParty>();
+  const add = (row: { id: string; name: string; kind: string; email: string | null; record_id: string }): void => {
+    const known = matched.get(row.id);
+    if (!known) {
+      const recordIds = row.record_id === row.id ? [row.id] : [row.id, row.record_id];
+      matched.set(row.id, { id: row.id, name: row.name, kind: row.kind, email: row.email ?? '', recordIds });
+    } else if (!known.recordIds.includes(row.record_id)) {
+      known.recordIds.push(row.record_id);
+    }
+  };
+
+  // The expression is the one of party_email_key_idx.
+  const people = await sql<{
+    id: string;
+    name: string;
+    kind: string;
+    email: string | null;
+    record_id: string;
+    company_id: string | null;
+  }>`
+    SELECT p.id, p.name, p.kind, src.email, src.id AS record_id, p.company_id
+    FROM ludy_kernel.party src
+    JOIN ludy_kernel.party p ON p.org_id = src.org_id AND p.id = COALESCE(src.duplicate_of, src.id)
+    WHERE src.org_id = ${ctx.orgId}::uuid
+      AND src.email IS NOT NULL
+      AND pg_catalog.lower(pg_catalog.btrim(src.email)) = ANY(${emails}::text[])
+      AND src.erased_at IS NULL
+      AND p.erased_at IS NULL
+    ORDER BY p.name, p.id, (src.id = p.id) DESC, src.id
+    LIMIT ${MAX_MATCH_PARTIES}
+  `.execute(ctx.trx);
+  for (const row of people.rows) add(row);
+
+  const companyIds = [...new Set(people.rows.flatMap((row) => (row.company_id ? [row.company_id] : [])))];
+  if (companyIds.length > 0) {
+    const companies = await sql<{ id: string; name: string; kind: string; email: string | null; record_id: string }>`
+      SELECT c.id, c.name, c.kind, c.email, src.id AS record_id
+      FROM ludy_kernel.party src
+      JOIN ludy_kernel.party c ON c.org_id = src.org_id AND c.id = COALESCE(src.duplicate_of, src.id)
+      WHERE src.org_id = ${ctx.orgId}::uuid
+        AND src.id = ANY(${companyIds}::uuid[])
+        AND c.erased_at IS NULL
+      ORDER BY c.name, c.id, src.id
+      LIMIT ${MAX_MATCH_COMPANIES}
+    `.execute(ctx.trx);
+    for (const row of companies.rows) add(row);
+  }
+  return [...matched.values()];
+}
+
 // ============================================================================
 // Queries
 // ============================================================================
@@ -248,7 +319,7 @@ export const mailCrossAppCrmMatches = defineQuery({
 
     const msgRows = await ctx.trx
       .selectFrom('ludy_mail.message')
-      .select(['from_address', 'to_addresses', 'cc_addresses'])
+      .select(['from_address', 'reply_to_addresses', 'to_addresses', 'cc_addresses'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
       .where('thread_id', '=', thread.id)
@@ -262,7 +333,12 @@ export const mailCrossAppCrmMatches = defineQuery({
     for (const m of msgRows) {
       const from = m.from_address.trim().toLowerCase();
       if (from && from !== selfEmail) emails.add(from);
-      for (const addr of [...parseAddressList(m.to_addresses), ...parseAddressList(m.cc_addresses)]) {
+      // A contact form or marketplace sends from a noreply address and puts the customer in Reply-To (#13785).
+      for (const addr of [
+        ...parseAddressList(m.reply_to_addresses),
+        ...parseAddressList(m.to_addresses),
+        ...parseAddressList(m.cc_addresses),
+      ]) {
         const e = addr.email.trim().toLowerCase();
         if (e && e !== selfEmail) emails.add(e);
       }
@@ -273,16 +349,7 @@ export const mailCrossAppCrmMatches = defineQuery({
     const matches: MailCrossAppCrmMatchParty[] = [];
     if (emails.size > 0) {
       const emailList = [...emails].slice(0, 30);
-      const parties = await ctx.trx
-        .selectFrom('ludy_kernel.party')
-        .select(['id', 'name', 'kind', 'email'])
-        .where('org_id', '=', ctx.orgId)
-        .where('duplicate_of', 'is', null)
-        .where('erased_at', 'is', null)
-        .where(sql<boolean>`pg_catalog.lower(email) = ANY(${emailList}::text[])`)
-        .orderBy('name', 'asc')
-        .limit(20)
-        .execute();
+      const parties = await matchParties(ctx, emailList);
 
       const stageNameById = new Map<string, string>();
       if (crmEnabled && parties.length > 0) {
@@ -297,31 +364,31 @@ export const mailCrossAppCrmMatches = defineQuery({
       }
 
       for (const p of parties) {
-        let openDeals: MailCrossAppCrmMatchDeal[] = [];
-        if (crmEnabled) {
+        const openDeals: MailCrossAppCrmMatchDeal[] = [];
+        for (const recordId of crmEnabled ? p.recordIds : []) {
+          if (openDeals.length >= MAX_MATCH_DEALS) break;
           const dealsLookup = await ctx
             .query<Array<{ id: string; title: string; stageId: string; stageKind: string; pipelineName?: string }>>(
               'crm.party.deals',
-              { partyId: p.id },
+              { partyId: recordId },
             )
             .catch(() => ({ status: 'not_installed' as const, module: 'crm' }));
-          if (dealsLookup.status === 'ok') {
-            openDeals = dealsLookup.value
-              .filter((d) => d.stageKind === 'open')
-              .slice(0, 10)
-              .map((d) => ({
-                id: d.id,
-                title: d.title,
-                stageName: stageNameById.get(d.stageId) ?? d.pipelineName ?? '',
-                status: d.stageKind,
-              }));
+          if (dealsLookup.status !== 'ok') continue;
+          for (const d of dealsLookup.value) {
+            if (d.stageKind !== 'open' || openDeals.length >= MAX_MATCH_DEALS) continue;
+            openDeals.push({
+              id: d.id,
+              title: d.title,
+              stageName: stageNameById.get(d.stageId) ?? d.pipelineName ?? '',
+              status: d.stageKind,
+            });
           }
         }
         matches.push({
           partyId: p.id,
           name: p.name,
           kind: p.kind,
-          email: p.email ?? '',
+          email: p.email,
           openDeals,
         });
       }
