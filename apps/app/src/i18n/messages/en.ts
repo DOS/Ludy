@@ -83432,6 +83432,12 @@ export const en = {
           instruction: 'Summarize overdue, 7/14/30-day due, and open FCT tax counts (non-confidential counts only, no auto-filing).',
           scheduleLabel: 'Monday, 08:00',
         },
+        monthly_finance_close_check: {
+          name: 'Monthly finance close status check',
+          description: '{gm} coordinates {finance} to check the 5 core month-close blocker groups on the 1st of each month.',
+          instruction: 'Run a quick 5-group core close check for last month and prompt opening Month Close (never auto-posts or locks).',
+          scheduleLabel: '1st of month, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Queued',

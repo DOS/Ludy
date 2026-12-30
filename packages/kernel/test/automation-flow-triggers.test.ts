@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Ludy Flows outbox trigger normalizers (#13571).
 import { describe, expect, it } from 'vitest';
+import {
+  evaluateFlowConditions,
+  validateConditionFields,
+} from '../src/automation-flow-dsl.ts';
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
 import {
   FLOW_TRIGGER_SPECS,
@@ -775,5 +779,92 @@ describe('Wave 41-1 finance.tax_deadline.approaching trigger & starter template 
     expect(String(steps[1]?.config.description)).toContain('ADR-0036 O3');
     expect(String(steps[1]?.config.description)).toContain('#8257');
     expect(steps.some((s) => /^finance\.(voucher|einvoice|period|vat|tax)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 41-5 voucher_recorded_high_value_review template and decimal safety (#14020)', () => {
+  const VOUCHER_ID = '00000000-0000-4000-8000-000000000501';
+  const JOURNAL_ID = '00000000-0000-4000-8000-000000000502';
+
+  it('registers zero-AI voucher_recorded_high_value_review with decimal string threshold and link-only notice', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('voucher_recorded_high_value_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('event');
+    expect(tpl!.triggerEvent).toBe('finance.voucher.recorded');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const allowlist = FLOW_TRIGGER_SPECS['finance.voucher.recorded'].fields;
+    expect(allowlist['voucher.amount']).toEqual({ kind: 'decimal' });
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'voucher.amount', op: 'gte', value: '10000000' }],
+    });
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(steps.some((s) => s.actionType.startsWith('finance.'))).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('voucher.');
+    expect(String(steps[0]?.config.description)).not.toContain('voucher.amount');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+
+  it('compares voucher.amount strictly as exact decimal strings (never JS floats)', () => {
+    const allowlist = FLOW_TRIGGER_SPECS['finance.voucher.recorded'].fields;
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('voucher_recorded_high_value_review')!;
+    const evalAmt = (amount: unknown) =>
+      evaluateFlowConditions(tpl.conditions, new Map<string, unknown>([['voucher.amount', amount]]), allowlist);
+
+    expect(evalAmt('9999999.9999')).toBe(false);
+    expect(evalAmt('10000000')).toBe(true);
+    expect(evalAmt('10000000.0000')).toBe(true);
+    expect(evalAmt('10000000.0001')).toBe(true);
+    // Rejects JS number literals for decimal fields.
+    expect(evalAmt(10000000)).toBe(false);
+    expect(
+      validateConditionFields(
+        { combinator: 'and', rules: [{ kind: 'rule', field: 'voucher.amount', op: 'gte', value: 10000000 }] },
+        allowlist,
+      ),
+    ).toContain('decimal string');
+
+    // Beyond Number.MAX_SAFE_INTEGER: JS Number loses precision (9007199254740993 === 9007199254740992).
+    const bigGt = {
+      combinator: 'and' as const,
+      rules: [{ kind: 'rule' as const, field: 'voucher.amount', op: 'gt' as const, value: '9007199254740992' }],
+    };
+    expect(validateConditionFields(bigGt, allowlist)).toBeNull();
+    expect(evaluateFlowConditions(bigGt, new Map([['voucher.amount', '9007199254740993']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(bigGt, new Map([['voucher.amount', '9007199254740992']]), allowlist)).toBe(false);
+    expect(evaluateFlowConditions(bigGt, new Map([['voucher.amount', '9007199254740992.0001']]), allowlist)).toBe(true);
+  });
+
+  it('strips spoofed voucher content fields during normalizeTriggerEvent', () => {
+    const res = normalizeTriggerEvent('finance.voucher.recorded', {
+      voucherId: VOUCHER_ID,
+      journalEntryId: JOURNAL_ID,
+      type: 'cash_payment',
+      amount: '999999999',
+      description: 'Sensitive vendor payout',
+      personName: 'Nguyen Van A',
+      partyId: '00000000-0000-4000-8000-000000000599',
+      cashAccount: '1111',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.voucher.recorded',
+      recordId: VOUCHER_ID,
+      ids: { voucherId: VOUCHER_ID, journalEntryId: JOURNAL_ID },
+      scalars: { type: 'cash_payment' },
+    });
   });
 });

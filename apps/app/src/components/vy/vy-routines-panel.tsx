@@ -191,6 +191,13 @@ function resolveStarterCopy(
         instruction: t('starters.weekly_tax_calendar_readiness.instruction'),
         scheduleLabel: t('starters.weekly_tax_calendar_readiness.scheduleLabel'),
       };
+    case 'monthly_finance_close_check':
+      return {
+        name: t('starters.monthly_finance_close_check.name'),
+        description: t('starters.monthly_finance_close_check.description'),
+        instruction: t('starters.monthly_finance_close_check.instruction'),
+        scheduleLabel: t('starters.monthly_finance_close_check.scheduleLabel'),
+      };
   }
 }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (25 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (26 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1229,6 +1229,46 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Kiểm tra sẵn sàng {{trigger.taxDeadline.obligationLabel}} kỳ {{trigger.taxDeadline.period}} ({{trigger.taxDeadline.bucketLabel}})',
           description:
             '{{steps.summarize_tax_deadline.summary}}\nMở Ludy Tài chính (Lịch thuế) để kiểm tra chứng từ, nộp tờ khai thủ công trên cổng thuế (ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA) và tải biên nhận nộp thuế lên để lưu trữ (#8257). Hệ thống không tự động nộp tờ khai.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'voucher_recorded_high_value_review',
+    titleVi: 'Phiếu thu/chi giá trị lớn -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'High-value voucher recorded -> Review task & internal notice',
+    descriptionVi:
+      'Khi có phiếu thu, phiếu chi, báo Có hoặc báo Nợ từ 10.000.000 theo đồng tiền ghi sổ (so sánh thập phân chính xác, có thể chỉnh ngưỡng sau khi cài), tự động tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết (không rò rỉ nội dung phiếu, không gọi AI).',
+    descriptionEn:
+      'When a cash or bank voucher of 10,000,000 or more in the org book currency is recorded (exact decimal comparison, adjustable after install), automatically creates an R1 internal review task and dispatches a link-only notice (zero leaked voucher details, zero AI calls).',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'finance.voucher.recorded',
+    triggerConfig: {},
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'voucher.amount', op: 'gte', value: '10000000' }],
+    },
+    requiredModules: ['finance'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_voucher_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát phiếu thu/chi giá trị lớn',
+          description:
+            'Đã ghi nhận phiếu thu/chi vượt ngưỡng rà soát (mã phiếu: {{trigger.voucher.id}}). Vui lòng mở Ludy Tài chính để kiểm tra chứng từ gốc, đối tượng và định khoản. Không gọi AI và thông báo chỉ kèm liên kết.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

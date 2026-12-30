@@ -539,6 +539,27 @@ describe('Vy Routines helpers (#13543)', () => {
     });
     expect(isRoutineStarterActive(signStarter!, [unrelatedCustom, hrCustomActive])).toBe(false);
     expect(isRoutineStarterActive(signStarter!, [signCustomActive])).toBe(true);
+
+    // Wave 41-5 (#14020): monthly finance close check starter persists as 'custom' (0 migrations).
+    const closeStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'monthly_finance_close_check');
+    expect(closeStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(closeStarter!)).toBe(false);
+    expect(resolveStarterPersistedKind(closeStarter!)).toBe('custom');
+    expect(closeStarter!.scheduleKind).toBe('monthly');
+    expect(closeStarter!.scheduleCron).toBe('0 8 1 * *');
+    expect(closeStarter!.coworkerPlan).toEqual([
+      { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
+    ]);
+    const closeCustomActive = makeRoutine({
+      id: 'r-custom-close',
+      starterKind: 'custom',
+      status: 'active',
+      scheduleKind: 'monthly',
+      scheduleCron: '0 8 1 * *',
+      coworkerPlan: [{ stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' }],
+    });
+    expect(isRoutineStarterActive(closeStarter!, [unrelatedCustom, signCustomActive])).toBe(false);
+    expect(isRoutineStarterActive(closeStarter!, [closeCustomActive])).toBe(true);
   });
 });
 
@@ -765,6 +786,24 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
         timezone: 'Asia/Ho_Chi_Minh',
         coworkerPlan: [
           { stepKey: 'ly_tax_calendar', coworkerKey: 'finance', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+        ],
+      }),
+    );
+
+    // Wave 41-5 (#14020): monthly finance close check starter persists as 'custom' (0 migrations).
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-monthly_finance_close_check"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        scheduleKind: 'monthly',
+        scheduleCron: '0 8 1 * *',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
         ],
       }),
     );

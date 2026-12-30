@@ -83438,6 +83438,12 @@ export const vi = {
           instruction: 'Tổng hợp số mục thuế quá hạn, đến hạn 7/14/30 ngày và FCT đang mở (chỉ đếm không mật, không tự nộp).',
           scheduleLabel: 'Thứ Hai, 08:00',
         },
+        monthly_finance_close_check: {
+          name: 'Kiểm tra trạng thái chốt sổ đầu tháng',
+          description: '{gm} phối hợp {finance} rà soát nhanh 5 nhóm chốt sổ lõi của tháng trước vào sáng mùng 1 hàng tháng.',
+          instruction: 'Kiểm tra nhanh 5 nhóm chốt sổ lõi tháng trước và nhắc mở màn hình Chốt sổ cuối tháng (không tự ghi sổ hay khóa kỳ).',
+          scheduleLabel: 'Ngày 1 hàng tháng, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Đang xếp hàng',
