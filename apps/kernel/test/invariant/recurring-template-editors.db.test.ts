@@ -5,8 +5,8 @@
 // - Non-staff content UPDATE preserves prior editors and appends ctx_user_id from authenticated context.
 // - Non-staff INSERT into ludy_finance.recurring_expense_generation ignores caller-supplied template_editor_ids
 //   and snapshots the parent template (or prior proposal's generation row on resubmit).
-// - Inserting a duplicate empty recurring_expense_generation row for the same (org_id, proposal_id) cannot bypass
-//   FOUR_EYES_REQUIRED during manual voucher approval.
+// - Duplicate recurring_expense_generation rows for the same (org_id, proposal_id) are rejected by
+//   recurring_expense_generation_proposal_uq (23505), preserving FOUR_EYES_REQUIRED during manual voucher approval.
 // Part of the invariant suite: keep it self-contained (package code under test and ./fixtures/* only).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -189,7 +189,7 @@ suite('recurring template cumulative editor invariants (#13776)', () => {
     expect(updated.rows[0]!.editor_user_ids).toEqual([owner, adminA]);
   });
 
-  it('ignores forged template_editor_ids on generation insert and blocks dummy empty row SoD bypass', async () => {
+  it('enforces unique generation per proposal (23505), ignores forged template_editor_ids on fresh proposals, and keeps SoD', async () => {
     const tpl = await app.execute<FinanceRecurringExpenseTemplateSaved>(
       'finance.recurring_expense_template.set',
       {
@@ -211,20 +211,62 @@ suite('recurring template cumulative editor invariants (#13776)', () => {
     );
     const proposalId = gen.created[0]!.proposalId;
 
-    // Attempt to forge a second generation row for the same proposal with template_id = NULL and empty template_editor_ids,
-    // plus another forged row claiming adminB and adminC are editors.
-    const dummy = await asAppUser(orgId, adminA, (c) =>
+    // Duplicate generation row for the same (org_id, proposal_id) is rejected by recurring_expense_generation_proposal_uq (23505).
+    await expect(
+      asAppUser(orgId, adminA, (c) =>
+        c.query(
+          `INSERT INTO ludy_finance.recurring_expense_generation
+             (org_id, legal_entity_id, template_id, period_ym, proposal_id, template_editor_ids, created_by)
+           VALUES ($1, $2, NULL, '2026-12', $3, ARRAY[$4::uuid, $5::uuid], $6)`,
+          [orgId, entityId, proposalId, adminB, adminC, adminA],
+        ),
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+
+    // On a fresh proposal with no existing generation row, caller-supplied template_editor_ids are ignored:
+    // template_id = NULL records [], while a valid template_id records solely the template's real editors.
+    const freshEmpty = randomUUID();
+    const freshWithTpl = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES
+           ($1, $2, 'cash_voucher', 'finance.voucher.record', 'pending', 'Fresh empty', '{}', ARRAY[$4::uuid, $5::uuid], '[{"type":"system","component":"test"}]'::jsonb),
+           ($1, $3, 'cash_voucher', 'finance.voucher.record', 'pending', 'Fresh tpl', '{}', ARRAY[$4::uuid, $5::uuid], '[{"type":"system","component":"test"}]'::jsonb)`,
+        [orgId, freshEmpty, freshWithTpl, owner, adminA],
+      );
+    });
+    const forgedEmpty = await asAppUser(orgId, adminA, (c) =>
       c.query<{ template_editor_ids: string[] }>(
         `INSERT INTO ludy_finance.recurring_expense_generation
            (org_id, legal_entity_id, template_id, period_ym, proposal_id, template_editor_ids, created_by)
          VALUES ($1, $2, NULL, '2026-12', $3, ARRAY[$4::uuid, $5::uuid], $6)
          RETURNING template_editor_ids`,
-        [orgId, entityId, proposalId, adminB, adminC, adminA],
+        [orgId, entityId, freshEmpty, adminB, adminC, adminA],
       ),
     );
-    expect(dummy.rows[0]!.template_editor_ids).toEqual([]);
+    expect(forgedEmpty.rows[0]!.template_editor_ids).toEqual([]);
 
-    // Forged dummy row must NOT bypass SoD: adminA is still refused FOUR_EYES_REQUIRED.
+    const forgedTpl = await asAppUser(orgId, adminA, (c) =>
+      c.query<{ template_editor_ids: string[] }>(
+        `INSERT INTO ludy_finance.recurring_expense_generation
+           (org_id, legal_entity_id, template_id, period_ym, proposal_id, template_editor_ids, created_by)
+         VALUES ($1, $2, $3, '2026-11', $4, ARRAY[$5::uuid, $6::uuid], $7)
+         RETURNING template_editor_ids`,
+        [orgId, entityId, tpl.id, freshWithTpl, adminB, adminC, adminA],
+      ),
+    );
+    expect(forgedTpl.rows[0]!.template_editor_ids).toEqual([adminA]);
+
+    // SoD holds: adminA cannot approve and kernel.inbox.get reports canApprove: false.
+    const inboxAsEditor = await app.query<{ canApprove: boolean; approveReason: string }>(
+      'kernel.inbox.get',
+      { id: proposalId },
+      { actor: asUser(adminA), orgId },
+    );
+    expect(inboxAsEditor.canApprove).toBe(false);
+    expect(inboxAsEditor.approveReason).toBe('four_eyes');
+
     await expect(
       app.execute(
         'kernel.proposal.approve',

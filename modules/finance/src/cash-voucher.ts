@@ -49,7 +49,7 @@ import {
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { assertAutomationActor, LEDGER_APPROVE_PERMISSION } from '@ludy/kernel';
+import { assertAutomationActor, decideApproval, withRecurringTemplateCoAuthors } from '@ludy/kernel';
 import { PAYROLL_POSTING_MAPS, journalIsBalanced, money, sum, type PayrollRegime } from '@ludy/l10n-vn';
 import { refuseChangedBooks, stampBooks } from './books-stamp.ts';
 import { assertBookAmount, orgBookCurrency, orgLocale } from './book-currency.ts';
@@ -570,128 +570,28 @@ export const flowPrepareVoucher = defineCommand({
 // Defense-in-depth separation of duties for manual recurring expense draft proposals (#13776).
 // Scheduled flow proposals already include template editors directly in proposal.authors (system insert).
 // Manual user-context proposals cannot add other users to proposal.authors under proposal_status_guard,
-// so recordVoucherPayload enforces matching co-author P10 rules on the immutable template_editor_ids snapshot
-// inside the same transaction as kernel.proposal.approve (throwing rolls back the approval cleanly).
+// so recordVoucherPayload delegates to the same shared withRecurringTemplateCoAuthors + decideApproval helper
+// used by kernel.inbox.get, notifications, and proposal reminders inside the approval transaction
+// (throwing FOUR_EYES_REQUIRED rolls back the approval cleanly).
 async function assertRecurringTemplateEditorSeparation(ctx: CommandContext): Promise<void> {
   if (!ctx.proposalId || ctx.actor.type !== 'user') return;
-  // Aggregate across ALL generation rows for (org_id, proposal_id) in one round-trip so a duplicate empty row
-  // cannot shadow real template_editor_ids attribution (recurring_expense_generation_proposal_idx is non-unique).
-  const { rows: genRows } = await sql<{
-    gen_count: number;
-    snapshot_editor_ids: string[];
-    fallback_editor_ids: string[];
-  }>`
-    SELECT
-      pg_catalog.count(*)::int AS gen_count,
-      coalesce(
-        (SELECT pg_catalog.array_agg(DISTINCT u)
-           FROM ludy_finance.recurring_expense_generation g2
-           CROSS JOIN LATERAL pg_catalog.unnest(COALESCE(g2.template_editor_ids, ARRAY[]::uuid[])) AS u
-          WHERE g2.org_id = ${ctx.orgId}::uuid
-            AND g2.proposal_id = ${ctx.proposalId}::uuid
-            AND u IS NOT NULL),
-        ARRAY[]::uuid[]
-      ) AS snapshot_editor_ids,
-      coalesce(
-        (SELECT pg_catalog.array_agg(DISTINCT u)
-           FROM ludy_finance.recurring_expense_generation g3
-           INNER JOIN ludy_finance.recurring_expense_template t
-             ON t.org_id = g3.org_id AND t.id = g3.template_id
-           CROSS JOIN LATERAL pg_catalog.unnest(
-             COALESCE(t.editor_user_ids, ARRAY[]::uuid[])
-             || CASE WHEN t.created_by IS NOT NULL THEN ARRAY[t.created_by] ELSE ARRAY[]::uuid[] END
-           ) AS u
-          WHERE g3.org_id = ${ctx.orgId}::uuid
-            AND g3.proposal_id = ${ctx.proposalId}::uuid
-            AND pg_catalog.cardinality(g3.template_editor_ids) = 0
-            AND u IS NOT NULL),
-        ARRAY[]::uuid[]
-      ) AS fallback_editor_ids
-    FROM ludy_finance.recurring_expense_generation g
-    WHERE g.org_id = ${ctx.orgId}::uuid
-      AND g.proposal_id = ${ctx.proposalId}::uuid
-  `.execute(ctx.trx);
-  const agg = genRows[0];
-  if (!agg || Number(agg.gen_count) === 0) return;
-
-  const editorIds = new Set<string>();
-  for (const id of agg.snapshot_editor_ids ?? []) editorIds.add(id.toLowerCase());
-  for (const id of agg.fallback_editor_ids ?? []) editorIds.add(id.toLowerCase());
-
-  const actorId = ctx.actor.userId.toLowerCase();
-  if (!editorIds.has(actorId)) return;
-
   const prop = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
-    .select(['authors', 'eligible_approvers'])
+    .select(['command', 'status', 'eligible_approvers', 'authors', 'co_authors'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', ctx.proposalId)
     .executeTakeFirst();
-  if (!prop) return;
+  if (!prop || prop.command !== VOUCHER_COMMAND) return;
 
-  const userAuthors = new Set<string>();
-  if (Array.isArray(prop.authors)) {
-    for (const entry of prop.authors) {
-      if (
-        entry &&
-        typeof entry === 'object' &&
-        (entry as { type?: unknown }).type === 'user' &&
-        typeof (entry as { id?: unknown }).id === 'string'
-      ) {
-        userAuthors.add((entry as { id: string }).id.toLowerCase());
-      }
-    }
-  }
-  // When the caller is already listed in proposal.authors (including scheduled flow proposals),
-  // ludy_kernel.proposal_approve has already enforced P09/P10 on written authors.
-  if (userAuthors.has(actorId)) return;
+  const effective = await withRecurringTemplateCoAuthors(ctx.trx, ctx.orgId, ctx.proposalId, {
+    ...prop,
+    // proposal_approve already moved status from 'pending' to 'approved' inside this transaction.
+    status: 'pending',
+  });
+  if ((effective.co_authors?.length ?? 0) <= (prop.co_authors?.length ?? 0)) return;
 
-  const policy = await ctx.trx
-    .selectFrom('ludy_kernel.tenant as t')
-    .innerJoin('ludy_kernel.approval_preset as ap', 'ap.key', 't.approval_preset')
-    .select(['ap.ledger_chief_accountant_only'])
-    .where('t.org_id', '=', ctx.orgId)
-    .executeTakeFirst();
-  // Missing tenant row fails closed to the strictest preset (accountant), matching orgApprovalPolicy().
-  const ledgerChiefAccountantOnly = policy ? policy.ledger_chief_accountant_only : true;
-  if (ledgerChiefAccountantOnly) {
-    throw new DomainError(
-      'FOUR_EYES_REQUIRED',
-      403,
-      'Cần một người khác duyệt (bạn đã tạo hoặc chỉnh sửa mẫu chi phí định kỳ này)',
-      { rule: 'P10' },
-    );
-  }
-
-  const snapshot = prop.eligible_approvers ?? [];
-  if (snapshot.length === 0) return;
-
-  const { rows: eligibleRows } = await sql<{ user_id: string }>`
-    SELECT m.user_id
-    FROM ludy_kernel.tenant_member m
-    WHERE m.org_id = ${ctx.orgId}::uuid
-      AND m.user_id = ANY (${snapshot}::uuid[])
-      AND (
-        m.role IN ('owner', 'admin')
-        OR (
-          m.role <> 'viewer'
-          AND EXISTS (
-            SELECT 1
-            FROM ludy_kernel.role_assignment a
-            JOIN ludy_kernel.role_permission rp ON rp.role_key = a.role_key
-            WHERE a.org_id = m.org_id
-              AND a.user_id = m.user_id
-              AND a.legal_entity_id IS NULL
-              AND rp.permission = ${LEDGER_APPROVE_PERMISSION}
-          )
-        )
-      )
-  `.execute(ctx.trx);
-  const eligible = eligibleRows.map((r) => r.user_id.toLowerCase());
-  // Preserve solo-owner / sole-approver SME ergonomics when fewer than two eligible approvers exist.
-  if (eligible.length < 2) return;
-  // Hold back template editors while another eligible approver exists who is neither a proposal author nor an editor.
-  if (eligible.some((id) => !userAuthors.has(id) && !editorIds.has(id))) {
+  const decision = await decideApproval(ctx.trx, ctx.orgId, ctx.actor, effective, { lock: false });
+  if (decision.reason === 'four_eyes') {
     throw new DomainError(
       'FOUR_EYES_REQUIRED',
       403,

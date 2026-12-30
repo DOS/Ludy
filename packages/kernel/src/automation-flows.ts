@@ -2011,6 +2011,7 @@ async function prepareFinanceVoucherProposal(
         AND g.legal_entity_id = ${tpl.legal_entity_id}::uuid
         AND g.template_id = ${tpl.id}::uuid
         AND g.period_ym = ${rawMonth}
+        AND pr.source_flow_run_id IS DISTINCT FROM ${input.flowRunId}::uuid
         AND pr.status IN (${sql.join(FLOW_RECURRING_BLOCKING_STATUSES)})
       LIMIT 1`.execute(ctx.trx);
     if (blocking[0]) {

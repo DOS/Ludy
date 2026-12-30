@@ -921,5 +921,99 @@ suite('Ludy Flows Wave 37-1 budget alerts & recurring expense drafts (#13751)', 
         { orgId: sodOrg, actor: asUser(adminA), idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+
+    // Multi-voucher custom recurring flow (two finance.voucher.record steps in one run):
+    // step 2 must NOT be blocked by step 1's proposal from the same flowRunId, and both inherit template editors.
+    const splitTpl = await app.execute<{ id: string }>(
+      'finance.recurring_expense_template.set',
+      {
+        legalEntityId: sodEntity,
+        label: 'Hợp đồng chia 2 kỳ',
+        category: 'office_other',
+        voucherType: 'bank_debit',
+        amount: '3000000',
+        expenseAccount: '6422',
+        cashAccount: '1121',
+        dayOfMonth: 1,
+        active: true,
+      },
+      { orgId: sodOrg, actor: asUser(adminA) },
+    );
+    const splitFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Split recurring vouchers',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.recurring_expense.due',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+        legalEntityId: sodEntity,
+        steps: [
+          {
+            id: 's1',
+            kind: 'action',
+            actionType: 'finance.voucher.record',
+            config: {
+              payload: {
+                type: '{{trigger.recurring.voucherType}}',
+                date: '{{trigger.recurring.voucherDate}}',
+                cashAccount: '{{trigger.recurring.cashAccount}}',
+                description: 'Kỳ 1',
+                lines: [{ account: '{{trigger.recurring.expenseAccount}}', amount: '1000000' }],
+              },
+            },
+          },
+          {
+            id: 's2',
+            kind: 'action',
+            actionType: 'finance.voucher.record',
+            config: {
+              payload: {
+                type: '{{trigger.recurring.voucherType}}',
+                date: '{{trigger.recurring.voucherDate}}',
+                cashAccount: '{{trigger.recurring.cashAccount}}',
+                description: 'Kỳ 2',
+                lines: [{ account: '{{trigger.recurring.expenseAccount}}', amount: '2000000' }],
+              },
+            },
+          },
+        ],
+      },
+      { orgId: sodOrg, actor: asUser(owner) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: splitFlow.id },
+      { orgId: sodOrg, actor: asUser(owner) },
+    );
+    const splitSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: splitFlow.id, limit: 10 },
+      { orgId: sodOrg, actor: asSystem },
+    );
+    const splitCand = splitSweep.candidates.find((c) => c.idempotencyKey.includes(splitTpl.id.replace(/-/g, '').toLowerCase()));
+    expect(splitCand).toBeDefined();
+    const splitDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: splitFlow.id,
+        triggerEventId: splitCand!.triggerEventId,
+        triggerEventType: splitCand!.triggerEventType,
+        idempotencyKey: splitCand!.idempotencyKey,
+        rawPayload: splitCand!.rawPayload,
+      },
+      { orgId: sodOrg, actor: asSystem },
+    );
+    expect(splitDispatch.status).toBe('waiting_approval');
+    expect(splitDispatch.proposalsEnqueued).toHaveLength(2);
+    for (const pid of splitDispatch.proposalsEnqueued) {
+      await expect(
+        app.execute(
+          'kernel.proposal.approve',
+          { id: pid, revision: 1 },
+          { orgId: sodOrg, actor: asUser(adminA), idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'FOUR_EYES_REQUIRED' });
+    }
   });
 });
