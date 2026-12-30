@@ -81,6 +81,7 @@ import { nonCashThreshold } from './domain/non-cash-payment.ts';
 import { learnFromVoucher } from './bank-rules.ts';
 import { postNewEntry } from './ledger.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { customsKeyReserved } from './customs.ts';
 import { dateLabel, periodLockedThrough } from './period-lock.ts';
 import { booksOn, lockBooks, regimeOf } from './books.ts';
 import { accountFor } from './domain/account-map.ts';
@@ -333,6 +334,7 @@ export async function buildVoucherProposal(
   extraChecks: readonly Check[] = [],
   options: { plainVoucher?: boolean } = {},
 ) {
+  if (input.description.includes('[CUSTOMS:')) throw customsKeyReserved();
   const bookCurrency = await orgBookCurrency(ctx);
   for (let i = 0; i < input.lines.length; i += 1) {
     const l = input.lines[i]!;
@@ -574,6 +576,7 @@ export async function recordVoucherPayload(
   supplierPaymentId: string | null = null,
 ) {
   if (!ctx.proposalId) throw new DomainError('FORBIDDEN', 403, 'Lệnh này chỉ chạy qua đề xuất đã duyệt');
+  if (payload.description.includes('[CUSTOMS:')) throw customsKeyReserved();
   const bookCurrency = await orgBookCurrency(ctx);
   for (let i = 0; i < payload.lines.length; i += 1) {
     const l = payload.lines[i]!;
