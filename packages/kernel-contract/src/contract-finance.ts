@@ -28,6 +28,14 @@ import {
   zFinanceClosingDossierRenderPdfOut,
 } from './finance-cfo-dossier.ts';
 import {
+  zCashflowTaxTrendsAsk,
+  zCashflowTaxTrendsOut,
+  zCloseSummaryDraftAsk,
+  zCloseSummaryDraftOut,
+  zVarianceMemoAsk,
+  zVarianceMemoOut,
+} from './finance-close-intelligence.ts';
+import {
   zCloseAutopilotBriefOut,
   zFinanceCloseAutopilotPrepareInput,
   zFinanceCloseAutopilotPrepareResult,
@@ -1817,6 +1825,12 @@ export const financeContractParts = {
   // Wave 33-2 (Refs #13539, #13401): CFO Flash Report 5-line snapshot & Closing Dossier PDF export.
   financeCfoFlash: {
     draft: oc.input(zFinanceCfoFlashDraftInput).output(zFinanceCfoFlashDraftOut),
+  },
+  // Wave 39-3 (Refs #13831): Variance memo, 3-6 month cashflow/tax trend alerts & Email/Zalo close summary draft.
+  financeCloseIntelligence: {
+    varianceMemo: oc.input(zVarianceMemoAsk).output(zVarianceMemoOut),
+    cashflowTaxTrends: oc.input(zCashflowTaxTrendsAsk).output(zCashflowTaxTrendsOut),
+    closeSummaryDraft: oc.input(zCloseSummaryDraftAsk).output(zCloseSummaryDraftOut),
   },
   financeClosingDossier: {
     preview: oc.input(zFinanceClosingDossierInput).output(zFinanceClosingDossierPreviewOut),

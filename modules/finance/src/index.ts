@@ -138,6 +138,7 @@ import { financeCashFlowsQuery } from './cash-flows.ts';
 import { financeHomeMoneyQuery } from './home-money.ts';
 import { financeMonthCloseQuery } from './month-close.ts';
 import { closeAutopilotCommands } from './close-autopilot.ts';
+import { closeIntelligenceQueries } from './close-intelligence.ts';
 import { vyLyDispatchCommands, vyLyDispatchQueries } from './vy-ly-dispatch.ts';
 import { financePeriodicChecklistQuery } from './periodic-ops.ts';
 import { financeCostingProfitabilityQuery } from './costing.ts';
@@ -955,6 +956,7 @@ export const financeQueries: FinanceQueryList = [
   ...taxFilingReceiptQueries,
   ...taxRiskExplanationQueries,
   ...ownerTaxBriefQueries,
+  ...closeIntelligenceQueries,
   ...carryForwardQueries,
   ...fctQueries,
   financeYearEndQuery,
@@ -1200,6 +1202,22 @@ import { einvoiceLifecycleExportCheckQuery } from './einvoice-lifecycle.ts';
 export * from './domain/misa-catalog.ts';
 export * from './domain/closing-dossier.ts';
 export * from './domain/cfo-flash-report.ts';
+export * from './domain/variance-memo.ts';
+export * from './domain/cashflow-tax-trends.ts';
+export * from './domain/close-summary-draft.ts';
+export {
+  closeIntelligenceQueries,
+  computeCashflowTaxTrends,
+  computeCloseSummaryDraft,
+  computeVarianceMemo,
+  financeCashflowTaxTrendsQuery,
+  financeCloseSummaryDraftQuery,
+  financeVarianceMemoQuery,
+  zCloseIntelligencePeriodInput,
+  zCloseIntelligenceTrendsInput,
+  type CloseIntelligencePeriodInput,
+  type CloseIntelligenceTrendsInput,
+} from './close-intelligence.ts';
 export { applyMisaCatalogToTemplate } from './misa.ts';
 export { loadMisaCatalogCodeIndex } from './misa-master-catalog.ts';
 export * from './domain/einvoice-lifecycle.ts';

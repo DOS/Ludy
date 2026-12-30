@@ -43,6 +43,8 @@ import {
 import { cn } from '@ludy/ui/lib/utils';
 import { useChosenEntity } from '../entity-switcher.tsx';
 import { LegalArticleDrawer, LegalCitationBadge } from './legal-article-drawer.tsx';
+import { VarianceMemoCard } from './variance-memo-card.tsx';
+import { CashflowTaxTrendsCard } from './cashflow-tax-trends-card.tsx';
 import {
   CardSkeleton,
   Empty,
@@ -1224,6 +1226,24 @@ export function VnComplianceFluxPanel({
           </>
         )}
       </div>
+
+      {/* Wave 39-3: Variance explanation memo (VN tax forms) & multi-period (3-6 month) cashflow/tax trend alerts (all orgs) */}
+      {orgMatchesSlug && (
+        <div className="space-y-4">
+          {isVnOrg && (
+            <VarianceMemoCard
+              period={month}
+              legalEntityId={entity.legalEntityId}
+              enabled={entity.ready && isVnOrg}
+            />
+          )}
+          <CashflowTaxTrendsCard
+            period={month}
+            legalEntityId={entity.legalEntityId}
+            enabled={entity.ready && orgMatchesSlug}
+          />
+        </div>
+      )}
 
       {/* Offline bitemporal Vietnamese tax law citation drawer */}
       <LegalArticleDrawer

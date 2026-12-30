@@ -883,7 +883,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { cashForecastColumnsAi, proposeCashForecastColumns } from './finance-cash-forecast-columns-ai.ts';
@@ -909,6 +909,10 @@ import {
   renderClosingDossierPdfWithExtract,
   renderClosingDossierPdfWithRelay,
 } from './finance-cfo-dossier.ts';
+import {
+  enrichVarianceMemoWithAi,
+  varianceMemoAi,
+} from './finance-close-intelligence-ai.ts';
 import { explainSupplierRiskSummary, supplierRiskSummaryAi } from './finance-supplier-risk-ai.ts';
 import { citEvidenceSummaryAi, explainCitEvidenceSummary } from './finance-cit-evidence-ai.ts';
 import { explainTaxDossierReadiness, taxDossierReadinessAi } from './finance-tax-dossier-ai.ts';
@@ -1962,6 +1966,12 @@ export function createRpcHandler(
   const financeCfoFlashAi = cfoFlashAi(
     conversationReader?.cfoFlashNote
       ? { draftNote: conversationReader.cfoFlashNote.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const financeVarianceMemoAi = varianceMemoAi(
+    conversationReader?.varianceMemoDraft
+      ? { draftProse: conversationReader.varianceMemoDraft.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -13272,6 +13282,54 @@ export function createRpcHandler(
           // Check kill switch before cache lookup inside enrichCfoFlashDraftWithAi.
           const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeCfoFlashAi);
           return enrichCfoFlashDraftWithAi(ai, orgId, actor.userId, draft, true, Date.now);
+        }),
+      ),
+    },
+    financeCloseIntelligence: {
+      varianceMemo: os.financeCloseIntelligence.varianceMemo.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const { includeAiDraft, lang, ...queryInput } = input;
+          const memo = await runtime.query<VarianceMemoResult>(
+            'finance.close_intelligence.variance_memo',
+            queryInput,
+            { actor, orgId },
+          );
+          const resolvedLang = lang ?? 'vi';
+          if (includeAiDraft === false) {
+            return enrichVarianceMemoWithAi(financeVarianceMemoAi, orgId, actor.userId, memo, false, resolvedLang);
+          }
+          // Check kill switch before cache lookup inside enrichVarianceMemoWithAi.
+          const ai = await withKillSwitchOff(runtime, { actor, orgId }, financeVarianceMemoAi);
+          return enrichVarianceMemoWithAi(ai, orgId, actor.userId, memo, true, resolvedLang, Date.now);
+        }),
+      ),
+      cashflowTaxTrends: os.financeCloseIntelligence.cashflowTaxTrends.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.query<CashflowTaxTrendResult>(
+            'finance.close_intelligence.cashflow_tax_trends',
+            input,
+            { actor, orgId },
+          );
+          return {
+            ...result,
+            series: [...result.series],
+            alerts: [...result.alerts],
+          };
+        }),
+      ),
+      closeSummaryDraft: os.financeCloseIntelligence.closeSummaryDraft.handler(({ context, input }) =>
+        inFinance(context, async (orgId, actor) => {
+          const result = await runtime.query<CloseSummaryDraftResult>(
+            'finance.close_intelligence.close_summary_draft',
+            input,
+            { actor, orgId },
+          );
+          return {
+            ...result,
+            missingSources: [...result.missingSources],
+            internalWarningsVi: [...result.internalWarningsVi],
+            internalWarningsEn: [...result.internalWarningsEn],
+          };
         }),
       ),
     },

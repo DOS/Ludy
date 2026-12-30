@@ -508,6 +508,7 @@ export * from './accounting-partner-connect.ts';
 export * from './country-presets.ts';
 export * from './finance-books.ts';
 export * from './finance-cfo-dossier.ts';
+export * from './finance-close-intelligence.ts';
 export * from './finance-einvoice-pull.ts';
 export * from './finance-vy-ly-dispatch.ts';
 export * from './finance-expense-cat-rules.ts';
