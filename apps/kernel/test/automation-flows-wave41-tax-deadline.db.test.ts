@@ -88,7 +88,7 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       await c.query('BEGIN');
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code)
-         VALUES ($1, $2, 'Foreign Vendor Pte Ltd', 'vendor', 'FOREIGN-TAX-999')`,
+         VALUES ($1, $2, 'Foreign Vendor Pte Ltd', 'organization', 'FOREIGN-TAX-999')`,
         [opts.orgId, partyId],
       );
       await c.query(
