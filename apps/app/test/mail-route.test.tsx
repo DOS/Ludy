@@ -1731,7 +1731,8 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
       id: 't-paged',
       folderIds: ['f-inbox', 'f-sent'],
     };
-    const moved = { ...row, subject: 'Báo giá Q1 (đã lưu trữ)', folderIds: undefined };
+    const { folderIds: _ignoredFolderIds, ...movedBase } = row;
+    const moved: MailThreadSummaryView = { ...movedBase, subject: 'Báo giá Q1 (đã lưu trữ)' };
     const keptInAllMail = reconcileMovedHeldThreads({
       threads: [row],
       movedById: new Map([[row.id, moved]]),
@@ -1824,6 +1825,14 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     apiMockState.threadListCalls = [];
     apiMockState.threadMoveCalls = [];
     apiMockState.draftDiscardCalls = [];
+    apiMockState.threadListHandler = () => ({ items: [], nextCursor: null });
+    apiMockState.threadGetHandler = () => null;
+    apiMockState.threadMoveHandler = () => {
+      throw new Error('threadMoveHandler not configured');
+    };
+    apiMockState.draftDiscardHandler = () => {
+      throw new Error('draftDiscardHandler not configured');
+    };
     apiMockState.mailboxes = [SAMPLE_CONTRACT_MAILBOX];
     apiMockState.folders = FOLDERS;
     workspaceCapture.latest = null;
@@ -1884,7 +1893,7 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
 
     await act(async () => {
-      workspaceCapture.latest!.onSearchChange('bao gia');
+      workspaceCapture.latest!.onSearchChange!('bao gia');
     });
     await flush(320);
 
@@ -1907,13 +1916,13 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     const { rerender } = await mountRoute();
 
     await act(async () => {
-      workspaceCapture.latest!.onSearchChange('bao gia');
+      workspaceCapture.latest!.onSearchChange!('bao gia');
     });
     await flush(320);
     expect(workspaceCapture.latest?.searchScope).toBe('mailbox');
 
     await act(async () => {
-      workspaceCapture.latest!.onSelectFolder('f-archive');
+      workspaceCapture.latest!.onSelectFolder!('f-archive');
     });
     await rerender();
 
@@ -1933,7 +1942,7 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     expect(workspaceCapture.latest?.selectedThreadId).toBe('t-1');
 
     await act(async () => {
-      workspaceCapture.latest!.onComposerDraftChange({
+      workspaceCapture.latest!.onComposerDraftChange!({
         draftId: null,
         threadId: 't-1',
         mode: 'reply',
@@ -1953,7 +1962,7 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
     await flush(20);
 
     await act(async () => {
-      workspaceCapture.latest!.onSearchChange('bao gia');
+      workspaceCapture.latest!.onSearchChange!('bao gia');
     });
     await rerender();
     await flush(320);
@@ -1976,12 +1985,13 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
       input.cursor ? { items: [T2], nextCursor: null } : { items: [T1], nextCursor: cursor };
     apiMockState.threadMoveHandler = (input) => {
       const id = String(input.threadId);
-      return { ...(id === 't-2' ? T2 : T1), folderIds: undefined };
+      const { folderIds: _ignoredFolderIds, ...movedBase } = id === 't-2' ? T2 : T1;
+      return movedBase;
     };
 
     await mountRoute();
     await act(async () => {
-      workspaceCapture.latest!.onSearchChange('bao gia');
+      workspaceCapture.latest!.onSearchChange!('bao gia');
     });
     await flush(320);
 
@@ -2035,7 +2045,7 @@ describe('MailPage whole-mailbox search route behavior (#13972)', () => {
 
     const { body } = await mountRoute({ folder: 'f-drafts', thread: 't-2' });
     await act(async () => {
-      workspaceCapture.latest!.onSearchChange('bao gia');
+      workspaceCapture.latest!.onSearchChange!('bao gia');
     });
     await flush(320);
 

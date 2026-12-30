@@ -1104,7 +1104,7 @@ export function MailPage() {
         );
       }
       // A filtered, searched or paged list keeps an unlisted thread open, so close the moved one when it leaves the view.
-      if (!staysInView && search.thread && !search.view && movedById.has(search.thread)) closeOpened();
+      if (sameView && !staysInView && search.thread && !search.view && movedById.has(search.thread)) closeOpened();
       const failed = results.find((result) => result.status === 'rejected');
       if (failed) setActionError(errorMessage(failed.reason));
       invalidateMailQueries();
