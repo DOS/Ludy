@@ -3336,7 +3336,7 @@ export function MailPage() {
 
   if (mailboxesQuery.isPending && rawMailboxes.length === 0) {
     return (
-      <div className="flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
+      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
         <ScreenTitle name={t('pageTitle')} />
         <PageSkeleton />
       </div>
@@ -3345,7 +3345,7 @@ export function MailPage() {
 
   return (
     <div
-      className="flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
       data-testid="mail-route-shell"
     >
       <ScreenTitle name={t('pageTitle')} />

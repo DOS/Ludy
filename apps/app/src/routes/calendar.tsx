@@ -798,7 +798,7 @@ export function CalendarPage() {
 
   return (
     <div
-      className="flex min-h-[calc(100dvh-var(--shell-topbar-h))] w-full min-w-0 flex-col overflow-x-hidden bg-background md:h-[calc(100dvh-var(--shell-topbar-h))]"
+      className="relative flex min-h-[calc(100dvh-var(--shell-topbar-h))] w-full min-w-0 flex-col overflow-x-hidden bg-background md:h-[calc(100dvh-var(--shell-topbar-h))]"
       data-testid="calendar-page"
     >
       <ScreenTitle name={t('title')} />

@@ -444,6 +444,7 @@ describe('VyWorkspacePage', () => {
     const page = container.querySelector('[data-testid="vy-workspace-page"]');
     expect(page).not.toBeNull();
     expect(page?.getAttribute('class')).toContain('h-[calc(100dvh-var(--shell-topbar-h))]');
+    expect(page?.getAttribute('class')?.split(/\s+/)).toContain('relative');
 
     const panel = container.querySelector('[data-testid="coworker-chat-panel"]');
     expect(panel?.getAttribute('data-layout')).toBe('workspace');
@@ -919,6 +920,7 @@ describe('VyWorkspacePage', () => {
 
     // Every flex ancestor up to coworker-chat-messages has min-h-0 so transcript gets remaining height cleanly.
     const messages = container.querySelector('[data-testid="coworker-chat-messages"]')!;
+    expect(messages.getAttribute('class')?.split(/\s+/)).toContain('relative');
     expect(messages.getAttribute('class')).toContain('min-h-0');
     expect(messages.getAttribute('class')).toContain('flex-1');
   });
