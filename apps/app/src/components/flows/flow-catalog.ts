@@ -366,6 +366,21 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'envelope.confidential', kind: 'boolean' },
     ],
   },
+  'sign.envelope.attention_needed': {
+    event: 'sign.envelope.attention_needed',
+    triggerType: 'schedule',
+    module: 'sign',
+    confidential: true,
+    fields: [
+      { key: 'envelope.id', kind: 'string' },
+      { key: 'envelope.reason', kind: 'string' },
+      { key: 'envelope.sourceKind', kind: 'string' },
+      { key: 'envelope.confidential', kind: 'boolean' },
+      { key: 'envelope.openChangeRequestCount', kind: 'number' },
+      { key: 'envelope.daysSinceEvent', kind: 'number' },
+      { key: 'envelope.bucket', kind: 'string' },
+    ],
+  },
   'sign.obligation.renewal_due': {
     event: 'sign.obligation.renewal_due',
     triggerType: 'schedule',
@@ -779,6 +794,7 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'kernel.conversation.inbound_recorded',
   'sign.obligation.renewal_due',
   'sign.installment.due',
+  'sign.envelope.attention_needed',
 ]);
 
 export type FlowDisplayStatus = 'enabled' | 'paused' | 'error' | 'draft' | 'archived';

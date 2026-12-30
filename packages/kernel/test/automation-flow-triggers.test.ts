@@ -544,6 +544,84 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
     ]);
     expect(steps.every((s) => s.kind === 'action')).toBe(true);
   });
+
+  it('normalizes sign.envelope.attention_needed while dropping untrusted counterparty prose (#14046)', () => {
+    const spec = FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'];
+    expect(spec.module).toBe('sign');
+    expect(spec.confidential).toBe(true);
+    expect(spec.fields).toEqual({
+      'envelope.id': { kind: 'string' },
+      'envelope.reason': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+      'envelope.openChangeRequestCount': { kind: 'number' },
+      'envelope.daysSinceEvent': { kind: 'number' },
+      'envelope.bucket': { kind: 'string' },
+    });
+
+    const envId = '00000000-0000-4000-8000-000000000146';
+    const ref = normalizeTriggerEvent('sign.envelope.attention_needed', {
+      envelopeId: envId,
+      reason: 'change_request_open',
+      openChangeRequestCount: 2.9,
+      daysSinceEvent: 1.7,
+      bucket: '20261230141530123',
+      sourceKind: 'crm_quote',
+      comment: 'TOXIC-COUNTERPARTY-COMMENT',
+      clauseExcerpt: 'TOXIC-CLAUSE-EXCERPT',
+      authorLabel: 'Evil Corp',
+      title: 'Confidential Title',
+      email: 'bad@example.com',
+    });
+    expect(ref.recordId).toBe(envId);
+    expect(ref.ids).toEqual({ envelopeId: envId });
+    expect(ref.scalars).toEqual({
+      reason: 'change_request_open',
+      openChangeRequestCount: 2,
+      daysSinceEvent: 1,
+      bucket: '20261230141530123',
+    });
+
+    const badRef = normalizeTriggerEvent('sign.envelope.attention_needed', {
+      envelopeId: envId,
+      reason: 'injected_reason',
+      openChangeRequestCount: -3,
+      daysSinceEvent: -1,
+      bucket: 'bad bucket; DROP TABLE',
+    });
+    expect(badRef.scalars).toEqual({
+      reason: null,
+      openChangeRequestCount: null,
+      daysSinceEvent: null,
+      bucket: null,
+    });
+  });
+
+  it('registers zero-setup R1 AI-off sign_declined_or_change_request_recovery template without auto-send (#14046)', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_declined_or_change_request_recovery');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.envelope.attention_needed');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(false);
+    expect(tpl!.triggerConfig).toEqual({ lookbackDays: 14 });
+    expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleVi).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(tpl!.titleEn).not.toMatch(/Ask\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.every((s) => s.kind === 'action')).toBe(true);
+    const taskDesc = String(steps[0]?.config.description ?? '');
+    expect(taskDesc).not.toMatch(/comment|clause|author|title/i);
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
 });
 
 describe('Wave 40-5 finance.month_end.approaching trigger & starter template (#13969)', () => {

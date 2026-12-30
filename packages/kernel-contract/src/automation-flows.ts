@@ -74,6 +74,7 @@ export type FlowEventTriggerEvent = (typeof FLOW_EVENT_TRIGGER_EVENTS)[number];
 export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'crm.deal.stale',
   'sign.envelope.expiring_soon',
+  'sign.envelope.attention_needed',
   'sign.obligation.renewal_due',
   'sign.installment.due',
   'finance.invoice.overdue',

@@ -109,6 +109,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.confidential': { kind: 'boolean' },
     },
   },
+  'sign.envelope.attention_needed': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'envelope.id': { kind: 'string' },
+      'envelope.reason': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+      'envelope.openChangeRequestCount': { kind: 'number' },
+      'envelope.daysSinceEvent': { kind: 'number' },
+      'envelope.bucket': { kind: 'string' },
+    },
+  },
   'sign.obligation.renewal_due': {
     module: 'sign',
     confidential: true,
@@ -597,6 +610,26 @@ export function formatTaxDeadlineBucketLabel(
     : `còn ${days} ngày`;
 }
 
+export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open'] as const;
+export type SignAttentionReason = (typeof SIGN_ATTENTION_REASONS)[number];
+
+const SIGN_ATTENTION_REASON_SET: ReadonlySet<string> = new Set(SIGN_ATTENTION_REASONS);
+const SIGN_ATTENTION_BUCKET_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+
+export function normalizeSignAttentionReason(raw: unknown): SignAttentionReason | null {
+  if (typeof raw === 'string' && SIGN_ATTENTION_REASON_SET.has(raw)) {
+    return raw as SignAttentionReason;
+  }
+  return null;
+}
+
+export function normalizeSignAttentionBucket(raw: unknown): string | null {
+  if (typeof raw === 'string' && SIGN_ATTENTION_BUCKET_RE.test(raw)) {
+    return raw;
+  }
+  return null;
+}
+
 export interface NormalizedTriggerRef {
   readonly eventType: FlowTriggerEvent;
   readonly recordId: string | null;
@@ -694,6 +727,24 @@ export function normalizeTriggerEvent(
         recordId: envelopeId,
         ids: { envelopeId, sourceId },
         scalars: { sourceKind, daysUntilExpiry },
+      };
+    }
+    case 'sign.envelope.attention_needed': {
+      // Strictly drop all untrusted counterparty prose (comments, clause excerpts, author labels, titles, emails).
+      const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
+      const reason = normalizeSignAttentionReason(rawPayload.reason);
+      const rawOpenCount = readNum(rawPayload, 'openChangeRequestCount', 'open_change_request_count');
+      const openChangeRequestCount =
+        rawOpenCount !== null && rawOpenCount >= 0 ? Math.floor(rawOpenCount) : null;
+      const rawDaysSince = readNum(rawPayload, 'daysSinceEvent', 'days_since_event');
+      const daysSinceEvent =
+        rawDaysSince !== null && rawDaysSince >= 0 ? Math.floor(rawDaysSince) : null;
+      const bucket = normalizeSignAttentionBucket(rawPayload.bucket);
+      return {
+        eventType,
+        recordId: envelopeId,
+        ids: { envelopeId },
+        scalars: { reason, openChangeRequestCount, daysSinceEvent, bucket },
       };
     }
     case 'sign.obligation.renewal_due': {

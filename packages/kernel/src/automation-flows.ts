@@ -117,6 +117,7 @@ import {
   formatMonthEndWindowLabel,
   formatTaxDeadlineBucketLabel,
   monthEndPeriodBounds,
+  normalizeSignAttentionReason,
   normalizeTriggerEvent,
   taxDeadlineBucket,
   type MonthEndWindowKey,
@@ -3330,6 +3331,111 @@ async function hydrateTriggerSnapshot(
               },
             }
           : {}),
+      };
+    }
+
+    case 'sign.envelope.attention_needed': {
+      // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for branch-scoped
+      // actors or entity-scoped flows (matching sign.envelope.expiring_soon and sign_ops_pulse).
+      if (!actorCtx.wholeOrg || flowLegalEntityId !== null) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const envelopeId = ref.ids.envelopeId ?? ref.recordId;
+      const reason = normalizeSignAttentionReason(ref.scalars.reason);
+      if (!envelopeId || !reason) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'sign') AS enabled`.execute(trx);
+      if (!appRows[0]?.enabled) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly omit title and all counterparty prose; derive all metadata from the DB.
+      const { rows: envRows } = await sql<{
+        id: string;
+        status: string;
+        source_kind: string;
+        declined_at: Date | null;
+        decline_acknowledged_at: Date | null;
+        updated_at: Date;
+        retained_org_visible: boolean | null;
+        decline_bucket: string;
+      }>`
+        SELECT
+          e.id,
+          e.status,
+          e.source_kind,
+          e.declined_at,
+          e.decline_acknowledged_at,
+          e.updated_at,
+          e.retained_org_visible,
+          pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS decline_bucket
+        FROM ludy_sign.envelope e
+        WHERE e.org_id = ${orgId}::uuid
+          AND e.id = ${envelopeId}::uuid`.execute(trx);
+      const env = envRows[0];
+      if (!env) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const isConfidential =
+        env.source_kind === 'hr_contract' ||
+        env.source_kind === 'meeting_minutes' ||
+        env.retained_org_visible === false;
+      if (isConfidential) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      let openChangeRequestCount = 0;
+      let eventTs: Date | string;
+      let bucket: string;
+      if (reason === 'declined') {
+        if (env.status !== 'declined' || env.decline_acknowledged_at !== null) {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+        eventTs = env.declined_at ?? env.updated_at;
+        bucket = env.decline_bucket;
+      } else {
+        if (env.status !== 'sent' && env.status !== 'in_progress') {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+        // Compute bucket from MAX(created_at) across ALL change requests (any status) at millisecond
+        // precision so resolving the newest request never moves the key backwards, same-day follow-up
+        // requests fire once, and unrelated envelope.version bumps never re-fire.
+        const { rows: crRows } = await sql<{
+          cnt: number;
+          latest_created_at: Date | null;
+          bucket: string | null;
+        }>`
+          SELECT
+            pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
+            pg_catalog.max(ecr.created_at) AS latest_created_at,
+            pg_catalog.to_char(pg_catalog.max(ecr.created_at) AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
+          FROM ludy_sign.envelope_change_request ecr
+          WHERE ecr.org_id = ${orgId}::uuid
+            AND ecr.envelope_id = ${env.id}::uuid`.execute(trx);
+        const cnt = Number(crRows[0]?.cnt ?? 0);
+        const latestCreatedAt = crRows[0]?.latest_created_at ?? null;
+        const crBucket = crRows[0]?.bucket ?? null;
+        if (cnt <= 0 || latestCreatedAt === null || !crBucket) {
+          return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+        }
+        openChangeRequestCount = cnt;
+        eventTs = latestCreatedAt;
+        bucket = crBucket;
+      }
+      const daysSinceEvent = Math.max(
+        0,
+        Math.floor((Date.now() - new Date(eventTs).getTime()) / 86_400_000),
+      );
+      values['envelope.id'] = env.id;
+      values['envelope.reason'] = reason;
+      values['envelope.sourceKind'] = env.source_kind;
+      values['envelope.confidential'] = false;
+      values['envelope.openChangeRequestCount'] = openChangeRequestCount;
+      values['envelope.daysSinceEvent'] = daysSinceEvent;
+      values['envelope.bucket'] = bucket;
+      return {
+        ok: true,
+        values,
+        recordEntityId: null,
+        confidential: false,
       };
     }
 
@@ -7987,6 +8093,110 @@ async function loadDryRunSamples(
       });
     }
 
+    case 'sign.envelope.attention_needed': {
+      // eSign envelopes have no legal_entity_id column; fail closed for entity-scoped callers or
+      // dry runs (matching sign.envelope.expiring_soon and sign_ops_pulse).
+      if (effectiveEntityIds !== null) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+      if (!appRows[0]?.enabled) {
+        return [];
+      }
+      const lookbackDays =
+        typeof triggerConfig?.lookbackDays === 'number' &&
+        Number.isFinite(triggerConfig.lookbackDays) &&
+        triggerConfig.lookbackDays >= 1
+          ? Math.min(Math.floor(triggerConfig.lookbackDays), 90)
+          : 14;
+      const cutoff = new Date(Date.now() - lookbackDays * 86_400_000);
+      const { rows } = await sql<{
+        id: string;
+        source_kind: string;
+        reason: 'declined' | 'change_request_open';
+        open_cr_count: number;
+        event_at: Date;
+        bucket: string;
+      }>`
+        SELECT
+          el.id,
+          el.source_kind,
+          el.reason,
+          el.open_cr_count,
+          el.event_at,
+          el.bucket
+        FROM (
+          SELECT
+            e.id,
+            e.source_kind,
+            'declined'::text AS reason,
+            0::int AS open_cr_count,
+            COALESCE(e.declined_at, e.updated_at) AS event_at,
+            pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+          FROM ludy_sign.envelope e
+          WHERE e.org_id = ${ctx.orgId}::uuid
+            AND e.status = 'declined'
+            AND e.decline_acknowledged_at IS NULL
+            AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
+            AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+            AND e.retained_org_visible IS DISTINCT FROM false
+          UNION ALL
+          SELECT
+            e.id,
+            e.source_kind,
+            'change_request_open'::text AS reason,
+            cr.cnt AS open_cr_count,
+            cr.latest_created_at AS event_at,
+            pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
+          FROM (
+            SELECT
+              ecr.org_id,
+              ecr.envelope_id,
+              pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
+              pg_catalog.max(ecr.created_at) AS latest_created_at
+            FROM ludy_sign.envelope_change_request ecr
+            WHERE ecr.org_id = ${ctx.orgId}::uuid
+            GROUP BY ecr.org_id, ecr.envelope_id
+            HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
+          ) cr
+          JOIN ludy_sign.envelope e
+            ON e.org_id = cr.org_id AND e.id = cr.envelope_id
+          WHERE e.org_id = ${ctx.orgId}::uuid
+            AND e.status IN ('sent', 'in_progress')
+            AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+            AND e.retained_org_visible IS DISTINCT FROM false
+        ) el
+        ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
+        LIMIT ${limit}`.execute(ctx.trx);
+      return rows.map((r) => {
+        const daysSinceEvent = Math.max(
+          0,
+          Math.floor((Date.now() - new Date(r.event_at).getTime()) / 86_400_000),
+        );
+        return {
+          recordId: r.id,
+          values: {
+            'envelope.id': r.id,
+            'envelope.reason': r.reason,
+            'envelope.sourceKind': r.source_kind,
+            'envelope.confidential': false,
+            'envelope.openChangeRequestCount': Number(r.open_cr_count),
+            'envelope.daysSinceEvent': daysSinceEvent,
+            'envelope.bucket': r.bucket,
+          },
+          summary: {
+            envelopeId: r.id,
+            reason: r.reason,
+            sourceKind: r.source_kind,
+            openChangeRequestCount: Number(r.open_cr_count),
+            daysSinceEvent,
+            bucket: r.bucket,
+          },
+        };
+      });
+    }
+
     case 'finance.month_end.approaching': {
       const { rows: appRows } = await sql<{ enabled: boolean }>`
         SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
@@ -8860,6 +9070,39 @@ async function collectTriggerAiContext(
       triggerEvent === 'sign.envelope.expiring_soon'
         ? `Contract envelope (${sourceKind}) expiring in ${String(daysLeft ?? 0)} days.`
         : `Contract envelope (${sourceKind}) completed signing.`;
+  } else if (triggerEvent === 'sign.envelope.attention_needed') {
+    // Strictly sanitized non-confidential metadata only (zero counterparty comments, clause excerpts, titles, or PII).
+    for (const k of Object.keys(facts)) {
+      if (
+        k !== 'envelope.sourceKind' &&
+        k !== 'envelope.reason' &&
+        k !== 'envelope.openChangeRequestCount' &&
+        k !== 'envelope.daysSinceEvent' &&
+        k !== 'envelope.bucket'
+      ) {
+        delete facts[k];
+      }
+    }
+    const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    if (
+      hydratedValues['envelope.confidential'] === true ||
+      sourceKind === 'hr_contract' ||
+      sourceKind === 'meeting_minutes'
+    ) {
+      for (const k of Object.keys(facts)) delete facts[k];
+      sourceText = '';
+    } else {
+      const reason = String(hydratedValues['envelope.reason'] ?? 'declined');
+      const openCount = Number(hydratedValues['envelope.openChangeRequestCount'] ?? 0);
+      const daysSince = Number(hydratedValues['envelope.daysSinceEvent'] ?? 0);
+      const bucket = String(hydratedValues['envelope.bucket'] ?? '');
+      facts['envelope.sourceKind'] = sourceKind;
+      facts['envelope.reason'] = reason;
+      facts['envelope.openChangeRequestCount'] = Number.isFinite(openCount) ? openCount : 0;
+      facts['envelope.daysSinceEvent'] = Number.isFinite(daysSince) ? daysSince : 0;
+      facts['envelope.bucket'] = bucket;
+      sourceText = `Contract envelope (${sourceKind}) needs attention (reason: ${reason}, openChangeRequests: ${String(facts['envelope.openChangeRequestCount'])}, daysSinceEvent: ${String(facts['envelope.daysSinceEvent'])}, bucket: ${bucket}). Zero counterparty comments or clause excerpts provided.`;
+    }
   } else if (
     triggerEvent === 'sign.obligation.renewal_due' &&
     hydratedValues['envelope.confidential'] !== true &&
@@ -10219,6 +10462,121 @@ export const flowScheduleCandidates = defineCommand({
             triggerEventType: 'sign.envelope.expiring_soon',
             idempotencyKey,
             rawPayload: { envelopeId: env.id, daysUntilExpiry },
+          });
+        }
+        break;
+      }
+
+      case 'sign.envelope.attention_needed': {
+        // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for entity-scoped
+        // flows or branch-scoped acting users (matching sign.envelope.expiring_soon and sign_ops_pulse).
+        if (flow.legal_entity_id !== null) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          !actorCtx.wholeOrg ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'sign') AS enabled`.execute(ctx.trx);
+        if (!appRows[0]?.enabled) {
+          break;
+        }
+        const lookbackDays =
+          typeof cfg.lookbackDays === 'number' && Number.isFinite(cfg.lookbackDays) && cfg.lookbackDays >= 1
+            ? Math.min(Math.floor(cfg.lookbackDays), 90)
+            : 14;
+        const cutoff = new Date(ctx.now.getTime() - lookbackDays * 86_400_000);
+        const keyPrefix = `sched:${flow.id}:attn:`;
+        // Dedupe by (envelopeId, reason, day/revision bucket). For change_request_open, key by
+        // MAX(created_at) across ALL change requests (any status) at millisecond precision so
+        // resolving the newest request never moves the key backwards, same-day follow-up requests
+        // fire once, and unrelated envelope.version bumps never re-fire.
+        // Strictly exclude HR contracts, meeting minutes, private retained envelopes, and all
+        // untrusted counterparty comment/clause text.
+        const { rows: attentionRows } = await sql<{
+          id: string;
+          reason: 'declined' | 'change_request_open';
+          open_cr_count: number;
+          event_at: Date;
+          bucket: string;
+        }>`
+          WITH eligible AS (
+            SELECT
+              e.id,
+              'declined'::text AS reason,
+              0::int AS open_cr_count,
+              COALESCE(e.declined_at, e.updated_at) AS event_at,
+              pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+            FROM ludy_sign.envelope e
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.status = 'declined'
+              AND e.decline_acknowledged_at IS NULL
+              AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+            UNION ALL
+            SELECT
+              e.id,
+              'change_request_open'::text AS reason,
+              cr.cnt AS open_cr_count,
+              cr.latest_created_at AS event_at,
+              pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
+            FROM (
+              SELECT
+                ecr.org_id,
+                ecr.envelope_id,
+                pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
+                pg_catalog.max(ecr.created_at) AS latest_created_at
+              FROM ludy_sign.envelope_change_request ecr
+              WHERE ecr.org_id = ${ctx.orgId}::uuid
+              GROUP BY ecr.org_id, ecr.envelope_id
+              HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
+            ) cr
+            JOIN ludy_sign.envelope e
+              ON e.org_id = cr.org_id AND e.id = cr.envelope_id
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.status IN ('sent', 'in_progress')
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
+          )
+          SELECT el.id, el.reason, el.open_cr_count, el.event_at, el.bucket
+          FROM eligible el
+          WHERE NOT EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_run r
+            WHERE r.org_id = ${ctx.orgId}::uuid
+              AND r.flow_id = ${flow.id}::uuid
+              AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
+          )
+          ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
+          LIMIT ${effectiveLimit}`.execute(ctx.trx);
+        for (const row of attentionRows) {
+          const daysSinceEvent = Math.max(
+            0,
+            Math.floor((ctx.now.getTime() - new Date(row.event_at).getTime()) / 86_400_000),
+          );
+          const idempotencyKey = `${keyPrefix}${row.id}:${row.reason}:${row.bucket}`;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'sign.envelope.attention_needed',
+            idempotencyKey,
+            rawPayload: {
+              envelopeId: row.id,
+              reason: row.reason,
+              openChangeRequestCount: Number(row.open_cr_count),
+              daysSinceEvent,
+              bucket: row.bucket,
+            },
           });
         }
         break;
