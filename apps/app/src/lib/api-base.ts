@@ -6,6 +6,8 @@
 // https://app.ludy.so=https://api.ludy.so) via VITE_API_URL_ALIASES, falling back to VITE_API_URL for any other host.
 // Both values are public addresses baked into the bundle, never secrets.
 
+import { resolveActiveOrgSubdomain } from './public-portal-url.ts';
+
 // The origin in VITE_API_URL, without a trailing slash; '' (same origin) when unset or empty. Anything but an http(s)
 // origin is a build mistake and stops the app at load rather than sending sessions to a surprise address.
 export function normalizeApiBase(raw: string | undefined): string {
@@ -71,8 +73,13 @@ export function resolveApiBase(
   aliasMap: ReadonlyMap<string, string> = aliases,
 ): string {
   if (pageOrigin !== undefined) {
+    // Explicit app-to-API aliases (for example app.ludy.so, beta-app.ludy.vn) always take precedence so a live app
+    // origin can never be mistaken for a customer org subdomain (#13922).
     const mapped = aliasMap.get(pageOrigin);
     if (mapped !== undefined) return mapped;
+    // Public org subdomains (<orgSlug>.<base>, #13922) proxy allowlisted public API routes (and /api/config)
+    // through the edge Worker same-origin so no wildcard CORS is needed on api.<domain>.
+    if (resolveActiveOrgSubdomain(pageOrigin) !== null) return '';
   }
   return defaultBase;
 }
