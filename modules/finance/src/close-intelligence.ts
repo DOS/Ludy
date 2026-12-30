@@ -20,6 +20,8 @@ import { accountFor } from './domain/account-map.ts';
 import {
   analyzeCashflowTaxTrends,
   buildPeriodWindow,
+  rollOpeningVatCredit,
+  rollVatMonth,
   shiftMonth,
   type CashflowTaxLookbackMonths,
   type CashflowTaxPeriodPointInput,
@@ -780,7 +782,7 @@ export async function computeCashflowTaxTrends(
     monthlyVatTurnover,
     monthlyNotDeductible,
     openingCarryForward,
-    openingVatRow,
+    openingVatRows,
   ] = await Promise.all([
     readPeriodMovements(ctx, entity, windowPeriods, map),
     readMonthlyCashFlows(ctx, entity, windowPeriods, map.cash),
@@ -789,8 +791,9 @@ export async function computeCashflowTaxTrends(
     isVn ? loadMonthlyNotDeductibleVat(ctx, entity, windowPeriods) : Promise.resolve(null),
     isVn ? loadVatCarryForward(ctx, windowPeriods[0]!, entity) : Promise.resolve(null),
     isVn
-      ? sql<{ input: string; output: string }>`
+      ? sql<MonthlyVatTurnoverRow>`
           SELECT
+            pg_catalog.to_char(e.entry_date, 'YYYY-MM') AS period,
             COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.debit - l.credit ELSE l.debit END) FILTER (WHERE l.account_code LIKE '133%'), 0)::text AS input,
             COALESCE(pg_catalog.sum(CASE WHEN e.source_type = 'finance.purchase_document' THEN l.credit - l.debit ELSE l.credit END) FILTER (WHERE l.account_code LIKE '3331%' AND l.account_code NOT LIKE '33312%'), 0)::text AS output
           FROM ludy_finance.journal_line l
@@ -801,24 +804,38 @@ export async function computeCashflowTaxTrends(
             AND (l.account_code LIKE '133%' OR l.account_code LIKE '3331%')
             AND e.reverses_entry_id IS NULL
             AND ${latestRevision('e')}
-            AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`.execute(ctx.trx)
+            AND NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)
+          GROUP BY pg_catalog.to_char(e.entry_date, 'YYYY-MM')
+          ORDER BY 1 ASC`.execute(ctx.trx)
       : Promise.resolve(null),
   ]);
 
   const notDeductibleByPeriod = monthlyNotDeductible ?? new Map<string, string>();
+  const priorVatRows = openingVatRows?.rows ?? [];
+  const activePriorPeriods = priorVatRows
+    .filter((r) => !money(r.input).isZero() || !money(r.output).isZero())
+    .map((r) => r.period);
+  const priorNotDeductibleByPeriod =
+    isVn && activePriorPeriods.length > 0
+      ? await loadMonthlyNotDeductibleVat(ctx, entity, activePriorPeriods)
+      : new Map<string, string>();
 
-  // Seed opening VAT credit from the greater of filed carry-forward and prior ledger turnover credit
-  // so changing lookback window length (3 vs 6 months) keeps monthly vatPayable consistent.
+  // Seed opening VAT credit from the greater of filed carry-forward and prior ledger credit
+  // rolled month-by-month with the exact same rule as the loop below so changing lookback
+  // window length (3 vs 6 months) keeps monthly vatPayable consistent.
   const filedCredit =
     openingCarryForward && money(openingCarryForward.amount).greaterThan(0)
       ? money(openingCarryForward.amount)
       : money('0');
-  const openRow = openingVatRow?.rows[0];
-  const openLedgerNetCredit = openRow
-    ? money(openRow.input).minus(money(openRow.output))
-    : money('0');
-  const openLedgerCredit = openLedgerNetCredit.greaterThan(0) ? openLedgerNetCredit : money('0');
-  let runningVatCredit = filedCredit.greaterThan(openLedgerCredit) ? filedCredit : openLedgerCredit;
+  const openLedgerCredit = money(
+    rollOpeningVatCredit(
+      priorVatRows.map((r) => ({ period: r.period, inputVat: r.input, outputVat: r.output })),
+      priorNotDeductibleByPeriod,
+    ),
+  );
+  let runningVatCredit = canonical(
+    filedCredit.greaterThan(openLedgerCredit) ? filedCredit : openLedgerCredit,
+  );
 
   const points: CashflowTaxPeriodPointInput[] = windowPeriods.map((period) => {
     const mov = movements.get(period);
@@ -838,17 +855,14 @@ export async function computeCashflowTaxTrends(
     if (hasVat) {
       // Keep incurred input VAT separate from deductible input VAT so non-deductible purchase invoices
       // (marked not_deductible in input_vat_check) do not reduce vatPayable or inflate carried credit.
-      const notDeductible = money(notDeductibleByPeriod.get(period) ?? '0');
-      const deductibleRaw = money(vatIn ?? '0').minus(notDeductible);
-      const deductibleVatIn = deductibleRaw.greaterThan(0) ? deductibleRaw : money('0');
-      const net = money(vatOut ?? '0').minus(deductibleVatIn).minus(runningVatCredit);
-      if (net.greaterThan(0)) {
-        vatPayable = canonical(net);
-        runningVatCredit = money('0');
-      } else {
-        vatPayable = '0';
-        runningVatCredit = net.abs();
-      }
+      const rolled = rollVatMonth(
+        runningVatCredit,
+        vatIn ?? '0',
+        vatOut ?? '0',
+        notDeductibleByPeriod.get(period) ?? '0',
+      );
+      vatPayable = rolled.vatPayable;
+      runningVatCredit = rolled.closingCredit;
     }
 
     return {

@@ -178,6 +178,52 @@ export function shiftMonth(period: string, deltaMonths: number): string {
   return `${String(nextYear).padStart(4, '0')}-${String(nextMonth).padStart(2, '0')}`;
 }
 
+export interface MonthlyVatRollInput {
+  readonly period: string;
+  readonly inputVat: string;
+  readonly outputVat: string;
+  readonly notDeductibleVat?: string;
+}
+
+export interface MonthlyVatRollStep {
+  readonly vatPayable: string;
+  readonly closingCredit: string;
+}
+
+// Roll one month of VAT using the exact same credit-carryover rule for pre-window seeding
+// and in-window points: non-deductible input VAT never reduces vatPayable or inflates credit.
+export function rollVatMonth(
+  openingCredit: string,
+  inputVat: string,
+  outputVat: string,
+  notDeductibleVat = '0',
+): MonthlyVatRollStep {
+  const credit = money(openingCredit);
+  const clampedCredit = credit.greaterThan(0) ? credit : money('0');
+  const deductibleRaw = money(inputVat).minus(money(notDeductibleVat));
+  const deductibleVatIn = deductibleRaw.greaterThan(0) ? deductibleRaw : money('0');
+  const net = money(outputVat).minus(deductibleVatIn).minus(clampedCredit);
+  if (net.greaterThan(0)) {
+    return { vatPayable: canonical(net), closingCredit: '0' };
+  }
+  return { vatPayable: '0', closingCredit: canonical(net.abs()) };
+}
+
+// Fold pre-window monthly VAT rows chronologically so opening carryover matches a longer lookback.
+export function rollOpeningVatCredit(
+  rows: readonly MonthlyVatRollInput[],
+  notDeductibleByPeriod: ReadonlyMap<string, string> = new Map(),
+): string {
+  const sorted = [...rows].sort((a, b) => (a.period < b.period ? -1 : a.period > b.period ? 1 : 0));
+  let runningCredit = '0';
+  for (const row of sorted) {
+    if (money(row.inputVat).isZero() && money(row.outputVat).isZero()) continue;
+    const notDeductible = row.notDeductibleVat ?? notDeductibleByPeriod.get(row.period) ?? '0';
+    runningCredit = rollVatMonth(runningCredit, row.inputVat, row.outputVat, notDeductible).closingCredit;
+  }
+  return runningCredit;
+}
+
 export function buildPeriodWindow(endPeriod: string, lookbackMonths: CashflowTaxLookbackMonths): string[] {
   const out: string[] = [];
   for (let i = lookbackMonths - 1; i >= 0; i -= 1) {
