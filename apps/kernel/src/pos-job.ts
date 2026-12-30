@@ -136,7 +136,6 @@ export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, '
     return cred.outcome === 'expired' ? { state: 'expired' } : { state: 'skipped', reason: 'not_active' };
   }
   const startDigest = credentialDigest(cred.sealed);
-  const credentialFp = startDigest.slice(0, 12);
 
   const connection: PosChannelConnectionRecord = {
     id: row.id,
@@ -167,23 +166,19 @@ export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, '
     checkedAt = (deps.connectorOptions?.now?.() ?? new Date()).toISOString();
   }
 
-  // Skip recording if the connection was reconnected/rotated while the outbound check was in flight.
-  if (!(await credentialUnchanged(deps, row.id, startDigest, options, row.updatedAt))) {
-    return { state: 'skipped', reason: 'credential_changed' };
-  }
-
-  await deps.runtime.execute(
+  // Atomically check live credential digest under FOR UPDATE inside kernel.pos.record_state.
+  const saved = await deps.runtime.execute<{ updated: boolean }>(
     'kernel.pos.record_state',
     {
       connectionId: row.id,
       expectedConnectedBy: row.connectedBy,
-      expectedUpdatedAt: row.updatedAt,
-      credentialFp,
+      expectedCredentialDigest: startDigest,
       lastTestState: state,
       lastTestedAt: checkedAt,
     },
     options,
   );
+  if (!saved.updated) return { state: 'skipped', reason: 'credential_changed' };
   return { state };
 }
 
@@ -201,7 +196,6 @@ export async function runPosConnectionSync(
     return cred.outcome === 'expired' ? { state: 'expired' } : { state: 'skipped', reason: 'not_active' };
   }
   const startDigest = credentialDigest(cred.sealed);
-  const credentialFp = startDigest.slice(0, 12);
 
   const connection: PosChannelConnectionRecord = {
     id: row.id,
@@ -228,21 +222,18 @@ export async function runPosConnectionSync(
   } catch (error) {
     const mapped = mapErrorToTestState(error).state;
     const failureState: Exclude<PosTestState, 'works'> = mapped === 'works' ? 'unreachable' : mapped;
-    if (!(await credentialUnchanged(deps, row.id, startDigest, options, row.updatedAt))) {
-      return { state: 'skipped', reason: 'credential_changed' };
-    }
-    await deps.runtime.execute(
+    const saved = await deps.runtime.execute<{ updated: boolean }>(
       'kernel.pos.record_state',
       {
         connectionId: row.id,
         expectedConnectedBy: row.connectedBy,
-        expectedUpdatedAt: row.updatedAt,
-        credentialFp,
+        expectedCredentialDigest: startDigest,
         lastTestState: failureState,
         lastTestedAt: (deps.connectorOptions?.now?.() ?? new Date()).toISOString(),
       },
       options,
     );
+    if (!saved.updated) return { state: 'skipped', reason: 'credential_changed' };
     return { state: failureState };
   }
 
@@ -253,18 +244,18 @@ export async function runPosConnectionSync(
   const validatedPreview = zPosReconciliationPreview.parse(syncResult.preview);
   const bytes = Buffer.from(JSON.stringify(validatedPreview), 'utf8');
   if (bytes.byteLength > POS_PREVIEW_MAX_BYTES) {
-    await deps.runtime.execute(
+    const saved = await deps.runtime.execute<{ updated: boolean }>(
       'kernel.pos.record_state',
       {
         connectionId: row.id,
         expectedConnectedBy: row.connectedBy,
-        expectedUpdatedAt: row.updatedAt,
-        credentialFp,
+        expectedCredentialDigest: startDigest,
         lastTestState: 'invalid_response',
         lastTestedAt: syncResult.sync.syncedAt,
       },
       options,
     );
+    if (!saved.updated) return { state: 'skipped', reason: 'credential_changed' };
     return { state: 'invalid_response' };
   }
   const previewSha256 = sha256Hex(bytes);
@@ -277,8 +268,7 @@ export async function runPosConnectionSync(
       {
         connectionId: row.id,
         expectedConnectedBy: row.connectedBy,
-        expectedUpdatedAt: row.updatedAt,
-        credentialFp,
+        expectedCredentialDigest: startDigest,
         lastTestState: 'unreachable',
         lastTestedAt: syncResult.sync.syncedAt,
       },
@@ -287,13 +277,12 @@ export async function runPosConnectionSync(
     throw error;
   }
 
-  await deps.runtime.execute(
+  const saved = await deps.runtime.execute<{ updated: boolean }>(
     'kernel.pos.record_state',
     {
       connectionId: row.id,
       expectedConnectedBy: row.connectedBy,
-      expectedUpdatedAt: row.updatedAt,
-      credentialFp,
+      expectedCredentialDigest: startDigest,
       lastTestState: 'works',
       lastTestedAt: syncResult.sync.syncedAt,
       lastSyncedAt: syncResult.sync.syncedAt,
@@ -305,6 +294,7 @@ export async function runPosConnectionSync(
     },
     options,
   );
+  if (!saved.updated) return { state: 'skipped', reason: 'credential_changed' };
   return {
     state: 'ok',
     orderCount: syncResult.sync.orderCount,

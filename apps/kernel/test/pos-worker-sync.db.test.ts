@@ -20,6 +20,7 @@ import {
   generateVaultKey,
   parseVaultKey,
   readVerified,
+  sha256Hex,
   type BlobStore,
 } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
@@ -36,13 +37,14 @@ function createMemoryBlobStore(): BlobStore & { blobs: Map<string, Uint8Array> }
   return {
     blobs,
     async put(key, bytes) {
+      const gen = `content:${sha256Hex(bytes)}`;
       const existing = blobs.get(key);
       if (existing) {
-        if (Buffer.compare(existing, bytes) === 0) return 'content:mem';
+        if (Buffer.compare(existing, bytes) === 0) return gen;
         throw new BlobConflictError(key);
       }
       blobs.set(key, Buffer.from(bytes));
-      return 'content:mem';
+      return gen;
     },
     async get(key) {
       const found = blobs.get(key);
@@ -70,7 +72,8 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
   let db: Db;
   let rt: Runtime;
   let worker: Runtime;
-  const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+  const initialVaultKey = parseVaultKey(generateVaultKey());
+  const broker = new CredentialVault([initialVaultKey]);
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const system = { type: 'system' as const, component: 'test.pos_worker' };
 
@@ -299,6 +302,106 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
       rt.query('kernel.pos.preview_ref', { connectionId }, { actor: asUser(limitedMember), orgId: orgA.orgId }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
+    const previewFileId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2`,
+            [orgA.orgId, syncOutcome.previewSha256],
+          )
+        ).rows[0]!.id,
+    );
+    await expect(
+      rt.query('kernel.file.get', { id: previewFileId }, { actor: asUser(limitedMember), orgId: orgA.orgId }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // Reseal (vault key rotation) must not break subsequent POS test or sync calls.
+    const nextVaultKey = parseVaultKey(generateVaultKey());
+    const oldSealed = await worker.query<{ keyId: string; envelope: string }>(
+      'kernel.channel.credential',
+      { connectionId },
+      { actor: system, orgId: orgA.orgId },
+    );
+    const oldEnvelopeBytes = Buffer.from(oldSealed.envelope, 'base64');
+    const rotatedBroker = new CredentialVault([nextVaultKey, initialVaultKey]);
+    const openedPlain = rotatedBroker.open(
+      { keyId: oldSealed.keyId, envelope: oldEnvelopeBytes },
+      { orgId: orgA.orgId, provider: 'pos_kiotviet', externalAccountId: 'kiotviet:shop-demo' },
+    );
+    const reEncrypted = rotatedBroker.seal(openedPlain, {
+      orgId: orgA.orgId,
+      provider: 'pos_kiotviet',
+      externalAccountId: 'kiotviet:shop-demo',
+    });
+    await worker.execute(
+      'kernel.channel.reseal',
+      {
+        connectionId,
+        fromKeyId: oldSealed.keyId,
+        fromEnvelopeSha256: sha256Hex(oldEnvelopeBytes),
+        credential: {
+          keyId: reEncrypted.keyId,
+          envelope: reEncrypted.envelope.toString('base64'),
+        },
+      },
+      { actor: system, orgId: orgA.orgId },
+    );
+
+    const postResealTest = await runPosConnectionTest(
+      { runtime: worker, broker: rotatedBroker, store, connectorOptions: { fetchImpl: fetchMock, now: fixedNow } },
+      { orgId: orgA.orgId, connectionId },
+    );
+    expect(postResealTest).toEqual({ state: 'works' });
+
+    // Second sync with different order data replaces the old preview row in ludy_kernel.file.
+    const fetchMock2 = async (url: string) => {
+      if (url === 'https://id.kiotviet.vn/connect/token') return jsonResponse({ access_token: 'kv-secret-tok' });
+      return jsonResponse({
+        total: 1,
+        data: [
+          {
+            code: 'HD-101',
+            purchaseDate: '2026-12-16T10:00:00+07:00',
+            status: 1,
+            subTotal: '2000000',
+            discount: '0',
+            platformFee: '100000',
+            shippingFee: '0',
+            totalPayment: '2000000',
+            payments: [{ method: 'Cash' }],
+          },
+        ],
+      });
+    };
+    const syncOutcome2 = await runPosConnectionSync(
+      {
+        runtime: worker,
+        broker: rotatedBroker,
+        store,
+        connectorOptions: { fetchImpl: fetchMock2, now: () => new Date('2026-12-30T08:02:00.000Z') },
+      },
+      { orgId: orgA.orgId, connectionId, periodYm: '2026-12' },
+    );
+    expect(syncOutcome2.state).toBe('ok');
+    if (syncOutcome2.state !== 'ok') throw new Error('Expected ok second sync outcome');
+    expect(syncOutcome2.previewSha256).not.toBe(syncOutcome.previewSha256);
+    const oldFileLeft = await admin(
+      async (c) =>
+        Number(
+          (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2', [orgA.orgId, syncOutcome.previewSha256]))
+            .rows[0]?.n ?? '0',
+        ),
+    );
+    expect(oldFileLeft).toBe(0);
+    const newFilePresent = await admin(
+      async (c) =>
+        Number(
+          (await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2', [orgA.orgId, syncOutcome2.previewSha256]))
+            .rows[0]?.n ?? '0',
+        ),
+    );
+    expect(newFilePresent).toBe(1);
+
     // Content-addressed preview matches schema, is protected from orphan blob sweeps via ludy_kernel.file,
     // and asserts zero auto-posting / inventory writes.
     const rawPreview = await readVerified(
@@ -339,7 +442,7 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
     const rejectedOutcome = await runPosConnectionTest(
       {
         runtime: worker,
-        broker,
+        broker: rotatedBroker,
         store,
         connectorOptions: {
           fetchImpl: async (url) =>
@@ -363,7 +466,7 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
     const staleOutcome = await runPosConnectionTest(
       {
         runtime: worker,
-        broker,
+        broker: rotatedBroker,
         store,
         connectorOptions: {
           fetchImpl: async () => {

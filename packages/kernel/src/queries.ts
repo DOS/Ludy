@@ -1551,6 +1551,24 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
     if (file.erased_at !== null) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
     if (!(await canReadUserAvatarFile(ctx, file))) throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
   }
+  // Read-only POS reconciliation previews (#13957) are org-wide (no legal_entity_id column);
+  // mirror posPreviewRef by returning 404 to members whose ctx_le_scope() does not cover '*'.
+  if (file.source === 'import' && file.content_type === 'application/json') {
+    const { rows: posRef } = await sql<{ is_pos: boolean; whole: boolean }>`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM ludy_kernel.channel_connection c
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.provider IN ('pos_kiotviet', 'pos_sapo', 'pos_haravan')
+            AND c.status = 'active'
+            AND c.status_reason LIKE '%' || ${file.sha256}::text || '%'
+        ) AS is_pos,
+        coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole
+    `.execute(ctx.trx);
+    if (posRef[0]?.is_pos && !posRef[0].whole) {
+      throw new DomainError('NOT_FOUND', 404, 'Không tìm thấy tệp');
+    }
+  }
   // The original of a marketplace report is deleted 90 days after the decision (#2516, ADR-0045 point 8): the row and its hash stay, the bytes do not.
   if (file.original_deleted_at) throw new DomainError('FILE_ORIGINAL_DELETED', 409, 'Tệp gốc của báo cáo này đã được xóa sau 90 ngày kể từ khi bạn quyết định; chỉ còn bản tóm tắt');
   const { original_deleted_at: _deleted, erased_at: _erased, ...rest } = file;

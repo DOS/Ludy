@@ -2151,7 +2151,6 @@ export const POS_SYNC_REQUESTED_EVENT = 'kernel.pos.sync_requested';
 
 const POS_PERIOD_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const POS_SHA256_RE = /^[0-9a-f]{64}$/;
-const POS_CRED_FP_RE = /^[0-9a-f]{12}$/;
 
 interface PosStoredStatusState {
   lastTestState: PosTestState | null;
@@ -2160,7 +2159,6 @@ interface PosStoredStatusState {
   lastOrderCount: number | null;
   lastPeriodYm: string | null;
   previewSha256: string | null;
-  credentialFp: string | null;
 }
 
 const EMPTY_POS_STATUS_STATE: PosStoredStatusState = {
@@ -2170,7 +2168,6 @@ const EMPTY_POS_STATUS_STATE: PosStoredStatusState = {
   lastOrderCount: null,
   lastPeriodYm: null,
   previewSha256: null,
-  credentialFp: null,
 };
 
 const zPosStatusPayload = z.strictObject({
@@ -2182,11 +2179,10 @@ const zPosStatusPayload = z.strictObject({
   oc: z.number().int().nonnegative().optional(),
   p: z.string().regex(POS_PERIOD_YM_RE).optional(),
   ps: z.string().regex(POS_SHA256_RE).optional(),
-  cf: z.string().regex(POS_CRED_FP_RE).optional(),
 });
 
 // Encodes compact POS last test/pull summary inside channel_connection.status_reason (max 500 chars, active rows only).
-// Holds only closed state words, ISO timestamps, an order count, YYYY-MM period, preview SHA-256, and opaque 12-hex envelope fingerprint: zero secrets or PII.
+// Holds only closed state words, ISO timestamps, an order count, YYYY-MM period, and preview SHA-256: zero secrets or PII.
 export function decodePosStatusState(status: string, statusReason: string | null): PosStoredStatusState {
   if (status !== 'active' || !statusReason || !statusReason.startsWith('{"v":1,"pos":true')) {
     return { ...EMPTY_POS_STATUS_STATE };
@@ -2201,7 +2197,6 @@ export function decodePosStatusState(status: string, statusReason: string | null
       lastOrderCount: parsed.data.oc ?? null,
       lastPeriodYm: parsed.data.p ?? null,
       previewSha256: parsed.data.ps ?? null,
-      credentialFp: parsed.data.cf ?? null,
     };
   } catch {
     return { ...EMPTY_POS_STATUS_STATE };
@@ -2218,7 +2213,6 @@ export function encodePosStatusState(state: PosStoredStatusState): string {
     ...(state.lastOrderCount !== null ? { oc: state.lastOrderCount } : {}),
     ...(state.lastPeriodYm !== null ? { p: state.lastPeriodYm } : {}),
     ...(state.previewSha256 !== null ? { ps: state.previewSha256 } : {}),
-    ...(state.credentialFp !== null ? { cf: state.credentialFp } : {}),
   };
   const encoded = JSON.stringify(payload);
   if (encoded.length > 500) {
@@ -2279,8 +2273,7 @@ export const posRecordState = defineCommand({
   input: z.strictObject({
     connectionId: zId,
     expectedConnectedBy: zId.optional(),
-    expectedUpdatedAt: z.iso.datetime({ offset: true }).optional(),
-    credentialFp: z.string().regex(POS_CRED_FP_RE).optional(),
+    expectedCredentialDigest: z.string().regex(POS_SHA256_RE).optional(),
     lastTestState: zPosTestState.optional(),
     lastTestedAt: z.iso.datetime({ offset: true }).optional(),
     lastSyncedAt: z.iso.datetime({ offset: true }).optional(),
@@ -2300,7 +2293,7 @@ export const posRecordState = defineCommand({
     }
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'provider', 'status', 'status_reason', 'connected_by', 'updated_at'])
+      .select(['id', 'provider', 'status', 'status_reason', 'connected_by'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .where('provider', 'in', POS_PROVIDER_KEYS)
@@ -2312,18 +2305,23 @@ export const posRecordState = defineCommand({
     if (input.expectedConnectedBy && row.connected_by !== input.expectedConnectedBy) {
       return { updated: false };
     }
+    // Atomically compare against the live credential envelope inside the FOR UPDATE transaction:
+    // survives vault key rotation (reseal) cleanly while rejecting any stale job after a reconnect/rotation.
+    if (input.expectedCredentialDigest) {
+      const { rows: credRows } = await sql<{ key_id: string; envelope: Buffer }>`
+        SELECT key_id, envelope FROM ludy_kernel.credential_get(${input.connectionId}::uuid)`
+        .execute(ctx.trx)
+        .catch(() => ({ rows: [] as Array<{ key_id: string; envelope: Buffer }> }));
+      const liveCred = credRows[0];
+      if (!liveCred) return { updated: false };
+      const liveDigest = createHash('sha256')
+        .update(`${liveCred.key_id}:${liveCred.envelope.toString('base64')}`, 'utf8')
+        .digest('hex');
+      if (liveDigest !== input.expectedCredentialDigest) {
+        return { updated: false };
+      }
+    }
     const prev = decodePosStatusState(row.status, row.status_reason);
-    // Reject stale jobs if the row was reconnected (resetting status_reason to null) or rotated to a different envelope fingerprint.
-    if (
-      input.expectedUpdatedAt &&
-      row.status_reason === null &&
-      Math.floor(row.updated_at.getTime()) !== Date.parse(input.expectedUpdatedAt)
-    ) {
-      return { updated: false };
-    }
-    if (prev.credentialFp !== null && input.credentialFp && prev.credentialFp !== input.credentialFp) {
-      return { updated: false };
-    }
     // Register the preview blob in ludy_kernel.file (source: 'import', content_type: 'application/json')
     // so sweepOrgOrphanBlobs keeps it via org_referenced_blobs with zero migrations and zero extraction events.
     if (input.previewSha256 && input.previewSizeBytes !== undefined) {
@@ -2350,7 +2348,6 @@ export const posRecordState = defineCommand({
       lastOrderCount: input.lastOrderCount !== undefined ? input.lastOrderCount : prev.lastOrderCount,
       lastPeriodYm: input.lastPeriodYm !== undefined ? input.lastPeriodYm : prev.lastPeriodYm,
       previewSha256: input.previewSha256 !== undefined ? input.previewSha256 : prev.previewSha256,
-      credentialFp: input.credentialFp ?? prev.credentialFp,
     };
     await ctx.trx
       .updateTable('ludy_kernel.channel_connection')
