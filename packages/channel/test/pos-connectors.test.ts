@@ -560,9 +560,13 @@ describe('POS connectors runtime guardrails', () => {
       .plus(parseExactDecimal('9007199254740995', 'b', 'kiotviet'));
     expect(formatExactDecimal2(hugeSum)).toBe('18014398509481988.00');
     const maxPrecisionSum = parseExactDecimal('99999999999999999999', 'a', 'kiotviet')
-      .plus(parseExactDecimal('0.000000000001', 'b', 'kiotviet'));
-    expect(maxPrecisionSum.toFixed()).toBe('99999999999999999999.000000000001');
+      .plus(parseExactDecimal('0.000000000000000001', 'b', 'kiotviet'));
+    expect(maxPrecisionSum.toFixed()).toBe('99999999999999999999.000000000000000001');
     expect(formatExactDecimal2(maxPrecisionSum)).toBe('99999999999999999999.00');
+    // Double-serialized JSON numbers stay accepted and round HALF_UP once (no pre-rounding)
+    expect(formatExactDecimal2(parseExactDecimal('3333.3333333333335', 'discount', 'kiotviet'))).toBe('3333.33');
+    expect(formatExactDecimal2(parseExactDecimal('0.30000000000000004', 'discount', 'kiotviet'))).toBe('0.30');
+    expect(formatExactDecimal2(parseExactDecimal('0.00499999999999999', 'discount', 'kiotviet'))).toBe('0.00');
     expect(formatExactDecimal2(parseExactDecimal('0000000000000000000000100.500000000000000', 'a', 'kiotviet'))).toBe('100.50');
     expect(formatExactDecimal2(parseExactDecimal('0.000000000000000000000000', 'a', 'kiotviet'))).toBe('0.00');
 
@@ -576,7 +580,7 @@ describe('POS connectors runtime guardrails', () => {
       '9.9e25',
       '0.0000001e-18',
       '999999999999999999999',
-      '123.1234567890123',
+      '123.1234567890123456789',
       {},
     ];
     for (const bad of invalidInputs) {

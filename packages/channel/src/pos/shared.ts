@@ -229,10 +229,12 @@ export interface PosApiConnectorOptions {
 }
 
 const ZERO_DECIMAL: DecimalValue = money(0);
-// Bounded below @ludy/l10n-vn Decimal precision (40 significant digits) so summing up to
-// MAX_POS_MAX_PAGES * MAX_POS_PAGE_SIZE (10,000) orders never suffers intermediate rounding.
+// Bounded below @ludy/l10n-vn Decimal precision (40 significant digits):
+// a single value has at most 20 integer + 18 fractional digits (38 digits), keeping
+// double-serialized JSON numbers (e.g. 0.30000000000000004, 3333.3333333333335) valid
+// without silent rounding; period totals in finalizePosSyncResult sum 2-dp formatted strings.
 export const MAX_POS_DECIMAL_INT_DIGITS = 20;
-export const MAX_POS_DECIMAL_FRAC_DIGITS = 12;
+export const MAX_POS_DECIMAL_FRAC_DIGITS = 18;
 
 export const ZERO_POS_DECIMAL: DecimalValue = ZERO_DECIMAL;
 
