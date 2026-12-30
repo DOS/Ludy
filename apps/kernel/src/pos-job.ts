@@ -240,6 +240,9 @@ export async function runPosConnectionSync(
   };
 
   let syncResult: Awaited<ReturnType<typeof syncPosConnectionPeriod>>;
+  // Capture pull start time BEFORE the first upstream page request so a pull that starts
+  // before midnight UTC+7 on month-end and finishes after midnight is never treated as closed.
+  const pullStartedAt = (deps.connectorOptions?.now?.() ?? new Date()).toISOString();
   try {
     syncResult = await syncPosConnectionPeriod({
       broker: deps.broker,
@@ -321,8 +324,8 @@ export async function runPosConnectionSync(
       expectedConnectedBy: row.connectedBy,
       expectedCredentialDigest: startDigest,
       lastTestState: 'works',
-      lastTestedAt: syncResult.sync.syncedAt,
-      lastSyncedAt: syncResult.sync.syncedAt,
+      lastTestedAt: pullStartedAt,
+      lastSyncedAt: pullStartedAt,
       lastOrderCount: syncResult.sync.orderCount,
       lastPeriodYm: job.periodYm,
       previewSha256,

@@ -30,9 +30,18 @@ import { journalVoucherProblems, journalVoucherTotal } from './domain/journal-vo
 import { resolveLegalEntity } from './legal-entity.ts';
 
 export const POS_PREVIEW_TAG_PREFIX = '[POS-PREVIEW:';
-const POS_PREVIEW_TAG_RE = /\[POS-PREVIEW:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d{4}-(?:0[1-9]|1[0-2]))\]/i;
+const POS_PREVIEW_TAG_RE = /\[POS-PREVIEW:([0-9a-f]{24}):(\d{4}-(?:0[1-9]|1[0-2]))\]/i;
 const PERIOD_YM_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHOP_KEY_RE = /^[0-9a-f]{24}$/i;
+
+/**
+ * Stable per-shop identity derived from (provider, externalAccountId), surviving disconnect/reconnect
+ * where ludy_kernel.channel_connection receives a new UUID.
+ */
+export function posShopKey(provider: string, externalAccountId: string): string {
+  const normalized = `${provider.trim().toLowerCase()}\0${externalAccountId.trim().toLowerCase()}`;
+  return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 24);
+}
 
 const POS_PLATFORM_LABELS: Readonly<Record<PosPlatformKey, string>> = {
   kiotviet: 'KiotViet',
@@ -43,7 +52,7 @@ const POS_PLATFORM_LABELS: Readonly<Record<PosPlatformKey, string>> = {
 export interface PosPreviewProposalGrant {
   readonly orgId: string;
   readonly userId: string;
-  readonly connectionId: string;
+  readonly shopKey: string;
   readonly periodYm: string;
   readonly legalEntityId: string;
   readonly date: string;
@@ -54,7 +63,7 @@ export interface PosPreviewProposalGrant {
 interface PosPreviewProposalGrantState {
   readonly orgId: string;
   readonly userId: string;
-  readonly connectionId: string;
+  readonly shopKey: string;
   readonly periodYm: string;
   readonly legalEntityId: string;
   readonly date: string;
@@ -76,25 +85,25 @@ function canonicalLinesDigest(lines: readonly JournalVoucherLineRequest[]): stri
   return createHash('sha256').update(JSON.stringify(normalized), 'utf8').digest('hex');
 }
 
-export function posPreviewTag(connectionId: string, periodYm: string): string {
-  const normalizedId = connectionId.trim().toLowerCase();
+export function posPreviewTag(shopKey: string, periodYm: string): string {
+  const normalizedKey = shopKey.trim().toLowerCase();
   const normalizedPeriod = periodYm.trim();
-  if (!UUID_RE.test(normalizedId)) {
-    throw new DomainError('POS_PREVIEW_NOT_FOUND', 422, 'Mã kết nối POS không hợp lệ');
+  if (!SHOP_KEY_RE.test(normalizedKey)) {
+    throw new DomainError('POS_PREVIEW_NOT_FOUND', 422, 'Khóa định danh cửa hàng POS không hợp lệ');
   }
   if (!PERIOD_YM_RE.test(normalizedPeriod)) {
     throw new DomainError('POS_INVALID_PERIOD', 400, `Kỳ kế toán POS không hợp lệ: ${periodYm}`);
   }
-  return `${POS_PREVIEW_TAG_PREFIX}${normalizedId}:${normalizedPeriod}]`;
+  return `${POS_PREVIEW_TAG_PREFIX}${normalizedKey}:${normalizedPeriod}]`;
 }
 
 export function parsePosPreviewTag(
   description: string,
-): { readonly connectionId: string; readonly periodYm: string } | null {
+): { readonly shopKey: string; readonly periodYm: string } | null {
   if (!description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) return null;
   const match = POS_PREVIEW_TAG_RE.exec(description);
   if (!match?.[1] || !match?.[2]) return null;
-  return { connectionId: match[1].toLowerCase(), periodYm: match[2] };
+  return { shopKey: match[1].toLowerCase(), periodYm: match[2] };
 }
 
 export function posPreviewTagReserved(): DomainError {
@@ -109,12 +118,12 @@ export async function withPosPreviewProposalAuth<T>(
   grant: PosPreviewProposalGrant,
   fn: () => Promise<T>,
 ): Promise<T> {
-  // Validate connectionId and periodYm upfront.
-  posPreviewTag(grant.connectionId, grant.periodYm);
+  // Validate shopKey and periodYm upfront.
+  posPreviewTag(grant.shopKey, grant.periodYm);
   const state: PosPreviewProposalGrantState = {
     orgId: grant.orgId.toLowerCase(),
     userId: grant.userId.toLowerCase(),
-    connectionId: grant.connectionId.toLowerCase(),
+    shopKey: grant.shopKey.toLowerCase(),
     periodYm: grant.periodYm,
     legalEntityId: grant.legalEntityId.toLowerCase(),
     date: grant.date,
@@ -147,7 +156,7 @@ export function consumePosPreviewProposalGrant(
   if (
     state.orgId !== ctx.orgId.toLowerCase() ||
     state.userId !== ctx.actor.userId.toLowerCase() ||
-    state.connectionId !== parsed.connectionId ||
+    state.shopKey !== parsed.shopKey ||
     state.periodYm !== parsed.periodYm ||
     state.legalEntityId !== resolvedLegalEntityId.toLowerCase() ||
     state.date !== request.date ||
@@ -241,7 +250,7 @@ function compactWarningSnippet(raw: string): string {
 export function buildPosPreviewJournalLines(
   preview: PosReconciliationPreview,
   options: {
-    readonly connectionId: string;
+    readonly shopKey: string;
     readonly regime: AccountingRegime;
     readonly bookCurrency: string;
     readonly partyId?: string | null | undefined;
@@ -259,7 +268,7 @@ export function buildPosPreviewJournalLines(
     );
   }
 
-  const tag = posPreviewTag(options.connectionId, preview.periodYm);
+  const tag = posPreviewTag(options.shopKey, preview.periodYm);
   const accounts = resolvePosDraftAccounts(options.regime);
   const partyId = options.partyId ? options.partyId.trim() : null;
   const label = POS_PLATFORM_LABELS[preview.platform];
@@ -428,15 +437,16 @@ export interface ExistingPosPreviewProposal {
 
 /**
  * Returns an active (pending/approved) proposal OR a standing (non-reversed) posted journal entry
- * for (orgId, connectionId, periodYm). Reversed entries release the period so a corrected voucher can be proposed.
+ * for (orgId, shopKey, periodYm). Keying by stable shop identity survives disconnect/reconnect.
+ * Reversed entries release the period so a corrected voucher can be proposed.
  */
 export async function findPosPreviewProposal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  connectionId: string,
+  shopKey: string,
   periodYm: string,
   ownProposalId?: string,
 ): Promise<ExistingPosPreviewProposal | null> {
-  const tag = posPreviewTag(connectionId, periodYm);
+  const tag = posPreviewTag(shopKey, periodYm);
   let proposalQuery = ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select([
@@ -493,7 +503,8 @@ export async function findPosPreviewProposal(
 
 /**
  * Serializes and enforces at most one active proposal or standing (non-reversed) posted entry
- * per (orgId, connectionId, periodYm). Reversing a posted POS entry frees the period for re-proposal.
+ * per (orgId, shopKey, periodYm). Keying by stable shop identity prevents double-booking after
+ * disconnect/reconnect. Reversing a posted POS entry frees the period for re-proposal.
  */
 export async function refuseSecondPosPreviewProposal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
@@ -502,10 +513,10 @@ export async function refuseSecondPosPreviewProposal(
 ): Promise<void> {
   const parsed = parsePosPreviewTag(description);
   if (parsed === null) return;
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`pos_preview:${ctx.orgId}:${parsed.connectionId}:${parsed.periodYm}`}, 0))`.execute(
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`pos_preview:${ctx.orgId}:${parsed.shopKey}:${parsed.periodYm}`}, 0))`.execute(
     ctx.trx,
   );
-  const existing = await findPosPreviewProposal(ctx, parsed.connectionId, parsed.periodYm, ownProposalId);
+  const existing = await findPosPreviewProposal(ctx, parsed.shopKey, parsed.periodYm, ownProposalId);
   if (existing) {
     throw new DomainError(
       'POS_PREVIEW_ALREADY_PROPOSED',
@@ -524,7 +535,8 @@ export async function refuseSecondPosPreviewProposal(
 export const posPreviewProposalContextQuery = defineQuery({
   name: 'finance.pos_preview.proposal_context',
   input: z.strictObject({
-    connectionId: zId,
+    provider: z.string().min(1).max(64),
+    externalAccountId: z.string().min(1).max(200),
     periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
     legalEntityId: zId.optional(),
   }),
@@ -534,14 +546,16 @@ export const posPreviewProposalContextQuery = defineQuery({
     if (!scope[0]?.whole) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có phạm vi toàn tổ chức mới lập được đề xuất từ bản xem trước POS');
     }
+    const shopKey = posShopKey(input.provider, input.externalAccountId);
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const date = periodLastDay(input.periodYm);
     const [existing, books, bookCurrency] = await Promise.all([
-      findPosPreviewProposal(ctx, input.connectionId, input.periodYm),
+      findPosPreviewProposal(ctx, shopKey, input.periodYm),
       booksOn(ctx, legalEntityId, date),
       orgBookCurrency(ctx),
     ]);
     return {
+      shopKey,
       existing,
       legalEntityId,
       regime: regimeOf(books),

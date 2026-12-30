@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Wave 41-3 POS preview -> unposted draft voucher proposal mapper, decimal precision,
-// negative refund/fee handling, double-tax warnings, tag capability guard, and AI-off memo validator (Refs #14018).
+// negative refund/fee handling, double-tax warnings, tag capability guard, closed-period check,
+// and AI-off memo validator (Refs #14018).
 import { describe, expect, it } from 'vitest';
 import { checkPosDraftMemo, posDraftMemoFallback, posDraftMemoPostedMessage, type PosDraftMemoFacts } from '@ludy/agent';
 import type { PosReconciliationPreview } from '@ludy/kernel-contract';
@@ -11,15 +12,16 @@ import {
   isPosPeriodClosedAt,
   parsePosPreviewTag,
   posPreviewTag,
+  posShopKey,
   withPosPreviewProposalAuth,
 } from '../src/pos-preview-proposal.ts';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const USER_ID = '22222222-2222-4222-8222-222222222222';
 const PARTY_ID = '33333333-3333-4333-8333-333333333333';
-const CONN_ID = '44444444-4444-4444-8444-444444444444';
-const CONN_ID_2 = '55555555-5555-4555-8555-555555555555';
 const LE_ID = '66666666-6666-4666-8666-666666666666';
+const SHOP_KEY = posShopKey('pos_kiotviet', 'kiotviet:shop-demo');
+const SHOP_KEY_2 = posShopKey('pos_kiotviet', 'kiotviet:shop-other');
 
 function makePreview(overrides: Partial<PosReconciliationPreview> = {}): PosReconciliationPreview {
   return {
@@ -62,7 +64,7 @@ function sumSide(lines: ReadonlyArray<{ debit: string; credit: string }>, side: 
 describe('buildPosPreviewJournalLines', () => {
   it('builds balanced TT133 lines using 1388 when no partyId is supplied and 131 with partyId', () => {
     const withoutParty = buildPosPreviewJournalLines(makePreview(), {
-      connectionId: CONN_ID,
+      shopKey: SHOP_KEY,
       regime: 'tt133',
       bookCurrency: 'VND',
     });
@@ -73,11 +75,12 @@ describe('buildPosPreviewJournalLines', () => {
     expect(withoutParty.lines.find((l) => l.account === '1388')?.debit).toBe('9000000');
     expect(withoutParty.lines.find((l) => l.account === '6421')?.debit).toBe('500000');
     expect(withoutParty.lines.find((l) => l.account === '5111')?.credit).toBe('9500000');
-    expect(withoutParty.description).toContain(posPreviewTag(CONN_ID, '2026-12'));
-    expect(withoutParty.description).not.toContain(posPreviewTag(CONN_ID_2, '2026-12'));
+    expect(withoutParty.description).toContain(posPreviewTag(SHOP_KEY, '2026-12'));
+    expect(withoutParty.description).not.toContain(posPreviewTag(SHOP_KEY_2, '2026-12'));
+    expect(posShopKey('POS_KIOTVIET', ' KiotViet:Shop-Demo ')).toBe(SHOP_KEY);
 
     const withParty = buildPosPreviewJournalLines(makePreview(), {
-      connectionId: CONN_ID,
+      shopKey: SHOP_KEY,
       regime: 'tt133',
       bookCurrency: 'VND',
       partyId: PARTY_ID,
@@ -90,7 +93,7 @@ describe('buildPosPreviewJournalLines', () => {
 
   it('uses TT99 (511 / 6417) and US GAAP (4000 / 6100 / 1120) regime-specific accounts', () => {
     const tt99 = buildPosPreviewJournalLines(makePreview(), {
-      connectionId: CONN_ID,
+      shopKey: SHOP_KEY,
       regime: 'tt99',
       bookCurrency: 'VND',
     });
@@ -101,7 +104,7 @@ describe('buildPosPreviewJournalLines', () => {
     const usGaap = buildPosPreviewJournalLines(
       makePreview({ currencyCode: 'USD', netRevenue: '1000.30', platformFees: '10.10', shippingFees: '5.20', netPayout: '985.00' }),
       {
-        connectionId: CONN_ID,
+        shopKey: SHOP_KEY,
         regime: 'us_gaap',
         bookCurrency: 'USD',
       },
@@ -125,7 +128,7 @@ describe('buildPosPreviewJournalLines', () => {
         netPayout: '0',
       }),
       {
-        connectionId: CONN_ID,
+        shopKey: SHOP_KEY,
         regime: 'us_gaap',
         bookCurrency: 'USD',
         lang: 'en',
@@ -145,7 +148,7 @@ describe('buildPosPreviewJournalLines', () => {
           shippingFees: '0.4',
           netPayout: '99.2',
         }),
-        { connectionId: CONN_ID, regime: 'tt133', bookCurrency: 'VND' },
+        { shopKey: SHOP_KEY, regime: 'tt133', bookCurrency: 'VND' },
       ),
     ).toThrow();
   });
@@ -160,7 +163,7 @@ describe('buildPosPreviewJournalLines', () => {
         shippingFees: '0',
         netPayout: '-230000',
       }),
-      { connectionId: CONN_ID, regime: 'tt133', bookCurrency: 'VND' },
+      { shopKey: SHOP_KEY, regime: 'tt133', bookCurrency: 'VND' },
     );
     expect(refundTt133.lines.find((l) => l.account === '5111')?.debit).toBe('200000');
     expect(refundTt133.lines.find((l) => l.account === '6421')?.debit).toBe('30000');
@@ -177,7 +180,7 @@ describe('buildPosPreviewJournalLines', () => {
         shippingFees: '0',
         netPayout: '-230000',
       }),
-      { connectionId: CONN_ID, regime: 'tt99', bookCurrency: 'VND' },
+      { shopKey: SHOP_KEY, regime: 'tt99', bookCurrency: 'VND' },
     );
     expect(refundTt99.lines.find((l) => l.account === '521')?.debit).toBe('200000');
     expect(refundTt99.lines.find((l) => l.account === '6417')?.debit).toBe('30000');
@@ -194,7 +197,7 @@ describe('buildPosPreviewJournalLines', () => {
         shippingFees: '0',
         netPayout: '-230.00',
       }),
-      { connectionId: CONN_ID, regime: 'us_gaap', bookCurrency: 'USD' },
+      { shopKey: SHOP_KEY, regime: 'us_gaap', bookCurrency: 'USD' },
     );
     expect(refundUs.lines.find((l) => l.account === '4100')?.debit).toBe('200');
     expect(sumSide(refundUs.lines, 'debit')).toBe('230');
@@ -207,7 +210,7 @@ describe('buildPosPreviewJournalLines', () => {
         shippingFees: '0',
         netPayout: '520000',
       }),
-      { connectionId: CONN_ID, regime: 'tt133', bookCurrency: 'VND' },
+      { shopKey: SHOP_KEY, regime: 'tt133', bookCurrency: 'VND' },
     );
     expect(rebate.lines.find((l) => l.account === '6421')?.credit).toBe('20000');
     expect(sumSide(rebate.lines, 'debit')).toBe('520000');
@@ -222,7 +225,7 @@ describe('buildPosPreviewJournalLines', () => {
         doubleTaxWarning: true,
         warnings: ['Prices may already include tax on Sapo orders.'],
       }),
-      { connectionId: CONN_ID, regime: 'tt133', bookCurrency: 'VND' },
+      { shopKey: SHOP_KEY, regime: 'tt133', bookCurrency: 'VND' },
     );
     expect(sumSide(withheld.lines, 'debit')).toBe('900000');
     expect(sumSide(withheld.lines, 'credit')).toBe('900000');
@@ -235,7 +238,7 @@ describe('buildPosPreviewJournalLines', () => {
   it('rejects currency mismatches and empty zero-amount previews', () => {
     expect(() =>
       buildPosPreviewJournalLines(makePreview({ currencyCode: 'USD' }), {
-        connectionId: CONN_ID,
+        shopKey: SHOP_KEY,
         regime: 'tt133',
         bookCurrency: 'VND',
       }),
@@ -251,20 +254,16 @@ describe('buildPosPreviewJournalLines', () => {
           shippingFees: '0',
           netPayout: '0',
         }),
-        { connectionId: CONN_ID, regime: 'tt133', bookCurrency: 'VND' },
+        { shopKey: SHOP_KEY, regime: 'tt133', bookCurrency: 'VND' },
       ),
     ).toThrow(/không có số liệu phát sinh/);
   });
 
-  it('requires lastSyncedAt to be after the end of periodYm in Vietnam time (UTC+7)', () => {
+  it('requires pull start time to be after the end of periodYm in Vietnam time (UTC+7)', () => {
     expect(isPosPeriodClosedAt('2026-12', null)).toBe(false);
-    // Mid-month partial snapshot (15 Dec 2026) -> open.
     expect(isPosPeriodClosedAt('2026-12', '2026-12-15T05:00:00.000Z')).toBe(false);
-    // 1 second before midnight VN (2026-12-31T23:59:59+07:00 = 2026-12-31T16:59:59Z) -> still open.
     expect(isPosPeriodClosedAt('2026-12', '2026-12-31T16:59:59.000Z')).toBe(false);
-    // Exact midnight start of next month in VN (2027-01-01T00:00:00+07:00 = 2026-12-31T17:00:00Z) -> closed.
     expect(isPosPeriodClosedAt('2026-12', '2026-12-31T17:00:00.000Z')).toBe(true);
-    // Next month pull -> closed.
     expect(isPosPeriodClosedAt('2026-12', '2027-01-05T03:00:00.000Z')).toBe(true);
   });
 });
@@ -272,21 +271,19 @@ describe('buildPosPreviewJournalLines', () => {
 describe('POS preview tag capability guard', () => {
   it('binds AsyncLocalStorage single-use grant to exact canonical payload and blocks forgery or tamper', async () => {
     const built = buildPosPreviewJournalLines(makePreview(), {
-      connectionId: CONN_ID,
+      shopKey: SHOP_KEY,
       regime: 'tt133',
       bookCurrency: 'VND',
     });
-    expect(parsePosPreviewTag(built.description)).toEqual({ connectionId: CONN_ID, periodYm: '2026-12' });
+    expect(parsePosPreviewTag(built.description)).toEqual({ shopKey: SHOP_KEY, periodYm: '2026-12' });
     const req = { date: built.date, description: built.description, legalEntityId: LE_ID, lines: built.lines };
 
-    // Direct call without grant must fail.
     expect(() =>
       consumePosPreviewProposalGrant({ actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID }, req, LE_ID),
     ).toThrow();
 
-    // Tampered line inside grant scope must fail.
     await withPosPreviewProposalAuth(
-      { orgId: ORG_ID, userId: USER_ID, connectionId: CONN_ID, periodYm: '2026-12', legalEntityId: LE_ID, date: built.date, description: built.description, lines: built.lines },
+      { orgId: ORG_ID, userId: USER_ID, shopKey: SHOP_KEY, periodYm: '2026-12', legalEntityId: LE_ID, date: built.date, description: built.description, lines: built.lines },
       async () => {
         expect(() =>
           consumePosPreviewProposalGrant(
@@ -295,9 +292,7 @@ describe('POS preview tag capability guard', () => {
             LE_ID,
           ),
         ).toThrow();
-        // Exact payload succeeds once.
         consumePosPreviewProposalGrant({ actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID }, req, LE_ID);
-        // Second consumption fails.
         expect(() =>
           consumePosPreviewProposalGrant({ actor: { type: 'user', userId: USER_ID, aal: 'aal1' }, orgId: ORG_ID }, req, LE_ID),
         ).toThrow();
@@ -351,7 +346,6 @@ describe('POS draft memo fallback and validator', () => {
       kind: 'none',
       code: 'CLAIM',
     });
-    // 8888888 appeared only inside untrusted warningsPreview and must not be allowlisted.
     expect(checkPosDraftMemo(facts, { sentence: 'KiotViet 2026-12 doanh thu 8888888 VND.' })).toEqual({
       kind: 'none',
       code: 'FIGURES',

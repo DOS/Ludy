@@ -15835,6 +15835,7 @@ export function createRpcHandler(
             const row = await runtime.query<{
               id: string;
               provider: 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan';
+              externalAccountId: string;
               status: 'active' | 'expired' | 'revoked' | 'error';
               lastSyncedAt: string | null;
               previewSha256: string | null;
@@ -15885,17 +15886,18 @@ export function createRpcHandler(
             }
             const lang = input.lang ?? 'vi';
             const prepCtx = await runtime.query<{
+              shopKey: string;
               existing: { id: string; status: 'pending' | 'approved' | 'executed'; total: string | null; lineCount: number | null } | null;
               legalEntityId: string;
               regime: Parameters<typeof buildPosPreviewJournalLines>[1]['regime'];
               bookCurrency: string;
             }>(
               'finance.pos_preview.proposal_context',
-              { connectionId: row.id, periodYm: preview.periodYm },
+              { provider: row.provider, externalAccountId: row.externalAccountId, periodYm: preview.periodYm },
               { actor, orgId },
             );
             const built = buildPosPreviewJournalLines(preview, {
-              connectionId: row.id,
+              shopKey: prepCtx.shopKey,
               regime: prepCtx.regime,
               bookCurrency: prepCtx.bookCurrency,
               partyId: input.partyId,
@@ -15940,7 +15942,7 @@ export function createRpcHandler(
                 {
                   orgId,
                   userId: actor.userId,
-                  connectionId: row.id,
+                  shopKey: prepCtx.shopKey,
                   periodYm: preview.periodYm,
                   legalEntityId: prepCtx.legalEntityId,
                   date: built.date,

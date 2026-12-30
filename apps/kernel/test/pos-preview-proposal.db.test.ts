@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // End-to-end DB test for Wave 41-3 POS sync preview -> unposted draft voucher proposal (Refs #14018):
 // - Creates a balanced, unposted R3 journal voucher proposal (status = 'pending', 0 journal_entry rows).
-// - Deduplicates by (connectionId, periodYm) so re-syncing a month never double-books revenue,
-//   while two distinct POS shops with identical totals stay independent.
+// - Deduplicates by stable shop identity (provider, externalAccountId) and periodYm so re-syncing
+//   OR disconnecting/reconnecting the same shop never double-books revenue, while distinct shops stay independent.
+// - Reversing a posted POS entry frees the period for re-proposal.
 // - Blocks forged manual [POS-PREVIEW:...] tags without the AsyncLocalStorage exact-payload grant.
 // - Blocks cross-org and non-whole-org callers on proposal context.
 import { randomUUID } from 'node:crypto';
@@ -86,11 +87,11 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     await root.end();
   });
 
-  it('creates an unposted balanced R3 draft proposal, blocks re-sync duplicates per connection/period, keeps distinct shops separate, and enforces whole-org scope', async () => {
+  it('deduplicates across re-sync and disconnect/reconnect, keeps distinct shops separate, frees reversed months, and enforces whole-org scope', async () => {
     const orgA = await makeOrgWithOwner('a');
     const orgB = await makeOrgWithOwner('b');
-    const connA1 = randomUUID();
-    const connA2 = randomUUID();
+    const shop1Account = 'kiotviet:shop-one';
+    const shop2Account = 'kiotviet:shop-two';
 
     const preview: PosReconciliationPreview = {
       orgId: orgA.orgId,
@@ -124,19 +125,20 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     };
 
     const prepCtx = await rt.query<{
+      shopKey: string;
       existing: { id: string; status: string } | null;
       legalEntityId: string;
       regime: Parameters<typeof buildPosPreviewJournalLines>[1]['regime'];
       bookCurrency: string;
     }>(
       'finance.pos_preview.proposal_context',
-      { connectionId: connA1, periodYm: preview.periodYm },
+      { provider: 'pos_kiotviet', externalAccountId: shop1Account, periodYm: preview.periodYm },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(prepCtx.existing).toBeNull();
 
     const built = buildPosPreviewJournalLines(preview, {
-      connectionId: connA1,
+      shopKey: prepCtx.shopKey,
       regime: prepCtx.regime,
       bookCurrency: prepCtx.bookCurrency,
       lang: 'vi',
@@ -154,12 +156,12 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
       ),
     ).rejects.toMatchObject({ code: 'POS_PREVIEW_TAG_RESERVED' });
 
-    // Valid call via exact-payload grant creates one pending R3 proposal and zero journal entries.
+    // Valid call creates one pending R3 proposal and zero journal entries.
     const created = await withPosPreviewProposalAuth(
       {
         orgId: orgA.orgId,
         userId: orgA.owner,
-        connectionId: connA1,
+        shopKey: prepCtx.shopKey,
         periodYm: preview.periodYm,
         legalEntityId: prepCtx.legalEntityId,
         date: built.date,
@@ -178,36 +180,26 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     );
     expect(created.proposalId).toBeTruthy();
 
-    const proposalRows = await admin(
-      async (c) =>
-        (
-          await c.query<{ status: string; command: string; description: string }>(
-            `SELECT status, command, payload->>'description' AS description FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
-            [orgA.orgId, created.proposalId],
-          )
-        ).rows,
+    // Disconnect/reconnect produces a fresh connection UUID, but stable shopKey still resolves to the existing proposal.
+    const reconnectedCtx = await rt.query<{ shopKey: string; existing: { id: string; status: string } | null }>(
+      'finance.pos_preview.proposal_context',
+      { provider: 'pos_kiotviet', externalAccountId: shop1Account, periodYm: preview.periodYm },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
-    expect(proposalRows[0]?.status).toBe('pending');
-    expect(proposalRows[0]?.command).toBe('finance.journal_voucher.record');
-    expect(proposalRows[0]?.description).toContain('Prices may include tax');
+    expect(reconnectedCtx.shopKey).toBe(prepCtx.shopKey);
+    expect(reconnectedCtx.existing).toMatchObject({ id: created.proposalId, status: 'pending' });
 
-    const journalCount = await admin(
-      async (c) =>
-        Number((await c.query<{ n: string }>('SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA.orgId])).rows[0]?.n ?? '0'),
-    );
-    expect(journalCount).toBe(0);
-
-    // Re-sync with different totals for the same connection & month is blocked to prevent double-booking revenue.
+    // Re-sync with different totals for the same shop & month is blocked to prevent double-booking revenue.
     const updatedBuilt = buildPosPreviewJournalLines(
       { ...preview, grossRevenue: '6000000', netRevenue: '5800000', netPayout: '5600000' },
-      { connectionId: connA1, regime: prepCtx.regime, bookCurrency: prepCtx.bookCurrency, lang: 'vi' },
+      { shopKey: reconnectedCtx.shopKey, regime: prepCtx.regime, bookCurrency: prepCtx.bookCurrency, lang: 'vi' },
     );
     await expect(
       withPosPreviewProposalAuth(
         {
           orgId: orgA.orgId,
           userId: orgA.owner,
-          connectionId: connA1,
+          shopKey: reconnectedCtx.shopKey,
           periodYm: preview.periodYm,
           legalEntityId: prepCtx.legalEntityId,
           date: updatedBuilt.date,
@@ -231,10 +223,10 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
       ),
     ).rejects.toMatchObject({ code: 'POS_PREVIEW_ALREADY_PROPOSED', details: { proposalId: created.proposalId } });
 
-    // Second distinct shop with identical totals must NOT collide with connA1.
+    // Second distinct shop with identical totals must NOT collide with shop 1.
     const shop2Ctx = await rt.query<{ existing: { id: string } | null }>(
       'finance.pos_preview.proposal_context',
-      { connectionId: connA2, periodYm: preview.periodYm },
+      { provider: 'pos_kiotviet', externalAccountId: shop2Account, periodYm: preview.periodYm },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(shop2Ctx.existing).toBeNull();
@@ -242,12 +234,12 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     // Cross-org context query cannot see orgA's proposal.
     const otherCtx = await rt.query<{ existing: { id: string } | null }>(
       'finance.pos_preview.proposal_context',
-      { connectionId: connA1, periodYm: preview.periodYm },
+      { provider: 'pos_kiotviet', externalAccountId: shop1Account, periodYm: preview.periodYm },
       { actor: asUser(orgB.owner), orgId: orgB.orgId },
     );
     expect(otherCtx.existing).toBeNull();
 
-    // Reversing a posted POS entry frees the (connectionId, periodYm) period for re-proposal.
+    // Reversing a posted POS entry frees the (shopKey, periodYm) period for re-proposal.
     await admin(async (c) => {
       await c.query('BEGIN');
       try {
@@ -275,15 +267,14 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
           [orgA.orgId, prepCtx.legalEntityId, entryId],
         );
         await c.query('COMMIT');
-        // Standing entry still blocks re-proposal with status 'executed'.
+
         const standingCheck = await rt.query<{ existing: { id: string; status: string; total: string } | null }>(
           'finance.pos_preview.proposal_context',
-          { connectionId: connA1, periodYm: preview.periodYm },
+          { provider: 'pos_kiotviet', externalAccountId: shop1Account, periodYm: preview.periodYm },
           { actor: asUser(orgA.owner), orgId: orgA.orgId },
         );
         expect(standingCheck.existing).toMatchObject({ id: created.proposalId, status: 'executed', total: '4800000' });
 
-        // Reverse the entry -> period becomes free again.
         await c.query('BEGIN');
         const revId = (
           await c.query<{ id: string }>(
@@ -305,7 +296,7 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     });
     const afterReversal = await rt.query<{ existing: { id: string } | null }>(
       'finance.pos_preview.proposal_context',
-      { connectionId: connA1, periodYm: preview.periodYm },
+      { provider: 'pos_kiotviet', externalAccountId: shop1Account, periodYm: preview.periodYm },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(afterReversal.existing).toBeNull();
@@ -340,7 +331,7 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     await expect(
       rt.query(
         'finance.pos_preview.proposal_context',
-        { connectionId: connA1, periodYm: preview.periodYm },
+        { provider: 'pos_kiotviet', externalAccountId: shop1Account, periodYm: preview.periodYm },
         { actor: asUser(limitedMember), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });

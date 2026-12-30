@@ -288,6 +288,7 @@ export {
   periodLastDay,
   posPreviewTag,
   posPreviewTagReserved,
+  posShopKey,
   refuseSecondPosPreviewProposal,
   resolvePosDraftAccounts,
   withPosPreviewProposalAuth,
