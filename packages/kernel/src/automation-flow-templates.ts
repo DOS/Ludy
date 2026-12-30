@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (24 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (25 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1178,6 +1178,57 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Chuẩn bị khóa sổ kỳ {{trigger.monthEnd.period}} ({{trigger.monthEnd.windowLabel}})',
           description:
             '{{steps.summarize_month_end.summary}}\nMở Ludy Tài chính để kiểm tra checklist chốt sổ, đối chiếu bảng kê cổng thuế (ADR-0036 O3: nhập thủ công có hỗ trợ của người dùng) và chứng từ gốc hợp lệ (#8257). Hệ thống không tự động ghi sổ, không tự khóa kỳ và không tự nộp tờ khai thuế.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'tax_deadline_readiness_check',
+    titleVi: 'Sắp đến hạn thuế (14/7/3/1 ngày, quá hạn) -> Kiểm tra sẵn sàng & nhắc việc',
+    titleEn: 'Tax deadline approaching (14/7/3/1d, overdue) -> Readiness check & task',
+    descriptionVi:
+      'Tự động kiểm tra nghĩa vụ thuế sắp đến hạn hoặc quá hạn (GTGT, TNCN, TNDN, nhà thầu nước ngoài) theo từng pháp nhân, bỏ qua tổ chức chưa có dữ liệu (#13707). Ly tóm tắt số lượng sẵn sàng không mật (có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát nội bộ và gửi thông báo chỉ kèm liên kết. Không lưu mật khẩu cổng thuế (ADR-0036 O3), biên nhận thuế chỉ tải lên lưu trữ (#8257) và không tự nộp tờ khai.',
+    descriptionEn:
+      'Automatically checks approaching or overdue tax deadlines (VAT, PIT, CIT, FCT) per legal entity, skipping empty entities (#13707). Summarizes PII-free readiness counts (deterministic fallback when AI is off), creates an internal review task, and sends a link-only notice. Zero GDT passwords or CAPTCHA (ADR-0036 O3), tax_filing_receipt remains upload-only (#8257), and zero auto-filing.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.tax_deadline.approaching',
+    triggerConfig: { horizonDays: 14 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_tax_deadline',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng sẵn sàng cho hạn nộp thuế sắp đến dựa trên số lượng tổng hợp và trạng thái (ready/attention/blocked). Tuyệt đối không nêu số tiền, mã số thuế, tên đối tác, thông tin cổng thuế hay tự động nộp tờ khai.',
+          fallbackText:
+            'Cảnh báo hạn thuế {{trigger.taxDeadline.obligationLabel}} kỳ {{trigger.taxDeadline.period}} ({{trigger.taxDeadline.bucketLabel}}, hạn {{trigger.taxDeadline.dueDate}}, trạng thái: {{trigger.taxDeadline.readinessLabel}}): {{trigger.taxDeadline.blockerCount}} điểm chặn, {{trigger.taxDeadline.attentionCount}} lưu ý cần kiểm tra. Toàn bộ lịch thuế: {{trigger.taxDeadline.overdueCount}} quá hạn, {{trigger.taxDeadline.dueSoon7dCount}} sắp đến hạn trong 7 ngày, {{trigger.taxDeadline.blockedCount}} mục bị chặn.',
+        },
+      },
+      {
+        id: 'create_tax_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Kiểm tra sẵn sàng {{trigger.taxDeadline.obligationLabel}} kỳ {{trigger.taxDeadline.period}} ({{trigger.taxDeadline.bucketLabel}})',
+          description:
+            '{{steps.summarize_tax_deadline.summary}}\nMở Ludy Tài chính (Lịch thuế) để kiểm tra chứng từ, nộp tờ khai thủ công trên cổng thuế (ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA) và tải biên nhận nộp thuế lên để lưu trữ (#8257). Hệ thống không tự động nộp tờ khai.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

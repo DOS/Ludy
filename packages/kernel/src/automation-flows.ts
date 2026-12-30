@@ -26,10 +26,14 @@ import {
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
+  TAX_OBLIGATIONS,
   VOUCHER_COMMAND,
   VOUCHER_KIND,
+  addCalendarDays,
   hasNamePlaceholder,
+  onOrAfterWorkingDay,
   pgJsonbByteLength,
+  taxDues,
   zAdsCampaignLaunchPayload,
   zCashVoucherRequest,
   zEInvoiceDraftSave,
@@ -71,6 +75,10 @@ import {
   type FlowTriggerType,
   type FlowView,
   type HrFlowLifecycleCandidate,
+  type PitFilingPeriod,
+  type TaxObligation,
+  type TaxProfileSettings,
+  type VatFilingPeriod,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -103,12 +111,17 @@ import {
 import {
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
+  TAX_DEADLINE_BUCKET_KEYS,
+  TAX_DEADLINE_MAX_OVERDUE_DAYS,
   evaluateMonthEndWindow,
   formatMonthEndWindowLabel,
+  formatTaxDeadlineBucketLabel,
   monthEndPeriodBounds,
   normalizeTriggerEvent,
+  taxDeadlineBucket,
   type MonthEndWindowKey,
   type NormalizedTriggerRef,
+  type TaxDeadlineBucketKey,
 } from './automation-flow-triggers.ts';
 import { PAID_COWORKER_KEYS } from './coworker-chat.ts';
 import { notifyMembers, ownersAndAdmins } from './notifications.ts';
@@ -747,6 +760,154 @@ const FLOW_MONTH_END_STATUS_LABELS_EN: Readonly<Record<string, string>> = {
   ready: 'ready',
   needs_review: 'needs review',
 };
+
+const FLOW_TAX_DEADLINE_OBLIGATION_LABELS_VI: Readonly<Record<string, string>> = {
+  vat_return: 'Tờ khai thuế GTGT',
+  pit_withholding: 'Tờ khai thuế TNCN khấu trừ',
+  cit_provisional: 'Tạm nộp thuế TNDN',
+  cit_finalization: 'Quyết toán thuế TNDN',
+  pit_finalization: 'Quyết toán thuế TNCN',
+  financial_statements: 'Báo cáo tài chính năm',
+  license_fee: 'Lệ phí môn bài',
+  fct_withholding: 'Thuế nhà thầu nước ngoài (FCT)',
+};
+
+const FLOW_TAX_DEADLINE_OBLIGATION_LABELS_EN: Readonly<Record<string, string>> = {
+  vat_return: 'VAT return',
+  pit_withholding: 'PIT withholding return',
+  cit_provisional: 'CIT provisional payment',
+  cit_finalization: 'CIT finalization return',
+  pit_finalization: 'PIT finalization return',
+  financial_statements: 'Annual financial statements',
+  license_fee: 'Business license fee',
+  fct_withholding: 'Foreign Contractor Tax (FCT)',
+};
+
+const FLOW_TAX_DEADLINE_READINESS_LABELS_VI: Readonly<Record<string, string>> = {
+  no_data: 'chưa có dữ liệu',
+  ready: 'sẵn sàng',
+  attention: 'cần chú ý',
+  blocked: 'bị chặn',
+  filed: 'đã nộp',
+  receipt_stored: 'đã lưu biên nhận',
+};
+
+const FLOW_TAX_DEADLINE_READINESS_LABELS_EN: Readonly<Record<string, string>> = {
+  no_data: 'no data yet',
+  ready: 'ready',
+  attention: 'attention needed',
+  blocked: 'blocked',
+  filed: 'filed',
+  receipt_stored: 'receipt stored',
+};
+
+interface FlowTaxDeadlineCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly obligation: string | null;
+  readonly period: string | null;
+  readonly dueDate: string | null;
+  readonly daysLeft: number | null;
+  readonly bucket: TaxDeadlineBucketKey | null;
+  readonly overdue: boolean;
+  readonly readiness: string;
+  readonly blockerCount: number;
+  readonly attentionCount: number;
+  readonly overdueCount: number;
+  readonly dueSoon7dCount: number;
+  readonly blockedCount: number;
+  readonly fctOpenCount: number;
+  readonly runKey: string | null;
+}
+
+function flowTaxDeadlineObligationLabel(obligation: string, language: 'vi' | 'en' = 'vi'): string {
+  return language === 'en'
+    ? (FLOW_TAX_DEADLINE_OBLIGATION_LABELS_EN[obligation] ?? obligation)
+    : (FLOW_TAX_DEADLINE_OBLIGATION_LABELS_VI[obligation] ?? obligation);
+}
+
+function flowTaxDeadlineReadinessLabel(readiness: string, language: 'vi' | 'en' = 'vi'): string {
+  return language === 'en'
+    ? (FLOW_TAX_DEADLINE_READINESS_LABELS_EN[readiness] ?? readiness)
+    : (FLOW_TAX_DEADLINE_READINESS_LABELS_VI[readiness] ?? readiness);
+}
+
+function flowTaxDeadlineFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const obligation = String(triggerMap.get('taxDeadline.obligation') ?? '');
+  const obligationText = flowTaxDeadlineObligationLabel(obligation, language);
+  const period = String(triggerMap.get('taxDeadline.period') ?? '');
+  const dueDate = String(triggerMap.get('taxDeadline.dueDate') ?? '');
+  const rawBucket = String(triggerMap.get('taxDeadline.bucket') ?? 'd14');
+  const bucket: TaxDeadlineBucketKey = (TAX_DEADLINE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+    ? (rawBucket as TaxDeadlineBucketKey)
+    : 'd14';
+  const rawDays = triggerMap.get('taxDeadline.daysLeft');
+  const daysLeft = typeof rawDays === 'number' && Number.isFinite(rawDays) ? rawDays : 0;
+  const bucketText = formatTaxDeadlineBucketLabel(bucket, daysLeft, language);
+  const readiness = String(triggerMap.get('taxDeadline.readiness') ?? 'no_data');
+  const readinessText = flowTaxDeadlineReadinessLabel(readiness, language);
+  const blockerCount = Number(triggerMap.get('taxDeadline.blockerCount') ?? 0);
+  const attentionCount = Number(triggerMap.get('taxDeadline.attentionCount') ?? 0);
+  const overdueCount = Number(triggerMap.get('taxDeadline.overdueCount') ?? 0);
+  const dueSoon7dCount = Number(triggerMap.get('taxDeadline.dueSoon7dCount') ?? 0);
+  const blockedCount = Number(triggerMap.get('taxDeadline.blockedCount') ?? 0);
+  if (language === 'en') {
+    return `Tax deadline alert for ${obligationText} ${period} (${bucketText}, due ${dueDate}, readiness: ${readinessText}): ${blockerCount} blockers, ${attentionCount} attention notes. Calendar totals: ${overdueCount} overdue, ${dueSoon7dCount} due in 7d, ${blockedCount} blocked. File manually on GDT portal (ADR-0036 O3) and upload receipt (#8257).`;
+  }
+  return `Cảnh báo hạn thuế ${obligationText} kỳ ${period} (${bucketText}, hạn ${dueDate}, trạng thái: ${readinessText}): ${blockerCount} điểm chặn, ${attentionCount} lưu ý cần kiểm tra. Toàn bộ lịch thuế: ${overdueCount} quá hạn, ${dueSoon7dCount} sắp đến hạn trong 7 ngày, ${blockedCount} mục bị chặn.`;
+}
+
+async function fetchTaxDeadlineCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'command' | 'run' | 'now'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowTaxDeadlineCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.command('finance.flow.tax_deadline_candidates')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const obligation = typeof ref.scalars.obligation === 'string' ? ref.scalars.obligation : null;
+  const period = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const dueDate =
+    typeof ref.scalars.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ref.scalars.dueDate)
+      ? ref.scalars.dueDate
+      : null;
+  const rows = await ctx.run<FlowTaxDeadlineCandidateShape[]>('finance.flow.tax_deadline_candidates', {
+    legalEntityId,
+    asOfDate: vietnamDateIso(ctx.now),
+    horizonDays: 14,
+    limit: 50,
+    includeNoData: true,
+    includeReadiness: true,
+    ...(obligation ? { filterObligation: obligation } : {}),
+    ...(period ? { filterPeriod: period } : {}),
+    ...(dueDate ? { filterDueDate: dueDate } : {}),
+  });
+  if (rows.length === 0) return null;
+  if (obligation && period && dueDate) {
+    return (
+      rows.find(
+        (r) =>
+          !r.hasData ||
+          (r.obligation === obligation && r.period === period && r.dueDate === dueDate),
+      ) ?? null
+    );
+  }
+  return rows[0] ?? null;
+}
 
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
@@ -2907,7 +3068,11 @@ async function hydrateTriggerSnapshot(
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
   now: Date = new Date(),
-  flowRunContext?: { readonly flowId: string; readonly currentIdempotencyKey?: string },
+  flowRunContext?: {
+    readonly flowId: string;
+    readonly currentIdempotencyKey?: string;
+    readonly taxDeadlineCandidate?: FlowTaxDeadlineCandidateShape | null | 'module_disabled';
+  },
 ): Promise<HydratedTriggerResult> {
   const values: Record<string, unknown> = {};
 
@@ -3826,6 +3991,60 @@ async function hydrateTriggerSnapshot(
       values['monthEnd.stockCloseLabel'] = flowMonthEndStockCloseLabel(readiness.stockCloseOpen, 'vi');
       values['monthEnd.openItemsCount'] = readiness.openItemsCount;
       values['monthEnd.isFirstWindowForPeriod'] = isFirstWindow;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.tax_deadline.approaching': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.taxDeadlineCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const bucket: TaxDeadlineBucketKey = candidate.bucket ?? 'd14';
+      const daysLeft = candidate.daysLeft ?? 0;
+      const obligation = candidate.obligation ?? '';
+      // Strictly PII-free aggregate readiness facts only (zero amounts, tax codes, party names, receipt numbers, or credentials).
+      values['taxDeadline.legalEntityId'] = candidate.legalEntityId;
+      values['taxDeadline.obligation'] = obligation;
+      values['taxDeadline.obligationLabel'] = obligation
+        ? flowTaxDeadlineObligationLabel(obligation, 'vi')
+        : 'Chưa có dữ liệu thuế';
+      values['taxDeadline.period'] = candidate.period ?? '';
+      values['taxDeadline.dueDate'] = candidate.dueDate ?? '';
+      values['taxDeadline.daysLeft'] = daysLeft;
+      values['taxDeadline.bucket'] = bucket;
+      values['taxDeadline.bucketLabel'] = candidate.hasData
+        ? formatTaxDeadlineBucketLabel(bucket, daysLeft, 'vi')
+        : 'chưa có dữ liệu';
+      values['taxDeadline.overdue'] = candidate.overdue;
+      values['taxDeadline.readiness'] = candidate.readiness;
+      values['taxDeadline.readinessLabel'] = flowTaxDeadlineReadinessLabel(candidate.readiness, 'vi');
+      values['taxDeadline.blockerCount'] = candidate.blockerCount;
+      values['taxDeadline.attentionCount'] = candidate.attentionCount;
+      values['taxDeadline.hasData'] = candidate.hasData;
+      values['taxDeadline.overdueCount'] = candidate.overdueCount;
+      values['taxDeadline.dueSoon7dCount'] = candidate.dueSoon7dCount;
+      values['taxDeadline.blockedCount'] = candidate.blockedCount;
+      values['taxDeadline.fctOpenCount'] = candidate.fctOpenCount;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -5618,6 +5837,15 @@ export const flowDispatch = defineCommand({
 
     // 5. Hydrate authoritative trigger record & enforce entity / confidentiality guards.
     const normalizedRef = normalizeTriggerEvent(input.triggerEventType, input.rawPayload);
+    const taxDeadlineCandidate =
+      input.triggerEventType === 'finance.tax_deadline.approaching'
+        ? await fetchTaxDeadlineCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -5626,7 +5854,11 @@ export const flowDispatch = defineCommand({
       actorCtx,
       flow.legal_entity_id,
       ctx.now,
-      { flowId: flow.id, currentIdempotencyKey: idempotencyKey },
+      {
+        flowId: flow.id,
+        currentIdempotencyKey: idempotencyKey,
+        ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
+      },
     );
     if (!hydrated.ok) {
       return finalizeRun('blocked', hydrated.reasonCode, startStepIndex, 0);
@@ -5979,6 +6211,9 @@ export const flowDispatch = defineCommand({
           const isMonthEndKickoff =
             input.triggerEventType === 'finance.month_end.approaching' &&
             step.actionType === 'ai.summarize';
+          const isTaxDeadlineCheck =
+            input.triggerEventType === 'finance.tax_deadline.approaching' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallback =
             typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
@@ -5990,9 +6225,13 @@ export const flowDispatch = defineCommand({
               ? flowBudgetFallbackSummary(triggerMap, fallbackLang)
               : isMonthEndKickoff
                 ? flowMonthEndFallbackSummary(triggerMap, fallbackLang)
-                : 'Ludy Flow deterministic fallback';
+                : isTaxDeadlineCheck
+                  ? flowTaxDeadlineFallbackSummary(triggerMap, fallbackLang)
+                  : 'Ludy Flow deterministic fallback';
           const fallbackTainted =
-            isBudgetAlert || isMonthEndKickoff ? Boolean(customFallback?.tainted) : true;
+            isBudgetAlert || isMonthEndKickoff || isTaxDeadlineCheck
+              ? Boolean(customFallback?.tainted)
+              : true;
           const fallbackOutput: Record<string, unknown> =
             step.actionType === 'ai.classify'
               ? { label: 'other', urgency: 'normal', reason: fallbackText }
@@ -7828,6 +8067,337 @@ async function loadDryRunSamples(
       return out;
     }
 
+    case 'finance.tax_deadline.approaching': {
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) {
+        return [];
+      }
+      let q = ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id', 'kind', 'is_default', 'created_at'])
+        .where('org_id', '=', ctx.orgId);
+      if (effectiveEntityIds !== null) {
+        q = q.where('id', 'in', [...effectiveEntityIds]);
+      }
+      const [entities, tenantRow, profileRow, todayRow] = await Promise.all([
+        q.orderBy('is_default', 'desc').orderBy('id', 'asc').limit(limit).execute(),
+        ctx.trx
+          .selectFrom('ludy_kernel.tenant')
+          .select(['vat_filing_period'])
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst(),
+        ctx.trx
+          .selectFrom('ludy_kernel.tax_profile')
+          .select(['obligations', 'pit_filing_period', 'fiscal_year_end_month', 'created_at'])
+          .where('org_id', '=', ctx.orgId)
+          .orderBy('created_at')
+          .orderBy('id')
+          .limit(1)
+          .executeTakeFirst(),
+        sql<{ today: string }>`
+          SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today`.execute(
+          ctx.trx,
+        ),
+      ]);
+      const todayIso = todayRow.rows[0]?.today ?? vietnamDateIso(new Date());
+      const horizonDays =
+        typeof triggerConfig?.horizonDays === 'number' && Number.isFinite(triggerConfig.horizonDays)
+          ? Math.max(1, Math.min(Math.floor(triggerConfig.horizonDays), 14))
+          : 14;
+      const vatFilingPeriod = (tenantRow?.vat_filing_period as VatFilingPeriod | null | undefined) ?? null;
+      const pitFilingPeriod = (profileRow?.pit_filing_period as PitFilingPeriod | null | undefined) ?? null;
+      const fiscalYearEndMonth = profileRow?.fiscal_year_end_month ?? 12;
+      const profileObligations = (profileRow?.obligations ?? []).filter(
+        (o): o is TaxObligation => (TAX_OBLIGATIONS as readonly string[]).includes(o) && o !== 'vat_return',
+      );
+      const profileSince = profileRow ? vietnamDateIso(new Date(profileRow.created_at)) : null;
+      const settings: TaxProfileSettings = {
+        obligations: profileObligations,
+        vatFilingPeriod,
+        pitFilingPeriod,
+        fiscalYearEndMonth,
+      };
+      const overdueFloor = addCalendarDays(todayIso, -365);
+      const toDate90 = addCalendarDays(todayIso, 90);
+      const recurringFrom = profileSince
+        ? (profileSince > overdueFloor ? profileSince : overdueFloor) < todayIso
+          ? profileSince > overdueFloor
+            ? profileSince
+            : overdueFloor
+          : todayIso
+        : todayIso;
+      const returnKindOf = (ob: string, kind: string): string | null => {
+        switch (ob) {
+          case 'vat_return':
+            return kind === 'household' ? 'vat_01_cnkd' : 'vat_01_gtgt';
+          case 'pit_withholding':
+            return 'pit_05_kk';
+          case 'pit_finalization':
+            return 'pit_05_qtt';
+          case 'cit_finalization':
+            return 'cit_03_tndn';
+          case 'financial_statements':
+            return 'fs_annual';
+          case 'fct_withholding':
+            return 'fct_01_ntnn';
+          default:
+            return null;
+        }
+      };
+      const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+      const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
+      for (const ent of entities) {
+        if (out.length >= limit) return out;
+        const { rows: hasDataRows } = await sql<{ has_data: boolean }>`
+          SELECT (
+            EXISTS (SELECT 1 FROM ludy_finance.journal_entry e WHERE e.org_id = ${ctx.orgId}::uuid AND e.legal_entity_id = ${ent.id}::uuid)
+            OR EXISTS (
+              SELECT 1 FROM ludy_finance.bank_line bl
+              WHERE bl.org_id = ${ctx.orgId}::uuid
+                AND bl.legal_entity_id = ${ent.id}::uuid
+                AND NOT EXISTS (
+                  SELECT 1 FROM ludy_finance.bank_feed_account bfa
+                  WHERE bfa.org_id = bl.org_id
+                    AND bfa.legal_entity_id = bl.legal_entity_id
+                    AND bl.id = ANY (bfa.removed_line_ids)
+                )
+            )
+            OR EXISTS (SELECT 1 FROM ludy_finance.purchase_document d WHERE d.org_id = ${ctx.orgId}::uuid AND d.legal_entity_id = ${ent.id}::uuid)
+            OR EXISTS (SELECT 1 FROM ludy_finance.stock_move m WHERE m.org_id = ${ctx.orgId}::uuid AND m.legal_entity_id = ${ent.id}::uuid)
+            OR EXISTS (SELECT 1 FROM ludy_finance.portal_invoice_list pl WHERE pl.org_id = ${ctx.orgId}::uuid AND pl.legal_entity_id = ${ent.id}::uuid AND pl.status = 'done' AND pl.removed_at IS NULL)
+            OR EXISTS (SELECT 1 FROM ludy_finance.fct_assessment fa WHERE fa.org_id = ${ctx.orgId}::uuid AND fa.legal_entity_id = ${ent.id}::uuid AND fa.status <> 'voided')
+          ) AS has_data`.execute(ctx.trx);
+        if (hasDataRows[0]?.has_data !== true) {
+          out.push({
+            recordId: ent.id,
+            values: {
+              'taxDeadline.legalEntityId': ent.id,
+              'taxDeadline.obligation': '',
+              'taxDeadline.obligationLabel': 'Chưa có dữ liệu thuế',
+              'taxDeadline.period': '',
+              'taxDeadline.dueDate': '',
+              'taxDeadline.daysLeft': 0,
+              'taxDeadline.bucket': 'd14',
+              'taxDeadline.bucketLabel': 'chưa có dữ liệu',
+              'taxDeadline.overdue': false,
+              'taxDeadline.readiness': 'no_data',
+              'taxDeadline.readinessLabel': 'chưa có dữ liệu',
+              'taxDeadline.blockerCount': 0,
+              'taxDeadline.attentionCount': 0,
+              'taxDeadline.hasData': false,
+              'taxDeadline.overdueCount': 0,
+              'taxDeadline.dueSoon7dCount': 0,
+              'taxDeadline.blockedCount': 0,
+              'taxDeadline.fctOpenCount': 0,
+            },
+            summary: { legalEntityId: ent.id, hasData: false, status: 'no_data' },
+          });
+          continue;
+        }
+        const entCreatedVn = vietnamDateIso(new Date(ent.created_at));
+        const dues = (recurringFrom <= toDate90 ? taxDues(settings, recurringFrom, toDate90) : []).filter(
+          (d) => ent.is_default || d.periodEnd >= entCreatedVn,
+        );
+        const periods = [...new Set(dues.map((d) => d.period))];
+        const [doneRows, receiptRows, fctRows] = await Promise.all([
+          periods.length > 0
+            ? ctx.trx
+                .selectFrom('ludy_kernel.tax_obligation_done')
+                .select(['obligation', 'period'])
+                .where('org_id', '=', ctx.orgId)
+                .where('legal_entity_id', '=', ent.id)
+                .where('period', 'in', periods)
+                .execute()
+            : Promise.resolve([]),
+          ctx.trx
+            .selectFrom('ludy_finance.tax_filing_receipt')
+            .select([
+              'id',
+              'return_kind',
+              'period',
+              sql<string>`pg_catalog.to_char(submitted_on, 'YYYY-MM-DD')`.as('submitted_on'),
+              'supersedes_receipt_id',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', ent.id)
+            .orderBy('submitted_on', 'desc')
+            .orderBy('created_at', 'desc')
+            .orderBy('id', 'desc')
+            .limit(500)
+            .execute(),
+          sql<{ period: string; status: string; event_date: string }>`
+            SELECT
+              a.period,
+              a.status,
+              COALESCE(
+                (
+                  SELECT pg_catalog.to_char(
+                    COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) AT TIME ZONE 'Asia/Ho_Chi_Minh',
+                    'YYYY-MM-DD'
+                  )
+                  FROM ludy_finance.supplier_payment sp
+                  WHERE sp.org_id = a.org_id
+                    AND sp.legal_entity_id = a.legal_entity_id
+                    AND sp.purchase_document_id = a.purchase_document_id
+                    AND sp.status IN ('approved', 'paid')
+                  ORDER BY COALESCE(sp.paid_at, sp.confirmed_at, sp.approved_at) ASC NULLS LAST, sp.id ASC
+                  LIMIT 1
+                ),
+                pg_catalog.to_char(j.entry_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(d.invoice_date, 'YYYY-MM-DD'),
+                pg_catalog.to_char(a.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD')
+              ) AS event_date
+            FROM ludy_finance.fct_assessment a
+            LEFT JOIN ludy_finance.journal_entry j
+              ON j.org_id = a.org_id AND j.id = a.journal_entry_id
+            LEFT JOIN ludy_finance.purchase_document d
+              ON d.org_id = a.org_id AND d.id = a.purchase_document_id
+            WHERE a.org_id = ${ctx.orgId}::uuid
+              AND a.legal_entity_id = ${ent.id}::uuid
+              AND a.status <> 'voided'
+            ORDER BY a.created_at DESC, a.id DESC
+            LIMIT 500`.execute(ctx.trx).then((res) => res.rows),
+        ]);
+        const doneSet = new Set(doneRows.map((r) => `${r.obligation}:${r.period}`));
+        const supersededReceipts = new Set(
+          receiptRows
+            .map((r) => r.supersedes_receipt_id)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0),
+        );
+        const receiptLatestByKey = new Map<string, string>();
+        for (const r of receiptRows) {
+          if (supersededReceipts.has(r.id)) continue;
+          const rk = `${r.return_kind}:${r.period}`;
+          const sub = String(r.submitted_on).slice(0, 10);
+          const prev = receiptLatestByKey.get(rk);
+          if (!prev || sub > prev) receiptLatestByKey.set(rk, sub);
+        }
+
+        const openItems: Array<{
+          obligation: string;
+          period: string;
+          dueDate: string;
+          daysLeft: number;
+          blockerCount: number;
+          attentionCount: number;
+          readiness: string;
+        }> = [];
+        for (const d of dues) {
+          if (doneSet.has(`${d.obligation}:${d.period}`)) continue;
+          const rk = returnKindOf(d.obligation, ent.kind);
+          if (rk && receiptLatestByKey.has(`${rk}:${d.period}`)) continue;
+          const daysLeft = Math.round((Date.parse(`${d.dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
+          const readiness = daysLeft < 0 || daysLeft <= 7 ? 'attention' : 'ready';
+          openItems.push({
+            obligation: d.obligation,
+            period: d.period,
+            dueDate: d.dueDate,
+            daysLeft,
+            blockerCount: 0,
+            attentionCount: 0,
+            readiness,
+          });
+        }
+        const fctGroups = new Map<string, { period: string; dueDate: string; draftCount: number }>();
+        for (const f of fctRows) {
+          const dueDate = onOrAfterWorkingDay(addCalendarDays(f.event_date, 10));
+          if (dueDate < overdueFloor || dueDate > toDate90) continue;
+          const directSub = receiptLatestByKey.get(`fct_01_ntnn:${f.period}`);
+          const monthSub = receiptLatestByKey.get(`fct_01_ntnn:${f.event_date.slice(0, 7)}`);
+          if ((directSub && directSub >= f.event_date) || (monthSub && monthSub >= f.event_date)) continue;
+          const gk = `${f.period}:${dueDate}`;
+          const existing = fctGroups.get(gk);
+          if (!existing) {
+            fctGroups.set(gk, {
+              period: f.period,
+              dueDate,
+              draftCount: f.status === 'draft' ? 1 : 0,
+            });
+          } else if (f.status === 'draft') {
+            existing.draftCount += 1;
+          }
+        }
+        const fctOpenCount = fctGroups.size;
+        for (const g of fctGroups.values()) {
+          const daysLeft = Math.round((Date.parse(`${g.dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
+          const isOverdue = daysLeft < 0;
+          const blockerCount = isOverdue && g.draftCount > 0 ? g.draftCount : 0;
+          const attentionCount = !isOverdue && g.draftCount > 0 ? g.draftCount : 0;
+          const readiness =
+            blockerCount > 0
+              ? 'blocked'
+              : attentionCount > 0 || isOverdue || daysLeft <= 7
+                ? 'attention'
+                : 'ready';
+          openItems.push({
+            obligation: 'fct_withholding',
+            period: g.period,
+            dueDate: g.dueDate,
+            daysLeft,
+            blockerCount,
+            attentionCount,
+            readiness,
+          });
+        }
+        openItems.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.obligation.localeCompare(b.obligation));
+        const overdueCount = openItems.filter((i) => i.daysLeft < 0).length;
+        const dueSoon7dCount = openItems.filter((i) => i.daysLeft >= 0 && i.daysLeft <= 7).length;
+        const blockedCount = openItems.filter((i) => i.readiness === 'blocked').length;
+
+        for (const item of openItems) {
+          if (out.length >= limit) return out;
+          if (item.daysLeft > horizonDays) continue;
+          if (item.daysLeft < -TAX_DEADLINE_MAX_OVERDUE_DAYS) continue;
+          const bucket = taxDeadlineBucket(item.daysLeft);
+          if (!bucket) continue;
+          const bucketLabel = formatTaxDeadlineBucketLabel(bucket, item.daysLeft, 'vi');
+          out.push({
+            recordId: ent.id,
+            values: {
+              'taxDeadline.legalEntityId': ent.id,
+              'taxDeadline.obligation': item.obligation,
+              'taxDeadline.obligationLabel': flowTaxDeadlineObligationLabel(item.obligation, 'vi'),
+              'taxDeadline.period': item.period,
+              'taxDeadline.dueDate': item.dueDate,
+              'taxDeadline.daysLeft': item.daysLeft,
+              'taxDeadline.bucket': bucket,
+              'taxDeadline.bucketLabel': bucketLabel,
+              'taxDeadline.overdue': item.daysLeft < 0,
+              'taxDeadline.readiness': item.readiness,
+              'taxDeadline.readinessLabel': flowTaxDeadlineReadinessLabel(item.readiness, 'vi'),
+              'taxDeadline.blockerCount': item.blockerCount,
+              'taxDeadline.attentionCount': item.attentionCount,
+              'taxDeadline.hasData': true,
+              'taxDeadline.overdueCount': overdueCount,
+              'taxDeadline.dueSoon7dCount': dueSoon7dCount,
+              'taxDeadline.blockedCount': blockedCount,
+              'taxDeadline.fctOpenCount': fctOpenCount,
+            },
+            summary: {
+              legalEntityId: ent.id,
+              hasData: true,
+              status: 'active',
+              obligation: item.obligation,
+              period: item.period,
+              dueDate: item.dueDate,
+              daysLeft: item.daysLeft,
+              bucket,
+              bucketLabel,
+              readiness: item.readiness,
+              blockerCount: item.blockerCount,
+              attentionCount: item.attentionCount,
+              overdueCount,
+              dueSoon7dCount,
+              blockedCount,
+              fctOpenCount,
+            },
+          });
+        }
+      }
+      return out;
+    }
+
     default:
       return [];
   }
@@ -8249,6 +8819,12 @@ async function collectTriggerAiContext(
       if (!k.startsWith('monthEnd.')) delete facts[k];
     }
     sourceText = `Month-end close readiness for period ${String(hydratedValues['monthEnd.period'] ?? '')} (window ${String(hydratedValues['monthEnd.window'] ?? '')}, month end ${String(hydratedValues['monthEnd.monthEndDate'] ?? '')}): hasData=${String(hydratedValues['monthEnd.hasData'] === true)}, status=${String(hydratedValues['monthEnd.status'] ?? 'no_data')}, pendingProposals=${String(hydratedValues['monthEnd.pendingProposals'] ?? 0)}, unbookedBankLines=${String(hydratedValues['monthEnd.unbookedBankLines'] ?? 0)}, portalListsCount=${String(hydratedValues['monthEnd.portalListsCount'] ?? 0)}, stockCloseOpen=${String(hydratedValues['monthEnd.stockCloseOpen'] === true)}, openItemsCount=${String(hydratedValues['monthEnd.openItemsCount'] ?? 0)}. Zero raw account numbers or secrets provided. Human reviews and locks period in Ludy Finance.`;
+  } else if (triggerEvent === 'finance.tax_deadline.approaching') {
+    // Strictly PII-free readiness facts only (zero amounts, tax codes, party names, receipt numbers, or GDT credentials; ADR-0036 O3).
+    for (const k of Object.keys(facts)) {
+      if (!k.startsWith('taxDeadline.')) delete facts[k];
+    }
+    sourceText = `Tax deadline readiness for ${String(hydratedValues['taxDeadline.obligation'] ?? '')} period ${String(hydratedValues['taxDeadline.period'] ?? '')} (due ${String(hydratedValues['taxDeadline.dueDate'] ?? '')}, bucket ${String(hydratedValues['taxDeadline.bucket'] ?? '')}, daysLeft ${String(hydratedValues['taxDeadline.daysLeft'] ?? 0)}): hasData=${String(hydratedValues['taxDeadline.hasData'] === true)}, readiness=${String(hydratedValues['taxDeadline.readiness'] ?? 'no_data')}, blockerCount=${String(hydratedValues['taxDeadline.blockerCount'] ?? 0)}, attentionCount=${String(hydratedValues['taxDeadline.attentionCount'] ?? 0)}, overdueCount=${String(hydratedValues['taxDeadline.overdueCount'] ?? 0)}, dueSoon7dCount=${String(hydratedValues['taxDeadline.dueSoon7dCount'] ?? 0)}, blockedCount=${String(hydratedValues['taxDeadline.blockedCount'] ?? 0)}, fctOpenCount=${String(hydratedValues['taxDeadline.fctOpenCount'] ?? 0)}. Zero amounts, tax codes, or credentials provided. Human files manually on GDT portal and uploads receipt (#8257).`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -8509,6 +9085,15 @@ export const flowAiPreflight = defineCommand({
     );
 
     const normalizedRef = normalizeTriggerEvent(triggerEvent, input.rawPayload);
+    const taxDeadlineCandidate =
+      triggerEvent === 'finance.tax_deadline.approaching'
+        ? await fetchTaxDeadlineCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -8517,7 +9102,11 @@ export const flowAiPreflight = defineCommand({
       actorCtx,
       flow.legal_entity_id,
       ctx.now,
-      { flowId: run.flow_id, currentIdempotencyKey: run.idempotency_key },
+      {
+        flowId: run.flow_id,
+        currentIdempotencyKey: run.idempotency_key,
+        ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
+      },
     );
     if (!hydrated.ok) {
       return terminateWaitingRun('blocked', hydrated.reasonCode);
@@ -9407,6 +9996,95 @@ export const flowScheduleCandidates = defineCommand({
             });
           }
           if (candidates.length >= effectiveLimit) break;
+        }
+        break;
+      }
+
+      case 'finance.tax_deadline.approaching': {
+        if (!ctx.command('finance.flow.tax_deadline_candidates')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const horizonDays =
+          typeof cfg.horizonDays === 'number' && Number.isFinite(cfg.horizonDays)
+            ? Math.max(1, Math.min(Math.floor(cfg.horizonDays), 14))
+            : 14;
+        const keyPrefix = `sched:${flow.id}:td:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const deadlineItems = await ctx.run<FlowTaxDeadlineCandidateShape[]>(
+          'finance.flow.tax_deadline_candidates',
+          {
+            ...(flow.legal_entity_id !== null
+              ? { legalEntityId: flow.legal_entity_id }
+              : targetEntityIds
+                ? { legalEntityIds: targetEntityIds }
+                : {}),
+            asOfDate: vietnamDateIso(ctx.now),
+            horizonDays,
+            limit: Math.min(50, effectiveLimit * 5),
+            includeNoData: false,
+            includeReadiness: false,
+            excludeRunKeys,
+          },
+        );
+        for (const row of deadlineItems) {
+          if (candidates.length >= effectiveLimit) break;
+          if (!row.hasData || !row.runKey || !row.obligation || !row.period || !row.dueDate || !row.bucket) {
+            continue;
+          }
+          const idempotencyKey = `${keyPrefix}${row.runKey}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.tax_deadline.approaching',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              obligation: row.obligation,
+              period: row.period,
+              dueDate: row.dueDate,
+              bucket: row.bucket,
+            },
+          });
         }
         break;
       }

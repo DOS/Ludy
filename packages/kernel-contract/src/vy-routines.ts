@@ -118,6 +118,7 @@ export const VY_ROUTINE_DOMAIN_READS = [
   'finance_receivables',
   'finance_cash_risk',
   'finance_month_close_status',
+  'finance_tax_calendar_readiness',
   'crm_sales_week',
   'social_summary',
   'ads_summary',
@@ -167,6 +168,7 @@ export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
   'weekly_teamwork_blockers',
   'weekly_hr_operations_pulse',
   'weekly_sign_ops_pulse',
+  'weekly_tax_calendar_readiness',
 ] as const;
 export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
 
@@ -273,6 +275,20 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     scheduleCron: '0 8 * * 1',
     coworkerPlan: [
       { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_tax_calendar_readiness',
+    persistedStarterKind: 'custom',
+    name: 'Rà soát sẵn sàng lịch thuế hàng tuần',
+    description:
+      'Vy phối hợp Ly tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7/14/30 ngày và mục thuế nhà thầu đang mở (GTGT, TNCN, TNDN, FCT) mỗi sáng thứ Hai. Chỉ số đếm tổng hợp không mật, không lưu mật khẩu cổng thuế và không tự nộp tờ khai.',
+    instruction:
+      'Tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7, 14 và 30 ngày cùng mục thuế nhà thầu đang mở (GTGT, TNCN, TNDN, FCT). Chỉ trả về số đếm tổng hợp không mật, không nêu số tiền hay thông tin cổng thuế.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 8 * * 1',
+    coworkerPlan: [
+      { stepKey: 'ly_tax_calendar', coworkerKey: 'finance', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
     ],
   },
 ]);
