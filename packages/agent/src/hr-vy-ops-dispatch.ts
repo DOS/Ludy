@@ -308,7 +308,7 @@ function extractLatestMonthFromText(
   }
   if (allowBareMayNearConnector) {
     for (const _m of originalSanitized.matchAll(
-      /\bmay\b(?=\s+(?:vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\b)|(?:vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\s+may\b/gi,
+      /\bmay\b(?=\s+(?:vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\b)|(?:vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\s+may\b(?!\s+(?:19|20)\d{2}\b)/gi,
     )) {
       found.add(resolveRelativeMonth(5, null, todayIso));
     }
@@ -375,12 +375,17 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
     const hasRelativeComparison = clauses.some((c) => RELATIVE_MONTH_RE.test(c));
     const targetHasExplicitYear = /\b(?:19|20)\d{2}\b/.test(monthNormText);
     const comparisonMissingYear = clauses.some((c) => !/\b(?:19|20)\d{2}\b/.test(c));
+    const clauseYearMatch = clauses.map((c) => c.match(/\b((?:19|20)\d{2})\b/)).find(Boolean);
+    const effectiveToday =
+      !targetHasExplicitYear && !comparisonMissingYear && clauseYearMatch
+        ? `${clauseYearMatch[1]}-12-31`
+        : todayIso;
     extractedMonth =
       stripped === null
         ? null
         : hasRelativeComparison || (targetHasExplicitYear && comparisonMissingYear)
           ? stripped
-          : extractLatestMonthFromText(text, sanitized, todayIso, true);
+          : extractLatestMonthFromText(text, sanitized, effectiveToday, true);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso);
   }
