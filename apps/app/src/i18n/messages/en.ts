@@ -83216,6 +83216,7 @@ export const en = {
       payrollVariance: {
         badgesLabel: 'Anonymized payroll variance summary',
         noRun: 'No payroll run for this month',
+        noLinesYet: 'Payroll run has no employee lines yet',
         noBaseline: 'No baseline period to compare',
         totalsSuppressed: 'Totals suppressed (PDPL)',
         headcountBadge: 'Headcount: {current} / baseline {baseline}',

@@ -143,7 +143,9 @@ function PayrollVarianceBadges({ pack }: { pack: HrVyOpsPayrollVarianceReviewPac
               baseline: String(pack.headcount.baseline),
             })}
           </Badge>
-          {!pack.hasBaseline ? (
+          {pack.headcount.current === 0 ? (
+            <Badge variant="secondary">{t('payrollVariance.noLinesYet')}</Badge>
+          ) : !pack.hasBaseline ? (
             <Badge variant="secondary">{t('payrollVariance.noBaseline')}</Badge>
           ) : pack.totalsSuppressed || pack.totals.net.deltaAmount === null ? (
             <Badge variant="warning">{t('payrollVariance.totalsSuppressed')}</Badge>

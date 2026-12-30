@@ -79,9 +79,11 @@ const PAYROLL_CLOSE_EXPLICIT_RE =
   /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
 const PAYROLL_VARIANCE_RE =
   /(?:(?:bien dong|so sanh|chenh lech|tang giam)\s+(?:bang\s+)?luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+(?:payroll|variance)|compare\s+payroll)/;
+const VARIANCE_EXPLICIT_RE =
+  /(?:bien dong (?:bang )?luong|payroll\s+variance|variance\s+review)/;
 const RELATIVE_MONTH_RE = /(?:\bthang\s+truoc\b|\blast\s+month\b)/;
 const VARIANCE_COMPARISON_CLAUSE_RE =
-  /\s*(?:so\s+voi|doi\s+chieu\s+voi|(?<!doi\s)\bvoi|vs\.?|versus|compared\s+(?:to|with)|against)\s+(?:(?:thang\s*)?(?:19|20)\d{2}-(?:0[1-9]|1[0-2])\b|(?:thang\s*)?(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}\b|thang\s*(?:1[0-2]|0?[1-9])(?!\d)(?:\s*(?:\/|-|nam)\s*(?:19|20)\d{2})?|thang\s+truoc\b|thang\s+nay\b|last\s+month\b|this\s+month\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+(?:19|20)\d{2})?)/gi;
+  /\s*(?:so\s+voi|doi\s+chieu\s+voi|(?<!doi\s)\bvoi|vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\s+(?:(?:thang\s*)?(?:19|20)\d{2}-(?:0[1-9]|1[0-2])\b|(?:thang\s*)?(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}\b|thang\s*(?:1[0-2]|0?[1-9])(?!\d)(?:\s*(?:\/|-|nam)\s*(?:19|20)\d{2})?|thang\s+truoc\b|thang\s+nay\b|last\s+month\b|this\s+month\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+(?:19|20)\d{2})?)/gi;
 const PROBATION_CONTRACT_RE =
   /(?:thu viec|gia han|hop dong|het han|probation|contract renewal|art\.?\s*20|art\.?\s*25|dieu 20|dieu 25|phu luc)/;
 const JOURNEY_RE =
@@ -306,7 +308,7 @@ function extractLatestMonthFromText(
   }
   if (allowBareMayNearConnector) {
     for (const _m of originalSanitized.matchAll(
-      /\bmay\b(?=\s+(?:vs\.?|versus|compared\s+(?:to|with)|against)\b)|(?:vs\.?|versus|compared\s+(?:to|with)|against)\s+may\b/gi,
+      /\bmay\b(?=\s+(?:vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\b)|(?:vs\.?|versus|compared\s+(?:to|with)|\bwith\b|\bto\b|against)\s+may\b/gi,
     )) {
       found.add(resolveRelativeMonth(5, null, todayIso));
     }
@@ -331,7 +333,8 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
   const matchedBhxhGl =
     !PIT_ANNUAL_EXCLUDE_RE.test(text) &&
     (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text));
-  const matchedVariance = PAYROLL_VARIANCE_RE.test(text);
+  const matchedVariance =
+    PAYROLL_VARIANCE_RE.test(text) && (!matchedBhxhGl || VARIANCE_EXPLICIT_RE.test(text));
   // Allow "payroll-to-GL reconcile", "doi chieu bang luong voi so cai", and "payroll variance review"
   // without colliding with PAYROLL_RE, while keeping explicit dual-intent requests ambiguous.
   if (

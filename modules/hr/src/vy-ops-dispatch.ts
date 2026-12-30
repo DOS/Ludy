@@ -1155,12 +1155,24 @@ function buildPayrollVarianceReviewPack(
   //   employee names, and department names. Emit only D1..Dn / E1..En aliases and closed enums.
   const hasBaseline = core.baselineRun !== null;
   // A freshly opened draft run with zero pay/adjustment lines would otherwise flag every
-  // baseline employee as a leaver (-100% net delta). Preserve hasRun/runStatus with empty deltas.
+  // baseline employee as a leaver (-100% net delta). Preserve real run & baseline metadata
+  // with empty deltas, departments, and movers.
   if (core.headcount.current === 0) {
     return {
       ...buildEmptyPayrollVarianceReviewPack(month),
       hasRun: true,
       runStatus: core.targetRun.status,
+      hasBaseline,
+      baselineMonth: core.baselineRun?.month ?? null,
+      baselineStatus: core.baselineRun?.status ?? null,
+      headcount: {
+        current: 0,
+        baseline: core.headcount.baseline,
+        joiners: 0,
+        leavers: 0,
+        unchanged: 0,
+        flaggedCount: 0,
+      },
     };
   }
   const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -1360,10 +1372,9 @@ function buildPayrollVarianceReviewPack(
     .map((m, idx) => ({
       alias: `E${idx + 1}`,
       departmentAlias: m.departmentAlias,
-      // Suppress deltaPercent when a department has <= 2 employees with non-zero deltaNet
-      // so dept.deltaNet + dept.deltaPercent + mover deltaPercent cannot solve for individual salaries.
-      deltaPercent:
-        !hasBaseline || (nonZeroNetDeltaCountByDeptKey.get(m.deptKey) ?? 0) <= 2 ? null : m.deltaPercent,
+      // Always suppress mover deltaPercent whenever department deltaNet is exposed so equal-percent
+      // multi-mover subsets cannot solve for individual baseline/current net salaries.
+      deltaPercent: null,
       reasons: m.reasons,
     }));
 

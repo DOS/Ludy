@@ -83222,6 +83222,7 @@ export const vi = {
       payrollVariance: {
         badgesLabel: 'Tóm tắt biến động lương ẩn danh',
         noRun: 'Chưa có bảng lương cho tháng này',
+        noLinesYet: 'Bảng lương chưa có dòng nhân sự nào',
         noBaseline: 'Chưa có kỳ trước để so sánh',
         totalsSuppressed: 'Ẩn tổng tiền (bảo vệ PDPL)',
         headcountBadge: 'Nhân sự: {current} / kỳ trước {baseline}',
