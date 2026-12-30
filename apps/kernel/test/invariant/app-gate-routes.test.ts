@@ -240,6 +240,7 @@ const CLASSES: Record<string, { app: string; gate: Gate; why: string }> = {
   '/api/web-chat/sessions': { app: 'social', gate: 'sql', why: '#12307 (Wave E5: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_session_create gate org_app_on + entitlement -> opaque 404)' },
   '/api/web-chat/messages': { app: 'social', gate: 'sql', why: '#12307 (Wave E5: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_message_enqueue / web_chat_messages_poll gate org_app_on + entitlement -> opaque 404)' },
   '/api/web-chat/read': { app: 'social', gate: 'sql', why: '#12307 (Wave E5: ludy_social.public_page_org + runtime.appEntitled + ludy_kernel.web_chat_session_mark_read gate org_app_on + entitlement -> opaque 404)' },
+  '/api/web-chat/attachments/:id': { app: 'social', gate: 'pending', why: '#13812 (Step 0: outbound web_chat attachment download; Step 1 replaces with gate: sql once ludy_kernel.web_chat_attachment_get and publicPageAllowed land)' },
   // #12303 (Wave E1, graduated from Step 0 #12323): public Sales Order tracking and payment routes gated via publicPageAllowed + SQL definers.
   '/api/order/view': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_view gate org_app_on(crm) + entitlement -> opaque 404)' },
   '/api/order/logo': { app: 'crm', gate: 'sql', why: '#12303 (Wave E1: ludy_crm.public_page_org(order_link) + runtime.appEntitled + sales_order_link_logo gate org_app_on(crm) + entitlement -> opaque 404)' },

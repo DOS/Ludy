@@ -148,6 +148,9 @@ const MACHINERY = new Set([
   // #11757 (Messenger Pillar 2, Step 0): definer-only incoming webhooks (SHA-256 hook key & token hashes), outgoing webhook endpoints (broker-sealed HMAC secret envelopes), and metadata-only delivery logs:
   // reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_messenger.incoming_webhook',
+  // #13802 (Slice 2 Step 0b): async BlobStore delete queue for Messenger attachments (mirroring ludy_projects.task_attachment_blob_cleanup),
+  // reached only by definers, RLS enabled, FORCE RLS, agent_write_guard_install, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_messenger.message_attachment_blob_cleanup',
   'ludy_messenger.outgoing_webhook',
   'ludy_messenger.outgoing_webhook_delivery',
   // #3168: the message of a queued post to a minutes channel, kept only while the post is queued and deleted when it settles: reached only by definers, no login role grant.
@@ -323,6 +326,8 @@ const PENDING_TABLES = new Set<string>([
   // #13408 (Ludy Flows Slice 1b, graduated from Step 0 #13386; Refs #13365): ludy_kernel.automation_flow, automation_flow_emitted_event, automation_flow_run, and automation_flow_step_run graduated to active RLS checks.
   // #542 (Email E5, step 1): kernel contact points (kind email, value_norm not unique, source_trust, verified_at) backfilled from party.email.
   'ludy_kernel.contact_point',
+  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send; lands before its migration.
+  'ludy_kernel.conversation_outbound_staging',
   // #13588 (Vy Workspace v2 Slice 4, graduated from Step 0 #13589 / main Step 0 #13620 -> Step 1; Refs #13271): ludy_kernel.member_vy_channel graduated to active RLS checks (own_member_vy_channel).
   // #13418 (Vy Routines Slice 1 Step 1, graduated from Step 0 #13385 / #13397, Refs #13366): ludy_kernel.vy_routine, ludy_kernel.vy_routine_run, and ludy_kernel.vy_routine_run_proposal graduated to active RLS checks.
   // #13278 (Vy Workspace v2 Slice 2, graduated from Step 0 #13281 -> Step 1): ludy_kernel.vy_activity_step graduated to active RLS checks.
@@ -344,6 +349,10 @@ const PENDING_TABLES = new Set<string>([
   // #13619 (Epic #13392 Slice 3, graduated from Step 0 #13629, ADR-0049): ludy_meetings.summary_mail_preview and ludy_meetings.summary_mail_setting graduated to active RLS checks.
   // #9580 (Phase 2A Ludy Messenger core, step 0 #9581 -> step 1; Refs #9274): ludy_messenger.channel, channel_member, message, message_reaction, and read_cursor graduated to active RLS checks.
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
+  // #13802 (Slice 2 Step 0): isolated Messenger file/image attachment table (drafts nullable message_id, bound once on send).
+  'ludy_messenger.message_attachment',
+  // #13802 (Slice 2 Step 0b): definer-only async BlobStore delete queue for Messenger attachments.
+  'ludy_messenger.message_attachment_blob_cleanup',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -563,6 +572,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_kernel.conversation_identity', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_message', () => 'false'], // Reads through its conversation.
   ['ludy_kernel.conversation_note', () => 'false'], // Reads through its conversation.
+  ['ludy_kernel.conversation_outbound_staging', () => 'false'], // Staged outbound reply attachments before send (#13812); closed to member_vy (Step 1 adds dedicated tests for non-uploader member, lost access, mcp_member, mcp_company, and org-chart agents).
   ['ludy_kernel.conversation_read', () => 'false'], // Per member.
   ['ludy_kernel.conversation_routing_cursor', () => 'false'], // Inbox smart routing round-robin cursor (#12124); read in user and system contexts only, agent contexts read none.
   ['ludy_kernel.conversation_routing_rule', () => 'false'], // Inbox smart routing rules (#12124); read in user and system contexts only, agent contexts read none.
@@ -640,6 +650,7 @@ const MEMBER_VY_READS = new Map<string, (member: string) => string>([
   ['ludy_messenger.channel', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.channel_member', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.message', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
+  ['ludy_messenger.message_attachment', () => 'false'], // Ludy Messenger attachments (#13802 Slice 2 Step 0); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.message_reaction', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   ['ludy_messenger.read_cursor', () => 'false'], // Ludy Messenger Phase 2A (#9580, Refs #9274); read in user and system contexts only, agent contexts read none.
   // Catalog 'read': the notes its member could read, own private and shared (the factory's private notes are the first owner's, not the member's, so only the shared ones).
@@ -10389,6 +10400,37 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
       };
     },
   },
+  // #13812 (Step 0): staged outbound reply media/PDF uploads bound to one conversation and uploader before send.
+  // Written and deleted only by the system context (upload/delete HTTP routes after access checks, or worker sweep);
+  // MEMBER_VY_READS checks member_vy only (Step 1 adds dedicated tests for non-uploader member, lost access, MCP, and org-chart agents).
+  'ludy_kernel.conversation_outbound_staging': {
+    systemWritesOnly: 'staged outbound attachments are written and deleted only by the system context',
+    make: (o) => {
+      const connection = channelConnectionRow(o);
+      const thread = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_kernel.channel_connection', values: connection },
+          { table: 'ludy_kernel.conversation', values: { org_id: o.id, id: thread, channel_connection_id: connection.id, kind: 'direct', external_thread_id: `rls-${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: randomUUID(),
+          conversation_id: thread,
+          channel_connection_id: connection.id,
+          kind: 'direct',
+          uploaded_by: o.owner,
+          media_kind: 'image',
+          storage_key: `conversation/${o.id}/${hex64()}`,
+          generation: `content:${hex64()}`,
+          sha256: hex64(),
+          content_type: 'image/png',
+          size_bytes: 128,
+          expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        },
+      };
+    },
+  },
   // A member's read mark on a thread: one per member and thread, the member being the org's owner.
   'ludy_kernel.conversation_read': {
     make: (o) => {
@@ -12297,6 +12339,46 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         row: { org_id: o.id, id: randomUUID(), channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS message ${tag()}` },
       };
     },
+  },
+  // #13802 (Slice 2 Step 0): isolated Messenger message/draft attachment with its own BlobStore namespace (messenger/<org_id>/<id>).
+  'ludy_messenger.message_attachment': {
+    make: (o) => {
+      const channelId = randomUUID();
+      const messageId = randomUUID();
+      const attachmentId = randomUUID();
+      return {
+        setup: [
+          { table: 'ludy_messenger.channel', values: { org_id: o.id, id: channelId, kind: 'public', slug: `rls-${tag()}`, name: `RLS channel ${tag()}`, created_by: o.owner } },
+          { table: 'ludy_messenger.channel_member', values: { org_id: o.id, id: randomUUID(), channel_id: channelId, user_id: o.owner, role: 'owner', added_by: o.owner } },
+          { table: 'ludy_messenger.message', values: { org_id: o.id, id: messageId, channel_id: channelId, sender_kind: 'user', author_user_id: o.owner, body: `RLS msg ${tag()}` } },
+        ],
+        row: {
+          org_id: o.id,
+          id: attachmentId,
+          channel_id: channelId,
+          author_user_id: o.owner,
+          filename: `rls-${tag()}.png`,
+          content_type: 'image/png',
+          size_bytes: 128,
+          sha256: hex64(),
+          storage_key: `messenger/${o.id}/${attachmentId}`,
+        },
+      };
+    },
+    update: {
+      set: 'message_id = (SELECT m.id FROM ludy_messenger.message m WHERE m.org_id = ludy_messenger.message_attachment.org_id AND m.channel_id = ludy_messenger.message_attachment.channel_id AND m.deleted_at IS NULL ORDER BY m.created_at DESC LIMIT 1)',
+    },
+  },
+  // Definer-only machinery (#13802 Slice 2 Step 0b): async BlobStore delete queue for Messenger attachments (mirroring ludy_projects.task_attachment_blob_cleanup); zero login role grants; lands in PENDING_TABLES before its migration.
+  'ludy_messenger.message_attachment_blob_cleanup': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        storage_key: `messenger/${o.id}/${randomUUID()}`,
+        attempts: 0,
+      },
+    }),
   },
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user emoji reaction (NO_UPDATE).
   'ludy_messenger.message_reaction': {

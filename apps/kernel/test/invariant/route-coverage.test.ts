@@ -372,6 +372,8 @@ const PUBLIC: Record<string, string> = {
 // here first, in a PR of its own; the PR that adds the route moves it into PUBLIC. A route here may be public and may
 // not exist yet; the stale-list check below skips it, and nothing else does.
 const PENDING: Record<string, string> = {
+  '/api/web-chat/attachments/:id':
+    'outbound media attachment download for the website live chat widget (#13812, Step 0): capability-gated by X-Ludy-Web-Chat-Token + ludy_kernel.web_chat_attachment_get + publicPageAllowed(social) -> opaque 404',
 };
 const isPublic = (path: string) => Object.hasOwn(PUBLIC, path) || Object.hasOwn(PENDING, path);
 
@@ -618,19 +620,23 @@ describe('route enumeration (ADR-0028, gate T1)', () => {
   it('pins HTTP methods on /api/web-chat/* routes (#12307)', () => {
     const registered = routesOf(app(refusingAuthenticate({ count: 0 })));
     const webChatRoutes = registered.filter((r) => r.path.startsWith('/api/web-chat/'));
-    expect(new Set(webChatRoutes.map((r) => r.path))).toEqual(
-      new Set([
-        '/api/web-chat/widget.js',
-        '/api/web-chat/config',
-        '/api/web-chat/sessions',
-        '/api/web-chat/messages',
-        '/api/web-chat/read',
-      ]),
-    );
+    const requiredPaths = new Set([
+      '/api/web-chat/widget.js',
+      '/api/web-chat/config',
+      '/api/web-chat/sessions',
+      '/api/web-chat/messages',
+      '/api/web-chat/read',
+    ]);
+    const optionalPendingPaths = new Set(['/api/web-chat/attachments/:id']);
+    const presentPaths = new Set(webChatRoutes.map((r) => r.path));
+    for (const p of requiredPaths) expect(presentPaths.has(p), `missing required route ${p}`).toBe(true);
+    for (const p of presentPaths) {
+      expect(requiredPaths.has(p) || optionalPendingPaths.has(p), `unexpected /api/web-chat/* route ${p}`).toBe(true);
+    }
     for (const route of webChatRoutes) {
       if (route.path === '/api/web-chat/widget.js') {
         expect(['GET', 'HEAD'], `${route.path} must be GET-only, found ${route.method}`).toContain(route.method);
-      } else if (route.path === '/api/web-chat/config') {
+      } else if (route.path === '/api/web-chat/config' || route.path === '/api/web-chat/attachments/:id') {
         expect(['GET', 'HEAD', 'OPTIONS'], `${route.path} must be GET/OPTIONS only, found ${route.method}`).toContain(route.method);
       } else if (route.path === '/api/web-chat/sessions' || route.path === '/api/web-chat/read') {
         expect(['POST', 'OPTIONS'], `${route.path} must be POST/OPTIONS only, found ${route.method}`).toContain(route.method);

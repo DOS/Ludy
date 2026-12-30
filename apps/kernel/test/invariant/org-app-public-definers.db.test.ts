@@ -111,6 +111,18 @@ const PENDING_CHECKED: ReadonlyArray<CheckedDefiner & PendingEntry> = [
   // #13306 (Help Center Slice 1, graduated from Step 0 #13309): ludy_crm.help_center_public_list, help_center_public_article, and help_article_public_vote graduated to CHECKED below.
   // #13308 (Help Center Slice 3, graduated from Step 0 #13342): ludy_crm.help_center_public_embed_origins and help_center_public_inquiry_submit graduated to CHECKED below.
   // #13453 (Social external REST API v1, graduated from Step 0 #13462): all 8 ludy_social.api_key_* edge definers graduated to CHECKED below.
+  // #13812 (Step 0): public capability-gated outbound attachment lookup for web_chat widget, mirroring web_chat_messages_poll; Step 1 graduates to CHECKED.
+  {
+    fn: 'ludy_kernel.web_chat_attachment_get(text,text,uuid)',
+    app: 'social',
+    mode: 'direct',
+    entitlement: 'public_page_gate',
+    callerFile: 'web-chat-http.ts',
+    secdef: true,
+    appExecutable: true,
+    reason: '#13812 (Step 0: public capability-gated outbound attachment lookup for web_chat widget, mirroring web_chat_messages_poll)',
+    expires: '2027-07-31',
+  },
 ];
 // Meeting bot RTMS wiring (#7112, design note docs/plan/meetings-bot-rtms-wiring.md): the three definers of the doorbell-to-bot-session path were registered here before the migration that creates them. Slice 3 promotes the ring (CHECKED, worker_gate) and the end (EXEMPT); the launch claim stays pending until the launch route has a caller. All are orgless
 // intake or claim definers for the API login: the org, meeting and recorder come only from the matched bot_session row (never from the webhook body), they store no meeting content, and the billing entitlement is
@@ -207,6 +219,44 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
     'ludy_sign.is_confidential_flow_file(uuid,uuid,text)',
     'sealed-context definer (requires ctx_org_id matching p_org_id, fails closed returning true on NULL or mismatched org context); returns boolean only for whether a file or storage_key belongs to an hr_contract, meeting_minutes, or private retained envelope (no metadata leaked), only reachable from sign.flow.propose_draft and sign.envelope_draft.create_approved after Runtime enforces MODULE_OFF and entitlement (#13747)',
     { reason: '#13747 (Step 0 pre-register ludy_sign.is_confidential_flow_file before PR #13760)', expires: '2027-07-31' },
+  ],
+  // #13753 (Wave 37-3 Step 0b): 4 PDPL-safe read-only HR definers for company-grant MCP tools and Vy Routines hr_operations_pulse; Step 1 PR #13765 graduates to EXEMPT below.
+  [
+    'ludy_hr.mcp_pending_approvals_counts(uuid,uuid)',
+    'sealed-context read-only definer returning integer pending approval counts only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL on profile-change and employment-letter requests); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, contact PII, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP pending approvals count reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.mcp_lifecycle_alerts(uuid,uuid,date,integer)',
+    'sealed-context read-only definer returning ephemeral masked aliases (E1..En), alert kinds, and day buckets only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, salaries, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP lifecycle alerts reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.mcp_journey_gaps(uuid,uuid,date,text)',
+    'sealed-context read-only definer returning aggregate integer missing-step counts grouped by milestone and owner role only inside owner/admin company MCP read contexts (enforces ctx_verified org match, actor=agent, max_risk=R0, module=kernel, role owner/admin, live non-revoked unexpired company agent_grant + active non-disabled owner/admin grantor, le_scope, j.is_sensitive = false, exit pre-disclosure gate j.journey_kind <> exit OR e.ended_on IS NOT NULL, and e.erased_at IS NULL); reachable only after Runtime enforces MODULE_OFF and HR entitlement; zero names, UUIDs, aliases, salaries, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: HR MCP journey gaps reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_hr.vy_routine_hr_pulse_counts(uuid,uuid[],date)',
+    'sealed-context read-only definer returning aggregate integer HR pulse counts only for Vy Routines hr_operations_pulse (enforces ctx_verified org match, legal_entity_id array scope, and either owner/admin member_vy or system worker context; excludes erased employees, sensitive journey items, and undisclosed exit items); reachable only after TS MODULE_OFF/apps_off check; zero names, UUIDs, salaries, or exact dates (#13753)',
+    { reason: '#13753 (Wave 37-3 Step 0b: Vy Routines HR operations pulse count reader, PR #13765 graduates to EXEMPT)', expires: '2027-07-31' },
+  ],
+  // #13812 (Step 0b): sealed-context outbound reply attachment staging/attach helpers executable by ludy_tenant (inherited by ludy_app);
+  // Step 1 graduates these to EXEMPT.
+  [
+    'ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, and ludy_kernel.conversation_access(kind, channel_connection_id, true)); promotes only the caller own unexpired unclaimed staging rows for the same org/conversation/channel into immutable conversation_attachment and appends one id per UPDATE while keeping raw writes on conversation_outbound_staging revoked from ludy_tenant (#13812)',
+    { reason: '#13812 (Step 0b pre-register conversation_outbound_attachment_attach before Step 1 PR)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), advisory-locked per-user-conversation pending cap <= 20, storage_key prefix match, and strict MIME/size checks); inserts a staged outbound attachment row while keeping raw INSERT on conversation_outbound_staging revoked from ludy_tenant (#13812)',
+    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_insert before Step 1 PR)', expires: '2027-07-31' },
+  ],
+  [
+    'ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)',
+    'sealed-context definer (requires ctx_org_id, ctx_actor_type = user, ctx_user_id, ludy_kernel.conversation_access(kind, channel_connection_id, true), uploaded_by = ctx_user_id, and claimed_message_id IS NULL); deletes an unclaimed staged outbound attachment row (triggering blob doom) while keeping raw DELETE on conversation_outbound_staging revoked from ludy_tenant (#13812)',
+    { reason: '#13812 (Step 0b pre-register conversation_outbound_staging_delete before Step 1 PR)', expires: '2027-07-31' },
   ],
 ];
 
