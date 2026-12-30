@@ -83172,7 +83172,7 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 6 anonymized aggregate HR packs directly here. Zero individual salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.',
+      subtitle: 'Run 6 anonymized packs. Zero individual salaries, IDs, BHXH, names, or contract text sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',
