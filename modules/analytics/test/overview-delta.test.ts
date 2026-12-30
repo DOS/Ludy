@@ -174,5 +174,8 @@ describe('analytics alert and overview contract validation (#13848)', () => {
     expect(zAnalyticsOverviewGetInput.safeParse({ month: '2026-00' }).success).toBe(false);
     expect(zAnalyticsOverviewGetInput.safeParse({ month: '2026-13' }).success).toBe(false);
     expect(zAnalyticsOverviewSeriesInput.safeParse({ from: '2026-12-01', to: '2026-12-07', timeZone: 'UTC' }).success).toBe(true);
+    expect(zAnalyticsOverviewSeriesInput.safeParse({ from: '2026-12-01', to: '2026-12-07', includeKpis: false }).success).toBe(true);
+    expect(zAnalyticsOverviewSeriesInput.safeParse({ from: '2026-12-01', to: '2026-12-07', includeKpis: true }).success).toBe(true);
+    expect(zAnalyticsOverviewSeriesInput.safeParse({ from: '2026-12-01', to: '2026-12-07', includeKpis: 'false' }).success).toBe(false);
   });
 });

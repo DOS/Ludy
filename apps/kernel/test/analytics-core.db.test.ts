@@ -26,7 +26,7 @@ import {
   type AnalyticsSourceListView,
   type AnalyticsSourceView,
 } from '@ludy/kernel-contract';
-import { Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, type QueryDef, type UserActor } from '@ludy/kernel-runtime';
 import { adsCommands, adsQueries } from '@ludy/mod-ads';
 import { analyticsCommands, analyticsQueries } from '@ludy/mod-analytics';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
@@ -491,11 +491,17 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       adSpend: '2000000',
     });
 
-    const series = await rt.query<AnalyticsOverviewSeriesView>(
-      'analytics.overview.series',
-      { from: '2026-12-01', to: '2026-12-31' },
-      { actor: asUser(owner), orgId: org.orgId },
-    );
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-31T12:00:00Z') });
+    let series: AnalyticsOverviewSeriesView;
+    try {
+      series = await rt.query<AnalyticsOverviewSeriesView>(
+        'analytics.overview.series',
+        { from: '2026-12-01', to: '2026-12-31' },
+        { actor: asUser(owner), orgId: org.orgId },
+      );
+    } finally {
+      vi.useRealTimers();
+    }
     expect(series.crm).toEqual({
       available: true,
       openDealsCount: 2,
@@ -658,6 +664,77 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
       delta: '350',
       deltaPct: null,
     });
+
+    // Cross-month custom range (Jan 31 to Feb 1) does not match a full revenue month, so blendedRoas is null (#13916).
+    await withAdmin(async (c) => {
+      const entityRes = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1::uuid AND is_default',
+        [org.orgId],
+      );
+      const entityId = entityRes.rows[0]?.id;
+      const entryFeb = randomUUID();
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry
+             (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '2026-02-15'::date, 'Feb revenue for ROAS test', 'finance.journal_voucher', $3::uuid, $4::uuid)`,
+          [org.orgId, entryFeb, randomUUID(), entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line
+             (org_id, entry_id, line_no, account_code, debit, credit, memo, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, 1, '111', '500', '0', 'Cash Feb', $3::uuid),
+                  ($1::uuid, $2::uuid, 2, '511', '0', '500', 'Revenue Feb', $3::uuid)`,
+          [org.orgId, entryFeb, entityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.period_balance_delta
+             (org_id, entry_id, account_code, period_month, debit, credit, line_count, legal_entity_id)
+           VALUES ($1::uuid, $2::uuid, '111', '2026-02-01'::date, '500', '0', 1, $3::uuid),
+                  ($1::uuid, $2::uuid, '511', '2026-02-01'::date, '0', '500', 1, $3::uuid)`,
+          [org.orgId, entryFeb, entityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+      const connRoas = randomUUID();
+      const adAccountRoas = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, connected_by)
+         VALUES ($1, $2, 'sandbox_ads', 'roas-ext-usd', 'Roas USD', $3)`,
+        [org.orgId, connRoas, owner],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_account (org_id, id, channel_connection_id, provider, external_account_id, name, backfill_from, currency, time_zone)
+         VALUES ($1, $2, $3, 'sandbox_ads', 'roas-act-usd', 'Roas USD', '2026-01-01', 'USD', 'UTC')`,
+        [org.orgId, adAccountRoas, connRoas],
+      );
+      await c.query(
+        `INSERT INTO ludy_ads.ad_spend_day (org_id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, results)
+         VALUES ($1, $2, 'account', 'roas-act-usd', 'Roas USD', '2026-02-01', 'USD', '100', 100, 10, '{}'::jsonb)`,
+        [org.orgId, adAccountRoas],
+      );
+    });
+
+    const crossMonthSeries = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-01-31', to: '2026-02-01', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(crossMonthSeries.marketing.adSpend).toBe('100');
+    expect(crossMonthSeries.marketing.blendedRoas).toBeNull();
+
+    // Full completed month (Feb 1..28) still computes blendedRoas normally (500 / 100 = 5).
+    const fullFebSeries = await rt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-02-01', to: '2026-02-28', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(fullFebSeries.marketing.adSpend).toBe('100');
+    expect(fullFebSeries.marketing.blendedRoas).toBe('5');
 
     // Completed full calendar month (Nov 1..30) compares against full previous month (Oct 1..31), not Oct 2..31.
     const seriesCompletedMonth = await rt.query<AnalyticsOverviewSeriesView>(
@@ -1005,5 +1082,84 @@ suite('Analytics V1 Wave 1 Slice 1 core commands and schema (#9060)', () => {
         { actor: asUser(ownerA), orgId: orgA.orgId, idempotencyKey: randomUUID() },
       ),
     ).rejects.toMatchObject({ code: 'MODULE_OFF' });
+  });
+
+  it('skips cross-app KPI queries when analytics.overview.series is called with includeKpis: false (#13910)', async () => {
+    const db = createDb(pool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: `skip-kpis-${randomUUID().slice(0, 8)}@analytics.test`,
+      name: null,
+    });
+    const org = await createOrg(rt, asUser(owner), `Skip KPIs Org ${randomUUID().slice(0, 6)}`);
+
+    const source = await rt.execute<AnalyticsSourceView>(
+      'analytics.source.create',
+      { kind: 'csv', layer: 'fallback', name: 'Series Only CSV' },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+    await rt.execute<AnalyticsMetricImportCsvResult>(
+      'analytics.metric.import_csv',
+      {
+        sourceId: source.id,
+        csv: 'date,metric_key,value,currency,sample_count\n2026-10-15,orders,12,VND,12\n2026-10-16,orders,15,VND,15',
+      },
+      { actor: asUser(owner), orgId: org.orgId, idempotencyKey: randomUUID() },
+    );
+
+    const crossAppNames = new Set([
+      'finance.overview',
+      'crm.deal.list',
+      'ads.account.list',
+      'ads.spend.summary',
+    ]);
+    const crossAppCalls: string[] = [];
+    const wrapCrossApp = (queries: readonly unknown[]): QueryDef<unknown, unknown>[] =>
+      (queries as readonly QueryDef<unknown, unknown>[]).map((q) =>
+        crossAppNames.has(q.name)
+          ? {
+              ...q,
+              handler: async (ctx, input, sink) => {
+                crossAppCalls.push(q.name);
+                return sink === undefined ? q.handler(ctx, input) : q.handler(ctx, input, sink);
+              },
+            }
+          : q,
+      );
+
+    const spiedRt = new Runtime(createDb(pool), { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...financeCommands, ...crmCommands, ...adsCommands, ...analyticsCommands],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...wrapCrossApp(financeQueries),
+        ...wrapCrossApp(crmQueries),
+        ...wrapCrossApp(adsQueries),
+        ...analyticsQueries,
+      ],
+    });
+
+    const seriesOnly = await spiedRt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-10-01', to: '2026-10-31', timeZone: 'UTC', includeKpis: false },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(crossAppCalls).toEqual([]);
+    expect(seriesOnly.metricKeys).toEqual(['orders']);
+    expect(seriesOnly.series).toHaveLength(2);
+    expect(seriesOnly.finance.available).toBe(false);
+    expect(seriesOnly.crm.available).toBe(false);
+    expect(seriesOnly.marketing.available).toBe(false);
+    expect(seriesOnly.comparison).toBeUndefined();
+
+    const withKpis = await spiedRt.query<AnalyticsOverviewSeriesView>(
+      'analytics.overview.series',
+      { from: '2026-10-01', to: '2026-10-31', timeZone: 'UTC' },
+      { actor: asUser(owner), orgId: org.orgId },
+    );
+    expect(crossAppCalls).toContain('finance.overview');
+    expect(crossAppCalls).toContain('crm.deal.list');
+    expect(crossAppCalls).toContain('ads.account.list');
+    expect(withKpis.comparison).toBeDefined();
   });
 });

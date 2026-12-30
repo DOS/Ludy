@@ -38,6 +38,7 @@ import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
+import { publicPortalUrl } from '../lib/public-portal-url.ts';
 
 function refreshRoadmapQueries() {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.roadmap.boards.key() });
@@ -128,14 +129,37 @@ export function ExpandedItemSignals({
   );
 }
 
-function publicBoardShareUrl(orgSlug: string, boardSlug: string): string {
-  const path = `/-/roadmap/${encodeURIComponent(orgSlug)}/${encodeURIComponent(boardSlug)}`;
-  if (typeof window === 'undefined') return path;
-  return `${window.location.origin}${path}`;
+export function publicBoardShareUrl(
+  orgSlug: string,
+  boardSlug: string,
+  options?: { origin?: string; subdomainBase?: string | null },
+): string {
+  const origin = options?.origin ?? (typeof window === 'undefined' ? '' : window.location.origin);
+  const encodedBoard = encodeURIComponent(boardSlug);
+  return publicPortalUrl({
+    origin,
+    orgSlug,
+    portalPath: `/roadmap/${encodedBoard}`,
+    fallbackPath: `/-/roadmap/${encodeURIComponent(orgSlug)}/${encodedBoard}`,
+    subdomainBase: options?.subdomainBase,
+  });
 }
 
-function publicBoardEmbedSnippet(orgSlug: string, boardSlug: string, title = 'Public Roadmap'): string {
-  const url = `${publicBoardShareUrl(orgSlug, boardSlug)}?embed=1`;
+export function publicBoardEmbedSnippet(
+  orgSlug: string,
+  boardSlug: string,
+  title = 'Public Roadmap',
+  options?: { origin?: string; subdomainBase?: string | null },
+): string {
+  const origin = options?.origin ?? (typeof window === 'undefined' ? '' : window.location.origin);
+  const encodedBoard = encodeURIComponent(boardSlug);
+  const url = publicPortalUrl({
+    origin,
+    orgSlug,
+    portalPath: `/roadmap/${encodedBoard}?embed=1`,
+    fallbackPath: `/-/roadmap/${encodeURIComponent(orgSlug)}/${encodedBoard}?embed=1`,
+    subdomainBase: options?.subdomainBase,
+  });
   const safeTitle = title.replace(/["&<>]/g, '');
   return `<iframe src="${url}" title="${safeTitle || 'Public Roadmap'}" width="100%" height="680" loading="lazy" style="border:0;border-radius:12px"></iframe>`;
 }

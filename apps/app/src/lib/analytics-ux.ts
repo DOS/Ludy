@@ -511,6 +511,11 @@ function parseDecimalSafe(value: string | null | undefined): DecimalValue | null
   }
 }
 
+export function hasPositiveAmount(value: string | null | undefined): boolean {
+  const parsed = parseDecimalSafe(value);
+  return parsed !== null && parsed.gt(ZERO);
+}
+
 function formatRoundedPct(value: DecimalValue): string {
   const rounded = value.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP);
   const fixed = rounded.toFixed(1);
@@ -577,7 +582,9 @@ export function computePeriodDelta(
   const isTinyChange = rawPct.abs().lt(ONE_TENTH);
   const absPctRounded = isTinyChange ? '0.1' : formatRoundedPct(rawPct);
   const status: DeltaStatus = diff.gt(ZERO) ? 'up' : 'down';
-  const pct = `${status === 'up' ? '+' : '-'}${rawPct.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed()}`;
+  const pct = isTinyChange
+    ? null
+    : `${status === 'up' ? '+' : '-'}${rawPct.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed()}`;
 
   return {
     status,
@@ -695,7 +702,9 @@ export function periodDeltaFromKpiDelta(
   const isTinyChange = parsedPct.abs().lt(ONE_TENTH);
   const absPctRounded = isTinyChange ? '0.1' : formatRoundedPct(parsedPct);
   const status: DeltaStatus = diff.gt(ZERO) ? 'up' : 'down';
-  const pct = `${status === 'up' ? '+' : '-'}${parsedPct.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed()}`;
+  const pct = isTinyChange
+    ? null
+    : `${status === 'up' ? '+' : '-'}${parsedPct.abs().toDecimalPlaces(1, Decimal.ROUND_HALF_UP).toFixed()}`;
 
   return {
     status,
@@ -803,6 +812,88 @@ export function revertOptimisticAlertAcknowledge(
     items: nextItems,
     unacknowledgedCount: current.unacknowledgedCount + 1,
   };
+}
+
+export type AlertFocusTarget =
+  | { kind: 'button'; id: string }
+  | { kind: 'card'; id: string }
+  | { kind: 'container' };
+
+export function resolveNextAlertFocusTarget(
+  orderedIds: readonly string[],
+  acknowledgedId: string,
+  mountedAckButtonIds: ReadonlySet<string>,
+  mountedCardIds: ReadonlySet<string>,
+): AlertFocusTarget {
+  const index = orderedIds.indexOf(acknowledgedId);
+  if (index >= 0) {
+    for (let i = index + 1; i < orderedIds.length; i += 1) {
+      const id = orderedIds[i];
+      if (id !== undefined && mountedAckButtonIds.has(id)) {
+        return { kind: 'button', id };
+      }
+    }
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const id = orderedIds[i];
+      if (id !== undefined && mountedAckButtonIds.has(id)) {
+        return { kind: 'button', id };
+      }
+    }
+    for (let i = index + 1; i < orderedIds.length; i += 1) {
+      const id = orderedIds[i];
+      if (id !== undefined && mountedCardIds.has(id)) {
+        return { kind: 'card', id };
+      }
+    }
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const id = orderedIds[i];
+      if (id !== undefined && mountedCardIds.has(id)) {
+        return { kind: 'card', id };
+      }
+    }
+  }
+  if (mountedCardIds.has(acknowledgedId)) {
+    return { kind: 'card', id: acknowledgedId };
+  }
+  return { kind: 'container' };
+}
+
+export function pruneAcknowledgeErrors(
+  errorsById: ReadonlyMap<string, string>,
+  items: readonly Pick<AnalyticsAlertView, 'id' | 'acknowledgedAt'>[],
+  acknowledgingIds?: ReadonlySet<string>,
+): ReadonlyMap<string, string> {
+  if (errorsById.size === 0) return errorsById;
+  const byId = new Map<string, Pick<AnalyticsAlertView, 'id' | 'acknowledgedAt'>>();
+  for (const item of items) {
+    byId.set(item.id, item);
+  }
+  let changed = false;
+  const next = new Map<string, string>();
+  for (const [alertId, message] of errorsById.entries()) {
+    if (acknowledgingIds?.has(alertId)) {
+      next.set(alertId, message);
+      continue;
+    }
+    const match = byId.get(alertId);
+    if (!match || match.acknowledgedAt !== null) {
+      changed = true;
+      continue;
+    }
+    next.set(alertId, message);
+  }
+  return changed ? next : errorsById;
+}
+
+export function pickAuthoritativeAlertCount(
+  entries: ReadonlyArray<{ data: AnalyticsAlertListView | undefined; isFresh: boolean }>,
+): number | null {
+  for (const entry of entries) {
+    if (entry.isFresh && entry.data !== undefined) {
+      return entry.data.unacknowledgedCount;
+    }
+  }
+  return null;
 }
 
 export function deltaToneForMetric(delta: PeriodDelta, metricKey?: string): DeltaTone {

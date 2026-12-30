@@ -19,6 +19,7 @@ import {
   type HelpCenterPublicVoteResult,
 } from '@ludy/kernel-contract';
 import { apiUrl, serverOrigin } from './api-base.ts';
+import { publicPortalUrl, resolvePublicSubdomainBase } from './public-portal-url.ts';
 
 export type PublicHelpListFetchResult =
   | { kind: 'ok'; data: HelpCenterPublicList }
@@ -91,26 +92,49 @@ export function publicHelpArticlePath(orgSlug: string, articleSlug: string): str
   return `${HELP_CENTER_PUBLIC_PREFIX}/${encodeURIComponent(normalizeHelpSlug(orgSlug))}/${encodeURIComponent(normalizeHelpSlug(articleSlug))}`;
 }
 
-export function publicHelpCenterUrl(origin: string, orgSlug: string): string {
-  const base = origin.replace(/\/+$/, '');
-  return `${base}${publicHelpCenterPath(orgSlug)}`;
+export function publicHelpCenterUrl(origin: string, orgSlug: string, subdomainBase?: string | null): string {
+  return publicPortalUrl({
+    origin,
+    orgSlug,
+    portalPath: '/help',
+    fallbackPath: publicHelpCenterPath(orgSlug),
+    subdomainBase,
+  });
 }
 
-export function publicHelpArticleUrl(origin: string, orgSlug: string, articleSlug: string): string {
-  const base = origin.replace(/\/+$/, '');
-  return `${base}${publicHelpArticlePath(orgSlug, articleSlug)}`;
+export function publicHelpArticleUrl(
+  origin: string,
+  orgSlug: string,
+  articleSlug: string,
+  subdomainBase?: string | null,
+): string {
+  const encodedArticle = encodeURIComponent(normalizeHelpSlug(articleSlug));
+  return publicPortalUrl({
+    origin,
+    orgSlug,
+    portalPath: `/help/${encodedArticle}`,
+    fallbackPath: publicHelpArticlePath(orgSlug, articleSlug),
+    subdomainBase,
+  });
 }
 
-export function publicHelpCenterEmbedUrl(origin: string, orgSlug: string): string {
-  return `${publicHelpCenterUrl(origin, orgSlug)}?embed=1`;
+export function publicHelpCenterEmbedUrl(origin: string, orgSlug: string, subdomainBase?: string | null): string {
+  return publicPortalUrl({
+    origin,
+    orgSlug,
+    portalPath: '/help?embed=1',
+    fallbackPath: `${publicHelpCenterPath(orgSlug)}?embed=1`,
+    subdomainBase,
+  });
 }
 
 export function buildHelpCenterEmbedSnippet(
   origin: string,
   orgSlug: string,
   title = 'Trung tâm trợ giúp',
+  subdomainBase?: string | null,
 ): string {
-  const url = publicHelpCenterEmbedUrl(origin, orgSlug);
+  const url = publicHelpCenterEmbedUrl(origin, orgSlug, subdomainBase);
   const safeTitle =
     title
       .trim()
@@ -121,11 +145,13 @@ export function buildHelpCenterEmbedSnippet(
   return `<iframe src="${url}" title="${safeTitle}" width="100%" height="640" loading="lazy" referrerpolicy="no-referrer" style="border:0;border-radius:12px"></iframe>`;
 }
 
-// The snippet an admin copies. Its iframe must load from the kernel, which sends the per-org frame-ancestors allowlist
-// (#13425); an app hosted on another origin (Vercel) answers every page with X-Frame-Options DENY.
+// The snippet an admin copies. When a public org subdomain base is configured, uses https://<orgSlug>.<base>/help?embed=1
+// (the edge Worker forwards the kernel's frame-ancestors allowlist). Otherwise its iframe loads from the kernel (#13425),
+// because an app hosted on another origin (Vercel) answers every page with X-Frame-Options DENY.
 export function helpCenterEmbedSnippet(orgSlug: string, title?: string): string {
   const origin = typeof window === 'undefined' ? '' : serverOrigin();
-  return buildHelpCenterEmbedSnippet(origin, orgSlug, title);
+  const subdomainBase = resolvePublicSubdomainBase();
+  return buildHelpCenterEmbedSnippet(origin, orgSlug, title, subdomainBase);
 }
 
 export function parseHelpCenterEmbedOriginsText(raw: string): {

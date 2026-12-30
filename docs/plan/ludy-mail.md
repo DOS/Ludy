@@ -190,6 +190,8 @@ Every tenant table in `ludy_mail` follows `AGENTS.md` strictly: `org_id uuid NOT
 | **Standard IMAP / SMTP** | Username + app password / credential sealed in `mailbox_credential`; tenant supplies `imap_host`, `imap_port`, `smtp_host`, `smtp_port` | Per-folder `UIDVALIDITY` + `UIDNEXT` (plus `CONDSTORE` `HIGHESTMODSEQ` when advertised). For servers without `CONDSTORE`, run periodic folder UID-set + `FLAGS` reconciliation to catch read/flagged updates and expunged messages; on `UIDVALIDITY` change, re-index the folder cleanly. System folders (sent, drafts, archive, spam, trash) are recognised by their special-use flag, asked for when the server advertises it, else by common English and Vietnamese names at the top level or directly under `INBOX`, such as `INBOX.Sent` (#13790). Fetch raw RFC 5322 bytes (`<= 40 MiB`) and parse exclusively in `apps/extract`. | `tenant_url` (`guardedTlsConnect` in `packages/kernel-runtime/src/egress.ts`, ports `{993, 465, 587}`, mandatory TLS/STARTTLS) |
 | **Local Sandbox / Mailpit** | None (local dev only; disabled on public deployments) | Deterministic in-memory/Mailpit messages for `docker compose up` and Playwright/CI runs. | `none` |
 
+A refused password or an expired Google or Microsoft sign-in sets the mailbox to `needs_reauth`: it neither receives nor sends until someone signs in again. Mail then says so above the email list and offers `Kết nối lại` there and in Mail settings, to the owner of a private mailbox or an org `owner` / `admin` for a shared one (Gmail and Outlook: org `owner` / `admin` only). Reconnecting keeps the mailbox, its emails, members, sender name and signature (#13945).
+
 ### 5.2 Outbound Send Pipeline (`mail-send` Worker Queue)
 
 1. User edits draft (`mail.draft.save`, R1, user actor with `manager` or `sender` role; increments `draft_version` and recomputes `draft_content_hash` over canonical `to`/`cc`/`bcc`, subject, body, and attachment IDs/SHA-256s; defaults `draft_visibility = 'author_only'` until explicitly shared) and clicks **Gửi** (`mail.message.send`, R2, `sideEffect: 'external'`, user actor only).
@@ -215,7 +217,8 @@ All four cross-app actions live in the Pane 3 toolbar (and attachment cards) and
    - Calls `messenger.message.send` via `ctx.run` (checking `ctx.installed('messenger') && ctx.appEnabled('messenger')` and caller channel access) to post a structured email-context card (subject, sender, date, excerpt, deep link to `/$slug/mail?thread=<id>`) without leaking private mailbox contents to unauthorized readers unless explicitly forwarded by the mailbox owner.
    - Records a `ludy_mail.thread_link` (`target_kind = 'messenger_message'`).
 2. **Create Teamwork Task (`mail.thread.create_task`):**
-   - Pre-fills task title, description excerpt, assignee, and due date (optionally seeded from Vy's extracted action items when AI is on).
+   - Pre-fills the task title (from Vy's action item when one is used) and a description excerpt; the person chooses the assignee and the due date.
+   - The assignee starts as the company owner, as in the Tasks screen, and the due date starts empty. The action and the task's chip work with the Projects app off; the project and priority fields then stay hidden (#13952).
    - Invokes `kernel.task.create` (always available) or a `projects` task command (when a project is selected and `ctx.installed('projects') && ctx.appEnabled('projects')`) via `ctx.run` with a canonical source link back to the thread, and records `thread_link` (`target_kind = 'task'`).
 3. **Link to CRM Contact / Deal (`mail.thread.link_crm`):**
    - Deterministic email-address lookup via `ctx.query` against `crm` (when `ctx.installed('crm') && ctx.appEnabled('crm')`) surfaces matching Contact / Company / open Deals in Pane 3.

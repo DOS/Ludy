@@ -103,7 +103,6 @@ describe('MailThreadLinksStrip persisted Chat channelId (#13648)', () => {
         slug="acme"
         links={links}
         messengerEnabled
-        projectsEnabled
         crmEnabled
         financeEnabled
       />,
@@ -135,7 +134,6 @@ describe('MailThreadLinksStrip persisted Chat channelId (#13648)', () => {
         slug="acme"
         links={links}
         messengerEnabled
-        projectsEnabled
         crmEnabled
         financeEnabled
         chatChannelByMessageId={{ [MSG_PRIVATE_ID]: CHANNEL_STALE_PRIVATE_ID }}
@@ -165,7 +163,6 @@ describe('MailThreadLinksStrip persisted Chat channelId (#13648)', () => {
         slug="acme"
         links={links}
         messengerEnabled={false}
-        projectsEnabled
         crmEnabled
         financeEnabled
       />,

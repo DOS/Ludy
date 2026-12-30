@@ -1001,7 +1001,7 @@ export function TasksPage() {
                               guard: captureInlineTaskGuard(activeQueryClient),
                             });
                           }}
-                          className="min-w-0 max-w-full max-sm:w-full"
+                          className="min-w-36 max-w-full max-sm:w-full"
                         >
                           {TASK_STATUSES.map((value) => (
                             <NativeSelectOption key={value} value={value}>

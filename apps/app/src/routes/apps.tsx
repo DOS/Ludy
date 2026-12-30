@@ -37,14 +37,16 @@ import {
 import { aiConnectionsVisible } from '../lib/agents.ts';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import {
+  appTurnedOnByModule,
   computeDefaultHiddenSuites,
+  pinAppRailApp,
   resetAppRailToPreset,
   useAppRailHidden,
   useAppRailOrder,
 } from '../lib/app-rail-prefs.ts';
 import { promotedPinPathsForApp } from '../lib/app-rail-pins.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
-import { APPS, installedApps, visibleApps, type InstalledApp, type NavItem } from '../lib/apps.ts';
+import { hasAlwaysOnItem, installedApps, visibleApps, type InstalledApp, type NavItem } from '../lib/apps.ts';
 import { getConfig } from '../lib/auth.ts';
 import { APP_ICON } from '../lib/menu-icons.ts';
 import { installedModules, useModulesVersion } from '../lib/org-modules.ts';
@@ -246,6 +248,16 @@ export function AppsPage() {
 
   const setApp = useMutation(
     orpc.org.setApp.mutationOptions({
+      // Read when the switch is flipped: by the time the answer is in, the list may be refetched or another org open.
+      onMutate: ({ module, enabled }) => ({
+        orgKey: verifiedRailOrgKey,
+        turnedOnApp: enabled ? appTurnedOnByModule(module, deploymentRows) : null,
+      }),
+      // An app switched from off to on goes onto the rail at once (#13914); it can still be unpinned afterwards.
+      onSuccess: (_data, _variables, { orgKey, turnedOnApp }) => {
+        if (turnedOnApp === null || !pinAppRailApp(orgKey, turnedOnApp) || orgKey !== slug) return;
+        setAnnouncement(tNav('appOrderMenu.pinnedAnnouncement', { name: tNav(`apps.${turnedOnApp}`) }));
+      },
       onSettled: () => queryClient.invalidateQueries({ queryKey: orpc.org.apps.key() }),
     }),
   );
@@ -301,13 +313,8 @@ export function AppsPage() {
         // Owners/admins also see deployment-installed org apps that are currently turned off inside the Manage drawer.
         if (!activeApp && !(canManageOrgApps && switchableRows.length > 0)) continue;
 
-        const hasAlwaysOnKernelItem = Boolean(
-          APPS.find((app) => app.id === appId)?.groups.some((group) =>
-            group.items.some((item) => item.module === 'kernel' && (!item.modules || item.modules.length === 0)),
-          ),
-        );
         const singleModuleRow =
-          !hasAlwaysOnKernelItem && declaredModules.length === 1 && switchableRows.length === 1
+          !hasAlwaysOnItem(appId) && declaredModules.length === 1 && switchableRows.length === 1
             ? (switchableRows[0] ?? null)
             : null;
         const multiModuleRows = singleModuleRow === null ? switchableRows : [];

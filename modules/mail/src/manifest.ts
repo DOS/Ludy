@@ -18,6 +18,7 @@ export const mailManifest = defineModule({
         'imap_uidvalidity',
         'imap_uidnext',
         'imap_highestmodseq',
+        'delta_link',
         'unread_count',
         'sort_order',
         'created_at',

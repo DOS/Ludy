@@ -128,11 +128,20 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
   await page.getByTestId('mail-action-create-task-btn').click();
   await expect(page.getByTestId('mail-create-task-dialog')).toBeVisible();
   await page.getByTestId('mail-create-task-title-input').fill('Đối chiếu hóa đơn Q1 từ email');
+  await expect(page.getByTestId('mail-create-task-assignee-select')).toBeVisible();
+  await page.getByTestId('mail-create-task-due-input').fill('15/01/2030');
   await page.getByTestId('mail-create-task-submit-btn').click();
   await expect(page.getByTestId('mail-create-task-dialog')).toBeHidden({ timeout: 15_000 });
-  await expect(
-    page.getByTestId('mail-thread-links-strip').locator('[data-testid^="mail-thread-link-task-"]').first(),
-  ).toBeVisible({ timeout: 15_000 });
+  const taskChip = page
+    .getByTestId('mail-thread-links-strip')
+    .locator('[data-testid^="mail-thread-link-task-"]')
+    .first();
+  await expect(taskChip).toBeVisible({ timeout: 15_000 });
+  // The chip opens the task, and the due date chosen in Mail is on it (#13952).
+  const taskPage = await page.context().newPage();
+  await taskPage.goto((await taskChip.getAttribute('href')) ?? '');
+  await expect(taskPage.getByTestId('task-detail-due-input')).toHaveValue('15/01/2030', { timeout: 15_000 });
+  await taskPage.close();
 
   // (c) Open Link CRM dialog and confirm deterministic match lookup renders cleanly.
   await page.getByTestId('mail-action-link-crm-btn').click();
