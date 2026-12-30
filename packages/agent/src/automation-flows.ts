@@ -1092,7 +1092,7 @@ function normalizeInstallmentCurrency(raw: string): string | null {
   const norm = raw.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ').replace(/^(rp)\.$/, '$1');
   if (!norm) return null;
   if (Object.hasOwn(INSTALLMENT_CURRENCY_MAP, norm)) return INSTALLMENT_CURRENCY_MAP[norm]!;
-  const isoSymMatch = /^([a-z]{3})\s*([\$¥])$/.exec(norm);
+  const isoSymMatch = /^([a-z]{3})\s*([$¥])$/.exec(norm);
   if (isoSymMatch) {
     const code = isoSymMatch[1]!.toUpperCase();
     const sym = isoSymMatch[2]!;
