@@ -82118,6 +82118,7 @@ export const en = {
       imageTooLarge: 'Image "{name}" exceeds the 10 MB limit.',
       fileTooLarge: 'File "{name}" exceeds the 20 MB limit.',
       tooManyFiles: 'Each message can include at most {max} attachments.',
+      mergedAttachmentsDropped: 'Some attachments could not be kept after the send failed (max {max}). {count} file(s) removed.',
       unsupportedType: 'Only safe images (JPG, PNG, WebP, GIF) and documents (PDF, DOCX, XLSX, ZIP, TXT, CSV, MD) are supported.',
       removeAttachment: 'Remove {name}',
       loadingPreview: 'Loading image preview...',

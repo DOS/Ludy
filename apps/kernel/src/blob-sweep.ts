@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared BlobStore doomed-queue sweep loop used by worker tasks (never logs storage keys or customer filenames).
-import type { BlobStore } from '@ludy/kernel-runtime';
+import type { BlobDeleteOptions, BlobStore } from '@ludy/kernel-runtime';
 
 export const BLOB_SWEEP_BATCH = 200;
 
@@ -9,6 +9,7 @@ export async function sweepBlobBatchQueue(deps: {
   label: string;
   claim: (limit: number) => Promise<readonly string[]>;
   markDone: (keys: string[]) => Promise<void>;
+  deleteOptions?: BlobDeleteOptions;
 }): Promise<number> {
   let deleted = 0;
   for (let pass = 0; pass < 10; pass++) {
@@ -17,7 +18,11 @@ export async function sweepBlobBatchQueue(deps: {
     const done: string[] = [];
     for (const key of keys) {
       try {
-        await deps.store.delete(key);
+        if (deps.deleteOptions) {
+          await deps.store.delete(key, deps.deleteOptions);
+        } else {
+          await deps.store.delete(key);
+        }
         done.push(key);
       } catch {
         // Left to its 5-minute lease; keys are never logged.
