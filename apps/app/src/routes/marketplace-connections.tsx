@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectionSummary, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
+import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectInput, PosConnectionSummary, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -682,6 +682,260 @@ const POS_PINNED_HOSTS: Readonly<Record<PosPlatformKey, string>> = {
 
 const POS_PLATFORMS_ORDER: readonly PosPlatformKey[] = ['kiotviet', 'sapo', 'haravan'];
 
+const refreshPos = async () => {
+  await queryClient.invalidateQueries({ queryKey: orpc.marketplace.pos.list.key() });
+};
+
+function PosConnectForm({ platform }: { platform: PosPlatformKey }) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const formId = useId();
+  const [retailer, setRetailer] = useState('');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [storeDomain, setStoreDomain] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [apiSecret, setApiSecret] = useState('');
+  const [shopId, setShopId] = useState('');
+  const [shopName, setShopName] = useState('');
+  const [accessToken, setAccessToken] = useState('');
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const clearSecrets = () => {
+    setClientSecret('');
+    setApiSecret('');
+    setAccessToken('');
+  };
+
+  useEffect(() => clearSecrets, []);
+
+  const probe = useMutation({
+    ...orpc.marketplace.pos.testDraft.mutationOptions(),
+    gcTime: 0,
+  });
+
+  const connect = useMutation({
+    ...orpc.marketplace.pos.connect.mutationOptions({
+      onSuccess: async () => {
+        clearSecrets();
+        probe.reset();
+        setSavedNotice(true);
+        await refreshPos();
+      },
+    }),
+    gcTime: 0,
+  });
+
+  const buildInput = (): PosConnectInput | null => {
+    if (platform === 'kiotviet') {
+      const r = retailer.trim();
+      const cid = clientId.trim();
+      const csec = clientSecret.trim();
+      const tok = accessToken.trim();
+      if (!r || (!tok && !(cid && csec))) return null;
+      return {
+        platform: 'kiotviet',
+        retailer: r,
+        ...(cid ? { clientId: cid } : {}),
+        ...(csec ? { clientSecret: csec } : {}),
+        ...(tok ? { accessToken: tok } : {}),
+      };
+    }
+    if (platform === 'sapo') {
+      const d = storeDomain.trim();
+      const k = apiKey.trim();
+      const s = apiSecret.trim();
+      const tok = accessToken.trim();
+      if (!d || (!tok && !(k && s))) return null;
+      return {
+        platform: 'sapo',
+        storeDomain: d,
+        ...(k ? { apiKey: k } : {}),
+        ...(s ? { apiSecret: s } : {}),
+        ...(tok ? { accessToken: tok } : {}),
+      };
+    }
+    const sid = shopId.trim();
+    const tok = accessToken.trim();
+    const name = shopName.trim();
+    if (!sid || !tok) return null;
+    return {
+      platform: 'haravan',
+      shopId: sid,
+      accessToken: tok,
+      ...(name ? { shopName: name } : {}),
+    };
+  };
+
+  const payload = buildInput();
+  const platformName = t(`platforms.${platform}.name` as never);
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!payload) return;
+    setSavedNotice(false);
+    connect.mutate(payload);
+  };
+
+  return (
+    <form
+      className="space-y-2.5 rounded-md border p-3"
+      aria-label={t('formTitle', { platform: platformName })}
+      data-testid={`pos-connect-form-${platform}`}
+      onSubmit={handleSubmit}
+      noValidate
+    >
+      <p className="text-xs font-semibold text-foreground">{t('formTitle', { platform: platformName })}</p>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {platform === 'kiotviet' && (
+          <>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-retailer`} className="text-xs font-normal text-muted-foreground">{t('retailerLabel')}</Label>
+              <Input id={`${formId}-retailer`} className="min-h-11" autoComplete="off" value={retailer} onChange={(e) => { setRetailer(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-client-id`} className="text-xs font-normal text-muted-foreground">{t('clientIdLabel')}</Label>
+              <Input id={`${formId}-client-id`} className="min-h-11" autoComplete="off" value={clientId} onChange={(e) => { setClientId(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <Label htmlFor={`${formId}-client-secret`} className="text-xs font-normal text-muted-foreground">{t('clientSecretLabel')}</Label>
+              <Input id={`${formId}-client-secret`} className="min-h-11" type="password" autoComplete="off" value={clientSecret} onChange={(e) => { setClientSecret(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+          </>
+        )}
+        {platform === 'sapo' && (
+          <>
+            <div className="flex flex-col gap-1 sm:col-span-2">
+              <Label htmlFor={`${formId}-domain`} className="text-xs font-normal text-muted-foreground">{t('storeDomainLabel')}</Label>
+              <Input id={`${formId}-domain`} className="min-h-11" autoComplete="off" placeholder="my-store.mysapo.net" value={storeDomain} onChange={(e) => { setStoreDomain(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-api-key`} className="text-xs font-normal text-muted-foreground">{t('apiKeyLabel')}</Label>
+              <Input id={`${formId}-api-key`} className="min-h-11" autoComplete="off" value={apiKey} onChange={(e) => { setApiKey(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-api-secret`} className="text-xs font-normal text-muted-foreground">{t('apiSecretLabel')}</Label>
+              <Input id={`${formId}-api-secret`} className="min-h-11" type="password" autoComplete="off" value={apiSecret} onChange={(e) => { setApiSecret(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+          </>
+        )}
+        {platform === 'haravan' && (
+          <>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-shop-id`} className="text-xs font-normal text-muted-foreground">{t('shopIdLabel')}</Label>
+              <Input id={`${formId}-shop-id`} className="min-h-11" autoComplete="off" value={shopId} onChange={(e) => { setShopId(e.target.value); probe.reset(); setSavedNotice(false); }} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <Label htmlFor={`${formId}-shop-name`} className="text-xs font-normal text-muted-foreground">{t('shopNameLabel')}</Label>
+              <Input id={`${formId}-shop-name`} className="min-h-11" autoComplete="off" value={shopName} onChange={(e) => { setShopName(e.target.value); setSavedNotice(false); }} />
+            </div>
+          </>
+        )}
+        <div className="flex flex-col gap-1 sm:col-span-2">
+          <Label htmlFor={`${formId}-token`} className="text-xs font-normal text-muted-foreground">{t('accessTokenLabel')}</Label>
+          <Input id={`${formId}-token`} className="min-h-11" type="password" autoComplete="off" value={accessToken} onChange={(e) => { setAccessToken(e.target.value); probe.reset(); setSavedNotice(false); }} />
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="min-h-11"
+          loading={probe.isPending}
+          disabled={!payload || probe.isPending}
+          data-testid={`pos-test-draft-${platform}`}
+          onClick={() => payload && probe.mutate(payload)}
+        >
+          {probe.isPending ? t('testingAction') : t('testAction')}
+        </Button>
+        <Button
+          type="submit"
+          size="sm"
+          className="min-h-11"
+          loading={connect.isPending}
+          disabled={!payload || connect.isPending}
+          data-testid={`pos-connect-submit-${platform}`}
+        >
+          {t('connectAction')}
+        </Button>
+      </div>
+      <p className="text-xs text-subtle-foreground">{t('fieldsNote')}</p>
+      {probe.data && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {t(`testStates.${probe.data.state}` as never)}
+        </p>
+      )}
+      {savedNotice && (
+        <p role="status" className="text-xs text-success">
+          {t('connectedOk', { platform: platformName })}
+        </p>
+      )}
+      {probe.error && <ErrorText>{errorMessage(probe.error)}</ErrorText>}
+      {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
+    </form>
+  );
+}
+
+function PosConnectionRowActions({
+  conn,
+  onTest,
+  onSyncPreview,
+}: {
+  conn: PosConnectionSummary;
+  onTest?: ((connectionId: string) => void) | undefined;
+  onSyncPreview?: ((connectionId: string) => void) | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const [confirming, setConfirming] = useState(false);
+  const disconnect = useMutation(
+    orpc.marketplace.pos.disconnect.mutationOptions({
+      onSuccess: async () => {
+        setConfirming(false);
+        await refreshPos();
+      },
+    }),
+  );
+
+  return (
+    <div className="space-y-2 pt-1">
+      <div className="flex flex-wrap gap-2">
+        {conn.status === 'active' && onTest && (
+          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onTest(conn.id)}>
+            {t('testAction')}
+          </Button>
+        )}
+        {conn.status === 'active' && onSyncPreview && (
+          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onSyncPreview(conn.id)}>
+            {t('syncPreviewAction')}
+          </Button>
+        )}
+        {!confirming ? (
+          <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={() => setConfirming(true)}>
+            {t('disconnectAction')}
+          </Button>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground">{t('disconnectConfirm')}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              className="min-h-11"
+              loading={disconnect.isPending}
+              onClick={() => disconnect.mutate({ id: conn.id })}
+            >
+              {t('disconnectYes')}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="min-h-11" onClick={() => setConfirming(false)}>
+              {t('keepAction')}
+            </Button>
+          </div>
+        )}
+      </div>
+      {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
+    </div>
+  );
+}
+
 function PosPlatformDetailsBody({
   platform,
   connections,
@@ -743,25 +997,15 @@ function PosPlatformDetailsBody({
                     {conn.lastOrderCount !== null ? ` · ${t('lastOrders', { count: String(conn.lastOrderCount) })}` : ''}
                   </p>
                 )}
-                {canManage && conn.status === 'active' && (onTest || onSyncPreview) && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {onTest && (
-                      <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onTest(conn.id)}>
-                        {t('testAction')}
-                      </Button>
-                    )}
-                    {onSyncPreview && (
-                      <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onSyncPreview(conn.id)}>
-                        {t('syncPreviewAction')}
-                      </Button>
-                    )}
-                  </div>
+                {canManage && (
+                  <PosConnectionRowActions conn={conn} onTest={onTest} onSyncPreview={onSyncPreview} />
                 )}
               </li>
             );
           })}
         </ul>
       )}
+      {canManage && <PosConnectForm platform={platform} />}
       {preview && (
         <div
           className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs"

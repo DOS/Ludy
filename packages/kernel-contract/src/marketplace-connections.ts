@@ -306,3 +306,52 @@ export const zPosReconciliationPreview = z.object({
   warnings: z.array(z.string().max(500)).max(50),
 });
 export type PosReconciliationPreview = z.infer<typeof zPosReconciliationPreview>;
+
+const POS_RETAILER_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$/;
+const POS_HARAVAN_SHOP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export const zPosKiotVietConnectInput = z
+  .strictObject({
+    platform: z.literal('kiotviet'),
+    retailer: z.string().trim().regex(POS_RETAILER_SLUG_RE),
+    clientId: z.string().trim().min(1).max(256).optional(),
+    clientSecret: z.string().trim().min(1).max(512).optional(),
+    accessToken: z.string().trim().min(1).max(4096).optional(),
+  })
+  .refine((v) => Boolean(v.accessToken) || Boolean(v.clientId && v.clientSecret), {
+    message: 'KiotViet requires either accessToken or both clientId and clientSecret.',
+  });
+
+export const zPosSapoConnectInput = z
+  .strictObject({
+    platform: z.literal('sapo'),
+    storeDomain: z.string().trim().min(1).max(253),
+    accessToken: z.string().trim().min(1).max(4096).optional(),
+    apiKey: z.string().trim().min(1).max(256).optional(),
+    apiSecret: z.string().trim().min(1).max(512).optional(),
+  })
+  .refine((v) => Boolean(v.accessToken) || Boolean(v.apiKey && v.apiSecret), {
+    message: 'Sapo requires either accessToken or both apiKey and apiSecret.',
+  });
+
+export const zPosHaravanConnectInput = z.strictObject({
+  platform: z.literal('haravan'),
+  shopId: z.string().trim().regex(POS_HARAVAN_SHOP_ID_RE),
+  shopName: z.string().trim().min(1).max(160).optional(),
+  accessToken: z.string().trim().min(1).max(4096),
+});
+
+export const zPosConnectInput = z.discriminatedUnion('platform', [
+  zPosKiotVietConnectInput,
+  zPosSapoConnectInput,
+  zPosHaravanConnectInput,
+]);
+export type PosConnectInput = z.infer<typeof zPosConnectInput>;
+
+export const zPosTestDraftResult = z.object({
+  state: zPosTestState,
+  platform: zPosPlatform,
+  checkedAt: z.iso.datetime({ offset: true }),
+  errorCode: z.string().max(64).optional(),
+});
+export type PosTestDraftResult = z.infer<typeof zPosTestDraftResult>;

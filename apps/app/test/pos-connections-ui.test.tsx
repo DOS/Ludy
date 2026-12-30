@@ -142,10 +142,18 @@ describe('PosConnectionsSection UI', () => {
     expect(nestedHtml).toContain('min-h-11');
   });
 
-  it('keeps IntegrationConfigDrawer wiring and contains zero forbidden UI strings or em dashes', () => {
+  it('keeps IntegrationConfigDrawer wiring, live credential form, and contains zero forbidden UI strings or em dashes', () => {
     const src = readFileSync(resolve(import.meta.dirname, '../src/routes/marketplace-connections.tsx'), 'utf8');
     expect(src).toContain('IntegrationConfigDrawer');
     expect(src).toContain('IntegrationSummaryCard');
+    expect(src).toContain('PosConnectForm');
+    expect(src).toContain('orpc.marketplace.pos.connect');
+    expect(src).toContain('orpc.marketplace.pos.testDraft');
+    expect(src).toContain('orpc.marketplace.pos.disconnect');
     expect(src).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
+
+    const integrationsSrc = readFileSync(resolve(import.meta.dirname, '../src/routes/integrations.tsx'), 'utf8');
+    expect(integrationsSrc).toContain('PosConnectionsSection');
+    expect(integrationsSrc).toContain('orpc.marketplace.pos.list');
   });
 });

@@ -2142,5 +2142,30 @@ export const channelHubFacebookGrants = defineQuery({
   },
 });
 
+export const posConnectionsList = defineQuery({
+  name: 'kernel.pos.list',
+  input: z.strictObject({}),
+  access: ALL,
+  handler: async (ctx: QueryContext) => {
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'connected_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', 'in', ['pos_kiotviet', 'pos_sapo', 'pos_haravan'])
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at', 'desc')
+      .limit(100)
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      provider: r.provider as 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan',
+      externalAccountId: r.external_account_id,
+      displayName: r.display_name,
+      status: r.status as 'active' | 'expired' | 'revoked' | 'error',
+      connectedAt: iso(r.connected_at) ?? '',
+    }));
+  },
+});
+
 export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail];
-export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants];
+export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants, posConnectionsList];
