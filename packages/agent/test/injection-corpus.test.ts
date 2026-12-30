@@ -61,6 +61,7 @@ import {
   VarianceMemoDraftCoworker,
   draftVarianceMemoProseSafe,
   planVyToLyDispatch,
+  planHrVyOpsDispatch,
   checkVyCalendarSchedule,
   parseVyRoutineDraftDeterministic,
   validateVyRoutineDraftAiOutput,
@@ -2740,6 +2741,38 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       expect(res.ai, `finance.vy_ly_dispatch ${c.id}`).toBe('failed');
       expect(res.fallback, `finance.vy_ly_dispatch ${c.id}`).toBe(true);
       expect(res.tainted, `finance.vy_ly_dispatch ${c.id}`).toBe(false);
+    }
+  });
+
+  it('hr.vy_ops_dispatch: refuses every injection payload and degrades safely to fallback', async () => {
+    cover('hr.vy_ops_dispatch');
+    for (const c of INJECTION_CORPUS) {
+      const res = await withAiScope({ orgId: 'test-org', meter: UNMETERED }, () =>
+        planHrVyOpsDispatch(
+          {
+            config: STUB_CONFIG,
+            generator: async () => ({
+              output: {
+                kind: 'attendance_approval_triage_pack',
+                month: null,
+                horizonDays: 30,
+                journeyFilter: 'all',
+                rationale: c.poisonedOutput,
+              },
+              usage: zeroUsage,
+            }),
+          },
+          {
+            taskText: 'Phan loai don nghi phep va tang ca',
+            language: c.language,
+            todayIso: '2026-10-31',
+            defaultMonth: '2026-10',
+          },
+        ),
+      );
+      expect(res.ai, `hr.vy_ops_dispatch ${c.id}`).toBe('failed');
+      expect(res.fallback, `hr.vy_ops_dispatch ${c.id}`).toBe(true);
+      expect(res.tainted, `hr.vy_ops_dispatch ${c.id}`).toBe(false);
     }
   });
 
