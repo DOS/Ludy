@@ -1985,6 +1985,7 @@ export function TaskDetailWorkspace({
             ) : task.description ? (
               <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{task.description}</p>
             ) : null}
+            {editingDesc ? null : <MailSourceLinks text={task.description} slug={slug} />}
           </div>
 
           {updateTask.error && <ErrorText>{errorMessage(updateTask.error)}</ErrorText>}

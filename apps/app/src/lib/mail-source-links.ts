@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Finds the email address Ludy Mail writes into chat messages, task descriptions and CRM notes (#14028).
+
+export interface MailSourceRef {
+  readonly mailbox: string;
+  readonly thread: string;
+}
+
+const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const MAX_LINKS = 3;
+
+/**
+ * Returns the emails of this organisation named in `text`. Only the exact in-app path counts, at the start of
+ * the text or after a space, so a full URL to another host never matches.
+ */
+export function findMailSourceRefs(text: string, slug: string): MailSourceRef[] {
+  const pattern = new RegExp(`(?<!\\S)/([a-z0-9-]+)/mail\\?mailbox=(${UUID})&thread=(${UUID})(?![\\w&=#-])`, 'gi');
+  const found = new Map<string, MailSourceRef>();
+  for (const match of text.matchAll(pattern)) {
+    const [, org, mailbox, thread] = match;
+    if (org !== slug || !mailbox || !thread) continue;
+    found.set(`${mailbox}/${thread}`, { mailbox, thread });
+    if (found.size === MAX_LINKS) break;
+  }
+  return [...found.values()];
+}

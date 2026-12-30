@@ -48,6 +48,7 @@ import {
 } from '../../lib/messenger-markdown.ts';
 import { toast } from '../../lib/toast.ts';
 import { MoreHorizontalIcon } from '../sign/sign-icons.tsx';
+import { MailSourceLinks } from '../mail-source-links.tsx';
 import { MessengerAppCard } from './app-card.tsx';
 import { MessengerApprovalCard } from './approval-card.tsx';
 import { MessengerMessageAttachments } from './message-attachments.tsx';
@@ -673,6 +674,8 @@ export function MessengerMessageItem({
               testId={`messenger-message-body-${message.id}`}
             />
           )}
+
+          {!isDeleted && !editing ? <MailSourceLinks text={message.body} slug={slug} /> : null}
 
           {!isDeleted && !editing && message.attachments && message.attachments.length > 0 ? (
             <MessengerMessageAttachments
