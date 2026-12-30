@@ -170,6 +170,7 @@ export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
   'weekly_sign_ops_pulse',
   'weekly_tax_calendar_readiness',
   'monthly_finance_close_check',
+  'weekly_cash_risk_check',
 ] as const;
 export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
 
@@ -304,6 +305,20 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     scheduleCron: '0 8 1 * *',
     coworkerPlan: [
       { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_cash_risk_check',
+    persistedStarterKind: 'custom',
+    name: 'Rà soát rủi ro dòng tiền hàng tuần',
+    description:
+      'Vy phối hợp Ly kiểm tra điểm thấp nhất dòng tiền, số ngày quỹ âm, dòng sao kê chưa hạch toán và khoản chi đã duyệt/ngoại tệ chờ giải ngân vào sáng thứ Ba hàng tuần. Chỉ đọc số liệu, không tự chuyển tiền hay ghi sổ.',
+    instruction:
+      'Rà soát điểm thấp nhất dòng tiền, số ngày quỹ âm, dòng sao kê chưa hạch toán và các khoản chi đã duyệt/ngoại tệ đang chờ giải ngân. Chỉ trả về số liệu dạng chuỗi thập phân để đọc, không tự chuyển tiền hay ghi sổ.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 8 * * 2',
+    coworkerPlan: [
+      { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
     ],
   },
 ]);

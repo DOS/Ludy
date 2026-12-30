@@ -83463,6 +83463,12 @@ export const en = {
           instruction: 'Run a quick 5-group core close check for last month and prompt opening Month Close (never auto-posts or locks).',
           scheduleLabel: '1st of month, 08:00',
         },
+        weekly_cash_risk_check: {
+          name: 'Weekly cash-flow risk check',
+          description: '{gm} coordinates {finance} to review cash low-point, overdraft days, unposted bank lines, and approved/FX payouts (read-only, no transfers).',
+          instruction: 'Review cash low-point, overdraft days, unposted bank lines, and approved/FX payouts waiting. Read-only, never transfers or posts.',
+          scheduleLabel: 'Tuesday, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Queued',

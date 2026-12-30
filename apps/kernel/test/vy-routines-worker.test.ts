@@ -109,6 +109,13 @@ interface FakeSweepHarnessOptions {
   reclaimRows?: Array<{ org_id: string; run_id: string; routine_id: string; execution_owner: 'worker' | 'external_mcp' }>;
   dueRows?: Array<{ org_id: string; routine_id: string }>;
   coworkerPlan?: VyRoutineView['coworkerPlan'];
+  runtimeContext?: Partial<VyRoutineRunRuntimeContext>;
+  domainReadResult?: {
+    recordsReadCount: number;
+    counts: Record<string, number | string | boolean | null>;
+    summary: string;
+    privateRead: boolean;
+  };
   appOn?: (orgId: string, module: string) => boolean | Promise<boolean>;
   onClaim?: (orgId: string, routineId: string) => void | Promise<void>;
   onReclaim?: (orgId: string, runId: string) => void | Promise<void>;
@@ -166,7 +173,7 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
           ...(options.coworkerPlan ? { coworkerPlan: options.coworkerPlan } : {}),
         },
         routineRun: makeRun(runId, routineId, routineName, ownerId),
-        runtimeContext: DEFAULT_RUNTIME_CONTEXT,
+        runtimeContext: { ...DEFAULT_RUNTIME_CONTEXT, ...options.runtimeContext },
       };
     }
 
@@ -184,7 +191,7 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
         fallbackFromMcp: false,
         routine: makeRoutine(routineId, routineName, ownerId),
         routineRun: makeRun(runId, routineId, routineName, ownerId),
-        runtimeContext: DEFAULT_RUNTIME_CONTEXT,
+        runtimeContext: { ...DEFAULT_RUNTIME_CONTEXT, ...options.runtimeContext },
       };
     }
 
@@ -231,12 +238,14 @@ function createFakeSweepHarness(options: FakeSweepHarnessOptions) {
 
   const query = vi.fn(async (name: string) => {
     if (name === 'kernel.vy.routine.domain_read' || name === 'kernel.vy.routine.domain_read_system') {
-      return {
-        recordsReadCount: 1,
-        counts: { open_tasks: 1 },
-        summary: '1 open task',
-        privateRead: false,
-      };
+      return (
+        options.domainReadResult ?? {
+          recordsReadCount: 1,
+          counts: { open_tasks: 1 },
+          summary: '1 open task',
+          privateRead: false,
+        }
+      );
     }
     if (name === 'kernel.member_vy.run.check') {
       return { ok: true };
@@ -703,5 +712,51 @@ describe('sweepVyRoutines bounded concurrency and time budget (#13533)', () => {
       expect.objectContaining({ domainRead: 'sign_ops_pulse' }),
       expect.objectContaining({ orgId }),
     );
+  });
+
+  it('suppresses AI synthesis when finance kill switch is on for finance_cash_risk (#14044)', async () => {
+    const orgId = makeUuid('80000000', 5);
+    const routineId = makeUuid('20000300', 5);
+    const synthesize = vi.fn(async () => ({
+      summary: 'should never run',
+      tainted: true as const,
+      mode: 'open_core_metered_ai' as const,
+      tokensUsed: 10,
+      costMicrousd: '10',
+    }));
+    const harness = createFakeSweepHarness({
+      dueRows: [{ org_id: orgId, routine_id: routineId }],
+      coworkerPlan: [
+        { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
+      ],
+      runtimeContext: { killedModules: ['finance'] },
+      domainReadResult: {
+        recordsReadCount: 2,
+        counts: {
+          cash_risk_has_data: true,
+          cash_risk_band: 'high_risk',
+          cash_risk_low_point_amount: '-2000000',
+        },
+        summary: 'Rủi ro dòng tiền (high_risk): -2000000 VND',
+        privateRead: false,
+      },
+      synthesize,
+    });
+
+    const result = await sweepVyRoutines({
+      runtime: harness.runtime,
+      workerDb: harness.workerDb,
+      writer: harness.writer,
+    });
+
+    expect(result.executedModeA).toBe(1);
+    expect(result.failures).toBe(0);
+    expect(synthesize).not.toHaveBeenCalled();
+    expect(
+      harness.recordedSteps.some((s) => {
+        const detail = s.detail as { reason?: string; domain_read?: string } | undefined;
+        return detail?.reason === 'kill_switch' && detail?.domain_read === 'finance_cash_risk';
+      }),
+    ).toBe(true);
   });
 });

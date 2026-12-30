@@ -198,6 +198,13 @@ function resolveStarterCopy(
         instruction: t('starters.monthly_finance_close_check.instruction'),
         scheduleLabel: t('starters.monthly_finance_close_check.scheduleLabel'),
       };
+    case 'weekly_cash_risk_check':
+      return {
+        name: t('starters.weekly_cash_risk_check.name'),
+        description: t('starters.weekly_cash_risk_check.description'),
+        instruction: t('starters.weekly_cash_risk_check.instruction'),
+        scheduleLabel: t('starters.weekly_cash_risk_check.scheduleLabel'),
+      };
   }
 }
 
