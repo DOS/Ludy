@@ -38,6 +38,7 @@ import {
 } from './mail-mailbox-preferences.tsx';
 import { canDisconnectMailbox } from './mail-mappers.ts';
 import { MailboxReconnectForm, canReconnectMailbox, reconnectHelpKey } from './mail-reconnect.tsx';
+import { MAIL_SERVER_PRESETS, resolveMailServerForm, type MailServerPresetId } from './mail-server-presets.ts';
 import { MAIL_ACCOUNT_STATUS_LABELS } from './mail-utils.ts';
 
 export type MailSettingsTab = 'connect' | 'mailboxes' | 'domains';
@@ -344,10 +345,27 @@ export function MailSettingsDialog({
   // Custom IMAP/SMTP connect state
   const [imapEmail, setImapEmail] = useState(defaultEmail);
   const [imapDisplayName, setImapDisplayName] = useState(defaultDisplayName);
-  const [imapHost, setImapHost] = useState('');
-  const [smtpHost, setSmtpHost] = useState('');
-  const [smtpPort, setSmtpPort] = useState<465 | 587>(587);
-  const [imapUsername, setImapUsername] = useState(defaultEmail);
+  // null until the person edits the field: it then follows the address and the provider (#14009).
+  const [serverPresetId, setServerPresetId] = useState<MailServerPresetId | null>(null);
+  const [imapHostEdit, setImapHost] = useState<string | null>(null);
+  const [smtpHostEdit, setSmtpHost] = useState<string | null>(null);
+  const [smtpPortEdit, setSmtpPort] = useState<465 | 587 | null>(null);
+  const [imapUsernameEdit, setImapUsername] = useState<string | null>(null);
+  const {
+    preset: serverPreset,
+    imapHost,
+    smtpHost,
+    smtpPort,
+    username: imapUsername,
+    passwordAccepted,
+  } = resolveMailServerForm({
+    email: imapEmail,
+    presetId: serverPresetId,
+    imapHost: imapHostEdit,
+    smtpHost: smtpHostEdit,
+    smtpPort: smtpPortEdit,
+    username: imapUsernameEdit,
+  });
   const [imapPassword, setImapPassword] = useState('');
   const [signatureMarkdown, setSignatureMarkdown] = useState('');
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
@@ -366,6 +384,8 @@ export function MailSettingsDialog({
   const sandboxNameId = useId();
   const imapEmailId = useId();
   const imapNameId = useId();
+  const serverPresetFieldId = useId();
+  const serverHintId = useId();
   const imapHostId = useId();
   const smtpHostId = useId();
   const smtpPortId = useId();
@@ -469,6 +489,7 @@ export function MailSettingsDialog({
 
   const handleImapSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (!passwordAccepted) return;
     if (!imapEmail.trim() || !imapHost.trim() || !smtpHost.trim() || !imapPassword || connectImapMutation.isPending) {
       return;
     }
@@ -497,7 +518,6 @@ export function MailSettingsDialog({
     if (defaultEmail) {
       setSandboxEmail((prev) => (prev === '' || prev === 'demo@sandbox.ludy.local' ? defaultEmail : prev));
       setImapEmail((prev) => (prev === '' ? defaultEmail : prev));
-      setImapUsername((prev) => (prev === '' ? defaultEmail : prev));
     }
     if (defaultDisplayName) {
       setSandboxName((prev) => (prev === '' || prev === 'Hộp thư mẫu' ? defaultDisplayName : prev));
@@ -712,6 +732,49 @@ export function MailSettingsDialog({
                         data-testid="mail-imap-display-name"
                       />
                     </div>
+                    <div className="space-y-1 sm:col-span-2">
+                      <label htmlFor={serverPresetFieldId} className="text-xs font-medium text-foreground">
+                        {t('serverPresetLabel')}
+                      </label>
+                      <NativeSelect
+                        id={serverPresetFieldId}
+                        value={serverPreset.id}
+                        onChange={(e) => {
+                          setServerPresetId(e.target.value as MailServerPresetId);
+                          setImapHost(null);
+                          setSmtpHost(null);
+                          setSmtpPort(null);
+                        }}
+                        aria-describedby={serverHintId}
+                        className="w-full max-md:min-h-11"
+                        data-testid="mail-imap-provider"
+                      >
+                        {MAIL_SERVER_PRESETS.map(({ id, label }) => (
+                          <NativeSelectOption key={id} value={id}>
+                            {'name' in label ? label.name : t(label.key)}
+                          </NativeSelectOption>
+                        ))}
+                      </NativeSelect>
+                      <p
+                        id={serverHintId}
+                        role="status"
+                        className="text-xs text-muted-foreground"
+                        data-testid="mail-imap-provider-hint"
+                      >
+                        {t(serverPreset.hintKey)}
+                      </p>
+                      {serverPreset.helpUrl && (
+                        <a
+                          href={serverPreset.helpUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center text-xs text-primary underline underline-offset-2 max-md:min-h-11"
+                          data-testid="mail-imap-provider-help"
+                        >
+                          {t('serverHelpLink')}
+                        </a>
+                      )}
+                    </div>
                     <div className="space-y-1">
                       <label htmlFor={imapHostId} className="text-xs font-medium text-foreground">
                         {t('imapHostLabel')} (993)
@@ -803,7 +866,7 @@ export function MailSettingsDialog({
                     type="submit"
                     size="sm"
                     variant="secondary"
-                    disabled={providerStatus ? !providerStatus.imapSmtpEnabled : false}
+                    disabled={!passwordAccepted || (providerStatus ? !providerStatus.imapSmtpEnabled : false)}
                     loading={connectImapMutation.isPending}
                     data-testid="mail-connect-imap-submit"
                     className="max-md:min-h-11"
