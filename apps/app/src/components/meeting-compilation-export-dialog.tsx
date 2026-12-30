@@ -94,6 +94,9 @@ export interface MeetingCompilationExportDialogProps {
   readonly disabled?: boolean | undefined;
   readonly testId?: string | undefined;
   readonly now?: Date | undefined;
+  readonly open?: boolean | undefined;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
+  readonly hideTrigger?: boolean | undefined;
 }
 
 type PreviewTab = 'overview' | 'markdown' | 'share';
@@ -238,6 +241,9 @@ export function MeetingCompilationExportDialog({
   disabled = false,
   testId = 'meeting-compilation-export-trigger',
   now,
+  open: controlledOpen,
+  onOpenChange: controlledOnOpenChange,
+  hideTrigger = false,
 }: MeetingCompilationExportDialogProps) {
   const locale = resolveCompilationLocale(useLocale());
   const copy = COMPILATION_EXPORT_COPY[locale];
@@ -250,7 +256,14 @@ export function MeetingCompilationExportDialog({
   const cleanOrgId = orgId.trim();
   const scopeFenceKey = `${cleanSlug}\u0000${cleanOrgId}\u0000${scope.kind}\u0000${scope.targetId ?? ''}\u0000${scope.partyId ?? ''}\u0000${scope.dealId ?? ''}\u0000${scope.projectId ?? ''}`;
 
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = (nextOpen: boolean) => {
+    if (controlledOpen === undefined) {
+      setInternalOpen(nextOpen);
+    }
+    controlledOnOpenChange?.(nextOpen);
+  };
   const [dateRange, setDateRange] = useState<CompilationDateRange>(initialDateRange);
   const [includePrivateMarkers, setIncludePrivateMarkers] = useState(false);
   const [includeMinutesLinks, setIncludeMinutesLinks] = useState(false);
@@ -795,18 +808,20 @@ export function MeetingCompilationExportDialog({
 
   return (
     <>
-      <Button
-        type="button"
-        variant={buttonVariant}
-        size={buttonSize}
-        disabled={disabled}
-        className={cn(PHONE_TARGET, 'gap-1.5', buttonClassName)}
-        onClick={() => handleOpenChange(true)}
-        data-testid={testId}
-      >
-        <CompilationExportIcon />
-        <span>{copy.triggerLabel}</span>
-      </Button>
+      {!hideTrigger && (
+        <Button
+          type="button"
+          variant={buttonVariant}
+          size={buttonSize}
+          disabled={disabled}
+          className={cn(PHONE_TARGET, 'gap-1.5', buttonClassName)}
+          onClick={() => handleOpenChange(true)}
+          data-testid={testId}
+        >
+          <CompilationExportIcon />
+          <span>{copy.triggerLabel}</span>
+        </Button>
+      )}
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogContent

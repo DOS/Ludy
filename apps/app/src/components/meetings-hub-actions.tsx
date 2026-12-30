@@ -73,6 +73,11 @@ export interface MeetingsHubQuickActionsBarProps {
   readonly members?: readonly MeetingsHubMemberOption[] | undefined;
   /** What sits beside the grid. It gets the opener of the schedule dialog, or null for a member who may only read. */
   readonly aside?: ((openSchedule: (() => void) | null) => ReactNode) | undefined;
+  /** Optional controlled dialog state so callers such as /meetings can open dialogs from a compact overflow menu (#14037). */
+  readonly dialogMode?: HubDialogMode | undefined;
+  readonly onDialogModeChange?: ((mode: HubDialogMode) => void) | undefined;
+  /** When true, hides the 4-tile grid and renders only the dialogs (used by compact /meetings header menu). */
+  readonly hideGrid?: boolean | undefined;
 }
 
 // The look of one tile of the grid: a full-width outline button with its label over one line of help.
@@ -87,7 +92,7 @@ function TileText({ label, hint }: { label: string; hint: string }) {
   );
 }
 
-type HubDialogMode = 'instant' | 'schedule' | 'join' | null;
+export type HubDialogMode = 'instant' | 'schedule' | 'join' | null;
 
 type CreatedOutcome =
   | { readonly kind: 'instant'; readonly result: MeetingHubStartInstantResult }
@@ -463,6 +468,9 @@ export function MeetingsHubQuickActionsBar({
   currentUserId,
   members = [],
   aside,
+  dialogMode,
+  onDialogModeChange,
+  hideGrid = false,
 }: MeetingsHubQuickActionsBarProps) {
   const t = useTranslations('meetings.hub');
   const locale = useLocale();
@@ -470,7 +478,12 @@ export function MeetingsHubQuickActionsBar({
   const canCreate = orgRole === 'owner' || orgRole === 'admin' || orgRole === 'member';
   const language: 'vi' | 'en' = locale.toLowerCase().startsWith('en') ? 'en' : 'vi';
 
-  const [activeDialog, setActiveDialog] = useState<HubDialogMode>(null);
+  const [internalActiveDialog, setInternalActiveDialog] = useState<HubDialogMode>(null);
+  const activeDialog = dialogMode !== undefined ? dialogMode : internalActiveDialog;
+  const setActiveDialog = (mode: HubDialogMode) => {
+    if (dialogMode === undefined) setInternalActiveDialog(mode);
+    onDialogModeChange?.(mode);
+  };
   const [outcome, setOutcome] = useState<CreatedOutcome | null>(null);
   const [formError, setFormError] = useState<unknown>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -480,6 +493,7 @@ export function MeetingsHubQuickActionsBar({
   const slugRef = useRef(slug);
   const connectSeqRef = useRef(0);
   const dialogSessionRef = useRef(0);
+  const prevControlledDialogRef = useRef<HubDialogMode>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -735,6 +749,39 @@ export function MeetingsHubQuickActionsBar({
     setActiveDialog(mode);
   };
 
+  useEffect(() => {
+    if (dialogMode && dialogMode !== prevControlledDialogRef.current) {
+      dialogSessionRef.current += 1;
+      setOutcome(null);
+      setFormError(null);
+      setValidationError(null);
+      if (dialogMode === 'instant') {
+        setInstantTitle('');
+        setInstantDuration(60);
+        setInstantManualUrl('');
+        setInstantAutoMinutes(false);
+        setInstantConsentConfirmed(false);
+        setInstantProviderTouched(false);
+        setInstantProvider(pickDefaultHubProvider(instantProviderOptions));
+      } else if (dialogMode === 'schedule') {
+        setScheduleTitle('');
+        setScheduleDates(defaultScheduleFields(new Date(), timeZone));
+        setScheduleManualUrl('');
+        setScheduleAutoMinutes(false);
+        setScheduleConsentConfirmed(false);
+        setScheduleAttendees([]);
+        setScheduleProviderTouched(false);
+        setScheduleProvider(pickDefaultHubProvider(scheduleProviderOptions));
+      } else {
+        setJoinUrlInput('');
+        setJoinTitle('');
+        setJoinAutoMinutes(false);
+        setJoinConsentConfirmed(false);
+      }
+    }
+    prevControlledDialogRef.current = dialogMode ?? null;
+  }, [dialogMode, instantProviderOptions, scheduleProviderOptions, timeZone]);
+
   const handleInstantSubmit = (event: FormEvent) => {
     event.preventDefault();
     setFormError(null);
@@ -914,51 +961,53 @@ export function MeetingsHubQuickActionsBar({
 
   return (
     <>
-      <div className={aside ? 'grid items-start gap-3 lg:grid-cols-2' : undefined}>
-        <div
-          role="group"
-          aria-label={t('quickActionsLabel')}
-          data-testid="meetings-hub-quick-actions"
-          className="grid min-w-0 gap-2 sm:grid-cols-2"
-        >
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => openDialog('instant')}
-            data-testid="meetings-hub-start-instant"
-            className={TILE_CLASS}
+      {!hideGrid && (
+        <div className={aside ? 'grid items-start gap-3 lg:grid-cols-2' : undefined}>
+          <div
+            role="group"
+            aria-label={t('quickActionsLabel')}
+            data-testid="meetings-hub-quick-actions"
+            className="grid min-w-0 gap-2 sm:grid-cols-2"
           >
-            <TileText label={t('startInstant')} hint={t('tileHints.startInstant')} />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => openDialog('join')}
-            data-testid="meetings-hub-join-by-link"
-            className={TILE_CLASS}
-          >
-            <TileText label={t('joinByLink')} hint={t('tileHints.joinByLink')} />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => openDialog('schedule')}
-            data-testid="meetings-hub-schedule"
-            className={TILE_CLASS}
-          >
-            <TileText label={t('scheduleMeeting')} hint={t('tileHints.scheduleMeeting')} />
-          </Button>
-          <Link
-            to="/$slug/meetings/record"
-            params={{ slug }}
-            data-testid="meetings-hub-ai-minutes"
-            className={buttonVariants({ variant: 'outline', className: TILE_CLASS })}
-          >
-            <TileText label={t('aiMinutes')} hint={t('tileHints.aiMinutes')} />
-          </Link>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => openDialog('instant')}
+              data-testid="meetings-hub-start-instant"
+              className={TILE_CLASS}
+            >
+              <TileText label={t('startInstant')} hint={t('tileHints.startInstant')} />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => openDialog('join')}
+              data-testid="meetings-hub-join-by-link"
+              className={TILE_CLASS}
+            >
+              <TileText label={t('joinByLink')} hint={t('tileHints.joinByLink')} />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => openDialog('schedule')}
+              data-testid="meetings-hub-schedule"
+              className={TILE_CLASS}
+            >
+              <TileText label={t('scheduleMeeting')} hint={t('tileHints.scheduleMeeting')} />
+            </Button>
+            <Link
+              to="/$slug/meetings/record"
+              params={{ slug }}
+              data-testid="meetings-hub-ai-minutes"
+              className={buttonVariants({ variant: 'outline', className: TILE_CLASS })}
+            >
+              <TileText label={t('aiMinutes')} hint={t('tileHints.aiMinutes')} />
+            </Link>
+          </div>
+          {aside?.(() => openDialog('schedule'))}
         </div>
-        {aside?.(() => openDialog('schedule'))}
-      </div>
+      )}
 
       {/* Start Instant Meeting Dialog */}
       <Dialog

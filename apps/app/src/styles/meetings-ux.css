@@ -216,7 +216,11 @@
   }
 }
 
-/* Keep the Meetings page header title + (i) unobscured while keeping actions on a single row at desktop widths (>= 1024px). */
+/* Keep the Meetings page header compact (no wasted mb-6 below) with title + (i) unobscured and actions on one row at desktop widths (>= 1024px). */
+.meetings-page-header > div {
+  margin-bottom: 0;
+}
+
 @media (width >= 64rem) {
   .meetings-page-header > div > div.flex {
     flex-wrap: wrap;
