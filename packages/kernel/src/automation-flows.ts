@@ -104,6 +104,7 @@ import {
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
   evaluateMonthEndWindow,
+  formatMonthEndWindowLabel,
   monthEndPeriodBounds,
   normalizeTriggerEvent,
   type MonthEndWindowKey,
@@ -747,34 +748,10 @@ const FLOW_MONTH_END_STATUS_LABELS_EN: Readonly<Record<string, string>> = {
   needs_review: 'needs review',
 };
 
-const FLOW_MONTH_END_WINDOW_LABELS_VI: Readonly<Record<string, string>> = {
-  d15: 'còn 15 ngày',
-  d7: 'còn 7 ngày',
-  d3: 'còn 3 ngày',
-  d1: 'còn 1 ngày',
-  d0: 'cuối kỳ',
-  post_end: 'sau cuối kỳ',
-};
-
-const FLOW_MONTH_END_WINDOW_LABELS_EN: Readonly<Record<string, string>> = {
-  d15: '15 days left',
-  d7: '7 days left',
-  d3: '3 days left',
-  d1: '1 day left',
-  d0: 'month end',
-  post_end: 'post month end',
-};
-
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
     ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
     : (FLOW_MONTH_END_STATUS_LABELS_VI[status] ?? status);
-}
-
-function flowMonthEndWindowLabel(windowKey: string, language: 'vi' | 'en' = 'vi'): string {
-  return language === 'en'
-    ? (FLOW_MONTH_END_WINDOW_LABELS_EN[windowKey] ?? windowKey)
-    : (FLOW_MONTH_END_WINDOW_LABELS_VI[windowKey] ?? windowKey);
 }
 
 function flowMonthEndStockCloseLabel(open: boolean, language: 'vi' | 'en' = 'vi'): string {
@@ -1098,11 +1075,13 @@ function flowMonthEndFallbackSummary(
   language: 'vi' | 'en',
 ): string {
   const period = String(triggerMap.get('monthEnd.period') ?? '');
-  const windowKey = String(triggerMap.get('monthEnd.window') ?? '');
+  const rawDays = triggerMap.get('monthEnd.daysUntilEnd');
+  const daysUntilEnd =
+    typeof rawDays === 'number' && Number.isFinite(rawDays) ? rawDays : 0;
   const monthEndDate = String(triggerMap.get('monthEnd.monthEndDate') ?? '');
   const status = String(triggerMap.get('monthEnd.status') ?? 'no_data');
   const statusText = flowMonthEndStatusLabel(status, language);
-  const windowText = flowMonthEndWindowLabel(windowKey, language);
+  const windowText = formatMonthEndWindowLabel(daysUntilEnd, language);
   const pendingProposals = Number(triggerMap.get('monthEnd.pendingProposals') ?? 0);
   const unbookedBankLines = Number(triggerMap.get('monthEnd.unbookedBankLines') ?? 0);
   const portalListsCount = Number(triggerMap.get('monthEnd.portalListsCount') ?? 0);
@@ -3839,7 +3818,7 @@ async function hydrateTriggerSnapshot(
       values['monthEnd.hasData'] = readiness.hasData;
       values['monthEnd.status'] = readiness.status;
       values['monthEnd.statusLabel'] = flowMonthEndStatusLabel(readiness.status, 'vi');
-      values['monthEnd.windowLabel'] = flowMonthEndWindowLabel(windowKey, 'vi');
+      values['monthEnd.windowLabel'] = formatMonthEndWindowLabel(bounds.daysUntilEnd, 'vi');
       values['monthEnd.pendingProposals'] = readiness.pendingProposals;
       values['monthEnd.unbookedBankLines'] = readiness.unbookedBankLines;
       values['monthEnd.portalListsCount'] = readiness.portalListsCount;
@@ -7056,6 +7035,7 @@ async function loadDryRunSamples(
   legalEntityId: string | null,
   allowedEntityIds: readonly string[] | '*',
   triggerConfig?: Readonly<Record<string, unknown>>,
+  flowId?: string,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -7802,6 +7782,10 @@ async function loadDryRunSamples(
             todayIso,
           );
           if (readiness.periodLocked) continue;
+          const isFirstWindow = flowId
+            ? await isFirstMonthEndWindowForPeriod(ctx.trx, ctx.orgId, flowId, ent.id, w.period)
+            : true;
+          const windowLabel = formatMonthEndWindowLabel(w.daysUntilEnd, 'vi');
           out.push({
             recordId: ent.id,
             values: {
@@ -7813,19 +7797,20 @@ async function loadDryRunSamples(
               'monthEnd.hasData': readiness.hasData,
               'monthEnd.status': readiness.status,
               'monthEnd.statusLabel': flowMonthEndStatusLabel(readiness.status, 'vi'),
-              'monthEnd.windowLabel': flowMonthEndWindowLabel(w.window, 'vi'),
+              'monthEnd.windowLabel': windowLabel,
               'monthEnd.pendingProposals': readiness.pendingProposals,
               'monthEnd.unbookedBankLines': readiness.unbookedBankLines,
               'monthEnd.portalListsCount': readiness.portalListsCount,
               'monthEnd.stockCloseOpen': readiness.stockCloseOpen,
               'monthEnd.stockCloseLabel': flowMonthEndStockCloseLabel(readiness.stockCloseOpen, 'vi'),
               'monthEnd.openItemsCount': readiness.openItemsCount,
-              'monthEnd.isFirstWindowForPeriod': true,
+              'monthEnd.isFirstWindowForPeriod': isFirstWindow,
             },
             summary: {
               legalEntityId: ent.id,
               period: w.period,
               window: w.window,
+              windowLabel,
               monthEndDate: w.monthEndDate,
               daysUntilEnd: w.daysUntilEnd,
               hasData: readiness.hasData,
@@ -7835,7 +7820,7 @@ async function loadDryRunSamples(
               portalListsCount: readiness.portalListsCount,
               stockCloseOpen: readiness.stockCloseOpen,
               openItemsCount: readiness.openItemsCount,
-              isFirstWindowForPeriod: true,
+              isFirstWindowForPeriod: isFirstWindow,
             },
           });
         }
@@ -7909,6 +7894,7 @@ export const flowDryRun = defineQuery({
       legalEntityId,
       allowedEntityIds,
       triggerConfig,
+      input.flowId,
     );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 

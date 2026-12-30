@@ -14,8 +14,10 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
   createOrg,
   evaluateMonthEndWindow,
+  formatMonthEndWindowLabel,
   kernelCommands,
   kernelQueries,
+  monthEndPeriodBounds,
   upsertIdentity,
   type FlowDispatchResult,
   type FlowScheduleCandidatesResult,
@@ -445,6 +447,16 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
       expect(notifCountAfter).toBeGreaterThan(notifCountBeforeSecond);
     });
 
+    // Dry-run of the saved flow accurately reports isFirstWindowForPeriod = false after the kickoff task succeeded.
+    const postTaskDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const postSample = postTaskDryRun.samples.find((s) => s.summary.period === targetWindow.period);
+    expect(postSample).toBeDefined();
+    expect(postSample!.summary.isFirstWindowForPeriod).toBe(false);
+
     // 4. Idempotency: re-running sweep returns no duplicate for (flow_id, entityA1, period, window).
     const repeatSweep = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
@@ -746,7 +758,11 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
           [orgA],
         )
       ).rows[0]!;
-      expect(latestTask.title).toContain('còn 3 ngày');
+      const expectedCurrentLabel = formatMonthEndWindowLabel(
+        monthEndPeriodBounds(currentMonth, todayIso)!.daysUntilEnd,
+        'vi',
+      );
+      expect(latestTask.title).toContain(expectedCurrentLabel);
       expect(latestTask.description).toContain('cần rà soát');
       expect(latestTask.description).toContain('khóa kho mở: không');
       expect(latestTask.description).not.toContain('555566667777');

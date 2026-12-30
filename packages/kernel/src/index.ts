@@ -88,6 +88,7 @@ export {
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
   evaluateMonthEndWindow,
+  formatMonthEndWindowLabel,
   monthEndPeriodBounds,
   monthEndWindowBucket,
   normalizeTriggerEvent,

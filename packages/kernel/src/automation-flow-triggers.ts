@@ -444,6 +444,22 @@ export function monthEndWindowBucket(daysUntilEnd: number): MonthEndWindowKey {
   return 'd15';
 }
 
+export function formatMonthEndWindowLabel(
+  daysUntilEnd: number,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const days = Math.trunc(daysUntilEnd);
+  if (days > 0) {
+    return language === 'en'
+      ? `${days} ${days === 1 ? 'day' : 'days'} left`
+      : `còn ${days} ngày`;
+  }
+  if (days === 0) {
+    return language === 'en' ? 'month end' : 'cuối kỳ';
+  }
+  return language === 'en' ? 'post month end' : 'sau cuối kỳ';
+}
+
 export function monthEndPeriodBounds(
   periodYm: string,
   todayIso: string,

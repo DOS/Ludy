@@ -5,6 +5,7 @@ import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.t
 import {
   FLOW_TRIGGER_SPECS,
   evaluateMonthEndWindow,
+  formatMonthEndWindowLabel,
   monthEndPeriodBounds,
   normalizeTriggerEvent,
 } from '../src/automation-flow-triggers.ts';
@@ -553,6 +554,15 @@ describe('Wave 40-5 finance.month_end.approaching trigger & starter template (#1
         window: 'd7',
       },
     ]);
+    // Human-readable countdown uses exact daysUntilEnd, never the bucket upper bound (e.g. 5 days left in d7).
+    expect(formatMonthEndWindowLabel(5, 'vi')).toBe('còn 5 ngày');
+    expect(formatMonthEndWindowLabel(5, 'en')).toBe('5 days left');
+    expect(formatMonthEndWindowLabel(1, 'vi')).toBe('còn 1 ngày');
+    expect(formatMonthEndWindowLabel(1, 'en')).toBe('1 day left');
+    expect(formatMonthEndWindowLabel(0, 'vi')).toBe('cuối kỳ');
+    expect(formatMonthEndWindowLabel(0, 'en')).toBe('month end');
+    expect(formatMonthEndWindowLabel(-1, 'vi')).toBe('sau cuối kỳ');
+    expect(formatMonthEndWindowLabel(-1, 'en')).toBe('post month end');
     expect(evaluateMonthEndWindow('2026-12-28', { leadDays: 5, graceDaysAfter: 5 })[0]?.window).toBe('d3');
     expect(evaluateMonthEndWindow('2026-12-30', { leadDays: 5, graceDaysAfter: 5 })[0]?.window).toBe('d1');
     expect(evaluateMonthEndWindow('2026-12-31', { leadDays: 5, graceDaysAfter: 5 })[0]?.window).toBe('d0');
