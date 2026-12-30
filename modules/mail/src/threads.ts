@@ -409,7 +409,7 @@ export async function scrubSharedDraftOnlyThread(
  *   snippet, participants, counts, and timestamps are computed EXCLUSIVELY from those shared
  *   messages (never from author_only drafts) and private_draft_author_user_id is cleared to NULL.
  * - If the thread contains ONLY author_only draft(s), private_draft_author_user_id is set to the
- *   author's userId so RLS hides the thread row completely from all other mailbox members —
+ *   author's userId so RLS hides the thread row completely from all other mailbox members,
  *   except for non-system callers in a shared mailbox whose thread currently has
  *   private_draft_author_user_id IS NULL, because RLS hides colleagues' private drafts (#13989).
  */
@@ -776,7 +776,15 @@ export const mailThreadList = defineQuery({
       )`);
     } else if (input.folder) {
       if (input.folder === 'starred') {
-        q = q.where('t.is_flagged', '=', true);
+        q = q.where('t.is_flagged', '=', true).where(sql<boolean>`(
+          t.message_count > 0
+          OR EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id
+              AND m.mailbox_id = t.mailbox_id
+              AND m.thread_id = t.id
+          )
+        )`);
       } else if (input.folder === 'drafts') {
         // Show only threads containing at least one RLS-visible draft message.
         q = q.where(sql<boolean>`EXISTS (
@@ -838,7 +846,15 @@ export const mailThreadList = defineQuery({
       q = q.where('t.unread_count', '>', 0);
     }
     if (input.flaggedOnly) {
-      q = q.where('t.is_flagged', '=', true);
+      q = q.where('t.is_flagged', '=', true).where(sql<boolean>`(
+        t.message_count > 0
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.message m
+          WHERE m.org_id = t.org_id
+            AND m.mailbox_id = t.mailbox_id
+            AND m.thread_id = t.id
+        )
+      )`);
     }
     if (input.importantOnly) {
       q = q.where('t.is_important', '=', true);

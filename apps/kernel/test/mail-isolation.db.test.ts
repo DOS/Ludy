@@ -615,6 +615,19 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
     const afterResave = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(owner.id), orgId });
     expect(afterResave.thread.isFlagged).toBe(true);
+    // A starred scrubbed draft-only thread must not appear as a blank row in a viewer's Starred list (#13989).
+    const readerStarred = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folder: 'starred' },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerStarred.items.map((item) => item.id)).not.toContain(narrowed.threadId);
+    const readerFlagged = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, flaggedOnly: true },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerFlagged.items.map((item) => item.id)).not.toContain(narrowed.threadId);
     await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(owner.id), orgId });
     await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(sender.id), orgId });
     expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
