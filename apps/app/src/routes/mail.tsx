@@ -3574,6 +3574,7 @@ export function MailPage() {
       ) : (
         // The first page already holds every contact of a small CRM: search the server only when there are more.
         <MailRecipientSearchProvider
+          key={slug}
           enabled={crmEnabled && Boolean(composerDraft) && Boolean(crmContactsQuery.data?.next)}
         >
           <MailWorkspace

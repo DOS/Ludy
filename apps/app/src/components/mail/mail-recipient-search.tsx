@@ -2,7 +2,7 @@
 // Recipient search over the whole CRM (#14002): the page loads one page of contacts, and what is typed in To, Cc or Bcc
 // is looked up on the server when the CRM holds more.
 import { useMemo, useState, type ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { orpc } from '../../lib/api.ts';
 import { SEARCH_VALUE_MAX } from '../../lib/contact-duplicate.ts';
 import { useDebounced } from '../../lib/use-debounced.ts';
@@ -30,6 +30,8 @@ export function MailRecipientSearchProvider({ enabled, children }: { enabled: bo
     }),
     enabled: enabled && token !== '' && term !== '' && term.length <= SEARCH_VALUE_MAX,
     staleTime: 60_000,
+    // Found rows stay while the next pause is read; the composer filters them by what is typed.
+    placeholderData: keepPreviousData,
   });
   const items = enabled ? contacts.data?.items : undefined;
   const value = useMemo(

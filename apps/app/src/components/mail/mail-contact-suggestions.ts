@@ -100,14 +100,22 @@ export function buildMailContactSuggestions(input: {
   return [...byEmail.values()];
 }
 
-/** Adds the contacts found on the server to the ones already loaded, which win on the same email. */
+/**
+ * Adds the contacts found on the server to the ones already loaded. On the same email a member or loaded contact wins,
+ * and a recent sender takes the CRM name, so typing that name finds them.
+ */
 export function mergeMailContactSuggestions(
   loaded: readonly MailContactSuggestion[],
   found: readonly MailContactSuggestion[],
 ): readonly MailContactSuggestion[] {
   if (found.length === 0) return loaded;
-  const known = new Set(loaded.map((item) => item.email));
-  return [...loaded, ...found.filter((item) => !known.has(item.email))];
+  const foundByEmail = new Map(found.map((item) => [item.email, item]));
+  const merged = loaded.map((item) => {
+    const match = foundByEmail.get(item.email);
+    foundByEmail.delete(item.email);
+    return match && item.source === 'recent' ? { ...match, name: match.name || item.name } : item;
+  });
+  return [...merged, ...foundByEmail.values()];
 }
 
 const wordsOf = (folded: string) => folded.split(/[^\p{L}\p{N}]+/u).filter(Boolean);

@@ -435,6 +435,14 @@ describe('Mail Wave A contact autocomplete helpers (#13801)', () => {
     ]);
     expect(merged.map((m) => `${m.source}:${m.email}`)).toEqual(['member:an@example.com', 'crm:xa@example.com']);
     expect(mergeMailContactSuggestions(loaded, [])).toBe(loaded);
+
+    const recent = mergeMailContactSuggestions(
+      [{ email: 'kh@example.com', name: null, source: 'recent' }],
+      [{ email: 'kh@example.com', name: 'Nguyễn Văn Khách', source: 'crm' }],
+    );
+    expect(filterMailContactSuggestions(recent, 'nguyen')).toEqual([
+      { email: 'kh@example.com', name: 'Nguyễn Văn Khách', source: 'crm' },
+    ]);
   });
 });
 
