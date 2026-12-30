@@ -94,7 +94,7 @@ export function AdsFlagsCard({
                     </Badge>
                     {'ratio' in flag && (
                       <Badge variant="secondary" className="tabular-nums font-medium">
-                        {t('ratioValue', { ratio: flag.ratio })}
+                        {t('ratioValue', { ratio: f.decimal(flag.ratio, 2) })}
                       </Badge>
                     )}
                     <span className="max-w-full truncate text-xs text-subtle-foreground">{targetName}</span>

@@ -111,13 +111,13 @@ test('an owner connects a sandbox ad account and reads its spend, results and co
     // By campaign, by day and by month inside tabbed breakdowns, with a header row and at least one row each.
     for (const name of ['Theo chiến dịch', 'Theo ngày', 'Theo tháng']) {
       await page.getByRole('tab', { name }).click();
-      await expect.poll(() => page.getByRole('region', { name }).getByRole('row').count(), { message: `rows of ${name}` }).toBeGreaterThan(1);
+      await expect.poll(() => page.getByRole('region', { name, exact: true }).getByRole('row').count(), { message: `rows of ${name}` }).toBeGreaterThan(1);
     }
     await page.getByRole('tab', { name: 'Theo chiến dịch' }).click();
     await expect(page.getByRole('region', { name: 'Theo chiến dịch' }).getByText('Khuyến mãi mùa hè')).toBeVisible();
     // The platform still revises its latest days: the screen says which are not final, in words.
     await page.getByRole('tab', { name: 'Theo ngày' }).click();
-    await expect(page.getByRole('region', { name: 'Theo ngày' }).getByText('chưa chốt', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Theo ngày', exact: true }).getByText('chưa chốt', { exact: true }).first()).toBeVisible();
     const stored = sql<{ days: number }>(
       `SELECT count(*)::int AS days FROM ludy_ads.ad_spend_day d JOIN ludy_kernel.tenant t ON t.org_id = d.org_id WHERE t.slug = :'slug' AND d.level = 'account'`,
       { slug },

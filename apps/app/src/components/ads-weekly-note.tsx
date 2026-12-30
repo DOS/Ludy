@@ -105,7 +105,7 @@ export function AdsWeeklyNoteCard({ slug }: { slug?: string | undefined }) {
                     <Link
                       to="/$slug/ads"
                       params={{ slug }}
-                      search={{ account: note.topMover.adAccountId }}
+                      search={{ account: note.topMover.adAccountId, range: 'last3Months' }}
                       hash="ads-account-panel"
                       className={cn(
                         buttonVariants({ variant: 'outline', size: 'sm' }),

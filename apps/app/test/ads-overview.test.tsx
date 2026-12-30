@@ -432,7 +432,7 @@ describe('Ads overview SSR components', () => {
     expect(html).toContain('data-testid="ads-flag-item-day"');
     expect(html).toContain('data-testid="ads-flag-item-pace"');
     expect(html).toContain('2 alerts');
-    expect(html).toContain('2.50x');
+    expect(html).toContain('2.5x');
     expect(html).toContain('min-h-11');
     expect(html).toContain(`/acme/ads?account=${accId}&amp;range=lastMonth#ads-account-panel`);
     expect(html).toContain('settings=true&amp;tab=running');
@@ -493,7 +493,7 @@ describe('Ads overview SSR components', () => {
     expect(html).toContain('data-testid="ads-weekly-note-card"');
     expect(html).toContain('data-testid="ads-weekly-top-mover-jump"');
     expect(html).toContain('min-h-11');
-    expect(html).toContain('/acme/ads?account=0190c4a1-0000-7000-8000-000000000002#ads-account-panel');
+    expect(html).toContain('/acme/ads?account=0190c4a1-0000-7000-8000-000000000002&amp;range=last3Months#ads-account-panel');
     expect(html).not.toContain('title=');
 
     const viHtml = render(<AdsWeeklyNoteCard slug="acme" />, 'vi');
