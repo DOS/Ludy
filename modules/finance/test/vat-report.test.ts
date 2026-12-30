@@ -5,7 +5,8 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery } from 'kysely';
 import { describe, expect, it } from 'vitest';
 import { DomainError, type QueryContext } from '@ludy/kernel-runtime';
-import { VAT_PERIOD_LIMIT, loadVatReport, loadVatWorkingTotals } from '../src/vat.ts';
+import { VAT_PERIOD_LIMIT, loadMonthlyNotDeductibleVat, loadVatCarryForward, loadVatReport, loadVatWorkingTotals } from '../src/vat.ts';
+import { computeCashflowTaxTrends } from '../src/close-intelligence.ts';
 import { reducedRateWorksheet } from '../src/domain/reduced-rate-appendix.ts';
 
 const ORG = '0192a000-0000-7000-8000-0000000000aa';
@@ -637,6 +638,207 @@ describe('loadVatWorkingTotals lightweight SQL (#8358)', () => {
       'json_agg',
     ]) {
       expect(normalizedSql).not.toContain(skipped);
+    }
+  });
+});
+
+function dummyCtx(
+  onQuery: (compiledQuery: CompiledQuery) => unknown[],
+): { ctx: QueryContext; queries: CompiledQuery[] } {
+  const queries: CompiledQuery[] = [];
+  const baseDriver = new DummyDriver();
+  const trx = new Kysely<never>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createIntrospector: (db) => new PostgresIntrospector(db),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+      createDriver: () => ({
+        init: () => baseDriver.init(),
+        acquireConnection: async () => ({
+          executeQuery: async <R>(compiledQuery: CompiledQuery) => {
+            queries.push(compiledQuery);
+            return { rows: onQuery(compiledQuery) as R[] };
+          },
+          streamQuery: async function* <R>(): AsyncIterableIterator<{ rows: R[] }> {
+            yield { rows: [] };
+          },
+        }),
+        beginTransaction: () => baseDriver.beginTransaction(),
+        commitTransaction: () => baseDriver.commitTransaction(),
+        rollbackTransaction: () => baseDriver.rollbackTransaction(),
+        releaseConnection: () => baseDriver.releaseConnection(),
+        destroy: () => baseDriver.destroy(),
+      }),
+    },
+  });
+  return { ctx: { orgId: ORG, trx } as unknown as QueryContext, queries };
+}
+
+describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
+  it('reads opening carry-forward credit from filed returns alone, ignoring withdrawn rows and preferring month over quarter', async () => {
+    const { ctx, queries } = dummyCtx(() => [
+      {
+        period: '2026-03',
+        status: 'filed',
+        source: 'entered',
+        carried_in_amount: '0',
+        deductible_amount: '2000000',
+        carried_out_amount: '1500000',
+        created_at: '2026-04-05T00:00:00.000Z',
+      },
+      {
+        period: '2026-Q1',
+        status: 'filed',
+        source: 'computed',
+        carried_in_amount: '0',
+        deductible_amount: '5000000',
+        carried_out_amount: '9999999',
+        created_at: '2026-04-06T00:00:00.000Z',
+      },
+    ]);
+
+    const cf = await loadVatCarryForward(ctx, '2026-04', ENTITY);
+    expect(cf.amount).toBe('1500000');
+    expect(cf.previous?.period).toBe('2026-03');
+    expect(cf.lookedFor).toEqual(['2026-03', '2026-Q1']);
+    expect(queries).toHaveLength(1);
+    const normalizedSql = queries[0]!.sql.replace(/"/g, '');
+    expect(normalizedSql).toContain('ludy_finance.vat_return_filed');
+    expect(normalizedSql).not.toContain('purchase_document');
+    expect(normalizedSql).not.toContain('json_agg');
+
+    const withdrawn = dummyCtx(() => [
+      {
+        period: '2026-03',
+        status: 'withdrawn',
+        source: null,
+        carried_in_amount: null,
+        deductible_amount: null,
+        carried_out_amount: null,
+        created_at: '2026-04-07T00:00:00.000Z',
+      },
+    ]);
+    const cfWithdrawn = await loadVatCarryForward(withdrawn.ctx, '2026-04', ENTITY);
+    expect(cfWithdrawn.amount).toBe('0');
+    expect(cfWithdrawn.previous).toBeNull();
+  });
+
+  it('aggregates monthly non-deductible purchase VAT in one SQL query with void, latest-revision, org, and entity guards', async () => {
+    const { ctx, queries } = dummyCtx(() => [
+      { period: '2026-04', not_deductible_vat: '1250000.0000' },
+      { period: '2026-06', not_deductible_vat: '300000.0000' },
+      // Unexpected month outside requested periods must be ignored.
+      { period: '2026-07', not_deductible_vat: '999999.0000' },
+    ]);
+
+    const result = await loadMonthlyNotDeductibleVat(ctx, ENTITY, ['2026-04', '2026-05', '2026-06']);
+    expect([...result.entries()]).toEqual([
+      ['2026-04', '1250000'],
+      ['2026-06', '300000'],
+    ]);
+    expect(queries).toHaveLength(1);
+    const normalizedSql = queries[0]!.sql.replace(/"/g, '');
+    expect(normalizedSql).toContain('pg_catalog.sum(d.vat_amount)');
+    expect(normalizedSql).toContain('ludy_finance.purchase_document_void');
+    expect(normalizedSql).toContain('ludy_finance.input_vat_check');
+    expect(normalizedSql).toContain('ORDER BY c.created_at DESC, c.id DESC');
+    expect(normalizedSql).toContain('m.outcome = \'not_deductible\'');
+    expect(normalizedSql).toContain('j.source_revision =');
+    expect(normalizedSql).toContain('j.legal_entity_id =');
+    expect(normalizedSql).toContain('d.legal_entity_id =');
+    expect(normalizedSql).toContain('d.direction = \'purchase\'');
+    expect(normalizedSql).toContain('GROUP BY pg_catalog.to_char(j.entry_date, \'YYYY-MM\')');
+    expect(queries[0]!.parameters).not.toContain(VAT_PERIOD_LIMIT);
+    expect(queries[0]!.parameters).not.toContain(VAT_PERIOD_LIMIT + 1);
+    for (const skipped of [
+      'ludy_finance.purchase_line',
+      'ludy_finance.purchase_tax_rate',
+      'ludy_finance.supplier_payment',
+      'ludy_finance.cash_voucher',
+      'ludy_kernel.proposal',
+      'ludy_kernel.party',
+      'json_agg',
+    ]) {
+      expect(normalizedSql).not.toContain(skipped);
+    }
+  });
+
+  it('computeCashflowTaxTrends never calls loadVatReport across 6 months and survives oversized months (> VAT_PERIOD_LIMIT)', async () => {
+    const { ctx, queries } = dummyCtx((q) => {
+      const s = q.sql.replace(/"/g, '');
+      // Fail immediately if anything resembling loadVatReport runs.
+      for (const forbidden of [
+        'purchase_line',
+        'purchase_tax_rate',
+        'supplier_payment',
+        'cash_voucher',
+        'ludy_kernel.proposal',
+        'ludy_kernel.party',
+        'json_agg',
+      ]) {
+        if (s.includes(forbidden)) {
+          throw new Error(`unexpected loadVatReport SQL token: ${forbidden}`);
+        }
+      }
+      if (s.includes('ludy_kernel.legal_entity')) return [{ id: ENTITY }];
+      if (s.includes('ludy_kernel.tenant')) return [{ base_currency: 'VND' }];
+      if (s.includes('ludy_finance.effective_books')) return [{ regime: 'tt133', chart_version: '2026.1' }];
+      if (s.includes('ludy_finance.vat_return_filed')) {
+        return [
+          {
+            period: '2025-12',
+            status: 'filed',
+            source: 'entered',
+            carried_in_amount: '0',
+            deductible_amount: '0',
+            carried_out_amount: '2000000',
+            created_at: '2026-01-05T00:00:00.000Z',
+          },
+        ];
+      }
+      if (s.includes('ludy_finance.input_vat_check')) {
+        return [{ period: '2026-01', not_deductible_vat: '1000000' }];
+      }
+      if (s.includes('AS entry_count')) {
+        // Simulate an oversized month with > VAT_PERIOD_LIMIT entries.
+        return [
+          {
+            period: '2026-01',
+            entry_count: String(VAT_PERIOD_LIMIT + 25),
+            revenue: '50000000',
+            deductions: '0',
+            other_income: '0',
+            cogs_expense: '10000000',
+            vat_input: '3000000',
+            vat_output: '5000000',
+          },
+        ];
+      }
+      if (s.includes('AS cash_in') || s.includes('AS cash_delta')) {
+        return [];
+      }
+      if (s.includes('AS input') && s.includes('AS output')) {
+        if (s.includes('GROUP BY')) {
+          return [{ period: '2026-01', input: '3000000', output: '5000000' }];
+        }
+        return [{ input: '0', output: '0' }];
+      }
+      return [];
+    });
+
+    const trends = await computeCashflowTaxTrends(ctx, {
+      period: '2026-06',
+      lookbackMonths: 6,
+      legalEntityId: ENTITY,
+    });
+
+    // January: output 5M - (input 3M - non-deductible 1M) - filed carry-forward 2M = 1M payable.
+    const jan = trends.series.find((p) => p.period === '2026-01');
+    expect(jan?.vatPayable).toBe('1000000');
+    expect(queries.filter((q) => q.sql.includes('input_vat_check'))).toHaveLength(1);
+    expect(queries.filter((q) => q.sql.includes('vat_return_filed'))).toHaveLength(1);
+    for (const q of queries) {
+      expect(q.parameters).not.toContain(VAT_PERIOD_LIMIT + 1);
     }
   });
 });

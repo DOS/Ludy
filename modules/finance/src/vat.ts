@@ -1211,6 +1211,93 @@ export const vatPeriodQuery = defineQuery({
   },
 });
 
+// Opening credit [22] of `periodText` from the previous filed VAT return alone (#1400, #13909),
+// matching loadVatReport's carryForward without scanning invoices or throwing PERIOD_TOO_LARGE.
+export async function loadVatCarryForward(
+  ctx: QueryContext,
+  periodText: string,
+  legalEntityId: string,
+): Promise<VatCarryForward> {
+  const period = vatPeriod(periodText);
+  const lookedFor = previousVatPeriods(period);
+  const filedMap = await filedReturns(ctx, legalEntityId, lookedFor);
+  const previous = lookedFor.map((p) => filedMap.get(p)).find((r) => r !== undefined) ?? null;
+  return { amount: previous?.carriedOut ?? '0', previous, lookedFor };
+}
+
+// Monthly sum of vat_amount for non-voided purchase documents whose latest journal entry revision
+// falls in `periods` and whose latest input_vat_check mark is 'not_deductible' (#13909).
+// Uses the same void, latest-revision, org_id, and legal_entity_id rules as loadVatReport without
+// materializing invoice rows or throwing PERIOD_TOO_LARGE when a month exceeds VAT_PERIOD_LIMIT.
+export async function loadMonthlyNotDeductibleVat(
+  ctx: QueryContext,
+  legalEntityId: string,
+  periods: readonly string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (periods.length === 0) return out;
+  const monthRanges = periods.map((p) => {
+    const parsed = vatPeriod(p);
+    if (parsed.kind !== 'month') throw new Error(`expected monthly VAT period: ${p}`);
+    return parsed;
+  });
+  const periodSet = new Set(monthRanges.map((r) => r.period));
+  const from = monthRanges.reduce((min, r) => (r.from < min ? r.from : min), monthRanges[0]!.from);
+  const to = monthRanges.reduce((max, r) => (r.to > max ? r.to : max), monthRanges[0]!.to);
+
+  const { rows } = await sql<{ period: string; not_deductible_vat: string }>`
+    SELECT
+      pg_catalog.to_char(j.entry_date, 'YYYY-MM') AS period,
+      COALESCE(pg_catalog.sum(d.vat_amount), 0)::text AS not_deductible_vat
+    FROM ludy_finance.journal_entry j
+    CROSS JOIN LATERAL (
+      SELECT doc.id, doc.org_id, doc.legal_entity_id, doc.direction, doc.vat_amount
+      FROM ludy_finance.purchase_document doc
+      WHERE doc.org_id = j.org_id AND doc.id = j.source_id
+      LIMIT 1
+    ) d
+    LEFT JOIN LATERAL (
+      SELECT 1 AS voided
+      FROM ludy_finance.purchase_document_void pv
+      WHERE pv.org_id = d.org_id AND pv.document_id = d.id
+      LIMIT 1
+    ) v ON true
+    CROSS JOIN LATERAL (
+      SELECT c.outcome
+      FROM ludy_finance.input_vat_check c
+      WHERE c.org_id = d.org_id AND c.document_id = d.id
+      ORDER BY c.created_at DESC, c.id DESC
+      LIMIT 1
+    ) m
+    WHERE j.org_id = ${ctx.orgId}::uuid
+      AND j.legal_entity_id = ${legalEntityId}::uuid
+      AND j.source_type = 'finance.purchase_document'
+      AND j.entry_date >= ${from}::date
+      AND j.entry_date <= ${to}::date
+      AND d.legal_entity_id = ${legalEntityId}::uuid
+      AND d.direction = 'purchase'
+      AND j.source_revision = (
+        SELECT later.source_revision
+        FROM ludy_finance.journal_entry later
+        WHERE later.org_id = j.org_id
+          AND later.source_type = j.source_type
+          AND later.source_id = j.source_id
+        ORDER BY later.source_revision DESC
+        LIMIT 1
+      )
+      AND v.voided IS NULL
+      AND m.outcome = 'not_deductible'
+    GROUP BY pg_catalog.to_char(j.entry_date, 'YYYY-MM')
+  `.execute(ctx.trx);
+
+  for (const row of rows) {
+    if (periodSet.has(row.period)) {
+      out.set(row.period, money(row.not_deductible_vat).toFixed());
+    }
+  }
+  return out;
+}
+
 // Lightweight SQL VAT totals for finance.vat.ledger_tie (#8358): computes the exact same input and output working VAT
 // totals as loadVatReport (excluding voided invoices, using latest journal entry revision for purchases, and excluding
 // supplementary late sales recorded after the period was filed or locked) without loading lines, tax tables, parties,
