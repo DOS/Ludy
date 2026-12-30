@@ -78,6 +78,7 @@ import {
   type FlowView,
   type HrFlowLifecycleCandidate,
   type HrFlowOverdueJourneyCandidate,
+  type HrFlowOvertimeCapWarning,
   type PitFilingPeriod,
   type TaxObligation,
   type TaxProfileSettings,
@@ -460,6 +461,38 @@ interface HrJourneySnapshotRow {
   owner_role: string;
   due_on: string | Date;
   days_overdue: number;
+}
+
+interface HrOvertimeCapSnapshotRow {
+  legal_entity_id: string;
+  period_month: string;
+  annual_cap_hours: number;
+  near_monthly_count: number;
+  over_monthly_count: number;
+  near_annual_count: number;
+  over_annual_count: number;
+  over_daily_12h_count: number;
+  bucket: string;
+}
+
+function overtimeCapBucketOfCounts(counts: {
+  overMonthlyCount: number;
+  overAnnualCount: number;
+  overDaily12hCount: number;
+  nearMonthlyCount: number;
+  nearAnnualCount: number;
+}): 'near' | 'over' | null {
+  if (
+    counts.overMonthlyCount > 0 ||
+    counts.overAnnualCount > 0 ||
+    counts.overDaily12hCount > 0
+  ) {
+    return 'over';
+  }
+  if (counts.nearMonthlyCount > 0 || counts.nearAnnualCount > 0) {
+    return 'near';
+  }
+  return null;
 }
 
 function formatSignInstallmentAmount(raw: string): string {
@@ -5155,6 +5188,72 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
     }
 
+    case 'hr.overtime.cap_warning': {
+      // Strictly owner/admin scoped, confidential, non-PII aggregate counts only.
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const asOfDate = vietnamDateIso(now);
+      const { rows } = await sql<HrOvertimeCapSnapshotRow>`
+        SELECT
+          legal_entity_id,
+          period_month,
+          annual_cap_hours,
+          near_monthly_count,
+          over_monthly_count,
+          near_annual_count,
+          over_annual_count,
+          over_daily_12h_count,
+          bucket
+        FROM ludy_hr.flow_overtime_cap_snapshot(
+          ${asOfDate}::date,
+          ${legalEntityId}::uuid
+        )
+      `.execute(trx);
+      const row = rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      if (
+        typeof ref.scalars.periodMonth === 'string' &&
+        ref.scalars.periodMonth !== row.period_month
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const nearMonthlyCount = Math.max(0, Number(row.near_monthly_count));
+      const overMonthlyCount = Math.max(0, Number(row.over_monthly_count));
+      const nearAnnualCount = Math.max(0, Number(row.near_annual_count));
+      const overAnnualCount = Math.max(0, Number(row.over_annual_count));
+      const overDaily12hCount = Math.max(0, Number(row.over_daily_12h_count));
+      const bucket = overtimeCapBucketOfCounts({
+        nearMonthlyCount,
+        overMonthlyCount,
+        nearAnnualCount,
+        overAnnualCount,
+        overDaily12hCount,
+      });
+      if (!bucket) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['overtime.legalEntityId'] = row.legal_entity_id;
+      values['overtime.periodMonth'] = row.period_month;
+      values['overtime.annualCapHours'] = Number(row.annual_cap_hours) === 300 ? 300 : 200;
+      values['overtime.nearMonthlyCount'] = nearMonthlyCount;
+      values['overtime.overMonthlyCount'] = overMonthlyCount;
+      values['overtime.nearAnnualCount'] = nearAnnualCount;
+      values['overtime.overAnnualCount'] = overAnnualCount;
+      values['overtime.overDaily12hCount'] = overDaily12hCount;
+      values['overtime.bucket'] = bucket;
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
+    }
+
     case 'kernel.conversation.inbound_recorded': {
       const convId = ref.ids.conversationId ?? ref.recordId;
       if (!convId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -8398,6 +8497,199 @@ async function loadDryRunSamples(
       });
     }
 
+    case 'hr.overtime.cap_warning': {
+      // Defense-in-depth with RLS hr_overtime_request_select: only human owner/admin may preview.
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) return [];
+      const tenantRow = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['hr_overtime_annual_cap_hours'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      const annualCapHours: 200 | 300 = tenantRow?.hr_overtime_annual_cap_hours === 300 ? 300 : 200;
+      const ZERO = money(0);
+      const DAILY_CAP = money(12);
+      const MONTHLY_CAP = money(40);
+      const MONTHLY_NEAR = money(32);
+      const ANNUAL_CAP = money(annualCapHours);
+      const ANNUAL_NEAR = ANNUAL_CAP.mul(80).div(100);
+
+      const todayIso = vietnamDateIso(new Date());
+      const year = Number(todayIso.slice(0, 4));
+      const month = Number(todayIso.slice(5, 7));
+      const periodMonth = todayIso.slice(0, 7);
+      const yearStart = `${year}-01-01`;
+      const yearEnd = `${year}-12-31`;
+      const monthStart = `${periodMonth}-01`;
+      const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const monthEnd = `${periodMonth}-${String(lastDay).padStart(2, '0')}`;
+
+      let otQ = ctx.trx
+        .selectFrom('ludy_hr.overtime_request as o')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join
+            .onRef('e.org_id', '=', 'o.org_id')
+            .onRef('e.id', '=', 'o.employee_id')
+            .onRef('e.legal_entity_id', '=', 'o.legal_entity_id'),
+        )
+        .select([
+          'o.legal_entity_id',
+          'o.employee_id',
+          'o.work_date',
+          'o.month',
+          'o.hours',
+        ])
+        .where('o.org_id', '=', ctx.orgId)
+        .where('e.org_id', '=', ctx.orgId)
+        .where('e.erased_at', 'is', null)
+        .where('o.status', 'in', ['pending_l1', 'pending_final', 'approved'])
+        .where('o.work_date', '>=', yearStart)
+        .where('o.work_date', '<=', yearEnd);
+      if (effectiveEntityIds !== null) {
+        otQ = otQ.where('o.legal_entity_id', 'in', [...effectiveEntityIds]);
+      }
+      const otRows = await otQ.execute();
+      if (otRows.length === 0) return [];
+
+      const empMonthOt = new Map<string, Decimal>();
+      const empYearOt = new Map<string, Decimal>();
+      const empDailyOt = new Map<string, Decimal>();
+      const empLe = new Map<string, string>();
+      const monthEmpIds = new Set<string>();
+      const monthDates = new Set<string>();
+
+      for (const r of otRows) {
+        const h = money(String(r.hours));
+        const empKey = `${r.legal_entity_id}:${r.employee_id}`;
+        empLe.set(empKey, r.legal_entity_id);
+        empYearOt.set(empKey, (empYearOt.get(empKey) ?? ZERO).plus(h));
+        if (r.month === periodMonth) {
+          const dIso = normalizeSqlDateIso(r.work_date);
+          empMonthOt.set(empKey, (empMonthOt.get(empKey) ?? ZERO).plus(h));
+          const dKey = `${empKey}:${dIso}`;
+          empDailyOt.set(dKey, (empDailyOt.get(dKey) ?? ZERO).plus(h));
+          monthEmpIds.add(r.employee_id);
+          monthDates.add(dIso);
+        }
+      }
+
+      const shiftHours = new Map<string, Decimal>();
+      if (monthEmpIds.size > 0 && monthDates.size > 0) {
+        let saQ = ctx.trx
+          .selectFrom('ludy_hr.shift_assignment as sa')
+          .innerJoin('ludy_hr.shift_template as st', (join) =>
+            join
+              .onRef('st.org_id', '=', 'sa.org_id')
+              .onRef('st.legal_entity_id', '=', 'sa.legal_entity_id')
+              .onRef('st.id', '=', 'sa.shift_template_id'),
+          )
+          .select([
+            'sa.legal_entity_id',
+            'sa.employee_id',
+            'sa.work_date',
+            'st.start_minute',
+            'st.end_minute',
+            'st.break_minutes',
+            'st.crosses_midnight',
+          ])
+          .where('sa.org_id', '=', ctx.orgId)
+          .where('sa.employee_id', 'in', [...monthEmpIds])
+          .where('sa.work_date', '>=', monthStart)
+          .where('sa.work_date', '<=', monthEnd);
+        if (effectiveEntityIds !== null) {
+          saQ = saQ.where('sa.legal_entity_id', 'in', [...effectiveEntityIds]);
+        }
+        const saRows = await saQ.execute();
+        for (const s of saRows) {
+          const spanMin = s.crosses_midnight
+            ? 1440 - s.start_minute + s.end_minute
+            : s.end_minute - s.start_minute;
+          const netMin = Math.max(0, spanMin - Math.max(0, s.break_minutes));
+          const dIso = normalizeSqlDateIso(s.work_date);
+          const dKey = `${s.legal_entity_id}:${s.employee_id}:${dIso}`;
+          shiftHours.set(dKey, (shiftHours.get(dKey) ?? ZERO).plus(money(netMin).div(60)));
+        }
+      }
+
+      const dailyOverEmps = new Set<string>();
+      for (const [dKey, otH] of empDailyOt.entries()) {
+        const combined = (shiftHours.get(dKey) ?? ZERO).plus(otH);
+        if (combined.gt(DAILY_CAP)) {
+          const empKey = dKey.slice(0, dKey.lastIndexOf(':'));
+          dailyOverEmps.add(empKey);
+        }
+      }
+
+      const byEntity = new Map<
+        string,
+        {
+          nearMonthlyCount: number;
+          overMonthlyCount: number;
+          nearAnnualCount: number;
+          overAnnualCount: number;
+          overDaily12hCount: number;
+        }
+      >();
+      for (const [empKey, leId] of empLe.entries()) {
+        const mH = empMonthOt.get(empKey) ?? ZERO;
+        const yH = empYearOt.get(empKey) ?? ZERO;
+        const overMonthly = mH.gt(MONTHLY_CAP);
+        const nearMonthly = !overMonthly && mH.gte(MONTHLY_NEAR);
+        const overAnnual = yH.gt(ANNUAL_CAP);
+        const nearAnnual = !overAnnual && yH.gte(ANNUAL_NEAR);
+        const overDaily = dailyOverEmps.has(empKey);
+        if (!overMonthly && !nearMonthly && !overAnnual && !nearAnnual && !overDaily) continue;
+        const acc = byEntity.get(leId) ?? {
+          nearMonthlyCount: 0,
+          overMonthlyCount: 0,
+          nearAnnualCount: 0,
+          overAnnualCount: 0,
+          overDaily12hCount: 0,
+        };
+        if (overMonthly) acc.overMonthlyCount += 1;
+        else if (nearMonthly) acc.nearMonthlyCount += 1;
+        if (overAnnual) acc.overAnnualCount += 1;
+        else if (nearAnnual) acc.nearAnnualCount += 1;
+        if (overDaily) acc.overDaily12hCount += 1;
+        byEntity.set(leId, acc);
+      }
+
+      return [...byEntity.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(0, limit)
+        .map(([leId, counts]) => {
+          const bucket = overtimeCapBucketOfCounts(counts) ?? 'near';
+          return {
+            recordId: leId,
+            values: {
+              'overtime.legalEntityId': leId,
+              'overtime.periodMonth': periodMonth,
+              'overtime.annualCapHours': annualCapHours,
+              'overtime.nearMonthlyCount': counts.nearMonthlyCount,
+              'overtime.overMonthlyCount': counts.overMonthlyCount,
+              'overtime.nearAnnualCount': counts.nearAnnualCount,
+              'overtime.overAnnualCount': counts.overAnnualCount,
+              'overtime.overDaily12hCount': counts.overDaily12hCount,
+              'overtime.bucket': bucket,
+            },
+            summary: {
+              periodMonth,
+              annualCapHours,
+              nearMonthlyCount: counts.nearMonthlyCount,
+              overMonthlyCount: counts.overMonthlyCount,
+              nearAnnualCount: counts.nearAnnualCount,
+              overAnnualCount: counts.overAnnualCount,
+              overDaily12hCount: counts.overDaily12hCount,
+              bucket,
+            },
+          };
+        });
+    }
+
     case 'finance.voucher.recorded': {
       let q = ctx.trx
         .selectFrom('ludy_finance.cash_voucher')
@@ -10034,6 +10326,10 @@ async function collectTriggerAiContext(
     sourceText = `Fixed-term contract expiring in ${String(hydratedValues['contract.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['contract.daysLeftBucket'] ?? 'd30')}, due date ${String(hydratedValues['contract.dueDate'] ?? '')}, sequence ${String(hydratedValues['contract.fixedTermSequence'] ?? 1)}, Art. 20(2) 2-term cap reached: ${String(hydratedValues['contract.art20CapReached'] === true)}). Human renews in Ludy HR.`;
   } else if (triggerEvent === 'hr.journey.overdue') {
     // Defense-in-depth: hr.journey.overdue is confidential; never pass any field into an LLM prompt.
+    for (const k of Object.keys(facts)) delete facts[k];
+    sourceText = '';
+  } else if (triggerEvent === 'hr.overtime.cap_warning') {
+    // Defense-in-depth: hr.overtime.cap_warning is confidential; never pass any field into an LLM prompt.
     for (const k of Object.keys(facts)) delete facts[k];
     sourceText = '';
   } else if (
@@ -12093,6 +12389,79 @@ async function evaluateFlowScheduleCandidates(
         break;
       }
 
+      case 'hr.overtime.cap_warning': {
+        if (!ctx.command('hr.flow.overtime_cap_warnings')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) break;
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) break;
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        if (flow.legal_entity_id !== null && !actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+          break;
+        }
+        if (flow.legal_entity_id === null && !actorCtx.wholeOrg && actorCtx.legalEntityIds.length === 0) {
+          break;
+        }
+        const warningRows: HrFlowOvertimeCapWarning[] = await ctx.run<
+          HrFlowOvertimeCapWarning[]
+        >('hr.flow.overtime_cap_warnings', {
+          asOfDate: clock.date,
+          legalEntityId: flow.legal_entity_id,
+        });
+        if (warningRows.length === 0) break;
+
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:otcap:`;
+        const entries = warningRows
+          .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+          .map((row) => ({
+            row,
+            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.periodMonth.replace('-', '')}:${row.bucket}`,
+          }));
+        if (entries.length === 0) break;
+
+        const checkKeys = entries.map((e) => e.idempotencyKey);
+        const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+        const existing = new Set(foundRuns.map((f) => f.idempotency_key));
+
+        for (const entry of entries) {
+          if (candidates.length >= effectiveLimit) break;
+          if (existing.has(entry.idempotencyKey)) continue;
+          const { row, idempotencyKey } = entry;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'hr.overtime.cap_warning',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              periodMonth: row.periodMonth,
+              annualCapHours: row.annualCapHours,
+              nearMonthlyCount: row.nearMonthlyCount,
+              overMonthlyCount: row.overMonthlyCount,
+              nearAnnualCount: row.nearAnnualCount,
+              overAnnualCount: row.overAnnualCount,
+              overDaily12hCount: row.overDaily12hCount,
+              bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
       case 'sign.obligation.renewal_due': {
         const withinDays =
           typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
@@ -12491,6 +12860,7 @@ export const flowInstallTemplate = defineCommand({
       'hr_approval_waiting_notify',
       'hr_payslip_published_close_tasks',
       'hr_journey_overdue_followup',
+      'hr_overtime_cap_warning_review',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {
