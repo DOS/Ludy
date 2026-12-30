@@ -149,11 +149,41 @@ describe('PosConnectionsSection UI', () => {
     expect(src).toContain('PosConnectForm');
     expect(src).toContain('orpc.marketplace.pos.connect');
     expect(src).toContain('orpc.marketplace.pos.testDraft');
+    expect(src).toContain('orpc.marketplace.pos.test');
+    expect(src).toContain('orpc.marketplace.pos.syncPreview');
+    expect(src).toContain('orpc.marketplace.pos.preview');
     expect(src).toContain('orpc.marketplace.pos.disconnect');
     expect(src).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
 
     const integrationsSrc = readFileSync(resolve(import.meta.dirname, '../src/routes/integrations.tsx'), 'utf8');
     expect(integrationsSrc).toContain('PosConnectionsSection');
     expect(integrationsSrc).toContain('orpc.marketplace.pos.list');
+    expect(integrationsSrc).toContain('usePosConnectionActions');
+    expect(integrationsSrc).toContain('onTest={posActions.onTest}');
+    expect(integrationsSrc).toContain('onSyncPreview={posActions.onSyncPreview}');
+    expect(integrationsSrc).toContain('previews={posActions.previews}');
+
+    const kernelErrorsSrc = readFileSync(resolve(import.meta.dirname, '../src/lib/kernel-errors.ts'), 'utf8');
+    for (const code of [
+      'POS_INVALID_URL',
+      'POS_INVALID_SCOPE',
+      'POS_INVALID_PERIOD',
+      'POS_INSECURE_URL',
+      'POS_HOST_NOT_ALLOWED',
+      'POS_SSRF_BLOCKED',
+      'POS_REDIRECT_BLOCKED',
+      'POS_WRITE_METHOD_FORBIDDEN',
+      'POS_AUTH_FAILED',
+      'POS_REQUEST_TIMEOUT',
+      'POS_RESPONSE_TOO_LARGE',
+      'POS_REQUEST_REJECTED',
+      'POS_UPSTREAM_ERROR',
+      'POS_INVALID_RESPONSE',
+      'POS_INVALID_MONEY',
+      'POS_INVALID_CREDENTIALS',
+      'POS_UNSUPPORTED_PLATFORM',
+    ]) {
+      expect(kernelErrorsSrc, code).toContain(`'${code}'`);
+    }
   });
 });

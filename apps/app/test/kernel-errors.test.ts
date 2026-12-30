@@ -361,6 +361,24 @@ describe('kernel error codes', () => {
       'MISA_CATALOG_PARSE_FAILED',
       'MISA_CATALOG_SYNC_DEAD_LETTER',
       'MISA_CATALOG_TRUNCATED',
+      // Wrapped dynamically from PosConnectorError via toPosDomainError in apps/kernel/src/rpc.ts.
+      'POS_INVALID_URL',
+      'POS_INVALID_SCOPE',
+      'POS_INVALID_PERIOD',
+      'POS_INSECURE_URL',
+      'POS_HOST_NOT_ALLOWED',
+      'POS_SSRF_BLOCKED',
+      'POS_REDIRECT_BLOCKED',
+      'POS_WRITE_METHOD_FORBIDDEN',
+      'POS_AUTH_FAILED',
+      'POS_REQUEST_TIMEOUT',
+      'POS_RESPONSE_TOO_LARGE',
+      'POS_REQUEST_REJECTED',
+      'POS_UPSTREAM_ERROR',
+      'POS_INVALID_RESPONSE',
+      'POS_INVALID_MONEY',
+      'POS_INVALID_CREDENTIALS',
+      'POS_UNSUPPORTED_PLATFORM',
     ]);
     expect(KERNEL_ERROR_CODES.filter((code) => !codes.has(code) && !library.has(code))).toEqual([]);
     expect(Object.keys(NOT_SHOWN).filter((code) => !codes.has(code))).toEqual([]);

@@ -21,9 +21,13 @@ import {
   likePattern,
   OTHER_MODULE_PROVIDER_PREFIXES,
   plainLine,
+  POS_PROVIDER_KEYS,
   zId,
   zMcpReviewLinks,
+  zPosTestState,
   type McpReviewLinks,
+  type PosProviderKey,
+  type PosTestState,
   type ReviewLinkItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -2142,6 +2146,177 @@ export const channelHubFacebookGrants = defineQuery({
   },
 });
 
+export const POS_TEST_REQUESTED_EVENT = 'kernel.pos.test_requested';
+export const POS_SYNC_REQUESTED_EVENT = 'kernel.pos.sync_requested';
+
+const POS_PERIOD_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const POS_SHA256_RE = /^[0-9a-f]{64}$/;
+
+interface PosStoredStatusState {
+  lastTestState: PosTestState | null;
+  lastTestedAt: string | null;
+  lastSyncedAt: string | null;
+  lastOrderCount: number | null;
+  lastPeriodYm: string | null;
+  previewSha256: string | null;
+}
+
+const EMPTY_POS_STATUS_STATE: PosStoredStatusState = {
+  lastTestState: null,
+  lastTestedAt: null,
+  lastSyncedAt: null,
+  lastOrderCount: null,
+  lastPeriodYm: null,
+  previewSha256: null,
+};
+
+const zPosStatusPayload = z.strictObject({
+  v: z.literal(1),
+  pos: z.literal(true),
+  t: zPosTestState.optional(),
+  ta: z.iso.datetime({ offset: true }).optional(),
+  sa: z.iso.datetime({ offset: true }).optional(),
+  oc: z.number().int().nonnegative().optional(),
+  p: z.string().regex(POS_PERIOD_YM_RE).optional(),
+  ps: z.string().regex(POS_SHA256_RE).optional(),
+});
+
+// Encodes compact POS last test/pull summary inside channel_connection.status_reason (max 500 chars, active rows only).
+// Holds only closed state words, ISO timestamps, an order count, YYYY-MM period, and a SHA-256 blob digest: zero secrets or PII.
+export function decodePosStatusState(status: string, statusReason: string | null): PosStoredStatusState {
+  if (status !== 'active' || !statusReason || !statusReason.startsWith('{"v":1,"pos":true')) {
+    return { ...EMPTY_POS_STATUS_STATE };
+  }
+  try {
+    const parsed = zPosStatusPayload.safeParse(JSON.parse(statusReason));
+    if (!parsed.success) return { ...EMPTY_POS_STATUS_STATE };
+    return {
+      lastTestState: parsed.data.t ?? null,
+      lastTestedAt: parsed.data.ta ?? null,
+      lastSyncedAt: parsed.data.sa ?? null,
+      lastOrderCount: parsed.data.oc ?? null,
+      lastPeriodYm: parsed.data.p ?? null,
+      previewSha256: parsed.data.ps ?? null,
+    };
+  } catch {
+    return { ...EMPTY_POS_STATUS_STATE };
+  }
+}
+
+export function encodePosStatusState(state: PosStoredStatusState): string {
+  const payload = {
+    v: 1 as const,
+    pos: true as const,
+    ...(state.lastTestState !== null ? { t: state.lastTestState } : {}),
+    ...(state.lastTestedAt !== null ? { ta: state.lastTestedAt } : {}),
+    ...(state.lastSyncedAt !== null ? { sa: state.lastSyncedAt } : {}),
+    ...(state.lastOrderCount !== null ? { oc: state.lastOrderCount } : {}),
+    ...(state.lastPeriodYm !== null ? { p: state.lastPeriodYm } : {}),
+    ...(state.previewSha256 !== null ? { ps: state.previewSha256 } : {}),
+  };
+  const encoded = JSON.stringify(payload);
+  if (encoded.length > 500) {
+    throw new DomainError('INVALID', 400, 'POS status payload exceeds column limit');
+  }
+  return encoded;
+}
+
+export const posRequestTest = defineCommand({
+  name: 'kernel.pos.request_test',
+  input: z.strictObject({ connectionId: zId }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kết nối POS này');
+    if (row.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối POS này không còn hoạt động');
+    await ctx.emit(POS_TEST_REQUESTED_EVENT, { connection_id: row.id });
+    return { queued: true as const };
+  },
+});
+
+export const posRequestSyncPreview = defineCommand({
+  name: 'kernel.pos.request_sync_preview',
+  input: z.strictObject({
+    connectionId: zId,
+    periodYm: z.string().regex(POS_PERIOD_YM_RE),
+  }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kết nối POS này');
+    if (row.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối POS này không còn hoạt động');
+    await ctx.emit(POS_SYNC_REQUESTED_EVENT, { connection_id: row.id, period_ym: input.periodYm });
+    return { queued: true as const, periodYm: input.periodYm };
+  },
+});
+
+export const posRecordState = defineCommand({
+  name: 'kernel.pos.record_state',
+  input: z.strictObject({
+    connectionId: zId,
+    lastTestState: zPosTestState.optional(),
+    lastTestedAt: z.iso.datetime({ offset: true }).optional(),
+    lastSyncedAt: z.iso.datetime({ offset: true }).optional(),
+    lastOrderCount: z.number().int().nonnegative().optional(),
+    lastPeriodYm: z.string().regex(POS_PERIOD_YM_RE).optional(),
+    previewSha256: z.string().regex(POS_SHA256_RE).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'status', 'status_reason'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.status !== 'active') {
+      return { updated: false };
+    }
+    const prev = decodePosStatusState(row.status, row.status_reason);
+    const next: PosStoredStatusState = {
+      lastTestState: input.lastTestState !== undefined ? input.lastTestState : prev.lastTestState,
+      lastTestedAt: input.lastTestedAt !== undefined ? input.lastTestedAt : prev.lastTestedAt,
+      lastSyncedAt: input.lastSyncedAt !== undefined ? input.lastSyncedAt : prev.lastSyncedAt,
+      lastOrderCount: input.lastOrderCount !== undefined ? input.lastOrderCount : prev.lastOrderCount,
+      lastPeriodYm: input.lastPeriodYm !== undefined ? input.lastPeriodYm : prev.lastPeriodYm,
+      previewSha256: input.previewSha256 !== undefined ? input.previewSha256 : prev.previewSha256,
+    };
+    await ctx.trx
+      .updateTable('ludy_kernel.channel_connection')
+      .set({ status_reason: encodePosStatusState(next), updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .execute();
+    return { updated: true };
+  },
+});
+
 export const posConnectionsList = defineQuery({
   name: 'kernel.pos.list',
   input: z.strictObject({ connectionId: zId.optional() }),
@@ -2149,22 +2324,31 @@ export const posConnectionsList = defineQuery({
   handler: async (ctx: QueryContext, input) => {
     let q = ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'connected_at'])
+      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'status_reason', 'connected_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('provider', 'in', ['pos_kiotviet', 'pos_sapo', 'pos_haravan'])
+      .where('provider', 'in', POS_PROVIDER_KEYS)
       .where('status', '<>', 'revoked');
     if (input.connectionId) q = q.where('id', '=', input.connectionId);
     const rows = await q.orderBy('connected_at', 'desc').limit(100).execute();
-    return rows.map((r) => ({
-      id: r.id,
-      provider: r.provider as 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan',
-      externalAccountId: r.external_account_id,
-      displayName: r.display_name,
-      status: r.status as 'active' | 'expired' | 'revoked' | 'error',
-      connectedAt: iso(r.connected_at) ?? '',
-    }));
+    return rows.map((r) => {
+      const state = decodePosStatusState(r.status, r.status_reason);
+      return {
+        id: r.id,
+        provider: r.provider as PosProviderKey,
+        externalAccountId: r.external_account_id,
+        displayName: r.display_name,
+        status: r.status as 'active' | 'expired' | 'revoked' | 'error',
+        connectedAt: iso(r.connected_at) ?? '',
+        lastTestState: state.lastTestState,
+        lastTestedAt: state.lastTestedAt,
+        lastSyncedAt: state.lastSyncedAt,
+        lastOrderCount: state.lastOrderCount,
+        lastPeriodYm: state.lastPeriodYm,
+        previewSha256: state.previewSha256,
+      };
+    });
   },
 });
 
-export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail];
+export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail, posRequestTest, posRequestSyncPreview, posRecordState];
 export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants, posConnectionsList];

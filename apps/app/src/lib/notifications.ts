@@ -138,6 +138,15 @@ export const misaConnectionReason = (reason: string | undefined): MisaConnection
 export const misaConnectionProduct = (detail: Record<string, string>): (typeof MISA_CONNECTION_PRODUCTS)[keyof typeof MISA_CONNECTION_PRODUCTS] | null =>
   Object.hasOwn(MISA_CONNECTION_PRODUCTS, detail.provider ?? '') ? MISA_CONNECTION_PRODUCTS[detail.provider as keyof typeof MISA_CONNECTION_PRODUCTS] : null;
 
+// Read-only POS connections (#13957): provider ids and closed expiry reasons for finance.connection_attention.
+export const POS_CONNECTION_PRODUCTS = { pos_kiotviet: 'KiotViet', pos_sapo: 'Sapo', pos_haravan: 'Haravan' } as const;
+export const POS_CONNECTION_REASONS = ['owner_left', 'credentials_refused', 'expired'] as const;
+export type PosConnectionReason = (typeof POS_CONNECTION_REASONS)[number];
+export const posConnectionReason = (reason: string | undefined): PosConnectionReason =>
+  (POS_CONNECTION_REASONS as readonly string[]).includes(reason ?? '') ? (reason as PosConnectionReason) : 'expired';
+export const posConnectionProduct = (detail: Record<string, string>): (typeof POS_CONNECTION_PRODUCTS)[keyof typeof POS_CONNECTION_PRODUCTS] | null =>
+  Object.hasOwn(POS_CONNECTION_PRODUCTS, detail.provider ?? '') ? POS_CONNECTION_PRODUCTS[detail.provider as keyof typeof POS_CONNECTION_PRODUCTS] : null;
+
 // Closed reason codes carried by email.domain_failing (#6612); anything unknown falls back to 'other'.
 export const EMAIL_DOMAIN_FAILING_REASONS = ['dns_unavailable', 'held_elsewhere', 'dns_mismatch'] as const;
 export type EmailDomainFailingReason = (typeof EMAIL_DOMAIN_FAILING_REASONS)[number];

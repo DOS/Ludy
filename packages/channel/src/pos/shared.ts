@@ -80,6 +80,7 @@ export type PosConnectorErrorCode =
   | 'POS_AUTH_FAILED'
   | 'POS_REQUEST_TIMEOUT'
   | 'POS_RESPONSE_TOO_LARGE'
+  | 'POS_REQUEST_REJECTED'
   | 'POS_UPSTREAM_ERROR'
   | 'POS_INVALID_RESPONSE'
   | 'POS_INVALID_MONEY'
@@ -203,7 +204,7 @@ export interface PosSyncResult {
   readonly warnings: readonly string[];
 }
 
-export type PosConnectionTestState = 'works' | 'wrong_credentials' | 'rate_limited' | 'unreachable' | 'invalid_response';
+export type PosConnectionTestState = 'works' | 'wrong_credentials' | 'rate_limited' | 'request_rejected' | 'unreachable' | 'invalid_response';
 
 export interface PosConnectionTestResult {
   readonly state: PosConnectionTestState;
@@ -1084,13 +1085,14 @@ export async function executePinnedGetJson(params: {
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       const retryable = response.status >= 500 || response.status === 429;
+      const isNonRetryable4xx = !retryable && response.status >= 400 && response.status < 500;
       throw new PosConnectorError(
-        'POS_UPSTREAM_ERROR',
+        isNonRetryable4xx ? 'POS_REQUEST_REJECTED' : 'POS_UPSTREAM_ERROR',
         scrubPosErrorMessage(
           `${POS_PLATFORM_LABELS[platform]} API returned HTTP ${response.status}.`,
           secretsToScrub,
         ),
-        { status: retryable ? 502 : 400, platform, retryable },
+        { status: retryable ? 502 : response.status, platform, retryable },
       );
     }
 
@@ -1157,6 +1159,12 @@ export function mapErrorToTestState(error: unknown): {
     }
     if (error.code === 'POS_UPSTREAM_ERROR' && /\bHTTP 429\b/.test(error.message)) {
       return { state: 'rate_limited', errorCode: error.code };
+    }
+    if (
+      error.code === 'POS_REQUEST_REJECTED' ||
+      (error.code === 'POS_UPSTREAM_ERROR' && !error.retryable && error.status >= 400 && error.status < 500)
+    ) {
+      return { state: 'request_rejected', errorCode: error.code };
     }
     return { state: 'unreachable', errorCode: error.code };
   }

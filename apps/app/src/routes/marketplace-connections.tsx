@@ -4,7 +4,7 @@
 // member reads the connections, when the orders were last pulled and how that ended. A pull only puts the orders in the Inbox for a member to confirm, exactly as a report file does:
 // the card writes no order and moves no stock. A platform no adapter serves stays on the report file ("nhập file báo cáo"), with no connect button.
 // The server enforces every rule; the screen offers only what can succeed and shows the server's reason otherwise.
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectInput, PosConnectionSummary, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
@@ -686,6 +686,151 @@ const refreshPos = async () => {
   await queryClient.invalidateQueries({ queryKey: orpc.marketplace.pos.list.key() });
 };
 
+function currentVietnamPeriodYm(): string {
+  const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const year = vn.getUTCFullYear();
+  const month = String(vn.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+export interface PosConnectionActionsState {
+  readonly previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>>;
+  readonly onTest: (connectionId: string) => void;
+  readonly onSyncPreview: (connectionId: string) => void;
+  readonly pendingNotice: { readonly connectionId: string; readonly kind: 'test' | 'sync'; readonly periodYm?: string } | null;
+  readonly actionError: { readonly platform: PosPlatformKey; readonly error: unknown } | null;
+}
+
+/**
+ * Wires saved POS connection re-test, 1-month sync preview, and preview queries through the worker queue
+ * (Wave 40-2, Refs #13957). Polls briefly after queueing a job and stops once the timestamp advances or times out.
+ */
+export function usePosConnectionActions(connections: readonly PosConnectionSummary[] | undefined): PosConnectionActionsState {
+  const list = connections ?? [];
+  const [pendingNotice, setPendingNotice] = useState<{
+    readonly connectionId: string;
+    readonly kind: 'test' | 'sync';
+    readonly baseline: string | null;
+    readonly periodYm?: string;
+    readonly startedAt: number;
+  } | null>(null);
+  const [actionError, setActionError] = useState<{ readonly platform: PosPlatformKey; readonly error: unknown } | null>(null);
+  const listRef = useRef(list);
+  listRef.current = list;
+
+  useEffect(() => {
+    if (!pendingNotice) return;
+    const match = list.find((c) => c.id === pendingNotice.connectionId);
+    if (!match || match.status !== 'active') {
+      setPendingNotice(null);
+      return;
+    }
+    const current = pendingNotice.kind === 'test' ? match.lastTestedAt : match.lastSyncedAt;
+    if (current !== null && current !== pendingNotice.baseline) {
+      if (pendingNotice.kind === 'sync') {
+        void queryClient.invalidateQueries({ queryKey: orpc.marketplace.pos.preview.key() });
+      }
+      setPendingNotice(null);
+      return;
+    }
+    if (Date.now() - pendingNotice.startedAt > 45_000) {
+      setPendingNotice(null);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const latest = listRef.current.find((c) => c.id === pendingNotice.connectionId);
+      if (!latest || latest.status !== 'active' || Date.now() - pendingNotice.startedAt > 45_000) {
+        setPendingNotice(null);
+        return;
+      }
+      void refreshPos();
+    }, TEST_WATCH_MS);
+    return () => window.clearInterval(timer);
+  }, [list, pendingNotice]);
+
+  const syncedActive = list.filter((c) => c.status === 'active' && c.lastSyncedAt !== null);
+  const previewQueries = useQueries({
+    queries: syncedActive.map((conn) => ({
+      ...orpc.marketplace.pos.preview.queryOptions({ input: { id: conn.id } }),
+      staleTime: 10_000,
+    })),
+  });
+
+  const previews: Partial<Record<PosPlatformKey, PosReconciliationPreview>> = {};
+  const newestSyncByPlatform = new Map<PosPlatformKey, string>();
+  syncedActive.forEach((conn, idx) => {
+    const data = previewQueries[idx]?.data;
+    if (!data) return;
+    const syncStamp = conn.lastSyncedAt ?? '';
+    const existingStamp = newestSyncByPlatform.get(conn.platform);
+    if (existingStamp === undefined || syncStamp > existingStamp) {
+      newestSyncByPlatform.set(conn.platform, syncStamp);
+      previews[conn.platform] = data;
+    }
+  });
+
+  const testMutation = useMutation(
+    orpc.marketplace.pos.test.mutationOptions({
+      onSuccess: async (_data, vars) => {
+        setActionError(null);
+        const match = list.find((c) => c.id === vars.id);
+        setPendingNotice({
+          connectionId: vars.id,
+          kind: 'test',
+          baseline: match?.lastTestedAt ?? null,
+          startedAt: Date.now(),
+        });
+        await refreshPos();
+      },
+      onError: (err, vars) => {
+        const match = listRef.current.find((c) => c.id === vars.id);
+        if (match) setActionError({ platform: match.platform, error: err });
+      },
+    }),
+  );
+
+  const syncMutation = useMutation(
+    orpc.marketplace.pos.syncPreview.mutationOptions({
+      onSuccess: async (data, vars) => {
+        setActionError(null);
+        const match = list.find((c) => c.id === vars.id);
+        setPendingNotice({
+          connectionId: vars.id,
+          kind: 'sync',
+          baseline: match?.lastSyncedAt ?? null,
+          periodYm: data.periodYm,
+          startedAt: Date.now(),
+        });
+        await refreshPos();
+      },
+      onError: (err, vars) => {
+        const match = listRef.current.find((c) => c.id === vars.id);
+        if (match) setActionError({ platform: match.platform, error: err });
+      },
+    }),
+  );
+
+  return {
+    previews,
+    onTest: (connectionId) => {
+      setActionError(null);
+      testMutation.mutate({ id: connectionId });
+    },
+    onSyncPreview: (connectionId) => {
+      setActionError(null);
+      syncMutation.mutate({ id: connectionId, periodYm: currentVietnamPeriodYm() });
+    },
+    pendingNotice: pendingNotice
+      ? {
+          connectionId: pendingNotice.connectionId,
+          kind: pendingNotice.kind,
+          ...(pendingNotice.periodYm ? { periodYm: pendingNotice.periodYm } : {}),
+        }
+      : null,
+    actionError,
+  };
+}
+
 function PosConnectForm({ platform }: { platform: PosPlatformKey }) {
   const t = useTranslations('marketplaceConnections.pos');
   const formId = useId();
@@ -879,10 +1024,12 @@ function PosConnectionRowActions({
   conn,
   onTest,
   onSyncPreview,
+  pendingNotice,
 }: {
   conn: PosConnectionSummary;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
+  pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync'; readonly periodYm?: string } | null | undefined;
 }) {
   const t = useTranslations('marketplaceConnections.pos');
   const [confirming, setConfirming] = useState(false);
@@ -894,17 +1041,36 @@ function PosConnectionRowActions({
       },
     }),
   );
+  const rowNotice = pendingNotice && pendingNotice.connectionId === conn.id ? pendingNotice : null;
 
   return (
     <div className="space-y-2 pt-1">
       <div className="flex flex-wrap gap-2">
         {conn.status === 'active' && onTest && (
-          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onTest(conn.id)}>
-            {t('testAction')}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            loading={rowNotice?.kind === 'test'}
+            disabled={rowNotice !== null}
+            data-testid={`pos-test-saved-${conn.id}`}
+            onClick={() => onTest(conn.id)}
+          >
+            {rowNotice?.kind === 'test' ? t('testingAction') : t('testAction')}
           </Button>
         )}
         {conn.status === 'active' && onSyncPreview && (
-          <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onSyncPreview(conn.id)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11"
+            loading={rowNotice?.kind === 'sync'}
+            disabled={rowNotice !== null}
+            data-testid={`pos-sync-preview-${conn.id}`}
+            onClick={() => onSyncPreview(conn.id)}
+          >
             {t('syncPreviewAction')}
           </Button>
         )}
@@ -931,6 +1097,13 @@ function PosConnectionRowActions({
           </div>
         )}
       </div>
+      {rowNotice && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {rowNotice.kind === 'test'
+            ? t('testQueuedNotice')
+            : t('syncPreviewQueuedNotice', { period: rowNotice.periodYm ?? currentVietnamPeriodYm() })}
+        </p>
+      )}
       {disconnect.error && <ErrorText>{errorMessage(disconnect.error)}</ErrorText>}
     </div>
   );
@@ -943,6 +1116,8 @@ function PosPlatformDetailsBody({
   canManage,
   onTest,
   onSyncPreview,
+  pendingNotice,
+  actionError,
 }: {
   platform: PosPlatformKey;
   connections: readonly PosConnectionSummary[];
@@ -950,6 +1125,8 @@ function PosPlatformDetailsBody({
   canManage: boolean;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
+  pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync'; readonly periodYm?: string } | null | undefined;
+  actionError?: { readonly platform: PosPlatformKey; readonly error: unknown } | null | undefined;
 }) {
   const t = useTranslations('marketplaceConnections.pos');
   const f = useFormat();
@@ -1003,13 +1180,14 @@ function PosPlatformDetailsBody({
                   </p>
                 )}
                 {canManage && (
-                  <PosConnectionRowActions conn={conn} onTest={onTest} onSyncPreview={onSyncPreview} />
+                  <PosConnectionRowActions conn={conn} onTest={onTest} onSyncPreview={onSyncPreview} pendingNotice={pendingNotice} />
                 )}
               </li>
             );
           })}
         </ul>
       )}
+      {actionError && actionError.platform === platform && <ErrorText>{errorMessage(actionError.error)}</ErrorText>}
       {canManage && <PosConnectForm platform={platform} />}
       {preview && (
         <div
@@ -1090,6 +1268,8 @@ export function PosConnectionsSection({
   previews,
   onTest,
   onSyncPreview,
+  pendingNotice,
+  actionError,
 }: {
   role: Role;
   nested?: boolean;
@@ -1097,6 +1277,8 @@ export function PosConnectionsSection({
   previews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
   onTest?: ((connectionId: string) => void) | undefined;
   onSyncPreview?: ((connectionId: string) => void) | undefined;
+  pendingNotice?: { readonly connectionId: string; readonly kind: 'test' | 'sync'; readonly periodYm?: string } | null | undefined;
+  actionError?: { readonly platform: PosPlatformKey; readonly error: unknown } | null | undefined;
 }) {
   const t = useTranslations('marketplaceConnections.pos');
   const tDrawer = useTranslations('integrationsHub.drawer');
@@ -1168,6 +1350,8 @@ export function PosConnectionsSection({
                       canManage={canManage}
                       onTest={onTest}
                       onSyncPreview={onSyncPreview}
+                      pendingNotice={pendingNotice}
+                      actionError={actionError}
                     />
                   </div>
                 )}
@@ -1210,6 +1394,8 @@ export function PosConnectionsSection({
             canManage={canManage}
             onTest={onTest}
             onSyncPreview={onSyncPreview}
+            pendingNotice={pendingNotice}
+            actionError={actionError}
           />
         </IntegrationConfigDrawer>
       )}

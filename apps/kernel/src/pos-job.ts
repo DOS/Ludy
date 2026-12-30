@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Worker-side execution for saved read-only Vietnamese SME POS connections (KiotViet, Sapo, Haravan; Refs #13957).
+// - Credentials are opened exclusively here (never in the API) via kernel.channel.credential and CredentialBroker.
+// - Calls testPosConnection and syncPosConnectionPeriod from pos-sync.ts with an injectable connectorOptions seam.
+// - Persists compact last test/pull metadata via kernel.pos.record_state (status_reason JSON on active rows, 0 migrations).
+// - Persists read-only draft reconciliation previews as content-addressed SHA-256 blobs in BlobStore (org/<orgId>/<sha256>).
+// - Never mutates POS data, inventory, or the ledger; never logs secrets or raw upstream response bodies.
+import { mapErrorToTestState, type PosApiConnectorOptions, type PosProviderId } from '@ludy/channel';
+import { zId, zPosReconciliationPreview, type PosTestState } from '@ludy/kernel-contract';
+import {
+  DomainError,
+  fileKey,
+  putFile,
+  sha256Hex,
+  type BlobStore,
+  type CredentialBroker,
+  type Runtime,
+} from '@ludy/kernel-runtime';
+import { z } from 'zod';
+import {
+  syncPosConnectionPeriod,
+  testPosConnection,
+  type PosChannelConnectionRecord,
+} from './pos-sync.ts';
+
+const SYSTEM = { type: 'system' as const, component: 'kernel.pos_sync' };
+
+export const POS_PREVIEW_MAX_BYTES = 512 * 1024;
+export const POS_JOB_KINDS = ['pos_test', 'pos_sync'] as const;
+
+export const zPosJob = z.strictObject({
+  orgId: zId,
+  connectionId: zId,
+  kind: z.enum(POS_JOB_KINDS),
+  periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+});
+export type PosJob = z.infer<typeof zPosJob>;
+
+export interface PosJobDeps {
+  readonly runtime: Runtime;
+  readonly broker: CredentialBroker;
+  readonly store: BlobStore;
+  readonly connectorOptions?: PosApiConnectorOptions | undefined;
+}
+
+interface PosConnectionRow {
+  readonly id: string;
+  readonly provider: PosProviderId;
+  readonly externalAccountId: string;
+  readonly displayName: string;
+  readonly status: 'active' | 'expired' | 'revoked' | 'error';
+}
+
+interface SealedChannelCredential {
+  readonly provider: string;
+  readonly externalAccountId: string;
+  readonly keyId: string;
+  readonly envelope: string;
+}
+
+export type PosTestJobOutcome =
+  | { readonly state: 'skipped'; readonly reason: string }
+  | { readonly state: 'expired' }
+  | { readonly state: PosTestState };
+
+export type PosSyncJobOutcome =
+  | { readonly state: 'skipped'; readonly reason: string }
+  | { readonly state: 'expired' }
+  | { readonly state: 'ok'; readonly orderCount: number; readonly previewSha256: string }
+  | { readonly state: Exclude<PosTestState, 'works'> };
+
+async function loadActivePosConnection(
+  deps: PosJobDeps,
+  orgId: string,
+  connectionId: string,
+  options: { readonly actor: typeof SYSTEM; readonly orgId: string },
+): Promise<PosConnectionRow | null> {
+  const rows = await deps.runtime.query<PosConnectionRow[]>('kernel.pos.list', { connectionId }, options);
+  const row = rows.find((r) => r.id === connectionId);
+  if (!row || row.status !== 'active') return null;
+  return row;
+}
+
+async function loadSealedCredential(
+  deps: PosJobDeps,
+  connectionId: string,
+  options: { readonly actor: typeof SYSTEM; readonly orgId: string },
+): Promise<{ readonly sealed: SealedChannelCredential } | { readonly outcome: 'expired' | 'inactive' }> {
+  try {
+    const sealed = await deps.runtime.query<SealedChannelCredential>(
+      'kernel.channel.credential',
+      { connectionId },
+      options,
+    );
+    return { sealed };
+  } catch (error) {
+    if (error instanceof DomainError && error.code === 'CHANNEL_OWNER_LEFT') {
+      await deps.runtime.execute(
+        'kernel.channel.mark_expired',
+        { connectionId, reason: 'owner_left' },
+        options,
+      );
+      return { outcome: 'expired' };
+    }
+    if (error instanceof DomainError && (error.code === 'CHANNEL_NOT_ACTIVE' || error.code === 'CHANNEL_NOT_FOUND')) {
+      return { outcome: 'inactive' };
+    }
+    throw error;
+  }
+}
+
+export async function runPosConnectionTest(deps: PosJobDeps, job: Pick<PosJob, 'orgId' | 'connectionId'>): Promise<PosTestJobOutcome> {
+  const options = { actor: SYSTEM, orgId: job.orgId };
+  const row = await loadActivePosConnection(deps, job.orgId, job.connectionId, options);
+  if (!row) return { state: 'skipped', reason: 'not_active' };
+
+  const cred = await loadSealedCredential(deps, row.id, options);
+  if ('outcome' in cred) {
+    return cred.outcome === 'expired' ? { state: 'expired' } : { state: 'skipped', reason: 'not_active' };
+  }
+
+  const connection: PosChannelConnectionRecord = {
+    id: row.id,
+    orgId: job.orgId,
+    provider: row.provider,
+    externalAccountId: row.externalAccountId,
+    displayName: row.displayName,
+    status: row.status,
+    sealed: {
+      keyId: cred.sealed.keyId,
+      envelope: Buffer.from(cred.sealed.envelope, 'base64'),
+    },
+  };
+
+  let state: PosTestState;
+  let checkedAt: string;
+  try {
+    const result = await testPosConnection({
+      broker: deps.broker,
+      orgId: job.orgId,
+      connection,
+      ...(deps.connectorOptions ? { connectorOptions: deps.connectorOptions } : {}),
+    });
+    state = result.state;
+    checkedAt = result.checkedAt;
+  } catch (error) {
+    state = mapErrorToTestState(error).state;
+    checkedAt = (deps.connectorOptions?.now?.() ?? new Date()).toISOString();
+  }
+
+  await deps.runtime.execute(
+    'kernel.pos.record_state',
+    {
+      connectionId: row.id,
+      lastTestState: state,
+      lastTestedAt: checkedAt,
+    },
+    options,
+  );
+  return { state };
+}
+
+export async function runPosConnectionSync(
+  deps: PosJobDeps,
+  job: Pick<PosJob, 'orgId' | 'connectionId' | 'periodYm'>,
+): Promise<PosSyncJobOutcome> {
+  if (!job.periodYm) return { state: 'skipped', reason: 'missing_period' };
+  const options = { actor: SYSTEM, orgId: job.orgId };
+  const row = await loadActivePosConnection(deps, job.orgId, job.connectionId, options);
+  if (!row) return { state: 'skipped', reason: 'not_active' };
+
+  const cred = await loadSealedCredential(deps, row.id, options);
+  if ('outcome' in cred) {
+    return cred.outcome === 'expired' ? { state: 'expired' } : { state: 'skipped', reason: 'not_active' };
+  }
+
+  const connection: PosChannelConnectionRecord = {
+    id: row.id,
+    orgId: job.orgId,
+    provider: row.provider,
+    externalAccountId: row.externalAccountId,
+    displayName: row.displayName,
+    status: row.status,
+    sealed: {
+      keyId: cred.sealed.keyId,
+      envelope: Buffer.from(cred.sealed.envelope, 'base64'),
+    },
+  };
+
+  let syncResult: Awaited<ReturnType<typeof syncPosConnectionPeriod>>;
+  try {
+    syncResult = await syncPosConnectionPeriod({
+      broker: deps.broker,
+      orgId: job.orgId,
+      connection,
+      periodYm: job.periodYm,
+      ...(deps.connectorOptions ? { connectorOptions: deps.connectorOptions } : {}),
+    });
+  } catch (error) {
+    const mapped = mapErrorToTestState(error).state;
+    const failureState: Exclude<PosTestState, 'works'> = mapped === 'works' ? 'unreachable' : mapped;
+    await deps.runtime.execute(
+      'kernel.pos.record_state',
+      {
+        connectionId: row.id,
+        lastTestState: failureState,
+        lastTestedAt: (deps.connectorOptions?.now?.() ?? new Date()).toISOString(),
+      },
+      options,
+    );
+    return { state: failureState };
+  }
+
+  const validatedPreview = zPosReconciliationPreview.parse(syncResult.preview);
+  const bytes = Buffer.from(JSON.stringify(validatedPreview), 'utf8');
+  if (bytes.byteLength > POS_PREVIEW_MAX_BYTES) {
+    await deps.runtime.execute(
+      'kernel.pos.record_state',
+      {
+        connectionId: row.id,
+        lastTestState: 'invalid_response',
+        lastTestedAt: syncResult.sync.syncedAt,
+      },
+      options,
+    );
+    return { state: 'invalid_response' };
+  }
+  const previewSha256 = sha256Hex(bytes);
+  await putFile(deps.store, fileKey(job.orgId, previewSha256), bytes, 'application/json', previewSha256);
+
+  await deps.runtime.execute(
+    'kernel.pos.record_state',
+    {
+      connectionId: row.id,
+      lastTestState: 'works',
+      lastTestedAt: syncResult.sync.syncedAt,
+      lastSyncedAt: syncResult.sync.syncedAt,
+      lastOrderCount: syncResult.sync.orderCount,
+      lastPeriodYm: job.periodYm,
+      previewSha256,
+    },
+    options,
+  );
+  return {
+    state: 'ok',
+    orderCount: syncResult.sync.orderCount,
+    previewSha256,
+  };
+}
