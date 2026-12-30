@@ -3367,7 +3367,7 @@ async function executeRoutineDomainReadSql(
           legal_entity_id: string;
           return_kind: string;
           period: string;
-          submitted_on: Date | string;
+          submitted_on: string;
           id: string;
           supersedes_receipt_id: string | null;
           rn: number;
@@ -3377,7 +3377,7 @@ async function executeRoutineDomainReadSql(
               r.legal_entity_id,
               r.return_kind,
               r.period,
-              r.submitted_on,
+              pg_catalog.to_char(r.submitted_on, 'YYYY-MM-DD') AS submitted_on,
               r.id,
               r.supersedes_receipt_id,
               ROW_NUMBER() OVER (
@@ -3449,7 +3449,7 @@ async function executeRoutineDomainReadSql(
       for (const r of receiptRows) {
         if (supersededReceipts.has(r.id)) continue;
         const rk = `${r.legal_entity_id}:${r.return_kind}:${r.period}`;
-        const sub = (r.submitted_on instanceof Date ? r.submitted_on.toISOString() : String(r.submitted_on)).slice(0, 10);
+        const sub = String(r.submitted_on).slice(0, 10);
         const prev = receiptLatestByKey.get(rk);
         if (!prev || sub > prev) receiptLatestByKey.set(rk, sub);
       }

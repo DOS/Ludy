@@ -83316,8 +83316,8 @@ export const vi = {
         },
         weekly_tax_calendar_readiness: {
           name: 'Rà soát sẵn sàng lịch thuế hàng tuần',
-          description: '{gm} phối hợp {finance} tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn 7/30 ngày và thuế nhà thầu mỗi sáng thứ Hai. Không lưu mật khẩu cổng thuế và không tự nộp tờ khai.',
-          instruction: 'Tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7 và 30 ngày cùng mục thuế nhà thầu đang mở (GTGT, TNCN, TNDN, FCT). Chỉ số đếm tổng hợp không mật, không nêu số tiền hay thông tin cổng thuế.',
+          description: '{gm} phối hợp {finance} tổng hợp số nghĩa vụ thuế quá hạn, sắp đến hạn 7/30 ngày và thuế nhà thầu mỗi sáng thứ Hai.',
+          instruction: 'Tổng hợp số mục thuế quá hạn, đến hạn 7/14/30 ngày và FCT đang mở (chỉ đếm không mật, không tự nộp).',
           scheduleLabel: 'Thứ Hai, 08:00',
         },
       },

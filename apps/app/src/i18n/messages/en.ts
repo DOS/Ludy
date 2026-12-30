@@ -83310,8 +83310,8 @@ export const en = {
         },
         weekly_tax_calendar_readiness: {
           name: 'Weekly tax calendar readiness',
-          description: '{gm} coordinates {finance} to summarize overdue, 7-day, 30-day, and FCT tax readiness counts every Monday morning. Zero GDT passwords or auto-filing.',
-          instruction: 'Summarize overdue, 7-day, 30-day, and open FCT tax readiness counts (VAT, PIT, CIT, FCT). Non-confidential counts only; no amounts or portal credentials.',
+          description: '{gm} coordinates {finance} to summarize overdue, 7/30-day due, and open FCT tax counts every Monday morning.',
+          instruction: 'Summarize overdue, 7/14/30-day due, and open FCT tax counts (non-confidential counts only, no auto-filing).',
           scheduleLabel: 'Monday, 08:00',
         },
       },

@@ -8212,7 +8212,13 @@ async function loadDryRunSamples(
             : Promise.resolve([]),
           ctx.trx
             .selectFrom('ludy_finance.tax_filing_receipt')
-            .select(['id', 'return_kind', 'period', 'submitted_on', 'supersedes_receipt_id'])
+            .select([
+              'id',
+              'return_kind',
+              'period',
+              sql<string>`pg_catalog.to_char(submitted_on, 'YYYY-MM-DD')`.as('submitted_on'),
+              'supersedes_receipt_id',
+            ])
             .where('org_id', '=', ctx.orgId)
             .where('legal_entity_id', '=', ent.id)
             .orderBy('submitted_on', 'desc')
@@ -8263,7 +8269,7 @@ async function loadDryRunSamples(
         for (const r of receiptRows) {
           if (supersededReceipts.has(r.id)) continue;
           const rk = `${r.return_kind}:${r.period}`;
-          const sub = (r.submitted_on instanceof Date ? r.submitted_on.toISOString() : String(r.submitted_on)).slice(0, 10);
+          const sub = String(r.submitted_on).slice(0, 10);
           const prev = receiptLatestByKey.get(rk);
           if (!prev || sub > prev) receiptLatestByKey.set(rk, sub);
         }
