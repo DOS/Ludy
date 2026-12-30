@@ -419,6 +419,7 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
 
     const insertPurchase = async (opts: {
       date: string;
+      entryDate?: string;
       series: string;
       number: string;
       subtotal: string;
@@ -430,6 +431,7 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
       if (!adminPool) throw new Error('adminPool not initialized');
       const docId = randomUUID();
       const entryId = randomUUID();
+      const entryDate = opts.entryDate ?? opts.date;
       const total = money(opts.subtotal).plus(money(opts.vat)).toFixed();
       const client = await adminPool.connect();
       try {
@@ -444,7 +446,7 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
           `INSERT INTO ludy_finance.journal_entry
              (org_id, id, legal_entity_id, source_type, source_id, source_revision, entry_date, description)
            VALUES ($1::uuid, $2::uuid, $3::uuid, 'finance.purchase_document', $4::uuid, 1, $5::date, $6)`,
-          [org.orgId, entryId, org.entity, docId, opts.date, `Purchase ${opts.number}`],
+          [org.orgId, entryId, org.entity, docId, entryDate, `Purchase ${opts.number}`],
         );
         await client.query(
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
@@ -460,7 +462,7 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
             `INSERT INTO ludy_finance.journal_entry
                (org_id, id, legal_entity_id, source_type, source_id, reverses_entry_id, entry_date, description)
              VALUES ($1::uuid, $2::uuid, $3::uuid, 'finance.reversal', $4::uuid, $4::uuid, $5::date, 'Void test purchase')`,
-            [org.orgId, revId, org.entity, entryId, opts.date],
+            [org.orgId, revId, org.entity, entryId, entryDate],
           );
           await client.query(
             `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
@@ -474,7 +476,7 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
             `INSERT INTO ludy_finance.purchase_document_void
                (org_id, document_id, created_at, voided_by, reversal_entry_id, reason, legal_entity_id)
              VALUES ($1::uuid, $2::uuid, $3::date, $4::uuid, $5::uuid, 'voided purchase parity check', $6::uuid)`,
-            [org.orgId, docId, opts.date, org.owner, revId, org.entity],
+            [org.orgId, docId, entryDate, org.owner, revId, org.entity],
           );
         }
         await client.query('COMMIT');
@@ -528,11 +530,57 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
       voided: true,
       marks: [{ outcome: 'not_deductible', atOffsetSec: 1 }],
     });
-    // 4. Sales in 2026-04 generating output VAT = 5,000,000.
+    // 3b. Stale same_day_total mark (void repro): two 3M cash invoices on 2026-04-20; A marked not_deductible,
+    // B later voided. Neither loadVatReport nor trends may treat A's stale mark as non-deductible.
+    await insertPurchase({
+      date: '2026-04-20',
+      series: '1C26T',
+      number: '0000104',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+      marks: [{ outcome: 'not_deductible', atOffsetSec: 1 }],
+    });
+    await insertPurchase({
+      date: '2026-04-20',
+      series: '1C26T',
+      number: '0000105',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+      voided: true,
+    });
+    // 3c. Stale same_day_total mark (month-split repro): two 3M cash invoices with invoice_date 2026-05-10,
+    // A posted in 2026-05 (marked not_deductible) and B posted in 2026-06. In 2026-05 alone A is < 5M.
+    await insertPurchase({
+      date: '2026-05-10',
+      entryDate: '2026-05-10',
+      series: '1C26T',
+      number: '0000106',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+      marks: [{ outcome: 'not_deductible', atOffsetSec: 1 }],
+    });
+    await insertPurchase({
+      date: '2026-05-10',
+      entryDate: '2026-06-02',
+      series: '1C26T',
+      number: '0000107',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+    });
+    // 4. Sales in 2026-04 generating output VAT = 5,000,000, and in 2026-06 generating output VAT = 1,000,000.
     await postEntry(org, '2026-04-15', 'April sales VAT', [
       { account: '1121', debit: '55000000', credit: '0' },
       { account: '5111', debit: '0', credit: '50000000' },
       { account: '33311', debit: '0', credit: '5000000' },
+    ]);
+    await postEntry(org, '2026-06-15', 'June sales VAT', [
+      { account: '1121', debit: '11000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '10000000' },
+      { account: '33311', debit: '0', credit: '1000000' },
     ]);
     // 5. Revised journal voucher: rev 1 in 2026-04 (input VAT 2M), superseded by rev 2 in 2026-05 (input VAT 500k).
     const revisedSourceId = randomUUID();
@@ -619,16 +667,25 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
     expect(reportMay.paymentChecks.notDeductibleVat).toBe('0');
     expect(reportApr.carryForward.amount).toBe('1500000');
 
-    // April: output 5,000,000 - deductible input (1,000,000 + 800,000 - 1,000,000) - carry-forward 1,500,000 = 2,700,000.
-    // (Voided 600,000 excluded; rev 1 of journal_voucher 2,000,000 excluded because rev 2 moved to 2026-05.)
+    // April: output 5,000,000 - deductible input (1,000,000 + 800,000 + 272,727 - 1,000,000) - carry-forward 1,500,000 = 2,427,273.
+    // (Voided 600,000 and 272,727 excluded; stale mark on 2026-04-20 invoice 272,727 remains deductible;
+    // rev 1 of journal_voucher 2,000,000 excluded because rev 2 moved to 2026-05.)
     const apr = trends.series.find((s) => s.period === '2026-04');
-    expect(apr?.inputVat).toBe('1800000');
+    expect(apr?.inputVat).toBe('2072727');
     expect(apr?.outputVat).toBe('5000000');
-    expect(apr?.vatPayable).toBe('2700000');
+    expect(apr?.vatPayable).toBe('2427273');
 
-    // May: only rev 2 input VAT 500,000 shows up -> vatPayable 0.
+    // May: rev 2 input VAT 500,000 + month-split invoice 272,727 (still deductible; sibling posted in 2026-06) -> vatPayable 0.
+    // Check June output VAT doesn't mask stale mark by adding no output VAT in May/June: running credit carries forward.
     const may = trends.series.find((s) => s.period === '2026-05');
-    expect(may?.inputVat).toBe('500000');
+    expect(may?.inputVat).toBe('772727');
     expect(may?.vatPayable).toBe('0');
+
+    // June: verify May's stale mark did NOT shrink carried credit. Output 1,000,000 minus June input 272,727
+    // minus carried credit 772,727 = -45,454 -> vatPayable 0 (whereas counting the stale mark would yield 227,273 payable).
+    const jun = trends.series.find((s) => s.period === '2026-06');
+    expect(jun?.inputVat).toBe('272727');
+    expect(jun?.outputVat).toBe('1000000');
+    expect(jun?.vatPayable).toBe('0');
   });
 });

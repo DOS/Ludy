@@ -723,12 +723,67 @@ describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
     expect(cfWithdrawn.previous).toBeNull();
   });
 
-  it('aggregates monthly non-deductible purchase VAT in one SQL query with void, latest-revision, org, and entity guards', async () => {
+  it('aggregates monthly non-deductible purchase VAT in one bounded SQL query with void, latest-revision, sibling, org, and entity guards', async () => {
     const { ctx, queries } = dummyCtx(() => [
-      { period: '2026-04', not_deductible_vat: '1250000.0000' },
-      { period: '2026-06', not_deductible_vat: '300000.0000' },
+      // Single invoice >= 5M marked not_deductible in 2026-04 -> counted.
+      {
+        period: '2026-04',
+        id: 'doc-apr-1',
+        party_id: 'party-1',
+        invoice_date: '2026-04-10',
+        total: '13750000',
+        vat_amount: '1250000.0000',
+        payment_method: 'TM',
+        tax_code: '0101234567',
+        is_marked: true,
+      },
+      // Two same-day cash invoices totaling 6M >= 5M in 2026-06; only doc-jun-1 is marked -> only doc-jun-1 counted.
+      {
+        period: '2026-06',
+        id: 'doc-jun-1',
+        party_id: 'party-2',
+        invoice_date: '2026-06-05',
+        total: '3000000',
+        vat_amount: '300000.0000',
+        payment_method: 'TM',
+        tax_code: '0109998887',
+        is_marked: true,
+      },
+      {
+        period: '2026-06',
+        id: 'doc-jun-2',
+        party_id: 'party-2',
+        invoice_date: '2026-06-05',
+        total: '3000000',
+        vat_amount: '250000.0000',
+        payment_method: 'TM',
+        tax_code: '0109998887',
+        is_marked: false,
+      },
+      // Stale mark below 5M with no active sibling in 2026-05 -> ignored by findPaymentChecks.
+      {
+        period: '2026-05',
+        id: 'doc-may-stale',
+        party_id: 'party-3',
+        invoice_date: '2026-05-05',
+        total: '3000000',
+        vat_amount: '272727.0000',
+        payment_method: 'TM',
+        tax_code: '0105556667',
+        is_marked: true,
+      },
       // Unexpected month outside requested periods must be ignored.
-      { period: '2026-07', not_deductible_vat: '999999.0000' },
+      {
+        period: '2026-07',
+        id: 'doc-jul-out',
+        party_id: 'party-1',
+        invoice_date: '2026-07-01',
+        total: '11000000',
+        vat_amount: '999999.0000',
+        payment_method: 'TM',
+        tax_code: '0101234567',
+        is_marked: true,
+      },
     ]);
 
     const result = await loadMonthlyNotDeductibleVat(ctx, ENTITY, ['2026-04', '2026-05', '2026-06']);
@@ -738,7 +793,8 @@ describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
     ]);
     expect(queries).toHaveLength(1);
     const normalizedSql = queries[0]!.sql.replace(/"/g, '');
-    expect(normalizedSql).toContain('pg_catalog.sum(d.vat_amount)');
+    expect(normalizedSql).toContain('marked_purchases AS MATERIALIZED');
+    expect(normalizedSql).toContain('siblings AS MATERIALIZED');
     expect(normalizedSql).toContain('ludy_finance.purchase_document_void');
     expect(normalizedSql).toContain('ludy_finance.input_vat_check');
     expect(normalizedSql).toContain('ORDER BY c.created_at DESC, c.id DESC');
@@ -747,7 +803,6 @@ describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
     expect(normalizedSql).toContain('j.legal_entity_id =');
     expect(normalizedSql).toContain('d.legal_entity_id =');
     expect(normalizedSql).toContain('d.direction = \'purchase\'');
-    expect(normalizedSql).toContain('GROUP BY pg_catalog.to_char(j.entry_date, \'YYYY-MM\')');
     expect(queries[0]!.parameters).not.toContain(VAT_PERIOD_LIMIT);
     expect(queries[0]!.parameters).not.toContain(VAT_PERIOD_LIMIT + 1);
     for (const skipped of [
@@ -756,7 +811,6 @@ describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
       'ludy_finance.supplier_payment',
       'ludy_finance.cash_voucher',
       'ludy_kernel.proposal',
-      'ludy_kernel.party',
       'json_agg',
     ]) {
       expect(normalizedSql).not.toContain(skipped);
@@ -773,7 +827,6 @@ describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
         'supplier_payment',
         'cash_voucher',
         'ludy_kernel.proposal',
-        'ludy_kernel.party',
         'json_agg',
       ]) {
         if (s.includes(forbidden)) {
@@ -797,7 +850,19 @@ describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
         ];
       }
       if (s.includes('ludy_finance.input_vat_check')) {
-        return [{ period: '2026-01', not_deductible_vat: '1000000' }];
+        return [
+          {
+            period: '2026-01',
+            id: 'doc-jan-1',
+            party_id: 'party-1',
+            invoice_date: '2026-01-10',
+            total: '11000000',
+            vat_amount: '1000000',
+            payment_method: 'TM',
+            tax_code: '0109998887',
+            is_marked: true,
+          },
+        ];
       }
       if (s.includes('AS entry_count')) {
         // Simulate an oversized month with > VAT_PERIOD_LIMIT entries.
