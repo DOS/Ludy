@@ -8,9 +8,11 @@ import {
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
 import {
   FLOW_TRIGGER_SPECS,
+  PAYABLE_OVERDUE_BUCKET_KEYS,
   TAX_DEADLINE_BUCKET_KEYS,
   evaluateMonthEndWindow,
   formatMonthEndWindowLabel,
+  formatPayableOverdueBucketLabel,
   formatTaxDeadlineBucketLabel,
   monthEndPeriodBounds,
   normalizeTriggerEvent,
@@ -944,5 +946,87 @@ describe('Wave 41-5 voucher_recorded_high_value_review template and decimal safe
       ids: { voucherId: VOUCHER_ID, journalEntryId: JOURNAL_ID },
       scalars: { type: 'cash_payment' },
     });
+  });
+});
+
+describe('Wave 42-4 finance.payable.overdue trigger & starter template (#14047)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000424';
+
+  it('formats aging buckets cleanly without em dashes', () => {
+    expect([...PAYABLE_OVERDUE_BUCKET_KEYS]).toEqual([
+      'overdue_1_30',
+      'overdue_31_60',
+      'overdue_61_90',
+      'overdue_over_90',
+    ]);
+    expect(formatPayableOverdueBucketLabel('overdue_1_30', 'vi')).toBe('quá hạn 1-30 ngày');
+    expect(formatPayableOverdueBucketLabel('overdue_31_60', 'vi')).toBe('quá hạn 31-60 ngày');
+    expect(formatPayableOverdueBucketLabel('overdue_61_90', 'en')).toBe('61-90 days overdue');
+    expect(formatPayableOverdueBucketLabel('overdue_over_90', 'en')).toBe('over 90 days overdue');
+  });
+
+  it('normalizes finance.payable.overdue without trusting caller amounts, supplier names, or bank accounts', () => {
+    const res = normalizeTriggerEvent('finance.payable.overdue', {
+      legal_entity_id: ENTITY_ID,
+      bucket: 'overdue_31_60',
+      supplierName: 'Secret Supplier Co Ltd',
+      bankAccountNumber: '987654321012345',
+      bucketAmountDue: '999999999',
+      totalOverdueAmount: '999999999',
+      taxCode: '0109998887',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ bucket: 'overdue_31_60' });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('Secret Supplier');
+    expect(serialized).not.toContain('987654321012345');
+    expect(serialized).not.toContain('999999999');
+    expect(serialized).not.toContain('0109998887');
+
+    const invalidBucket = normalizeTriggerEvent('finance.payable.overdue', {
+      legalEntityId: ENTITY_ID,
+      bucket: 'arbitrary',
+    });
+    expect(invalidBucket.scalars.bucket).toBeNull();
+
+    const spec = FLOW_TRIGGER_SPECS['finance.payable.overdue'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('payableOverdue.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /bank|iban|swift|party|supplierName|taxCode|account/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup payable_overdue_review template with AI-off fallback and zero auto-payment', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('payable_overdue_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.payable.overdue');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    // Omit static fallbackText so the built-in flowPayableOverdueFallbackSummary surfaces
+    // estimatedDueDates and truncated warnings in both dispatch and worker preflight paths.
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('payableOverdue.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động tạo lệnh chi');
+    expect(steps.some((s) => /^finance\.(supplier_payment|voucher|disbursement|payment)/i.test(s.actionType))).toBe(
+      false,
+    );
   });
 });

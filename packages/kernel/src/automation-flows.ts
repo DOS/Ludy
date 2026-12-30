@@ -111,10 +111,12 @@ import {
 import {
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
+  PAYABLE_OVERDUE_BUCKET_KEYS,
   TAX_DEADLINE_BUCKET_KEYS,
   TAX_DEADLINE_MAX_OVERDUE_DAYS,
   evaluateMonthEndWindow,
   formatMonthEndWindowLabel,
+  formatPayableOverdueBucketLabel,
   formatTaxDeadlineBucketLabel,
   monthEndPeriodBounds,
   normalizeSignAttentionReason,
@@ -122,6 +124,7 @@ import {
   taxDeadlineBucket,
   type MonthEndWindowKey,
   type NormalizedTriggerRef,
+  type PayableOverdueBucketKey,
   type TaxDeadlineBucketKey,
 } from './automation-flow-triggers.ts';
 import { PAID_COWORKER_KEYS } from './coworker-chat.ts';
@@ -906,6 +909,113 @@ async function fetchTaxDeadlineCandidateForDispatch(
           (r.obligation === obligation && r.period === period && r.dueDate === dueDate),
       ) ?? null
     );
+  }
+  return rows[0] ?? null;
+}
+
+interface FlowOverduePayableCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly bucket: PayableOverdueBucketKey | null;
+  readonly currency: string;
+  readonly bucketAmountDue: string;
+  readonly bucketSupplierCount: number;
+  readonly bucketDocumentCount: number;
+  readonly maxDaysOverdue: number;
+  readonly oldestDueDate: string | null;
+  readonly totalOverdueAmount: string;
+  readonly totalOverdueSupplierCount: number;
+  readonly totalOverdueDocumentCount: number;
+  readonly estimatedDueDates: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string | null;
+}
+
+function flowPayableOverdueFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const rawBucket = String(triggerMap.get('payableOverdue.bucket') ?? 'overdue_1_30');
+  const bucket: PayableOverdueBucketKey = (PAYABLE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+    ? (rawBucket as PayableOverdueBucketKey)
+    : 'overdue_1_30';
+  const bucketText = formatPayableOverdueBucketLabel(bucket, language);
+  const asOfDate = String(triggerMap.get('payableOverdue.asOfDate') ?? '');
+  const currency = String(triggerMap.get('payableOverdue.currency') ?? 'VND');
+  const bucketSupplierCount = Number(triggerMap.get('payableOverdue.bucketSupplierCount') ?? 0);
+  const bucketDocumentCount = Number(triggerMap.get('payableOverdue.bucketDocumentCount') ?? 0);
+  const maxDaysOverdue = Number(triggerMap.get('payableOverdue.maxDaysOverdue') ?? 0);
+  const oldestDueDate = String(triggerMap.get('payableOverdue.oldestDueDate') ?? '');
+  const totalOverdueSupplierCount = Number(triggerMap.get('payableOverdue.totalOverdueSupplierCount') ?? 0);
+  const totalOverdueDocumentCount = Number(triggerMap.get('payableOverdue.totalOverdueDocumentCount') ?? 0);
+  const totalOverdueAmount = String(triggerMap.get('payableOverdue.totalOverdueAmount') ?? '0');
+  const estimated = triggerMap.get('payableOverdue.estimatedDueDates') === true;
+  const truncated = triggerMap.get('payableOverdue.truncated') === true;
+  if (language === 'en') {
+    const estNote = estimated ? ' Some due dates use standard payable terms.' : '';
+    const truncNote = truncated ? ' Read bounds reached; totals cover top balances and newest documents.' : '';
+    return `Overdue supplier payables (TK 331) alert (${bucketText}, as of ${asOfDate}): ${bucketDocumentCount} documents across ${bucketSupplierCount} suppliers (max ${maxDaysOverdue} days, oldest due ${oldestDueDate}). Entity overdue total: ${totalOverdueDocumentCount} documents across ${totalOverdueSupplierCount} suppliers (${totalOverdueAmount} ${currency}).${estNote}${truncNote} Zero automatic payment.`;
+  }
+  const estNote = estimated ? ' Một số ngày đến hạn được ước tính theo kỳ hạn chuẩn.' : '';
+  const truncNote = truncated ? ' Đã chạm giới hạn đọc; số liệu phản ánh các số dư lớn nhất và hóa đơn mới nhất.' : '';
+  return `Cảnh báo công nợ phải trả TK 331 quá hạn (${bucketText}, tính đến ${asOfDate}): ${bucketDocumentCount} hóa đơn của ${bucketSupplierCount} nhà cung cấp (tối đa ${maxDaysOverdue} ngày, hạn cũ nhất ${oldestDueDate}). Tổng toàn bộ quá hạn: ${totalOverdueDocumentCount} hóa đơn của ${totalOverdueSupplierCount} nhà cung cấp (${totalOverdueAmount} ${currency}).${estNote}${truncNote} Không tự động chi tiền.`;
+}
+
+async function fetchPayableOverdueCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'command' | 'run' | 'now'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+  triggerConfig: Record<string, unknown>,
+): Promise<FlowOverduePayableCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.command('finance.flow.overdue_payable_candidates')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const bucket =
+    rawBucket !== null && (PAYABLE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+      ? (rawBucket as PayableOverdueBucketKey)
+      : null;
+  const minOverdueDays =
+    typeof triggerConfig.minOverdueDays === 'number' &&
+    Number.isFinite(triggerConfig.minOverdueDays) &&
+    triggerConfig.minOverdueDays >= 1
+      ? Math.min(Math.floor(triggerConfig.minOverdueDays), 365)
+      : 1;
+  const rows = await ctx.run<FlowOverduePayableCandidateShape[]>(
+    'finance.flow.overdue_payable_candidates',
+    {
+      legalEntityId,
+      asOfDate: vietnamDateIso(ctx.now),
+      minOverdueDays,
+      limit: 50,
+      includeNoData: false,
+      ...(bucket ? { filterBucket: bucket } : {}),
+    },
+  );
+  if (rows.length === 0) return null;
+  if (bucket) {
+    return rows.find((r) => r.hasData && r.bucket === bucket) ?? null;
   }
   return rows[0] ?? null;
 }
@@ -3073,6 +3183,7 @@ async function hydrateTriggerSnapshot(
     readonly flowId: string;
     readonly currentIdempotencyKey?: string;
     readonly taxDeadlineCandidate?: FlowTaxDeadlineCandidateShape | null | 'module_disabled';
+    readonly payableOverdueCandidate?: FlowOverduePayableCandidateShape | null | 'module_disabled';
   },
 ): Promise<HydratedTriggerResult> {
   const values: Record<string, unknown> = {};
@@ -4151,6 +4262,51 @@ async function hydrateTriggerSnapshot(
       values['taxDeadline.dueSoon7dCount'] = candidate.dueSoon7dCount;
       values['taxDeadline.blockedCount'] = candidate.blockedCount;
       values['taxDeadline.fctOpenCount'] = candidate.fctOpenCount;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.payable.overdue': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.payableOverdueCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData || !candidate.bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate overdue TK 331 facts (zero supplier names, bank account numbers, or payment credentials).
+      values['payableOverdue.legalEntityId'] = candidate.legalEntityId;
+      values['payableOverdue.asOfDate'] = candidate.asOfDate;
+      values['payableOverdue.bucket'] = candidate.bucket;
+      values['payableOverdue.bucketLabel'] = formatPayableOverdueBucketLabel(candidate.bucket, 'vi');
+      values['payableOverdue.currency'] = candidate.currency;
+      values['payableOverdue.bucketAmountDue'] = candidate.bucketAmountDue;
+      values['payableOverdue.bucketSupplierCount'] = candidate.bucketSupplierCount;
+      values['payableOverdue.bucketDocumentCount'] = candidate.bucketDocumentCount;
+      values['payableOverdue.maxDaysOverdue'] = candidate.maxDaysOverdue;
+      values['payableOverdue.oldestDueDate'] = candidate.oldestDueDate ?? '';
+      values['payableOverdue.totalOverdueAmount'] = candidate.totalOverdueAmount;
+      values['payableOverdue.totalOverdueSupplierCount'] = candidate.totalOverdueSupplierCount;
+      values['payableOverdue.totalOverdueDocumentCount'] = candidate.totalOverdueDocumentCount;
+      values['payableOverdue.estimatedDueDates'] = candidate.estimatedDueDates;
+      values['payableOverdue.truncated'] = candidate.truncated;
+      values['payableOverdue.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -5952,6 +6108,16 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const payableOverdueCandidate =
+      input.triggerEventType === 'finance.payable.overdue'
+        ? await fetchPayableOverdueCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+            asRecord(flow.trigger_config),
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -5964,6 +6130,7 @@ export const flowDispatch = defineCommand({
         flowId: flow.id,
         currentIdempotencyKey: idempotencyKey,
         ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
+        ...(payableOverdueCandidate !== undefined ? { payableOverdueCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -6320,6 +6487,9 @@ export const flowDispatch = defineCommand({
           const isTaxDeadlineCheck =
             input.triggerEventType === 'finance.tax_deadline.approaching' &&
             step.actionType === 'ai.summarize';
+          const isPayableOverdueReview =
+            input.triggerEventType === 'finance.payable.overdue' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallback =
             typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
@@ -6333,9 +6503,11 @@ export const flowDispatch = defineCommand({
                 ? flowMonthEndFallbackSummary(triggerMap, fallbackLang)
                 : isTaxDeadlineCheck
                   ? flowTaxDeadlineFallbackSummary(triggerMap, fallbackLang)
-                  : 'Ludy Flow deterministic fallback';
+                  : isPayableOverdueReview
+                    ? flowPayableOverdueFallbackSummary(triggerMap, fallbackLang)
+                    : 'Ludy Flow deterministic fallback';
           const fallbackTainted =
-            isBudgetAlert || isMonthEndKickoff || isTaxDeadlineCheck
+            isBudgetAlert || isMonthEndKickoff || isTaxDeadlineCheck || isPayableOverdueReview
               ? Boolean(customFallback?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -9035,6 +9207,18 @@ async function collectTriggerAiContext(
       if (!k.startsWith('taxDeadline.')) delete facts[k];
     }
     sourceText = `Tax deadline readiness for ${String(hydratedValues['taxDeadline.obligation'] ?? '')} period ${String(hydratedValues['taxDeadline.period'] ?? '')} (due ${String(hydratedValues['taxDeadline.dueDate'] ?? '')}, bucket ${String(hydratedValues['taxDeadline.bucket'] ?? '')}, daysLeft ${String(hydratedValues['taxDeadline.daysLeft'] ?? 0)}): hasData=${String(hydratedValues['taxDeadline.hasData'] === true)}, readiness=${String(hydratedValues['taxDeadline.readiness'] ?? 'no_data')}, blockerCount=${String(hydratedValues['taxDeadline.blockerCount'] ?? 0)}, attentionCount=${String(hydratedValues['taxDeadline.attentionCount'] ?? 0)}, overdueCount=${String(hydratedValues['taxDeadline.overdueCount'] ?? 0)}, dueSoon7dCount=${String(hydratedValues['taxDeadline.dueSoon7dCount'] ?? 0)}, blockedCount=${String(hydratedValues['taxDeadline.blockedCount'] ?? 0)}, fctOpenCount=${String(hydratedValues['taxDeadline.fctOpenCount'] ?? 0)}. Zero amounts, tax codes, or credentials provided. Human files manually on GDT portal and uploads receipt (#8257).`;
+  } else if (triggerEvent === 'finance.payable.overdue') {
+    // Strictly aggregate counts and aging flags only (zero supplier names, bank account numbers, payment credentials, or amounts sent to LLM).
+    for (const k of Object.keys(facts)) {
+      if (
+        !k.startsWith('payableOverdue.') ||
+        k === 'payableOverdue.bucketAmountDue' ||
+        k === 'payableOverdue.totalOverdueAmount'
+      ) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Overdue supplier payables (TK 331) aggregate counts as of ${String(hydratedValues['payableOverdue.asOfDate'] ?? '')}, bucket ${String(hydratedValues['payableOverdue.bucket'] ?? '')}: bucketSupplierCount=${String(hydratedValues['payableOverdue.bucketSupplierCount'] ?? 0)}, bucketDocumentCount=${String(hydratedValues['payableOverdue.bucketDocumentCount'] ?? 0)}, maxDaysOverdue=${String(hydratedValues['payableOverdue.maxDaysOverdue'] ?? 0)}, oldestDueDate=${String(hydratedValues['payableOverdue.oldestDueDate'] ?? '')}, totalOverdueSupplierCount=${String(hydratedValues['payableOverdue.totalOverdueSupplierCount'] ?? 0)}, totalOverdueDocumentCount=${String(hydratedValues['payableOverdue.totalOverdueDocumentCount'] ?? 0)}, estimatedDueDates=${String(hydratedValues['payableOverdue.estimatedDueDates'] === true)}, truncated=${String(hydratedValues['payableOverdue.truncated'] === true)}. Zero supplier names, bank account numbers, amounts, or payment credentials provided. Human reviews and schedules supplier payment in Ludy Finance.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -9337,6 +9521,16 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const payableOverdueCandidate =
+      triggerEvent === 'finance.payable.overdue'
+        ? await fetchPayableOverdueCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+            asRecord(flow.trigger_config),
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -9349,6 +9543,7 @@ export const flowAiPreflight = defineCommand({
         flowId: run.flow_id,
         currentIdempotencyKey: run.idempotency_key,
         ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
+        ...(payableOverdueCandidate !== undefined ? { payableOverdueCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -9451,10 +9646,15 @@ export const flowAiPreflight = defineCommand({
         const fallbackText =
           resolvedFallback && resolvedFallback.value.trim().length > 0
             ? resolvedFallback.value
-            : undefined;
-        fallbackTainted = fallbackText
-          ? resolvedFallback!.tainted
-          : configSourceText.trim().length > 0;
+            : triggerEvent === 'finance.payable.overdue'
+              ? flowPayableOverdueFallbackSummary(snapshot.trigger, language)
+              : undefined;
+        fallbackTainted =
+          triggerEvent === 'finance.payable.overdue'
+            ? Boolean(resolvedFallback?.tainted)
+            : fallbackText
+              ? resolvedFallback!.tainted
+              : configSourceText.trim().length > 0;
         request = {
           kind: 'ai.summarize',
           language,
@@ -10325,6 +10525,91 @@ export const flowScheduleCandidates = defineCommand({
               obligation: row.obligation,
               period: row.period,
               dueDate: row.dueDate,
+              bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'finance.payable.overdue': {
+        if (!ctx.command('finance.flow.overdue_payable_candidates')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const minOverdueDays =
+          typeof cfg.minOverdueDays === 'number' && Number.isFinite(cfg.minOverdueDays) && cfg.minOverdueDays >= 1
+            ? Math.min(Math.floor(cfg.minOverdueDays), 365)
+            : 1;
+        const keyPrefix = `sched:${flow.id}:po:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const overdueBuckets = await ctx.run<FlowOverduePayableCandidateShape[]>(
+          'finance.flow.overdue_payable_candidates',
+          {
+            ...(flow.legal_entity_id !== null
+              ? { legalEntityId: flow.legal_entity_id }
+              : targetEntityIds
+                ? { legalEntityIds: targetEntityIds }
+                : {}),
+            asOfDate: vietnamDateIso(ctx.now),
+            minOverdueDays,
+            limit: Math.min(50, effectiveLimit * 5),
+            includeNoData: false,
+            excludeRunKeys,
+          },
+        );
+        for (const row of overdueBuckets) {
+          if (candidates.length >= effectiveLimit) break;
+          if (!row.hasData || !row.runKey || !row.bucket) {
+            continue;
+          }
+          const idempotencyKey = `${keyPrefix}${row.runKey}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.payable.overdue',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
               bucket: row.bucket,
             },
           });

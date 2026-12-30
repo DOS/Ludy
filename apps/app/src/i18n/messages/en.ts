@@ -1319,6 +1319,7 @@ export const en = {
       finance_bank_imported: 'Bank statement imported for review',
       finance_portal_list_recorded: 'GDT portal invoice list recorded',
       finance_invoice_overdue: 'Sales invoice overdue (scheduled)',
+      finance_payable_overdue: 'Supplier payable (331) overdue (scheduled)',
       finance_expense_budget_threshold_crossed: 'Expense budget threshold 80%/100% crossed (scheduled)',
       finance_recurring_expense_due: 'Recurring expense bill due for draft voucher (scheduled)',
       finance_month_end_approaching: 'Month-end close approaching (scheduled)',
@@ -65118,6 +65119,7 @@ export const en = {
       flow: {
         budget_alerts: 'Find expense budget categories crossing alert thresholds for an automation flow',
         overdue_candidates: 'Find overdue customer invoices eligible for an automation flow sweep',
+        overdue_payable_candidates: 'Find overdue supplier payable (331) buckets eligible for an automation flow sweep',
         prepare_payment_reminder: 'Prepare an overdue payment reminder proposal from an automation flow',
         prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
         recurring_candidates: 'Find due recurring fixed-expense templates without active drafts for an automation flow',

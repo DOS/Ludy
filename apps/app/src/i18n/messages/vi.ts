@@ -1349,6 +1349,7 @@ export const vi = {
       finance_bank_imported: 'Nhập sao kê ngân hàng cần rà soát',
       finance_portal_list_recorded: 'Ghi nhận bảng kê hóa đơn cổng thuế',
       finance_invoice_overdue: 'Hóa đơn bán hàng quá hạn (định kỳ)',
+      finance_payable_overdue: 'Công nợ phải trả TK 331 quá hạn (định kỳ)',
       finance_expense_budget_threshold_crossed: 'Ngân sách chi phí chạm ngưỡng 80%/100% (định kỳ)',
       finance_recurring_expense_due: 'Chi phí định kỳ đến hạn lập chứng từ (định kỳ)',
       finance_month_end_approaching: 'Sắp đến kỳ khóa sổ cuối tháng (định kỳ)',
@@ -65151,6 +65152,7 @@ export const vi = {
       flow: {
         budget_alerts: 'Tìm nhóm chi phí chạm ngưỡng cảnh báo ngân sách cho quy trình tự động',
         overdue_candidates: 'Tìm hóa đơn quá hạn đủ điều kiện quét cho quy trình tự động',
+        overdue_payable_candidates: 'Tìm nhóm công nợ phải trả TK 331 quá hạn đủ điều kiện quét cho quy trình tự động',
         prepare_payment_reminder: 'Chuẩn bị đề xuất nhắc thanh toán quá hạn từ quy trình tự động',
         prepare_voucher: 'Chuẩn bị đề xuất phiếu thu hoặc phiếu chi từ quy trình tự động',
         recurring_candidates: 'Tìm mẫu chi phí định kỳ đến hạn chưa có chứng từ nháp cho quy trình tự động',

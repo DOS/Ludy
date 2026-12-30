@@ -223,6 +223,28 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'party.hasZaloConsent': { kind: 'boolean' },
     },
   },
+  'finance.payable.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'payableOverdue.legalEntityId': { kind: 'string' },
+      'payableOverdue.asOfDate': { kind: 'string' },
+      'payableOverdue.bucket': { kind: 'string' },
+      'payableOverdue.bucketLabel': { kind: 'string' },
+      'payableOverdue.currency': { kind: 'string' },
+      'payableOverdue.bucketAmountDue': { kind: 'decimal' },
+      'payableOverdue.bucketSupplierCount': { kind: 'number' },
+      'payableOverdue.bucketDocumentCount': { kind: 'number' },
+      'payableOverdue.maxDaysOverdue': { kind: 'number' },
+      'payableOverdue.oldestDueDate': { kind: 'string' },
+      'payableOverdue.totalOverdueAmount': { kind: 'decimal' },
+      'payableOverdue.totalOverdueSupplierCount': { kind: 'number' },
+      'payableOverdue.totalOverdueDocumentCount': { kind: 'number' },
+      'payableOverdue.estimatedDueDates': { kind: 'boolean' },
+      'payableOverdue.truncated': { kind: 'boolean' },
+      'payableOverdue.hasData': { kind: 'boolean' },
+    },
+  },
   'finance.expense_budget.threshold_crossed': {
     module: 'finance',
     confidential: false,
@@ -630,6 +652,42 @@ export function normalizeSignAttentionBucket(raw: unknown): string | null {
   return null;
 }
 
+export const PAYABLE_OVERDUE_BUCKET_KEYS = [
+  'overdue_1_30',
+  'overdue_31_60',
+  'overdue_61_90',
+  'overdue_over_90',
+] as const;
+export type PayableOverdueBucketKey = (typeof PAYABLE_OVERDUE_BUCKET_KEYS)[number];
+
+export function formatPayableOverdueBucketLabel(
+  bucket: PayableOverdueBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case 'overdue_1_30':
+        return '1-30 days overdue';
+      case 'overdue_31_60':
+        return '31-60 days overdue';
+      case 'overdue_61_90':
+        return '61-90 days overdue';
+      case 'overdue_over_90':
+        return 'over 90 days overdue';
+    }
+  }
+  switch (bucket) {
+    case 'overdue_1_30':
+      return 'quá hạn 1-30 ngày';
+    case 'overdue_31_60':
+      return 'quá hạn 31-60 ngày';
+    case 'overdue_61_90':
+      return 'quá hạn 61-90 ngày';
+    case 'overdue_over_90':
+      return 'quá hạn trên 90 ngày';
+  }
+}
+
 export interface NormalizedTriggerRef {
   readonly eventType: FlowTriggerEvent;
   readonly recordId: string | null;
@@ -831,6 +889,22 @@ export function normalizeTriggerEvent(
         recordId: invoiceId,
         ids: { invoiceId },
         scalars: { overdueDays, amountDue, currency, invoiceSource },
+      };
+    }
+    case 'finance.payable.overdue': {
+      // Strictly exclude caller-supplied amounts, counts, supplier names, bank account numbers, or tax codes.
+      // Aggregate overdue 331 facts are always hydrated authoritatively via finance.flow.overdue_payable_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (PAYABLE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { bucket },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {
