@@ -94,6 +94,10 @@ export const vi = {
     },
     phoneActions: 'Thao tác nhanh',
   },
+  mailSourceLinks: {
+    open: 'Mở email',
+    openNumbered: 'Mở email {number}',
+  },
   // A quantity or a unit price typed the reader's way (#8169): what the app understood, and why it will not guess.
   decimalInput: {
     understood: '= {value}',

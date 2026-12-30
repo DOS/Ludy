@@ -68,6 +68,10 @@ export const en = {
     },
     phoneActions: 'Quick actions',
   },
+  mailSourceLinks: {
+    open: 'Open email',
+    openNumbered: 'Open email {number}',
+  },
   // A quantity or a unit price typed the reader's way (#8169): what the app understood, and why it will not guess.
   decimalInput: {
     understood: '= {value}',

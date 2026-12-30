@@ -40,6 +40,7 @@ import { useFormat, useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { MailSourceLinks } from './mail-source-links.tsx';
 import { Empty, ErrorText, LoadError, MoneyText, RowsSkeleton } from './ui.tsx';
 
 export const DEAL_TIMELINE_FILTER_PILLS = [
@@ -698,6 +699,7 @@ function ActivityEntryCard({
       {attendeesText && <p className="text-xs text-muted-foreground">{t('attendeesList', { list: attendeesText })}</p>}
 
       {item.summary && <p className="whitespace-pre-line text-foreground">{item.summary}</p>}
+      <MailSourceLinks text={item.summary} slug={slug} />
 
       {item.nextStepText && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs">

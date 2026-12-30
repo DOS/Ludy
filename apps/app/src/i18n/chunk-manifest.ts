@@ -146,6 +146,7 @@ export const LOCALE_CHUNK_SPECS: Readonly<Record<LocaleChunkId, LocaleChunkSpec>
       'aiWritten',
       'aiAction',
       'decimalInput',
+      'mailSourceLinks',
       'partyPicker',
       'legal',
       'legalCitation',
