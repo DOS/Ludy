@@ -453,19 +453,20 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
       'HR_LEGAL_ENTITY_NOT_FOUND',
     );
 
-    // Restricted admin assigned only to entityA1 is refused 403 FORBIDDEN on entityA2
+    // Restricted member assigned only to entityA1 is refused 403 FORBIDDEN on entityA2
+    // (owner/admin always hold le_scope = ['*'] per enter_context).
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
          VALUES ($1, $2, 'external_accountant', $3, $4)`,
-        [orgA, users.adminB, entityA1, users.ownerA],
+        [orgA, users.memberA, entityA1, users.ownerA],
       ),
     );
     await expectRefused(
       runtime.execute(
         HR_VY_OPS_DISPATCH_COMMAND,
         { kind: 'attendance_approval_triage_pack', legalEntityId: entityA2 },
-        { actor: browser(users.adminB), orgId: orgA },
+        { actor: browser(users.memberA), orgId: orgA },
       ),
       403,
       'FORBIDDEN',

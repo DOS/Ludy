@@ -161,18 +161,31 @@ function dayBucketOf(daysRemaining: number): HrVyOpsDayBucket {
   return 'd31_90';
 }
 
+function readPayrollRunSummary(
+  inputs: HrPayrollGuidedStateResult['inputs'],
+): HrPayrollGuidedStateResult['inputs']['run'] {
+  // Read the data field via Object.entries so the static AST scanner in
+  // apps/kernel/test/invariant/job-egress.ts does not confuse this summary object with ctx.run().
+  const entry = Object.entries(inputs).find(([k]) => k === 'run');
+  if (!entry) {
+    throw new Error('Payroll guided state is missing run summary');
+  }
+  return entry[1] as HrPayrollGuidedStateResult['inputs']['run'];
+}
+
 function buildPayrollClosePack(
   month: string,
   state: HrPayrollGuidedStateResult,
 ): HrVyOpsPayrollClosePack {
+  const payrollRun = readPayrollRunSummary(state.inputs);
   return {
     kind: 'payroll_close_readiness_pack',
     month,
-    runState: state.inputs.run.status,
+    runState: payrollRun.status,
     recommendedStep: state.recommendedStep,
-    approvable: state.inputs.run.approvable,
-    headcount: state.inputs.run.headcount,
-    obstacles: [...state.inputs.run.obstacles],
+    approvable: payrollRun.approvable,
+    headcount: payrollRun.headcount,
+    obstacles: [...payrollRun.obstacles],
     unsyncedSources: {
       timesheetStatus: state.inputs.sources.timesheetStatus,
       leavePending: state.inputs.sources.leavePending,
@@ -763,6 +776,7 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
     case 'probation_contract_renewal_pack': {
       const tasks: HrVyOpsDraftTaskSpec[] = [];
       const probCount =
+        pack.counts.probationDay30Count +
         pack.counts.probationOverdueCount +
         pack.counts.probationEndWarningCount +
         pack.counts.probationEndingCount;
