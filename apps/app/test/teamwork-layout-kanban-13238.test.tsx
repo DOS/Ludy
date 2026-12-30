@@ -150,7 +150,7 @@ describe('Teamwork layout & Kanban card fixes (#13238)', () => {
     expect(tasksSrc).toContain('className="px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="tasks-workspace"');
     expect(projectsSrc).toContain('className="space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5" data-testid="projects-workspace"');
     expect(meetingsSrc).toContain(
-      'className="meetings-page-root space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5 md:pb-24" data-testid="meetings-workspace"',
+      'className="meetings-page-root space-y-3 px-4 pt-3 pb-6 md:px-6 md:pt-4 md:pb-24" data-testid="meetings-workspace"',
     );
   });
 

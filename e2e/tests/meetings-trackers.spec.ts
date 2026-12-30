@@ -50,6 +50,7 @@ test('tracked words are counted by the marks typed, refused twice, listed for th
   publishLines(mine, [{ from: 0, said: 'Giá giá giá giá giá' }]);
 
   await page.goto(`/${slug}/meetings`);
+  await page.getByTestId('meetings-tools-trigger').click();
   await page.getByTestId('meetings-tool-trackers').click();
   const card = page.getByTestId('trackers-week');
   await expect(card).toBeVisible();
@@ -110,6 +111,7 @@ test('tracked words are counted by the marks typed, refused twice, listed for th
     const lanPage = await signInColleague(browser, slug, lanEmail);
     try {
       await lanPage.goto(`/${slug}/meetings`);
+      await lanPage.getByTestId('meetings-tools-trigger').click();
       await lanPage.getByTestId('meetings-tool-trackers').click();
       const theirs = lanPage.getByTestId('trackers-week');
       await expect(theirs.getByTestId('trackers-term')).toHaveCount(2);
@@ -125,6 +127,7 @@ test('tracked words are counted by the marks typed, refused twice, listed for th
 
   await test.step('taking a word off removes it from the list and from the database, and keeps the other', async () => {
     await page.goto(`/${slug}/meetings`);
+    await page.getByTestId('meetings-tools-trigger').click();
     await page.getByTestId('meetings-tool-trackers').click();
     await expect(card).toBeVisible();
     await card.getByRole('button', { name: 'Bỏ theo dõi giá' }).click();

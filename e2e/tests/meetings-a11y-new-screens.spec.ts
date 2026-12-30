@@ -147,6 +147,7 @@ async function prepare(page: Page, tag: string): Promise<{ slug: string; screens
       name: 'meetings list (Weekly digest tool)',
       path: `/${slug}/meetings`,
       ready: async (p) => {
+        await p.getByTestId('meetings-tools-trigger').click();
         await p.getByTestId('meetings-tool-digest').click();
         await expect(p.getByTestId('meeting-digest')).toBeVisible();
         await expect(p.getByTestId('digest-meeting').first()).toBeVisible();
@@ -242,6 +243,7 @@ test('names, descriptions and announcements: the morning switch, the Today rows 
 
   await test.step('the weekly card: its picker has a name, and changing the window says which one is shown', async () => {
     await page.getByTestId('meetings-tab-recorded').click();
+    await page.getByTestId('meetings-tools-trigger').click();
     await page.getByTestId('meetings-tool-digest').click();
     const card = page.getByTestId('meeting-digest');
     const picker = card.getByRole('combobox', { name: 'Xem lại bao lâu' });
