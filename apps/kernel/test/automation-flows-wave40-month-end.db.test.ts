@@ -299,9 +299,9 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
       );
       await c.query(
         `INSERT INTO ludy_kernel.proposal (
-           org_id, legal_entity_id, kind, command, status, title, payload
-         ) VALUES ($1, $2, 'finance.voucher', 'finance.voucher.record', 'pending', 'Pending test voucher', $3::jsonb)`,
-        [orgA, entityA1, JSON.stringify({ date: targetWindow.monthFrom })],
+           org_id, legal_entity_id, kind, command, status, title, payload, eligible_approvers, authors
+         ) VALUES ($1, $2, 'finance.voucher', 'finance.voucher.record', 'pending', 'Pending test voucher', $3::jsonb, ARRAY[$4::uuid], '[]'::jsonb)`,
+        [orgA, entityA1, JSON.stringify({ date: targetWindow.monthFrom }), ownerA],
       );
     });
     await seedPortalList({
