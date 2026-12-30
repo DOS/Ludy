@@ -127,6 +127,9 @@ describe('MAIL_GMAIL_* / MAIL_OUTLOOK_* OAuth config (#13976)', () => {
       /both MAIL_OUTLOOK_CLIENT_ID and MAIL_OUTLOOK_CLIENT_SECRET/,
     );
     expect(() =>
+      loadConfig({ ...BASE, MAIL_OUTLOOK_CLIENT_ID: MAIL_OUTLOOK.MAIL_OUTLOOK_CLIENT_ID, CRM_OUTLOOK_CLIENT_SECRET: CRM_OUTLOOK.CRM_OUTLOOK_CLIENT_SECRET }),
+    ).toThrow(/both MAIL_OUTLOOK_CLIENT_ID and MAIL_OUTLOOK_CLIENT_SECRET/);
+    expect(() =>
       loadConfig({ ...BASE, MAIL_OUTLOOK_CLIENT_ID: 'not-a-uuid', MAIL_OUTLOOK_CLIENT_SECRET: 'secret' }),
     ).toThrow(/MAIL_OUTLOOK_CLIENT_ID is the application/);
     expect(() => loadConfig({ ...BASE, MAIL_OUTLOOK_TENANT: 'invalid tenant!' })).toThrow(
@@ -162,5 +165,6 @@ describe('MAIL_GMAIL_* / MAIL_OUTLOOK_* OAuth config (#13976)', () => {
       expect(compose).toContain(`${key}: \${${key}:-}`);
       expect(envExample).toContain(`${key}=`);
     }
+    expect(compose).toContain('CRM_OUTLOOK_TENANT: ${CRM_OUTLOOK_TENANT:-common}');
   });
 });
