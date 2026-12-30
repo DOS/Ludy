@@ -81558,6 +81558,7 @@ export const vi = {
       marketingSpend: 'Chi tiêu quảng cáo',
       marketingRoas: 'ROAS tổng hợp: {roas}x',
       marketingNoRoas: 'Chưa có ROAS (chi tiêu = 0)',
+      marketingRoasFinanceOff: 'Chưa có ROAS (ứng dụng Tài chính chưa bật)',
       marketingRoasUnavailable: 'Không có ROAS cho khoảng ngày này',
       crmDeals: 'Deals CRM (Mở / Thắng)',
       crmAmountsHint: 'Đang mở: {pipeline} · Đã thắng: {won}',
@@ -81591,6 +81592,7 @@ export const vi = {
       aiSummaryLabel: 'Tóm tắt AI',
       acknowledge: 'Xác nhận',
       acknowledgeAriaLabel: 'Xác nhận cảnh báo {metric} ngày {date}',
+      acknowledgedAnnouncement: 'Đã xác nhận cảnh báo {metric} ngày {date}.',
       acknowledging: 'Đang xác nhận...',
       acknowledgedBadge: 'Đã xác nhận',
       acknowledgedAt: 'Đã xác nhận lúc {at}',
@@ -81599,6 +81601,7 @@ export const vi = {
       emptyHint: 'Các biến động bất thường hàng ngày sẽ tự động xuất hiện tại đây.',
       emptyCaughtUp: 'Tất cả cảnh báo bất thường đã được xác nhận.',
       ackErrorPrefix: 'Không thể xác nhận cảnh báo:',
+      dismissError: 'Đóng thông báo lỗi',
     },
     series: {
       title: 'Chuỗi chỉ số hàng ngày',

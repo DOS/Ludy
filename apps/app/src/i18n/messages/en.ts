@@ -81525,6 +81525,7 @@ export const en = {
       marketingSpend: 'Ad spend',
       marketingRoas: 'Blended ROAS: {roas}x',
       marketingNoRoas: 'No ROAS yet (spend = 0)',
+      marketingRoasFinanceOff: 'ROAS unavailable (Finance app not enabled)',
       marketingRoasUnavailable: 'ROAS unavailable for this range',
       crmDeals: 'CRM deals (Open / Won)',
       crmAmountsHint: 'Pipeline: {pipeline} · Won: {won}',
@@ -81558,6 +81559,7 @@ export const en = {
       aiSummaryLabel: 'AI summary',
       acknowledge: 'Acknowledge',
       acknowledgeAriaLabel: 'Acknowledge {metric} alert for {date}',
+      acknowledgedAnnouncement: 'Acknowledged {metric} alert for {date}.',
       acknowledging: 'Acknowledging...',
       acknowledgedBadge: 'Acknowledged',
       acknowledgedAt: 'Acknowledged {at}',
@@ -81566,6 +81568,7 @@ export const en = {
       emptyHint: 'Unusual daily swings will appear here automatically once detected.',
       emptyCaughtUp: 'All anomaly alerts have been acknowledged.',
       ackErrorPrefix: 'Could not acknowledge alert:',
+      dismissError: 'Dismiss error',
     },
     series: {
       title: 'Daily metric series',
