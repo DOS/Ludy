@@ -65908,8 +65908,11 @@ export const vi = {
         reverse: 'Đảo bút toán',
       },
       journal_voucher: {
-                prepare: 'Chuẩn bị đề xuất phiếu kế toán',
+        prepare: 'Chuẩn bị đề xuất phiếu kế toán',
         record: 'Ghi sổ phiếu kế toán',
+      },
+      pos_preview: {
+        proposal_context: 'Đọc ngữ cảnh lập đề xuất phiếu nháp từ bản xem trước POS (chỉ phạm vi toàn tổ chức)',
       },
       ledger: {
         account: 'Xem sổ chi tiết tài khoản',

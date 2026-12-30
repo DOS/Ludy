@@ -65875,8 +65875,11 @@ export const en = {
         reverse: 'Reverse a journal entry',
       },
       journal_voucher: {
-                prepare: 'Prepare a general journal voucher proposal',
+        prepare: 'Prepare a general journal voucher proposal',
         record: 'Post a general journal voucher',
+      },
+      pos_preview: {
+        proposal_context: 'Read context for drafting a POS preview voucher proposal (whole-org scope only)',
       },
       ledger: {
         account: 'Read an account ledger',

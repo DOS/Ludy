@@ -137,7 +137,7 @@ describe('pos-sync kernel orchestration', () => {
     const fetchImpl = async (url: string) => {
       if (url.includes('/com/shop.json')) {
         return new Response(
-          JSON.stringify({ shop: { id: 'shop-123', myharavan_domain: 'shop-123.myharavan.com' } }),
+          JSON.stringify({ shop: { id: 123, myharavan_domain: 'shop-123.myharavan.com' } }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }

@@ -256,7 +256,7 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
         ).rows[0]!.id;
         const entryId = (
           await c.query<{ id: string }>(
-            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id, posted_by)
+            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id, created_by)
              VALUES ($1, $2, $3, $4, 'finance.journal_voucher', $5, $6) RETURNING id`,
             [orgA.orgId, prepCtx.legalEntityId, built.date, built.description, voucherId, orgA.owner],
           )
@@ -278,7 +278,7 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
         await c.query('BEGIN');
         const revId = (
           await c.query<{ id: string }>(
-            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id, reverses_entry_id, posted_by)
+            `INSERT INTO ludy_finance.journal_entry (org_id, legal_entity_id, entry_date, description, source_type, source_id, reverses_entry_id, created_by)
              VALUES ($1, $2, $3, 'Reversal', 'finance.journal_reversal', $4, $5, $6) RETURNING id`,
             [orgA.orgId, prepCtx.legalEntityId, built.date, randomUUID(), entryId, orgA.owner],
           )

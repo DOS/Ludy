@@ -6,9 +6,9 @@
 //   for R3 human approval via finance.journal_voucher.record.
 // - Deduplicates by (orgId, connectionId, periodYm) via tag [POS-PREVIEW:<connectionId>:<YYYY-MM>] so re-syncing
 //   a month never double-books revenue and two shops with identical totals never collide.
-// - Reserves the tag via an AsyncLocalStorage single-use grant bound to the exact canonical voucher payload
-//   (orgId, userId, legalEntityId, date, description, and lines digest) and enforces idempotency with pg_advisory_xact_lock.
-import { AsyncLocalStorage } from 'node:async_hooks';
+// - Reserves the tag via a single-use exact-payload-keyed capability set (same pattern as
+//   tax-audit-dossier.ts, avoiding AsyncLocalStorage.run() so job-egress static analysis stays clean)
+//   and enforces idempotency with pg_advisory_xact_lock.
 import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
@@ -89,7 +89,37 @@ interface PosPreviewProposalGrantState {
   consumed: boolean;
 }
 
-const posPreviewGrantStore = new AsyncLocalStorage<PosPreviewProposalGrantState>();
+// Keyed by the FULL canonical payload tuple (orgId, userId, shopKey, periodYm, legalEntityId, date,
+// description, linesDigest) inside a per-key Set so concurrent overlapping calls cannot clobber each
+// other or steal a grant for modified lines, while avoiding AsyncLocalStorage.run() (job-egress rule).
+const posPreviewGrants = new Map<string, Set<PosPreviewProposalGrantState>>();
+
+function posPreviewGrantKey(
+  orgId: string,
+  userId: string,
+  shopKey: string,
+  periodYm: string,
+  legalEntityId: string,
+  date: string,
+  description: string,
+  linesDigest: string,
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        orgId.toLowerCase(),
+        userId.toLowerCase(),
+        shopKey.toLowerCase(),
+        periodYm,
+        legalEntityId.toLowerCase(),
+        date,
+        description.trim(),
+        linesDigest,
+      ]),
+      'utf8',
+    )
+    .digest('hex');
+}
 
 function canonicalLinesDigest(lines: readonly JournalVoucherLineRequest[]): string {
   const normalized = lines.map((l) => ({
@@ -137,6 +167,7 @@ export async function withPosPreviewProposalAuth<T>(
 ): Promise<T> {
   // Validate shopKey and periodYm upfront.
   posPreviewTag(grant.shopKey, grant.periodYm);
+  const linesDigest = canonicalLinesDigest(grant.lines);
   const state: PosPreviewProposalGrantState = {
     orgId: grant.orgId.toLowerCase(),
     userId: grant.userId.toLowerCase(),
@@ -145,10 +176,31 @@ export async function withPosPreviewProposalAuth<T>(
     legalEntityId: grant.legalEntityId.toLowerCase(),
     date: grant.date,
     description: grant.description.trim(),
-    linesDigest: canonicalLinesDigest(grant.lines),
+    linesDigest,
     consumed: false,
   };
-  return posPreviewGrantStore.run(state, fn);
+  const key = posPreviewGrantKey(
+    state.orgId,
+    state.userId,
+    state.shopKey,
+    state.periodYm,
+    state.legalEntityId,
+    state.date,
+    state.description,
+    linesDigest,
+  );
+  let set = posPreviewGrants.get(key);
+  if (!set) {
+    set = new Set();
+    posPreviewGrants.set(key, set);
+  }
+  set.add(state);
+  try {
+    return await fn();
+  } finally {
+    set.delete(state);
+    if (set.size === 0) posPreviewGrants.delete(key);
+  }
 }
 
 export function consumePosPreviewProposalGrant(
@@ -166,23 +218,27 @@ export function consumePosPreviewProposalGrant(
   if (ctx.actor.type !== 'user') {
     throw posPreviewTagReserved();
   }
-  const state = posPreviewGrantStore.getStore();
-  if (!state || state.consumed) {
+  const key = posPreviewGrantKey(
+    ctx.orgId,
+    ctx.actor.userId,
+    parsed.shopKey,
+    parsed.periodYm,
+    resolvedLegalEntityId,
+    request.date,
+    request.description,
+    canonicalLinesDigest(request.lines),
+  );
+  const set = posPreviewGrants.get(key);
+  if (!set) {
     throw posPreviewTagReserved();
   }
-  if (
-    state.orgId !== ctx.orgId.toLowerCase() ||
-    state.userId !== ctx.actor.userId.toLowerCase() ||
-    state.shopKey !== parsed.shopKey ||
-    state.periodYm !== parsed.periodYm ||
-    state.legalEntityId !== resolvedLegalEntityId.toLowerCase() ||
-    state.date !== request.date ||
-    state.description !== request.description.trim() ||
-    state.linesDigest !== canonicalLinesDigest(request.lines)
-  ) {
-    throw posPreviewTagReserved();
+  for (const state of set) {
+    if (!state.consumed) {
+      state.consumed = true;
+      return;
+    }
   }
-  state.consumed = true;
+  throw posPreviewTagReserved();
 }
 
 export interface PosDraftAccounts {
