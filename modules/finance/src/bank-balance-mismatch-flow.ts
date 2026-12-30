@@ -137,7 +137,7 @@ export const financeFlowBankBalanceMismatchCandidatesCommand = defineCommand({
         .filter((check) => !check.matched)
         .map((check) => {
           const absDiff = new Decimal(check.difference).abs();
-          const driftBucket = bankBalanceDriftBucket(absDiff.toFixed());
+          const driftBucket = bankBalanceDriftBucket(check.difference);
           return { check, absDiff, driftBucket };
         })
         .sort((a, b) => {

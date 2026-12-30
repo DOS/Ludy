@@ -10395,6 +10395,7 @@ export const flowAiPreflight = defineCommand({
     const configSourceText =
       !hydrated.confidential &&
       !autoDraftBlocked &&
+      triggerEvent !== 'finance.bank.balance_mismatch' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, snapshot, taintedStepIds, 4000).value

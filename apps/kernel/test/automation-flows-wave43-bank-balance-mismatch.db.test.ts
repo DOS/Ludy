@@ -513,5 +513,33 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
       expect(preflight.request.facts?.['bankMismatch.driftBucket']).toBe('between_1m_10m');
       expect(preflight.request.fallbackText).toContain('Không tự động điều chỉnh sổ');
     }
+
+    // 7. Cross-org and cross-entity isolation: explicit negative checks.
+    await expect(
+      worker.execute<FlowBankBalanceMismatchCandidate[]>(
+        'finance.flow.bank_balance_mismatch_candidates',
+        { legalEntityId: entityB1, limit: 10 },
+        { orgId: orgA, actor: asSystem },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
+
+    const crossEntityDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.bank.balance_mismatch',
+        rawPayload: {
+          legalEntityId: entityA2,
+          accountCode: '1121',
+          statementDate: todayIso,
+          driftBucket: 'between_10m_100m',
+        },
+        idempotencyKey: `cross-entity:${randomUUID()}`,
+        deferAiSteps: false,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(crossEntityDispatch.status).toBe('blocked');
   });
 });
