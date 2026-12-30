@@ -1105,7 +1105,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     };
 
     const all = await walk(peer.id, 50);
-    expect(all.map((name) => name.replace(/-[12]$/, ''))).toEqual(['newest', 'same', 'same', 'answered', 'half', 'half', 'oldest']);
+    expect(all.map((name) => name.replace(/-[12]$/, ''))).toEqual(['newest', 'same', 'same', 'answered', 'half', 'oldest']);
+    expect(all).toContain('half-1');
     expect(new Set(all).size).toBe(all.length);
     for (const limit of [1, 2, 3]) expect(await walk(peer.id, limit), `${limit} a page`).toEqual(all);
 
@@ -1121,6 +1122,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await walk(peer.id, 2)).toEqual(all.filter((name) => name !== 'answered' && name !== 'newest'));
     await move('newest', 'inbox');
     await move('deleted', 'inbox');
+    await move('half', 'inbox');
+    expect(await walk(peer.id, 50)).toContain('half-2');
     expect((await walk(peer.id, 2)).slice(0, 2)).toEqual(['newest', 'deleted']);
   });
 

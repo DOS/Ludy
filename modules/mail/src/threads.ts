@@ -1287,6 +1287,24 @@ const threadsInSpamOrTrash = (orgId: string, mailboxId: string): RawBuilder<unkn
     )
 )`;
 
+/**
+ * For a query that names ludy_mail.message "m": this email alone was put in Spam or Trash while its conversation stays
+ * elsewhere. mail.thread.move changes the placement only, not m.folder_id, so a restored email needs the placement too.
+ */
+const emailInSpamOrTrash = sql<boolean>`EXISTS (
+  SELECT 1
+  FROM ludy_mail.thread_folder own
+  JOIN ludy_mail.folder own_folder
+    ON own_folder.org_id = own.org_id
+   AND own_folder.mailbox_id = own.mailbox_id
+   AND own_folder.id = own.folder_id
+  WHERE own.org_id = m.org_id
+    AND own.mailbox_id = m.mailbox_id
+    AND own.thread_id = m.thread_id
+    AND own.folder_id = m.folder_id
+    AND own_folder.kind IN ('spam', 'trash')
+)`;
+
 /** The date the finder shows on a file, in milliseconds as the cursor holds it. */
 const attachmentListedAt = sql<Date>`pg_catalog.date_trunc('milliseconds', COALESCE(m.sent_at, a.created_at))`;
 
@@ -1331,7 +1349,8 @@ export const mailAttachmentList = defineQuery({
           eb('m.draft_author_user_id', '=', userId),
         ]),
       )
-      .where(sql<boolean>`m.thread_id NOT IN ${threadsInSpamOrTrash(ctx.orgId, input.mailboxId)}`);
+      .where(sql<boolean>`m.thread_id NOT IN ${threadsInSpamOrTrash(ctx.orgId, input.mailboxId)}`)
+      .where(sql<boolean>`NOT ${emailInSpamOrTrash}`);
 
     if (input.cursor) {
       query = query.where(
