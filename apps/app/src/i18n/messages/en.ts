@@ -65069,6 +65069,7 @@ export const en = {
         prepare_payment_reminder: 'Prepare an overdue payment reminder proposal from an automation flow',
         prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
         recurring_candidates: 'Find due recurring fixed-expense templates without active drafts for an automation flow',
+        tax_deadline_candidates: 'Find approaching or overdue tax deadlines eligible for an automation flow sweep',
       },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       customs: {

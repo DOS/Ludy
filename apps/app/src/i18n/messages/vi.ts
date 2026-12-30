@@ -65102,6 +65102,7 @@ export const vi = {
         prepare_payment_reminder: 'Chuẩn bị đề xuất nhắc thanh toán quá hạn từ quy trình tự động',
         prepare_voucher: 'Chuẩn bị đề xuất phiếu thu hoặc phiếu chi từ quy trình tự động',
         recurring_candidates: 'Tìm mẫu chi phí định kỳ đến hạn chưa có chứng từ nháp cho quy trình tự động',
+        tax_deadline_candidates: 'Tìm nghĩa vụ thuế sắp đến hạn hoặc quá hạn đủ điều kiện quét cho quy trình tự động',
       },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       customs: {

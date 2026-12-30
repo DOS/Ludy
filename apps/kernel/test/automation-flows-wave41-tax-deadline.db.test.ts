@@ -325,7 +325,7 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
       createdBy: ownerB,
     });
 
-    // Dry-run matches scheduler: surfaces the open FCT item with non-zero fctOpenCount.
+    // Dry-run matches scheduler: surfaces the open draft FCT item with attentionCount and fctOpenCount.
     const activeDryRun = await app.query<FlowDryRunResult>(
       'kernel.flow.dry_run',
       { triggerType: 'schedule', triggerEvent: 'finance.tax_deadline.approaching', legalEntityId: entityA1, limit: 10 },
@@ -335,6 +335,17 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
     expect(activeDryRun.samples[0]?.summary.hasData).toBe(true);
     expect(activeDryRun.samples[0]?.summary.obligation).toBe('fct_withholding');
     expect(activeDryRun.samples[0]?.summary.fctOpenCount).toBe(1);
+    expect(activeDryRun.samples[0]?.summary.readiness).toBe('attention');
+    expect(activeDryRun.samples[0]?.summary.attentionCount).toBe(1);
+
+    // Command accepts >500 excludeRunKeys without validation failure (matches scheduler LIMIT 2000).
+    const manyExcluded = Array.from({ length: 600 }, (_, i) => `00000000000000000000000000000000:vat:2025-${String((i % 12) + 1).padStart(2, '0')}:20250120:d14`);
+    const filteredCandidates = await worker.execute<unknown[]>(
+      'finance.flow.tax_deadline_candidates',
+      { legalEntityId: entityA1, horizonDays: 14, limit: 10, excludeRunKeys: manyExcluded },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(Array.isArray(filteredCandidates)).toBe(true);
 
     const sweep1 = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',

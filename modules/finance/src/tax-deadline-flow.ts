@@ -136,12 +136,12 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
   name: 'finance.flow.tax_deadline_candidates',
   input: z.strictObject({
     legalEntityId: zId.nullable().optional(),
-    legalEntityIds: z.array(zId).max(50).optional(),
+    legalEntityIds: z.array(zId).max(500).optional(),
     asOfDate: z.string().regex(DATE_ISO_RE).optional(),
     horizonDays: z.number().int().min(1).max(14).default(14),
     limit: z.number().int().min(1).max(50).default(25),
     includeNoData: z.boolean().default(false),
-    excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
+    excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
     filterObligation: z.string().max(40).nullable().optional(),
     filterPeriod: z.string().max(32).nullable().optional(),
     filterDueDate: z.string().regex(DATE_ISO_RE).nullable().optional(),
@@ -325,6 +325,9 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
           if (input.filterDueDate && item.dueDate !== input.filterDueDate) continue;
         }
         if (item.daysLeft > input.horizonDays) continue;
+        // Bound scheduled overdue emissions to 89 days past due so they stay strictly inside
+        // automation_flow_run's 90-day retention window and never re-fire after pruning.
+        if (!hasFilter && item.daysLeft < -89) continue;
         const bucket = taxDeadlineBucket(item.daysLeft);
         if (!bucket) continue;
 

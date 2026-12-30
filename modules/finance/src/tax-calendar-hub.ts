@@ -446,7 +446,7 @@ export async function financeTaxCalendarHub(
  * estimatedAmountVnd so flow triggers remain amount-free and PII-free.
  */
 export async function loadOpenVatReadinessSupplements(
-  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  ctx: QueryContext,
   input: {
     legalEntityId: string;
     entityKind: string;

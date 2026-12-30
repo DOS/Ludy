@@ -8218,9 +8218,10 @@ async function loadDryRunSamples(
             .orderBy('id', 'desc')
             .limit(500)
             .execute(),
-          sql<{ period: string; event_date: string }>`
+          sql<{ period: string; status: string; event_date: string }>`
             SELECT
               a.period,
+              a.status,
               COALESCE(
                 (
                   SELECT pg_catalog.to_char(
@@ -8265,16 +8266,32 @@ async function loadDryRunSamples(
           if (!prev || sub > prev) receiptLatestByKey.set(rk, sub);
         }
 
-        const openItems: Array<{ obligation: string; period: string; dueDate: string; daysLeft: number }> = [];
+        const openItems: Array<{
+          obligation: string;
+          period: string;
+          dueDate: string;
+          daysLeft: number;
+          blockerCount: number;
+          attentionCount: number;
+          readiness: string;
+        }> = [];
         for (const d of dues) {
           if (doneSet.has(`${d.obligation}:${d.period}`)) continue;
           const rk = returnKindOf(d.obligation, ent.kind);
           if (rk && receiptLatestByKey.has(`${rk}:${d.period}`)) continue;
           const daysLeft = Math.round((Date.parse(`${d.dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
-          openItems.push({ obligation: d.obligation, period: d.period, dueDate: d.dueDate, daysLeft });
+          const readiness = daysLeft < 0 || daysLeft <= 7 ? 'attention' : 'ready';
+          openItems.push({
+            obligation: d.obligation,
+            period: d.period,
+            dueDate: d.dueDate,
+            daysLeft,
+            blockerCount: 0,
+            attentionCount: 0,
+            readiness,
+          });
         }
-        const fctSeen = new Set<string>();
-        let fctOpenCount = 0;
+        const fctGroups = new Map<string, { period: string; dueDate: string; draftCount: number }>();
         for (const f of fctRows) {
           const dueDate = onOrAfterWorkingDay(addCalendarDays(f.event_date, 10));
           if (dueDate < overdueFloor || dueDate > toDate90) continue;
@@ -8282,22 +8299,49 @@ async function loadDryRunSamples(
           const monthSub = receiptLatestByKey.get(`fct_01_ntnn:${f.event_date.slice(0, 7)}`);
           if ((directSub && directSub >= f.event_date) || (monthSub && monthSub >= f.event_date)) continue;
           const gk = `${f.period}:${dueDate}`;
-          if (fctSeen.has(gk)) continue;
-          fctSeen.add(gk);
-          fctOpenCount += 1;
-          const daysLeft = Math.round((Date.parse(`${dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
-          openItems.push({ obligation: 'fct_withholding', period: f.period, dueDate, daysLeft });
+          const existing = fctGroups.get(gk);
+          if (!existing) {
+            fctGroups.set(gk, {
+              period: f.period,
+              dueDate,
+              draftCount: f.status === 'draft' ? 1 : 0,
+            });
+          } else if (f.status === 'draft') {
+            existing.draftCount += 1;
+          }
+        }
+        const fctOpenCount = fctGroups.size;
+        for (const g of fctGroups.values()) {
+          const daysLeft = Math.round((Date.parse(`${g.dueDate}T00:00:00Z`) - todayMs) / 86_400_000);
+          const isOverdue = daysLeft < 0;
+          const blockerCount = isOverdue && g.draftCount > 0 ? g.draftCount : 0;
+          const attentionCount = !isOverdue && g.draftCount > 0 ? g.draftCount : 0;
+          const readiness =
+            blockerCount > 0
+              ? 'blocked'
+              : attentionCount > 0 || isOverdue || daysLeft <= 7
+                ? 'attention'
+                : 'ready';
+          openItems.push({
+            obligation: 'fct_withholding',
+            period: g.period,
+            dueDate: g.dueDate,
+            daysLeft,
+            blockerCount,
+            attentionCount,
+            readiness,
+          });
         }
         openItems.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.obligation.localeCompare(b.obligation));
         const overdueCount = openItems.filter((i) => i.daysLeft < 0).length;
         const dueSoon7dCount = openItems.filter((i) => i.daysLeft >= 0 && i.daysLeft <= 7).length;
+        const blockedCount = openItems.filter((i) => i.readiness === 'blocked').length;
 
         for (const item of openItems) {
           if (out.length >= limit) return out;
           if (item.daysLeft > horizonDays) continue;
           const bucket = taxDeadlineBucket(item.daysLeft);
           if (!bucket) continue;
-          const readiness = item.daysLeft < 0 || item.daysLeft <= 7 ? 'attention' : 'ready';
           const bucketLabel = formatTaxDeadlineBucketLabel(bucket, item.daysLeft, 'vi');
           out.push({
             recordId: ent.id,
@@ -8311,14 +8355,14 @@ async function loadDryRunSamples(
               'taxDeadline.bucket': bucket,
               'taxDeadline.bucketLabel': bucketLabel,
               'taxDeadline.overdue': item.daysLeft < 0,
-              'taxDeadline.readiness': readiness,
-              'taxDeadline.readinessLabel': flowTaxDeadlineReadinessLabel(readiness, 'vi'),
-              'taxDeadline.blockerCount': 0,
-              'taxDeadline.attentionCount': 0,
+              'taxDeadline.readiness': item.readiness,
+              'taxDeadline.readinessLabel': flowTaxDeadlineReadinessLabel(item.readiness, 'vi'),
+              'taxDeadline.blockerCount': item.blockerCount,
+              'taxDeadline.attentionCount': item.attentionCount,
               'taxDeadline.hasData': true,
               'taxDeadline.overdueCount': overdueCount,
               'taxDeadline.dueSoon7dCount': dueSoon7dCount,
-              'taxDeadline.blockedCount': 0,
+              'taxDeadline.blockedCount': blockedCount,
               'taxDeadline.fctOpenCount': fctOpenCount,
             },
             summary: {
@@ -8331,9 +8375,12 @@ async function loadDryRunSamples(
               daysLeft: item.daysLeft,
               bucket,
               bucketLabel,
-              readiness,
+              readiness: item.readiness,
+              blockerCount: item.blockerCount,
+              attentionCount: item.attentionCount,
               overdueCount,
               dueSoon7dCount,
+              blockedCount,
               fctOpenCount,
             },
           });
@@ -9972,7 +10019,7 @@ export const flowScheduleCandidates = defineCommand({
           targetEntityIds = [flow.legal_entity_id];
         } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
           if (actorCtx.legalEntityIds.length === 0) break;
-          targetEntityIds = [...actorCtx.legalEntityIds];
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
         }
         const horizonDays =
           typeof cfg.horizonDays === 'number' && Number.isFinite(cfg.horizonDays)
@@ -9985,7 +10032,7 @@ export const flowScheduleCandidates = defineCommand({
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
-            AND r.started_at >= pg_catalog.now() - interval '120 days'
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
           ORDER BY r.started_at DESC
           LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
