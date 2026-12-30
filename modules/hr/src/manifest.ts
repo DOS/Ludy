@@ -385,6 +385,7 @@ export const hrManifest = defineModule({
           'template_key',
           'owner_role',
           'assigned_user_id',
+          'anchor_date',
           'due_on',
           'status',
           'is_sensitive',
