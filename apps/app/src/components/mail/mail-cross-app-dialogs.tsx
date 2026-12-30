@@ -588,6 +588,11 @@ export function MailCreateTaskDialog({
             onAssigneeChange={setAssigneePositionId}
             onDueChange={setDueOn}
           />
+          {chartQuery.error && (
+            <Alert variant="destructive" data-testid="mail-create-task-assignee-error">
+              <AlertDescription>{errorMessage(chartQuery.error)}</AlertDescription>
+            </Alert>
+          )}
 
           {projectsEnabled && (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
