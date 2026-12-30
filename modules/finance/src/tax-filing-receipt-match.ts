@@ -38,6 +38,7 @@ import {
 } from './domain/tax-filing-receipt.ts';
 import { provisionalCitPaymentCutoff, sumProvisionalCitPayments3334 } from './domain/tax-risk-audit.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { latestRevision } from './source-entry.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MAX_ETAX_PREVIEW_CHARS = 128_000;
@@ -58,7 +59,11 @@ function foldAsciiLines(input: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/gi, 'd')
-    .toLowerCase();
+    .toLowerCase()
+    .split(/\r?\n/)
+    .slice(0, 5_000)
+    .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim().slice(0, 2_000))
+    .join('\n');
 }
 
 function decodeNumericXmlEntities(input: string): string {
@@ -187,33 +192,99 @@ function canonicalTaxCode(raw: string | null | undefined): string | null {
 }
 
 /**
- * Extracts ALL occurrences of the given tag names from comment-stripped XML (supports CDATA and numeric entities).
+ * Extracts ALL occurrences of the given tag names from comment-stripped XML using a single
+ * linear forward indexOf scanner (zero regex backtracking, supports CDATA and numeric entities).
  */
 function extractAllXmlTagValues(commentFreeXml: string, tagNames: readonly string[]): string[] {
+  const wanted = new Set(tagNames.map((t) => t.toLowerCase()));
   const results: string[] = [];
-  for (const tag of tagNames) {
-    const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const cdataRe = new RegExp(
-      `<(?:[A-Za-z0-9_]+:)?${escaped}(?:\\s[^>]*)?>\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*</(?:[A-Za-z0-9_]+:)?${escaped}>`,
-      'gi',
-    );
-    let m: RegExpExecArray | null;
-    while ((m = cdataRe.exec(commentFreeXml)) !== null) {
-      const val = m[1]?.trim();
-      if (val) results.push(val.slice(0, 500));
-      if (results.length >= 40) return results;
+  const len = commentFreeXml.length;
+  let pos = 0;
+
+  while (pos < len && results.length < 40) {
+    const lt = commentFreeXml.indexOf('<', pos);
+    if (lt === -1) break;
+
+    const next = commentFreeXml[lt + 1];
+    if (next === '/' || next === '?' || next === '!') {
+      const gtSkip = commentFreeXml.indexOf('>', lt + 1);
+      if (gtSkip === -1) break;
+      pos = gtSkip + 1;
+      continue;
     }
 
-    const textRe = new RegExp(
-      `<(?:[A-Za-z0-9_]+:)?${escaped}(?:\\s[^>]*)?>([^<]+)</(?:[A-Za-z0-9_]+:)?${escaped}>`,
-      'gi',
-    );
-    while ((m = textRe.exec(commentFreeXml)) !== null) {
-      const val = m[1]?.trim();
-      if (val) results.push(decodeNumericXmlEntities(val).slice(0, 500));
-      if (results.length >= 40) return results;
+    // Parse opening tag name and find closing '>' in one forward scan.
+    let nameEnd = lt + 1;
+    while (nameEnd < len) {
+      const ch = commentFreeXml[nameEnd] ?? '';
+      if (
+        (ch >= 'A' && ch <= 'Z') ||
+        (ch >= 'a' && ch <= 'z') ||
+        (ch >= '0' && ch <= '9') ||
+        ch === '_' ||
+        ch === ':' ||
+        ch === '.' ||
+        ch === '-'
+      ) {
+        nameEnd += 1;
+      } else {
+        break;
+      }
     }
+    if (nameEnd === lt + 1) {
+      pos = lt + 1;
+      continue;
+    }
+    const rawName = commentFreeXml.slice(lt + 1, nameEnd);
+    const colon = rawName.indexOf(':');
+    const localName = (colon >= 0 ? rawName.slice(colon + 1) : rawName).toLowerCase();
+
+    // Advance to '>' of opening tag (respecting quotes).
+    let gt = -1;
+    let quote: string | null = null;
+    for (let i = nameEnd; i < len; i += 1) {
+      const ch = commentFreeXml[i];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '>') {
+        gt = i;
+        break;
+      } else if (ch === '<') {
+        // Malformed unclosed opening tag: restart scan at this '<' instead of rescanning quadratically.
+        pos = i;
+        gt = -2;
+        break;
+      }
+    }
+    if (gt === -2) continue;
+    if (gt === -1) break;
+
+    const selfClosing = commentFreeXml.slice(nameEnd, gt).trimEnd().endsWith('/');
+    pos = gt + 1;
+    if (selfClosing || !wanted.has(localName)) continue;
+
+    // Collect text/CDATA content until the next '<' (or closing tag for CDATA).
+    const bodyStart = pos;
+    let wsPos = bodyStart;
+    while (wsPos < len && /\s/.test(commentFreeXml[wsPos] ?? '')) wsPos += 1;
+    if (commentFreeXml.startsWith('<![CDATA[', wsPos)) {
+      const cdataEnd = commentFreeXml.indexOf(']]>', wsPos + 9);
+      if (cdataEnd === -1) break;
+      const val = commentFreeXml.slice(wsPos + 9, cdataEnd).trim();
+      if (val) results.push(val.slice(0, 500));
+      pos = cdataEnd + 3;
+      continue;
+    }
+
+    const nextLt = commentFreeXml.indexOf('<', bodyStart);
+    if (nextLt === -1) break;
+    const text = commentFreeXml.slice(bodyStart, nextLt).trim();
+    if (text) results.push(decodeNumericXmlEntities(text).slice(0, 500));
+    pos = nextLt;
   }
+
   return results;
 }
 
@@ -393,7 +464,7 @@ export function parseEtaxNoticeTextOrXml(
     ? extractFirstXmlTag(commentFree, ['soTBao', 'maGiaoDich', 'soThongBao', 'soChungTu'])
     : null;
   const textReceiptMatch =
-    /(?:so\s*(?:thong\s*bao|tb|giao\s*dich)|ma\s*giao\s*dich)\s*[:#-]?\s*([A-Za-z0-9./_-]{4,64})/i.exec(
+    /(?:so (?:thong bao|tb|giao dich)|ma giao dich)[\s:#-]{0,8}([A-Za-z0-9./_-]{4,64})/i.exec(
       foldedLines,
     );
   const receiptNumber = normalizeNoticeNumber(
@@ -404,7 +475,7 @@ export function parseEtaxNoticeTextOrXml(
     ? extractFirstXmlTag(commentFree, ['ngayTBao', 'ngayTiepNhan', 'ngayChapNhan', 'ngayGui'])
     : null;
   const textDateMatch =
-    /(?:ngay\s*(?:thong\s*bao|tiep\s*nhan|chap\s*nhan|gui))\s*[:#-]?\s*([0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{2,4})/i.exec(
+    /(?:ngay (?:thong bao|tiep nhan|chap nhan|gui))[\s:#-]{0,8}([0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{2,4})/i.exec(
       foldedLines,
     );
   const parsedDate = parseGntDate(rawDate ?? textDateMatch?.[1] ?? '');
@@ -412,11 +483,11 @@ export function parseEtaxNoticeTextOrXml(
 
   const rawTaxCode = looksLikeXml ? extractFirstXmlTag(commentFree, ['mst', 'maSoThue', 'mstNNT']) : null;
   const textTaxCodeMatch =
-    /(?:ma\s*so\s*thue|\bmst\b)\s*[:#-]?\s*(\d{12}|\d{10}(?:-?\d{3})?)(?!\d)/i.exec(foldedLines);
+    /(?:ma so thue|\bmst\b)[\s:#-]{0,8}(\d{12}|\d{10}(?:-?\d{3})?)(?!\d)/i.exec(foldedLines);
   const taxpayerTaxCode = normalizeTaxCode(rawTaxCode ?? textTaxCodeMatch?.[1]);
 
   const rawPeriod = looksLikeXml ? extractFirstXmlTag(commentFree, ['kyKKhai', 'kyThue', 'kyTinhThue']) : null;
-  const textPeriodMatch = /(?:ky\s*(?:ke\s*khai|tinh\s*thue|thue))\s*[:#-]?\s*([^\n|;]{2,40})/i.exec(foldedLines);
+  const textPeriodMatch = /(?:ky (?:ke khai|tinh thue|thue))[\s:#-]{0,8}([^\n|;]{2,40})/i.exec(foldedLines);
   const taxPeriod = normalizeGntTaxPeriod(rawPeriod ?? textPeriodMatch?.[1] ?? '');
 
   const rawForm = looksLikeXml ? extractFirstXmlTag(commentFree, ['tenTKhai', 'maTKhai']) : null;
@@ -441,6 +512,29 @@ export interface ExistingReceiptSummary {
   returnKind: TaxFilingReturnKind;
 }
 
+// Household 01/CNKD payments use domestic VAT subcode 1701 (mapped to vat_01_gtgt in GNT table)
+// or household business PIT subcode 1003.
+const HOUSEHOLD_CNKD_COMPATIBLE_SUBCODES = new Set(['1701', '1003']);
+
+function isReturnKindCompatible(
+  expected: TaxFilingReturnKind,
+  parsed: TaxFilingReturnKind | null,
+  subcode: string | null,
+): boolean {
+  if (parsed === expected) return true;
+  if (expected === 'vat_01_cnkd') {
+    if (parsed === 'vat_01_gtgt' && subcode === '1701') return true;
+    if (subcode !== null && HOUSEHOLD_CNKD_COMPATIBLE_SUBCODES.has(subcode)) return true;
+  }
+  return false;
+}
+
+export interface ParsedCandidate {
+  notice: EtaxNoticeClassification;
+  gnt: GntReceiptParseResult;
+  receiptNumber: string | null;
+}
+
 export interface EvaluateEtaxReceiptMatchInput {
   legalEntityId: string;
   expectedTaxCode: string | null;
@@ -452,13 +546,10 @@ export interface EvaluateEtaxReceiptMatchInput {
   filename?: string | undefined;
   format?: 'auto' | 'xml' | 'text' | undefined;
   existingReceipts: readonly ExistingReceiptSummary[];
+  preParsed?: ParsedCandidate | undefined;
 }
 
-function parseCandidate(input: Pick<EvaluateEtaxReceiptMatchInput, 'rawText' | 'subject' | 'filename' | 'format'>): {
-  notice: EtaxNoticeClassification;
-  gnt: GntReceiptParseResult;
-  receiptNumber: string | null;
-} {
+function parseCandidate(input: Pick<EvaluateEtaxReceiptMatchInput, 'rawText' | 'subject' | 'filename' | 'format'>): ParsedCandidate {
   const boundedText =
     input.rawText.length > MAX_ETAX_PREVIEW_CHARS ? input.rawText.slice(0, MAX_ETAX_PREVIEW_CHARS) : input.rawText;
   const notice = parseEtaxNoticeTextOrXml(boundedText, {
@@ -539,7 +630,7 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     };
   }
 
-  const { notice, gnt, receiptNumber } = parseCandidate(input);
+  const { notice, gnt, receiptNumber } = input.preParsed ?? parseCandidate(input);
 
   if (notice.xxeBlocked) {
     return {
@@ -595,14 +686,19 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
   let taxType: string | null = gnt.taxType;
 
   if (isMultiItemGnt) {
-    const distinctKinds = new Set(gnt.items.map((it) => it.suggestedReturnKind).filter(Boolean));
-    const distinctPeriods = new Set(gnt.items.map((it) => it.taxPeriod).filter(Boolean));
+    // Include null return kinds as distinct keys so 1052 (CIT) + 2862 (business license) is treated as mixed.
+    const distinctKinds = new Set(
+      gnt.items.map((it) => it.suggestedReturnKind ?? `__subcode:${it.subcode}`),
+    );
+    const distinctPeriods = new Set(gnt.items.map((it) => it.taxPeriod ?? '__missing_period'));
     const hasMixedLines = distinctKinds.size > 1 || distinctPeriods.size > 1;
 
     if (hasMixedLines) {
       if (input.expectedReturnKind || input.expectedPeriod) {
         const matchedItems = gnt.items.filter((it) => {
-          const kindOk = !input.expectedReturnKind || it.suggestedReturnKind === input.expectedReturnKind;
+          const kindOk =
+            !input.expectedReturnKind ||
+            isReturnKindCompatible(input.expectedReturnKind, it.suggestedReturnKind, it.subcode);
           const periodOk = !input.expectedPeriod || it.taxPeriod === input.expectedPeriod;
           return kindOk && periodOk;
         });
@@ -685,11 +781,11 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     else periodCheck = input.expectedPeriod === parsedPeriod ? 'match' : 'mismatch';
   }
 
-  // Return kind check
+  // Return kind check (household 01/CNKD accepts domestic VAT 1701 and household PIT 1003 GNT subcodes).
   let returnKindCheck: EtaxMatchCheckValue = 'not_applicable';
   if (input.expectedReturnKind) {
-    if (!parsedReturnKind) returnKindCheck = 'missing';
-    else returnKindCheck = input.expectedReturnKind === parsedReturnKind ? 'match' : 'mismatch';
+    if (!parsedReturnKind && !subcode) returnKindCheck = 'missing';
+    else returnKindCheck = isReturnKindCompatible(input.expectedReturnKind, parsedReturnKind, subcode) ? 'match' : 'mismatch';
   }
 
   // Amount check via strict decimal.js (only when currency is VND).
@@ -887,6 +983,7 @@ export const taxFilingReceiptMatchPreview = defineQuery<EtaxReceiptMatchPreviewA
         period: r.period,
         returnKind: r.return_kind,
       })),
+      preParsed,
     });
   },
 });
@@ -976,9 +1073,11 @@ export const financeTaxCitProvisionalPaid = defineQuery({
       .where('l.legal_entity_id', '=', legalEntityId)
       .where(prefixConditionSql(sql.ref('l.account_code'), '3334'))
       .where('l.debit', '>', '0')
+      .where('e.source_type', '<>', 'finance.opening_balance')
       .where('e.entry_date', '>=', yearStart)
       .where('e.entry_date', '<=', paymentCutoff)
       .where('e.reverses_entry_id', 'is', null)
+      .where(sql<boolean>`${latestRevision('e')}`)
       .where(
         sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`,
       )

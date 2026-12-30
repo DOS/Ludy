@@ -249,4 +249,67 @@ describe('eTax email receipt match preview (#13900)', () => {
     expect(nonVnd.parsedCurrency).toBe('USD');
     expect(nonVnd.checks.amount).toBe('mismatch');
   });
+
+  it('matches household 01/CNKD GNT with subcode 1701 + 12-digit MST and detects null-kind mixed GNT lines', () => {
+    const hkdGnt = `<?xml version="1.0" encoding="UTF-8"?>
+      <GiayNopTien>
+        <soChungTu>GNT-HKD-1</soChungTu>
+        <ngayNop>15/10/2026</ngayNop>
+        <mst>079123456789</mst>
+        <kyThue>Q3/2026</kyThue>
+        <tongTien>2500000</tongTien>
+        <CTietNopTien><tieuMuc>1701</tieuMuc><soTien>2500000</soTien></CTietNopTien>
+      </GiayNopTien>`;
+    const hkdMatch = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '079123456789',
+      expectedPeriod: '2026-Q3',
+      expectedReturnKind: 'vat_01_cnkd',
+      expectedAmount: '2500000',
+      rawText: hkdGnt,
+      filename: 'hkd-gnt.xml',
+      existingReceipts: [],
+    });
+    expect(hkdMatch.matchStatus).toBe('matched');
+    expect(hkdMatch.checks.taxCode).toBe('match');
+    expect(hkdMatch.checks.returnKind).toBe('match');
+    expect(hkdMatch.checks.amount).toBe('match');
+
+    // 1052 (CIT) + 2862 (business license fee, suggestedReturnKind: null) MUST be treated as mixed.
+    const citPlusLicense = `<?xml version="1.0" encoding="UTF-8"?>
+      <GiayNopTien>
+        <soChungTu>GNT-MIX-2</soChungTu>
+        <ngayNop>15/01/2026</ngayNop>
+        <mst>0312345678</mst>
+        <tongTien>8000000</tongTien>
+        <CTietNopTien><tieuMuc>1052</tieuMuc><kyThue>2026</kyThue><soTien>6000000</soTien></CTietNopTien>
+        <CTietNopTien><tieuMuc>2862</tieuMuc><kyThue>2026</kyThue><soTien>2000000</soTien></CTietNopTien>
+      </GiayNopTien>`;
+    const mixed = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '0312345678',
+      expectedPeriod: '2026',
+      expectedReturnKind: 'cit_03_tndn',
+      expectedAmount: '6000000',
+      rawText: citPlusLicense,
+      filename: 'mix2.xml',
+      existingReceipts: [],
+    });
+    expect(mixed.parsedAmount).toBe('6000000');
+    expect(mixed.checks.amount).toBe('match');
+  });
+
+  it('handles adversarial whitespace and malformed repeated XML tags in linear time', () => {
+    const start = Date.now();
+    const spacesPayload = `tb01 mst${' '.repeat(120_000)}x`;
+    parseEtaxNoticeTextOrXml(spacesPayload);
+
+    const repeatedOpen = '<maTBao '.repeat(16_000);
+    parseEtaxNoticeTextOrXml(repeatedOpen, { format: 'xml' });
+
+    const repeatedCdata = '<maTBao><![CDATA['.repeat(4_000);
+    parseEtaxNoticeTextOrXml(repeatedCdata, { format: 'xml' });
+
+    expect(Date.now() - start).toBeLessThan(1_000);
+  });
 });

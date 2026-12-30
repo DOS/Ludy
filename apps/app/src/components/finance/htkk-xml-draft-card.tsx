@@ -343,6 +343,13 @@ export function HtkkXmlDraftCard({
   const expectedAmountInvalid = parsedExpectedAmount === null;
   const canGenerate = !disabled && (form === '01/CNKD' ? Boolean(cnkdInput) : Boolean(citQuarter));
 
+  const clearPreview = () => {
+    matchSeqRef.current += 1;
+    setPreview(null);
+    setMatchError(null);
+    setMatching(false);
+  };
+
   const handleGenerate = async () => {
     if (!canGenerate || generating) return;
     const seq = ++genSeqRef.current;
@@ -356,7 +363,12 @@ export function HtkkXmlDraftCard({
               quarter: citQuarter!,
               ...(legalEntityId ? { legalEntityId } : {}),
             });
-      if (seq === genSeqRef.current) setDraft(out);
+      if (seq === genSeqRef.current) {
+        setDraft(out);
+        if (out.status === 'draft' && out.taxPayableAmount !== null && expectedAmount.trim() === '') {
+          setExpectedAmount(out.taxPayableAmount);
+        }
+      }
     } catch (err) {
       if (seq === genSeqRef.current) setGenError(errorMessage(err));
     } finally {
@@ -455,7 +467,10 @@ export function HtkkXmlDraftCard({
                 id={subjectId}
                 className="min-h-11 w-full min-w-0"
                 value={subject}
-                onChange={(e) => setSubject(e.target.value)}
+                onChange={(e) => {
+                  setSubject(e.target.value);
+                  clearPreview();
+                }}
                 data-testid="etax-match-subject-input"
               />
             </div>
@@ -468,7 +483,10 @@ export function HtkkXmlDraftCard({
                 className="min-h-11 w-full min-w-0 font-mono"
                 placeholder="2026-Q4"
                 value={expectedPeriod}
-                onChange={(e) => setExpectedPeriod(e.target.value)}
+                onChange={(e) => {
+                  setExpectedPeriod(e.target.value);
+                  clearPreview();
+                }}
                 data-testid="etax-match-period-input"
               />
             </div>
@@ -484,7 +502,7 @@ export function HtkkXmlDraftCard({
                 value={expectedAmount}
                 onChange={(e) => {
                   setExpectedAmount(e.target.value);
-                  setMatchError(null);
+                  clearPreview();
                 }}
                 data-testid="etax-match-amount-input"
               />
@@ -501,7 +519,10 @@ export function HtkkXmlDraftCard({
               className="min-h-24 w-full min-w-0 font-mono text-xs"
               placeholder={t('etaxMatch.rawTextPlaceholder')}
               value={rawText}
-              onChange={(e) => setRawText(e.target.value)}
+              onChange={(e) => {
+                setRawText(e.target.value);
+                clearPreview();
+              }}
               data-testid="etax-match-rawtext-input"
             />
           </div>

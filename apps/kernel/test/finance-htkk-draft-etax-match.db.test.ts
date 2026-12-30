@@ -288,4 +288,52 @@ suite('finance HTKK draft & eTax match preview DB (#13900)', () => {
     expect(tpSecondary.taxCode).toBeNull();
     expect(tpSecondary.address).toBeNull();
   });
+
+  it('excludes finance.opening_balance 3334 debits from finance.tax.cit_provisional_paid', async () => {
+    const org = await setupOrg('0312345679');
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const openingEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, source_type, source_id, description)
+           VALUES ($1, $2, $3, '2026-01-01', 'finance.opening_balance', $4, 'Số dư đầu kỳ')`,
+          [org.orgId, openingEntryId, org.entity, randomUUID()],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, legal_entity_id, line_no, account_code, debit, credit)
+           VALUES
+             ($1, $2, $3, 1, '3334', 99000000, 0),
+             ($1, $2, $3, 2, '1121', 0, 99000000)`,
+          [org.orgId, openingEntryId, org.entity],
+        );
+
+        const paidEntryId = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, source_type, source_id, description)
+           VALUES ($1, $2, $3, '2027-01-20', 'finance.journal_voucher', $4, 'Tạm nộp thuế TNDN năm 2026')`,
+          [org.orgId, paidEntryId, org.entity, randomUUID()],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, legal_entity_id, line_no, account_code, debit, credit)
+           VALUES
+             ($1, $2, $3, 1, '3334', 45000000, 0),
+             ($1, $2, $3, 2, '1121', 0, 45000000)`,
+          [org.orgId, paidEntryId, org.entity],
+        );
+        await c.query('SET CONSTRAINTS ALL IMMEDIATE');
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const out = await rt.query<{ legalEntityId: string; year: number; paid: string }>(
+      'finance.tax.cit_provisional_paid',
+      { legalEntityId: org.entity, year: 2026 },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+    expect(out.paid).toBe('45000000');
+  });
 });

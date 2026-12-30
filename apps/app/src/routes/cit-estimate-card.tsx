@@ -791,9 +791,7 @@ export function CitEstimateCard({ slug, legalEntityId, ready }: { slug: string; 
               citQuarter={quarter}
               disabled={!data.calendarYear || !data.quarterEnded || !quarter.endsWith('-Q4')}
               defaultPeriod={String(data.year)}
-              defaultExpectedAmount={
-                data.calendarYear && data.quarterEnded && quarter.endsWith('-Q4') && !data.empty ? data.toBook : ''
-              }
+              defaultExpectedAmount=""
             />
           </div>
         )}
