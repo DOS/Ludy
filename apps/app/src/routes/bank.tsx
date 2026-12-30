@@ -1389,7 +1389,29 @@ export function BankPage() {
     directionFilter,
     confidenceFilter,
   ]);
-  const visibleBankLineIds = useMemo(() => visibleBankLines.map((line) => line.id), [visibleBankLines]);
+  const inflowLines = useMemo(
+    () => visibleBankLines.filter((l) => !l.amount.trim().startsWith('-') && !isZeroAmount(l.amount)),
+    [visibleBankLines],
+  );
+  const outflowLines = useMemo(
+    () => visibleBankLines.filter((l) => l.amount.trim().startsWith('-') && !isZeroAmount(l.amount)),
+    [visibleBankLines],
+  );
+  const zeroLines = useMemo(
+    () => visibleBankLines.filter((l) => isZeroAmount(l.amount)),
+    [visibleBankLines],
+  );
+  const showInflows = directionFilter === 'all' || directionFilter === 'inflow';
+  const showOutflows = directionFilter === 'all' || directionFilter === 'outflow';
+  const showZero = directionFilter === 'all';
+  const visibleBankLineIds = useMemo(
+    () => [
+      ...(showInflows ? inflowLines : []),
+      ...(showOutflows ? outflowLines : []),
+      ...(showZero ? zeroLines : []),
+    ].map((line) => line.id),
+    [showInflows, showOutflows, showZero, inflowLines, outflowLines, zeroLines],
+  );
   const bankShortcutEntries = useMemo(
     () =>
       BANK_SHORTCUT_ENTRIES.filter((entry) => canImport || entry.id !== 'preview').map((entry) =>
@@ -1965,31 +1987,8 @@ export function BankPage() {
                       </div>
                     );
                   })()}
-                <DataTable
-                  stacked
-                  numeric={canImport ? [4, 5, 6] : [3, 4, 5]}
-                  head={
-                    canImport
-                      ? ['', t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]
-                      : [t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]
-                  }
-                  foot={
-                    <TableRow>
-                      <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
-                        {t('total')}
-                      </TableCell>
-                      <TableCell data-label={t('columns.moneyIn')} className={NUM}>
-                        {f.money(hasActiveFilters ? statementTotals.inflow : lines.data.moneyIn)}
-                      </TableCell>
-                      <TableCell data-label={t('columns.moneyOut')} className={NUM}>
-                        {f.money(hasActiveFilters ? statementTotals.outflow : lines.data.moneyOut)}
-                      </TableCell>
-                      <TableCell />
-                      <TableCell />
-                    </TableRow>
-                  }
-                >
-                  {visibleBankLines.map((line) => {
+                {(() => {
+                  const renderBankRow = (line: BankLine) => {
                     const lineConfidence = canImport ? bankLineConfidenceOf(line, matchByLine, matchGroupsReady) : null;
                     return (
                 <TableRow key={line.id} {...getBankRowProps(line.id)}>
@@ -2252,8 +2251,130 @@ export function BankPage() {
                   </TableCell>
                 </TableRow>
                     );
-                  })}
-                </DataTable>
+                  };
+                  const sharedHead = canImport
+                    ? ['', t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')]
+                    : [t('columns.date'), t('columns.reference'), t('columns.description'), t('columns.moneyIn'), t('columns.moneyOut'), t('columns.balance'), t('voucherColumn')];
+                  const sharedNumeric = canImport ? [4, 5, 6] : [3, 4, 5];
+                  const inflowTotals = summarizeBankStatementTotals(inflowLines);
+                  const outflowTotals = summarizeBankStatementTotals(outflowLines);
+
+                  return (
+                    <div className="divide-y divide-border" data-testid="bank-split-tables">
+                      {showInflows && (
+                        <section
+                          aria-label={t('splitTables.inflowsRegion')}
+                          data-testid="bank-inflows-section"
+                          className="min-w-0"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-success/5 px-4 py-2.5">
+                            <h3 className="text-xs font-semibold text-foreground">
+                              {t('splitTables.inflowsTitle')}
+                            </h3>
+                            <span className="text-xs font-medium text-success tabular-nums" data-testid="bank-inflows-subtotal">
+                              {t('splitTables.inflowsSummary', {
+                                count: inflowLines.length,
+                                total: f.money(inflowTotals.inflow),
+                              })}
+                            </span>
+                          </div>
+                          {inflowLines.length === 0 ? (
+                            <p className="px-4 py-4 text-xs text-muted-foreground" data-testid="bank-inflows-empty">
+                              {t('splitTables.inflowsEmpty')}
+                            </p>
+                          ) : (
+                            <DataTable
+                              stacked
+                              numeric={sharedNumeric}
+                              head={sharedHead}
+                              foot={
+                                <TableRow>
+                                  <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
+                                    {t('total')}
+                                  </TableCell>
+                                  <TableCell data-label={t('columns.moneyIn')} className={NUM}>
+                                    {f.money(inflowTotals.inflow)}
+                                  </TableCell>
+                                  <TableCell />
+                                  <TableCell />
+                                  <TableCell />
+                                </TableRow>
+                              }
+                            >
+                              {inflowLines.map(renderBankRow)}
+                            </DataTable>
+                          )}
+                        </section>
+                      )}
+
+                      {showOutflows && (
+                        <section
+                          aria-label={t('splitTables.outflowsRegion')}
+                          data-testid="bank-outflows-section"
+                          className="min-w-0"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-destructive/5 px-4 py-2.5">
+                            <h3 className="text-xs font-semibold text-foreground">
+                              {t('splitTables.outflowsTitle')}
+                            </h3>
+                            <span className="text-xs font-medium text-destructive tabular-nums" data-testid="bank-outflows-subtotal">
+                              {t('splitTables.outflowsSummary', {
+                                count: outflowLines.length,
+                                total: f.money(outflowTotals.outflow),
+                              })}
+                            </span>
+                          </div>
+                          {outflowLines.length === 0 ? (
+                            <p className="px-4 py-4 text-xs text-muted-foreground" data-testid="bank-outflows-empty">
+                              {t('splitTables.outflowsEmpty')}
+                            </p>
+                          ) : (
+                            <DataTable
+                              stacked
+                              numeric={sharedNumeric}
+                              head={sharedHead}
+                              foot={
+                                <TableRow>
+                                  <TableCell className="text-foreground" colSpan={canImport ? 4 : 3}>
+                                    {t('total')}
+                                  </TableCell>
+                                  <TableCell />
+                                  <TableCell data-label={t('columns.moneyOut')} className={NUM}>
+                                    {f.money(outflowTotals.outflow)}
+                                  </TableCell>
+                                  <TableCell />
+                                  <TableCell />
+                                </TableRow>
+                              }
+                            >
+                              {outflowLines.map(renderBankRow)}
+                            </DataTable>
+                          )}
+                        </section>
+                      )}
+
+                      {showZero && zeroLines.length > 0 && (
+                        <section
+                          aria-label={t('splitTables.otherRegion')}
+                          data-testid="bank-zero-section"
+                          className="min-w-0"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2.5">
+                            <h3 className="text-xs font-semibold text-foreground">
+                              {t('splitTables.otherTitle')}
+                            </h3>
+                            <span className="text-xs text-muted-foreground tabular-nums">
+                              {t('splitTables.otherSummary', { count: zeroLines.length })}
+                            </span>
+                          </div>
+                          <DataTable stacked numeric={sharedNumeric} head={sharedHead}>
+                            {zeroLines.map(renderBankRow)}
+                          </DataTable>
+                        </section>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             ) : null}
           </Card>

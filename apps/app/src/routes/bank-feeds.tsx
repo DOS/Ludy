@@ -18,6 +18,7 @@ import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-sel
 import { DateInput, hasInvalidDate } from '../components/date-input.tsx';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
 import { ConnectGocardlessForm, ConnectPlaidForm, ConnectStripeForm, ConnectWiseForm } from '../components/finance/global-bank-feed-forms.tsx';
+import { IntegrationConfigDrawer, IntegrationSummaryCard } from '../components/finance/integration-config-drawer.tsx';
 import { ErrorText, FieldError, fieldControl, focusFirstInvalid, LoadError, RowsSkeleton, useFieldErrors } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { serverOrigin } from '../lib/api-base.ts';
@@ -53,7 +54,7 @@ export interface FeedOffers {
 // Tingee: the business's own read credential. The guidance comes first because the permission groups are chosen in
 // Tingee's portal, not here: only the account and transaction groups, never payouts, direct debit or refunds. The secret
 // is sent once, sealed by the server, and never shown again; the field is cleared as soon as it has been sent.
-function ConnectTingeeForm() {
+function ConnectTingeeForm({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
   const t = useTranslations('bankFeeds');
   const tp = useTranslations('connectorProbe');
   const [clientId, setClientId] = useState('');
@@ -73,14 +74,20 @@ function ConnectTingeeForm() {
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setClientId('');
       setSecretToken('');
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  useEffect(() => {
+    onDirtyChangeRef.current?.(clientId.trim() !== '' || secretToken.trim() !== '' || name.trim() !== '');
+  }, [clientId, secretToken, name]);
   const connect = useMutation({
     ...orpc.bankFeeds.connectTingee.mutationOptions({
       onSuccess: async () => {
@@ -195,7 +202,7 @@ function ConnectTingeeForm() {
 // SePay (#5492): the business's own API token, and optionally the Secret Key of its webhook. The guidance says what SePay's portal cannot
 // do for us: a token has no permission levels, so the form says so and asks for a token made for Ludy alone. Both secrets are sent once, sealed
 // by the server and never shown again; the fields are cleared as soon as the call is settled.
-function ConnectSepayForm() {
+function ConnectSepayForm({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
   const t = useTranslations('bankFeeds');
   const tp = useTranslations('connectorProbe');
   const [apiToken, setApiToken] = useState('');
@@ -212,14 +219,20 @@ function ConnectSepayForm() {
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setApiToken('');
       setWebhookSecret('');
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  useEffect(() => {
+    onDirtyChangeRef.current?.(apiToken.trim() !== '' || webhookSecret.trim() !== '' || name.trim() !== '');
+  }, [apiToken, webhookSecret, name]);
   const connect = useMutation({
     ...orpc.bankFeeds.connectSepay.mutationOptions({
       onSuccess: async () => {
@@ -336,10 +349,16 @@ function ConnectSepayForm() {
   );
 }
 
-function ConnectForm() {
+function ConnectForm({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
   const t = useTranslations('bankFeeds');
   const [name, setName] = useState('');
   const nameId = useId();
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => {
+    onDirtyChangeRef.current?.(name.trim() !== '');
+  }, [name]);
+  useEffect(() => () => onDirtyChangeRef.current?.(false), []);
   const fields = useFieldErrors<'name'>(() => (name.trim() ? null : t('nameNeeded')));
   const connect = useMutation(
     orpc.bankFeeds.connectSandbox.mutationOptions({
@@ -419,20 +438,37 @@ function AccountRow({
   bankAccounts,
   entities,
   international,
+  onDirtyChange,
 }: {
   connection: Connection;
   row: FeedAccountRow;
   bankAccounts: readonly ChartAccount[];
   entities: readonly LegalEntity[];
   international?: boolean | undefined;
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const t = useTranslations('bankFeeds');
   const f = useFormat();
   const mapped = row.mapped;
   const defaultEntity = entities.find((e) => e.isDefault) ?? entities[0];
-  const [bankAccount, setBankAccount] = useState(mapped?.bankAccount ?? '');
-  const [legalEntityId, setLegalEntityId] = useState(mapped?.legalEntityId ?? defaultEntity?.id ?? '');
-  const [feedFrom, setFeedFrom] = useState(mapped?.feedFrom ?? '');
+  const initialBankAccount = mapped?.bankAccount ?? '';
+  const initialLegalEntityId = mapped?.legalEntityId ?? defaultEntity?.id ?? '';
+  const initialFeedFrom = mapped?.feedFrom ?? '';
+  const [bankAccount, setBankAccount] = useState(initialBankAccount);
+  const [legalEntityId, setLegalEntityId] = useState(initialLegalEntityId);
+  const [feedFrom, setFeedFrom] = useState(initialFeedFrom);
+  const isDirty =
+    bankAccount !== initialBankAccount ||
+    legalEntityId !== initialLegalEntityId ||
+    feedFrom !== initialFeedFrom;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  useEffect(() => {
+    onDirtyChangeRef.current?.(isDirty);
+  }, [isDirty]);
+  useEffect(() => () => {
+    onDirtyChangeRef.current?.(false);
+  }, []);
   const bankId = useId();
   const entityId = useId();
   const feedFromId = useId();
@@ -598,7 +634,15 @@ function AccountRow({
 // mutation is reset at once, so the answer (key included) is not kept in the mutation cache or the observer; hiding the address,
 // starting another rotation or leaving the card discards what is left. Replacing the address stops the old one at once, so it
 // takes a second click. The status read never carries the key.
-function HookBlock({ connection, mapped }: { connection: Connection; mapped: readonly BankFeedAccountView[] }) {
+function HookBlock({
+  connection,
+  mapped,
+  onOneTimeSecretVisibleChange,
+}: {
+  connection: Connection;
+  mapped: readonly BankFeedAccountView[];
+  onOneTimeSecretVisibleChange?: (visible: boolean) => void;
+}) {
   const t = useTranslations('bankFeeds.hook');
   const f = useFormat();
   const [view, dispatch] = useReducer(hookReduce, hookViewStart);
@@ -616,9 +660,13 @@ function HookBlock({ connection, mapped }: { connection: Connection; mapped: rea
     // The mutation holds its answer, the key included: with no cache time it is dropped as soon as nothing watches it.
     gcTime: 0,
   });
+  const onOneTimeSecretRef = useRef(onOneTimeSecretVisibleChange);
+  onOneTimeSecretRef.current = onOneTimeSecretVisibleChange;
   useEffect(() => {
     if (view.address !== null) inputRef.current?.focus();
-  }, [view.address]);
+    onOneTimeSecretRef.current?.(make.isPending || view.address !== null);
+  }, [make.isPending, view.address]);
+  useEffect(() => () => onOneTimeSecretRef.current?.(false), []);
   useEffect(() => {
     if (view.confirming) confirmRef.current?.focus();
   }, [view.confirming]);
@@ -747,12 +795,16 @@ function ConnectionItem({
   bankAccounts,
   entities,
   international,
+  onOneTimeSecretChange,
+  onAccountDirtyChange,
 }: {
   connection: Connection;
   mapped: readonly BankFeedAccountView[];
   bankAccounts: readonly ChartAccount[];
   entities: readonly LegalEntity[];
   international?: boolean | undefined;
+  onOneTimeSecretChange?: (connectionId: string, visible: boolean) => void;
+  onAccountDirtyChange?: (sourceKey: string, dirty: boolean) => void;
 }) {
   const t = useTranslations('bankFeeds');
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
@@ -868,7 +920,13 @@ function ConnectionItem({
           {t('errorHint')}
         </p>
       )}
-      {hasFeedHook(connection.provider) && connection.status === 'active' && <HookBlock connection={connection} mapped={mapped} />}
+      {hasFeedHook(connection.provider) && connection.status === 'active' && (
+        <HookBlock
+          connection={connection}
+          mapped={mapped}
+          onOneTimeSecretVisibleChange={(visible) => onOneTimeSecretChange?.(connection.id, visible)}
+        />
+      )}
       {listed.error && !listed.data && <LoadError error={listed.error} refetch={listed.refetch} isFetching={listed.isFetching} />}
       {listed.isLoading ? (
         <RowsSkeleton className="accounting-shimmer" />
@@ -885,7 +943,15 @@ function ConnectionItem({
         <ul className="mt-1 divide-y">
           {visibleRows.map((row) => (
             // Keyed by the mapping too, so the form starts from a mapping made or removed since.
-            <AccountRow key={`${row.externalAccountId}:${row.mapped?.id ?? ''}:${row.mapped?.bankAccount ?? ''}:${row.mapped?.feedFrom ?? ''}`} connection={connection} row={row} bankAccounts={bankAccounts} entities={entities} international={international} />
+            <AccountRow
+              key={`${row.externalAccountId}:${row.mapped?.id ?? ''}:${row.mapped?.bankAccount ?? ''}:${row.mapped?.feedFrom ?? ''}`}
+              connection={connection}
+              row={row}
+              bankAccounts={bankAccounts}
+              entities={entities}
+              international={international}
+              onDirtyChange={(dirty) => onAccountDirtyChange?.(`map:${connection.id}:${row.externalAccountId}`, dirty)}
+            />
           ))}
         </ul>
       )}
@@ -928,13 +994,28 @@ export function BankFeedsCard({
   offers = { sandbox: true, tingee: false },
   isGlobal,
   orgSlug,
+  layout = 'drawer',
 }: {
   role: Role;
   offers?: FeedOffers;
   isGlobal?: boolean | undefined;
   orgSlug?: string | undefined;
+  layout?: 'drawer' | 'inline';
 }) {
   const t = useTranslations('bankFeeds');
+  const tDrawer = useTranslations('integrationsHub.drawer');
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [dirtySources, setDirtySources] = useState<ReadonlySet<string>>(() => new Set());
+  const setDirtySource = (key: string, dirty: boolean) => {
+    setDirtySources((prev) => {
+      const has = prev.has(key);
+      if (has === dirty) return prev;
+      const next = new Set(prev);
+      if (dirty) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
   const todayYmd = vietnamToday();
   const canManage = role === 'owner' || role === 'admin';
   const org = useQuery({ ...orpc.org.get.queryOptions(), enabled: canManage });
@@ -986,10 +1067,29 @@ export function BankFeedsCard({
   const failure = connections.error ?? accounts.error ?? chart.error ?? entities.error;
   // Read again only what failed, so the retry does not refetch what is already shown.
   const refetchAll = () => Promise.all([connections, accounts, chart, entities].filter((q) => q.error).map((q) => q.refetch()));
-  return (
-    <Card className="block p-4" role="region" aria-label={t('title')}>
-      <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+  const needsAttention = (c: Connection) =>
+    c.status !== 'active' ||
+    mappedOf(scopedAccounts, c.id).some((a) => a.lastPull !== null && a.lastPull.outcome !== 'ok');
+  const attentionCount = scopedConnections.filter(needsAttention).length;
+  const activeCount = scopedConnections.filter((c) => !needsAttention(c)).length;
+  const summaryStatusLabel = loading
+    ? undefined
+    : failure
+      ? tDrawer('loadErrorStatus')
+      : attentionCount > 0
+        ? tDrawer('attentionSummary', { count: String(attentionCount) })
+        : activeCount > 0
+          ? tDrawer('connectedSummary', { count: String(activeCount) })
+          : tDrawer('disconnectedSummary');
+  const summaryStatusVariant = failure
+    ? 'destructive'
+    : attentionCount > 0
+      ? 'warning'
+      : activeCount > 0
+        ? 'success'
+        : 'secondary';
+  const body = (
+    <>
       <p className="sr-only" role="status" aria-live="polite" data-testid="bank-feeds-live-status">
         {failure ? '' : loading ? t('title') : `${t('title')}: ${scopedConnections.length}`}
       </p>
@@ -1007,7 +1107,16 @@ export function BankFeedsCard({
             <div className="accounting-table-region">
               <ul className="mt-3 divide-y">
                 {scopedConnections.map((c) => (
-                  <ConnectionItem key={c.id} connection={c} mapped={mappedOf(scopedAccounts, c.id)} bankAccounts={scopedChart} entities={scopedEntities} international={explicitInternational} />
+                  <ConnectionItem
+                    key={c.id}
+                    connection={c}
+                    mapped={mappedOf(scopedAccounts, c.id)}
+                    bankAccounts={scopedChart}
+                    entities={scopedEntities}
+                    international={explicitInternational}
+                    onOneTimeSecretChange={(connectionId, visible) => setDirtySource(`hook:${connectionId}`, visible)}
+                    onAccountDirtyChange={setDirtySource}
+                  />
                 ))}
               </ul>
             </div>
@@ -1015,13 +1124,62 @@ export function BankFeedsCard({
         </div>
       )}
       {/* It needs only the connect call, so it stays when a read above failed. */}
-      {!loading && offers.tingee && <ConnectTingeeForm />}
-      {!loading && offers.sepay && <ConnectSepayForm />}
-      {!loading && offers.wise && <ConnectWiseForm />}
-      {!loading && offers.stripe && <ConnectStripeForm />}
-      {!loading && offers.plaid && <ConnectPlaidForm />}
+      {!loading && offers.tingee && <ConnectTingeeForm onDirtyChange={(d) => setDirtySource('tingee', d)} />}
+      {!loading && offers.sepay && <ConnectSepayForm onDirtyChange={(d) => setDirtySource('sepay', d)} />}
+      {!loading && offers.wise && <ConnectWiseForm onDirtyChange={(d) => setDirtySource('wise', d)} />}
+      {!loading && offers.stripe && <ConnectStripeForm onDirtyChange={(d) => setDirtySource('stripe', d)} />}
+      {!loading && offers.plaid && <ConnectPlaidForm onDirtyChange={(d) => setDirtySource('plaid', d)} />}
       {!loading && offers.gocardless && <ConnectGocardlessForm orgSlug={orgSlug} />}
-      {!loading && offers.sandbox && <ConnectForm />}
-    </Card>
+      {!loading && offers.sandbox && <ConnectForm onDirtyChange={(d) => setDirtySource('sandbox', d)} />}
+    </>
+  );
+
+  if (layout === 'inline') {
+    return (
+      <Card className="block p-4" role="region" aria-label={t('title')}>
+        <p className="text-sm font-medium text-muted-foreground">{t('title')}</p>
+        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        {body}
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <IntegrationSummaryCard
+        role="region"
+        ariaLabel={t('title')}
+        testId="bank-feeds-summary-card"
+        triggerTestId="bank-feeds-open-drawer"
+        title={t('title')}
+        description={failure ? errorMessage(failure) : t('intro')}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        meta={!failure && scopedConnections.length > 0 ? <span>{scopedConnections.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        actionLabel={tDrawer('configure')}
+        actionVariant={failure || attentionCount > 0 ? 'default' : activeCount > 0 ? 'outline' : 'default'}
+        onOpen={() => setDrawerOpen(true)}
+      />
+      <IntegrationConfigDrawer
+        open={drawerOpen}
+        onClose={() => {
+          setDirtySources(new Set());
+          setDrawerOpen(false);
+        }}
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        closeLabel={tDrawer('closeLabel')}
+        dirty={dirtySources.size > 0}
+        dirtyGuardTitle={tDrawer('dirtyTitle')}
+        dirtyDiscardLabel={tDrawer('dirtyDiscard')}
+        dirtyKeepEditingLabel={tDrawer('dirtyKeep')}
+        size="xl"
+        testId="bank-feeds-config-drawer"
+      >
+        {body}
+      </IntegrationConfigDrawer>
+    </>
   );
 }

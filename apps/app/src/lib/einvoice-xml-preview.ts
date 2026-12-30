@@ -8,6 +8,8 @@ export interface EInvoiceXmlParty {
   name: string;
   taxCode: string;
   address: string;
+  bankAccount?: string;
+  bankName?: string;
 }
 
 export interface EInvoiceXmlLine {
@@ -18,7 +20,21 @@ export interface EInvoiceXmlLine {
   unitPrice: string;
   vatRate: string;
   amount: string;
+  discountRate?: string;
+  discountAmount?: string;
+  vatAmount?: string;
   isTradeDiscount?: boolean;
+}
+
+export interface EInvoiceXmlVatBreakdownRow {
+  vatRate: string;
+  taxableAmount: string;
+  vatAmount: string;
+}
+
+export interface EInvoiceXmlSignatureMeta {
+  signingTime: string;
+  signerName: string;
 }
 
 export interface EInvoiceXmlRelatedInvoice {
@@ -30,15 +46,24 @@ export interface EInvoiceXmlRelatedInvoice {
 
 export interface EInvoiceXmlPreview {
   series: string;
+  invoiceTitle?: string;
+  formCode?: string;
+  symbol?: string;
   number: string;
   issueDate: string;
   currency: string;
+  paymentMethod?: string;
+  taxAuthorityCode?: string;
   seller: EInvoiceXmlParty;
   buyer: EInvoiceXmlParty;
   lines: EInvoiceXmlLine[];
+  vatBreakdown?: EInvoiceXmlVatBreakdownRow[];
   subtotal: string;
   vatAmount: string;
+  tradeDiscountTotal?: string;
   total: string;
+  totalInWords?: string;
+  signature?: EInvoiceXmlSignatureMeta | null;
   relatedInvoice?: EInvoiceXmlRelatedInvoice | null;
   tradeDiscountLineCount?: number;
 }
@@ -93,14 +118,31 @@ export function detectPreviewAdjustmentKind(preview: EInvoiceXmlPreview): Previe
   return null;
 }
 
-function textOf(parent: Element | null, tag: string): string {
+function matchLocalName(el: Element, target: string): boolean {
+  const raw = el.localName || el.tagName || '';
+  const colon = raw.indexOf(':');
+  return (colon >= 0 ? raw.slice(colon + 1) : raw) === target;
+}
+
+function elementsByLocalName(parent: Element | Document | null, localName: string): Element[] {
+  if (!parent) return [];
+  const all = parent.getElementsByTagName('*');
+  const out: Element[] = [];
+  for (let i = 0; i < all.length; i += 1) {
+    const el = all[i];
+    if (el && matchLocalName(el, localName)) out.push(el);
+  }
+  return out;
+}
+
+function textOf(parent: Element | Document | null, tag: string): string {
   if (!parent) return '';
-  const el = parent.getElementsByTagName(tag)[0];
+  const el = elementsByLocalName(parent, tag)[0];
   return el?.textContent?.trim() ?? '';
 }
 
-function parseRelatedInvoice(doc: Document): EInvoiceXmlRelatedInvoice | null {
-  const relNode = doc.getElementsByTagName('TTHDLQuan')[0] ?? null;
+function parseRelatedInvoice(scope: Element | Document): EInvoiceXmlRelatedInvoice | null {
+  const relNode = elementsByLocalName(scope, 'TTHDLQuan')[0] ?? null;
   if (!relNode) return null;
   const tchDon = textOf(relNode, 'TCHDon');
   if (tchDon !== '1' && tchDon !== '2') return null;
@@ -126,6 +168,42 @@ export function isXmlInvoiceFile(fileMeta: { filename: string; contentType: stri
   return fn.endsWith('.xml');
 }
 
+function extractSignerName(rawSubject: string): string {
+  const trimmed = rawSubject.trim();
+  if (!trimmed) return '';
+  const cnPart = trimmed
+    .split(',')
+    .map((part) => part.trim())
+    .find((part) => part.toUpperCase().startsWith('CN='));
+  return cnPart ? cnPart.slice(3).trim() : trimmed;
+}
+
+function parseSignatureMeta(scope: Element | Document): EInvoiceXmlSignatureMeta | null {
+  const dscks = elementsByLocalName(scope, 'DSCKS')[0] ?? null;
+  if (!dscks) return null;
+  // Scope strictly to the seller's <NBan> signature block inside <DSCKS> so unrelated/spoofed nodes cannot populate it.
+  const nBanSig = elementsByLocalName(dscks, 'NBan')[0] ?? null;
+  if (!nBanSig) return null;
+  const signingTime = textOf(nBanSig, 'SigningTime') || textOf(nBanSig, 'signingTime');
+  const rawSubject = textOf(nBanSig, 'X509SubjectName') || textOf(nBanSig, 'SubjectName');
+  const signerName = extractSignerName(rawSubject);
+  if (!signingTime && !signerName) return null;
+  return { signingTime, signerName };
+}
+
+function parseVatBreakdown(tToan: Element | null, scope: Element | Document): EInvoiceXmlVatBreakdownRow[] {
+  const summaryRoot = elementsByLocalName(tToan, 'THTTLTSuat')[0] ?? elementsByLocalName(scope, 'THTTLTSuat')[0] ?? null;
+  if (!summaryRoot) return [];
+  const rows = elementsByLocalName(summaryRoot, 'LTSuat').slice(0, 20);
+  return rows
+    .map((row) => ({
+      vatRate: textOf(row, 'TSuat'),
+      taxableAmount: textOf(row, 'ThTien'),
+      vatAmount: textOf(row, 'TThue'),
+    }))
+    .filter((row) => row.vatRate || row.taxableAmount || row.vatAmount);
+}
+
 export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null {
   if (!xml.trim() || typeof DOMParser === 'undefined') return null;
   let doc: Document;
@@ -136,26 +214,40 @@ export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null 
   }
   if (doc.getElementsByTagName('parsererror').length > 0) return null;
 
-  const ttChung = doc.getElementsByTagName('TTChung')[0] ?? null;
-  const nBan = doc.getElementsByTagName('NBan')[0] ?? null;
-  const nMua = doc.getElementsByTagName('NMua')[0] ?? null;
-  const tToan = doc.getElementsByTagName('TToan')[0] ?? null;
-  const lineNodes = [...doc.getElementsByTagName('HHDVu')];
+  // Scope strictly to the single <HDon> subtree (namespace/prefix-aware via localName) and its <DLHDon> payload
+  // so outer envelope nodes or <DSCKS><NBan> signature wrappers can never spoof displayed invoice or bank account data.
+  const hDons = elementsByLocalName(doc, 'HDon');
+  if (hDons.length > 1) return null;
+  const hDonScope: Element | Document = hDons.length === 1 ? hDons[0]! : doc;
+  const dlHDon: Element | Document = elementsByLocalName(hDonScope, 'DLHDon')[0] ?? hDonScope;
+
+  const ttChung = elementsByLocalName(dlHDon, 'TTChung')[0] ?? null;
+  const nBan = elementsByLocalName(dlHDon, 'NBan')[0] ?? null;
+  const nMua = elementsByLocalName(dlHDon, 'NMua')[0] ?? null;
+  const tToan = elementsByLocalName(dlHDon, 'TToan')[0] ?? null;
+  const lineNodes = elementsByLocalName(dlHDon, 'HHDVu');
 
   if (!ttChung && !nBan && !nMua && lineNodes.length === 0) return null;
 
+  const invoiceTitle = textOf(ttChung, 'THDon');
   const formCode = textOf(ttChung, 'KHMSHDon');
   const symbol = textOf(ttChung, 'KHHDon');
   const series = `${formCode}${symbol}`;
   const number = textOf(ttChung, 'SHDon');
   const issueDate = textOf(ttChung, 'NLap');
   const currency = textOf(ttChung, 'DVTTe') || 'VND';
+  const paymentMethod = textOf(ttChung, 'HTTToan');
+  const taxAuthorityCode =
+    textOf(hDonScope, 'MCCQT') || textOf(ttChung, 'MCCQT');
 
   const boundedLines = lineNodes.slice(0, 100);
   let tradeDiscountLineCount = 0;
   const lines: EInvoiceXmlLine[] = boundedLines.map((node, idx) => {
     const isTradeDiscount = textOf(node, 'TChat') === '3';
     if (isTradeDiscount) tradeDiscountLineCount += 1;
+    const discountRate = textOf(node, 'TLCKhau');
+    const discountAmount = textOf(node, 'STCKhau');
+    const vatAmount = textOf(node, 'TThue');
     return {
       lineNo: textOf(node, 'STT') || String(idx + 1),
       description: textOf(node, 'THHDVu'),
@@ -164,31 +256,56 @@ export function parseEInvoiceXmlPreview(xml: string): EInvoiceXmlPreview | null 
       unitPrice: textOf(node, 'DGia'),
       vatRate: textOf(node, 'TSuat'),
       amount: textOf(node, 'ThTien'),
+      ...(discountRate ? { discountRate } : {}),
+      ...(discountAmount ? { discountAmount } : {}),
+      ...(vatAmount ? { vatAmount } : {}),
       ...(isTradeDiscount ? { isTradeDiscount: true } : {}),
     };
   });
 
-  const relatedInvoice = parseRelatedInvoice(doc);
+  const vatBreakdown = parseVatBreakdown(tToan, dlHDon);
+  const tradeDiscountTotal = textOf(tToan, 'TgTTCKTMai') || textOf(tToan, 'TTCKTMai');
+  const totalInWords = textOf(tToan, 'TgTTTBChu');
+  const signature = parseSignatureMeta(hDonScope);
+  const relatedInvoice = parseRelatedInvoice(dlHDon);
+
+  const sellerBankAccount = textOf(nBan, 'STKNHang');
+  const sellerBankName = textOf(nBan, 'TNHang');
+  const buyerBankAccount = textOf(nMua, 'STKNHang');
+  const buyerBankName = textOf(nMua, 'TNHang');
 
   return {
     series,
+    ...(invoiceTitle ? { invoiceTitle } : {}),
+    ...(formCode ? { formCode } : {}),
+    ...(symbol ? { symbol } : {}),
     number,
     issueDate,
     currency,
+    ...(paymentMethod ? { paymentMethod } : {}),
+    ...(taxAuthorityCode ? { taxAuthorityCode } : {}),
     seller: {
       name: textOf(nBan, 'Ten'),
       taxCode: textOf(nBan, 'MST'),
       address: textOf(nBan, 'DChi'),
+      ...(sellerBankAccount ? { bankAccount: sellerBankAccount } : {}),
+      ...(sellerBankName ? { bankName: sellerBankName } : {}),
     },
     buyer: {
       name: textOf(nMua, 'Ten') || textOf(nMua, 'HVTNMHang'),
       taxCode: textOf(nMua, 'MST'),
       address: textOf(nMua, 'DChi'),
+      ...(buyerBankAccount ? { bankAccount: buyerBankAccount } : {}),
+      ...(buyerBankName ? { bankName: buyerBankName } : {}),
     },
     lines,
+    ...(vatBreakdown.length > 0 ? { vatBreakdown } : {}),
     subtotal: textOf(tToan, 'TgTCThue'),
     vatAmount: textOf(tToan, 'TgTThue'),
+    ...(tradeDiscountTotal ? { tradeDiscountTotal } : {}),
     total: textOf(tToan, 'TgTTTBSo'),
+    ...(totalInWords ? { totalInWords } : {}),
+    signature,
     relatedInvoice,
     tradeDiscountLineCount,
   };

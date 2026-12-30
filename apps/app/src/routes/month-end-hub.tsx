@@ -5,7 +5,7 @@
 // 7-Pair Tax Risk Cross-Audit, Managerial P&L, and append-only Tax Filing Receipt Archive).
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   ACCOUNTING_STANDARD_META,
@@ -68,6 +68,7 @@ import {
   downloadDecree441ReviewCsv,
   isDecree441FindingCode,
 } from '../components/finance/decree-441-checklist-dialog.tsx';
+import { ChecklistInfoPopover } from '../components/finance/checklist-info-popover.tsx';
 import { PartnerDiscoveryBanner } from '../components/finance/partner-discovery-banner.tsx';
 import { ExternalAccountantReviewHub } from '../components/finance/external-accountant-review-hub.tsx';
 import { TbSupportingDossierPanel } from '../components/finance/tb-supporting-dossier-panel.tsx';
@@ -1085,8 +1086,10 @@ export function CrossAuditPanel({
   const baseId = useId();
   const decree441DrawerId = `month-end-decree441-drawer-${baseId}`;
   const decree441TriggerRef = useRef<HTMLButtonElement | null>(null);
+  const pairDetailTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>(() => initialExpanded ?? {});
   const [activeFindingKey, setActiveFindingKey] = useState<string | null>(null);
+  const [detailPairKey, setDetailPairKey] = useState<TaxRiskPairKeyContract | null>(null);
   const [activeDecree441, setActiveDecree441] = useState<{
     key: string;
     code: Decree441FindingCodeContract;
@@ -1122,6 +1125,7 @@ export function CrossAuditPanel({
 
   useEffect(() => {
     setActiveFindingKey(null);
+    setDetailPairKey(null);
     setActiveDecree441(null);
     decree441TriggerRef.current = null;
   }, [month, legalEntityId]);
@@ -1139,6 +1143,11 @@ export function CrossAuditPanel({
     if (!activeFindingKey) return null;
     return audit.findings.find((f) => (f.findingKey ?? `${f.pair}:${f.code}`) === activeFindingKey) ?? null;
   }, [audit.findings, activeFindingKey]);
+
+  const activeDetailPair = useMemo(() => {
+    if (!detailPairKey) return null;
+    return audit.pairs.find((p) => p.key === detailPairKey) ?? null;
+  }, [audit.pairs, detailPairKey]);
 
   const handleOpenDecree441Checklist = (
     key: string,
@@ -1233,7 +1242,21 @@ export function CrossAuditPanel({
           </div>
         </div>
       ) : (
-      <ul className="divide-y divide-border">
+      <div className="accounting-table-region">
+      <Table
+        container={{ tabIndex: 0, role: 'region', 'aria-label': t('tableCaption') }}
+        data-testid="cross-audit-horizontal-table"
+      >
+        <TableCaption className="sr-only">{t('tableCaption')}</TableCaption>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{t('colGroup')}</TableHead>
+            <TableHead>{t('colStatus')}</TableHead>
+            <TableHead className="text-right">{t('colDiff')}</TableHead>
+            <TableHead className="text-right">{t('colActions')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
         {audit.pairs.map((pair: TaxRiskPairSummaryContract) => {
           const diff = pairTotalDiffAmount(pair);
           const isOpen = Boolean(expanded[pair.key]);
@@ -1248,13 +1271,39 @@ export function CrossAuditPanel({
             Boolean(audit.decree441Truncated || audit.decree441Scan?.truncated);
 
           return (
-            <li key={pair.key} className="py-3 first:pt-0 last:pb-0" data-testid={`cross-audit-pair-${pair.key}`}>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <Fragment key={pair.key}>
+            <TableRow data-testid={`cross-audit-pair-${pair.key}`}>
+              <TableCell className="min-w-48 align-top">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-sm font-medium text-foreground">{pairName}</span>
-                  <InfoPopover label={t('infoLabel', { pair: pairName })} side="bottom" align="start">
+                  <ChecklistInfoPopover label={t('infoLabel', { pair: pairName })} title={pairName} side="bottom" align="start">
                     <p className="text-xs leading-relaxed text-foreground">{pairHelp}</p>
-                  </InfoPopover>
+                  </ChecklistInfoPopover>
+                  {hasBlockers && <Badge variant="destructive">{t('hardBlockerTag')}</Badge>}
+                </div>
+
+                {pairDecree441Truncated && (
+                  <div
+                    className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="cross-audit-decree441-truncated-note"
+                  >
+                    <p className="min-w-0 flex-1 leading-relaxed">{t('decree441TruncatedNote')}</p>
+                    <Link
+                      to="/$slug/accounting/risk-control"
+                      params={{ slug }}
+                      className={LINK_CLASS}
+                      data-testid="cross-audit-decree441-risk-control-link"
+                    >
+                      {t('decree441OpenRiskControl')}
+                    </Link>
+                  </div>
+                )}
+              </TableCell>
+
+              <TableCell className="align-top">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {pair.status === 'clean' && !pairDecree441Truncated && (
                     <Badge variant="success" className="accounting-status-badge" data-testid={`pair-status-${pair.key}`}>
                       {t('statusClean')}
@@ -1294,23 +1343,23 @@ export function CrossAuditPanel({
                       {t('statusPartialScan')}
                     </Badge>
                   )}
-                  {hasBlockers && <Badge variant="destructive">{t('hardBlockerTag')}</Badge>}
                 </div>
+              </TableCell>
 
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="text-right">
-                    <span className="block text-xs text-muted-foreground">{t('diffAmount')}</span>
-                    <MoneyText
-                      className={cn(
-                        'text-sm font-medium',
-                        diff !== null ? 'text-destructive' : 'text-muted-foreground',
-                      )}
-                      data-testid={`pair-diff-${pair.key}`}
-                    >
-                      {diff !== null ? formatMoney(diff, locale, bookCurrency) : t('noDiff')}
-                    </MoneyText>
-                  </div>
+              <TableCell className="text-right align-top">
+                <MoneyText
+                  className={cn(
+                    'text-sm font-medium',
+                    diff !== null ? 'text-destructive' : 'text-muted-foreground',
+                  )}
+                  data-testid={`pair-diff-${pair.key}`}
+                >
+                  {diff !== null ? formatMoney(diff, locale, bookCurrency) : t('noDiff')}
+                </MoneyText>
+              </TableCell>
 
+              <TableCell className="align-top text-right">
+                <div className="flex flex-wrap items-center justify-end gap-2">
                   {pair.findings.length > 0 && (
                     <Button
                       type="button"
@@ -1325,7 +1374,18 @@ export function CrossAuditPanel({
                       <NavIcon name="expand" className={cn('size-4 motion-safe:transition-transform motion-reduce:transition-none', isOpen && 'rotate-180')} />
                     </Button>
                   )}
-
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="min-h-11"
+                    ref={(el) => { pairDetailTriggerRefs.current[pair.key] = el; }}
+                    aria-label={t('openDetailAria', { pair: pairName })}
+                    onClick={() => setDetailPairKey(pair.key)}
+                    data-testid={`pair-detail-btn-${pair.key}`}
+                  >
+                    {t('openDetail')}
+                  </Button>
                   <ActionFixLink
                     actionKey={pair.key}
                     month={month}
@@ -1335,50 +1395,184 @@ export function CrossAuditPanel({
                     {linkLabel}
                   </ActionFixLink>
                 </div>
+              </TableCell>
+            </TableRow>
+            {isOpen && pair.findings.length > 0 && (
+              <TableRow data-testid={`pair-findings-row-${pair.key}`}>
+                <TableCell colSpan={4} className="bg-muted/30 p-3">
+                  <ul className="accounting-panel-reveal space-y-2" data-testid={`pair-findings-${pair.key}`}>
+                    {pair.findings.map((finding) => {
+                      const isPair7Decree441 =
+                        !isGlobalOrg &&
+                        pair.key === 'cit_deductibility_provisional' &&
+                        isDecree441FindingCode(finding.code);
+                      const decree441Key = `month-end-cross-audit:${pair.key}:${finding.code}`;
+                      const isDecree441DrawerOpen =
+                        activeDecree441?.key === decree441Key && activeDecree441Finding !== null;
+                      const decree441CategoryLabel =
+                        finding.code === 'cit_decree441_cash_payroll_review'
+                          ? t('decree441CategoryPayroll')
+                          : t('decree441CategoryPurchase');
+
+                      return (
+                        <li
+                          key={`${pair.key}-${finding.code}`}
+                          className="space-y-2 text-xs"
+                          data-testid={`pair-finding-${finding.code}`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                              <Badge variant={severityVariant(finding.severity)}>
+                                {finding.severity === 'high'
+                                  ? t('severityHigh')
+                                  : finding.severity === 'medium'
+                                    ? t('severityMedium')
+                                    : t('severityLow')}
+                              </Badge>
+                              <span className="text-foreground">
+                                <FindingLabel finding={finding} />
+                              </span>
+                              <TaxRiskExplanationBadge finding={finding} />
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {finding.amount !== null && (
+                                <MoneyText className="font-medium text-foreground">
+                                  {formatMoney(finding.amount, locale, bookCurrency)}
+                                </MoneyText>
+                              )}
+                              {isPair7Decree441 && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  aria-expanded={isDecree441DrawerOpen}
+                                  aria-controls={isDecree441DrawerOpen ? decree441DrawerId : undefined}
+                                  aria-label={t('decree441InspectChecklistAria', { category: decree441CategoryLabel })}
+                                  className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
+                                  onClick={(event) => {
+                                    if (isDecree441FindingCode(finding.code)) {
+                                      handleOpenDecree441Checklist(decree441Key, finding.code, event.currentTarget);
+                                    }
+                                  }}
+                                  data-testid={`cross-audit-decree441-checklist-btn-${finding.code}`}
+                                >
+                                  {t('decree441InspectChecklist')}
+                                </Button>
+                              )}
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11"
+                                onClick={() => {
+                                  setActiveDecree441(null);
+                                  setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`);
+                                }}
+                                data-testid={`finding-explain-btn-${finding.code}`}
+                              >
+                                {t('explanation.openDrawer')}
+                              </Button>
+                            </div>
+                          </div>
+                          {isPair7Decree441 && (
+                            <div className="space-y-1.5 pl-0.5">
+                              <Badge
+                                variant="warning"
+                                className="h-auto max-w-full whitespace-normal text-left leading-snug"
+                                data-testid="cross-audit-decree441-verify-badge"
+                              >
+                                {t('decree441VerifyBadge')}
+                              </Badge>
+                              <p
+                                className="text-xs text-muted-foreground"
+                                data-testid="cross-audit-decree441-no-auto-note"
+                              >
+                                {t('decree441NoAutoApproveNote')}
+                              </p>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </TableCell>
+              </TableRow>
+            )}
+            </Fragment>
+          );
+        })}
+        </TableBody>
+      </Table>
+      </div>
+      )}
+    </Card>
+    <Sheet open={activeDetailPair !== null} onOpenChange={(nextOpen) => { if (!nextOpen) setDetailPairKey(null); }}>
+      <SheetContent
+        side="right"
+        closeLabel={t('detailDrawerClose')}
+        className="w-full max-w-full overflow-x-hidden sm:max-w-lg"
+        data-testid="cross-audit-detail-drawer"
+      >
+        <SheetHeader className="pr-14">
+          <SheetTitle>
+            {activeDetailPair ? t(`pairs.${activeDetailPair.key}.name`) : t('detailDrawerTitle')}
+          </SheetTitle>
+          {activeDetailPair ? (
+            <SheetDescription>{t(`pairs.${activeDetailPair.key}.help`)}</SheetDescription>
+          ) : null}
+        </SheetHeader>
+        <SheetBody className="space-y-4">
+          {activeDetailPair ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3">
+                <span className="text-xs text-muted-foreground">{t('diffAmount')}</span>
+                <MoneyText className="text-sm font-semibold text-foreground">
+                  {pairTotalDiffAmount(activeDetailPair) !== null
+                    ? formatMoney(pairTotalDiffAmount(activeDetailPair)!, locale, bookCurrency)
+                    : t('noDiff')}
+                </MoneyText>
               </div>
-
-              {pairDecree441Truncated && (
-                <div
-                  className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
-                  role="status"
-                  aria-live="polite"
-                  data-testid="cross-audit-decree441-truncated-note"
-                >
-                  <p className="min-w-0 flex-1 leading-relaxed">{t('decree441TruncatedNote')}</p>
-                  <Link
-                    to="/$slug/accounting/risk-control"
-                    params={{ slug }}
-                    className={LINK_CLASS}
-                    data-testid="cross-audit-decree441-risk-control-link"
+              {!isGlobalOrg &&
+                activeDetailPair.key === 'cit_deductibility_provisional' &&
+                activeDetailPair.status !== 'not_applicable' &&
+                Boolean(audit.decree441Truncated || audit.decree441Scan?.truncated) && (
+                  <div
+                    className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-foreground"
+                    role="status"
                   >
-                    {t('decree441OpenRiskControl')}
-                  </Link>
-                </div>
-              )}
-
-              {isOpen && pair.findings.length > 0 && (
-                <ul className="accounting-panel-reveal mt-2.5 space-y-2 rounded-lg bg-muted/40 p-3" data-testid={`pair-findings-${pair.key}`}>
-                  {pair.findings.map((finding) => {
-                    const isPair7Decree441 =
-                      !isGlobalOrg &&
-                      pair.key === 'cit_deductibility_provisional' &&
-                      isDecree441FindingCode(finding.code);
-                    const decree441Key = `month-end-cross-audit:${pair.key}:${finding.code}`;
-                    const isDecree441DrawerOpen =
-                      activeDecree441?.key === decree441Key && activeDecree441Finding !== null;
-                    const decree441CategoryLabel =
-                      finding.code === 'cit_decree441_cash_payroll_review'
-                        ? t('decree441CategoryPayroll')
-                        : t('decree441CategoryPurchase');
-
-                    return (
-                      <li
-                        key={`${pair.key}-${finding.code}`}
-                        className="space-y-2 text-xs"
-                        data-testid={`pair-finding-${finding.code}`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                    <p className="leading-relaxed">{t('decree441TruncatedNote')}</p>
+                    <Link to="/$slug/accounting/risk-control" params={{ slug }} className={LINK_CLASS}>
+                      {t('decree441OpenRiskControl')}
+                    </Link>
+                  </div>
+                )}
+              {activeDetailPair.findings.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  {activeDetailPair.status === 'not_applicable'
+                    ? t('detailNotApplicableNote')
+                    : !isGlobalOrg &&
+                        activeDetailPair.key === 'cit_deductibility_provisional' &&
+                        Boolean(audit.decree441Truncated || audit.decree441Scan?.truncated)
+                      ? t('statusPartialScan')
+                      : t('detailCleanNote')}
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-muted-foreground">{t('detailFindingsTitle')}</h3>
+                  <ul className="space-y-2">
+                    {activeDetailPair.findings.map((finding) => {
+                      const isPair7Decree441 =
+                        !isGlobalOrg &&
+                        activeDetailPair.key === 'cit_deductibility_provisional' &&
+                        isDecree441FindingCode(finding.code);
+                      const decree441Key = `month-end-cross-audit:${activeDetailPair.key}:${finding.code}`;
+                      const decree441CategoryLabel =
+                        finding.code === 'cit_decree441_cash_payroll_review'
+                          ? t('decree441CategoryPayroll')
+                          : t('decree441CategoryPurchase');
+                      return (
+                        <li key={`${activeDetailPair.key}-drawer-${finding.code}`} className="space-y-2 rounded-lg border border-border p-3 text-xs">
+                          <div className="flex flex-wrap items-center gap-2">
                             <Badge variant={severityVariant(finding.severity)}>
                               {finding.severity === 'high'
                                 ? t('severityHigh')
@@ -1386,79 +1580,80 @@ export function CrossAuditPanel({
                                   ? t('severityMedium')
                                   : t('severityLow')}
                             </Badge>
-                            <span className="text-foreground">
-                              <FindingLabel finding={finding} />
-                            </span>
-                            <TaxRiskExplanationBadge finding={finding} />
+                            <span className="text-foreground"><FindingLabel finding={finding} /></span>
                           </div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {finding.amount !== null && (
+                          {isPair7Decree441 && (
+                            <div className="space-y-1.5">
+                              <Badge variant="warning" className="h-auto max-w-full whitespace-normal text-left leading-snug">
+                                {t('decree441VerifyBadge')}
+                              </Badge>
+                              <p className="text-xs text-muted-foreground">{t('decree441NoAutoApproveNote')}</p>
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {finding.amount !== null ? (
                               <MoneyText className="font-medium text-foreground">
                                 {formatMoney(finding.amount, locale, bookCurrency)}
                               </MoneyText>
-                            )}
-                            {isPair7Decree441 && (
+                            ) : <span />}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {isPair7Decree441 && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  aria-label={t('decree441InspectChecklistAria', { category: decree441CategoryLabel })}
+                                  className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
+                                  onClick={() => {
+                                    // Anchor finalFocus on the persistent table row trigger, not the unmounting drawer button.
+                                    const persistentTrigger = pairDetailTriggerRefs.current[activeDetailPair.key] ?? null;
+                                    setDetailPairKey(null);
+                                    const findingCode = finding.code;
+                                    if (isDecree441FindingCode(findingCode)) {
+                                      setTimeout(() => {
+                                        handleOpenDecree441Checklist(decree441Key, findingCode, persistentTrigger);
+                                      }, 0);
+                                    }
+                                  }}
+                                >
+                                  {t('decree441InspectChecklist')}
+                                </Button>
+                              )}
                               <Button
                                 type="button"
                                 variant="outline"
                                 size="sm"
-                                aria-expanded={isDecree441DrawerOpen}
-                                aria-controls={isDecree441DrawerOpen ? decree441DrawerId : undefined}
-                                aria-label={t('decree441InspectChecklistAria', { category: decree441CategoryLabel })}
-                                className="h-auto min-h-11 max-w-full whitespace-normal py-2 text-left text-xs"
-                                onClick={(event) => {
-                                  if (isDecree441FindingCode(finding.code)) {
-                                    handleOpenDecree441Checklist(decree441Key, finding.code, event.currentTarget);
-                                  }
+                                className="min-h-11"
+                                onClick={() => {
+                                  const nextKey = finding.findingKey ?? `${finding.pair}:${finding.code}`;
+                                  setDetailPairKey(null);
+                                  setActiveDecree441(null);
+                                  // Defer opening the second Base UI Sheet until the first unmounts to avoid competing focus return.
+                                  setTimeout(() => {
+                                    setActiveFindingKey(nextKey);
+                                  }, 0);
                                 }}
-                                data-testid={`cross-audit-decree441-checklist-btn-${finding.code}`}
                               >
-                                {t('decree441InspectChecklist')}
+                                {t('explanation.openDrawer')}
                               </Button>
-                            )}
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="min-h-11"
-                              onClick={() => {
-                                setActiveDecree441(null);
-                                setActiveFindingKey(finding.findingKey ?? `${finding.pair}:${finding.code}`);
-                              }}
-                              data-testid={`finding-explain-btn-${finding.code}`}
-                            >
-                              {t('explanation.openDrawer')}
-                            </Button>
+                            </div>
                           </div>
-                        </div>
-                        {isPair7Decree441 && (
-                          <div className="space-y-1.5 pl-0.5">
-                            <Badge
-                              variant="warning"
-                              className="h-auto max-w-full whitespace-normal text-left leading-snug"
-                              data-testid="cross-audit-decree441-verify-badge"
-                            >
-                              {t('decree441VerifyBadge')}
-                            </Badge>
-                            <p
-                              className="text-xs text-muted-foreground"
-                              data-testid="cross-audit-decree441-no-auto-note"
-                            >
-                              {t('decree441NoAutoApproveNote')}
-                            </p>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               )}
-            </li>
-          );
-        })}
-      </ul>
-      )}
-    </Card>
+              <div className="pt-2">
+                <ActionFixLink actionKey={activeDetailPair.key} month={month} slug={slug}>
+                  {t(`pairs.${activeDetailPair.key}.linkLabel`)}
+                </ActionFixLink>
+              </div>
+            </>
+          ) : null}
+        </SheetBody>
+      </SheetContent>
+    </Sheet>
     <TaxRiskExplanationDrawer
       finding={activeFinding}
       month={month}
@@ -3539,11 +3734,27 @@ export function MonthEndHubView({
                               )}
                             </span>
                             <div className="min-w-0 flex-1">
-                              <span className="text-sm text-foreground">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-medium text-foreground">
+                                  {t(`checklist.shortLabels.${item.key}`)}
+                                </span>
+                                <ChecklistInfoPopover
+                                  label={t('checklist.infoLabel', { item: t(`checklist.shortLabels.${item.key}`) })}
+                                  title={t(`checklist.shortLabels.${item.key}`)}
+                                  side="top"
+                                  align="start"
+                                  testId={`checklist-info-${item.key}`}
+                                >
+                                  <p className="text-xs leading-relaxed text-foreground">
+                                    {t(`checklist.examples.${item.key}`)}
+                                  </p>
+                                </ChecklistInfoPopover>
+                              </div>
+                              <p className="text-xs text-muted-foreground">
                                 {open
                                   ? tChecklist(`items.${item.key}.open`, { count: item.count })
                                   : tChecklist(`items.${item.key}.done`)}
-                              </span>
+                              </p>
                               {bankMismatch && (
                                 <p className="mt-0.5 text-xs text-warning">
                                   {tChecklist('items.bank.balanceMismatch', {

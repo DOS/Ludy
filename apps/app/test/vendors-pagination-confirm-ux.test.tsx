@@ -260,7 +260,7 @@ describe('#8549: vendors pagination, party pickers, ConfirmDialog/LoadError, and
     ];
     renderToString(
       <IntlProvider locale="en" messages={catalog('en')} timeZone="Asia/Ho_Chi_Minh">
-        <MisaAmisConnectionsCard role="owner" />
+        <MisaAmisConnectionsCard role="owner" layout="inline" />
       </IntlProvider>,
     );
     const disconnectDialog = asked.find((d) => d.title === enMessages.misaAmisConnections.disconnectConfirmTitle);

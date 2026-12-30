@@ -12,9 +12,9 @@ import type { IntakeExtractedPreviewContract } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { CodeText, Empty, ErrorText, MoneyText, PeekSheet, TableSkeleton } from './ui.tsx';
+import { CqtEInvoiceVisualRenderer } from './finance/cqt-einvoice-visual-renderer.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, fetchFile, orpc } from '../lib/api.ts';
 import {
@@ -284,105 +284,99 @@ export function XmlPreviewDrawer({
               ) : null}
 
               {hasStructured ? (
-                <>
-                  <dl className="grid gap-3 rounded-lg border border-border bg-card p-3 text-sm sm:grid-cols-2">
-                    <div>
-                      <dt className="text-xs text-subtle-foreground">{t('drawer.invoiceNo')}</dt>
-                      <dd className="font-medium text-foreground">
-                        <CodeText>{[series, number].filter(Boolean).join(' / ') || '-'}</CodeText>
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-subtle-foreground">{t('drawer.issueDate')}</dt>
-                      <dd className="tabular-nums text-foreground">{issueDate || '-'}</dd>
-                    </div>
-                    {taxAuthorityCode ? (
-                      <div className="sm:col-span-2">
-                        <dt className="text-xs text-subtle-foreground">{t('drawer.cqtCode')}</dt>
-                        <dd>
-                          <CodeText>{taxAuthorityCode}</CodeText>
+                parsedXml ? (
+                  <CqtEInvoiceVisualRenderer
+                    preview={{
+                      ...parsedXml,
+                      series,
+                      number,
+                      issueDate,
+                      currency: previewCurrency,
+                      seller: {
+                        ...parsedXml.seller,
+                        name: sellerName,
+                        taxCode: sellerTax,
+                        address: sellerAddr,
+                      },
+                      buyer: {
+                        ...parsedXml.buyer,
+                        name: buyerName,
+                        taxCode: buyerTax,
+                        address: buyerAddr,
+                      },
+                      subtotal,
+                      vatAmount,
+                      total,
+                    }}
+                    fallbackTaxAuthorityCode={taxAuthorityCode || undefined}
+                    // Client-parsed raw XML fields are never cryptographically bound here; only surface server-reported failure.
+                    signatureVerified={extractedPreview?.signatureVerified === false ? false : null}
+                  />
+                ) : (
+                  <>
+                    <dl className="grid gap-3 rounded-lg border border-border bg-card p-3 text-sm sm:grid-cols-2">
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('drawer.invoiceNo')}</dt>
+                        <dd className="font-medium text-foreground">
+                          <CodeText>{[series, number].filter(Boolean).join(' / ') || '-'}</CodeText>
                         </dd>
                       </div>
-                    ) : null}
-                    <div>
-                      <dt className="text-xs text-subtle-foreground">{t('drawer.seller')}</dt>
-                      <dd className="font-medium text-foreground">{sellerName || '-'}</dd>
-                      {sellerTax ? (
-                        <dd className="text-xs text-subtle-foreground">
-                          <CodeText>{sellerTax}</CodeText>
-                        </dd>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('drawer.issueDate')}</dt>
+                        <dd className="tabular-nums text-foreground">{issueDate || '-'}</dd>
+                      </div>
+                      {taxAuthorityCode ? (
+                        <div className="sm:col-span-2">
+                          <dt className="text-xs text-subtle-foreground">{t('drawer.cqtCode')}</dt>
+                          <dd>
+                            <CodeText>{taxAuthorityCode}</CodeText>
+                          </dd>
+                        </div>
                       ) : null}
-                      {sellerAddr ? <dd className="text-xs text-subtle-foreground">{sellerAddr}</dd> : null}
-                    </div>
-                    <div>
-                      <dt className="text-xs text-subtle-foreground">{t('drawer.buyer')}</dt>
-                      <dd className="font-medium text-foreground">{buyerName || '-'}</dd>
-                      {buyerTax ? (
-                        <dd className="text-xs text-subtle-foreground">
-                          <CodeText>{buyerTax}</CodeText>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('drawer.seller')}</dt>
+                        <dd className="font-medium text-foreground">{sellerName || '-'}</dd>
+                        {sellerTax ? (
+                          <dd className="text-xs text-subtle-foreground">
+                            <CodeText>{sellerTax}</CodeText>
+                          </dd>
+                        ) : null}
+                        {sellerAddr ? <dd className="text-xs text-subtle-foreground">{sellerAddr}</dd> : null}
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('drawer.buyer')}</dt>
+                        <dd className="font-medium text-foreground">{buyerName || '-'}</dd>
+                        {buyerTax ? (
+                          <dd className="text-xs text-subtle-foreground">
+                            <CodeText>{buyerTax}</CodeText>
+                          </dd>
+                        ) : null}
+                        {buyerAddr ? <dd className="text-xs text-subtle-foreground">{buyerAddr}</dd> : null}
+                      </div>
+                    </dl>
+
+                    <dl className="grid gap-2 rounded-lg border border-border bg-card p-3 text-sm sm:grid-cols-3">
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('drawer.subtotal')}</dt>
+                        <dd className="tabular-nums font-medium">
+                          {subtotal ? <MoneyText>{f.money(subtotal, previewCurrency)}</MoneyText> : '-'}
                         </dd>
-                      ) : null}
-                      {buyerAddr ? <dd className="text-xs text-subtle-foreground">{buyerAddr}</dd> : null}
-                    </div>
-                  </dl>
-
-                  {parsedXml && parsedXml.lines.length > 0 ? (
-                    <div className="overflow-x-auto rounded-lg border border-border">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>#</TableHead>
-                            <TableHead>{t('drawer.lineDesc')}</TableHead>
-                            <TableHead>{t('drawer.lineQty')}</TableHead>
-                            <TableHead>{t('drawer.lineVat')}</TableHead>
-                            <TableHead className="text-right">{t('drawer.lineAmount')}</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {parsedXml.lines.map((line, idx) => (
-                            <TableRow key={`${line.lineNo}-${idx}`}>
-                              <TableCell className="tabular-nums">{line.lineNo}</TableCell>
-                              <TableCell>
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span>{line.description}</span>
-                                  {line.isTradeDiscount ? (
-                                    <Badge variant="secondary">{t('drawer.badgeTradeDiscount')}</Badge>
-                                  ) : null}
-                                </div>
-                              </TableCell>
-                              <TableCell className="tabular-nums">
-                                {[line.quantity, line.unit].filter(Boolean).join(' ')}
-                              </TableCell>
-                              <TableCell className="tabular-nums">{line.vatRate || '-'}</TableCell>
-                              <TableCell className="text-right tabular-nums">{line.amount || '-'}</TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  ) : null}
-
-                  <dl className="grid gap-2 rounded-lg border border-border bg-card p-3 text-sm sm:grid-cols-3">
-                    <div>
-                      <dt className="text-xs text-subtle-foreground">{t('drawer.subtotal')}</dt>
-                      <dd className="tabular-nums font-medium">
-                        {subtotal ? <MoneyText>{f.money(subtotal, previewCurrency)}</MoneyText> : '-'}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-subtle-foreground">{t('drawer.vatAmount')}</dt>
-                      <dd className="tabular-nums font-medium">
-                        {vatAmount ? <MoneyText>{f.money(vatAmount, previewCurrency)}</MoneyText> : '-'}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="text-xs text-subtle-foreground">{t('drawer.total')}</dt>
-                      <dd className="tabular-nums font-semibold">
-                        {total ? <MoneyText>{f.money(total, previewCurrency)}</MoneyText> : '-'}
-                      </dd>
-                    </div>
-                  </dl>
-                </>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('drawer.vatAmount')}</dt>
+                        <dd className="tabular-nums font-medium">
+                          {vatAmount ? <MoneyText>{f.money(vatAmount, previewCurrency)}</MoneyText> : '-'}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-xs text-subtle-foreground">{t('drawer.total')}</dt>
+                        <dd className="tabular-nums font-semibold">
+                          {total ? <MoneyText>{f.money(total, previewCurrency)}</MoneyText> : '-'}
+                        </dd>
+                      </div>
+                    </dl>
+                  </>
+                )
               ) : (
                 <Empty title={t('drawer.noStructuredTitle')} hint={t('drawer.noStructuredHint')} />
               )}

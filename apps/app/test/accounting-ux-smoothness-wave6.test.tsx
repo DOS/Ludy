@@ -172,7 +172,7 @@ describe('Wave 6 loading layout (#12386)', () => {
   });
 
   it('holds divided rows on E-invoice Connections while pending', () => {
-    const html = renderPending(<EInvoiceConnectionsCard role="owner" />);
+    const html = renderPending(<EInvoiceConnectionsCard role="owner" layout="inline" />);
     expect(tagOf(html, 'einvoice-connections-skeleton')).toContain('aria-busy="true"');
     expect(html).toContain('accounting-shimmer');
   });

@@ -16,6 +16,7 @@ import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ConnectorProbeStatus } from '../components/connector-probe-status.tsx';
+import { IntegrationConfigDrawer, IntegrationSummaryCard } from '../components/finance/integration-config-drawer.tsx';
 import { MarketplacePartnerPush } from '../components/marketplace-partner-push.tsx';
 import { MarketplacePushHook } from '../components/marketplace-push-hook.tsx';
 import { ShopeeAuthorize } from '../components/shopee-authorize.tsx';
@@ -83,7 +84,21 @@ export function DisconnectControls({
   );
 }
 
-function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: { connection: MarketplaceConnection; adapters: readonly MarketplaceAdapterInfo[]; entities: readonly LegalEntity[]; canManage: boolean; orgSlug: string }) {
+function ConnectionItem({
+  connection,
+  adapters,
+  entities,
+  canManage,
+  orgSlug,
+  onOneTimeSecretChange,
+}: {
+  connection: MarketplaceConnection;
+  adapters: readonly MarketplaceAdapterInfo[];
+  entities: readonly LegalEntity[];
+  canManage: boolean;
+  orgSlug: string;
+  onOneTimeSecretChange?: (connectionId: string, visible: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections');
   const f = useFormat();
   const [confirming, setConfirming] = useState(false);
@@ -176,7 +191,13 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
             (signsShopeeInBrowser(connection) ? (
               // Shopee's consent address is signed with the partner key in this browser (#5471): the seller types the key again, and it never reaches the API. A connection on Ludy's own partner app (#5491, slice 3)
               // needs no signature and has no key to type, so the plain Authorize button below is used for it; this is decided by CONNECTION, so one the seller made with their own app keeps the retype step.
-              <ShopeeAuthorize connectionId={connection.id} orgSlug={orgSlug} again={connection.authorizeState === 'authorized'} highlight={notice !== null} />
+              <ShopeeAuthorize
+                connectionId={connection.id}
+                orgSlug={orgSlug}
+                again={connection.authorizeState === 'authorized'}
+                highlight={notice !== null}
+                onDirtyChange={(dirty) => onOneTimeSecretChange?.(`shopee:${connection.id}`, dirty)}
+              />
             ) : (
               <Button loading={authorize.isPending} size="sm" variant={notice ? 'default' : 'outline'} onClick={() => authorize.mutate({ id: connection.id })}>
                 {t(connection.authorizeState === 'authorized' ? 'authorizeAgain' : 'authorize')}
@@ -226,7 +247,12 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
       )}
       {/* The push address (#4348): only for an owner or admin, a live connection and an adapter this deployment can give an address for (the providers list says so: it pushes, the public URL is set, a broker runs). A
           connection on Ludy's own partner app (#5491) has no address to make: it is said below instead. An own-app connection of the same deployment still has its own. */}
-      {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && <MarketplacePushHook connection={connection} />}
+      {canManage && live && connection.partnerApp !== true && adapters.find((a) => a.id === adapterIdOf(connection))?.push === true && (
+        <MarketplacePushHook
+          connection={connection}
+          onOneTimeSecretVisibleChange={(visible) => onOneTimeSecretChange?.(connection.id, visible)}
+        />
+      )}
       {/* Ludy's own partner app (#5491): Ludy receives the marketplace's notifications at the app's one address when this deployment can (the providers list says it pushes), else the orders are read on the schedule, said in plain words. */}
       {live &&
         connection.partnerApp === true &&
@@ -268,7 +294,17 @@ function ConnectionItem({ connection, adapters, entities, canManage, orgSlug }: 
 
 // Connect: the adapter (when the deployment offers more than one), the platform (an adapter serves), the entity it imports for (when the org has several) and the fields the adapter
 // names. What is typed goes to the server once, sealed there, and is cleared here at once.
-function ConnectForm({ adapters, platforms, entities }: { adapters: readonly MarketplaceAdapterInfo[]; platforms: readonly MarketplacePlatformInfo[]; entities: readonly LegalEntity[] }) {
+function ConnectForm({
+  adapters,
+  platforms,
+  entities,
+  onDirtyChange,
+}: {
+  adapters: readonly MarketplaceAdapterInfo[];
+  platforms: readonly MarketplacePlatformInfo[];
+  entities: readonly LegalEntity[];
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const t = useTranslations('marketplaceConnections');
   const tp = useTranslations('connectorProbe');
   const [adapterId, setAdapterId] = useState(adapters[0]?.id ?? '');
@@ -295,13 +331,20 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
   });
   const probeResetRef = useRef(probe.reset);
   probeResetRef.current = probe.reset;
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
   useEffect(
     () => () => {
       setFields({});
       probeResetRef.current();
+      onDirtyChangeRef.current?.(false);
     },
     [],
   );
+  const isDirty = Object.values(fields).some((v) => v.trim() !== '');
+  useEffect(() => {
+    onDirtyChangeRef.current?.(isDirty);
+  }, [isDirty]);
   const connect = useMutation({
     ...orpc.marketplace.connections.connect.mutationOptions({
       onSuccess: async () => {
@@ -448,9 +491,31 @@ function ConnectForm({ adapters, platforms, entities }: { adapters: readonly Mar
   );
 }
 
-export function MarketplaceConnectionsCard({ role, orgSlug }: { role: Role; orgSlug: string }) {
+export function MarketplaceConnectionsCard({
+  role,
+  orgSlug,
+  layout = 'drawer',
+}: {
+  role: Role;
+  orgSlug: string;
+  layout?: 'drawer' | 'inline';
+}) {
   const t = useTranslations('marketplaceConnections');
+  const tDrawer = useTranslations('integrationsHub.drawer');
   const headingId = useId();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
+  const [visibleHookIds, setVisibleHookIds] = useState<ReadonlySet<string>>(() => new Set());
+  const handleHookVisibleChange = (connectionId: string, visible: boolean) => {
+    setVisibleHookIds((prev) => {
+      const has = prev.has(connectionId);
+      if (has === visible) return prev;
+      const next = new Set(prev);
+      if (visible) next.add(connectionId);
+      else next.delete(connectionId);
+      return next;
+    });
+  };
   const canManage = role === 'owner' || role === 'admin';
   const providers = useQuery(orpc.marketplace.providers.queryOptions());
   const connections = useQuery(orpc.marketplace.connections.list.queryOptions());
@@ -462,43 +527,121 @@ export function MarketplaceConnectionsCard({ role, orgSlug }: { role: Role; orgS
   const failure = providers.error ?? connections.error ?? entities.error;
   // No adapter on and nothing connected: nothing to show, so a deployment that offers none draws no card.
   if (!loading && !failure && !marketplaceCardShown(adapters, list)) return null;
-  return (
-    <Card role="group" aria-labelledby={headingId} className="block p-4">
-      <p id={headingId} className="text-sm font-medium text-muted-foreground">
-        {t('title')}
-      </p>
-      <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
-      {loading ? (
-        <RowsSkeleton />
-      ) : failure ? (
-        <ErrorText>{errorMessage(failure)}</ErrorText>
+  const now = new Date();
+  const needsAttention = (c: MarketplaceConnection) =>
+    c.status !== 'active' ||
+    (c.lastTestState !== null && c.lastTestState !== 'works') ||
+    (c.lastPollState !== null && c.lastPollState !== 'ok') ||
+    Boolean(c.lastIncomePollState && c.lastIncomePollState !== 'ok') ||
+    reauthorizeNotice(c, now) !== null ||
+    renewalFailingKey(c, canAuthorize(c, adapters)) !== null;
+  const attentionCount = list.filter(needsAttention).length;
+  const activeCount = list.filter((c) => !needsAttention(c)).length;
+  const summaryStatusLabel = loading
+    ? undefined
+    : failure
+      ? tDrawer('loadErrorStatus')
+      : attentionCount > 0
+        ? tDrawer('attentionSummary', { count: String(attentionCount) })
+        : activeCount > 0
+          ? tDrawer('connectedSummary', { count: String(activeCount) })
+          : tDrawer('disconnectedSummary');
+  const summaryStatusVariant = failure
+    ? 'destructive'
+    : attentionCount > 0
+      ? 'warning'
+      : activeCount > 0
+        ? 'success'
+        : 'secondary';
+  const body = loading ? (
+    <RowsSkeleton />
+  ) : failure ? (
+    <ErrorText>{errorMessage(failure)}</ErrorText>
+  ) : (
+    <>
+      <ul className="mt-3 divide-y" aria-label={t('platformsTitle')}>
+        {platforms.map((p) => {
+          // Only the test adapter serves it: say there is a test version, not that the marketplace can be connected.
+          const serving = adapters.filter((a) => a.platforms.includes(p.platform));
+          const testOnly = serving.length > 0 && serving.every((a) => a.offline);
+          return (
+            <li key={p.platform} data-testid="marketplace-platform" data-adapter={p.adapter ? 'true' : 'false'} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+              <span className={p.adapter ? 'font-medium' : 'font-medium text-muted-foreground'}>{t(PLATFORM_KEYS[p.platform])}</span>
+              {p.adapter ? <span className="text-muted-foreground">{t(testOnly ? 'adapterTest' : 'adapterOn')}</span> : <span className="text-subtle-foreground">{t('fileOnly')}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      {list.length === 0 ? (
+        <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
       ) : (
-        <>
-          <ul className="mt-3 divide-y" aria-label={t('platformsTitle')}>
-            {platforms.map((p) => {
-              // Only the test adapter serves it: say there is a test version, not that the marketplace can be connected.
-              const serving = adapters.filter((a) => a.platforms.includes(p.platform));
-              const testOnly = serving.length > 0 && serving.every((a) => a.offline);
-              return (
-                <li key={p.platform} data-testid="marketplace-platform" data-adapter={p.adapter ? 'true' : 'false'} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
-                  <span className={p.adapter ? 'font-medium' : 'font-medium text-muted-foreground'}>{t(PLATFORM_KEYS[p.platform])}</span>
-                  {p.adapter ? <span className="text-muted-foreground">{t(testOnly ? 'adapterTest' : 'adapterOn')}</span> : <span className="text-subtle-foreground">{t('fileOnly')}</span>}
-                </li>
-              );
-            })}
-          </ul>
-          {list.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle-foreground">{t('noConnections')}</p>
-          ) : (
-            <ul className="mt-3 divide-y">
-              {list.map((c) => (
-                <ConnectionItem key={c.id} connection={c} adapters={adapters} entities={entities.data ?? []} canManage={canManage} orgSlug={orgSlug} />
-              ))}
-            </ul>
-          )}
-          {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} />}
-        </>
+        <ul className="mt-3 divide-y">
+          {list.map((c) => (
+            <ConnectionItem
+              key={c.id}
+              connection={c}
+              adapters={adapters}
+              entities={entities.data ?? []}
+              canManage={canManage}
+              orgSlug={orgSlug}
+              onOneTimeSecretChange={handleHookVisibleChange}
+            />
+          ))}
+        </ul>
       )}
-    </Card>
+      {canManage && <ConnectForm adapters={adapters} platforms={platforms} entities={entities.data ?? []} onDirtyChange={setFormDirty} />}
+    </>
+  );
+
+  if (layout === 'inline') {
+    return (
+      <Card role="group" aria-labelledby={headingId} className="block p-4">
+        <p id={headingId} className="text-sm font-medium text-muted-foreground">
+          {t('title')}
+        </p>
+        <p className="mt-2 text-sm text-muted-foreground">{t('intro')}</p>
+        {body}
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <IntegrationSummaryCard
+        role="group"
+        ariaLabel={t('title')}
+        testId="marketplace-summary-card"
+        triggerTestId="marketplace-open-drawer"
+        title={t('title')}
+        description={failure ? errorMessage(failure) : t('intro')}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        meta={!failure && list.length > 0 ? <span>{list.map((c) => c.displayName).join(' · ')}</span> : undefined}
+        actionLabel={canManage ? tDrawer('configure') : tDrawer('viewDetails')}
+        actionVariant={failure || attentionCount > 0 ? 'default' : activeCount > 0 ? 'outline' : 'default'}
+        onOpen={() => setDrawerOpen(true)}
+      />
+      <IntegrationConfigDrawer
+        open={drawerOpen}
+        onClose={() => {
+          setFormDirty(false);
+          setVisibleHookIds(new Set());
+          setDrawerOpen(false);
+        }}
+        title={t('title')}
+        description={t('intro')}
+        statusLabel={summaryStatusLabel}
+        statusVariant={summaryStatusVariant}
+        closeLabel={tDrawer('closeLabel')}
+        dirty={formDirty || visibleHookIds.size > 0}
+        dirtyGuardTitle={tDrawer('dirtyTitle')}
+        dirtyDiscardLabel={tDrawer('dirtyDiscard')}
+        dirtyKeepEditingLabel={tDrawer('dirtyKeep')}
+        size="lg"
+        testId="marketplace-config-drawer"
+      >
+        {body}
+      </IntegrationConfigDrawer>
+    </>
   );
 }
