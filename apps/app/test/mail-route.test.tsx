@@ -1125,7 +1125,8 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(aiOffHtml).not.toContain('mail-ai-summarize-btn');
     expect(aiOffHtml).not.toContain('mail-reader-ai-draft-btn');
     expect(aiOffHtml).not.toContain('mail-ai-summary-card');
-    expect(aiOffHtml).not.toContain('mail-reader-ai-priority');
+    // The important mark is not an AI control: it shows with AI off too (#14024).
+    expect(aiOffHtml).toContain('mail-reader-important');
     expect(aiOffHtml).toContain('Đã gửi sang Tài chính');
 
     const aiOnHtml = renderToStaticMarkup(
@@ -1150,7 +1151,7 @@ describe('Ludy Mail Slice 3b route wiring & mappers (#13558)', () => {
     expect(aiOnHtml).toContain('mail-ai-summarize-btn');
     expect(aiOnHtml).toContain('mail-reader-ai-draft-btn');
     expect(aiOnHtml).toContain('mail-ai-summary-card');
-    expect(aiOnHtml).toContain('mail-reader-ai-priority');
+    expect(aiOnHtml).toContain('mail-reader-important');
     expect(aiOnHtml).toContain('Tóm tắt ngắn gọn từ Vy.');
   });
 

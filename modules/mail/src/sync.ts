@@ -540,6 +540,16 @@ export const mailSyncApply = defineCommand({
           .executeTakeFirstOrThrow();
         messageId = insertedMsg.id;
 
+        // Only a new email marks its conversation: an email synced again never brings back a mark a person took off (#14024).
+        if (msg.isImportant && msg.direction === 'inbound') {
+          await ctx.trx
+            .updateTable('ludy_mail.thread')
+            .set({ is_important: true, updated_at: ctx.now })
+            .where('org_id', '=', ctx.orgId)
+            .where('id', '=', effectiveThreadId)
+            .execute();
+        }
+
         for (const att of msg.attachments) {
           await ctx.trx
             .insertInto('ludy_mail.message_attachment')

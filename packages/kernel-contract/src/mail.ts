@@ -445,6 +445,12 @@ export const zMailThreadSetFlaggedInput = z.strictObject({
 });
 export type MailThreadSetFlaggedInput = z.infer<typeof zMailThreadSetFlaggedInput>;
 
+export const zMailThreadSetImportantInput = z.strictObject({
+  threadId: zId,
+  important: z.boolean(),
+});
+export type MailThreadSetImportantInput = z.infer<typeof zMailThreadSetImportantInput>;
+
 export const zMailThreadMoveInput = z.strictObject({
   threadId: zId,
   targetFolderKind: z.enum(['inbox', 'archive', 'trash', 'spam']).optional(),
@@ -679,6 +685,8 @@ export const zMailSyncMessageItem = z.strictObject({
   hasRemoteImages: z.boolean().default(false),
   isRead: z.boolean().default(false),
   isFlagged: z.boolean().default(false),
+  /** The provider marks this email important (Gmail's IMPORTANT label). */
+  isImportant: z.boolean().default(false),
   labels: z.array(z.string().max(128)).max(50).default([]),
   sentAt: z.iso.datetime().nullable().optional(),
   attachments: z.array(zMailSyncAttachmentItem).max(50).default([]),

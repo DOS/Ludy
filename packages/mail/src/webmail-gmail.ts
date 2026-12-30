@@ -419,6 +419,7 @@ export class LudyMailGmailConnector {
       rawRfc822: Buffer.from(res.data.raw, 'base64url'),
       isRead: !labelIds.includes('UNREAD'),
       isFlagged: labelIds.includes('STARRED'),
+      isImportant: labelIds.includes('IMPORTANT'),
       labels: labelIds.filter((l) => !GMAIL_IGNORED_LABELS.has(l)).slice(0, 50),
       internalDate: internalMs !== null ? new Date(internalMs).toISOString() : null,
       direction: isSent ? 'outbound' : 'inbound',

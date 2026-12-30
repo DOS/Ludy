@@ -60,6 +60,7 @@ import {
   zMailThreadMarkReadInput,
   zMailThreadMoveInput,
   zMailThreadSetFlaggedInput,
+  zMailThreadSetImportantInput,
   zMailThreadSummaryView,
 } from './mail.ts';
 
@@ -107,6 +108,9 @@ export const mailContract = {
     .output(zMailThreadSummaryView),
   threadSetFlagged: oc
     .input(zMailThreadSetFlaggedInput.extend({ idempotencyKey: zIdempotencyKey }))
+    .output(zMailThreadSummaryView),
+  threadSetImportant: oc
+    .input(zMailThreadSetImportantInput.extend({ idempotencyKey: zIdempotencyKey }))
     .output(zMailThreadSummaryView),
   threadMove: oc
     .input(zMailThreadMoveInput.extend({ idempotencyKey: zIdempotencyKey }))
