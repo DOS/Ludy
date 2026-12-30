@@ -125,6 +125,7 @@ BEGIN
     EXECUTE 'REVOKE ALL ON TABLE ludy_messenger.message_attachment FROM authenticated';
   END IF;
 END $$;
+REVOKE UPDATE ON TABLE ludy_messenger.message_attachment FROM ludy_tenant;
 GRANT SELECT, INSERT, DELETE ON TABLE ludy_messenger.message_attachment TO ludy_tenant;
 GRANT UPDATE (message_id) ON TABLE ludy_messenger.message_attachment TO ludy_tenant;
 
