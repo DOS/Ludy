@@ -63763,6 +63763,7 @@ export const vi = {
       draft: {
         save: 'Lưu bản nháp email trong Mail',
         attach: 'Đính kèm tệp vào bản nháp email trong Mail',
+        attach_check: 'Kiểm tra bản nháp email nhận thêm được tệp trong Mail',
         discard: 'Bỏ bản nháp email trong Mail',
       },
       attachment: {
@@ -86218,7 +86219,10 @@ export const vi = {
     attachmentsDownload: 'Tải xuống',
     attachmentsDownloading: 'Đang tải...',
     attachmentsBackToInbox: 'Quay lại hộp thư',
-    attachmentsUploadTooLarge: 'Tệp vượt quá giới hạn tải lên trực tiếp 700 KB.',
+    attachmentsUploadTooLarge: 'Tệp lớn hơn 25 MB.',
+    attachmentsUploadTotalTooLarge: 'Tổng dung lượng tệp của một email tối đa 25 MB.',
+    attachmentsUploadEmpty: 'Tệp này trống.',
+    attachmentsUploading: 'Đang đính kèm tệp. Vui lòng giữ trang này mở đến khi xong.',
     attachmentsUploadError: 'Không thể đính kèm tệp lúc này.',
     attachmentsDismissToSendHint: 'Đóng thông báo này để gửi thư không kèm các tệp chưa đính kèm được.',
     attachmentsUploaded: 'Đã đính kèm tệp {filename}.',
@@ -86244,7 +86248,7 @@ export const vi = {
     composerLinkErrorInvalidScheme: 'Chỉ hỗ trợ liên kết https:, http: hoặc mailto:.',
     composerLinkErrorInvalidUrl: 'Đường dẫn URL không hợp lệ.',
     composerDropzoneTitle: 'Thả tệp vào đây để đính kèm',
-    composerDropzoneHint: 'Hỗ trợ tệp đính kèm tối đa 700 KB mỗi tệp.',
+    composerDropzoneHint: 'Tối đa 25 MB tệp cho mỗi email.',
     sendConfirmTitle: 'Xác nhận gửi email',
     sendConfirmDescription: 'Email sẽ được gửi ra bên ngoài tổ chức tới các người nhận dưới đây. Hãy kiểm tra kỹ trước khi xác nhận.',
     sendConfirmRecipients: 'Người nhận ({count, number})',

@@ -12,6 +12,7 @@ import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
 import { handleHrCvExtractUpload } from '../src/hr-cv-http.ts';
 import { createHttpApp } from '../src/http.ts';
+import { handleMailAttachmentUpload } from '../src/mail-attachments-http.ts';
 import { handleMeetingTranscriptExtractUpload } from '../src/meeting-transcript-extract-http.ts';
 import { handleNoteAttachmentUpload } from '../src/note-attachments.ts';
 import { handleEnexImportUpload } from '../src/note-imports.ts';
@@ -153,6 +154,32 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
 
     expect(store.putCalls).toEqual([]);
     expect(executed).toEqual([{ name: 'kernel.file.upload.admit', input: { sizeBytes: SAMPLE_PDF.byteLength } }]);
+  });
+
+  it('mail-attachments-http.ts: an email file refuses UPLOAD_LIMIT_REACHED, a bad name and an overfull draft before storing (#14033)', async () => {
+    const store = makeMemoryStore();
+    const execute = vi.fn();
+    const admitUploadBytes = vi.fn(async () => {
+      throw REFUSED;
+    });
+    const upload = (filename: string, remainingBytes: number) =>
+      handleMailAttachmentUpload({
+        runtime: { query: vi.fn(async () => ({ mailboxId: randomUUID(), remainingBytes })), execute } as unknown as Runtime,
+        store,
+        user: makeUser(),
+        orgId: randomUUID(),
+        messageId: randomUUID(),
+        draftVersion: '1',
+        req: makeMultipartRequest('https://ludy.test/api/mail/drafts/x/attachments', SAMPLE_PDF, filename, 'application/pdf'),
+        admitUploadBytes,
+      });
+
+    await expect(upload(`${'a'.repeat(600)}.pdf`, 1024)).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(upload('bao-gia.pdf', 10)).rejects.toMatchObject({ code: 'MAIL_ATTACHMENT_TOO_LARGE', status: 413 });
+    expect(admitUploadBytes).not.toHaveBeenCalled();
+    await expect(upload('bao-gia.pdf', 1024)).rejects.toMatchObject({ code: 'UPLOAD_LIMIT_REACHED', status: 429 });
+    expect(store.putCalls).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it('note-imports.ts: .enex import with attachment refuses UPLOAD_LIMIT_REACHED before writing any blob', async () => {

@@ -974,6 +974,7 @@ import { safeFilename, sniffType } from './sniff.ts';
 import { matchesConversationAttachmentSignature, sniffConversationAttachment } from './conversation-media.ts';
 import { handleConversationOutboundAttachmentDelete, handleConversationOutboundAttachmentUpload } from './conversation-outbound-media.ts';
 import { formatAttachmentContentDisposition, sanitizeAttachmentFilename } from './attachment-helpers.ts';
+import { handleMailAttachmentUpload } from './mail-attachments-http.ts';
 import { handleNoteAttachmentDownload, handleNoteAttachmentUpload } from './note-attachments.ts';
 import {
   PROJECT_ATTACHMENT_CSP,
@@ -12914,6 +12915,36 @@ export function createHttpApp(deps: HttpDeps) {
         orgId,
         noteId: c.req.param('noteId'),
         req: c.req.raw,
+      });
+      c.header('cache-control', 'private, no-store');
+      return c.json({ attachment }, 201);
+    } catch (error) {
+      return problem(c, error);
+    }
+  });
+
+  // One file for an email draft (#14033, Refs #13355), up to 25 MB: /api/rpc takes 1 MB.
+  app.post('/api/mail/drafts/:messageId/attachments', uploadSlot, async (c) => {
+    try {
+      const who = uploaders.get(c);
+      if (!who) throw new DomainError('INTERNAL', 500, 'Lỗi hệ thống');
+      const { user, orgId } = who;
+      if (user.extension) {
+        throw new DomainError('FORBIDDEN', 403, 'Mã của tiện ích Ludy không được dùng cho việc này', { rule: 'extension_scope' });
+      }
+      assertUploadOrigin(c);
+      if (!runtime.installed('mail') || !(await requireAppOn(orgId, 'mail'))) {
+        throw new DomainError('NOT_FOUND', 404, 'Mô-đun Email chưa được bật');
+      }
+      const attachment = await handleMailAttachmentUpload({
+        runtime,
+        store,
+        user,
+        orgId,
+        messageId: c.req.param('messageId'),
+        draftVersion: c.req.query('draftVersion'),
+        req: c.req.raw,
+        admitUploadBytes,
       });
       c.header('cache-control', 'private, no-store');
       return c.json({ attachment }, 201);

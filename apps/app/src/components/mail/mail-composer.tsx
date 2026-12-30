@@ -110,7 +110,7 @@ const DEFAULT_COMPOSER_LABELS: MailComposerLabels = {
   linkErrorInvalidScheme: 'Chỉ hỗ trợ liên kết https:, http: hoặc mailto:.',
   linkErrorInvalidUrl: 'Đường dẫn URL không hợp lệ.',
   dropzoneTitle: 'Thả tệp vào đây để đính kèm',
-  dropzoneHint: 'Hỗ trợ tệp đính kèm tối đa 700 KB mỗi tệp.',
+  dropzoneHint: 'Tối đa 25 MB tệp cho mỗi email.',
 };
 
 export interface MailComposerProps {

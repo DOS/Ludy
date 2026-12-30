@@ -63730,6 +63730,7 @@ export const en = {
       draft: {
         save: 'Save an email draft in Mail',
         attach: 'Attach a file to an email draft in Mail',
+        attach_check: 'Check that an email draft can take a file in Mail',
         discard: 'Discard an email draft in Mail',
       },
       attachment: {
@@ -86212,7 +86213,10 @@ export const en = {
     attachmentsDownload: 'Download',
     attachmentsDownloading: 'Downloading...',
     attachmentsBackToInbox: 'Back to inbox',
-    attachmentsUploadTooLarge: 'Attachment exceeds the 700 KB direct upload limit.',
+    attachmentsUploadTooLarge: 'The file is larger than 25 MB.',
+    attachmentsUploadTotalTooLarge: 'The files of one email can total at most 25 MB.',
+    attachmentsUploadEmpty: 'This file is empty.',
+    attachmentsUploading: 'Attaching files. Keep this page open until it finishes.',
     attachmentsUploadError: 'Unable to attach file right now.',
     attachmentsDismissToSendHint: 'Dismiss this notice to send without the unattached files.',
     attachmentsUploaded: 'Attached {filename}.',
@@ -86238,7 +86242,7 @@ export const en = {
     composerLinkErrorInvalidScheme: 'Only https:, http:, and mailto: links are allowed.',
     composerLinkErrorInvalidUrl: 'Enter a valid URL.',
     composerDropzoneTitle: 'Drop files here to attach',
-    composerDropzoneHint: 'Supports attachments up to 700 KB per file.',
+    composerDropzoneHint: 'Up to 25 MB of files per email.',
     sendConfirmTitle: 'Confirm sending email',
     sendConfirmDescription: 'This email will leave your organization to external recipients. Review the details before sending.',
     sendConfirmRecipients: 'Recipients ({count, number})',
