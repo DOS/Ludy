@@ -8,7 +8,8 @@ import { CRM_DOSSIER_REQUESTED_EVENT, CRM_QUOTE_PUBLIC_DECLINED_EVENT, CRM_QUOTE
 import { DomainError, SUBJECT_WRAP_INFO, SubjectVault, inboundKey, moduleOffOf, parseSealed, type AgentProgram, type BlobStore, type CredentialBroker, type Runtime } from '@ludy/kernel-runtime';
 import { KERNEL_NOTIFYING_EVENTS, PUSH_EVENTS, MCP_ENGAGE_READS_NOTICE_SWEEP_MS, MCP_PROPOSAL_NOTICE_SWEEP_MS, PROPOSAL_NUDGE_SWEEP_MS, TODAY_MAIL_SWEEP_MS, TaxLookupLimiter, runAgentWake, sweepMcpEngageReadsNotices, sweepMcpProposalNotices, sweepProposalNudges, sweepTodayMail, type BillingSnapshotPort, type CoworkerBillingSnapshotPort, type SealedChannelCredential, type UsageLimits, type ZaloBroadcastBeginResult } from '@ludy/kernel';
 import { NOOP_AGENT_PROVISIONING_PORT, aiDocumentFailure, type AdsAutopilotNoteWriter, type AdsCampaignWriter, type AdsCreativeWriter, type AgentProvisioningPort, type ConversationWriter, type DyBundleWriter, type EmailReplyOptOutWriter, type FlowAiRunner, type InboxReader, type InvoiceReader, type VyRoutineWriter } from '@ludy/agent';
-import type { CalendarAdapter, ConversationAdapter, MeetingPlatformAdapter, OAuthHubSlug, Publisher, Refresher, ShippingCarrierAdapter, ShippingCarrierId } from '@ludy/channel';
+import { isPosProviderId, type CalendarAdapter, type ConversationAdapter, type MeetingPlatformAdapter, type OAuthHubSlug, type PosApiConnectorOptions, type Publisher, type Refresher, type ShippingCarrierAdapter, type ShippingCarrierId } from '@ludy/channel';
+import { runPosConnectionSync, runPosConnectionTest, zPosJob, type PosJob } from './pos-job.ts';
 import { isWhatsAppTemplateStubAllowed, type OrderShipmentWorkerPayload, type ShippingCarrierTestPayload } from '@ludy/mod-crm';
 import { postMessage, type WebhookTarget } from './alert.ts';
 import {
@@ -1787,6 +1788,8 @@ export interface WorkerDeps {
     einvoiceProviders?: Readonly<Record<string, EInvoiceProvider>>;
     // The marketplace providers this deployment offers (ADR-0045 point 7, #2519), by adapter id; the worker alone uses them, with the credentials it opens.
     marketplaceProviders?: Readonly<Record<string, MarketplaceProvider>>;
+    // Optional POS connector overrides (e.g. injected fetchImpl in DB tests; Refs #13957).
+    posConnectorOptions?: PosApiConnectorOptions;
     // Dedicated write-only marketplace stock writers (#7360, Build 14e-1); used exclusively by QUEUES.marketplaceStockPush.
     marketplaceStockWriters?: Readonly<Record<string, MarketplaceStockWriter>>;
     // The adapters that run on Ludy's own partner app, with the app (#5491): the push relay resolves a partner connection's secret with it. Never logged, stored or returned.
@@ -4888,10 +4891,33 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   // Marketplaces (ADR-0045 point 7, #2519): a connection's pull of orders, queued by the relay below when an owner or admin asks and, every fifteen minutes, for every active connection of an
   // active org. The adapters are the deployment's; with none on, nothing is queued and nothing is asked. A pull only stages a file for a member; it confirms nothing.
   const marketplaceProviders = deps.channels?.marketplaceProviders;
+  const hasMarketplaceProviders = Boolean(marketplaceProviders && Object.keys(marketplaceProviders).length > 0);
   const marketplaceBroker = deps.channels?.broker;
-  if (finance && marketplaceProviders && marketplaceBroker && Object.keys(marketplaceProviders).length > 0) {
-    await boss.work<MarketplacePollJob | { sweep: true }>(QUEUES.marketplacePoll, { batchSize: 1 }, async ([job]) => {
+  if (finance && marketplaceBroker) {
+    await boss.work<MarketplacePollJob | PosJob | { sweep: true }>(QUEUES.marketplacePoll, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
+      // Read-only Vietnamese SME POS connection test / 1-month sync preview (Wave 40-2, Refs #13957).
+      // Handled before marketplace checks so POS works even on deployments with zero marketplace adapters configured.
+      const posParsed = zPosJob.safeParse(job.data);
+      if (posParsed.success) {
+        const posDeps = {
+          runtime: deps.runtime,
+          broker: marketplaceBroker,
+          store: deps.store,
+          ...(deps.channels?.posConnectorOptions ? { connectorOptions: deps.channels.posConnectorOptions } : {}),
+        };
+        if (posParsed.data.kind === 'pos_test') {
+          const tested = await runPosConnectionTest(posDeps, posParsed.data);
+          console.log(`[pos] test ${posParsed.data.connectionId.slice(0, 8)}: ${tested.state}`);
+          return;
+        }
+        const synced = await runPosConnectionSync(posDeps, posParsed.data);
+        console.log(`[pos] sync ${posParsed.data.connectionId.slice(0, 8)}: ${synced.state}${'orderCount' in synced ? `, ${synced.orderCount} order(s)` : ''}`);
+        return;
+      }
+      if (!hasMarketplaceProviders || !marketplaceProviders) {
+        throw new Error('marketplace job: no marketplace adapters are configured on this worker');
+      }
       // Only the exact scheduled `{ sweep: true }` is the sweep; any other payload (a null, `{ sweep: false }`) is checked below as a poll or a test, and refused when it is neither.
       const isSweep = typeof job.data === 'object' && job.data !== null && Object.keys(job.data).length === 1 && (job.data as { sweep?: unknown }).sweep === true;
       if (isSweep) {
@@ -4941,6 +4967,8 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       const done = await runMarketplacePoll(marketplaceDeps, parsed.data);
       console.log(`[marketplace] ${parsed.data.connectionId.slice(0, 8)}: ${done.state}${'orders' in done ? `, ${done.orders} order(s)` : ''}`);
     });
+  }
+  if (finance && hasMarketplaceProviders && marketplaceBroker) {
     await boss.schedule(QUEUES.marketplacePoll, MARKETPLACE_POLL_CRON, { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
   } else {
     await dropCron(QUEUES.marketplacePoll);
@@ -7742,15 +7770,20 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   },
                 );
               }
-              // An e-invoice provider connection that expired (its credential refused, or the member who connected it left; #6557) or a MISA accounting connection that expired (#6694): finance's dispatch tells the owners and admins and the accountants. The kernel's own dispatch
+              // An e-invoice provider connection that expired (its credential refused, or the member who connected it left; #6557), a MISA accounting connection that expired (#6694), or a read-only POS connection that expired (#13957): finance's dispatch tells the owners and admins and the accountants. The kernel's own dispatch
               // of `kernel.channel.expired` tells ad providers only and the bank feed branch above is for `bank_*`, so this is its own route. Ids only in the job; a retry writes nothing twice.
               if (
                 finance &&
                 row.type === 'kernel.channel.expired' &&
                 typeof row.payload.provider === 'string' &&
-                (String(row.payload.provider).startsWith('einvoice_') || isMisaChannelProvider(String(row.payload.provider))) &&
+                (String(row.payload.provider).startsWith('einvoice_') || isMisaChannelProvider(String(row.payload.provider)) || isPosProviderId(String(row.payload.provider))) &&
                 typeof row.payload.connection_id === 'string'
               ) {
+                const kindPrefix = String(row.payload.provider).startsWith('einvoice_')
+                  ? 'einvoice'
+                  : isPosProviderId(String(row.payload.provider))
+                    ? 'pos'
+                    : 'misa';
                 await boss.send(
                   QUEUES.notify,
                   { orgId: row.org_id, eventId: row.event_id, type: row.type, financeConnectionNotice: true } satisfies AgentDispatchJob & {
@@ -7758,7 +7791,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                     financeConnectionNotice?: boolean;
                   },
                   {
-                    singletonKey: jobKey(row.org_id, QUEUES.notify, `${String(row.payload.provider).startsWith('einvoice_') ? 'einvoice' : 'misa'}-expired:${row.event_id}`),
+                    singletonKey: jobKey(row.org_id, QUEUES.notify, `${kindPrefix}-expired:${row.event_id}`),
                     retryLimit: NOTIFY_RETRY_LIMIT,
                     retryDelay: 20,
                     retryBackoff: true,
@@ -7783,6 +7816,33 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                   retryLimit: MARKETPLACE_POLL_RETRY_LIMIT,
                   retryDelay: 30,
                   retryBackoff: true,
+                });
+              }
+              // An owner or admin asked for a saved POS connection test or 1-month reconciliation preview (Wave 40-2, Refs #13957).
+              // Uses the existing finance-marketplace-poll queue with zero migrations; ids and YYYY-MM period only.
+              // Keyed on event_id with singletonSeconds so outbox replays deduplicate while rapid post-reconnect clicks still run (connectorProbeLimiter rate-limits the API).
+              if (finance && deps.channels?.broker && row.type === 'kernel.pos.test_requested' && typeof row.payload.connection_id === 'string') {
+                const connectionId = row.payload.connection_id;
+                await boss.send(QUEUES.marketplacePoll, { orgId: row.org_id, connectionId, kind: 'pos_test' } satisfies PosJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.marketplacePoll, `pos-test:${row.event_id}`),
+                  singletonSeconds: 300,
+                  retryLimit: 0,
+                });
+              }
+              if (
+                finance &&
+                deps.channels?.broker &&
+                row.type === 'kernel.pos.sync_requested' &&
+                typeof row.payload.connection_id === 'string' &&
+                typeof row.payload.period_ym === 'string' &&
+                /^\d{4}-(0[1-9]|1[0-2])$/.test(row.payload.period_ym)
+              ) {
+                const connectionId = row.payload.connection_id;
+                const periodYm = row.payload.period_ym;
+                await boss.send(QUEUES.marketplacePoll, { orgId: row.org_id, connectionId, kind: 'pos_sync', periodYm } satisfies PosJob, {
+                  singletonKey: jobKey(row.org_id, QUEUES.marketplacePoll, `pos-sync:${row.event_id}`),
+                  singletonSeconds: 300,
+                  retryLimit: 0,
                 });
               }
               // An owner or admin asked for a marketplace connection's test (#4238): the same queue as the poll, a `kind` in the job, its own singleton key so a repeated click queues one test, and no

@@ -948,16 +948,22 @@ import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-
 import { runIntegrationProbe } from './integration-probe.ts';
 import { createPosApiConnector, PosConnectorError, validatePosCredentials, type PosCredentials } from '@ludy/channel';
 import { platformForPosProvider, preparePosChannelConnection } from './pos-sync.ts';
+import { POS_PREVIEW_MAX_BYTES } from './pos-job.ts';
+import { zPosReconciliationPreview, type PosTestState } from '@ludy/kernel-contract';
 
 const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], string>>> = {
   POS_INVALID_URL: 'Địa chỉ máy chủ POS không hợp lệ.',
+  POS_INVALID_SCOPE: 'Phạm vi tổ chức POS không hợp lệ.',
+  POS_INVALID_PERIOD: 'Kỳ kế toán POS không hợp lệ (định dạng YYYY-MM).',
   POS_INSECURE_URL: 'Kết nối POS bắt buộc dùng giao thức HTTPS.',
   POS_HOST_NOT_ALLOWED: 'Tên miền POS không nằm trong danh sách cho phép (kiểm tra tên miền *.mysapo.net với Sapo).',
   POS_SSRF_BLOCKED: 'Đã chặn địa chỉ POS không an toàn.',
   POS_REDIRECT_BLOCKED: 'Đã chặn chuyển hướng không an toàn từ máy chủ POS.',
+  POS_WRITE_METHOD_FORBIDDEN: 'Chỉ cho phép thao tác chỉ đọc (GET) trên kết nối POS.',
   POS_AUTH_FAILED: 'Xác thực với POS thất bại. Hãy kiểm tra lại thông tin đăng nhập.',
   POS_REQUEST_TIMEOUT: 'Kết nối tới POS quá thời gian chờ. Hãy thử lại sau.',
   POS_RESPONSE_TOO_LARGE: 'Phản hồi từ POS vượt quá giới hạn dung lượng cho phép.',
+  POS_REQUEST_REJECTED: 'Máy chủ POS từ chối yêu cầu (lỗi 4xx không thử lại). Hãy kiểm tra cấu hình hoặc quyền API.',
   POS_INVALID_CREDENTIALS: 'Thông tin đăng nhập POS chưa đúng hoặc thiếu trường bắt buộc.',
   POS_INVALID_RESPONSE: 'Phản hồi từ POS không đúng định dạng mong đợi.',
   POS_INVALID_MONEY: 'Dữ liệu tiền tệ từ POS không hợp lệ.',
@@ -15706,7 +15712,7 @@ export function createRpcHandler(
           }),
         ),
       },
-      // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5, Refs #13903).
+      // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5 #13903, Wave 40-2 #13957).
       // Reuses kernel.channel.connect / kernel.channel.disconnect and the existing CredentialBroker; zero DB credential reads in API.
       pos: {
         list: os.marketplace.pos.list.handler(({ context }) =>
@@ -15718,6 +15724,10 @@ export function createRpcHandler(
                 externalAccountId: string;
                 displayName: string;
                 status: 'active' | 'expired' | 'revoked' | 'error';
+                lastTestState: PosTestState | null;
+                lastTestedAt: string | null;
+                lastSyncedAt: string | null;
+                lastOrderCount: number | null;
               }>
             >('kernel.pos.list', {}, { actor, orgId });
             return rows.map((row) => ({
@@ -15727,13 +15737,65 @@ export function createRpcHandler(
               displayName: row.displayName,
               externalAccountId: row.externalAccountId,
               status: row.status,
-              lastTestState: null,
-              lastTestedAt: null,
-              lastSyncedAt: null,
-              lastOrderCount: null,
+              lastTestState: row.lastTestState,
+              lastTestedAt: row.lastTestedAt,
+              lastSyncedAt: row.lastSyncedAt,
+              lastOrderCount: row.lastOrderCount,
               readOnly: true as const,
               autoPosted: false as const,
             }));
+          }),
+        ),
+        test: os.marketplace.pos.test.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối POS');
+            const ticket = connectorProbeLimiter.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã kiểm tra kết nối nhiều lần trong phút này, hãy thử lại sau', {
+                retryAfterSeconds: ticket.retryAfterSeconds,
+              });
+            }
+            return runtime.execute<{ queued: true }>('kernel.pos.request_test', { connectionId: input.id }, { actor, orgId });
+          }),
+        ),
+        syncPreview: os.marketplace.pos.syncPreview.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kéo dữ liệu xem trước POS');
+            const ticket = connectorProbeLimiter.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã yêu cầu kéo dữ liệu nhiều lần trong phút này, hãy thử lại sau', {
+                retryAfterSeconds: ticket.retryAfterSeconds,
+              });
+            }
+            return runtime.execute<{ queued: true; periodYm: string }>(
+              'kernel.pos.request_sync_preview',
+              { connectionId: input.id, periodYm: input.periodYm },
+              { actor, orgId },
+            );
+          }),
+        ),
+        preview: os.marketplace.pos.preview.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            if (!store) return null;
+            const row = await runtime.query<{ id: string; previewSha256: string | null } | null>(
+              'kernel.pos.preview_ref',
+              { connectionId: input.id },
+              { actor, orgId },
+            );
+            if (!row || !row.previewSha256) return null;
+            try {
+              const bytes = await readVerified(
+                store,
+                { key: fileKey(orgId, row.previewSha256), sha256: row.previewSha256, generation: null },
+                POS_PREVIEW_MAX_BYTES,
+              );
+              const parsed = zPosReconciliationPreview.safeParse(JSON.parse(Buffer.from(bytes).toString('utf8')));
+              if (!parsed.success || parsed.data.orgId !== orgId) return null;
+              return parsed.data;
+            } catch (error) {
+              if (error instanceof BlobNotFoundError || error instanceof BlobIntegrityError || error instanceof SyntaxError) return null;
+              throw error;
+            }
           }),
         ),
         testDraft: os.marketplace.pos.testDraft.handler(({ context, input }) =>

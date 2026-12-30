@@ -462,4 +462,69 @@ describe('POS connectors runtime guardrails', () => {
     const badCreds = await haravan.testConnection({ platform: 'haravan', accessToken: '   ' });
     expect(badCreds.state).toBe('wrong_credentials');
   });
+
+  it('verifies Haravan shopId against /com/shop.json on testConnection and syncPeriod', async () => {
+    const matchById = createPosApiConnector('haravan', {
+      fetchImpl: async (url) => {
+        if (url.includes('/com/shop.json')) {
+          return jsonResponse({ shop: { id: 987654, myharavan_domain: 'my-shop.myharavan.com' } });
+        }
+        return jsonResponse({ orders: [] });
+      },
+    });
+    expect(
+      (await matchById.testConnection({ platform: 'haravan', accessToken: 'tok', shopId: '987654' })).state,
+    ).toBe('works');
+    expect(
+      (await matchById.testConnection({ platform: 'haravan', accessToken: 'tok', shopId: 'my-shop.myharavan.com' })).state,
+    ).toBe('works');
+    expect(
+      (await matchById.testConnection({ platform: 'haravan', accessToken: 'tok', shopId: 'my-shop' })).state,
+    ).toBe('works');
+
+    const mismatch = await matchById.testConnection({
+      platform: 'haravan',
+      accessToken: 'tok',
+      shopId: '111111',
+    });
+    expect(mismatch.state).toBe('wrong_credentials');
+    expect(mismatch.errorCode).toBe('POS_INVALID_CREDENTIALS');
+
+    await expect(
+      matchById.syncPeriod({
+        scope: { orgId: 'org-1', periodYm: '2026-12' },
+        credentials: { platform: 'haravan', accessToken: 'tok', shopId: '111111' },
+      }),
+    ).rejects.toMatchObject({ code: 'POS_INVALID_CREDENTIALS', status: 403 });
+  });
+
+  it('maps non-retryable 4xx (400/404) separately as request_rejected rather than unreachable', async () => {
+    for (const status of [400, 404]) {
+      const connector = createPosApiConnector('sapo', {
+        fetchImpl: async () => jsonResponse({ error: 'bad request' }, status),
+      });
+      const probe = await connector.testConnection({
+        platform: 'sapo',
+        storeDomain: 'demo.mysapo.net',
+        accessToken: 'tok',
+      });
+      expect(probe.state, `HTTP ${status}`).toBe('request_rejected');
+      expect(probe.errorCode, `HTTP ${status}`).toBe('POS_REQUEST_REJECTED');
+    }
+
+    const rateLimited = createPosApiConnector('sapo', {
+      fetchImpl: async () => jsonResponse({ error: 'slow down' }, 429),
+    });
+    expect(
+      (await rateLimited.testConnection({ platform: 'sapo', storeDomain: 'demo.mysapo.net', accessToken: 'tok' })).state,
+    ).toBe('rate_limited');
+  });
+
+  it('preserves lossless raw numeric lexemes on priceCodPayment and total_outstanding', () => {
+    const raw =
+      '{"priceCodPayment":9007199254740993.25,"total_outstanding":9007199254740995.50}';
+    const parsed = parsePosResponseJson(raw) as Record<string, unknown>;
+    expect(parsed.priceCodPayment).toBe('9007199254740993.25');
+    expect(parsed.total_outstanding).toBe('9007199254740995.50');
+  });
 });

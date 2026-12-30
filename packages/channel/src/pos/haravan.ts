@@ -44,6 +44,54 @@ import {
 // Haravan REST /com/orders.json caps page size at 50 items per request.
 const HARAVAN_MAX_PAGE_SIZE = 50;
 
+async function verifyHaravanShopId(params: {
+  readonly baseOrigin: string;
+  readonly expectedShopId: string;
+  readonly accessToken: string;
+  readonly fetchImpl: NonNullable<PosApiConnectorOptions['fetchImpl']>;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+}): Promise<void> {
+  const expected = params.expectedShopId.trim().toLowerCase();
+  if (!expected) return;
+  const shopUrl = new URL('/com/shop.json', params.baseOrigin);
+  const payload = await executePinnedGetJson({
+    platform: 'haravan',
+    url: shopUrl.toString(),
+    headers: { Authorization: `Bearer ${params.accessToken}` },
+    fetchImpl: params.fetchImpl,
+    timeoutMs: params.timeoutMs,
+    maxResponseBytes: params.maxResponseBytes,
+    secretsToScrub: [params.accessToken],
+  });
+  const shop = payload.shop;
+  if (!isObjectRecord(shop)) {
+    throw new PosConnectorError(
+      'POS_INVALID_RESPONSE',
+      'Haravan /com/shop.json response is missing the shop object.',
+      { status: 502, platform: 'haravan' },
+    );
+  }
+  const rawDomain = typeof shop.myharavan_domain === 'string' ? shop.myharavan_domain.trim().toLowerCase() : '';
+  const bareDomainSlug = rawDomain.endsWith('.myharavan.com') ? rawDomain.slice(0, -'.myharavan.com'.length) : '';
+  const altDomain = typeof shop.domain === 'string' ? shop.domain.trim().toLowerCase() : '';
+  const candidates = [
+    shop.id !== undefined && shop.id !== null ? String(shop.id) : '',
+    rawDomain,
+    bareDomainSlug,
+    altDomain,
+  ]
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  if (!candidates.includes(expected)) {
+    throw new PosConnectorError(
+      'POS_INVALID_CREDENTIALS',
+      'Haravan access token does not match the configured shopId.',
+      { status: 403, platform: 'haravan' },
+    );
+  }
+}
+
 export function createHaravanConnector(options: PosApiConnectorOptions = {}): PosApiConnector {
   const cfg = buildConnectorBaseConfig(options);
 
@@ -67,6 +115,16 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
           validated.apiBaseUrl ?? HARAVAN_DEFAULT_API_BASE_URL,
           { purpose: 'api' },
         ).origin;
+        if (validated.shopId) {
+          await verifyHaravanShopId({
+            baseOrigin,
+            expectedShopId: validated.shopId,
+            accessToken: validated.accessToken,
+            fetchImpl: cfg.fetchImpl,
+            timeoutMs: cfg.timeoutMs,
+            maxResponseBytes: cfg.maxResponseBytes,
+          });
+        }
         const url = new URL('/com/orders.json', baseOrigin);
         url.searchParams.set('limit', '1');
         url.searchParams.set('page', '1');
@@ -116,6 +174,17 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
         { purpose: 'api' },
       ).origin;
       const secretsToScrub = [validated.accessToken];
+
+      if (validated.shopId) {
+        await verifyHaravanShopId({
+          baseOrigin,
+          expectedShopId: validated.shopId,
+          accessToken: validated.accessToken,
+          fetchImpl: cfg.fetchImpl,
+          timeoutMs: cfg.timeoutMs,
+          maxResponseBytes: cfg.maxResponseBytes,
+        });
+      }
 
       const orders: PosNormalizedOrderRow[] = [];
       const seenOrderIds = new Set<string>();

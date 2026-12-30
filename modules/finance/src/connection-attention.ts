@@ -10,7 +10,7 @@ import type { CommandContext } from '@ludy/kernel-runtime';
 const ACCOUNTANT_AUDIENCE = 'accountant';
 
 // The legal entities the connection is for, in a fixed order: the entities of the bank accounts a bank feed connection feeds, or the one entity of an e-invoice provider connection or of a MISA accounting connection (#6694). None when
-// no account is mapped (the connection was never mapped, or its accounts were unmapped).
+// no account is mapped (the connection was never mapped, or its accounts were unmapped) or for org-wide read-only POS connections (`pos_kiotviet`, `pos_sapo`, `pos_haravan`, #13957), in which case owners, admins, and org-wide finance accountants are notified.
 async function connectionEntities(ctx: Pick<CommandContext, 'trx' | 'orgId'>, connectionId: string): Promise<string[]> {
   const feed = await ctx.trx
     .selectFrom('ludy_finance.bank_feed_account')

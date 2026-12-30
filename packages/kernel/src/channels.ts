@@ -21,9 +21,13 @@ import {
   likePattern,
   OTHER_MODULE_PROVIDER_PREFIXES,
   plainLine,
+  POS_PROVIDER_KEYS,
   zId,
   zMcpReviewLinks,
+  zPosTestState,
   type McpReviewLinks,
+  type PosProviderKey,
+  type PosTestState,
   type ReviewLinkItem,
 } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
@@ -275,6 +279,20 @@ export const channelConnect = defineCommand({
     let id: string;
     let supersededRevokeQueued = false;
     if (existing) {
+      if ((POS_PROVIDER_KEYS as readonly string[]).includes(input.provider)) {
+        const prevPosRow = await ctx.trx
+          .selectFrom('ludy_kernel.channel_connection')
+          .select(['status', 'status_reason'])
+          .where('org_id', '=', ctx.orgId)
+          .where('id', '=', existing.id)
+          .executeTakeFirst();
+        if (prevPosRow) {
+          const prevPos = decodePosStatusState(prevPosRow.status, prevPosRow.status_reason);
+          if (prevPos.previewSha256) {
+            await unlinkPosPreviewFileIfUnreferenced(ctx.trx, ctx.orgId, existing.id, prevPos.previewSha256);
+          }
+        }
+      }
       const patch: typeof values & { status_changed_at?: Date; place_id?: string | null } = { ...values };
       if (existing.status !== 'active') patch.status_changed_at = now;
       // On a google_business reconnect, overwrite place_id (including null) so a stale Place ID
@@ -471,7 +489,7 @@ export const channelDisconnect = defineCommand({
     }
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['status', 'provider', 'chat_state', 'oauth_hub_slug', 'oauth_hub_connection_id'])
+      .select(['status', 'provider', 'status_reason', 'chat_state', 'oauth_hub_slug', 'oauth_hub_connection_id'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .forUpdate()
@@ -484,6 +502,12 @@ export const channelDisconnect = defineCommand({
       throw new DomainError('CHAT_IS_ON', 409, 'Hãy tắt nhận tin nhắn của khách trước khi ngắt kết nối kênh này, để Ludy gỡ webhook ở Telegram');
     }
     if (row.status !== 'revoked') {
+      if ((POS_PROVIDER_KEYS as readonly string[]).includes(row.provider)) {
+        const prevPos = decodePosStatusState(row.status, row.status_reason);
+        if (prevPos.previewSha256) {
+          await unlinkPosPreviewFileIfUnreferenced(ctx.trx, ctx.orgId, input.connectionId, prevPos.previewSha256);
+        }
+      }
       const updatedAt = row.provider === 'whatsapp' ? await readPostLockTimestamp(ctx.trx) : ctx.now;
       const hubPatch = await hubRevokePatchOnClose(ctx.trx, ctx.orgId, input.connectionId, row.provider, row.oauth_hub_slug, row.oauth_hub_connection_id);
       await ctx.trx
@@ -543,7 +567,7 @@ export const channelMarkExpired = defineCommand({
     if (ctx.actor.type !== 'system') throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
     const row = await ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['status', 'provider', 'updated_at'])
+      .select(['status', 'provider', 'status_reason', 'updated_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.connectionId)
       .forUpdate()
@@ -552,6 +576,12 @@ export const channelMarkExpired = defineCommand({
     if (row.status !== 'active') return { connectionId: input.connectionId, status: row.status };
     // Compared at millisecond precision, the precision the caller read it at.
     if (input.ifVersion && Math.floor(row.updated_at.getTime()) !== Date.parse(input.ifVersion)) return { connectionId: input.connectionId, status: row.status };
+    if ((POS_PROVIDER_KEYS as readonly string[]).includes(row.provider)) {
+      const prevPos = decodePosStatusState(row.status, row.status_reason);
+      if (prevPos.previewSha256) {
+        await unlinkPosPreviewFileIfUnreferenced(ctx.trx, ctx.orgId, input.connectionId, prevPos.previewSha256);
+      }
+    }
     await ctx.trx
       .updateTable('ludy_kernel.channel_connection')
       .set({ status: 'expired', status_reason: input.reason, refresh_next_at: null, updated_at: ctx.now, status_changed_at: ctx.now })
@@ -2142,6 +2172,307 @@ export const channelHubFacebookGrants = defineQuery({
   },
 });
 
+export const POS_TEST_REQUESTED_EVENT = 'kernel.pos.test_requested';
+export const POS_SYNC_REQUESTED_EVENT = 'kernel.pos.sync_requested';
+
+const POS_PERIOD_YM_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const POS_SHA256_RE = /^[0-9a-f]{64}$/;
+
+interface PosStoredStatusState {
+  lastTestState: PosTestState | null;
+  lastTestedAt: string | null;
+  lastSyncedAt: string | null;
+  lastOrderCount: number | null;
+  lastPeriodYm: string | null;
+  previewSha256: string | null;
+}
+
+const EMPTY_POS_STATUS_STATE: PosStoredStatusState = {
+  lastTestState: null,
+  lastTestedAt: null,
+  lastSyncedAt: null,
+  lastOrderCount: null,
+  lastPeriodYm: null,
+  previewSha256: null,
+};
+
+const zPosStatusPayload = z.strictObject({
+  v: z.literal(1),
+  pos: z.literal(true),
+  t: zPosTestState.optional(),
+  ta: z.iso.datetime({ offset: true }).optional(),
+  sa: z.iso.datetime({ offset: true }).optional(),
+  oc: z.number().int().nonnegative().optional(),
+  p: z.string().regex(POS_PERIOD_YM_RE).optional(),
+  ps: z.string().regex(POS_SHA256_RE).optional(),
+});
+
+// Encodes compact POS last test/pull summary inside channel_connection.status_reason (max 500 chars, active rows only).
+// Holds only closed state words, ISO timestamps, an order count, YYYY-MM period, and preview SHA-256: zero secrets or PII.
+export function decodePosStatusState(status: string, statusReason: string | null): PosStoredStatusState {
+  if (status !== 'active' || !statusReason || !statusReason.startsWith('{"v":1,"pos":true')) {
+    return { ...EMPTY_POS_STATUS_STATE };
+  }
+  try {
+    const parsed = zPosStatusPayload.safeParse(JSON.parse(statusReason));
+    if (!parsed.success) return { ...EMPTY_POS_STATUS_STATE };
+    return {
+      lastTestState: parsed.data.t ?? null,
+      lastTestedAt: parsed.data.ta ?? null,
+      lastSyncedAt: parsed.data.sa ?? null,
+      lastOrderCount: parsed.data.oc ?? null,
+      lastPeriodYm: parsed.data.p ?? null,
+      previewSha256: parsed.data.ps ?? null,
+    };
+  } catch {
+    return { ...EMPTY_POS_STATUS_STATE };
+  }
+}
+
+export function encodePosStatusState(state: PosStoredStatusState): string {
+  const payload = {
+    v: 1 as const,
+    pos: true as const,
+    ...(state.lastTestState !== null ? { t: state.lastTestState } : {}),
+    ...(state.lastTestedAt !== null ? { ta: state.lastTestedAt } : {}),
+    ...(state.lastSyncedAt !== null ? { sa: state.lastSyncedAt } : {}),
+    ...(state.lastOrderCount !== null ? { oc: state.lastOrderCount } : {}),
+    ...(state.lastPeriodYm !== null ? { p: state.lastPeriodYm } : {}),
+    ...(state.previewSha256 !== null ? { ps: state.previewSha256 } : {}),
+  };
+  const encoded = JSON.stringify(payload);
+  if (encoded.length > 500) {
+    throw new DomainError('INVALID', 400, 'POS status payload exceeds column limit');
+  }
+  return encoded;
+}
+
+async function acquirePosPreviewLocks(
+  trx: CommandContext['trx'],
+  orgId: string,
+  sha256s: readonly (string | null | undefined)[],
+): Promise<void> {
+  const uniqueSorted = [...new Set(sha256s.filter((s): s is string => typeof s === 'string' && s.length > 0))].sort();
+  for (const sha of uniqueSorted) {
+    await acquireAdvisoryXactLock(trx, advisoryLockKey('ludy.pos_preview', `${orgId.toLowerCase()}:${sha}`));
+  }
+}
+
+async function unlinkPosPreviewFileIfUnreferenced(
+  trx: CommandContext['trx'],
+  orgId: string,
+  connectionId: string,
+  previewSha256: string,
+  alreadyLocked = false,
+): Promise<void> {
+  if (!alreadyLocked) {
+    await acquirePosPreviewLocks(trx, orgId, [previewSha256]);
+  }
+  const otherRefs = await trx
+    .selectFrom('ludy_kernel.channel_connection')
+    .select(['id', 'status', 'status_reason'])
+    .where('org_id', '=', orgId)
+    .where('provider', 'in', POS_PROVIDER_KEYS)
+    .where('status', '=', 'active')
+    .where('id', '<>', connectionId)
+    .execute();
+  const stillReferenced = otherRefs.some(
+    (other) => decodePosStatusState(other.status, other.status_reason).previewSha256 === previewSha256,
+  );
+  if (!stillReferenced) {
+    await trx
+      .deleteFrom('ludy_kernel.file')
+      .where('org_id', '=', orgId)
+      .where('sha256', '=', previewSha256)
+      .where('source', '=', 'import')
+      .where('content_type', '=', 'application/json')
+      .execute();
+  }
+}
+
+export const posRequestTest = defineCommand({
+  name: 'kernel.pos.request_test',
+  input: z.strictObject({ connectionId: zId }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kết nối POS này');
+    if (row.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối POS này không còn hoạt động');
+    await ctx.emit(POS_TEST_REQUESTED_EVENT, { connection_id: row.id });
+    return { queued: true as const };
+  },
+});
+
+export const posRequestSyncPreview = defineCommand({
+  name: 'kernel.pos.request_sync_preview',
+  input: z.strictObject({
+    connectionId: zId,
+    periodYm: z.string().regex(POS_PERIOD_YM_RE),
+  }),
+  risk: 'R2',
+  sideEffect: 'external',
+  access: ADMINS,
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .executeTakeFirst();
+    if (!row) throw new DomainError('CHANNEL_NOT_FOUND', 404, 'Không tìm thấy kết nối POS này');
+    if (row.status !== 'active') throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối POS này không còn hoạt động');
+    await ctx.emit(POS_SYNC_REQUESTED_EVENT, { connection_id: row.id, period_ym: input.periodYm });
+    return { queued: true as const, periodYm: input.periodYm };
+  },
+});
+
+export const posRecordState = defineCommand({
+  name: 'kernel.pos.record_state',
+  input: z.strictObject({
+    connectionId: zId,
+    expectedConnectedBy: zId.optional(),
+    expectedCredentialDigest: z.string().regex(POS_SHA256_RE).optional(),
+    lastTestState: zPosTestState.optional(),
+    lastTestedAt: z.iso.datetime({ offset: true }).optional(),
+    lastSyncedAt: z.iso.datetime({ offset: true }).optional(),
+    lastOrderCount: z.number().int().nonnegative().optional(),
+    lastPeriodYm: z.string().regex(POS_PERIOD_YM_RE).optional(),
+    previewSha256: z.string().regex(POS_SHA256_RE).optional(),
+    previewSizeBytes: z.number().int().nonnegative().optional(),
+    previewGeneration: z.string().min(1).max(1024).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.channel_connection', id: input.connectionId }),
+  handler: async (ctx, input) => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Chỉ tiến trình hệ thống mới thực hiện được việc này');
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'status', 'status_reason', 'connected_by'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!row || row.status !== 'active') {
+      return { updated: false };
+    }
+    if (input.expectedConnectedBy && row.connected_by !== input.expectedConnectedBy) {
+      return { updated: false };
+    }
+    // Atomically compare against the live credential envelope inside the FOR UPDATE transaction:
+    // sequential vault key rotations (reseal) between jobs succeed cleanly; any overlapping reseal or reconnect/rotation returns updated:false.
+    if (input.expectedCredentialDigest) {
+      const { rows: credRows } = await sql<{ key_id: string; envelope: Buffer }>`
+        SELECT key_id, envelope FROM ludy_kernel.credential_get(${input.connectionId}::uuid)`
+        .execute(ctx.trx)
+        .catch(credentialError);
+      const liveCred = credRows[0];
+      if (!liveCred) return { updated: false };
+      const liveDigest = createHash('sha256')
+        .update(`${liveCred.key_id}:${liveCred.envelope.toString('base64')}`, 'utf8')
+        .digest('hex');
+      if (liveDigest !== input.expectedCredentialDigest) {
+        return { updated: false };
+      }
+    }
+    const prev = decodePosStatusState(row.status, row.status_reason);
+    // Serialize concurrent file registration and unlinking for the same org + preview SHA-256 (sorted order avoids deadlocks).
+    if (input.previewSha256) {
+      await acquirePosPreviewLocks(ctx.trx, ctx.orgId, [input.previewSha256, prev.previewSha256]);
+    }
+    // Register the preview blob in ludy_kernel.file (source: 'import', content_type: 'application/json')
+    // so sweepOrgOrphanBlobs keeps it via org_referenced_blobs with zero migrations and zero extraction events.
+    if (input.previewSha256 && input.previewSizeBytes !== undefined) {
+      await ctx.trx
+        .insertInto('ludy_kernel.file')
+        .values({
+          org_id: ctx.orgId,
+          sha256: input.previewSha256,
+          storage_key: `org/${ctx.orgId}/${input.previewSha256}`,
+          generation: input.previewGeneration ?? null,
+          filename: `pos-preview-${row.provider}-${input.lastPeriodYm ?? prev.lastPeriodYm ?? 'period'}.json`,
+          content_type: 'application/json',
+          size_bytes: String(input.previewSizeBytes),
+          source: 'import',
+          created_by: row.connected_by,
+        })
+        .onConflict((oc) => oc.columns(['org_id', 'sha256']).doNothing())
+        .execute();
+    }
+    const next: PosStoredStatusState = {
+      lastTestState: input.lastTestState !== undefined ? input.lastTestState : prev.lastTestState,
+      lastTestedAt: input.lastTestedAt !== undefined ? input.lastTestedAt : prev.lastTestedAt,
+      lastSyncedAt: input.lastSyncedAt !== undefined ? input.lastSyncedAt : prev.lastSyncedAt,
+      lastOrderCount: input.lastOrderCount !== undefined ? input.lastOrderCount : prev.lastOrderCount,
+      lastPeriodYm: input.lastPeriodYm !== undefined ? input.lastPeriodYm : prev.lastPeriodYm,
+      previewSha256: input.previewSha256 !== undefined ? input.previewSha256 : prev.previewSha256,
+    };
+    await ctx.trx
+      .updateTable('ludy_kernel.channel_connection')
+      .set({ status_reason: encodePosStatusState(next), updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .execute();
+    // Unlink superseded preview row only if no other active POS connection in this org references it,
+    // allowing sweepOrgOrphanBlobs to clean up orphaned bytes after the grace window.
+    if (input.previewSha256 && prev.previewSha256 && prev.previewSha256 !== input.previewSha256) {
+      await unlinkPosPreviewFileIfUnreferenced(ctx.trx, ctx.orgId, input.connectionId, prev.previewSha256, true);
+    }
+    return { updated: true };
+  },
+});
+
+// Returns preview blob digest only to callers whose legal-entity scope covers the entire org ('*' in ctx_le_scope()).
+// POS connections are org-wide (no legal_entity_id column), so entity-limited members cannot read org-wide revenue/draft lines.
+export const posPreviewRef = defineQuery({
+  name: 'kernel.pos.preview_ref',
+  input: z.strictObject({ connectionId: zId }),
+  access: ALL,
+  handler: async (ctx: QueryContext, input) => {
+    if (ctx.actor.type !== 'system') {
+      const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
+      if (!scope[0]?.whole) {
+        throw new DomainError('FORBIDDEN', 403, 'Chỉ thành viên có phạm vi toàn tổ chức mới xem được bản xem trước đối chiếu POS');
+      }
+    }
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'status_reason', 'connected_by', 'updated_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('provider', 'in', POS_PROVIDER_KEYS)
+      .where('status', '<>', 'revoked')
+      .executeTakeFirst();
+    if (!row) return null;
+    const state = decodePosStatusState(row.status, row.status_reason);
+    return {
+      id: row.id,
+      provider: row.provider as PosProviderKey,
+      externalAccountId: row.external_account_id,
+      displayName: row.display_name,
+      status: row.status as 'active' | 'expired' | 'revoked' | 'error',
+      connectedBy: row.connected_by,
+      updatedAt: iso(row.updated_at) ?? '',
+      previewSha256: state.previewSha256,
+    };
+  },
+});
+
 export const posConnectionsList = defineQuery({
   name: 'kernel.pos.list',
   input: z.strictObject({ connectionId: zId.optional() }),
@@ -2149,22 +2480,30 @@ export const posConnectionsList = defineQuery({
   handler: async (ctx: QueryContext, input) => {
     let q = ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
-      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'connected_at'])
+      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'status_reason', 'connected_at'])
       .where('org_id', '=', ctx.orgId)
-      .where('provider', 'in', ['pos_kiotviet', 'pos_sapo', 'pos_haravan'])
+      .where('provider', 'in', POS_PROVIDER_KEYS)
       .where('status', '<>', 'revoked');
     if (input.connectionId) q = q.where('id', '=', input.connectionId);
     const rows = await q.orderBy('connected_at', 'desc').limit(100).execute();
-    return rows.map((r) => ({
-      id: r.id,
-      provider: r.provider as 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan',
-      externalAccountId: r.external_account_id,
-      displayName: r.display_name,
-      status: r.status as 'active' | 'expired' | 'revoked' | 'error',
-      connectedAt: iso(r.connected_at) ?? '',
-    }));
+    return rows.map((r) => {
+      const state = decodePosStatusState(r.status, r.status_reason);
+      return {
+        id: r.id,
+        provider: r.provider as PosProviderKey,
+        externalAccountId: r.external_account_id,
+        displayName: r.display_name,
+        status: r.status as 'active' | 'expired' | 'revoked' | 'error',
+        connectedAt: iso(r.connected_at) ?? '',
+        lastTestState: state.lastTestState,
+        lastTestedAt: state.lastTestedAt,
+        lastSyncedAt: state.lastSyncedAt,
+        lastOrderCount: state.lastOrderCount,
+        lastPeriodYm: state.lastPeriodYm,
+      };
+    });
   },
 });
 
-export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail];
-export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants, posConnectionsList];
+export const channelCommands = [channelConnect, channelDisconnect, channelMarkExpired, channelRevokeByPlatform, channelCloseOrphan, channelOAuthBegin, channelOAuthConsume, channelRefresh, channelRefreshFail, channelReseal, channelSyncMarketplaceChat, channelTelegramChatSet, channelTelegramChatRecord, channelTelegramChatRekeyRecord, channelTelegramChatRekeyRetry, channelTelegramChatDisplaced, channelTelegramChatDisplacedAck, channelTelegramBusinessRecord, channelTelegramBusinessAllow, channelHubRevokeSettle, channelHubRevokeFail, posRequestTest, posRequestSyncPreview, posRecordState];
+export const channelQueries = [channelsList, channelCredential, channelTelegramChatWork, channelTelegramBusinessKnown, mcpReviewLinks, channelHubFacebookGrants, posConnectionsList, posPreviewRef];

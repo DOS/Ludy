@@ -14,7 +14,7 @@ import { misaAmisCardShown } from '../lib/misa-amis-connections.ts';
 import type { Role } from '../lib/members.ts';
 import { BankFeedsCard } from './bank-feeds.tsx';
 import { EInvoiceConnectionsCard } from './einvoice-connections.tsx';
-import { MarketplaceConnectionsCard, PosConnectionsSection } from './marketplace-connections.tsx';
+import { MarketplaceConnectionsCard, PosConnectionsSection, usePosConnectionActions } from './marketplace-connections.tsx';
 import { MisaAmisConnectionsCard } from './misa-amis-connections.tsx';
 import { TingeeCollectionCard } from '../components/finance/tingee-collection-card.tsx';
 
@@ -50,6 +50,7 @@ export function IntegrationsSection({
   const marketplace = marketplaceCardShown(marketplaceProviders.data?.adapters, marketplaceConnections.data);
   const posList = useQuery({ ...orpc.marketplace.pos.list.queryOptions(), enabled: !isGlobalPack });
   const posOffered = !isGlobalPack && posList.data !== undefined;
+  const posActions = usePosConnectionActions(posOffered ? posList.data : undefined);
   const misaAmisStatus = useQuery({ ...orpc.misaAmis.status.queryOptions(), enabled: !isGlobalPack });
   const misaAmisConnections = useQuery({ ...orpc.misaAmis.connections.list.queryOptions(), enabled: !isGlobalPack });
   const misaAmis =
@@ -91,7 +92,18 @@ export function IntegrationsSection({
         )}
         {einvoice && <EInvoiceConnectionsCard key={`einvoice-connections:${orgSlug}`} role={role} layout={cardLayout} />}
         {marketplace && <MarketplaceConnectionsCard key={`marketplace-connections:${orgSlug}`} role={role} orgSlug={orgSlug} layout={cardLayout} />}
-        {posOffered && <PosConnectionsSection key={`pos-connections:${orgSlug}`} role={role} connections={posList.data} />}
+        {posOffered && (
+          <PosConnectionsSection
+            key={`pos-connections:${orgSlug}`}
+            role={role}
+            connections={posList.data}
+            previews={posActions.previews}
+            onTest={posActions.onTest}
+            onSyncPreview={posActions.onSyncPreview}
+            pendingNotice={posActions.pendingNotice}
+            actionError={posActions.actionError}
+          />
+        )}
         {misaAmis && <MisaAmisConnectionsCard key={`misa-amis-connections:${orgSlug}`} role={role} layout={cardLayout} />}
       </div>
     </section>

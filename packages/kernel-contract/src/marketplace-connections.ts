@@ -247,7 +247,7 @@ export const POS_PROVIDER_KEYS = ['pos_kiotviet', 'pos_sapo', 'pos_haravan'] as 
 export const zPosProvider = z.enum(POS_PROVIDER_KEYS);
 export type PosProviderKey = z.infer<typeof zPosProvider>;
 
-export const POS_TEST_STATE_KEYS = ['works', 'wrong_credentials', 'rate_limited', 'unreachable', 'invalid_response'] as const;
+export const POS_TEST_STATE_KEYS = ['works', 'wrong_credentials', 'rate_limited', 'request_rejected', 'unreachable', 'invalid_response'] as const;
 export const zPosTestState = z.enum(POS_TEST_STATE_KEYS);
 export type PosTestState = z.infer<typeof zPosTestState>;
 
