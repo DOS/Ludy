@@ -189,7 +189,7 @@ async function matchParties(
     email: string | null;
     company_id: string | null;
   }>`
-    SELECT p.id, p.name, p.kind, src.email, p.company_id
+    SELECT DISTINCT ON (p.name, p.id) p.id, p.name, p.kind, src.email, p.company_id
     FROM ludy_kernel.party src
     JOIN ludy_kernel.party p ON p.org_id = src.org_id AND p.id = COALESCE(src.duplicate_of, src.id)
     WHERE src.org_id = ${ctx.orgId}::uuid
@@ -218,13 +218,14 @@ async function matchParties(
   }
 
   if (matched.size > 0) {
+    // One duplicate of each record before the second of any, so a record with many cannot use up the limit.
     const duplicates = await sql<{ id: string; duplicate_of: string }>`
       SELECT d.id, d.duplicate_of
       FROM ludy_kernel.party d
       WHERE d.org_id = ${ctx.orgId}::uuid
         AND d.duplicate_of = ANY(${[...matched.keys()]}::uuid[])
         AND d.erased_at IS NULL
-      ORDER BY d.duplicate_of, d.id
+      ORDER BY pg_catalog.row_number() OVER (PARTITION BY d.duplicate_of ORDER BY d.id), d.duplicate_of
       LIMIT ${MAX_MATCH_DUPLICATES}
     `.execute(ctx.trx);
     for (const row of duplicates.rows) matched.get(row.duplicate_of)?.recordIds.push(row.id);
