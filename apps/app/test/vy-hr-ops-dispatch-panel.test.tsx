@@ -91,6 +91,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'probation_contract_renewal_pack',
                       'onboarding_offboarding_gaps_pack',
                       'attendance_approval_triage_pack',
+                      'bhxh_gl_reconcile_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -274,6 +275,122 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(key4).not.toBe(key3);
 
     // Zero "Hỏi Ly" buttons anywhere in the panel.
+    expect(container.textContent).not.toContain('Hỏi Ly');
+  });
+
+  it('selects and renders aggregate badges for bhxh_gl_reconcile_pack with zero Hoi Ly buttons', async () => {
+    const bhxhResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'bhxh_gl_reconcile_pack',
+      pack: {
+        kind: 'bhxh_gl_reconcile_pack',
+        month: '2026-11',
+        quarter: '2026-Q4',
+        regime: 'tt133',
+        mapStatus: 'commentary',
+        glAvailable: false,
+        frozenRunCount: 1,
+        totals: {
+          expectedAccrued: '10000000',
+          glPeriodCredit: '0',
+          glPeriodDebit: '0',
+          accrualDelta: '10000000',
+          unpaidRemaining: '10000000',
+          expectedExpenseDebit: '12000000',
+          glExpenseDebit: '0',
+          expenseDelta: '12000000',
+        },
+        proposals: {
+          pendingPostingCount: 0,
+          approvedPostingCount: 0,
+          pendingPaymentCount: 0,
+          approvedPaymentCount: 0,
+        },
+        accounts: [
+          {
+            accountCode: '334',
+            kind: 'wages',
+            expectedAccrued: '10000000',
+            glPeriodCredit: '0',
+            glPeriodDebit: '0',
+            accrualDelta: '10000000',
+            unpaidRemaining: '10000000',
+            status: 'unposted',
+          },
+        ],
+        pitTieOut: {
+          quarter: '2026-Q4',
+          monthExpectedPit: '500000',
+          monthGl3335Credit: '0',
+          monthDelta: '500000',
+          quarterExpectedPit: '500000',
+          quarterGl3335Credit: '0',
+          quarterDelta: '500000',
+          status: 'unposted',
+        },
+        funds: [
+          {
+            fund: 'social',
+            accountCode: '3383',
+            payrollTotal: '2500000',
+            glCredit: '0',
+            glDebit: '0',
+            delta: '2500000',
+            unpaidRemaining: '2500000',
+            status: 'unposted',
+          },
+        ],
+        c12: {
+          imported: true,
+          status: 'confirmed',
+          c12Total: '3000000',
+          payrollBhxhTotal: '2500000',
+          diffTotal: '500000',
+          missingCount: 1,
+          extraCount: 0,
+          diffCount: 1,
+        },
+        movements: { d02Increase: 1, d02Adjust: 0, d02Decrease: 0, d02Total: 1 },
+        tk1ts: { activeEmployeeCount: 2, withInsuranceCount: 1, missingInsuranceCount: 1, erasedCount: 0 },
+      },
+      summaryVi: 'Đối chiếu sổ cái & BHXH 2026-11: GL 0 lệch/1 chưa hạch toán.',
+      summaryEn: 'GL & BHXH reconcile 2026-11: GL 0 mismatch/1 unposted.',
+    };
+    mockState.dispatchHandler.mockResolvedValueOnce(bhxhResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-bhxh_gl_reconcile_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('bhxh_gl_reconcile_pack');
+    const badges = container.querySelector('[data-testid="vy-hr-ops-bhxh-gl-badges"]');
+    expect(badges).not.toBeNull();
+    expect(badges!.textContent).toContain('TK1-TS');
+    expect(badges!.textContent).toContain('C12');
     expect(container.textContent).not.toContain('Hỏi Ly');
   });
 });

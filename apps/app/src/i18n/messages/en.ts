@@ -83112,7 +83112,7 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 4 anonymized aggregate HR packs directly here. Zero salaries, ID numbers, names, or contract text are sent to AI.',
+      subtitle: 'Run 5 anonymized aggregate HR packs directly here. Zero salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',
@@ -83143,6 +83143,27 @@ export const en = {
         attendance_approval_triage_pack: {
           title: 'Attendance & approval triage',
           hint: 'Pending leave, OT & correction counts',
+        },
+        bhxh_gl_reconcile_pack: {
+          title: 'GL & BHXH C12 reconcile',
+          hint: 'Aggregate 334/338x/3335/141, C12 & TK1-TS counts',
+        },
+      },
+      bhxhGl: {
+        glUnavailable: 'GL ledger unavailable',
+        glBadge: 'GL: {matched} matched / {mismatch} mismatch / {unposted} unposted',
+        pitBadge: '05/KK-TNCN vs 3335: {status}',
+        bhxhBadge: '338x funds: {mismatch} mismatch / {unposted} unposted',
+        c12Imported: 'C12: {missing} missing / {extra} extra / {diff} diff',
+        c12NotImported: 'C12: not imported',
+        d02Badge: 'D02-LT movements: {total}',
+        tk1tsBadge: 'TK1-TS missing IDs: {missing}',
+        statuses: {
+          matched: 'Matched',
+          partial_payment: 'Partial payment',
+          mismatch: 'Mismatch',
+          unposted: 'Unposted',
+          not_due: 'Not due',
         },
       },
       aiStates: {

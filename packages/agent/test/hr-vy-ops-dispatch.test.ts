@@ -97,6 +97,34 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         language: 'en',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu BHXH C12 và sổ cái 334/338x/3335 tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check 05/KK-TNCN vs 3335 tie-out and TK1-TS missing IDs for November',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    // Intentionally excludes 05/QTT-TNCN (#2535/#2536).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra tờ khai 05/QTT-TNCN năm nay',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương và đối chiếu BHXH C12 cùng lúc',
+      }).kind,
+    ).toBeNull();
   });
 
   it('extracts Vietnamese and English relative/named months relative to todayIso', () => {

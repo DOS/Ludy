@@ -83118,7 +83118,7 @@ export const vi = {
     },
     hrOpsDispatch: {
       heading: 'Điều phối vận hành Nhân sự (an toàn PDPL)',
-      subtitle: 'Tổng hợp 4 gói số liệu ẩn danh ngay tại đây. Không gửi lương, CCCD, tên nhân viên hay nội dung hợp đồng cho AI.',
+      subtitle: 'Tổng hợp 5 gói số liệu ẩn danh ngay tại đây. Không gửi lương, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.',
       pdplBadge: 'Chỉ số đếm ẩn danh',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên',
       hrUnavailable: 'Ứng dụng Nhân sự hiện đang tắt hoặc bạn không có quyền quản trị.',
@@ -83149,6 +83149,27 @@ export const vi = {
         attendance_approval_triage_pack: {
           title: 'Phân loại đơn chờ duyệt',
           hint: 'Số đơn nghỉ phép, tăng ca & điều chỉnh công',
+        },
+        bhxh_gl_reconcile_pack: {
+          title: 'Đối chiếu sổ cái & BHXH C12',
+          hint: 'Tổng hợp 334/338x/3335/141, C12 & TK1-TS',
+        },
+      },
+      bhxhGl: {
+        glUnavailable: 'Chưa có sổ cái GL',
+        glBadge: 'GL: {matched} khớp / {mismatch} lệch / {unposted} chưa hạch toán',
+        pitBadge: '05/KK-TNCN vs 3335: {status}',
+        bhxhBadge: 'Quỹ 338x: {mismatch} lệch / {unposted} chưa hạch toán',
+        c12Imported: 'C12: thiếu {missing} / dư {extra} / lệch {diff}',
+        c12NotImported: 'C12: chưa nhập',
+        d02Badge: 'Biến động D02-LT: {total}',
+        tk1tsBadge: 'TK1-TS thiếu mã số: {missing}',
+        statuses: {
+          matched: 'Khớp',
+          partial_payment: 'Nộp một phần',
+          mismatch: 'Lệch',
+          unposted: 'Chưa hạch toán',
+          not_due: 'Chưa phát sinh',
         },
       },
       aiStates: {

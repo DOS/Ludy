@@ -4,13 +4,15 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 4 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   and day buckets. Zero salaries, zero CCCDs, zero employee names, zero raw employee UUIDs,
-//   zero hr_contract text, zero sensitive journey items (`is_sensitive = true`), and zero undisclosed
-//   exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
-// - Reads `computePayrollGuidedStateCore` directly (never calls sensitive queries via ctx.query) and
-//   runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
-//   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
+// - All 5 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, and day buckets. Zero salaries, zero CCCDs, zero employee names,
+//   zero raw employee UUIDs, zero insurance_number_sealed values, zero hr_contract text, zero sensitive
+//   journey items (`is_sensitive = true`), and zero undisclosed exit journey items
+//   (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
+// - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, and `computeBhxhFundReconcile`
+//   directly (never calls sensitive queries via ctx.query; zero cross-module SQL) and runs aggregate-only
+//   SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB), and attendance
+//   approval triage (`erased_at IS NULL` across all 7 tables).
 // - Optional `stageTasks: true` creates ONLY a generic, zero-count, zero-PII admin-only reminder via
 //   `ctx.run('kernel.task.create', ...)` so org-visible tasks never leak HR counts to members/viewers.
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
@@ -25,9 +27,12 @@ import {
   zHrVyOpsReadinessResult,
   type HrContractForm,
   type HrContractType,
+  type HrPayrollBhxhReconcileResult,
+  type HrPayrollGlReconcileResult,
   type HrPayrollGuidedStateResult,
   type HrVyOpsAlertKind,
   type HrVyOpsAttendanceTriagePack,
+  type HrVyOpsBhxhGlReconcilePack,
   type HrVyOpsDayBucket,
   type HrVyOpsDispatchInput,
   type HrVyOpsDispatchResult,
@@ -46,6 +51,7 @@ import {
   deriveFixedTermEndDateIso,
   diffCalendarDays,
   evaluateArt20OverdueConversion,
+  money,
   parseIsoCalendarDate,
 } from '@ludy/l10n-vn';
 import {
@@ -57,14 +63,16 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
+import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
+import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 4 gói vận hành nhân sự an toàn PDPL; không gửi lương, CCCD, tên nhân viên hay nội dung hợp đồng cho AI.';
+  'Vy sẵn sàng tổng hợp 5 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu tổng hợp 334/338x/3335/141 và C12); không gửi lương, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 4 PDPL-safe HR operations packs; zero salaries, ID numbers, names, or contract text are sent to AI.';
+  'Vy is ready to prepare 5 PDPL-safe HR operations packs (including aggregate 334/338x/3335/141 and C12 reconcile); zero salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -987,6 +995,93 @@ async function buildAttendanceTriagePack(
   };
 }
 
+function buildBhxhGlReconcilePack(
+  gl: HrPayrollGlReconcileResult,
+  bhxh: HrPayrollBhxhReconcileResult,
+): HrVyOpsBhxhGlReconcilePack {
+  const c12Status =
+    bhxh.c12.status === 'confirmed' || bhxh.c12.status === 'previewed'
+      ? bhxh.c12.status
+      : null;
+  return {
+    kind: 'bhxh_gl_reconcile_pack',
+    month: gl.month,
+    quarter: gl.quarter,
+    regime: gl.regime,
+    mapStatus: gl.mapStatus,
+    glAvailable: gl.glAvailable && bhxh.glAvailable,
+    frozenRunCount: gl.frozenRunCount,
+    totals: {
+      expectedAccrued: gl.totals.expectedAccrued,
+      glPeriodCredit: gl.totals.glPeriodCredit,
+      glPeriodDebit: gl.totals.glPeriodDebit,
+      accrualDelta: gl.totals.accrualDelta,
+      unpaidRemaining: gl.totals.unpaidRemaining,
+      expectedExpenseDebit: gl.totals.expectedExpenseDebit,
+      glExpenseDebit: gl.totals.glExpenseDebit,
+      expenseDelta: gl.totals.expenseDelta,
+    },
+    proposals: {
+      pendingPostingCount: gl.proposals.pendingPostingCount,
+      approvedPostingCount: gl.proposals.approvedPostingCount,
+      pendingPaymentCount: gl.proposals.pendingPaymentCount,
+      approvedPaymentCount: gl.proposals.approvedPaymentCount,
+    },
+    accounts: gl.accounts.map((a) => ({
+      accountCode: a.accountCode,
+      kind: a.kind,
+      expectedAccrued: a.expectedAccrued,
+      glPeriodCredit: a.glPeriodCredit,
+      glPeriodDebit: a.glPeriodDebit,
+      accrualDelta: a.accrualDelta,
+      unpaidRemaining: a.unpaidRemaining,
+      status: a.status,
+    })),
+    pitTieOut: {
+      quarter: gl.pitTieOut.quarter,
+      monthExpectedPit: gl.pitTieOut.monthExpectedPit,
+      monthGl3335Credit: gl.pitTieOut.monthGl3335Credit,
+      monthDelta: gl.pitTieOut.monthDelta,
+      quarterExpectedPit: gl.pitTieOut.quarterExpectedPit,
+      quarterGl3335Credit: gl.pitTieOut.quarterGl3335Credit,
+      quarterDelta: gl.pitTieOut.quarterDelta,
+      status: gl.pitTieOut.status,
+    },
+    funds: bhxh.funds.map((f) => ({
+      fund: f.fund,
+      accountCode: f.accountCode,
+      payrollTotal: f.payrollTotal,
+      glCredit: f.glCredit,
+      glDebit: f.glDebit,
+      delta: f.delta,
+      unpaidRemaining: f.unpaidRemaining,
+      status: f.status,
+    })),
+    c12: {
+      imported: bhxh.c12.imported,
+      status: c12Status,
+      c12Total: bhxh.c12.c12Total,
+      payrollBhxhTotal: bhxh.c12.payrollBhxhTotal,
+      diffTotal: bhxh.c12.diffTotal,
+      missingCount: bhxh.c12.missingCount,
+      extraCount: bhxh.c12.extraCount,
+      diffCount: bhxh.c12.diffCount,
+    },
+    movements: {
+      d02Increase: bhxh.movements.d02Increase,
+      d02Adjust: bhxh.movements.d02Adjust,
+      d02Decrease: bhxh.movements.d02Decrease,
+      d02Total: bhxh.movements.d02Total,
+    },
+    tk1ts: {
+      activeEmployeeCount: bhxh.tk1ts.activeEmployeeCount,
+      withInsuranceCount: bhxh.tk1ts.withInsuranceCount,
+      missingInsuranceCount: bhxh.tk1ts.missingInsuranceCount,
+      erasedCount: bhxh.tk1ts.erasedCount,
+    },
+  };
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -1073,6 +1168,44 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         },
       ];
     }
+    case 'bhxh_gl_reconcile_pack': {
+      const tasks: HrVyOpsDraftTaskSpec[] = [];
+      const glMismatch = pack.accounts.filter((a) => a.status === 'mismatch').length;
+      const glUnposted = pack.accounts.filter((a) => a.status === 'unposted').length;
+      const bhxhMismatch = pack.funds.filter((f) => f.status === 'mismatch').length;
+      const bhxhUnposted = pack.funds.filter((f) => f.status === 'unposted').length;
+      const pitIssue =
+        pack.pitTieOut.status === 'mismatch' || pack.pitTieOut.status === 'unposted' ? 1 : 0;
+      const c12HasAmountDiff = pack.c12.imported && !money(pack.c12.diffTotal).isZero();
+      const c12Issues = pack.c12.imported
+        ? pack.c12.missingCount + pack.c12.extraCount + pack.c12.diffCount + (c12HasAmountDiff ? 1 : 0)
+        : 0;
+      const reconcileIssues = glMismatch + glUnposted + bhxhMismatch + bhxhUnposted + pitIssue + c12Issues;
+      if (reconcileIssues > 0) {
+        const isHigh =
+          glMismatch > 0 ||
+          bhxhMismatch > 0 ||
+          pack.pitTieOut.status === 'mismatch' ||
+          c12Issues > 0;
+        tasks.push({
+          key: 'bhxh.reconcile',
+          titleVi: `Rà soát đối chiếu lương-sổ cái và C12 tháng ${pack.month} (${reconcileIssues} mục)`,
+          titleEn: `Review payroll-GL and C12 reconcile for ${pack.month} (${reconcileIssues} items)`,
+          priority: isHigh ? 'high' : 'medium',
+          count: reconcileIssues,
+        });
+      }
+      if (pack.tk1ts.missingInsuranceCount > 0) {
+        tasks.push({
+          key: 'bhxh.tk1ts',
+          titleVi: `Bổ sung hồ sơ TK1-TS còn thiếu mã số BHXH (${pack.tk1ts.missingInsuranceCount} hồ sơ ẩn danh)`,
+          titleEn: `Complete TK1-TS insurance number records (${pack.tk1ts.missingInsuranceCount} anonymized)`,
+          priority: 'medium',
+          count: pack.tk1ts.missingInsuranceCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -1100,6 +1233,22 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
         summaryVi: `Phân loại đơn chờ duyệt: tổng ${pack.totalPending} (nghỉ phép ${pack.counts.leave}, tăng ca ${pack.counts.overtime}, điều chỉnh công ${pack.counts.attendanceCorrection}, đổi ca ${pack.counts.shiftSwap}, công tác ${pack.counts.businessTrip}, hồ sơ ${pack.counts.profileChange}, xác nhận ${pack.counts.employmentLetter}).`,
         summaryEn: `Approval triage: ${pack.totalPending} pending (leave ${pack.counts.leave}, OT ${pack.counts.overtime}, corrections ${pack.counts.attendanceCorrection}, shift swap ${pack.counts.shiftSwap}, trips ${pack.counts.businessTrip}, profile ${pack.counts.profileChange}, letters ${pack.counts.employmentLetter}).`,
       };
+    case 'bhxh_gl_reconcile_pack': {
+      const glMismatch = pack.accounts.filter((a) => a.status === 'mismatch').length;
+      const glUnposted = pack.accounts.filter((a) => a.status === 'unposted').length;
+      const bhxhMismatch = pack.funds.filter((f) => f.status === 'mismatch').length;
+      const bhxhUnposted = pack.funds.filter((f) => f.status === 'unposted').length;
+      const c12Vi = pack.c12.imported
+        ? `C12 thiếu ${pack.c12.missingCount}/dư ${pack.c12.extraCount}/lệch ${pack.c12.diffCount}`
+        : 'C12 chưa nhập';
+      const c12En = pack.c12.imported
+        ? `C12 missing ${pack.c12.missingCount}/extra ${pack.c12.extraCount}/diff ${pack.c12.diffCount}`
+        : 'C12 not imported';
+      return {
+        summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: GL ${glMismatch} lệch/${glUnposted} chưa hạch toán, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status}), quỹ 338x ${bhxhMismatch} lệch/${bhxhUnposted} chưa hạch toán, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
+        summaryEn: `GL & BHXH reconcile ${pack.month}: GL ${glMismatch} mismatch/${glUnposted} unposted, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status}), funds ${bhxhMismatch} mismatch/${bhxhUnposted} unposted, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+      };
+    }
   }
 }
 
@@ -1165,6 +1314,20 @@ export const hrVyOpsDispatch = defineCommand({
       }
       case 'attendance_approval_triage_pack': {
         pack = await buildAttendanceTriagePack(ctx, legalEntityId);
+        break;
+      }
+      case 'bhxh_gl_reconcile_pack': {
+        // Call aggregate-only core helpers directly and sequentially on ctx (never ctx.query on sensitive queries).
+        const gl = await computePayrollGlReconcile(ctx, {
+          month,
+          ...(legalEntityId !== null ? { legalEntityId } : {}),
+        });
+        const bhxh = await computeBhxhFundReconcile(ctx, {
+          month,
+          ...(legalEntityId !== null ? { legalEntityId } : {}),
+        });
+        effectiveLegalEntityId = gl.legalEntityId;
+        pack = buildBhxhGlReconcilePack(gl, bhxh);
         break;
       }
     }

@@ -300,4 +300,99 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
     expect(release).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
   });
+
+  it('forwards bhxh_gl_reconcile_pack month and idempotencyKey from free-text dispatch', async () => {
+    const bhxhResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'bhxh_gl_reconcile_pack',
+      pack: {
+        kind: 'bhxh_gl_reconcile_pack',
+        month: '2026-11',
+        quarter: '2026-Q4',
+        regime: 'tt133',
+        mapStatus: 'commentary',
+        glAvailable: false,
+        frozenRunCount: 0,
+        totals: {
+          expectedAccrued: '0',
+          glPeriodCredit: '0',
+          glPeriodDebit: '0',
+          accrualDelta: '0',
+          unpaidRemaining: '0',
+          expectedExpenseDebit: '0',
+          glExpenseDebit: '0',
+          expenseDelta: '0',
+        },
+        proposals: {
+          pendingPostingCount: 0,
+          approvedPostingCount: 0,
+          pendingPaymentCount: 0,
+          approvedPaymentCount: 0,
+        },
+        accounts: [],
+        pitTieOut: {
+          quarter: '2026-Q4',
+          monthExpectedPit: '0',
+          monthGl3335Credit: '0',
+          monthDelta: '0',
+          quarterExpectedPit: '0',
+          quarterGl3335Credit: '0',
+          quarterDelta: '0',
+          status: 'not_due',
+        },
+        funds: [],
+        c12: {
+          imported: false,
+          status: null,
+          c12Total: '0',
+          payrollBhxhTotal: '0',
+          diffTotal: '0',
+          missingCount: 0,
+          extraCount: 0,
+          diffCount: 0,
+        },
+        movements: { d02Increase: 0, d02Adjust: 0, d02Decrease: 0, d02Total: 0 },
+        tk1ts: { activeEmployeeCount: 0, withInsuranceCount: 0, missingInsuranceCount: 0, erasedCount: 0 },
+      },
+      summaryVi: 'Đối chiếu sổ cái & BHXH 2026-11',
+      summaryEn: 'GL & BHXH reconcile 2026-11',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [...readinessOk.supportedPacks, 'bhxh_gl_reconcile_pack' as const],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => bhxhResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-bhxh-2026-11';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'đối chiếu BHXH C12 và sổ cái 334/338x/3335 tháng 2026-11',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('bhxh_gl_reconcile_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'bhxh_gl_reconcile_pack',
+        month: '2026-11',
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });
