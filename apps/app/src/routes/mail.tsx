@@ -602,11 +602,10 @@ export function MailPage() {
         orgRole,
         mailboxRole: activeMailbox?.callerRole ?? null,
         messengerEnabled,
-        projectsEnabled,
         crmEnabled,
         financeEnabled,
       }),
-    [activeMailbox?.callerRole, crmEnabled, financeEnabled, messengerEnabled, orgRole, projectsEnabled],
+    [activeMailbox?.callerRole, crmEnabled, financeEnabled, messengerEnabled, orgRole],
   );
 
   const attachmentsQuery = useQuery({
@@ -3569,7 +3568,6 @@ export function MailPage() {
                 slug={slug}
                 links={threadLinksQuery.data ?? []}
                 messengerEnabled={messengerEnabled}
-                projectsEnabled={projectsEnabled}
                 crmEnabled={crmEnabled}
                 financeEnabled={financeEnabled}
               />

@@ -86069,7 +86069,7 @@ export const en = {
     createTaskNameLabel: 'Task title',
     createTaskNamePlaceholder: 'Enter task title...',
     createTaskProjectLabel: 'Project (optional)',
-    createTaskProjectNone: 'No project (Personal task)',
+    createTaskProjectNone: 'No project',
     createTaskPriorityLabel: 'Priority',
     createTaskPriorityNone: 'None',
     createTaskPriorityLow: 'Low',
