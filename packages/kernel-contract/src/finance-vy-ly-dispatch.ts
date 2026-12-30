@@ -441,3 +441,123 @@ export const zVyLyReadinessResult = z.strictObject({
   readTools: z.array(zLyOpsToolName).max(16),
 });
 export type VyLyReadinessResult = z.infer<typeof zVyLyReadinessResult>;
+
+export const zVyLyDispatchAiStatus = z.enum(['used', 'off', 'budget', 'failed']);
+export type VyLyDispatchAiStatus = z.infer<typeof zVyLyDispatchAiStatus>;
+
+export const zVyLyDispatchReadResult = z.strictObject({
+  tool: zLyOpsToolName,
+  result: z.unknown(),
+});
+export type VyLyDispatchReadResult = z.infer<typeof zVyLyDispatchReadResult>;
+
+export const zVyLyDispatchRpcInput = z
+  .strictObject({
+    taskText: z.string().trim().max(600).default(''),
+    idempotencyKey: zVyLyDispatchKey,
+    legalEntityId: zId.optional(),
+    language: z.enum(['vi', 'en']).optional(),
+    todayIso: zLocalDate.optional(),
+    defaultMonth: zCloseMonth.optional(),
+    currency: z.string().regex(/^[A-Z]{3}$/).optional(),
+    explicitRequest: zVyLyDispatchInput.optional(),
+    runReadPrecheck: z.boolean().optional(),
+  })
+  .superRefine((v, ctx) => {
+    if (v.explicitRequest === undefined && v.taskText.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Provide either taskText or explicitRequest',
+        path: ['taskText'],
+      });
+    }
+    if (v.explicitRequest && v.explicitRequest.idempotencyKey !== v.idempotencyKey) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'explicitRequest.idempotencyKey must match idempotencyKey',
+        path: ['explicitRequest', 'idempotencyKey'],
+      });
+    }
+    if (
+      v.explicitRequest &&
+      v.legalEntityId &&
+      v.explicitRequest.legalEntityId?.toLowerCase() !== v.legalEntityId.toLowerCase()
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'explicitRequest.legalEntityId must match legalEntityId',
+        path: ['explicitRequest', 'legalEntityId'],
+      });
+    }
+  });
+export type VyLyDispatchRpcInput = z.infer<typeof zVyLyDispatchRpcInput>;
+
+export const zVyLyDispatchLookupRpcInput = z.strictObject({
+  idempotencyKey: zVyLyDispatchKey,
+  legalEntityId: zId.optional(),
+  expectedRequest: zVyLyDispatchInput.optional(),
+});
+export type VyLyDispatchLookupRpcInput = z.infer<typeof zVyLyDispatchLookupRpcInput>;
+
+export const zVyLyDispatchRpcOutcome = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('unhired'),
+    dispatched: z.literal(false),
+    ai: z.literal('off'),
+    actionHintVi: z.string().min(1).max(300),
+    actionHintEn: z.string().min(1).max(300),
+    readResults: z.array(zVyLyDispatchReadResult).max(3),
+  }),
+  z.strictObject({
+    status: z.literal('disabled'),
+    dispatched: z.literal(false),
+    ai: z.literal('off'),
+    actionHintVi: z.string().min(1).max(300),
+    actionHintEn: z.string().min(1).max(300),
+    readResults: z.array(zVyLyDispatchReadResult).max(3),
+  }),
+  z.strictObject({
+    status: z.literal('no_match'),
+    dispatched: z.literal(false),
+    ai: zVyLyDispatchAiStatus,
+    rationale: z.string().max(300),
+    readResults: z.array(zVyLyDispatchReadResult).max(3),
+  }),
+  z.strictObject({
+    status: z.literal('prepared'),
+    dispatched: z.literal(true),
+    ai: zVyLyDispatchAiStatus,
+    killSwitched: z.boolean(),
+    rationale: z.string().max(300),
+    tainted: z.boolean(),
+    readResults: z.array(zVyLyDispatchReadResult).max(3),
+    cashRiskNote: z.string().max(600).nullable().optional(),
+    taxRiskExplanationNote: z.string().max(600).nullable().optional(),
+    result: zVyLyDispatchResult,
+  }),
+  z.strictObject({
+    status: z.literal('reused'),
+    dispatched: z.literal(true),
+    ai: zVyLyDispatchAiStatus,
+    killSwitched: z.boolean(),
+    rationale: z.string().max(300),
+    tainted: z.boolean(),
+    readResults: z.array(zVyLyDispatchReadResult).max(3),
+    cashRiskNote: z.string().max(600).nullable().optional(),
+    taxRiskExplanationNote: z.string().max(600).nullable().optional(),
+    result: zVyLyDispatchResult,
+  }),
+  z.strictObject({
+    status: z.literal('empty'),
+    dispatched: z.literal(true),
+    ai: zVyLyDispatchAiStatus,
+    killSwitched: z.boolean(),
+    rationale: z.string().max(300),
+    tainted: z.boolean(),
+    readResults: z.array(zVyLyDispatchReadResult).max(3),
+    cashRiskNote: z.string().max(600).nullable().optional(),
+    taxRiskExplanationNote: z.string().max(600).nullable().optional(),
+    result: zVyLyDispatchResult,
+  }),
+]);
+export type VyLyDispatchRpcOutcome = z.infer<typeof zVyLyDispatchRpcOutcome>;

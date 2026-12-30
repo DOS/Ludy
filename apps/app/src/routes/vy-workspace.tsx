@@ -55,6 +55,7 @@ import {
 import { toast } from '../lib/toast.ts';
 import { todayPath } from '../lib/today.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { canPrepareAutopilot } from '../lib/ly-autopilot.ts';
 import { getVyDockSuggestions } from '../lib/vy-floating-dock.ts';
 import { hrWatchesToTasks, safeHrHref } from '../lib/vy-hr-watches.ts';
 import {
@@ -69,6 +70,7 @@ import { VyLeftSidebar } from '../components/vy/vy-left-sidebar.tsx';
 import { VyActivityDrawer, type VySelectedActivity } from '../components/vy/vy-activity-drawer.tsx';
 import type { VyKnownEntity } from '../components/vy/vy-entity-chip.tsx';
 import { VyOutputsTab } from '../components/vy/vy-outputs-tab.tsx';
+import { VyLyDispatchPanel } from '../components/vy/vy-ly-dispatch-panel.tsx';
 import { VyRoutinesPanel } from '../components/vy/vy-routines-panel.tsx';
 import { VyTasksRail, type TaskItem, type TaskStatus, type VyRightPanelTab } from '../components/vy/vy-tasks-rail.tsx';
 import { VyTodayBriefCard } from '../components/vy/vy-today-brief-card.tsx';
@@ -910,6 +912,12 @@ export function VyWorkspacePage() {
 
   const canCreateTask = Boolean(orgId) && roleHere !== 'viewer';
   const canDecideExternalMcp = roleHere === 'owner' || roleHere === 'admin';
+  const isLyAdminOrOwner =
+    canDecideExternalMcp || orgDetailRole === 'owner' || orgDetailRole === 'admin';
+  const canDispatchLy =
+    Boolean(orgId) &&
+    (isLyAdminOrOwner ||
+      canPrepareAutopilot(orgDetailRole, orgDetail.data?.permissions));
   const orgBookCurrency = orgDetail.data?.baseCurrency ?? 'VND';
   const aiOn = aiMeter.data ? aiMeter.data.aiOn && aiMeter.data.state !== 'stop' : false;
 
@@ -1192,6 +1200,17 @@ export function VyWorkspacePage() {
 
   const outputsPending = (!orgId && me.isPending) || (Boolean(orgId) && vyOutputsQuery.isPending);
 
+  const renderLyDispatchPanel = () =>
+    canDispatchLy ? (
+      <VyLyDispatchPanel
+        key={`ly-dispatch-${orgId}`}
+        orgId={orgId}
+        slug={slug}
+        canManageCoworkers={canDecideExternalMcp}
+        isAdminOrOwner={isLyAdminOrOwner}
+      />
+    ) : null;
+
   const renderOutputsTab = () => (
     <VyOutputsTab
       slug={slug}
@@ -1444,6 +1463,7 @@ export function VyWorkspacePage() {
             gmName={coworkers.gm}
             canCreateTask={canCreateTask}
             onQuickCreateTask={handleQuickCreateTask}
+            dispatchActions={renderLyDispatchPanel()}
             onStartSuggestedItem={handleStartSuggestedItem}
             onSelectItem={openRailItem}
             panelTab={rightPanelTab}
@@ -1514,6 +1534,7 @@ export function VyWorkspacePage() {
               gmName={coworkers.gm}
               canCreateTask={canCreateTask}
               onQuickCreateTask={handleQuickCreateTask}
+              dispatchActions={renderLyDispatchPanel()}
               onStartSuggestedItem={handleStartSuggestedItem}
               onSelectItem={openRailItem}
               panelTab={rightPanelTab}
