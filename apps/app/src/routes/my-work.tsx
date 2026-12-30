@@ -2983,7 +2983,6 @@ export function MyWorkPage() {
       const handler = action ? shortcuts.current[action] : undefined;
       if (!handler) return;
       event.preventDefault();
-      event.stopPropagation();
       cancelPendingOpen();
       // Defer opening the detail modal until the next frame so the triggering keystroke
       // (e.g. `e`) finishes before modal/title autofocus moves focus into the title input.

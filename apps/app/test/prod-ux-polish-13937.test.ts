@@ -39,7 +39,6 @@ describe('Production UX polish (#13937)', () => {
     const onKeySnippet = myWorkSrc.slice(onKeyIdx, onKeyIdx + 1400);
     expect(onKeySnippet).toContain('if (event.defaultPrevented || isImeComposing(event)) return;');
     expect(onKeySnippet).toContain('event.preventDefault();');
-    expect(onKeySnippet).toContain('event.stopPropagation();');
     expect(onKeySnippet).toContain('cancelPendingOpen();');
     expect(onKeySnippet).toContain("if (action === 'open' && typeof requestAnimationFrame === 'function')");
     expect(onKeySnippet).toContain('cancelAnimationFrame(pendingOpenFrame);');
