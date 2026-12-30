@@ -1345,6 +1345,7 @@ export const vi = {
       finance_invoice_overdue: 'Hóa đơn bán hàng quá hạn (định kỳ)',
       finance_expense_budget_threshold_crossed: 'Ngân sách chi phí chạm ngưỡng 80%/100% (định kỳ)',
       finance_recurring_expense_due: 'Chi phí định kỳ đến hạn lập chứng từ (định kỳ)',
+      finance_month_end_approaching: 'Sắp đến kỳ khóa sổ cuối tháng (định kỳ)',
       projects_task_created: 'Tạo công việc mới trong dự án',
       projects_cycle_completed: 'Hoàn thành chu kỳ dự án',
       projects_budget_threshold_crossed: 'Dự án vượt ngưỡng ngân sách',

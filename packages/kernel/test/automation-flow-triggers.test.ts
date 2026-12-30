@@ -2,7 +2,12 @@
 // Unit tests for Ludy Flows outbox trigger normalizers (#13571).
 import { describe, expect, it } from 'vitest';
 import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.ts';
-import { FLOW_TRIGGER_SPECS, normalizeTriggerEvent } from '../src/automation-flow-triggers.ts';
+import {
+  FLOW_TRIGGER_SPECS,
+  evaluateMonthEndWindow,
+  monthEndPeriodBounds,
+  normalizeTriggerEvent,
+} from '../src/automation-flow-triggers.ts';
 
 const DEAL_ID = '00000000-0000-4000-8000-000000000010';
 const PARTY_ID = '00000000-0000-4000-8000-000000000011';
@@ -530,5 +535,114 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
       'kernel.notification.dispatch',
     ]);
     expect(steps.every((s) => s.kind === 'action')).toBe(true);
+  });
+});
+
+describe('Wave 40-5 finance.month_end.approaching trigger & starter template (#13969)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000081';
+
+  it('evaluates leadDays and graceDaysAfter windows including leap years and year rollover', () => {
+    expect(evaluateMonthEndWindow('2026-12-25', { leadDays: 5, graceDaysAfter: 5 })).toEqual([]);
+    expect(evaluateMonthEndWindow('2026-12-26', { leadDays: 5, graceDaysAfter: 5 })).toEqual([
+      {
+        period: '2026-12',
+        monthFrom: '2026-12-01',
+        monthNext: '2027-01-01',
+        monthEndDate: '2026-12-31',
+        daysUntilEnd: 5,
+        window: 'd7',
+      },
+    ]);
+    expect(evaluateMonthEndWindow('2026-12-28', { leadDays: 5, graceDaysAfter: 5 })[0]?.window).toBe('d3');
+    expect(evaluateMonthEndWindow('2026-12-30', { leadDays: 5, graceDaysAfter: 5 })[0]?.window).toBe('d1');
+    expect(evaluateMonthEndWindow('2026-12-31', { leadDays: 5, graceDaysAfter: 5 })[0]?.window).toBe('d0');
+
+    // Year rollover grace window
+    expect(evaluateMonthEndWindow('2027-01-01', { leadDays: 5, graceDaysAfter: 5 })).toEqual([
+      {
+        period: '2026-12',
+        monthFrom: '2026-12-01',
+        monthNext: '2027-01-01',
+        monthEndDate: '2026-12-31',
+        daysUntilEnd: -1,
+        window: 'post_end',
+      },
+    ]);
+    expect(evaluateMonthEndWindow('2027-01-05', { leadDays: 5, graceDaysAfter: 5 })[0]?.daysUntilEnd).toBe(-5);
+    expect(evaluateMonthEndWindow('2027-01-06', { leadDays: 5, graceDaysAfter: 5 })).toEqual([]);
+
+    // Leap year vs non-leap year February
+    expect(monthEndPeriodBounds('2028-02', '2028-02-29')).toEqual({
+      period: '2028-02',
+      monthFrom: '2028-02-01',
+      monthNext: '2028-03-01',
+      monthEndDate: '2028-02-29',
+      daysUntilEnd: 0,
+      window: 'd0',
+    });
+    expect(monthEndPeriodBounds('2027-02', '2027-02-28')?.monthEndDate).toBe('2027-02-28');
+
+    // Clamping and zero offsets
+    expect(evaluateMonthEndWindow('2026-12-31', { leadDays: 0, graceDaysAfter: 0 })[0]?.window).toBe('d0');
+    expect(evaluateMonthEndWindow('2026-12-30', { leadDays: 0, graceDaysAfter: 0 })).toEqual([]);
+    expect(evaluateMonthEndWindow('2026-12-16', { leadDays: 99, graceDaysAfter: 0 })[0]?.window).toBe('d15');
+    expect(evaluateMonthEndWindow('2026-12-15', { leadDays: 99, graceDaysAfter: 0 })).toEqual([]);
+    expect(evaluateMonthEndWindow('2027-02-30', { leadDays: 5, graceDaysAfter: 5 })).toEqual([]);
+  });
+
+  it('normalizes finance.month_end.approaching without trusting caller counts or secrets', () => {
+    const res = normalizeTriggerEvent('finance.month_end.approaching', {
+      legal_entity_id: ENTITY_ID,
+      period_ym: '2026-12',
+      window_bucket: 'd3',
+      month_end_date: '2026-12-31',
+      days_until_end: 3,
+      pendingProposals: 999,
+      bankAccount: '999988887777',
+      taxCode: '0109998887',
+      password: 'SECRET',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({
+      period: '2026-12',
+      window: 'd3',
+      monthEndDate: '2026-12-31',
+      daysUntilEnd: 3,
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('999988887777');
+    expect(serialized).not.toContain('0109998887');
+    expect(serialized).not.toContain('SECRET');
+
+    const spec = FLOW_TRIGGER_SPECS['finance.month_end.approaching'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('monthEnd.'))).toBe(true);
+    expect(Object.keys(spec.fields).some((k) => /account|password|tax|secret|name|email/i.test(k))).toBe(false);
+  });
+
+  it('registers zero-setup finance_month_end_kickoff template with AI-off fallback and zero auto-posting', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('finance_month_end_kickoff');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.month_end.approaching');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+Ly/i);
+    expect(copy).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(typeof steps[0]?.config.fallbackText).toBe('string');
+    expect(steps.some((s) => /^finance\.(voucher|einvoice|period|vat|tax)/i.test(s.actionType))).toBe(false);
   });
 });
