@@ -76,8 +76,9 @@ const UPLOAD_CHUNK_BYTES = 12 * 320 * 1024;
 // Graph answers a new draft or attachment with its whole content, so an answer can be as large as the request.
 const MAX_LARGE_SEND_ANSWER_BYTES = 8 * 1024 * 1024;
 const LARGE_SEND_STEP_TIMEOUT_MS = 60_000;
-// Well inside the 15 minutes a send job may run, so a slow upload ends as failed and not as an interrupted send.
-const LARGE_SEND_TOTAL_MS = 8 * 60_000;
+// The worker renews an access token with 5 minutes or less left, so the upload must end sooner than that. It is also well
+// inside the 15 minutes a send job may run: a slow upload ends as failed and not as an interrupted send.
+const LARGE_SEND_TOTAL_MS = 4 * 60_000;
 // Upload addresses carry their own authorization and live on Exchange Online, not on graph.microsoft.com.
 const OUTLOOK_UPLOAD_HOSTS: ReadonlySet<string> = new Set(['outlook.office.com', 'outlook.office365.com']);
 
