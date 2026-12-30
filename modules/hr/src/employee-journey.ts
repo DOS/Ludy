@@ -383,7 +383,7 @@ export const journeyCreateFromTemplate = defineCommand({
     const templates = HR_JOURNEY_CLOSED_CATALOG.filter((entry) => entry.journeyKind === input.journeyKind);
     const existingRows = await ctx.trx
       .selectFrom('ludy_hr.employee_journey_item')
-      .select(['id', 'template_key', 'anchor_date', 'created_at'])
+      .select(['id', 'template_key', 'anchor_date', 'due_on', 'status', 'created_at'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', emp.legal_entity_id)
       .where('employee_id', '=', emp.id)
@@ -411,6 +411,36 @@ export const journeyCreateFromTemplate = defineCommand({
         .where('journey_kind', '=', input.journeyKind)
         .where('anchor_date', 'is', null)
         .execute();
+
+      // Also populate missing due_on on pending template rows in a single statement (e.g. exit journeys
+      // pre-seeded before ended_on was set) without overwriting any explicit or completed item dates.
+      const pendingTemplateBackfills = existingRows.flatMap((row) => {
+        if (row.status !== 'pending' || row.due_on !== null || row.template_key === null) return [];
+        const entry = HR_JOURNEY_CATALOG_BY_KEY.get(row.template_key);
+        if (!entry || entry.journeyKind !== input.journeyKind) return [];
+        return [{ key: entry.templateKey, dueOn: addIsoDays(input.anchorDate!, entry.offsetDays) }];
+      });
+      if (pendingTemplateBackfills.length > 0) {
+        const dueCase = sql<string>`CASE template_key ${sql.join(
+          pendingTemplateBackfills.map((b) => sql`WHEN ${b.key} THEN ${b.dueOn}::date`),
+          sql` `,
+        )} END`;
+        await ctx.trx
+          .updateTable('ludy_hr.employee_journey_item')
+          .set({ due_on: dueCase, updated_at: ctx.now })
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', emp.legal_entity_id)
+          .where('employee_id', '=', emp.id)
+          .where('journey_kind', '=', input.journeyKind)
+          .where('status', '=', 'pending')
+          .where('due_on', 'is', null)
+          .where(
+            'template_key',
+            'in',
+            pendingTemplateBackfills.map((b) => b.key),
+          )
+          .execute();
+      }
     }
     let insertedCount = 0;
     if (toInsert.length > 0) {

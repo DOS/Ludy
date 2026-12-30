@@ -739,6 +739,33 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     );
     expect(partialAfterDelete.total).toBe(4);
     expect(partialAfterDelete.anchorDate).toBe('2027-02-10');
+    // Existing pending template rows that previously had due_on = NULL are backfilled too.
+    expect(
+      partialAfterDelete.items.find((i) => i.templateKey === 'exit_final_pay_settle')?.dueOn,
+    ).toBe('2027-02-17');
+    expect(
+      partialAfterDelete.items.find((i) => i.templateKey === 'exit_knowledge_handover')?.dueOn,
+    ).toBe('2027-02-10');
+
+    // Pin intended contract: once a custom exit anchorDate is persisted, setting ended_on to a
+    // different date keeps the custom anchorDate (matching existing items' dueOn) rather than
+    // silently drifting between old and newly added items.
+    await partialOrg.exec(partialOrg.owner, 'hr.payroll.employee.end', {
+      employeeId: partialOrg.employeeId,
+      endedOn: '2027-03-01',
+    });
+    const partialAfterEnd = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    expect(partialAfterEnd.anchorDate).toBe('2027-02-10');
+    const partialSelfAfterEnd = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.member,
+      'hr.journey.self_list',
+      { journeyKind: 'exit' },
+    );
+    expect(partialSelfAfterEnd.anchorDate).toBe('2027-02-10');
 
     // 2. Onboarding journey seeded with custom anchorDate overriding effective_from ('2026-12-01').
     await o.exec<HrJourneyCreateFromTemplateResult>(
