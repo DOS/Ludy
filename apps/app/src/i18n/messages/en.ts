@@ -1333,6 +1333,7 @@ export const en = {
       hr_payslip_published: 'Payslips published',
       hr_probation_ending_soon: 'Probation ending soon (scheduled)',
       hr_contract_expiring_soon: 'Fixed-term contract expiring soon (scheduled)',
+      hr_journey_overdue: 'Onboarding/exit journey step overdue (scheduled)',
       kernel_conversation_inbound_recorded: 'New inbound customer message',
       social_variant_outperforming: 'Social post outperforming',
       schedule_cron: 'Recurring schedule',

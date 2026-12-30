@@ -433,6 +433,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'contract.art20CapReached': { kind: 'boolean' },
     },
   },
+  'hr.journey.overdue': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'journey.journeyItemId': { kind: 'string' },
+      'journey.legalEntityId': { kind: 'string' },
+      'journey.journeyKind': { kind: 'string' },
+      'journey.milestone': { kind: 'string' },
+      'journey.ownerRole': { kind: 'string' },
+      'journey.daysOverdue': { kind: 'number' },
+      'journey.bucket': { kind: 'string' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -1085,6 +1098,25 @@ export function normalizeTriggerEvent(
           consecutiveFixedTermCount,
           art20CapReached,
         },
+      };
+    }
+    case 'hr.journey.overdue': {
+      // Strictly non-PII IDs and closed scalars only (never title, description, employeeId, names, or salary).
+      const journeyItemId = readUuid(rawPayload, 'journeyItemId', 'journey_item_id');
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const journeyKind = readStr(rawPayload, 'journeyKind', 'journey_kind');
+      const milestone = readStr(rawPayload, 'milestone');
+      const ownerRole = readStr(rawPayload, 'ownerRole', 'owner_role');
+      const dueOn = readStr(rawPayload, 'dueOn', 'due_on');
+      const daysOverdue = readNum(rawPayload, 'daysOverdue', 'days_overdue');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd1' || rawBucket === 'd7' || rawBucket === 'd14' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: journeyItemId,
+        ids: { journeyItemId, legalEntityId },
+        scalars: { journeyKind, milestone, ownerRole, dueOn, daysOverdue, bucket },
       };
     }
     case 'kernel.conversation.inbound_recorded': {

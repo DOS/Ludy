@@ -75,6 +75,7 @@ import {
   type FlowTriggerType,
   type FlowView,
   type HrFlowLifecycleCandidate,
+  type HrFlowOverdueJourneyCandidate,
   type PitFilingPeriod,
   type TaxObligation,
   type TaxProfileSettings,
@@ -424,6 +425,22 @@ function contractDaysLeftBucketOf(daysLeft: number): 'overdue' | 'd7' | 'd15' | 
   if (daysLeft <= 7) return 'd7';
   if (daysLeft <= 15) return 'd15';
   return 'd30';
+}
+
+function journeyDaysOverdueBucketOf(daysOverdue: number): 'd1' | 'd7' | 'd14' {
+  if (daysOverdue >= 14) return 'd14';
+  if (daysOverdue >= 7) return 'd7';
+  return 'd1';
+}
+
+interface HrJourneySnapshotRow {
+  journey_item_id: string;
+  legal_entity_id: string;
+  journey_kind: string;
+  milestone: string;
+  owner_role: string;
+  due_on: string | Date;
+  days_overdue: number;
 }
 
 function formatSignInstallmentAmount(raw: string): string {
@@ -4690,6 +4707,55 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: false };
     }
 
+    case 'hr.journey.overdue': {
+      // Strictly owner/admin scoped and confidential: zero title, description, employeeId, names, or salary.
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const journeyItemId = ref.ids.journeyItemId ?? ref.recordId;
+      if (!journeyItemId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const asOfDate = vietnamDateIso(new Date());
+      const { rows } = await sql<HrJourneySnapshotRow>`
+        SELECT
+          journey_item_id,
+          legal_entity_id,
+          journey_kind,
+          milestone,
+          owner_role,
+          due_on,
+          days_overdue
+        FROM ludy_hr.flow_overdue_journey_candidates_snapshot(
+          ${asOfDate}::date,
+          ${flowLegalEntityId}::uuid,
+          1::integer,
+          NULL::text,
+          1::integer,
+          ${journeyItemId}::uuid,
+          NULL::text[],
+          NULL::date,
+          NULL::uuid
+        )
+      `.execute(trx);
+      const row = rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const dueOn = normalizeSqlDateIso(row.due_on);
+      if (typeof ref.scalars.dueOn === 'string' && ref.scalars.dueOn !== dueOn) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const daysOverdue = Math.max(1, Number(row.days_overdue));
+      values['journey.journeyItemId'] = row.journey_item_id;
+      values['journey.legalEntityId'] = row.legal_entity_id;
+      values['journey.journeyKind'] = row.journey_kind;
+      values['journey.milestone'] = row.milestone;
+      values['journey.ownerRole'] = row.owner_role;
+      values['journey.daysOverdue'] = daysOverdue;
+      values['journey.bucket'] = journeyDaysOverdueBucketOf(daysOverdue);
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
+    }
+
     case 'kernel.conversation.inbound_recorded': {
       const convId = ref.ids.conversationId ?? ref.recordId;
       if (!convId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -7737,6 +7803,82 @@ async function loadDryRunSamples(
       );
     }
 
+    case 'hr.journey.overdue': {
+      // Defense-in-depth with RLS employee_journey_item_select: only human owner/admin may preview.
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        return [];
+      }
+      const minDaysOverdue =
+        typeof triggerConfig?.minDaysOverdue === 'number' &&
+        Number.isFinite(triggerConfig.minDaysOverdue) &&
+        triggerConfig.minDaysOverdue >= 1
+          ? Math.min(Math.floor(triggerConfig.minDaysOverdue), 365)
+          : 1;
+      const journeyKind =
+        triggerConfig?.journeyKind === 'onboarding' || triggerConfig?.journeyKind === 'exit'
+          ? triggerConfig.journeyKind
+          : null;
+      const todayIso = vietnamDateIso(new Date());
+      const maxDueIso = addCalendarDays(todayIso, -minDaysOverdue);
+      let q = ctx.trx
+        .selectFrom('ludy_hr.employee_journey_item as j')
+        .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+          join
+            .onRef('e.org_id', '=', 'j.org_id')
+            .onRef('e.id', '=', 'j.employee_id')
+            .onRef('e.legal_entity_id', '=', 'j.legal_entity_id'),
+        )
+        .select([
+          'j.id',
+          'j.legal_entity_id',
+          'j.journey_kind',
+          'j.milestone',
+          'j.owner_role',
+          'j.due_on',
+        ])
+        .where('j.org_id', '=', ctx.orgId)
+        .where('e.org_id', '=', ctx.orgId)
+        .where('j.status', '=', 'pending')
+        .where('j.due_on', 'is not', null)
+        .where('j.due_on', '<=', maxDueIso)
+        .where('j.is_sensitive', '=', false)
+        .where('e.erased_at', 'is', null)
+        .where((eb) =>
+          eb.or([eb('j.journey_kind', '!=', 'exit'), eb('e.ended_on', 'is not', null)]),
+        );
+      if (effectiveEntityIds !== null) {
+        q = q.where('j.legal_entity_id', 'in', [...effectiveEntityIds]);
+      }
+      if (journeyKind !== null) {
+        q = q.where('j.journey_kind', '=', journeyKind);
+      }
+      const rows = await q.orderBy('j.due_on', 'asc').orderBy('j.id', 'asc').limit(limit).execute();
+      return rows.map((row) => {
+        const dueOn = normalizeSqlDateIso(row.due_on!);
+        const daysOverdue = Math.max(1, daysBetweenIsoDates(dueOn, todayIso));
+        const bucket = journeyDaysOverdueBucketOf(daysOverdue);
+        return {
+          recordId: row.id,
+          values: {
+            'journey.journeyItemId': row.id,
+            'journey.legalEntityId': row.legal_entity_id,
+            'journey.journeyKind': row.journey_kind,
+            'journey.milestone': row.milestone,
+            'journey.ownerRole': row.owner_role,
+            'journey.daysOverdue': daysOverdue,
+            'journey.bucket': bucket,
+          },
+          summary: {
+            journeyKind: row.journey_kind,
+            milestone: row.milestone,
+            ownerRole: row.owner_role,
+            daysOverdue,
+            bucket,
+          },
+        };
+      });
+    }
+
     case 'finance.voucher.recorded': {
       let q = ctx.trx
         .selectFrom('ludy_finance.cash_voucher')
@@ -9237,6 +9379,10 @@ async function collectTriggerAiContext(
   } else if (triggerEvent === 'hr.contract.expiring_soon') {
     // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
     sourceText = `Fixed-term contract expiring in ${String(hydratedValues['contract.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['contract.daysLeftBucket'] ?? 'd30')}, due date ${String(hydratedValues['contract.dueDate'] ?? '')}, sequence ${String(hydratedValues['contract.fixedTermSequence'] ?? 1)}, Art. 20(2) 2-term cap reached: ${String(hydratedValues['contract.art20CapReached'] === true)}). Human renews in Ludy HR.`;
+  } else if (triggerEvent === 'hr.journey.overdue') {
+    // Defense-in-depth: hr.journey.overdue is confidential; never pass any field into an LLM prompt.
+    for (const k of Object.keys(facts)) delete facts[k];
+    sourceText = '';
   } else if (
     (triggerEvent === 'sign.envelope.completed' || triggerEvent === 'sign.envelope.expiring_soon') &&
     hydratedValues['envelope.confidential'] !== true &&
@@ -10995,6 +11141,129 @@ export const flowScheduleCandidates = defineCommand({
         break;
       }
 
+      case 'hr.journey.overdue': {
+        if (!ctx.command('hr.flow.overdue_journey_candidates')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) break;
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) break;
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        if (flow.legal_entity_id !== null && !actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+          break;
+        }
+        if (flow.legal_entity_id === null && !actorCtx.wholeOrg && actorCtx.legalEntityIds.length === 0) {
+          break;
+        }
+        const minDaysOverdue =
+          typeof cfg.minDaysOverdue === 'number' &&
+          Number.isFinite(cfg.minDaysOverdue) &&
+          cfg.minDaysOverdue >= 1
+            ? Math.min(Math.floor(cfg.minDaysOverdue), 365)
+            : 1;
+        const journeyKind =
+          cfg.journeyKind === 'onboarding' || cfg.journeyKind === 'exit'
+            ? cfg.journeyKind
+            : null;
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:jrn:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+          ORDER BY r.started_at DESC
+          LIMIT 500`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const excludeSet = new Set(excludeRunKeys);
+        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const maxPages = 20;
+        let afterDueOn: string | null = null;
+        let afterItemId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const journeyRows = await ctx.run<HrFlowOverdueJourneyCandidate[]>(
+            'hr.flow.overdue_journey_candidates',
+            {
+              asOfDate: clock.date,
+              legalEntityId: flow.legal_entity_id,
+              minDaysOverdue,
+              journeyKind,
+              limit: pageSize,
+              excludeRunKeys,
+              afterDueOn,
+              afterItemId,
+            },
+          );
+          if (journeyRows.length === 0) break;
+
+          const pageEntries = journeyRows
+            .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+            .map((row) => ({
+              row,
+              idempotencyKey: `${keyPrefix}${compactUuid(row.journeyItemId)}:${row.dueOn.replaceAll('-', '')}:${row.bucket}`,
+            }));
+          const checkKeys = pageEntries
+            .map((e) => e.idempotencyKey)
+            .filter((k) => !excludeSet.has(k.slice(keyPrefix.length).toLowerCase()));
+          const existingOnPage = new Set<string>();
+          if (checkKeys.length > 0) {
+            const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+              SELECT r.idempotency_key
+              FROM ludy_kernel.automation_flow_run r
+              WHERE r.org_id = ${ctx.orgId}::uuid
+                AND r.flow_id = ${flow.id}::uuid
+                AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+            for (const f of foundRuns) existingOnPage.add(f.idempotency_key);
+          }
+
+          for (const entry of pageEntries) {
+            if (candidates.length >= effectiveLimit) break;
+            if (
+              excludeSet.has(entry.idempotencyKey.slice(keyPrefix.length).toLowerCase()) ||
+              existingOnPage.has(entry.idempotencyKey)
+            ) {
+              continue;
+            }
+            const { row, idempotencyKey } = entry;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'hr.journey.overdue',
+              idempotencyKey,
+              rawPayload: {
+                journeyItemId: row.journeyItemId,
+                legalEntityId: row.legalEntityId,
+                journeyKind: row.journeyKind,
+                milestone: row.milestone,
+                ownerRole: row.ownerRole,
+                dueOn: row.dueOn,
+                daysOverdue: row.daysOverdue,
+                bucket: row.bucket,
+              },
+            });
+          }
+
+          if (journeyRows.length < pageSize) break;
+          const last = journeyRows[journeyRows.length - 1]!;
+          afterDueOn = last.dueOn;
+          afterItemId = last.journeyItemId;
+        }
+        break;
+      }
+
       case 'sign.obligation.renewal_due': {
         const withinDays =
           typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
@@ -11312,6 +11581,7 @@ export const flowInstallTemplate = defineCommand({
       'expense_budget_threshold_alert',
       'hr_approval_waiting_notify',
       'hr_payslip_published_close_tasks',
+      'hr_journey_overdue_followup',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {
