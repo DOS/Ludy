@@ -83178,7 +83178,7 @@ export const vi = {
     },
     hrOpsDispatch: {
       heading: 'Điều phối vận hành Nhân sự (an toàn PDPL)',
-      subtitle: 'Tổng hợp 5 gói số liệu ẩn danh ngay tại đây. Không gửi lương, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.',
+      subtitle: 'Tổng hợp 6 gói số liệu ẩn danh ngay tại đây. Không gửi lương cá nhân, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.',
       pdplBadge: 'Chỉ số đếm ẩn danh',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên',
       hrUnavailable: 'Ứng dụng Nhân sự hiện đang tắt hoặc bạn không có quyền quản trị.',
@@ -83213,6 +83213,34 @@ export const vi = {
         bhxh_gl_reconcile_pack: {
           title: 'Đối chiếu sổ cái & BHXH C12',
           hint: 'Tổng hợp 334/338x/3335/141, C12 & TK1-TS',
+        },
+        payroll_variance_review_pack: {
+          title: 'Biến động lương tháng',
+          hint: 'Chênh lệch theo phòng ban & bí danh E1..En (ẩn phòng ban 1 người)',
+        },
+      },
+      payrollVariance: {
+        badgesLabel: 'Tóm tắt biến động lương ẩn danh',
+        noRun: 'Chưa có bảng lương cho tháng này',
+        noBaseline: 'Chưa có kỳ trước để so sánh',
+        totalsSuppressed: 'Ẩn tổng tiền (phạm vi 1 nhân sự)',
+        headcountBadge: 'Nhân sự: {current} / kỳ trước {baseline}',
+        netDeltaBadge: 'Chênh lệch thực lĩnh: {delta}{pct}',
+        flaggedBadge: 'Gắn cờ ẩn danh: {count}',
+        suppressedDeptsBadge: 'Ẩn phòng ban 1 người: {count}',
+        deptSuppressed: '{alias}: ẩn (1 nhân sự)',
+        deptDelta: '{alias}: {delta}{pct}',
+        reasons: {
+          new_hire: 'Nhân sự mới',
+          leaver: 'Nghỉ việc',
+          probation_end: 'Hết thử việc',
+          base_wage_change: 'Đổi lương cơ bản',
+          overtime_change: 'Đổi tăng ca',
+          bonus_or_retro: 'Thưởng / truy lĩnh',
+          leave_or_bhxh: 'Nghỉ / BHXH',
+          deduction_or_advance: 'Khấu trừ / tạm ứng',
+          net_jump_over_20pct: 'Thực lĩnh biến động >20%',
+          refused_line: 'Dòng bị từ chối',
         },
       },
       bhxhGl: {

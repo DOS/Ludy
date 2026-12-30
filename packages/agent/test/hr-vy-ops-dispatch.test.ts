@@ -201,6 +201,59 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         FACTS,
       ),
     ).toMatchObject({ kind: 'ok' });
+
+    // Wave 43-3: payroll_variance_review_pack routing and non-regression.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance review for November',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Compare payroll month over month 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    // Dual-intent prompts stay ambiguous.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương và rà soát biến động lương tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu BHXH C12 và biến động lương tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    const varianceFallback = deterministicHrVyOpsPlanFallback({
+      ...FACTS,
+      taskText: 'Rà soát biến động lương tháng 2026-10',
+    });
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: varianceFallback.kind,
+          month: varianceFallback.month,
+          horizonDays: varianceFallback.horizonDays,
+          journeyFilter: varianceFallback.journeyFilter,
+          rationale: varianceFallback.rationale,
+        },
+        FACTS,
+      ),
+    ).toMatchObject({ kind: 'ok' });
   });
 
   it('extracts Vietnamese and English relative/named months relative to todayIso', () => {

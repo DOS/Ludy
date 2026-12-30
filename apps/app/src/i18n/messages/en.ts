@@ -83172,7 +83172,7 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 5 anonymized aggregate HR packs directly here. Zero salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.',
+      subtitle: 'Run 6 anonymized aggregate HR packs directly here. Zero individual salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',
@@ -83207,6 +83207,34 @@ export const en = {
         bhxh_gl_reconcile_pack: {
           title: 'GL & BHXH C12 reconcile',
           hint: 'Aggregate 334/338x/3335/141, C12 & TK1-TS counts',
+        },
+        payroll_variance_review_pack: {
+          title: 'Monthly payroll variance',
+          hint: 'Department deltas & E1..En aliases (1-person depts suppressed)',
+        },
+      },
+      payrollVariance: {
+        badgesLabel: 'Anonymized payroll variance summary',
+        noRun: 'No payroll run for this month',
+        noBaseline: 'No baseline period to compare',
+        totalsSuppressed: 'Totals suppressed (single headcount)',
+        headcountBadge: 'Headcount: {current} / baseline {baseline}',
+        netDeltaBadge: 'Net delta: {delta}{pct}',
+        flaggedBadge: 'Anonymized flags: {count}',
+        suppressedDeptsBadge: '1-person depts suppressed: {count}',
+        deptSuppressed: '{alias}: suppressed (1 person)',
+        deptDelta: '{alias}: {delta}{pct}',
+        reasons: {
+          new_hire: 'New hire',
+          leaver: 'Leaver',
+          probation_end: 'Probation ended',
+          base_wage_change: 'Base wage change',
+          overtime_change: 'Overtime change',
+          bonus_or_retro: 'Bonus / retro',
+          leave_or_bhxh: 'Leave / BHXH',
+          deduction_or_advance: 'Deduction / advance',
+          net_jump_over_20pct: 'Net delta >20%',
+          refused_line: 'Refused line',
         },
       },
       bhxhGl: {

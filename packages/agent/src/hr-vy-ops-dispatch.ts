@@ -44,11 +44,16 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'onboarding_offboarding_gaps_pack',
   'attendance_approval_triage_pack',
   'bhxh_gl_reconcile_pack',
+  'payroll_variance_review_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
 function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
-  return kind === 'payroll_close_readiness_pack' || kind === 'bhxh_gl_reconcile_pack';
+  return (
+    kind === 'payroll_close_readiness_pack' ||
+    kind === 'bhxh_gl_reconcile_pack' ||
+    kind === 'payroll_variance_review_pack'
+  );
 }
 
 export const HR_VY_OPS_PLAN_TASK_MAX_CHARS = 600;
@@ -72,6 +77,8 @@ const PAYROLL_RE =
   /(?:chot luong|bang luong|ky luong|khoa luong|payroll|payslip|variance|bien dong luong|stage 42|bl-42)/;
 const PAYROLL_CLOSE_EXPLICIT_RE =
   /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
+const PAYROLL_VARIANCE_RE =
+  /(?:bien dong luong|so sanh luong|chenh lech luong|tang giam luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+payroll|compare\s+payroll)/;
 const PROBATION_CONTRACT_RE =
   /(?:thu viec|gia han|hop dong|het han|probation|contract renewal|art\.?\s*20|art\.?\s*25|dieu 20|dieu 25|phu luc)/;
 const JOURNEY_RE =
@@ -273,15 +280,21 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
   const matchedBhxhGl =
     !PIT_ANNUAL_EXCLUDE_RE.test(text) &&
     (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text));
-  // Allow "payroll-to-GL reconcile" and "doi chieu bang luong voi so cai" without colliding with PAYROLL_RE,
-  // while keeping explicit dual-intent requests (e.g. "chot luong va doi chieu BHXH C12") ambiguous.
-  if (PAYROLL_RE.test(text) && (!matchedBhxhGl || PAYROLL_CLOSE_EXPLICIT_RE.test(text))) {
+  const matchedVariance = PAYROLL_VARIANCE_RE.test(text);
+  // Allow "payroll-to-GL reconcile", "doi chieu bang luong voi so cai", and "payroll variance review"
+  // without colliding with PAYROLL_RE, while keeping explicit dual-intent requests ambiguous.
+  if (
+    PAYROLL_RE.test(text) &&
+    (!matchedBhxhGl || PAYROLL_CLOSE_EXPLICIT_RE.test(text)) &&
+    (!matchedVariance || PAYROLL_CLOSE_EXPLICIT_RE.test(text))
+  ) {
     matchedTopics.push('payroll_close_readiness_pack');
   }
   if (PROBATION_CONTRACT_RE.test(text)) matchedTopics.push('probation_contract_renewal_pack');
   if (JOURNEY_RE.test(text)) matchedTopics.push('onboarding_offboarding_gaps_pack');
   if (ATTENDANCE_RE.test(text)) matchedTopics.push('attendance_approval_triage_pack');
   if (matchedBhxhGl) matchedTopics.push('bhxh_gl_reconcile_pack');
+  if (matchedVariance) matchedTopics.push('payroll_variance_review_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -346,7 +359,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 5 PDPL-safe aggregate packs.
+ * into the 6 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -362,7 +375,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 5 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 6 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -427,6 +440,19 @@ export function deterministicHrVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare aggregate payroll-to-GL, social insurance reconciliation, and registration readiness counts for ${month}; no salaries or sealed IDs leave Ludy.`
         : `Tổng hợp đối chiếu lương-sổ cái, quỹ bảo hiểm xã hội và độ sẵn sàng mã số bảo hiểm tháng ${month}; không gửi lương hay mã số niêm phong cho AI.`,
+    };
+  }
+
+  if (kind === 'payroll_variance_review_pack') {
+    const month = signals.month ?? facts.defaultMonth;
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare anonymized month-over-month payroll variance deltas by department for ${month}; no individual salaries leave Ludy and nothing is approved.`
+        : `Tổng hợp biến động lương theo phòng ban tháng ${month} với bí danh ẩn danh; không gửi lương cá nhân cho AI và không tự duyệt.`,
     };
   }
 

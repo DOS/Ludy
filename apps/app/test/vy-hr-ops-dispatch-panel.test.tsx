@@ -92,6 +92,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'onboarding_offboarding_gaps_pack',
                       'attendance_approval_triage_pack',
                       'bhxh_gl_reconcile_pack',
+                      'payroll_variance_review_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -408,6 +409,124 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     const liveBadges = container.querySelector('[data-testid="vy-hr-ops-bhxh-gl-badges"]')!;
     expect(liveBadges.textContent).toContain('05/KK-TNCN vs 3335');
     expect(liveBadges.textContent).toContain('Quỹ 338x');
+    expect(container.textContent).not.toContain('Hỏi Ly');
+  });
+
+  it('selects and renders PDPL-safe badges for payroll_variance_review_pack with single-person suppression and zero Hoi Ly buttons', async () => {
+    const varianceResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'payroll_variance_review_pack',
+      pack: {
+        kind: 'payroll_variance_review_pack',
+        month: '2026-11',
+        hasRun: true,
+        runStatus: 'draft',
+        hasBaseline: true,
+        baselineMonth: '2026-10',
+        baselineStatus: 'approved',
+        totalsSuppressed: false,
+        totals: {
+          gross: { current: '60000000', baseline: '50000000', deltaAmount: '10000000', deltaPercent: '20.0' },
+          net: { current: '52000000', baseline: '44000000', deltaAmount: '8000000', deltaPercent: '18.2' },
+          employerCost: { current: '72000000', baseline: '60000000', deltaAmount: '12000000', deltaPercent: '20.0' },
+          employeeInsurance: { current: '6000000', baseline: '5000000', deltaAmount: '1000000', deltaPercent: '20.0' },
+          pit: { current: '2000000', baseline: '1000000', deltaAmount: '1000000', deltaPercent: '100.0' },
+        },
+        headcount: { current: 3, baseline: 3, joiners: 0, leavers: 0, unchanged: 1, flaggedCount: 2 },
+        departments: [
+          {
+            alias: 'D1',
+            isUnassigned: false,
+            headcountCurrent: 2,
+            headcountBaseline: 2,
+            suppressed: false,
+            deltaNet: '5000000',
+            deltaPercent: '16.7',
+          },
+          {
+            alias: 'D2',
+            isUnassigned: false,
+            headcountCurrent: 1,
+            headcountBaseline: 1,
+            suppressed: true,
+            deltaNet: null,
+            deltaPercent: null,
+          },
+        ],
+        suppressedDepartmentCount: 1,
+        reasonCounts: [{ reason: 'bonus_or_retro', count: 1 }],
+        movers: [{ alias: 'E1', departmentAlias: 'D1', deltaPercent: '25.0', reasons: ['bonus_or_retro'] }],
+        suppressedMoverCount: 1,
+        totalMoverCount: 1,
+        truncated: false,
+      },
+      summaryVi: 'Biến động lương 2026-11 so với 2026-10: chênh lệch thực lĩnh 8000000 (18.2%).',
+      summaryEn: 'Payroll variance 2026-11 vs 2026-10: net delta 8000000 (18.2%).',
+    };
+    mockState.dispatchHandler.mockResolvedValueOnce(varianceResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-payroll_variance_review_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('payroll_variance_review_pack');
+    const badges = container.querySelector('[data-testid="vy-hr-ops-variance-badges"]');
+    expect(badges).not.toBeNull();
+    expect(badges!.textContent).toContain('D1: +5000000 (+16.7%)');
+    expect(badges!.textContent).toContain('D2: ẩn (1 nhân sự)');
+    expect(badges!.textContent).toContain('Thưởng / truy lĩnh: 1');
+    expect(container.textContent).not.toContain('Hỏi Ly');
+
+    // Re-run with totalsSuppressed: true -> renders suppressed badge cleanly.
+    const emptyMetric = { current: null, baseline: null, deltaAmount: null, deltaPercent: null };
+    mockState.dispatchHandler.mockResolvedValueOnce({
+      ...varianceResult,
+      pack: {
+        ...varianceResult.pack,
+        totalsSuppressed: true,
+        totals: {
+          gross: emptyMetric,
+          net: emptyMetric,
+          employerCost: emptyMetric,
+          employeeInsurance: emptyMetric,
+          pit: emptyMetric,
+        },
+        headcount: { current: 1, baseline: 1, joiners: 0, leavers: 0, unchanged: 0, flaggedCount: 1 },
+        departments: [varianceResult.pack.departments[1]!],
+        movers: [],
+      },
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const suppressedBadges = container.querySelector('[data-testid="vy-hr-ops-variance-badges"]')!;
+    expect(suppressedBadges.textContent).toContain('Ẩn tổng tiền');
+    expect(suppressedBadges.textContent).not.toContain('52000000');
     expect(container.textContent).not.toContain('Hỏi Ly');
   });
 });

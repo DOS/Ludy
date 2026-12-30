@@ -4,8 +4,9 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 5 monthly SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, and day buckets. Zero salaries, zero CCCDs, zero names, zero employee UUIDs,
+// - All 6 monthly SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas (with headcount = 1 suppression), and day buckets.
+//   Zero salaries (individual or single-person), zero CCCDs, zero names, zero employee UUIDs,
 //   zero insurance_number_sealed values, zero hr_contract text, zero sensitive journey items, and zero undisclosed
 //   exit journey items (#13735).
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
@@ -21,8 +22,12 @@ import {
   HR_GL_RECONCILE_PIT_STATUSES,
 } from './hr-gl-reconcile.ts';
 import { HR_JOURNEY_MILESTONES, HR_JOURNEY_OWNER_ROLES } from './hr-journey.ts';
+import {
+  HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
+  HR_PAYROLL_VARIANCE_REASONS,
+} from './hr-stage20.ts';
 import { HR_GUIDED_PAYROLL_CHECK_CODES, HR_GUIDED_PAYROLL_CHECK_SEVERITIES, HR_GUIDED_PAYROLL_OBSTACLES, HR_GUIDED_PAYROLL_RUN_STATES, HR_GUIDED_TIMESHEET_STATES } from './hr-stage42.ts';
-import { PAYROLL_REGIMES, zHrMonth } from './hr-payroll.ts';
+import { HR_RUN_STATUSES, PAYROLL_REGIMES, zHrMonth } from './hr-payroll.ts';
 import { zId } from './schemas.ts';
 
 export const HR_VY_OPS_READINESS_QUERY = 'hr.vy_ops.readiness' as const;
@@ -34,6 +39,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'onboarding_offboarding_gaps_pack',
   'attendance_approval_triage_pack',
   'bhxh_gl_reconcile_pack',
+  'payroll_variance_review_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -59,6 +65,7 @@ export const HR_VY_OPS_TASK_MAX_CHARS = 600;
 export const HR_VY_OPS_ALERTS_MAX = 50;
 export const HR_VY_OPS_HORIZON_DEFAULT = 30;
 export const HR_VY_OPS_HORIZON_MAX = 90;
+export const HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX = 100;
 
 export const zHrVyOpsDispatchKey = z
   .string()
@@ -298,12 +305,80 @@ export const zHrVyOpsBhxhGlReconcilePack = z.strictObject({
 });
 export type HrVyOpsBhxhGlReconcilePack = z.infer<typeof zHrVyOpsBhxhGlReconcilePack>;
 
+export const zHrVyOpsVarianceMetric = z.strictObject({
+  current: z.string().nullable(),
+  baseline: z.string().nullable(),
+  deltaAmount: z.string().nullable(),
+  deltaPercent: z.string().nullable(),
+});
+export type HrVyOpsVarianceMetric = z.infer<typeof zHrVyOpsVarianceMetric>;
+
+export const zHrVyOpsVarianceDepartment = z.strictObject({
+  alias: z.string().regex(/^D\d+$/),
+  isUnassigned: z.boolean(),
+  headcountCurrent: z.number().int().nonnegative(),
+  headcountBaseline: z.number().int().nonnegative(),
+  suppressed: z.boolean(),
+  deltaNet: z.string().nullable(),
+  deltaPercent: z.string().nullable(),
+});
+export type HrVyOpsVarianceDepartment = z.infer<typeof zHrVyOpsVarianceDepartment>;
+
+export const zHrVyOpsVarianceMover = z.strictObject({
+  alias: z.string().regex(/^E\d{1,3}$/),
+  departmentAlias: z.string().regex(/^D\d+$/).nullable(),
+  deltaPercent: z.string().nullable(),
+  reasons: z.array(z.enum(HR_PAYROLL_VARIANCE_REASONS)).max(12),
+});
+export type HrVyOpsVarianceMover = z.infer<typeof zHrVyOpsVarianceMover>;
+
+export const zHrVyOpsVarianceReasonCount = z.strictObject({
+  reason: z.enum(HR_PAYROLL_VARIANCE_REASONS),
+  count: z.number().int().nonnegative(),
+});
+export type HrVyOpsVarianceReasonCount = z.infer<typeof zHrVyOpsVarianceReasonCount>;
+
+export const zHrVyOpsPayrollVarianceReviewPack = z.strictObject({
+  kind: z.literal('payroll_variance_review_pack'),
+  month: zHrMonth,
+  hasRun: z.boolean(),
+  runStatus: z.enum(HR_RUN_STATUSES).nullable(),
+  hasBaseline: z.boolean(),
+  baselineMonth: zHrMonth.nullable(),
+  baselineStatus: z.enum(HR_RUN_STATUSES).nullable(),
+  totalsSuppressed: z.boolean(),
+  totals: z.strictObject({
+    gross: zHrVyOpsVarianceMetric,
+    net: zHrVyOpsVarianceMetric,
+    employerCost: zHrVyOpsVarianceMetric,
+    employeeInsurance: zHrVyOpsVarianceMetric,
+    pit: zHrVyOpsVarianceMetric,
+  }),
+  headcount: z.strictObject({
+    current: z.number().int().nonnegative(),
+    baseline: z.number().int().nonnegative(),
+    joiners: z.number().int().nonnegative(),
+    leavers: z.number().int().nonnegative(),
+    unchanged: z.number().int().nonnegative(),
+    flaggedCount: z.number().int().nonnegative(),
+  }),
+  departments: z.array(zHrVyOpsVarianceDepartment).max(HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX),
+  suppressedDepartmentCount: z.number().int().nonnegative(),
+  reasonCounts: z.array(zHrVyOpsVarianceReasonCount).max(16),
+  movers: z.array(zHrVyOpsVarianceMover).max(HR_PAYROLL_VARIANCE_AI_MOVERS_MAX),
+  suppressedMoverCount: z.number().int().nonnegative(),
+  totalMoverCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type HrVyOpsPayrollVarianceReviewPack = z.infer<typeof zHrVyOpsPayrollVarianceReviewPack>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
   zHrVyOpsJourneyGapsPack,
   zHrVyOpsAttendanceTriagePack,
   zHrVyOpsBhxhGlReconcilePack,
+  zHrVyOpsPayrollVarianceReviewPack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 
