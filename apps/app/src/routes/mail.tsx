@@ -115,6 +115,7 @@ import {
   type MailDraftEdits,
   type ParkedMailDraft,
 } from '../components/mail/mail-mappers.ts';
+import { MailReconnectNotice, canReconnectMailbox } from '../components/mail/mail-reconnect.tsx';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, isWideMailLayout, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
 import { MailWorkspace } from '../components/mail/mail-workspace.tsx';
@@ -228,6 +229,7 @@ export function MailPage() {
   const [debouncedAttachmentSearch, setDebouncedAttachmentSearch] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<MailSettingsTab>('connect');
+  const [settingsReconnectId, setSettingsReconnectId] = useState<string | undefined>(undefined);
   const [extraThreads, setExtraThreads] = useState<ContractMailThreadSummaryView[]>([]);
   const [keptThreads, setKeptThreads] = useState<ContractMailThreadSummaryView[]>([]);
   const [cursorOverride, setCursorOverride] = useState<MailThreadCursor | null | undefined>(undefined);
@@ -3327,8 +3329,9 @@ export function MailPage() {
     latestDraftRef.current = next;
   };
 
-  const openSettings = (tab: MailSettingsTab) => {
+  const openSettings = (tab: MailSettingsTab, reconnectId?: string) => {
     setSettingsTab(tab);
+    setSettingsReconnectId(reconnectId);
     setSettingsOpen(true);
   };
 
@@ -3451,6 +3454,14 @@ export function MailPage() {
             </Button>
           </AlertDescription>
         </Alert>
+      )}
+
+      {activeMailbox && (
+        <MailReconnectNotice
+          mailbox={activeMailbox}
+          canReconnect={canReconnectMailbox(activeMailbox, canManageShared, canConnect)}
+          onReconnect={() => openSettings('mailboxes', activeMailbox.id)}
+        />
       )}
 
       {rawMailboxes.length === 0 ? (
@@ -4052,6 +4063,7 @@ export function MailPage() {
       <MailSettingsDialog
         open={settingsOpen}
         initialTab={settingsTab}
+        initialReconnectId={settingsReconnectId}
         slug={slug}
         mailboxes={rawMailboxes}
         providerStatus={providerStatusQuery.data ?? null}
