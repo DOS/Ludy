@@ -112,7 +112,7 @@ function rowsForQuery(compiledQuery: CompiledQuery): unknown[] {
         obligations: ['pit_withholding'],
         pit_filing_period: 'month',
         fiscal_year_end_month: 6,
-        created_at: '2026-01-01T00:00:00.000Z',
+        created_at: '2026-10-01T00:00:00.000Z',
       },
     ];
   }
