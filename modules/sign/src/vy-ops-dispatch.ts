@@ -225,7 +225,8 @@ function dayBucketOf(daysRemaining: number): SignVyOpsDayBucket {
   if (daysRemaining <= 7) return 'd0_7';
   if (daysRemaining <= 14) return 'd8_14';
   if (daysRemaining <= 30) return 'd15_30';
-  return 'd31_90';
+  if (daysRemaining <= 90) return 'd31_90';
+  return 'd91_plus';
 }
 
 function dateYmdOf(raw: Date | string | null | undefined): string | null {
@@ -296,6 +297,7 @@ async function buildRenewalAndExpiryPack(
   let upcomingRenewalsCount = 0;
   let overdueRenewalsCount = 0;
   let noticeWindowDueCount = 0;
+  let noticeWindowBeyondHorizonCount = 0;
   let expiringSoonSentCount = 0;
   let expiringSoonHorizonCount = 0;
 
@@ -320,6 +322,9 @@ async function buildRenewalAndExpiryPack(
       }
       if (inNoticeWindow) {
         noticeWindowDueCount += 1;
+        if (daysRemaining > horizonDays) {
+          noticeWindowBeyondHorizonCount += 1;
+        }
         rawAlerts.push({ kind: 'renewal_notice_due', daysRemaining });
       } else if (daysRemaining <= horizonDays) {
         rawAlerts.push({ kind: 'renewal_upcoming', daysRemaining });
@@ -370,6 +375,7 @@ async function buildRenewalAndExpiryPack(
       upcomingRenewalsCount,
       overdueRenewalsCount,
       noticeWindowDueCount,
+      noticeWindowBeyondHorizonCount,
       expiringSoonSentCount,
       expiringSoonHorizonCount,
     },
@@ -704,12 +710,15 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
       const tasks: SignVyOpsDraftTaskSpec[] = [];
-      const renewalTotal = pack.counts.overdueRenewalsCount + pack.counts.upcomingRenewalsCount;
+      const renewalTotal =
+        pack.counts.overdueRenewalsCount +
+        pack.counts.upcomingRenewalsCount +
+        pack.counts.noticeWindowBeyondHorizonCount;
       if (renewalTotal > 0) {
         tasks.push({
           key: 'sign.renewals_review',
-          titleVi: `Rà soát ${renewalTotal} hợp đồng đến/quá hạn gia hạn (${pack.counts.noticeWindowDueCount} trong kỳ báo trước)`,
-          titleEn: `Review ${renewalTotal} upcoming/overdue contract renewals (${pack.counts.noticeWindowDueCount} in notice window)`,
+          titleVi: `Rà soát ${renewalTotal} hợp đồng cần gia hạn (${pack.counts.noticeWindowDueCount} đã đến kỳ báo trước)`,
+          titleEn: `Review ${renewalTotal} contract renewals (${pack.counts.noticeWindowDueCount} in notice window)`,
           priority: pack.counts.overdueRenewalsCount > 0 || pack.counts.noticeWindowDueCount > 0 ? 'high' : 'medium',
           count: renewalTotal,
         });
@@ -767,8 +776,8 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
   switch (pack.kind) {
     case 'renewal_and_expiry_pack':
       return {
-        summaryVi: `Gia hạn & hết hạn (${pack.horizonDays} ngày): ${pack.counts.overdueRenewalsCount} quá hạn, ${pack.counts.upcomingRenewalsCount} sắp gia hạn (${pack.counts.noticeWindowDueCount} đến kỳ báo trước), ${pack.counts.expiringSoonHorizonCount} hồ sơ đang gửi sắp hết hạn (${pack.counts.expiringSoonSentCount} trong 72h).`,
-        summaryEn: `Renewals & expiry (${pack.horizonDays}d): ${pack.counts.overdueRenewalsCount} overdue, ${pack.counts.upcomingRenewalsCount} upcoming (${pack.counts.noticeWindowDueCount} in notice window), ${pack.counts.expiringSoonHorizonCount} sent envelopes expiring (${pack.counts.expiringSoonSentCount} within 72h).`,
+        summaryVi: `Gia hạn & hết hạn (${pack.horizonDays} ngày): ${pack.counts.overdueRenewalsCount} quá hạn, ${pack.counts.upcomingRenewalsCount} sắp đến hạn, ${pack.counts.noticeWindowDueCount} đã đến kỳ báo trước (${pack.counts.noticeWindowBeyondHorizonCount} ngoài ${pack.horizonDays} ngày), ${pack.counts.expiringSoonHorizonCount} hồ sơ đang gửi sắp hết hạn (${pack.counts.expiringSoonSentCount} trong 72h).`,
+        summaryEn: `Renewals & expiry (${pack.horizonDays}d): ${pack.counts.overdueRenewalsCount} overdue, ${pack.counts.upcomingRenewalsCount} upcoming, ${pack.counts.noticeWindowDueCount} in notice window (${pack.counts.noticeWindowBeyondHorizonCount} beyond ${pack.horizonDays}d), ${pack.counts.expiringSoonHorizonCount} sent envelopes expiring (${pack.counts.expiringSoonSentCount} within 72h).`,
       };
     case 'post_seal_handoff_pack':
       return {

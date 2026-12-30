@@ -83228,6 +83228,7 @@ export const vi = {
         d8_14: '8-14 ngày',
         d15_30: '15-30 ngày',
         d31_90: '31-90 ngày',
+        d91_plus: 'Trên 90 ngày',
       },
       priorities: {
         high: 'Ưu tiên cao',

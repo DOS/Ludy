@@ -236,6 +236,9 @@ export async function runSignVyOpsDispatchRpc(
     tainted = planned.tainted;
   }
 
+  // Keep the command's hashed input deterministic across free-text retries so AI-used -> AI-failed
+  // replays with the same idempotencyKey never trigger IDEMPOTENCY_MISMATCH.
+  const isPromptDispatch = !input.kind;
   const result = await runtime.execute<SignVyOpsDispatchResult>(
     SIGN_VY_OPS_DISPATCH_COMMAND,
     {
@@ -246,7 +249,7 @@ export async function runSignVyOpsDispatchRpc(
       language,
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
       ...(input.expectedOwnerUserId !== undefined ? { expectedOwnerUserId: input.expectedOwnerUserId } : {}),
-      taintedAiInput: tainted,
+      taintedAiInput: isPromptDispatch,
     },
     input.idempotencyKey ? { ...ctx, idempotencyKey: input.idempotencyKey } : ctx,
   );
@@ -256,6 +259,6 @@ export async function runSignVyOpsDispatchRpc(
     rationale,
     ai: aiState,
     fallback,
-    tainted: result.tainted || tainted,
+    tainted: isPromptDispatch ? tainted : result.tainted,
   };
 }

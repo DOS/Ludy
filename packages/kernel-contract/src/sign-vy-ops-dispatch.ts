@@ -31,7 +31,7 @@ export const SIGN_VY_OPS_ALERT_KINDS = [
 ] as const;
 export type SignVyOpsAlertKind = (typeof SIGN_VY_OPS_ALERT_KINDS)[number];
 
-export const SIGN_VY_OPS_DAY_BUCKETS = ['overdue', 'd0_7', 'd8_14', 'd15_30', 'd31_90'] as const;
+export const SIGN_VY_OPS_DAY_BUCKETS = ['overdue', 'd0_7', 'd8_14', 'd15_30', 'd31_90', 'd91_plus'] as const;
 export type SignVyOpsDayBucket = (typeof SIGN_VY_OPS_DAY_BUCKETS)[number];
 
 export const SIGN_VY_OPS_AI_STATES = ['used', 'off', 'budget', 'busy', 'failed'] as const;
@@ -91,6 +91,7 @@ export const zSignVyOpsRenewalExpiryPack = z.strictObject({
     upcomingRenewalsCount: z.number().int().nonnegative(),
     overdueRenewalsCount: z.number().int().nonnegative(),
     noticeWindowDueCount: z.number().int().nonnegative(),
+    noticeWindowBeyondHorizonCount: z.number().int().nonnegative(),
     expiringSoonSentCount: z.number().int().nonnegative(),
     expiringSoonHorizonCount: z.number().int().nonnegative(),
   }),

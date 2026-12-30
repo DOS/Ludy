@@ -544,7 +544,15 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
       sentHoursAgo: 24,
       completedHoursAgo: 2,
     });
-    secretTokens.push(envOrgBId, 'ORG-B-ENVELOPE');
+    await seedObligation({
+      orgId: orgB,
+      envelopeId: envOrgBId,
+      userId: ownerB,
+      offsetDays: 200,
+      renewalNoticeDays: 365,
+      counterpartyName: 'ORG-B-PARTY',
+    });
+    secretTokens.push(envOrgBId, 'ORG-B-ENVELOPE', 'ORG-B-PARTY');
   }, 60_000);
 
   afterAll(async () => {
@@ -577,11 +585,13 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     if (renewal.pack.kind === 'renewal_and_expiry_pack') {
       expect(renewal.pack.counts.upcomingRenewalsCount).toBe(1);
       expect(renewal.pack.counts.noticeWindowDueCount).toBe(2);
+      expect(renewal.pack.counts.noticeWindowBeyondHorizonCount).toBe(1);
       expect(renewal.pack.counts.overdueRenewalsCount).toBe(0);
       expect(renewal.pack.counts.expiringSoonSentCount).toBe(1);
       expect(renewal.pack.counts.expiringSoonHorizonCount).toBe(1);
       expect(renewal.pack.alerts.length).toBe(3);
     }
+    expect(renewal.draftTasks.find((t) => t.key === 'sign.renewals_review')?.count).toBe(2);
     expect(renewal.autoSent).toBe(0);
     expect(renewal.autoSigned).toBe(0);
     expect(renewal.tokensMinted).toBe(0);
@@ -746,7 +756,24 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     expect(tokensAfter).toBe(tokensBefore);
   });
 
-  it('fails closed when sign app is disabled in the org', async () => {
+  it('stages a review task for beyond-horizon-only notice due with d91_plus bucket, then fails closed when sign app is disabled', async () => {
+    const beyondOnly = await app.execute<SignVyOpsDispatchResult>(
+      SIGN_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'renewal_and_expiry_pack', horizonDays: 30, stageTasks: true, language: 'en' },
+      { actor: browser(ownerB), orgId: orgB },
+    );
+    expect(beyondOnly.pack.kind).toBe('renewal_and_expiry_pack');
+    if (beyondOnly.pack.kind === 'renewal_and_expiry_pack') {
+      expect(beyondOnly.pack.counts.upcomingRenewalsCount).toBe(0);
+      expect(beyondOnly.pack.counts.overdueRenewalsCount).toBe(0);
+      expect(beyondOnly.pack.counts.noticeWindowDueCount).toBe(1);
+      expect(beyondOnly.pack.counts.noticeWindowBeyondHorizonCount).toBe(1);
+      expect(beyondOnly.pack.alerts[0]?.dayBucket).toBe('d91_plus');
+    }
+    expect(beyondOnly.draftTasks.length).toBe(1);
+    expect(beyondOnly.draftTasks[0]?.count).toBe(1);
+    expect(beyondOnly.stagedTaskIds.length).toBe(1);
+
     await adminPool!.query(
       `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'sign') WHERE org_id = $1`,
       [orgB],
