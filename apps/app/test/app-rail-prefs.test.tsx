@@ -17,6 +17,7 @@ import {
   appRailHiddenStorageKey,
   appRailOrderStorageKey,
   appRailV2MigratedStorageKey,
+  appTurnedOnByModule,
   applyAppRailOrder,
   clampAppRailExpandedWidth,
   computeDefaultHiddenSuites,
@@ -25,6 +26,7 @@ import {
   mergeVisibleAppRailOrder,
   migrateAppRailPrefsV2,
   moveAppRailId,
+  pinAppRailApp,
   readAppRailCollapsed,
   readAppRailHidden,
   readAppRailOrder,
@@ -615,5 +617,39 @@ describe('app-rail-prefs', () => {
     resetAppRailWidth();
     expect(store.has(APP_RAIL_WIDTH_STORAGE_KEY)).toBe(false);
     expect(readAppRailWidth()).toBe(APP_RAIL_EXPANDED_DEFAULT_WIDTH);
+  });
+
+  it('pins a hidden app back into its saved slot and leaves the rest of the rail alone (#13914)', () => {
+    setAppRailOrder('acme', ['crm', 'finance', 'hr', 'work']);
+    setAppRailHidden('acme', ['crm', 'hr']);
+
+    expect(pinAppRailApp('acme', 'crm')).toBe(true);
+    expect(readAppRailHidden('acme')).toEqual(['hr']);
+    expect(readAppRailOrder('acme')).toEqual(['crm', 'finance', 'hr', 'work']);
+    // Already on the rail, or no verified org: nothing changes.
+    expect(pinAppRailApp('acme', 'crm')).toBe(false);
+    expect(pinAppRailApp(null, 'hr')).toBe(false);
+    expect(readAppRailHidden('acme')).toEqual(['hr']);
+    expect(readAppRailHidden('other-org')).toEqual([]);
+  });
+
+  it('names the app a module turns on only when the whole app was off (#13914)', () => {
+    const rows = (on: readonly string[]) =>
+      ['finance', 'crm', 'social', 'ads', 'email', 'hr', 'sign', 'analytics', 'projects'].map((id) => ({
+        id,
+        effective: on.includes(id),
+      }));
+
+    expect(appTurnedOnByModule('crm', rows([]))).toBe('crm');
+    // The shared inbox (Marketing's social module) does not count as CRM being on.
+    expect(appTurnedOnByModule('crm', rows(['social']))).toBe('crm');
+    expect(appTurnedOnByModule('hr', rows(['finance']))).toBe('hr');
+    expect(appTurnedOnByModule('sign', rows([]))).toBe('sign');
+    expect(appTurnedOnByModule('analytics', rows([]))).toBe('analytics');
+    expect(appTurnedOnByModule('social', rows([]))).toBe('marketing');
+    // A sub-module of a running app, and Work, whose tasks no switch turns off.
+    expect(appTurnedOnByModule('ads', rows(['social']))).toBeNull();
+    expect(appTurnedOnByModule('projects', rows([]))).toBeNull();
+    expect(appTurnedOnByModule('kernel', rows([]))).toBeNull();
   });
 });

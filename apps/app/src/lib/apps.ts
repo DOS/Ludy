@@ -105,6 +105,15 @@ export function buildApps(modules: ReadonlyArray<[ModuleId, ModuleScreens]>): Ap
 }
 export const APPS: readonly App[] = buildApps(MODULES);
 
+// Whether an app has a kernel screen no module switch turns off (Work's tasks, the calendar), so the app itself is never off.
+export function hasAlwaysOnItem(appId: AppId): boolean {
+  return Boolean(
+    APPS.find((app) => app.id === appId)?.groups.some((group) =>
+      group.items.some((entry) => entry.module === 'kernel' && (!entry.modules || entry.modules.length === 0)),
+    ),
+  );
+}
+
 type SettingsPath =
   | 'settings'
   | 'settings/members'
