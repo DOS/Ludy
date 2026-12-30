@@ -1122,7 +1122,7 @@ export function ProjectsPage() {
             </Suspense>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
             <div
               className="inline-flex max-w-full flex-wrap items-center rounded-lg border border-border bg-muted/40 p-0.5"
               role="group"
@@ -1192,11 +1192,11 @@ export function ProjectsPage() {
             </div>
 
             {projectsViewMode === 'cards' && (
-              <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+              <div className="flex w-full min-w-0 max-w-full flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
                 <Tabs
                   value={statusFilter}
                   onValueChange={(next) => setStatusFilter(next as ProjectStatusFilter)}
-                  className="min-w-0 overflow-x-auto"
+                  className="min-w-0 max-w-full overflow-x-auto"
                 >
                   <TabsList aria-label={t('filters.label')}>
                     {filterTabs.map((tab) => (
@@ -1211,7 +1211,7 @@ export function ProjectsPage() {
                     value={goalFilter}
                     onChange={(e) => setGoalFilter(e.target.value)}
                     aria-label={t('goals.projectFilterLabel')}
-                    className="min-h-11 w-full sm:w-48"
+                    className="min-h-11 w-full min-w-0 max-w-full sm:w-48"
                     data-testid="projects-goal-filter"
                   >
                     <NativeSelectOption value="">{t('goals.projectFilterAll')}</NativeSelectOption>
@@ -1227,7 +1227,7 @@ export function ProjectsPage() {
                     value={hrOkrFilter}
                     onChange={(e) => setHrOkrFilter(e.target.value)}
                     aria-label={t('hrOkr.filterLabel')}
-                    className="w-full sm:w-52 [&>select]:min-h-11 md:[&>select]:min-h-9"
+                    className="w-full min-w-0 max-w-full sm:w-52 [&>select]:min-h-11 md:[&>select]:min-h-9"
                     data-testid="projects-hr-okr-filter"
                   >
                     <NativeSelectOption value="">{t('hrOkr.filterAll')}</NativeSelectOption>
@@ -1241,7 +1241,7 @@ export function ProjectsPage() {
                     ))}
                   </NativeSelect>
                 )}
-                <div className="w-full sm:w-64">
+                <div className="w-full min-w-0 sm:w-64 sm:max-w-full">
                   <Input
                     type="search"
                     aria-label={t('searchLabel')}

@@ -273,7 +273,18 @@ export function TodoDetailEditor({
   const remindErrorId = useId();
   const remindZoneId = useId();
   const titleRef = useRef<HTMLInputElement>(null);
-  useEffect(() => titleRef.current?.focus(), []);
+  useEffect(() => {
+    if (typeof requestAnimationFrame !== 'function') {
+      titleRef.current?.focus();
+      return;
+    }
+    const frame = requestAnimationFrame(() => titleRef.current?.focus());
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame);
+      }
+    };
+  }, []);
 
   const selectedList = lists.find((l) => l.id === listId);
   const availableSections = selectedList?.sections ?? [];

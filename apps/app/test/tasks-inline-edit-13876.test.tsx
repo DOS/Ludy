@@ -384,6 +384,14 @@ describe('TasksPage due date, priority, and inline quick-edit SSR (#13876)', () 
     expect(htmlVi).toContain('>Hạn<');
     expect(htmlVi).toContain('>Quá hạn<');
     expect(htmlVi).toContain('Chưa đặt hạn');
+    // Status select keeps enough minimum width so Vietnamese labels are not clipped (#13937).
+    expect(htmlVi).toContain('min-w-36 max-w-full max-sm:w-full');
+    expect(htmlVi).toContain('>Cần làm<');
+    expect(htmlVi).toContain('>Đang làm<');
+    expect(htmlVi).toContain('>Đang chờ<');
+    expect(htmlVi).toContain('>Chờ duyệt<');
+    expect(htmlVi).toContain('>Xong<');
+    expect(htmlVi).toContain('>Đã hủy<');
   });
 
   it('keeps viewers strictly read-only with no inline edit controls', () => {
