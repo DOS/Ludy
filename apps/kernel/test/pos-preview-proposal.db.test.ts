@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // End-to-end DB test for Wave 41-3 POS sync preview -> unposted draft voucher proposal (Refs #14018):
 // - Creates a balanced, unposted R3 journal voucher proposal (status = 'pending', 0 journal_entry rows).
-// - Enforces idempotency so repeated requests on the same snapshot refuse duplicates with POS_PREVIEW_ALREADY_PROPOSED.
-// - Blocks forged manual [POS-PREVIEW:...] tags without the single-use capability grant.
-// - Blocks cross-org and non-whole-org callers on proposal context and preview reference.
+// - Deduplicates by (connectionId, periodYm) so re-syncing a month never double-books revenue,
+//   while two distinct POS shops with identical totals stay independent.
+// - Blocks forged manual [POS-PREVIEW:...] tags without the AsyncLocalStorage exact-payload grant.
+// - Blocks cross-org and non-whole-org callers on proposal context.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -12,7 +13,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { PosReconciliationPreview } from '@ludy/kernel-contract';
-import { Runtime, sha256Hex } from '@ludy/kernel-runtime';
+import { Runtime } from '@ludy/kernel-runtime';
 import {
   buildPosPreviewJournalLines,
   financeCommands,
@@ -85,9 +86,11 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     await root.end();
   });
 
-  it('creates an unposted balanced R3 draft proposal, blocks duplicates, blocks forged tags, and enforces whole-org scope', async () => {
+  it('creates an unposted balanced R3 draft proposal, blocks re-sync duplicates per connection/period, keeps distinct shops separate, and enforces whole-org scope', async () => {
     const orgA = await makeOrgWithOwner('a');
     const orgB = await makeOrgWithOwner('b');
+    const connA1 = randomUUID();
+    const connA2 = randomUUID();
 
     const preview: PosReconciliationPreview = {
       orgId: orgA.orgId,
@@ -117,9 +120,8 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
       doubleTaxWarning: true,
       requiresAccountantSignOff: true,
       draftLines: [],
-      warnings: ['Double tax warning'],
+      warnings: ['Prices may include tax'],
     };
-    const previewSha256 = sha256Hex(Buffer.from(JSON.stringify(preview), 'utf8'));
 
     const prepCtx = await rt.query<{
       existing: { id: string; status: string } | null;
@@ -128,13 +130,13 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
       bookCurrency: string;
     }>(
       'finance.pos_preview.proposal_context',
-      { previewSha256, periodYm: preview.periodYm },
+      { connectionId: connA1, periodYm: preview.periodYm },
       { actor: asUser(orgA.owner), orgId: orgA.orgId },
     );
     expect(prepCtx.existing).toBeNull();
 
     const built = buildPosPreviewJournalLines(preview, {
-      previewSha256,
+      connectionId: connA1,
       regime: prepCtx.regime,
       bookCurrency: prepCtx.bookCurrency,
       lang: 'vi',
@@ -152,9 +154,18 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
       ),
     ).rejects.toMatchObject({ code: 'POS_PREVIEW_TAG_RESERVED' });
 
-    // Valid call via grant creates exactly one pending R3 proposal and zero journal entries.
+    // Valid call via exact-payload grant creates one pending R3 proposal and zero journal entries.
     const created = await withPosPreviewProposalAuth(
-      { orgId: orgA.orgId, userId: orgA.owner, previewSha256 },
+      {
+        orgId: orgA.orgId,
+        userId: orgA.owner,
+        connectionId: connA1,
+        periodYm: preview.periodYm,
+        legalEntityId: prepCtx.legalEntityId,
+        date: built.date,
+        description: built.description,
+        lines: built.lines,
+      },
       () =>
         rt.execute<{ proposalId: string }>(
           'kernel.proposal.request',
@@ -170,13 +181,15 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     const proposalRows = await admin(
       async (c) =>
         (
-          await c.query<{ status: string; command: string }>(
-            'SELECT status, command FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2',
+          await c.query<{ status: string; command: string; description: string }>(
+            `SELECT status, command, payload->>'description' AS description FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
             [orgA.orgId, created.proposalId],
           )
         ).rows,
     );
-    expect(proposalRows).toEqual([{ status: 'pending', command: 'finance.journal_voucher.record' }]);
+    expect(proposalRows[0]?.status).toBe('pending');
+    expect(proposalRows[0]?.command).toBe('finance.journal_voucher.record');
+    expect(proposalRows[0]?.description).toContain('Prices may include tax');
 
     const journalCount = await admin(
       async (c) =>
@@ -184,24 +197,52 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     );
     expect(journalCount).toBe(0);
 
-    // Repeated call with same preview snapshot is blocked by idempotency guard and returns existing proposalId.
+    // Re-sync with different totals for the same connection & month is blocked to prevent double-booking revenue.
+    const updatedBuilt = buildPosPreviewJournalLines(
+      { ...preview, grossRevenue: '6000000', netRevenue: '5800000', netPayout: '5600000' },
+      { connectionId: connA1, regime: prepCtx.regime, bookCurrency: prepCtx.bookCurrency, lang: 'vi' },
+    );
     await expect(
-      withPosPreviewProposalAuth({ orgId: orgA.orgId, userId: orgA.owner, previewSha256 }, () =>
-        rt.execute(
-          'kernel.proposal.request',
-          {
-            command: 'finance.journal_voucher.record',
-            input: { date: built.date, description: built.description, legalEntityId: prepCtx.legalEntityId, lines: built.lines },
-          },
-          { actor: asUser(orgA.owner), orgId: orgA.orgId },
-        ),
+      withPosPreviewProposalAuth(
+        {
+          orgId: orgA.orgId,
+          userId: orgA.owner,
+          connectionId: connA1,
+          periodYm: preview.periodYm,
+          legalEntityId: prepCtx.legalEntityId,
+          date: updatedBuilt.date,
+          description: updatedBuilt.description,
+          lines: updatedBuilt.lines,
+        },
+        () =>
+          rt.execute(
+            'kernel.proposal.request',
+            {
+              command: 'finance.journal_voucher.record',
+              input: {
+                date: updatedBuilt.date,
+                description: updatedBuilt.description,
+                legalEntityId: prepCtx.legalEntityId,
+                lines: updatedBuilt.lines,
+              },
+            },
+            { actor: asUser(orgA.owner), orgId: orgA.orgId },
+          ),
       ),
     ).rejects.toMatchObject({ code: 'POS_PREVIEW_ALREADY_PROPOSED', details: { proposalId: created.proposalId } });
+
+    // Second distinct shop with identical totals must NOT collide with connA1.
+    const shop2Ctx = await rt.query<{ existing: { id: string } | null }>(
+      'finance.pos_preview.proposal_context',
+      { connectionId: connA2, periodYm: preview.periodYm },
+      { actor: asUser(orgA.owner), orgId: orgA.orgId },
+    );
+    expect(shop2Ctx.existing).toBeNull();
 
     // Cross-org context query cannot see orgA's proposal.
     const otherCtx = await rt.query<{ existing: { id: string } | null }>(
       'finance.pos_preview.proposal_context',
-      { previewSha256, periodYm: preview.periodYm },
+      { connectionId: connA1, periodYm: preview.periodYm },
       { actor: asUser(orgB.owner), orgId: orgB.orgId },
     );
     expect(otherCtx.existing).toBeNull();
@@ -236,7 +277,7 @@ suite('POS preview to unposted draft voucher proposal (#14018)', () => {
     await expect(
       rt.query(
         'finance.pos_preview.proposal_context',
-        { previewSha256, periodYm: preview.periodYm },
+        { connectionId: connA1, periodYm: preview.periodYm },
         { actor: asUser(limitedMember), orgId: orgA.orgId },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });

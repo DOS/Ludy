@@ -43416,6 +43416,7 @@ export const en = {
       finance_stock_transfer_suggest: 'Suggesting inter-warehouse stock rebalancing',
       finance_stock_expiry_alert: 'Summarizing expiring and expired stock lots',
       finance_marketplace_stock_anomaly: 'Summarizing marketplace stock write-back anomalies',
+      finance_pos_draft_memo: 'Summarizing draft voucher proposals from POS sync previews',
       finance_einvoice_reason_suggest: 'Proposing the reason code for an adjusting or replacing invoice',
       finance_payroll_prepare: 'Suggesting what may change when a pay month is opened',
       finance_payroll_flag: 'Putting each payroll anomaly in one sentence',

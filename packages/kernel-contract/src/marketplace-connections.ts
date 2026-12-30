@@ -262,6 +262,7 @@ export const zPosConnectionSummary = z.object({
   lastTestedAt: z.iso.datetime({ offset: true }).nullable(),
   lastSyncedAt: z.iso.datetime({ offset: true }).nullable(),
   lastOrderCount: z.number().int().nonnegative().nullable(),
+  lastPreviewSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
   readOnly: z.literal(true),
   autoPosted: z.literal(false),
 });

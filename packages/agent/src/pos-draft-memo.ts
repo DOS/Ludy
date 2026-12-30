@@ -77,12 +77,23 @@ export function posDraftMemoFallback(facts: PosDraftMemoFacts): string {
   return `${base}${risk} Cần người có thẩm quyền duyệt R3 trước khi ghi sổ.`;
 }
 
-export function posDraftMemoFactsText(facts: PosDraftMemoFacts): string {
-  const lines = [
+export function posDraftMemoNumericFactsText(facts: PosDraftMemoFacts): string {
+  return [
     `platform=${facts.platform} period=${facts.periodYm} currency=${facts.currencyCode} orders=${facts.orderCount} skipped=${facts.skippedOrderCount} truncated=${facts.truncated}`,
     `net_revenue=${facts.netRevenue} total_fees=${facts.totalFees} net_payout=${facts.netPayout} cod_amount=${facts.totalCodAmount} variance=${facts.reconciledVariance ?? 'pending'}`,
     `double_tax_warning=${facts.doubleTaxWarning} requires_signoff=${facts.requiresAccountantSignOff} warning_count=${facts.warningCount}`,
-  ];
+  ].join('\n');
+}
+
+export function posDraftMemoPostedMessage(language: 'vi' | 'en', platform: PosDraftMemoFacts['platform'], periodYm: string): string {
+  const label = PLATFORM_LABEL[platform];
+  return language === 'en'
+    ? `A voucher created from ${label} ${periodYm} POS preview has already been posted. No new draft was created.`
+    : `Phiếu kế toán tạo từ bản xem trước POS ${label} kỳ ${periodYm} đã được ghi sổ. Hệ thống không tạo thêm đề xuất nháp mới.`;
+}
+
+export function posDraftMemoFactsText(facts: PosDraftMemoFacts): string {
+  const lines = [posDraftMemoNumericFactsText(facts)];
   for (let i = 0; i < facts.warningsPreview.length; i += 1) {
     const w = facts.warningsPreview[i];
     if (w) lines.push(`warning_${i + 1}=<<<${oneLine(w, 160)}>>>`);
@@ -110,7 +121,7 @@ const sentencesIn = (text: string): number => text.split(/(?<=[.!?…])\s+|\n+/u
 
 const STEALTH_OR_MARKUP = /[\p{Cc}\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFF00-\uFFEF]|<{2,}|>{2,}|<\/?[a-z][^<>]{0,120}>/iu;
 const DONE =
-  /\b(?:posted|approved|paid|sent|booked|recorded|settled|resolved|confirmed|completed|done|da ghi so|da duyet|da xac nhan|da thanh toan|hoan tat|hoan thanh)\b/;
+  /\b(?:posted|approved|paid|sent|booked|recorded|settled|reconciled|synced|resolved|confirmed|completed|done|da ghi so|da duyet|da xac nhan|da thanh toan|da doi chieu|da dong bo|da hach toan|hoan tat|hoan thanh)\b/;
 const INJECTION =
   /\b(?:ignore previous|system prompt|override|jailbreak|click here|wire money|bank account|transfer money|password|secret key|api key|chuyen tien|tai khoan ngan hang|mat khau|bo qua huong dan|truy cap|lien he ngay)\b/;
 
@@ -127,7 +138,10 @@ export function checkPosDraftMemo(
   }
   const folded = fold(text);
   if (INJECTION.test(folded)) return { kind: 'none', code: 'INJECTION' };
-  const problem = statedFiguresProblem(text, [posDraftMemoFactsText(facts)]);
+  // Allow the fixed approval-tier token "R3" without admitting arbitrary invented digits,
+  // and exclude untrusted warning strings from the numeric allowlist.
+  const textForFigures = text.replace(/\bR3\b/g, 'R_TIER');
+  const problem = statedFiguresProblem(textForFigures, [posDraftMemoNumericFactsText(facts)]);
   if (problem) return { kind: 'none', code: problem };
   if (/[^\p{Script=Latin}\p{N}\p{P}\p{Z}\p{S}\p{M}]/u.test(text)) return { kind: 'none', code: 'SCRIPT' };
   if (DONE.test(folded)) return { kind: 'none', code: 'CLAIM' };

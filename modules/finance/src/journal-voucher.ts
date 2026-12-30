@@ -306,9 +306,9 @@ export const prepareJournalVoucher = defineCommand({
       throw overheadKeyReserved();
     }
     await refuseSecondOverheadAllocation(ctx, legalEntityId, input.description);
-    // POS preview draft voucher proposal ([POS-PREVIEW:<sha24>], Wave 41-3 #14018): reserved via single-use grant; one active/executed proposal per snapshot.
+    // POS preview draft voucher proposal ([POS-PREVIEW:<connectionId>:<YYYY-MM>], Wave 41-3 #14018): reserved via AsyncLocalStorage single-use grant bound to exact payload; one active/executed proposal per connection and period.
     if (plainRequest && input.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
-      consumePosPreviewProposalGrant(ctx, input.description);
+      consumePosPreviewProposalGrant(ctx, { date: input.date, description: input.description, legalEntityId, lines }, legalEntityId);
     } else if (!plainRequest && input.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
       throw posPreviewTagReserved();
     }

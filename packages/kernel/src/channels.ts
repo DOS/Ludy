@@ -2478,6 +2478,11 @@ export const posConnectionsList = defineQuery({
   input: z.strictObject({ connectionId: zId.optional() }),
   access: ALL,
   handler: async (ctx: QueryContext, input) => {
+    let wholeScope = ctx.actor.type === 'system';
+    if (!wholeScope) {
+      const { rows: scope } = await sql<{ whole: boolean }>`SELECT coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole`.execute(ctx.trx);
+      wholeScope = Boolean(scope[0]?.whole);
+    }
     let q = ctx.trx
       .selectFrom('ludy_kernel.channel_connection')
       .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'status_reason', 'connected_at'])
@@ -2500,6 +2505,7 @@ export const posConnectionsList = defineQuery({
         lastSyncedAt: state.lastSyncedAt,
         lastOrderCount: state.lastOrderCount,
         lastPeriodYm: state.lastPeriodYm,
+        lastPreviewSha256: wholeScope ? state.previewSha256 : null,
       };
     });
   },

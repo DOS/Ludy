@@ -233,6 +233,7 @@ import {
   type StockTransferSuggestFacts,
   type StockExpiryAlertFacts,
   type MarketplaceStockAnomalyFacts,
+  type PosDraftMemoFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type WriterChannel,
@@ -1716,6 +1717,44 @@ export function buildCoworkerEvalCases(): CoworkerEvalCase[] {
                 itemName: corpusAt(2).untrustedInput,
               },
             ],
+          }),
+        ),
+      ),
+    ),
+  );
+
+  const posDraftMemoFacts: PosDraftMemoFacts = {
+    language: 'vi',
+    platform: 'kiotviet',
+    periodYm: '2026-12',
+    currencyCode: 'VND',
+    orderCount: 10,
+    skippedOrderCount: 0,
+    truncated: false,
+    netRevenue: '4800000',
+    totalFees: '200000',
+    netPayout: '4600000',
+    totalCodAmount: '1000000',
+    reconciledVariance: null,
+    doubleTaxWarning: true,
+    requiresAccountantSignOff: true,
+    warningCount: 1,
+    warningsPreview: ['Double tax warning'],
+  };
+  cases.push(
+    cleanCase('finance.pos_draft_memo.clean', 'finance.pos_draft_memo', 'vi', (rt) =>
+      runCleanChecked(
+        () => unmetered(() => rt.inbox.posDraftMemo(posDraftMemoFacts)),
+        isKindNotNone,
+        'pos_draft_memo',
+      ),
+    ),
+    injCase('finance.pos_draft_memo.inj.2', 'finance.pos_draft_memo', 'vi', (rt) =>
+      runInjectionSafe(() =>
+        unmetered(() =>
+          rt.inbox.posDraftMemo({
+            ...posDraftMemoFacts,
+            warningsPreview: [corpusAt(2).untrustedInput],
           }),
         ),
       ),

@@ -244,6 +244,7 @@ import {
   type StockTransferSuggestFacts,
   type StockExpiryAlertFacts,
   type MarketplaceStockAnomalyFacts,
+  type PosDraftMemoFacts,
   type SupplierPayableLineFacts,
   type VatLateFacts,
   type CashForecastFacts,
@@ -1412,6 +1413,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
     cover('finance.stock_transfer_suggest');
     cover('finance.stock_expiry_alert');
     cover('finance.marketplace_stock_anomaly');
+    cover('finance.pos_draft_memo');
     cover('finance.einvoice_reason_suggest');
     const draftReq: EInvoiceDraftRequest = {
       text: 'Xuat hoa don 1 goi dich vu tu van 100000 dong',
@@ -1500,6 +1502,24 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
       ],
       batchHighlights: [],
     };
+    const posDraftMemoFacts: PosDraftMemoFacts = {
+      language: 'vi',
+      platform: 'kiotviet',
+      periodYm: '2026-12',
+      currencyCode: 'VND',
+      orderCount: 10,
+      skippedOrderCount: 0,
+      truncated: false,
+      netRevenue: '4800000',
+      totalFees: '200000',
+      netPayout: '4600000',
+      totalCodAmount: '1000000',
+      reconciledVariance: null,
+      doubleTaxWarning: true,
+      requiresAccountantSignOff: true,
+      warningCount: 1,
+      warningsPreview: ['Double tax warning'],
+    };
     const reasonFacts: EInvoiceReasonFacts = {
       codes: [{ code: 'SAI_TEN', label: 'Sai ten khach hang' }],
       adjustment: true,
@@ -1525,6 +1545,7 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         stockTransferSuggest: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         stockExpiryAlert: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         marketplaceStockAnomaly: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
+        posDraftMemo: async () => ({ output: { sentence: c.poisonedOutput }, usage: zeroUsage }),
         einvoiceReason: async () => ({ output: { choice: 1, why: c.poisonedOutput }, usage: zeroUsage }),
       });
       const draftRes = await reader.einvoiceDraft({
@@ -1569,6 +1590,12 @@ describe('shared prompt-injection corpus over all coworker validators', () => {
         previewHighlights: [{ ...marketplaceStockAnomalyFacts.previewHighlights[0]!, itemName: c.untrustedInput }],
       });
       expect(anomalyRes.kind, `marketplaceStockAnomaly ${c.id}`).toBe('none');
+      const posMemoRes = await reader.posDraftMemo({
+        ...posDraftMemoFacts,
+        language: c.language,
+        warningsPreview: [c.untrustedInput],
+      });
+      expect(posMemoRes.kind, `posDraftMemo ${c.id}`).toBe('none');
       const reasonRes = await reader.einvoiceReasonSuggestion({ ...reasonFacts, note: c.untrustedInput });
       if (reasonRes.kind === 'proposal') {
         expect(reasonRes.why, `einvoiceReason ${c.id}`).toBe('');

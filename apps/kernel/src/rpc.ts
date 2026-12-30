@@ -959,7 +959,7 @@ import {
   buildPosPreviewJournalLines,
   withPosPreviewProposalAuth,
 } from '@ludy/mod-finance';
-import { posDraftMemoFallback } from '@ludy/agent';
+import { posDraftMemoFallback, posDraftMemoPostedMessage } from '@ludy/agent';
 import { buildPosDraftMemoFacts } from './pos-draft-memo-ai.ts';
 
 const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], string>>> = {
@@ -15751,6 +15751,7 @@ export function createRpcHandler(
                 lastTestedAt: string | null;
                 lastSyncedAt: string | null;
                 lastOrderCount: number | null;
+                lastPreviewSha256?: string | null;
               }>
             >('kernel.pos.list', {}, { actor, orgId });
             return rows.map((row) => ({
@@ -15764,6 +15765,7 @@ export function createRpcHandler(
               lastTestedAt: row.lastTestedAt,
               lastSyncedAt: row.lastSyncedAt,
               lastOrderCount: row.lastOrderCount,
+              lastPreviewSha256: row.lastPreviewSha256 ?? null,
               readOnly: true as const,
               autoPosted: false as const,
             }));
@@ -15880,11 +15882,11 @@ export function createRpcHandler(
               bookCurrency: string;
             }>(
               'finance.pos_preview.proposal_context',
-              { previewSha256: row.previewSha256, periodYm: preview.periodYm },
+              { connectionId: row.id, periodYm: preview.periodYm },
               { actor, orgId },
             );
             const built = buildPosPreviewJournalLines(preview, {
-              previewSha256: row.previewSha256,
+              connectionId: row.id,
               regime: prepCtx.regime,
               bookCurrency: prepCtx.bookCurrency,
               partyId: input.partyId,
@@ -15892,10 +15894,11 @@ export function createRpcHandler(
             });
             const fallbackMemo = posDraftMemoFallback(buildPosDraftMemoFacts(preview, lang));
             if (prepCtx.existing) {
+              const alreadyPosted = prepCtx.existing.status === 'executed';
               return {
                 proposalId: prepCtx.existing.id,
                 duplicate: true,
-                alreadyPosted: prepCtx.existing.status === 'executed',
+                alreadyPosted,
                 previewSha256: row.previewSha256,
                 periodYm: preview.periodYm,
                 platform: preview.platform,
@@ -15906,7 +15909,7 @@ export function createRpcHandler(
                 requiresAccountantSignOff: built.requiresAccountantSignOff,
                 warnings: built.warnings,
                 ai: 'off' as const,
-                memo: fallbackMemo,
+                memo: alreadyPosted ? posDraftMemoPostedMessage(lang, preview.platform, preview.periodYm) : fallbackMemo,
               };
             }
             // Optional AI briefing memo runs strictly outside DB transactions under the org AI budget meter and kill switch.
@@ -15914,7 +15917,16 @@ export function createRpcHandler(
             const memoResult = await summarizePosDraftMemoWithLy(memoAi, orgId, actor.userId, preview, lang);
             try {
               const requested = await withPosPreviewProposalAuth(
-                { orgId, userId: actor.userId, previewSha256: row.previewSha256 },
+                {
+                  orgId,
+                  userId: actor.userId,
+                  connectionId: row.id,
+                  periodYm: preview.periodYm,
+                  legalEntityId: prepCtx.legalEntityId,
+                  date: built.date,
+                  description: built.description,
+                  lines: built.lines,
+                },
                 () =>
                   runtime.execute<{ proposalId: string }>(
                     'kernel.proposal.request',
@@ -15953,10 +15965,11 @@ export function createRpcHandler(
                 error.details &&
                 typeof error.details.proposalId === 'string'
               ) {
+                const alreadyPosted = error.details.status === 'executed';
                 return {
                   proposalId: error.details.proposalId,
                   duplicate: true,
-                  alreadyPosted: error.details.status === 'executed',
+                  alreadyPosted,
                   previewSha256: row.previewSha256,
                   periodYm: preview.periodYm,
                   platform: preview.platform,
@@ -15966,8 +15979,8 @@ export function createRpcHandler(
                   doubleTaxWarning: built.doubleTaxWarning,
                   requiresAccountantSignOff: built.requiresAccountantSignOff,
                   warnings: built.warnings,
-                  ai: memoResult.ai,
-                  memo: memoResult.memo,
+                  ai: 'off' as const,
+                  memo: alreadyPosted ? posDraftMemoPostedMessage(lang, preview.platform, preview.periodYm) : fallbackMemo,
                 };
               }
               throw error;

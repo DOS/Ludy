@@ -43447,6 +43447,7 @@ export const vi = {
       finance_stock_transfer_suggest: 'Gợi ý điều chuyển cân bằng tồn kho giữa các kho',
       finance_stock_expiry_alert: 'Tóm tắt lô hàng sắp hết hạn và đã hết hạn',
       finance_marketplace_stock_anomaly: 'Tóm tắt bất thường đẩy tồn kho lên sàn',
+      finance_pos_draft_memo: 'Tóm tắt đề xuất phiếu kế toán nháp từ bản xem trước POS',
       finance_einvoice_reason_suggest: 'Gợi ý mã lý do cho hóa đơn điều chỉnh hoặc thay thế',
       finance_payroll_prepare: 'Gợi ý những gì có thể đổi khi mở kỳ lương mới',
       finance_payroll_flag: 'Viết một câu cho mỗi điểm bất thường của bảng lương',

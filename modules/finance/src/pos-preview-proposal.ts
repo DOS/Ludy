@@ -1,32 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // POS sync preview -> unposted draft journal voucher proposal mapper and guards (Wave 41-3, Refs #14018).
 // - Converts a verified org-scoped PosReconciliationPreview snapshot into balanced double-entry draft lines
-//   strictly with decimal.js (@ludy/l10n-vn money helpers); zero JS floating-point arithmetic.
+//   strictly with decimal.js (@ludy/l10n-vn money helpers) and assertBookAmount; zero JS floating-point arithmetic.
 // - Never auto-posts and never writes back to POS. Every proposal runs through kernel.proposal.request
 //   for R3 human approval via finance.journal_voucher.record.
-// - Reserves [POS-PREVIEW:<sha24>] via a single-use in-process capability grant (same pattern as
-//   withIntakeAiApplyAuth in intake.ts) and enforces idempotency with pg_advisory_xact_lock.
+// - Deduplicates by (orgId, connectionId, periodYm) via tag [POS-PREVIEW:<connectionId>:<YYYY-MM>] so re-syncing
+//   a month never double-books revenue and two shops with identical totals never collide.
+// - Reserves the tag via an AsyncLocalStorage single-use grant bound to the exact canonical voucher payload
+//   (orgId, userId, legalEntityId, date, description, and lines digest) and enforces idempotency with pg_advisory_xact_lock.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import { sql } from 'kysely';
 import {
   JOURNAL_VOUCHER_COMMAND,
   zId,
   type AccountingRegime,
   type JournalVoucherLineRequest,
+  type JournalVoucherRequest,
   type PosPlatformKey,
   type PosReconciliationPreview,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { journalIsBalanced, money, toMoney } from '@ludy/l10n-vn';
 import { z } from 'zod';
-import { orgBookCurrency, roundBookAmount } from './book-currency.ts';
+import { assertBookAmount, orgBookCurrency } from './book-currency.ts';
 import { booksOn, regimeOf } from './books.ts';
 import { accountFor, isInternationalRegime } from './domain/account-map.ts';
 import { journalVoucherProblems, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
 export const POS_PREVIEW_TAG_PREFIX = '[POS-PREVIEW:';
-const POS_PREVIEW_TAG_RE = /\[POS-PREVIEW:([0-9a-f]{24})\]/i;
+const POS_PREVIEW_TAG_RE = /\[POS-PREVIEW:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d{4}-(?:0[1-9]|1[0-2]))\]/i;
 const PERIOD_YM_RE = /^(\d{4})-(0[1-9]|1[0-2])$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const POS_PLATFORM_LABELS: Readonly<Record<PosPlatformKey, string>> = {
   kiotviet: 'KiotViet',
@@ -37,33 +43,58 @@ const POS_PLATFORM_LABELS: Readonly<Record<PosPlatformKey, string>> = {
 export interface PosPreviewProposalGrant {
   readonly orgId: string;
   readonly userId: string;
-  readonly previewSha256: string;
+  readonly connectionId: string;
+  readonly periodYm: string;
+  readonly legalEntityId: string;
+  readonly date: string;
+  readonly description: string;
+  readonly lines: readonly JournalVoucherLineRequest[];
 }
 
-interface PosPreviewProposalGrantState extends PosPreviewProposalGrant {
+interface PosPreviewProposalGrantState {
+  readonly orgId: string;
+  readonly userId: string;
+  readonly connectionId: string;
+  readonly periodYm: string;
+  readonly legalEntityId: string;
+  readonly date: string;
+  readonly description: string;
+  readonly linesDigest: string;
   consumed: boolean;
 }
 
-// Single-use in-process capability scope bound to one verified BlobStore POS preview snapshot.
-// Prevents callers of finance.journal_voucher.prepare from forging [POS-PREVIEW:...] tags directly.
-const posPreviewGrants = new Map<string, PosPreviewProposalGrantState>();
+const posPreviewGrantStore = new AsyncLocalStorage<PosPreviewProposalGrantState>();
 
-function posPreviewGrantKey(orgId: string, userId: string, sha24: string): string {
-  return `${orgId.toLowerCase()}:${userId.toLowerCase()}:${sha24.toLowerCase()}`;
+function canonicalLinesDigest(lines: readonly JournalVoucherLineRequest[]): string {
+  const normalized = lines.map((l) => ({
+    account: l.account,
+    partyId: l.partyId ?? null,
+    debit: toMoney(money(l.debit)),
+    credit: toMoney(money(l.credit)),
+    memo: (l.memo ?? '').trim(),
+  }));
+  return createHash('sha256').update(JSON.stringify(normalized), 'utf8').digest('hex');
 }
 
-export function posPreviewTag(previewSha256: string): string {
-  const normalized = previewSha256.trim().toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(normalized)) {
-    throw new DomainError('POS_PREVIEW_NOT_FOUND', 422, 'Mã kiểm tra bản xem trước POS không hợp lệ');
+export function posPreviewTag(connectionId: string, periodYm: string): string {
+  const normalizedId = connectionId.trim().toLowerCase();
+  const normalizedPeriod = periodYm.trim();
+  if (!UUID_RE.test(normalizedId)) {
+    throw new DomainError('POS_PREVIEW_NOT_FOUND', 422, 'Mã kết nối POS không hợp lệ');
   }
-  return `${POS_PREVIEW_TAG_PREFIX}${normalized.slice(0, 24)}]`;
+  if (!PERIOD_YM_RE.test(normalizedPeriod)) {
+    throw new DomainError('POS_INVALID_PERIOD', 400, `Kỳ kế toán POS không hợp lệ: ${periodYm}`);
+  }
+  return `${POS_PREVIEW_TAG_PREFIX}${normalizedId}:${normalizedPeriod}]`;
 }
 
-export function parsePosPreviewTag(description: string): string | null {
+export function parsePosPreviewTag(
+  description: string,
+): { readonly connectionId: string; readonly periodYm: string } | null {
   if (!description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) return null;
   const match = POS_PREVIEW_TAG_RE.exec(description);
-  return match?.[1]?.toLowerCase() ?? null;
+  if (!match?.[1] || !match?.[2]) return null;
+  return { connectionId: match[1].toLowerCase(), periodYm: match[2] };
 }
 
 export function posPreviewTagReserved(): DomainError {
@@ -78,41 +109,30 @@ export async function withPosPreviewProposalAuth<T>(
   grant: PosPreviewProposalGrant,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const sha24 = grant.previewSha256.trim().toLowerCase().slice(0, 24);
-  if (!/^[0-9a-f]{24}$/.test(sha24)) {
-    throw new DomainError('POS_PREVIEW_NOT_FOUND', 422, 'Mã kiểm tra bản xem trước POS không hợp lệ');
-  }
-  const key = posPreviewGrantKey(grant.orgId, grant.userId, sha24);
-  if (posPreviewGrants.has(key)) {
-    throw new DomainError(
-      'POS_PREVIEW_ALREADY_PROPOSED',
-      409,
-      'Bản xem trước POS này đang được xử lý tạo đề xuất phiếu nháp',
-    );
-  }
+  // Validate connectionId and periodYm upfront.
+  posPreviewTag(grant.connectionId, grant.periodYm);
   const state: PosPreviewProposalGrantState = {
-    orgId: grant.orgId,
-    userId: grant.userId,
-    previewSha256: grant.previewSha256.toLowerCase(),
+    orgId: grant.orgId.toLowerCase(),
+    userId: grant.userId.toLowerCase(),
+    connectionId: grant.connectionId.toLowerCase(),
+    periodYm: grant.periodYm,
+    legalEntityId: grant.legalEntityId.toLowerCase(),
+    date: grant.date,
+    description: grant.description.trim(),
+    linesDigest: canonicalLinesDigest(grant.lines),
     consumed: false,
   };
-  posPreviewGrants.set(key, state);
-  try {
-    return await fn();
-  } finally {
-    if (posPreviewGrants.get(key) === state) {
-      posPreviewGrants.delete(key);
-    }
-  }
+  return posPreviewGrantStore.run(state, fn);
 }
 
 export function consumePosPreviewProposalGrant(
   ctx: Pick<QueryContext, 'actor' | 'orgId'>,
-  description: string,
+  request: Pick<JournalVoucherRequest, 'date' | 'description' | 'legalEntityId' | 'lines'>,
+  resolvedLegalEntityId: string,
 ): void {
-  const sha24 = parsePosPreviewTag(description);
-  if (sha24 === null) {
-    if (description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
+  const parsed = parsePosPreviewTag(request.description);
+  if (parsed === null) {
+    if (request.description.toUpperCase().includes(POS_PREVIEW_TAG_PREFIX)) {
       throw posPreviewTagReserved();
     }
     return;
@@ -120,9 +140,20 @@ export function consumePosPreviewProposalGrant(
   if (ctx.actor.type !== 'user') {
     throw posPreviewTagReserved();
   }
-  const key = posPreviewGrantKey(ctx.orgId, ctx.actor.userId, sha24);
-  const state = posPreviewGrants.get(key);
+  const state = posPreviewGrantStore.getStore();
   if (!state || state.consumed) {
+    throw posPreviewTagReserved();
+  }
+  if (
+    state.orgId !== ctx.orgId.toLowerCase() ||
+    state.userId !== ctx.actor.userId.toLowerCase() ||
+    state.connectionId !== parsed.connectionId ||
+    state.periodYm !== parsed.periodYm ||
+    state.legalEntityId !== resolvedLegalEntityId.toLowerCase() ||
+    state.date !== request.date ||
+    state.description !== request.description.trim() ||
+    state.linesDigest !== canonicalLinesDigest(request.lines)
+  ) {
     throw posPreviewTagReserved();
   }
   state.consumed = true;
@@ -130,6 +161,7 @@ export function consumePosPreviewProposalGrant(
 
 export interface PosDraftAccounts {
   readonly revenueAccount: string;
+  readonly deductionAccount: string;
   readonly feeExpenseAccount: string;
   readonly receivableAccount: string;
   readonly otherReceivableAccount: string;
@@ -140,6 +172,7 @@ export function resolvePosDraftAccounts(regime: AccountingRegime): PosDraftAccou
   if (isInternationalRegime(regime)) {
     return {
       revenueAccount: accountFor(regime, 'operating_revenue'),
+      deductionAccount: accountFor(regime, 'sales_deductions'),
       feeExpenseAccount: accountFor(regime, 'selling_expense'),
       receivableAccount: accountFor(regime, 'accounts_receivable'),
       otherReceivableAccount: accountFor(regime, 'other_receivables'),
@@ -148,7 +181,9 @@ export function resolvePosDraftAccounts(regime: AccountingRegime): PosDraftAccou
   }
   return {
     revenueAccount: regime === 'tt133' ? '5111' : '511',
-    feeExpenseAccount: regime === 'tt133' ? '6421' : '6418',
+    deductionAccount: regime === 'tt133' ? '5111' : '521',
+    // TT99 classifies outside services, shipping, and marketplace commissions under 6417 (matching marketplace-posting-map.ts).
+    feeExpenseAccount: regime === 'tt133' ? '6421' : '6417',
     receivableAccount: accountFor(regime, 'accounts_receivable'),
     otherReceivableAccount: accountFor(regime, 'other_receivables'),
     otherPayableAccount: accountFor(regime, 'other_payables'),
@@ -176,16 +211,20 @@ export interface BuiltPosDraftProposal {
   readonly warnings: string[];
 }
 
+function compactWarningSnippet(raw: string): string {
+  return raw.replace(/\s+/g, ' ').replace(/\[POS-PREVIEW:[^\]]*\]/gi, '').trim().slice(0, 80);
+}
+
 /**
  * Pure mapper from a verified PosReconciliationPreview snapshot to a balanced R3 journal voucher request.
  * All arithmetic uses decimal.js via @ludy/l10n-vn; zero JS float operations.
- * Handles positive sales, negative net revenue/refunds, negative fee rebates, and tax-withheld/adjustment gaps:
+ * Enforces exact book-currency scale via assertBookAmount so fractional rounding never invents fake tax/receivable lines.
  *   -R (revenue) + F (fees) + G (implied gap = R - F - P) + P (net payout) = 0 identically.
  */
 export function buildPosPreviewJournalLines(
   preview: PosReconciliationPreview,
   options: {
-    readonly previewSha256: string;
+    readonly connectionId: string;
     readonly regime: AccountingRegime;
     readonly bookCurrency: string;
     readonly partyId?: string | null | undefined;
@@ -203,18 +242,19 @@ export function buildPosPreviewJournalLines(
     );
   }
 
-  const tag = posPreviewTag(options.previewSha256);
+  const tag = posPreviewTag(options.connectionId, preview.periodYm);
   const accounts = resolvePosDraftAccounts(options.regime);
   const partyId = options.partyId ? options.partyId.trim() : null;
   const label = POS_PLATFORM_LABELS[preview.platform];
   const lang = options.lang ?? 'vi';
 
-  const netRevenueDec = money(roundBookAmount(money(preview.netRevenue), expectedCurrency));
-  const platformFeesDec = money(roundBookAmount(money(preview.platformFees), expectedCurrency));
-  const shippingFeesDec = money(roundBookAmount(money(preview.shippingFees), expectedCurrency));
+  // Reject fractional digits beyond book currency minor units rather than silently inventing rounding gaps.
+  const netRevenueDec = assertBookAmount(preview.netRevenue, expectedCurrency);
+  const platformFeesDec = assertBookAmount(preview.platformFees, expectedCurrency);
+  const shippingFeesDec = assertBookAmount(preview.shippingFees, expectedCurrency);
+  const netPayoutDec = assertBookAmount(preview.netPayout, expectedCurrency);
   const totalFeesDec = platformFeesDec.plus(shippingFeesDec);
-  const netPayoutDec = money(roundBookAmount(money(preview.netPayout), expectedCurrency));
-  // Implied withheld-tax / other-adjustment gap: G = R - F - P.
+  // Exact implied withheld-tax / other-adjustment gap: G = R - F - P.
   const impliedGapDec = netRevenueDec.minus(totalFeesDec).minus(netPayoutDec);
 
   const lines: JournalVoucherLineRequest[] = [];
@@ -274,7 +314,7 @@ export function buildPosPreviewJournalLines(
     pushLine(accounts.otherPayableAccount, '0', toMoney(impliedGapDec.abs()), memo);
   }
 
-  // 4. Net revenue (negative netRevenue means returns/discounts exceed gross sales).
+  // 4. Net revenue (negative netRevenue posts to regime sales deduction account: 5111 TT133, 521 TT99, 4100 intl).
   if (netRevenueDec.greaterThan(0)) {
     const memo =
       lang === 'en'
@@ -286,7 +326,7 @@ export function buildPosPreviewJournalLines(
       lang === 'en'
         ? `${label} ${preview.periodYm}: Draft net sales returns/refunds (${preview.orderCount} orders)`
         : `${label} ${preview.periodYm}: Hoàn trả/giảm trừ ròng vượt doanh thu (${preview.orderCount} đơn, nháp)`;
-    pushLine(accounts.revenueAccount, toMoney(netRevenueDec.abs()), '0', memo);
+    pushLine(accounts.deductionAccount, toMoney(netRevenueDec.abs()), '0', memo);
   }
 
   if (lines.length < 2) {
@@ -338,12 +378,18 @@ export function buildPosPreviewJournalLines(
       );
     }
   }
+  const requiresAccountantSignOff = preview.requiresAccountantSignOff || preview.doubleTaxWarning || flags.length > 0 || warnings.length > 0;
+  if (requiresAccountantSignOff) {
+    flags.push(lang === 'en' ? 'accountant sign-off required' : 'cần kế toán xác nhận');
+  }
+  const firstWarn = warnings.find((w) => w.trim().length > 0);
+  const warnNote = firstWarn ? ` | ${compactWarningSnippet(firstWarn)}` : '';
   const baseDesc =
     lang === 'en'
-      ? `${tag} ${label} ${preview.periodYm} draft POS voucher (${preview.orderCount} orders)`
-      : `${tag} Đề xuất phiếu nháp POS ${label} kỳ ${preview.periodYm} (${preview.orderCount} đơn)`;
+      ? `${tag} ${label} ${preview.periodYm} (${preview.orderCount} orders)`
+      : `${tag} POS ${label} ${preview.periodYm} (${preview.orderCount} đơn)`;
   const suffix = flags.length > 0 ? ` [${flags.join('; ')}]` : '';
-  const description = `${baseDesc}${suffix}`.slice(0, 300);
+  const description = `${baseDesc}${suffix}${warnNote}`.slice(0, 300);
 
   return {
     date: periodLastDay(preview.periodYm),
@@ -351,16 +397,17 @@ export function buildPosPreviewJournalLines(
     lines,
     total,
     doubleTaxWarning: preview.doubleTaxWarning,
-    requiresAccountantSignOff: preview.requiresAccountantSignOff || preview.doubleTaxWarning || flags.length > 0,
+    requiresAccountantSignOff,
     warnings: warnings.slice(0, 50).map((w) => w.slice(0, 500)),
   };
 }
 
 export async function findPosPreviewProposal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
-  previewSha256: string,
+  connectionId: string,
+  periodYm: string,
 ): Promise<{ readonly id: string; readonly status: 'pending' | 'approved' | 'executed' } | null> {
-  const tag = posPreviewTag(previewSha256);
+  const tag = posPreviewTag(connectionId, periodYm);
   const row = await ctx.trx
     .selectFrom('ludy_kernel.proposal')
     .select(['id', 'status'])
@@ -377,17 +424,17 @@ export async function findPosPreviewProposal(
 }
 
 /**
- * Serializes and enforces one active/executed proposal per verified POS preview snapshot tag.
+ * Serializes and enforces at most one active/executed proposal per (orgId, connectionId, periodYm).
  */
 export async function refuseSecondPosPreviewProposal(
   ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   description: string,
   ownProposalId?: string,
 ): Promise<void> {
-  const sha24 = parsePosPreviewTag(description);
-  if (sha24 === null) return;
-  const tag = `${POS_PREVIEW_TAG_PREFIX}${sha24}]`;
-  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`pos_preview:${ctx.orgId}:${sha24}`}, 0))`.execute(
+  const parsed = parsePosPreviewTag(description);
+  if (parsed === null) return;
+  const tag = posPreviewTag(parsed.connectionId, parsed.periodYm);
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`pos_preview:${ctx.orgId}:${parsed.connectionId}:${parsed.periodYm}`}, 0))`.execute(
     ctx.trx,
   );
   let query = ctx.trx
@@ -405,7 +452,7 @@ export async function refuseSecondPosPreviewProposal(
     throw new DomainError(
       'POS_PREVIEW_ALREADY_PROPOSED',
       409,
-      'Bản xem trước POS này đã có đề xuất phiếu kế toán đang chờ duyệt hoặc đã ghi sổ',
+      'Kết nối POS này đã có đề xuất phiếu kế toán cho kỳ này đang chờ duyệt hoặc đã ghi sổ',
       { proposalId: existing.id, status: existing.status },
     );
   }
@@ -414,7 +461,7 @@ export async function refuseSecondPosPreviewProposal(
 export const posPreviewProposalContextQuery = defineQuery({
   name: 'finance.pos_preview.proposal_context',
   input: z.strictObject({
-    previewSha256: z.string().regex(/^[0-9a-f]{64}$/),
+    connectionId: zId,
     periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
     legalEntityId: zId.optional(),
   }),
@@ -427,7 +474,7 @@ export const posPreviewProposalContextQuery = defineQuery({
     const legalEntityId = await resolveLegalEntity(ctx, input.legalEntityId);
     const date = periodLastDay(input.periodYm);
     const [existing, books, bookCurrency] = await Promise.all([
-      findPosPreviewProposal(ctx, input.previewSha256),
+      findPosPreviewProposal(ctx, input.connectionId, input.periodYm),
       booksOn(ctx, legalEntityId, date),
       orgBookCurrency(ctx),
     ]);

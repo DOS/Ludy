@@ -153,9 +153,12 @@ describe('PosConnectionsSection UI', () => {
     expect(src).toContain('orpc.marketplace.pos.syncPreview');
     expect(src).toContain('orpc.marketplace.pos.preview');
     expect(src).toContain('orpc.marketplace.pos.proposeDraft');
+    expect(src).toContain('expectedPreviewSha256');
     expect(src).toContain('orpc.marketplace.pos.disconnect');
     expect(src).toContain('PosDraftProposalCta');
     expect(src).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
+    expect(catalog('vi').aiMeter.features.finance_pos_draft_memo.trim()).not.toBe('');
+    expect(catalog('en').aiMeter.features.finance_pos_draft_memo.trim()).not.toBe('');
 
     const integrationsSrc = readFileSync(resolve(import.meta.dirname, '../src/routes/integrations.tsx'), 'utf8');
     expect(integrationsSrc).toContain('PosConnectionsSection');

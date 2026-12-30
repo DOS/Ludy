@@ -1217,10 +1217,12 @@ function PosConnectionRowActions({
 function PosDraftProposalCta({
   platform,
   connectionId,
+  expectedPreviewSha256,
   orgSlug,
 }: {
   platform: PosPlatformKey;
   connectionId: string;
+  expectedPreviewSha256?: string | null | undefined;
   orgSlug?: string | undefined;
 }) {
   const t = useTranslations('marketplaceConnections.pos');
@@ -1247,6 +1249,7 @@ function PosDraftProposalCta({
           onClick={() =>
             propose.mutate({
               id: connectionId,
+              ...(expectedPreviewSha256 ? { expectedPreviewSha256 } : {}),
               lang: locale.startsWith('en') ? 'en' : 'vi',
             })
           }
@@ -1269,18 +1272,22 @@ function PosDraftProposalCta({
                 ? t('proposeDraftDuplicate')
                 : t('proposeDraftCreated')}
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-muted-foreground">{t('proposeDraftMemoLabel')}</span>
-            <Badge variant={result.ai === 'used' ? 'secondary' : 'outline'}>
-              {result.ai === 'used' ? t('proposeDraftMemoAiBadge') : t('proposeDraftMemoFallbackBadge')}
-            </Badge>
-          </div>
-          <p className="leading-relaxed text-muted-foreground break-words">{result.memo}</p>
+          {!result.alreadyPosted && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-muted-foreground">{t('proposeDraftMemoLabel')}</span>
+                <Badge variant={result.ai === 'used' ? 'secondary' : 'outline'}>
+                  {result.ai === 'used' ? t('proposeDraftMemoAiBadge') : t('proposeDraftMemoFallbackBadge')}
+                </Badge>
+              </div>
+              <p className="leading-relaxed text-muted-foreground break-words">{result.memo}</p>
+            </>
+          )}
           {orgSlug && (
             <Link
               to="/$slug/inbox/$id"
               params={{ slug: orgSlug, id: result.proposalId }}
-              className="inline-flex min-h-11 items-center text-xs font-medium text-primary underline underline-offset-4"
+              className="inline-flex min-h-11 items-center rounded-sm text-xs font-medium text-primary underline underline-offset-4 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('proposeDraftOpenInbox')}
             </Link>
@@ -1438,14 +1445,23 @@ function PosPlatformDetailsBody({
             </ul>
           )}
           {preview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
-          {canPropose && (previewConnectionId ?? connections.find((c) => c.status === 'active' && c.lastSyncedAt !== null)?.id) && (
-            <PosDraftProposalCta
-              key={`${previewConnectionId ?? connections.find((c) => c.status === 'active' && c.lastSyncedAt !== null)?.id}:${preview.periodYm}:${preview.netPayout}`}
-              platform={platform}
-              connectionId={(previewConnectionId ?? connections.find((c) => c.status === 'active' && c.lastSyncedAt !== null)?.id)!}
-              orgSlug={orgSlug}
-            />
-          )}
+          {canPropose && (() => {
+            const targetConn =
+              (previewConnectionId ? connections.find((c) => c.id === previewConnectionId) : undefined) ??
+              connections
+                .filter((c) => c.status === 'active' && c.lastSyncedAt !== null)
+                .sort((a, b) => (b.lastSyncedAt ?? '').localeCompare(a.lastSyncedAt ?? ''))[0];
+            if (!targetConn) return null;
+            return (
+              <PosDraftProposalCta
+                key={`${targetConn.id}:${targetConn.lastPreviewSha256 ?? preview.periodYm}:${preview.netPayout}`}
+                platform={platform}
+                connectionId={targetConn.id}
+                expectedPreviewSha256={targetConn.lastPreviewSha256}
+                orgSlug={orgSlug}
+              />
+            );
+          })()}
         </div>
       )}
     </div>
