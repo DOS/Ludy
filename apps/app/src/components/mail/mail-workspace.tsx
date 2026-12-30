@@ -95,6 +95,7 @@ export interface MailWorkspaceProps {
   onSelectFolder?: ((folderId: string) => void) | undefined;
   onSelectThread?: ((threadId: string) => void) | undefined;
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
+  onToggleImportant?: ((threadId: string, nextImportant: boolean) => void) | undefined;
   onArchiveThreads?: ((threadIds: string[]) => void) | undefined;
   onTrashThreads?: ((threadIds: string[]) => void) | undefined;
   onMarkThreadsRead?: ((threadIds: string[]) => void) | undefined;
@@ -294,6 +295,7 @@ export function MailWorkspace({
   onSelectFolder,
   onSelectThread,
   onToggleStar,
+  onToggleImportant,
   onArchiveThreads,
   onTrashThreads,
   onMarkThreadsRead,
@@ -1039,6 +1041,7 @@ export function MailWorkspace({
           loading={threadsLoading}
           onSelectThread={handleSelectThread}
           onToggleStar={canSend ? onToggleStar : undefined}
+          onToggleImportant={canSend ? onToggleImportant : undefined}
           onToggleBulkSelect={canSend ? handleToggleBulkSelect : undefined}
           onToggleSelectAll={canSend ? handleToggleSelectAll : undefined}
           hasMore={hasMoreThreads}
@@ -1090,6 +1093,7 @@ export function MailWorkspace({
           onOpenAiDraft={handleOpenAiDraft}
           onRequestAiSummary={onRequestAiSummary}
           onToggleStar={canSend ? onToggleStar : undefined}
+          onToggleImportant={canSend ? onToggleImportant : undefined}
           // On a phone the reader covers the list: go back to it, so a second tap cannot hit the next thread.
           onArchiveThread={
             readerCanArchive && onArchiveThreads

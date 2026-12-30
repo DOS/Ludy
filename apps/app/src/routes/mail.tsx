@@ -552,7 +552,7 @@ export function MailPage() {
 
   // Rows held on the client (later pages and the kept rows) are not refetched, so mutations patch them here.
   const patchHeldThreads = useCallback(
-    (threadIds: string[], patch: Partial<Pick<ContractMailThreadSummaryView, 'unreadCount' | 'isFlagged'>>) => {
+    (threadIds: string[], patch: Partial<Pick<ContractMailThreadSummaryView, 'unreadCount' | 'isFlagged' | 'isImportant'>>) => {
       const ids = new Set(threadIds);
       setExtraThreads((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, ...patch } : item)));
       setKeptThreads((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, ...patch } : item)));
@@ -988,6 +988,16 @@ export function MailPage() {
       client.mail.threadSetFlagged({ threadId, flagged }),
     onSuccess: (_, { threadId, flagged }) => {
       patchHeldThreads([threadId], { isFlagged: flagged });
+      invalidateMailQueries();
+    },
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const toggleImportantMutation = useMutation({
+    mutationFn: ({ threadId, important }: { threadId: string; important: boolean }) =>
+      client.mail.threadSetImportant({ threadId, important }),
+    onSuccess: (_, { threadId, important }) => {
+      patchHeldThreads([threadId], { isImportant: important });
       invalidateMailQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -3767,6 +3777,9 @@ export function MailPage() {
             onToggleStar={(threadId, nextFlagged) => {
               toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
             }}
+            onToggleImportant={(threadId, nextImportant) => {
+              toggleImportantMutation.mutate({ threadId, important: nextImportant });
+            }}
             onMarkThreadsRead={(threadIds) => {
               releaseHeldUnread(threadIds);
               markReadMutation.mutate(threadIds);
@@ -4042,6 +4055,7 @@ export function MailPage() {
               tokenUnread: t('searchTokenUnread'),
               tokenFlagged: t('searchTokenFlagged'),
               tokenImportant: t('searchTokenImportant'),
+              markImportant: t('markImportantAria'),
               tokenFromPrefix: t('searchTokenFromPrefix'),
               searchResultsTitle: t('searchResultsTitle'),
               searchScopeAria: t('searchScopeAria'),
@@ -4057,6 +4071,8 @@ export function MailPage() {
               printThreadAria: t('printThreadAria'),
               exportEml: t('exportEmlBtn'),
               exportEmlAria: t('exportEmlAria'),
+              important: t('searchTokenImportant'),
+              markImportant: t('markImportantAria'),
             }}
             printLabels={{
               title: t('printDialogTitle'),

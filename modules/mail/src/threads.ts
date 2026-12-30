@@ -23,6 +23,7 @@ import {
   zMailThreadMarkReadInput,
   zMailThreadMoveInput,
   zMailThreadSetFlaggedInput,
+  zMailThreadSetImportantInput,
   zMailThreadSummaryView,
   type MailAddress,
   type MailAiActionItem,
@@ -846,7 +847,14 @@ export const mailThreadList = defineQuery({
       q = q.where('t.unread_count', '>', 0);
     }
     if (input.flaggedOnly) {
-      q = q.where('t.is_flagged', '=', true).where(sql<boolean>`(
+      q = q.where('t.is_flagged', '=', true);
+    }
+    if (input.importantOnly) {
+      q = q.where('t.is_important', '=', true);
+    }
+    if (input.flaggedOnly || input.importantOnly) {
+      // Never a blank row for a thread that holds only drafts the caller cannot see (#13989).
+      q = q.where(sql<boolean>`(
         t.message_count > 0
         OR EXISTS (
           SELECT 1 FROM ludy_mail.message m
@@ -855,9 +863,6 @@ export const mailThreadList = defineQuery({
             AND m.thread_id = t.id
         )
       )`);
-    }
-    if (input.importantOnly) {
-      q = q.where('t.is_important', '=', true);
     }
     if (input.attachmentsOnly) {
       q = q.where('t.has_attachments', '=', true);
@@ -1147,6 +1152,39 @@ export const mailThreadSetFlagged = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, flagged: input.flagged });
+    return threadSummary(ctx, updated);
+  },
+});
+
+// A person's own mark (#14024). Vy's triage and a new email Gmail marks important set the same field.
+export const mailThreadSetImportant = defineCommand({
+  name: 'mail.thread.set_important',
+  input: zMailThreadSetImportantInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailThreadSummaryView> => {
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
+    }
+    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+
+    const updated = await ctx.trx
+      .updateTable('ludy_mail.thread')
+      .set({ is_important: input.important, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, important: input.important });
     return threadSummary(ctx, updated);
   },
 });
@@ -1460,4 +1498,4 @@ export const threadQueries = [
   mailAttachmentList,
   mailAttachmentGet,
 ] as const;
-export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadMove] as const;
+export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadSetImportant, mailThreadMove] as const;

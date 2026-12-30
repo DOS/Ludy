@@ -25533,6 +25533,7 @@ export function createRpcHandler(
       threadGet: os.mail.threadGet.handler(mailQuery('mail.thread.get')),
       threadMarkRead: os.mail.threadMarkRead.handler(mailCommand('mail.thread.mark_read')),
       threadSetFlagged: os.mail.threadSetFlagged.handler(mailCommand('mail.thread.set_flagged')),
+      threadSetImportant: os.mail.threadSetImportant.handler(mailCommand('mail.thread.set_important')),
       threadMove: os.mail.threadMove.handler(mailCommand('mail.thread.move')),
       draftSave: os.mail.draftSave.handler(mailCommand('mail.draft.save')),
       draftDiscard: os.mail.draftDiscard.handler(mailCommand('mail.draft.discard')),
