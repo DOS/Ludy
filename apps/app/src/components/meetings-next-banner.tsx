@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { DEFAULT_TIME_ZONE } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
-import { Button, buttonVariants } from '@ludy/ui/components/button';
+import { buttonVariants } from '@ludy/ui/components/button';
 import { useFormat } from '../i18n/provider.tsx';
 import { orpc } from '../lib/api.ts';
 import { HUB_TODAY_LAYERS, buildHubTodayMeetings, hubTodayRange } from '../lib/meetings-hub-today.ts';
@@ -18,11 +18,10 @@ const TODAY_POLL_MS = 60_000;
 
 export interface MeetingsNextBannerProps {
   readonly slug: string;
-  readonly onOpenTodayTab: () => void;
   readonly nowMs?: number | undefined;
 }
 
-export function MeetingsNextBanner({ slug, onOpenTodayTab, nowMs }: MeetingsNextBannerProps) {
+export function MeetingsNextBanner({ slug, nowMs }: MeetingsNextBannerProps) {
   const t = useTranslations('meetings.nextMeetingBanner');
   const tToday = useTranslations('meetings.hub.today');
   const tAgenda = useTranslations('meetings.agenda');
@@ -48,7 +47,7 @@ export function MeetingsNextBanner({ slug, onOpenTodayTab, nowMs }: MeetingsNext
     refetchInterval: nowMs === undefined ? TODAY_POLL_MS : false,
   });
 
-  const { meetings, more } = useMemo(() => buildHubTodayMeetings(today.data?.items, now, 1), [today.data?.items, now]);
+  const { meetings, more } = useMemo(() => buildHubTodayMeetings(today.data?.items ?? [], now, 1), [today.data?.items, now]);
   const next = meetings[0];
 
   if (!on || !next) return null;
@@ -59,7 +58,7 @@ export function MeetingsNextBanner({ slug, onOpenTodayTab, nowMs }: MeetingsNext
       data-testid="meetings-next-banner"
       className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs"
     >
-      {next.status !== null && (
+      {next.status && (
         <Badge variant={next.status === 'in_progress' ? 'success' : 'warning'} className="shrink-0">
           {tAgenda(next.status === 'in_progress' ? 'statusInProgress' : 'statusStartingSoon')}
         </Badge>
@@ -73,7 +72,7 @@ export function MeetingsNextBanner({ slug, onOpenTodayTab, nowMs }: MeetingsNext
         {next.title || tAgenda('untitled')}
       </span>
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
-        {next.joinUrl !== null && (
+        {next.joinUrl && (
           <a
             href={next.joinUrl}
             target="_blank"
@@ -84,7 +83,7 @@ export function MeetingsNextBanner({ slug, onOpenTodayTab, nowMs }: MeetingsNext
             {tAgenda('join')}
           </a>
         )}
-        {next.joinUrl === null && next.booking && (
+        {!next.joinUrl && next.booking && (
           <Link
             to="/$slug/bookings"
             params={{ slug }}
@@ -95,16 +94,18 @@ export function MeetingsNextBanner({ slug, onOpenTodayTab, nowMs }: MeetingsNext
           </Link>
         )}
         {more > 0 && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={onOpenTodayTab}
+          <Link
+            to="/$slug/calendar"
+            params={{ slug }}
             data-testid="meetings-next-banner-more"
-            className="text-muted-foreground tabular-nums hover:text-foreground max-md:min-h-11"
+            className={buttonVariants({
+              variant: 'ghost',
+              size: 'xs',
+              className: 'text-muted-foreground tabular-nums hover:text-foreground max-md:min-h-11',
+            })}
           >
-            {t('more', { count: more })}
-          </Button>
+            {t('more', { count: f.number(more) })}
+          </Link>
         )}
       </div>
     </section>

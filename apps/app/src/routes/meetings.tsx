@@ -1853,9 +1853,7 @@ export function MeetingsPage() {
       )}
 
       {/* Slim 1-line next-meeting banner shown ONLY on Recorded tab when a meeting is running now or upcoming today (#14037). */}
-      {activeTab === 'recorded' && (
-        <MeetingsNextBanner slug={slug} onOpenTodayTab={() => handleTabChange('today')} />
-      )}
+      {activeTab === 'recorded' && <MeetingsNextBanner slug={slug} />}
 
       <Tabs value={activeTab} onValueChange={handleTabChange} data-testid="meetings-tabs" className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
