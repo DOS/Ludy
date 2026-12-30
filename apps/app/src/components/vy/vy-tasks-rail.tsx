@@ -475,7 +475,7 @@ export function VyTasksRail({
           id={`${idBase}-panel`}
           role="tabpanel"
           aria-labelledby={`${idBase}-tab-${activeFilter}`}
-          className="app-shell-scroll flex-1 overflow-y-auto"
+          className="app-shell-scroll relative flex-1 overflow-y-auto"
         >
           {isPending ? (
             <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/40">

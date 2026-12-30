@@ -247,6 +247,13 @@ test('Vy workspace supports file attachments, workflow dispatch, remove, send, a
   expect(mock.sentBodies).toHaveLength(1);
   expect(mock.sentBodies[0]?.['attachmentIds']).toEqual([ATT_PNG_ID]);
 
+  // Outer shell scroller must not gain vertical overflow from contained sr-only labels (#13959).
+  const outerScroll = await page.locator('[data-app-shell-scroller]').evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(outerScroll.scrollHeight).toBeLessThanOrEqual(outerScroll.clientHeight + 1);
+
   // Mobile 375px viewport: >= 44x44 attach target and zero horizontal page overflow.
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(attachBtn).toBeVisible();

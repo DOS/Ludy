@@ -554,7 +554,7 @@ export function VyRoutinesPanel({
   return (
     <div
       data-testid="vy-routines-panel"
-      className="app-shell-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-background px-4 py-4 md:px-6"
+      className="app-shell-scroll relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-background px-4 py-4 md:px-6"
     >
       <div className="mx-auto w-full max-w-5xl min-w-0 space-y-6 pb-8">
         <PageHeader

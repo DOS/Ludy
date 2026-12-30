@@ -2216,7 +2216,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               key={message.id}
               data-testid="coworker-message-user"
               className={cn(
-                'ml-auto max-w-[85%] bg-primary text-sm text-primary-foreground',
+                'relative ml-auto max-w-[85%] bg-primary text-sm text-primary-foreground',
                 isWorkspace ? 'rounded-2xl px-3.5 py-2' : 'rounded-xl px-3 py-2',
               )}
             >
@@ -2517,7 +2517,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             aria-label={t('title', { name: selectedName })}
             data-testid="coworker-chat-messages"
             className={cn(
-              'overflow-y-auto',
+              'relative overflow-y-auto',
               isWorkspace
                 ? 'app-shell-scroll min-h-0 flex-1 px-4 py-4 md:px-6'
                 : embedded

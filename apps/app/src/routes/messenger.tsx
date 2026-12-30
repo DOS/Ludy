@@ -1295,7 +1295,7 @@ export function MessengerPage() {
 
   return (
     <div
-      className="flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden bg-background"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden bg-background"
       data-testid="messenger-page"
     >
       <ScreenTitle name={t('title')} />

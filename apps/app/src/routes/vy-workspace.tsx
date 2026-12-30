@@ -1215,7 +1215,7 @@ export function VyWorkspacePage() {
     <div
       data-testid="vy-workspace-page"
       data-layout-mode={layoutState.mode}
-      className="flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden overflow-x-hidden bg-background lg:flex-row"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 flex-col overflow-hidden overflow-x-hidden bg-background lg:flex-row"
     >
       <ScreenTitle name={t('title', { name: gmName })} />
 
