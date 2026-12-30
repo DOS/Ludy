@@ -783,6 +783,102 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await find('bao gia')).toEqual(['quote']);
   });
 
+  it('searches every folder but Spam and Trash, and never shows a private draft placement (#13965)', async () => {
+    const owner = await newUser('owner-allmail');
+    const peer = await newUser('peer-allmail');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'All Mail Org');
+    await addMember(orgId, owner.id, peer, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: peer.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+
+    const kinds = ['inbox', 'sent', 'archive', 'custom', 'spam', 'trash'] as const;
+    const mail = (key: string, threadKey: string, folder: string) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: [folder],
+      direction: 'inbound',
+      fromAddress: 'an@minhphat.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Báo giá',
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: shared.id,
+        folders: kinds.map((kind, i) => ({ providerFolderId: `X-${kind}`, name: `X ${kind}`, kind, sortOrder: 200 + i })),
+        messages: [
+          ...kinds.map((kind) => mail(kind, kind, `X-${kind}`)),
+          // One email of this conversation was deleted; the other is still in the inbox.
+          mail('half-1', 'half', 'X-inbox'),
+          mail('half-2', 'half', 'X-trash'),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+
+    const list = (userId: string, input: Record<string, unknown>) =>
+      api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, ...input }, { actor: asUser(userId), orgId });
+    const keys = (result: MailThreadListResult) => result.items.map((item) => item.providerThreadId).sort();
+    const folderKinds = async (item: MailThreadListResult['items'][number] | undefined) =>
+      withAdmin(async (c) => {
+        const r = await c.query<{ kind: string }>(
+          'SELECT kind FROM ludy_mail.folder WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY kind',
+          [orgId, item?.folderIds ?? []],
+        );
+        return r.rows.map((row) => row.kind);
+      });
+
+    const found = await list(owner.id, { folder: 'all_mail', search: 'bao gia' });
+    expect(keys(found)).toEqual(['archive', 'custom', 'half', 'inbox', 'sent']);
+    expect(await folderKinds(found.items.find((item) => item.providerThreadId === 'archive'))).toEqual(['archive']);
+    expect(await folderKinds(found.items.find((item) => item.providerThreadId === 'half'))).toEqual(['inbox', 'trash']);
+    expect(keys(await list(owner.id, { folder: 'all_mail', sender: 'minhphat' }))).toEqual(['archive', 'custom', 'half', 'inbox', 'sent']);
+
+    // Pages follow each other without a gap or a repeat.
+    const first = await list(owner.id, { folder: 'all_mail', search: 'bao gia', limit: 3 });
+    const second = await list(owner.id, { folder: 'all_mail', search: 'bao gia', limit: 3, cursor: first.nextCursor! });
+    expect([...keys(first), ...keys(second)].sort()).toEqual(['archive', 'custom', 'half', 'inbox', 'sent']);
+
+    // A list of one folder keeps its shape.
+    const inbox = await list(owner.id, { folder: 'inbox', search: 'bao gia' });
+    expect(keys(inbox)).toEqual(['half', 'inbox']);
+    expect(inbox.items.every((item) => item.folderIds === undefined)).toBe(true);
+
+    // A conversation we answered stays in Sent when it is moved to Trash or Spam: it still leaves the results.
+    const sent = found.items.find((item) => item.providerThreadId === 'sent')!;
+    for (const targetFolderKind of ['trash', 'spam']) {
+      await api.execute('mail.thread.move', { threadId: sent.id, targetFolderKind }, { actor: asUser(owner.id), orgId });
+      expect(keys(await list(owner.id, { folder: 'all_mail', search: 'bao gia' }))).toEqual(['archive', 'custom', 'half', 'inbox']);
+      expect(keys(await list(owner.id, { folder: 'sent', search: 'bao gia' }))).toEqual(['sent']);
+    }
+
+    // The owner's private reply puts the archived conversation in Drafts too: only the owner is shown that.
+    const archived = found.items.find((item) => item.providerThreadId === 'archive')!;
+    await api.execute(
+      'mail.draft.save',
+      { mailboxId: shared.id, threadId: archived.id, toAddresses: [{ email: 'an@minhphat.test' }], subject: 'Re: Báo giá', bodyText: 'Nháp riêng' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const seenBy = async (userId: string) =>
+      folderKinds((await list(userId, { folder: 'all_mail', search: 'bao gia' })).items.find((item) => item.id === archived.id));
+    expect(await seenBy(owner.id)).toEqual(['archive', 'drafts']);
+    expect(await seenBy(peer.id)).toEqual(['archive']);
+    expect((await list(peer.id, { folder: 'all_mail', search: 'nhap rieng' })).items).toEqual([]);
+  });
+
   it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {
     const owner = await newUser('owner-sender');
     const peer = await newUser('peer-sender');

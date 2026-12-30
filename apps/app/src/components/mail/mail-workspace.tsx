@@ -26,7 +26,7 @@ import {
 import { MailThreadList, type MailThreadListLabels } from './mail-thread-list.tsx';
 import type { MailThreadPrintLabels } from './mail-thread-print-dialog.tsx';
 import { MailThreadReader, type MailThreadReaderLabels } from './mail-thread-reader.tsx';
-import { parseMailSearchQuery, threadMatchesParsedSearch } from './mail-search-filters.ts';
+import { parseMailSearchQuery, threadMatchesParsedSearch, type MailSearchScope } from './mail-search-filters.ts';
 import {
   MAIL_FOLDER_LABELS,
   MAIL_SHORTCUTS,
@@ -121,6 +121,9 @@ export interface MailWorkspaceProps {
   onOpenSettings?: (() => void) | undefined;
   searchQuery?: string | undefined;
   onSearchChange?: ((query: string) => void) | undefined;
+  /** Where the current search looks, when the parent searches on the server; null when nothing is searched. */
+  searchScope?: MailSearchScope | null | undefined;
+  onSearchScopeChange?: ((scope: MailSearchScope) => void) | undefined;
   /** Set together with onQuickFilterChange when the parent filters on the server: `threads` is then shown as given. */
   quickFilter?: MailQuickFilter | undefined;
   onQuickFilterChange?: ((filter: MailQuickFilter) => void) | undefined;
@@ -314,6 +317,8 @@ export function MailWorkspace({
   onLinkCrm,
   onOpenSettings,
   searchQuery: controlledSearchQuery,
+  searchScope = null,
+  onSearchScopeChange,
   onSearchChange,
   quickFilter: controlledQuickFilter,
   onQuickFilterChange,
@@ -425,20 +430,24 @@ export function MailWorkspace({
     : 'Hộp thư đến';
 
   // Offer only the moves that change something: never the folder the threads are already in.
+  // The results of a search over the whole mailbox can be in any folder, so there every move is offered.
   const folderKind = activeFolder?.kind ?? 'inbox';
-  const canArchive = canSend && Boolean(onArchiveThreads) && folderKind !== 'archive';
-  const canTrash = canSend && Boolean(onTrashThreads) && folderKind !== 'trash';
+  const spansFolders = searchScope === 'mailbox';
+  const canArchive = canSend && Boolean(onArchiveThreads) && (spansFolders || folderKind !== 'archive');
+  const canTrash = canSend && Boolean(onTrashThreads) && (spansFolders || folderKind !== 'trash');
   const canRestore =
     canSend &&
     Boolean(onRestoreThreads) &&
-    (folderKind === 'archive' || folderKind === 'spam' || folderKind === 'trash');
+    (spansFolders || folderKind === 'archive' || folderKind === 'spam' || folderKind === 'trash');
   const canMarkSpam =
     canSend &&
     Boolean(onSpamThreads) &&
-    folderKind !== 'spam' &&
-    folderKind !== 'sent' &&
-    folderKind !== 'drafts';
-  const canMarkUnread = canSend && Boolean(onMarkThreadsUnread) && folderKind !== 'drafts';
+    (spansFolders || (folderKind !== 'spam' && folderKind !== 'sent' && folderKind !== 'drafts'));
+  const canMarkUnread = canSend && Boolean(onMarkThreadsUnread) && (spansFolders || folderKind !== 'drafts');
+  const folderNames = useMemo(
+    () => Object.fromEntries(visibleFolders.map((f) => [f.id, f.name.trim() || MAIL_FOLDER_LABELS[f.kind]])),
+    [visibleFolders],
+  );
 
   const mailboxThreads = useMemo(
     () => (effectiveMailboxId ? threads.filter((t) => t.mailboxId === effectiveMailboxId) : []),
@@ -1011,6 +1020,9 @@ export function MailWorkspace({
           threads={filteredThreads}
           selectedThreadId={selectedThreadSummary?.id ?? null}
           searchQuery={searchQuery}
+          searchScope={searchScope}
+          onSearchScopeChange={onSearchScopeChange}
+          folderNames={folderNames}
           quickFilter={quickFilter}
           aiEnabled={aiEnabled}
           selectedIds={canSend ? visibleSelectedBulkIds : []}

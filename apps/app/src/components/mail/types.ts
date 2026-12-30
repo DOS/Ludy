@@ -87,6 +87,8 @@ export interface MailThreadSummaryView {
   aiSummary?: string | null | undefined;
   aiActionItems?: MailAiActionItem[] | undefined;
   aiTainted?: boolean | undefined;
+  /** The folders the thread is in. A list has them only for a search over the whole mailbox. */
+  folderIds?: string[] | undefined;
 }
 
 export interface MailAttachmentView {
@@ -149,7 +151,6 @@ export interface MailAiReplyDraftProposal {
 export interface MailThreadDetailView extends MailThreadSummaryView {
   messages: MailMessageView[];
   aiReplyDraft?: MailAiReplyDraftProposal | null | undefined;
-  folderIds?: string[] | undefined;
 }
 
 export interface MailSignatureOption {

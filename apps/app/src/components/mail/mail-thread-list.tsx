@@ -26,6 +26,7 @@ import {
   insertMailSearchToken,
   parseMailSearchQuery,
   removeMailSearchToken,
+  type MailSearchScope,
   type MailSearchToken,
 } from './mail-search-filters.ts';
 import {
@@ -45,6 +46,11 @@ export interface MailThreadListLabels {
   tokenImportant: string;
   tokenFromPrefix: string;
   activeFiltersAria: string;
+  searchResultsTitle: string;
+  searchScopeAria: string;
+  searchScopeMailbox: string;
+  searchScopeMailboxNote: string;
+  searchScopeFolderEmpty: string;
 }
 
 const DEFAULT_LIST_LABELS: MailThreadListLabels = {
@@ -57,6 +63,11 @@ const DEFAULT_LIST_LABELS: MailThreadListLabels = {
   tokenImportant: 'Quan trọng',
   tokenFromPrefix: 'Từ',
   activeFiltersAria: 'Các bộ lọc đang áp dụng trong từ khóa',
+  searchResultsTitle: 'Kết quả tìm kiếm',
+  searchScopeAria: 'Phạm vi tìm kiếm',
+  searchScopeMailbox: 'Cả hộp thư',
+  searchScopeMailboxNote: 'Không gồm thư mục thư rác và thùng rác.',
+  searchScopeFolderEmpty: 'Chỉ tìm trong thư mục này. Bấm Cả hộp thư để tìm ở các thư mục khác.',
 };
 
 export interface MailThreadListProps {
@@ -65,6 +76,11 @@ export interface MailThreadListProps {
   selectedThreadId: string | null;
   searchQuery: string;
   quickFilter: MailQuickFilter;
+  /** Where the current search looks; null or left out when nothing is searched. */
+  searchScope?: MailSearchScope | null | undefined;
+  onSearchScopeChange?: ((scope: MailSearchScope) => void) | undefined;
+  /** Folder names by id, to show where a result of a search over the whole mailbox is. */
+  folderNames?: Readonly<Record<string, string>> | undefined;
   aiEnabled?: boolean | undefined;
   selectedIds?: string[] | undefined;
   syncStatus?: MailSyncStatus | undefined;
@@ -103,9 +119,11 @@ const QUICK_FILTERS: ReadonlyArray<{ id: MailQuickFilter; label: string }> = [
 function ThreadRowSummary({
   thread,
   aiEnabled,
+  folderNames,
 }: {
   thread: MailThreadSummaryView;
   aiEnabled: boolean;
+  folderNames: Readonly<Record<string, string>> | undefined;
 }) {
   const isUnread = thread.unreadCount > 0;
   const senderText = formatParticipantLabel(thread.participants);
@@ -145,6 +163,19 @@ function ThreadRowSummary({
       <p className="line-clamp-2 text-xs text-muted-foreground">{thread.snippet}</p>
 
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+        {folderNames &&
+          thread.folderIds?.map((folderId) =>
+            folderNames[folderId] ? (
+              <Badge
+                key={folderId}
+                variant="outline"
+                className="max-w-full"
+                data-testid={`mail-thread-folder-${thread.id}-${folderId}`}
+              >
+                <span className="truncate">{folderNames[folderId]}</span>
+              </Badge>
+            ) : null,
+          )}
         {thread.hasInvoiceCandidate && (
           <Badge variant="secondary" data-testid={`mail-thread-invoice-badge-${thread.id}`}>
             Hóa đơn
@@ -181,6 +212,9 @@ export function MailThreadList({
   selectedThreadId,
   searchQuery,
   quickFilter,
+  searchScope = null,
+  onSearchScopeChange,
+  folderNames,
   aiEnabled = false,
   selectedIds = [],
   syncStatus,
@@ -241,6 +275,8 @@ export function MailThreadList({
       }
     }
   };
+  const searchesMailbox = searchScope === 'mailbox';
+  const rowFolderNames = searchesMailbox ? folderNames : undefined;
   const selectedSet = new Set(selectedIds);
   const selectedVisibleCount = threads.reduce(
     (count, thread) => (selectedSet.has(thread.id) ? count + 1 : count),
@@ -290,7 +326,9 @@ export function MailThreadList({
                 <NavIcon name="menu" />
               </Button>
             )}
-            <h1 className="truncate text-sm font-semibold text-foreground">{folderTitle}</h1>
+            <h1 className="truncate text-sm font-semibold text-foreground">
+              {searchesMailbox ? listLabels.searchResultsTitle : folderTitle}
+            </h1>
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">({threads.length})</span>
           </div>
           <div className="flex items-center gap-1">
@@ -349,6 +387,39 @@ export function MailThreadList({
             </button>
           )}
         </div>
+
+        {searchScope && onSearchScopeChange && (
+          <div className="flex flex-col gap-1">
+            <div
+              className="flex min-w-0 items-center gap-1"
+              role="group"
+              aria-label={listLabels.searchScopeAria}
+              data-testid="mail-search-scope"
+            >
+              {(['mailbox', 'folder'] as const).map((scope) => (
+                <Button
+                  key={scope}
+                  type="button"
+                  size="xs"
+                  variant={searchScope === scope ? 'secondary' : 'ghost'}
+                  aria-pressed={searchScope === scope}
+                  data-testid={`mail-search-scope-${scope}`}
+                  onClick={() => onSearchScopeChange(scope)}
+                  className={cn(
+                    'max-md:min-h-11',
+                    scope === 'folder' ? 'min-w-0 shrink' : 'shrink-0',
+                    searchScope === scope && 'border-border font-medium text-foreground',
+                  )}
+                >
+                  <span className="truncate">{scope === 'mailbox' ? listLabels.searchScopeMailbox : folderTitle}</span>
+                </Button>
+              ))}
+            </div>
+            {searchesMailbox && (
+              <p className="px-0.5 text-xs text-muted-foreground">{listLabels.searchScopeMailboxNote}</p>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Bộ lọc nhanh">
           {QUICK_FILTERS.map((filter) => {
@@ -546,7 +617,9 @@ export function MailThreadList({
             <EmptyHeader>
               <EmptyTitle>Không có hội thoại nào</EmptyTitle>
               <EmptyDescription>
-                {searchQuery.trim() || quickFilter !== 'all'
+                {searchScope === 'folder' && onSearchScopeChange
+                  ? listLabels.searchScopeFolderEmpty
+                  : searchQuery.trim() || quickFilter !== 'all'
                   ? 'Thử đổi từ khóa tìm kiếm hoặc bỏ bộ lọc nhanh.'
                   : 'Thư mục này hiện đang trống.'}
               </EmptyDescription>
@@ -592,7 +665,7 @@ export function MailThreadList({
                       data-testid={`mail-thread-select-${thread.id}`}
                       className="flex w-full min-w-0 flex-col gap-1 text-left max-md:min-h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
                     >
-                      <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} />
+                      <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} folderNames={rowFolderNames} />
                     </button>
                   </div>
 
@@ -704,7 +777,7 @@ export function MailThreadList({
                     isSelected ? 'bg-accent text-accent-foreground' : 'hover:bg-muted/50',
                   )}
                 >
-                  <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} />
+                  <ThreadRowSummary thread={thread} aiEnabled={aiEnabled} folderNames={rowFolderNames} />
                 </button>
               );
             })}
