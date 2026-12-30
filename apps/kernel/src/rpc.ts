@@ -35,7 +35,7 @@ import { RPCHandler } from '@orpc/server/fetch';
 import { ResponseHeadersPlugin } from '@orpc/server/plugins';
 import type { Db } from '@ludy/db';
 import { EXTRACT_LIMITS, encodePdfTransformInput, type ClosingDossierPdfInput, type ExtractClient } from '@ludy/extract-contract';
-import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
+import { CALENDAR_OAUTH_PROVIDERS, DEFAULT_TIME_ZONE, MARKETPLACE_PLATFORM_KEYS, MARKETPLACE_PUSH_ADAPTERS, PARTY_SEARCH_LIMIT, PROJECT_PORTAL_PAGE_PREFIX, addTodoLocalDays, lintEmailCampaignContent, marketplaceHookAddress, marketplaceHookBaseUsable, MEETING_PLATFORM_CONNECT_PROVIDERS, canReadEventsWith, meetingPlatformBinding, COWORKER_ROSTER as COWORKERS, OAUTH_MAX_ACCOUNTS_PER_GRANT, calendarBinding, contract, isAdProviderId, isAdWriteProviderId, isOAuthMultiAccountProvider, shippingCarrierLabel, shippingCarrierProvider, vietnamToday, zEmailSegmentFilter, zIntakeExtractedPreview, zonedDate, type OrderShipmentView, type ShippingCarrierConfigView } from '@ludy/kernel-contract';
 import { BankFeedError, SepayError, TingeeError, gocardlessBankFeed, plaidBankFeed, sandboxBankFeed, stripeBankFeed, type BankFeedProvider } from '@ludy/bank-feed';
 import { sepayConnectionKey } from './bank-feed-sepay-key.ts';
 import { GithubError, type BitbucketClient, type GithubClient, type GitlabClient } from '@ludy/github';
@@ -883,7 +883,7 @@ import { dealUpdateStatusOf, runMeetingDealUpdate, adherenceStatusOf, runMeeting
 import { draftReorder, stockAi, suggestItems, suggestMarketplaceItems } from './stock-ai.ts';
 import { authorizeReturnText } from './marketplace-authorize-return.ts';
 import { partnerConnectSecret } from './marketplace-partner-app.ts';
-import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
+import { MARKETPLACE_AUTHORIZED_ADAPTERS, MARKETPLACE_FEE_CYCLE_DAYS, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_FILE_BYTES, TAX_AUDIT_DOSSIER_MAX_ORIGINAL_TOTAL_BYTES, applyRiskBlockersToHub, buildStatementsHtkkXml, isAllowedReceiptFileSource, isAllowedTaxDossierOriginalContentType, isAllowedTaxDossierOriginalFileSource, misaChannelProvider, MarketplaceProviderError, SANDBOX_MARKETPLACE_SECRET, parseLyActionDraftDeterministic, parseUploadedBankStatementPdf, parseUploadedTaxFilingReceipt, extractPeriodFromDate, parseStatementDate, readVerifiedTaxFilingReceipt, withIntakeAiApplyAuth, withTaxAuditDossierOriginalFiles, type BankStatementParsePdfTarget, type DossierOriginalInvoiceFile, type EInvoiceSuggestSource, type LyActionDraft, type ManagerialPnlReport, type MarketplaceProvider, type MarketplaceTestResult, type MarketplaceSuggestSource, type MarketplaceProposalFacts, type OriginalsFacts, type ReorderSource, type StatementsFiling, type FinancialStatements, type SuggestSource, type TaxAuditDossierOriginalFilesMeta, type TaxAuditDossierVerifiedFileMeta, type TaxCalendarRiskPeriodCounts, type TaxFilingReceiptListResult, type TaxFilingReceiptMeta, type TaxFilingReceiptParseTarget, type TaxFilingReceiptRecordResult, type TaxRiskAuditReport, type SupplierRiskScanResult, type CitEvidenceChecklistResult, type TaxRiskExplanationHistoryResult, type TaxRiskExplanationRecordResult, type CfoFlashReportDraft, type CashflowTaxTrendResult, type CloseSummaryDraftResult, type VarianceMemoResult, type OwnerTaxBriefPeriodResult, type OwnerTaxBriefConfirmResult, type CarryForwardListResult, type CarryForwardResolveResult } from '@ludy/mod-finance';
 import { lookupFxRates } from './fx-rate-hub.ts';
 import { cashForecastAi, explainCashForecast } from './finance-cash-forecast-ai.ts';
 import { cashForecastColumnsAi, proposeCashForecastColumns } from './finance-cash-forecast-columns-ai.ts';
@@ -14301,11 +14301,134 @@ export function createRpcHandler(
       itemAdd: os.financeIntake.itemAdd.handler(({ context, input }) =>
         inFinance(context, async (orgId, actor) => {
           const { language, ...cmdInput } = input;
+          let extractedPreview = cmdInput.extractedPreview;
+          // Best-effort server-side metadata extraction outside any DB transaction so real uploads
+          // with neutral filenames carry document dates/periods into mismatch detection (#13902).
+          if (!extractedPreview && store && extract) {
+            const target = await runtime.query<{
+              fileId: string;
+              filename: string;
+              contentType: string;
+              storageKey: string;
+              generation: string | null;
+              sha256: string;
+              sizeBytes: number;
+            }>('finance.intake.file_target', { batchId: cmdInput.batchId, fileId: cmdInput.fileId }, { actor, orgId });
+            const lowerName = target.filename.toLowerCase();
+            const lowerType = target.contentType.toLowerCase();
+            const isXml =
+              lowerName.endsWith('.xml') ||
+              lowerType === 'application/xml' ||
+              lowerType === 'text/xml' ||
+              lowerType.endsWith('+xml');
+            const isSpreadsheet =
+              lowerName.endsWith('.xlsx') ||
+              lowerName.endsWith('.xls') ||
+              lowerName.endsWith('.csv') ||
+              lowerType.includes('spreadsheet') ||
+              lowerType.includes('excel') ||
+              lowerType.includes('csv');
+            const maxExtractBytes = isSpreadsheet
+              ? Math.min(EXTRACT_LIMITS.maxStatementBytes, EXTRACT_LIMITS.maxPortalListBytes)
+              : EXTRACT_LIMITS.maxFileBytes;
+            if ((isXml || isSpreadsheet) && target.sizeBytes > 0 && target.sizeBytes <= maxExtractBytes) {
+              try {
+                const bytes = await store.get(target.storageKey, target.generation, maxExtractBytes);
+                if (sha256Hex(bytes) === target.sha256.toLowerCase()) {
+                  if (isXml) {
+                    const res = await extract.extract('einvoice_xml', bytes);
+                    if (res.ok && res.kind === 'einvoice_xml') {
+                      const inv = res.invoice;
+                      const sigStatus = inv.signature?.status;
+                      const signatureField =
+                        sigStatus === 'not_applicable'
+                          ? {}
+                          : { signatureVerified: sigStatus === 'verified' };
+                      const preview: Record<string, unknown> = {
+                        kind: 'einvoice_xml',
+                        ...signatureField,
+                        ...(inv.series ? { series: inv.series.slice(0, 64) } : {}),
+                        ...(inv.number ? { number: inv.number.slice(0, 64) } : {}),
+                        ...(inv.issueDate ? { issueDate: inv.issueDate.slice(0, 32) } : {}),
+                        ...(inv.currency ? { currency: inv.currency.slice(0, 16) } : {}),
+                        ...(inv.seller.name ? { sellerName: inv.seller.name.slice(0, 500) } : {}),
+                        ...(inv.seller.taxCode ? { sellerTaxCode: inv.seller.taxCode.slice(0, 32) } : {}),
+                        ...(inv.buyer.name ? { buyerName: inv.buyer.name.slice(0, 500) } : {}),
+                        ...(inv.buyer.taxCode ? { buyerTaxCode: inv.buyer.taxCode.slice(0, 32) } : {}),
+                        ...(inv.subtotal ? { subtotal: inv.subtotal.slice(0, 40) } : {}),
+                        ...(inv.vatTotal ? { vatAmount: inv.vatTotal.slice(0, 40) } : {}),
+                        ...(inv.total ? { total: inv.total.slice(0, 40) } : {}),
+                        ...(cmdInput.accountingPeriod ? { accountingPeriod: cmdInput.accountingPeriod } : {}),
+                      };
+                      const checked = zIntakeExtractedPreview.safeParse(preview);
+                      if (checked.success) extractedPreview = checked.data;
+                    }
+                  } else if (isSpreadsheet) {
+                    const periods = new Set<string>();
+                    let detectedKind: 'bank_statement' | 'portal_list' | null = null;
+                    const stmt = await extract.extract('bank_statement', bytes);
+                    if (
+                      stmt.ok &&
+                      stmt.kind === 'bank_statement' &&
+                      stmt.statement.recognized &&
+                      stmt.statement.rows.length > 0
+                    ) {
+                      // Require strong bank-statement evidence (account number or balance column)
+                      // before stamping kind so generic Date+Amount sheets still reach Tier 1.5 rules.
+                      const hasStrongBankEvidence =
+                        stmt.statement.accountNumber !== null ||
+                        stmt.statement.rows.some((row) => row.balance !== null);
+                      if (hasStrongBankEvidence) {
+                        detectedKind = 'bank_statement';
+                      }
+                      for (const row of stmt.statement.rows) {
+                        const parsedDate = parseStatementDate(row.date);
+                        const p = extractPeriodFromDate(parsedDate ?? row.date);
+                        if (p) periods.add(p);
+                        if (periods.size >= 24) break;
+                      }
+                    } else if (lowerName.endsWith('.xlsx') || lowerType.includes('spreadsheet')) {
+                      const portal = await extract.extract('portal_invoice_list', bytes);
+                      if (portal.ok && portal.kind === 'portal_invoice_list') {
+                        detectedKind = 'portal_list';
+                        // Prefer actual invoice row dates; fall back to the search range header only when no row dates exist.
+                        for (const row of portal.list.rows) {
+                          const p = extractPeriodFromDate(row.issueDate);
+                          if (p) periods.add(p);
+                          if (periods.size >= 24) break;
+                        }
+                        if (periods.size === 0) {
+                          const pFrom = extractPeriodFromDate(portal.list.listFrom);
+                          const pTo = extractPeriodFromDate(portal.list.listTo);
+                          if (pFrom) periods.add(pFrom);
+                          if (pTo) periods.add(pTo);
+                        }
+                      }
+                    }
+                    if (periods.size > 0) {
+                      const checked = zIntakeExtractedPreview.safeParse({
+                        ...(detectedKind ? { kind: detectedKind } : {}),
+                        detectedPeriods: Array.from(periods).sort(),
+                        ...(cmdInput.accountingPeriod ? { accountingPeriod: cmdInput.accountingPeriod } : {}),
+                      });
+                      if (checked.success) extractedPreview = checked.data;
+                    }
+                  }
+                }
+              } catch {
+                // Best-effort extraction: continue to item_add without blocking upload.
+              }
+            }
+          }
           const added = await runtime.execute<{
             item: IntakeItemContract;
             needsAiTier2: boolean;
             ownTaxCodes: string[];
-          }>('finance.intake.item_add', cmdInput, { actor, orgId });
+          }>(
+            'finance.intake.item_add',
+            extractedPreview ? { ...cmdInput, extractedPreview } : cmdInput,
+            { actor, orgId },
+          );
           if (!added.needsAiTier2) {
             return { item: added.item, aiStatus: 'not_needed' as const };
           }
@@ -14351,6 +14474,9 @@ export function createRpcHandler(
       ),
       reclassify: os.financeIntake.reclassify.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.reclassify', input, { actor, orgId })),
+      ),
+      movePeriod: os.financeIntake.movePeriod.handler(({ context, input }) =>
+        inFinance(context, (orgId, actor) => runtime.execute('finance.intake.move_period', input, { actor, orgId })),
       ),
       approveBatch: os.financeIntake.approveBatch.handler(({ context, input }) =>
         inFinance(context, (orgId, actor) => runtime.execute('finance.intake.approve_batch', input, { actor, orgId })),
