@@ -4,11 +4,12 @@
 // custom date validation & URL search sync, EN/VI metric label mapping + humanize fallback,
 // multi-currency-safe series grouping, and SVG chart geometry (empty/single/flat/negative/multi-point).
 import { describe, expect, it } from 'vitest';
-import { ANALYTICS_SERIES_MAX_DAYS, type AnalyticsDailyMetricPoint } from '@ludy/kernel-contract';
+import { ANALYTICS_SERIES_MAX_DAYS, type AnalyticsAlertListView, type AnalyticsDailyMetricPoint } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   KNOWN_METRIC_KEYS,
   alertToPeriodDelta,
+  applyOptimisticAlertAcknowledge,
   buildAnalyticsUrlSearch,
   buildChartGeometry,
   comparisonValueForMetricCurrency,
@@ -21,6 +22,7 @@ import {
   isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isMonetaryMetricKey,
+  isUnacknowledgedOnlyAlertQueryKey,
   isValidCalendarDate,
   metricAggregationMode,
   periodDeltaFromKpiDelta,
@@ -28,6 +30,7 @@ import {
   rangeForWindow,
   readAnalyticsUrlState,
   resolveViewerTimeZone,
+  revertOptimisticAlertAcknowledge,
   shouldSyncAnalyticsUrl,
   sumSeriesForMetricCurrency,
   todayInTimeZone,
@@ -339,6 +342,101 @@ describe('analytics-ux helpers (#13841)', () => {
         status: 'new_from_zero',
         pct: null,
       });
+    });
+
+    it('applies and reverts optimistic alert acknowledge cache transforms safely (#13893)', () => {
+      const alertA = {
+        id: 'alert-a',
+        sourceId: null,
+        metricKey: 'revenue',
+        metricDate: '2026-12-15',
+        baselineValue: '100',
+        actualValue: '50',
+        deltaPct: '-50',
+        currencyCode: 'USD',
+        severity: 'critical' as const,
+        aiSummary: null,
+        acknowledgedAt: null,
+        createdAt: '2026-12-15T00:00:00.000Z',
+        updatedAt: '2026-12-15T00:00:00.000Z',
+      };
+      const alertB = { ...alertA, id: 'alert-b', metricKey: 'orders' };
+      const initial: AnalyticsAlertListView = { items: [alertA, alertB], unacknowledgedCount: 2 };
+      const t1 = '2026-12-15T01:00:00.000Z';
+
+      // Detects unacknowledgedOnly query keys.
+      expect(
+        isUnacknowledgedOnlyAlertQueryKey([
+          ['analytics', 'alert', 'list'],
+          { input: { unacknowledgedOnly: true, limit: 50 } },
+        ]),
+      ).toBe(true);
+      expect(
+        isUnacknowledgedOnlyAlertQueryKey([
+          ['analytics', 'alert', 'list'],
+          { input: { limit: 50 } },
+        ]),
+      ).toBe(false);
+
+      // All-filter cache marks item acknowledged without removing it.
+      const appliedAll = applyOptimisticAlertAcknowledge(initial, 'alert-a', t1, {
+        isUnackOnly: false,
+        knownUnacknowledged: true,
+      });
+      expect(appliedAll?.next.unacknowledgedCount).toBe(1);
+      expect(appliedAll?.next.items[0]?.acknowledgedAt).toBe(t1);
+      expect(appliedAll?.next.items[1]?.acknowledgedAt).toBeNull();
+
+      // Reverts cleanly when acknowledgedAt matches optimisticAt.
+      const revertedAll = revertOptimisticAlertAcknowledge(
+        appliedAll!.next,
+        'alert-a',
+        t1,
+        appliedAll!.rollback,
+      );
+      expect(revertedAll?.unacknowledgedCount).toBe(2);
+      expect(revertedAll?.items[0]?.acknowledgedAt).toBeNull();
+
+      // Skips rollback when a newer server timestamp replaced optimisticAt.
+      const serverUpdated = {
+        ...appliedAll!.next,
+        items: [{ ...alertA, acknowledgedAt: '2026-12-15T01:05:00.000Z' }, alertB],
+      };
+      expect(
+        revertOptimisticAlertAcknowledge(serverUpdated, 'alert-a', t1, appliedAll!.rollback),
+      ).toBe(serverUpdated);
+
+      // Unacknowledged-only cache removes the item on apply and re-inserts at original index on revert.
+      const appliedUnack = applyOptimisticAlertAcknowledge(initial, 'alert-a', t1, {
+        isUnackOnly: true,
+        knownUnacknowledged: true,
+      });
+      expect(appliedUnack?.next.items.map((i) => i.id)).toEqual(['alert-b']);
+      expect(appliedUnack?.next.unacknowledgedCount).toBe(1);
+      const revertedUnack = revertOptimisticAlertAcknowledge(
+        appliedUnack!.next,
+        'alert-a',
+        t1,
+        appliedUnack!.rollback,
+      );
+      expect(revertedUnack?.items.map((i) => i.id)).toEqual(['alert-a', 'alert-b']);
+      expect(revertedUnack?.unacknowledgedCount).toBe(2);
+
+      // Alternate cached filter missing the target alert still decrements/restores count when known unacknowledged.
+      const otherCache: AnalyticsAlertListView = { items: [alertB], unacknowledgedCount: 2 };
+      const appliedOther = applyOptimisticAlertAcknowledge(otherCache, 'alert-a', t1, {
+        isUnackOnly: false,
+        knownUnacknowledged: true,
+      });
+      expect(appliedOther?.next.unacknowledgedCount).toBe(1);
+      expect(appliedOther?.next.items).toEqual([alertB]);
+      const revertedOther = revertOptimisticAlertAcknowledge(
+        appliedOther!.next,
+        'alert-a',
+        t1,
+        appliedOther!.rollback,
+      );
+      expect(revertedOther?.unacknowledgedCount).toBe(2);
     });
   });
 

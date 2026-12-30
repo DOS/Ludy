@@ -5,6 +5,7 @@
 import {
   ANALYTICS_SERIES_MAX_DAYS,
   vietnamToday,
+  type AnalyticsAlertListView,
   type AnalyticsAlertView,
   type AnalyticsDailyMetricPoint,
   type AnalyticsKpiDelta,
@@ -720,6 +721,88 @@ export function alertToPeriodDelta(
     delta: diff,
     deltaPct,
   });
+}
+
+export interface AlertAcknowledgeOptimisticEntry {
+  item: AnalyticsAlertView | null;
+  index: number;
+}
+
+export function isUnacknowledgedOnlyAlertQueryKey(queryKey: readonly unknown[]): boolean {
+  return queryKey.some(
+    (part) =>
+      typeof part === 'object' &&
+      part !== null &&
+      (('unacknowledgedOnly' in part &&
+        (part as { unacknowledgedOnly?: boolean }).unacknowledgedOnly === true) ||
+        ('input' in part &&
+          typeof (part as { input?: { unacknowledgedOnly?: boolean } }).input === 'object' &&
+          (part as { input?: { unacknowledgedOnly?: boolean } }).input?.unacknowledgedOnly === true)),
+  );
+}
+
+export function applyOptimisticAlertAcknowledge(
+  cache: AnalyticsAlertListView | undefined,
+  alertId: string,
+  nowIso: string,
+  options: { isUnackOnly: boolean; knownUnacknowledged: boolean },
+): { next: AnalyticsAlertListView; rollback: AlertAcknowledgeOptimisticEntry } | null {
+  if (!cache) return null;
+  const index = cache.items.findIndex((item) => item.id === alertId);
+  const target = index >= 0 ? cache.items[index] : undefined;
+  if (target && target.acknowledgedAt !== null) return null;
+  if (!target && (!options.knownUnacknowledged || cache.unacknowledgedCount === 0)) return null;
+
+  const nextItems = !target
+    ? cache.items
+    : options.isUnackOnly
+      ? cache.items.filter((item) => item.id !== alertId)
+      : cache.items.map((item) =>
+          item.id === alertId ? { ...item, acknowledgedAt: nowIso, updatedAt: nowIso } : item,
+        );
+
+  return {
+    next: {
+      items: nextItems,
+      unacknowledgedCount: Math.max(0, cache.unacknowledgedCount - 1),
+    },
+    rollback: {
+      item: target ?? null,
+      index,
+    },
+  };
+}
+
+export function revertOptimisticAlertAcknowledge(
+  current: AnalyticsAlertListView | undefined,
+  alertId: string,
+  optimisticAt: string,
+  entry: AlertAcknowledgeOptimisticEntry,
+): AnalyticsAlertListView | undefined {
+  if (!current) return current;
+  if (!entry.item) {
+    return {
+      ...current,
+      unacknowledgedCount: current.unacknowledgedCount + 1,
+    };
+  }
+  const existingIdx = current.items.findIndex((item) => item.id === alertId);
+  if (existingIdx >= 0) {
+    const existing = current.items[existingIdx];
+    if (existing?.acknowledgedAt !== optimisticAt) {
+      return current;
+    }
+    return {
+      items: current.items.map((item) => (item.id === alertId ? entry.item! : item)),
+      unacknowledgedCount: current.unacknowledgedCount + 1,
+    };
+  }
+  const nextItems = [...current.items];
+  nextItems.splice(Math.min(entry.index, nextItems.length), 0, entry.item);
+  return {
+    items: nextItems,
+    unacknowledgedCount: current.unacknowledgedCount + 1,
+  };
 }
 
 export function deltaToneForMetric(delta: PeriodDelta, metricKey?: string): DeltaTone {

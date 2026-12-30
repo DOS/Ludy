@@ -49,6 +49,7 @@ import { Empty, ErrorText, PageCanvas, PageHeader } from '../components/ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import {
   ANALYTICS_WINDOW_OPTIONS,
+  applyOptimisticAlertAcknowledge,
   buildAnalyticsUrlSearch,
   comparisonValueForMetricCurrency,
   computePeriodDelta,
@@ -58,14 +59,17 @@ import {
   isImmediatelyPreviousMonth,
   isLastDayOfMonth,
   isMonetaryMetricKey,
+  isUnacknowledgedOnlyAlertQueryKey,
   periodDeltaFromKpiDelta,
   previousPeriodRange,
   rangeForWindow,
   readAnalyticsUrlState,
   resolveViewerTimeZone,
+  revertOptimisticAlertAcknowledge,
   shouldSyncAnalyticsUrl,
   todayInTimeZone,
   validateCustomDateRange,
+  type AlertAcknowledgeOptimisticEntry,
   type AnalyticsChartKind,
   type AnalyticsRangePreset,
   type AnalyticsTab,
@@ -180,17 +184,21 @@ export function AnalyticsOverviewPanel({
   const todayIso = todayInTimeZone(effectiveTimeZone);
 
   // Prefer live backend comparison payloads (#13848) when present, honoring backend deltaPct withholding.
+  // Backend withholds on range.from > today (not comparison.finance.from, which is always the 1st of the month).
   // Fall back to previousData-based comparisons for callers/tests without comparison metadata.
+  const isFutureRange = data.from > todayIso;
   const cashDelta =
     comparison && data.finance.available && comparison.finance.available
       ? periodDeltaFromKpiDelta(comparison.finance.cash, {
-          withheld: comparison.finance.from > todayIso,
+          withheld: isFutureRange,
         })
       : null;
 
   const currentMonth = data.to.slice(0, 7);
   const previousMonth = comparison?.finance.previousFrom.slice(0, 7) ?? previousData?.to.slice(0, 7);
-  const isFinanceRevenuePeriodFuture = comparison ? comparison.finance.from > todayIso : false;
+  const isFinanceRevenuePeriodFuture = comparison
+    ? isFutureRange || comparison.finance.from > todayIso
+    : false;
   const isFinanceRevenuePeriodPartial = comparison
     ? !isFinanceRevenuePeriodFuture &&
       (comparison.finance.snapshotTo < comparison.finance.to || todayIso < comparison.finance.to)
@@ -1009,6 +1017,9 @@ export function AnalyticsPage() {
   const [chartKind, setChartKind] = useState<AnalyticsChartKind>('line');
   const [alertFilter, setAlertFilter] = useState<AnalyticsAlertFilter>('all');
   const [acknowledgingAlertIds, setAcknowledgingAlertIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [acknowledgeErrorsById, setAcknowledgeErrorsById] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
   const [createdName, setCreatedName] = useState<string | null>(null);
   const [importResult, setImportResult] = useState<AnalyticsMetricImportCsvResult | null>(null);
 
@@ -1151,6 +1162,12 @@ export function AnalyticsPage() {
         next.add(variables.alertId);
         return next;
       });
+      setAcknowledgeErrorsById((prev) => {
+        if (!prev.has(variables.alertId)) return prev;
+        const next = new Map(prev);
+        next.delete(variables.alertId);
+        return next;
+      });
       const alertListKey = orpc.analytics.alert.list.key();
       await queryClient.cancelQueries({ queryKey: alertListKey });
       const previousQueries = queryClient.getQueriesData<AnalyticsAlertListView>({
@@ -1164,48 +1181,30 @@ export function AnalyticsPage() {
       );
       const restoredByKey: Array<{
         queryKey: readonly unknown[];
-        item: AnalyticsAlertListView['items'][number] | null;
-        index: number;
+        rollback: AlertAcknowledgeOptimisticEntry;
         writtenAt: number | undefined;
       }> = [];
       for (const [queryKey, old] of previousQueries) {
-        if (!old) continue;
-        const index = old.items.findIndex((item) => item.id === variables.alertId);
-        const target = index >= 0 ? old.items[index] : undefined;
-        if (target && target.acknowledgedAt !== null) continue;
-        if (!target && (!knownUnacknowledged || old.unacknowledgedCount === 0)) continue;
-        const isUnackOnly = queryKey.some(
-          (part) =>
-            typeof part === 'object' &&
-            part !== null &&
-            (('unacknowledgedOnly' in part &&
-              (part as { unacknowledgedOnly?: boolean }).unacknowledgedOnly === true) ||
-              ('input' in part &&
-                typeof (part as { input?: { unacknowledgedOnly?: boolean } }).input === 'object' &&
-                (part as { input?: { unacknowledgedOnly?: boolean } }).input?.unacknowledgedOnly === true)),
-        );
-        queryClient.setQueryData<AnalyticsAlertListView>(queryKey, {
-          items: !target
-            ? old.items
-            : isUnackOnly
-              ? old.items.filter((item) => item.id !== variables.alertId)
-              : old.items.map((item) =>
-                  item.id === variables.alertId
-                    ? { ...item, acknowledgedAt: nowIso, updatedAt: nowIso }
-                    : item,
-                ),
-          unacknowledgedCount: Math.max(0, old.unacknowledgedCount - 1),
+        const applied = applyOptimisticAlertAcknowledge(old, variables.alertId, nowIso, {
+          isUnackOnly: isUnacknowledgedOnlyAlertQueryKey(queryKey),
+          knownUnacknowledged,
         });
+        if (!applied) continue;
+        queryClient.setQueryData<AnalyticsAlertListView>(queryKey, applied.next);
         restoredByKey.push({
           queryKey,
-          item: target ?? null,
-          index,
+          rollback: applied.rollback,
           writtenAt: queryClient.getQueryState(queryKey)?.dataUpdatedAt,
         });
       }
       return { restoredByKey, optimisticAt: nowIso };
     },
-    onError: (_err, variables, context) => {
+    onError: (err, variables, context) => {
+      setAcknowledgeErrorsById((prev) => {
+        const next = new Map(prev);
+        next.set(variables.alertId, errorMessage(err));
+        return next;
+      });
       for (const entry of context?.restoredByKey ?? []) {
         // Skip rollback if a newer refetch or write already superseded our optimistic snapshot.
         if (
@@ -1214,34 +1213,36 @@ export function AnalyticsPage() {
         ) {
           continue;
         }
-        queryClient.setQueryData<AnalyticsAlertListView>(entry.queryKey, (current) => {
-          if (!current) return current;
-          if (!entry.item) {
-            return {
-              ...current,
-              unacknowledgedCount: current.unacknowledgedCount + 1,
-            };
-          }
-          const existingIdx = current.items.findIndex((item) => item.id === variables.alertId);
-          if (existingIdx >= 0) {
-            const existing = current.items[existingIdx];
-            if (existing?.acknowledgedAt !== context?.optimisticAt) {
-              return current;
-            }
-            return {
-              items: current.items.map((item) =>
-                item.id === variables.alertId ? entry.item! : item,
-              ),
-              unacknowledgedCount: current.unacknowledgedCount + 1,
-            };
-          }
-          const nextItems = [...current.items];
-          nextItems.splice(Math.min(entry.index, nextItems.length), 0, entry.item);
-          return {
-            items: nextItems,
-            unacknowledgedCount: current.unacknowledgedCount + 1,
-          };
-        });
+        queryClient.setQueryData<AnalyticsAlertListView>(entry.queryKey, (current) =>
+          revertOptimisticAlertAcknowledge(
+            current,
+            variables.alertId,
+            context?.optimisticAt ?? '',
+            entry.rollback,
+          ),
+        );
+      }
+    },
+    onSuccess: (updated) => {
+      // Patch cached overview.series unacknowledged count in place to avoid triggering expensive cross-app KPI refetches.
+      const listQueries = queryClient.getQueriesData<AnalyticsAlertListView>({
+        queryKey: orpc.analytics.alert.list.key(),
+      });
+      const cachedCount = listQueries.find(([, data]) => data !== undefined)?.[1]?.unacknowledgedCount;
+      if (cachedCount !== undefined && updated.acknowledgedAt !== null) {
+        queryClient.setQueriesData<AnalyticsOverviewSeriesView>(
+          { queryKey: orpc.analytics.overview.series.key() },
+          (old) =>
+            old
+              ? {
+                  ...old,
+                  alerts: {
+                    ...old.alerts,
+                    unacknowledgedCount: cachedCount,
+                  },
+                }
+              : old,
+        );
       }
     },
     onSettled: (_data, _err, variables) => {
@@ -1252,7 +1253,6 @@ export function AnalyticsPage() {
         return next;
       });
       void queryClient.invalidateQueries({ queryKey: orpc.analytics.alert.list.key() });
-      void queryClient.invalidateQueries({ queryKey: orpc.analytics.overview.series.key() });
     },
   });
 
@@ -1356,8 +1356,8 @@ export function AnalyticsPage() {
                   isPending={alertsQuery.isPending}
                   error={alertsQuery.isError ? errorMessage(alertsQuery.error) : null}
                   acknowledgeError={
-                    acknowledgeAlertMutation.isError
-                      ? errorMessage(acknowledgeAlertMutation.error)
+                    acknowledgeErrorsById.size > 0
+                      ? [...acknowledgeErrorsById.values()].join(' · ')
                       : null
                   }
                   onRetry={() => void alertsQuery.refetch()}
