@@ -1183,7 +1183,12 @@ export function VyWorkspacePage() {
     (!orgId && me.isPending) ||
     (Boolean(orgId) && vyActivityQuery.data === undefined && (todayQuery.isPending || tasksQuery.isPending));
 
-  const railError = false;
+  const railError =
+    Boolean(orgId) &&
+    vyActivityQuery.data === undefined &&
+    vyActivityQuery.isError &&
+    todayQuery.isError &&
+    tasksQuery.isError;
 
   const outputsPending = (!orgId && me.isPending) || (Boolean(orgId) && vyOutputsQuery.isPending);
 
