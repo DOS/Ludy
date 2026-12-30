@@ -138,6 +138,7 @@ export interface MailWorkspaceProps {
   isPinned?: boolean | undefined;
   onTogglePin?: (() => void) | undefined;
   onComposerFieldChange?: ((draft: MailComposerDraft) => void) | undefined;
+  currentUserId?: string | null | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
   onDiscardDraft?: ((messageId: string) => void) | undefined;
@@ -333,6 +334,7 @@ export function MailWorkspace({
   isPinned = false,
   onTogglePin,
   onComposerFieldChange,
+  currentUserId,
   onResendAmbiguous,
   onEditDraft,
   onDiscardDraft,
@@ -1146,6 +1148,8 @@ export function MailWorkspace({
           onSendEmail={handleSend}
           onSaveDraft={onSaveDraft}
           onDraftChange={onComposerFieldChange}
+          shareable={activeMailbox?.scope === 'shared' && canSend}
+          currentUserId={currentUserId}
           onReloadDraft={onReloadDraft}
           onOverwriteDraft={onOverwriteDraft}
           onAttachFiles={onAttachFiles}

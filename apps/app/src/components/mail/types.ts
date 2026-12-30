@@ -190,6 +190,8 @@ export interface MailComposerDraft {
   draftVersion: number;
   draftContentHash: string;
   visibility: MailDraftVisibility;
+  /** Who wrote a saved draft. Undefined for one started here, null for one synced from the provider. */
+  authorUserId?: string | null | undefined;
   tainted?: boolean | undefined;
   cautionNote?: string | null | undefined;
   resetNonce?: number | undefined;

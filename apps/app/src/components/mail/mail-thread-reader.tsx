@@ -115,6 +115,8 @@ export interface MailThreadReaderProps {
   onSendEmail?: ((payload: MailComposerSendPayload) => void) | undefined;
   onSaveDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onDraftChange?: ((draft: MailComposerDraft) => void) | undefined;
+  shareable?: boolean | undefined;
+  currentUserId?: string | null | undefined;
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
@@ -181,6 +183,8 @@ export function MailThreadReader({
   onSendEmail,
   onSaveDraft,
   onDraftChange,
+  shareable,
+  currentUserId,
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
@@ -1024,6 +1028,8 @@ export function MailThreadReader({
               sending={composerSending}
               saving={composerSaving}
               readOnly={!canSend}
+              shareable={shareable}
+              currentUserId={currentUserId}
               attachmentSlot={attachmentSlot}
               labels={composerLabels}
               onSend={onSendEmail}

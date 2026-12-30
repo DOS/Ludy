@@ -398,6 +398,7 @@ export function mapServerDraftToComposer(
     draftVersion: msg.draftVersion,
     draftContentHash: msg.draftContentHash ?? '',
     visibility: msg.draftVisibility,
+    authorUserId: msg.draftAuthorUserId,
     tainted: msg.tainted,
     resetNonce,
   };

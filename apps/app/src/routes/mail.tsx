@@ -1460,7 +1460,6 @@ export function MailPage() {
             threadId: current.threadId ?? saved.threadId,
             draftVersion: currentIsNewer ? current.draftVersion : saved.draftVersion,
             draftContentHash: currentIsNewer ? current.draftContentHash : saved.draftContentHash,
-            visibility: currentIsNewer ? current.visibility : saved.draftVisibility,
             attachments: mergeSavedAttachments(current.attachments, effectiveDraft.attachments, removedKeys),
           };
         }
@@ -1471,7 +1470,6 @@ export function MailPage() {
             threadId: saved.threadId,
             draftVersion: saved.draftVersion,
             draftContentHash: saved.draftContentHash,
-            visibility: saved.draftVisibility,
           };
         }
         return saved;
@@ -1531,7 +1529,6 @@ export function MailPage() {
               threadId: current.threadId ?? res.threadId,
               draftVersion: currentIsNewer ? current.draftVersion : res.draftVersion,
               draftContentHash: currentIsNewer ? current.draftContentHash : res.draftContentHash,
-              visibility: currentIsNewer ? current.visibility : res.draftVisibility,
               attachments: mergeSavedAttachments(current.attachments, savedAtts, removedKeys),
             };
             latestDraftRef.current = next;
@@ -1558,7 +1555,6 @@ export function MailPage() {
           threadId: current.threadId ?? res.threadId,
           draftVersion: currentIsNewer ? current.draftVersion : res.draftVersion,
           draftContentHash: currentIsNewer ? current.draftContentHash : res.draftContentHash,
-          visibility: currentIsNewer ? current.visibility : res.draftVisibility,
         };
         latestDraftRef.current = next;
         return next;
@@ -1788,7 +1784,6 @@ export function MailPage() {
                   threadId: parked.draft.threadId ?? saved.threadId,
                   draftVersion: saved.draftVersion,
                   draftContentHash: saved.draftContentHash,
-                  visibility: saved.draftVisibility,
                   attachments: mergeSavedAttachments(parked.draft.attachments, savedAttachments, removedKeys),
                 },
               });
@@ -1808,7 +1803,6 @@ export function MailPage() {
                   threadId: current.threadId ?? saved.threadId,
                   draftVersion: saved.draftVersion,
                   draftContentHash: saved.draftContentHash,
-                  visibility: saved.draftVisibility,
                   attachments: mergeSavedAttachments(current.attachments, savedAttachments, removedKeys),
                 };
                 latestDraftRef.current = next;
@@ -3589,6 +3583,7 @@ export function MailPage() {
           signatures={signatures}
           contactSuggestions={contactSuggestions}
           composerDraft={composerDraft}
+          currentUserId={currentUserId}
           restoredDraftNonce={restoredDraftNonce}
           composerConflict={composerConflict}
           composerSending={sendMessageMutation.isPending}
