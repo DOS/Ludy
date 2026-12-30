@@ -13,6 +13,7 @@ import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelManifest, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import {
   financeCommands,
   financeManifest,
@@ -20,6 +21,7 @@ import {
   type CashflowTaxTrendResult,
   type CloseSummaryDraftResult,
   type VarianceMemoResult,
+  type VatReport,
 } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -405,5 +407,285 @@ suite('Close Intelligence DB integration (Wave 39-3, #13831)', () => {
     expect(citItem?.glOrCurrentAmount).toBe('16000000');
     expect(citItem?.deltaAmount).toBe('0');
     expect(citItem?.materiality).toBe('aligned');
+  });
+
+  it('matches loadVatReport for non-deductible purchases, latest mark, voided purchase, revised entry, and filed carry-forward (#13909)', async () => {
+    const org = await makeOrg('vat-trends-parity');
+    const partyId = randomUUID();
+    await adminQuery(
+      `INSERT INTO ludy_kernel.party (org_id, id, name, tax_code) VALUES ($1::uuid, $2::uuid, 'NCC Parity', '0109998887')`,
+      [org.orgId, partyId],
+    );
+
+    const insertPurchase = async (opts: {
+      date: string;
+      entryDate?: string;
+      series: string;
+      number: string;
+      subtotal: string;
+      vat: string;
+      paymentMethod: string | null;
+      marks?: ReadonlyArray<{ outcome: 'paid_by_bank' | 'not_deductible' | 'cleared'; atOffsetSec: number }>;
+      voided?: boolean;
+    }) => {
+      if (!adminPool) throw new Error('adminPool not initialized');
+      const docId = randomUUID();
+      const entryId = randomUUID();
+      const entryDate = opts.entryDate ?? opts.date;
+      const total = money(opts.subtotal).plus(money(opts.vat)).toFixed();
+      const client = await adminPool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO ludy_finance.purchase_document
+             (org_id, id, legal_entity_id, direction, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, payment_method)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 'purchase', $4::uuid, $5, $6, $7::date, 'VND', $8::numeric, $9::numeric, $10::numeric, $11)`,
+          [org.orgId, docId, org.entity, partyId, opts.series, opts.number, opts.date, opts.subtotal, opts.vat, total, opts.paymentMethod],
+        );
+        await client.query(
+          `INSERT INTO ludy_finance.journal_entry
+             (org_id, id, legal_entity_id, source_type, source_id, source_revision, entry_date, description)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, 'finance.purchase_document', $4::uuid, 1, $5::date, $6)`,
+          [org.orgId, entryId, org.entity, docId, entryDate, `Purchase ${opts.number}`],
+        );
+        await client.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           VALUES
+             ($1::uuid, $2::uuid, 1, '6422', $3::numeric, 0, $4::uuid),
+             ($1::uuid, $2::uuid, 2, '1331', $5::numeric, 0, $4::uuid),
+             ($1::uuid, $2::uuid, 3, '331', 0, $6::numeric, $4::uuid)`,
+          [org.orgId, entryId, opts.subtotal, org.entity, opts.vat, total],
+        );
+        if (opts.voided) {
+          const revId = randomUUID();
+          await client.query(
+            `INSERT INTO ludy_finance.journal_entry
+               (org_id, id, legal_entity_id, source_type, source_id, reverses_entry_id, entry_date, description)
+             VALUES ($1::uuid, $2::uuid, $3::uuid, 'finance.reversal', $4::uuid, $4::uuid, $5::date, 'Void test purchase')`,
+            [org.orgId, revId, org.entity, entryId, entryDate],
+          );
+          await client.query(
+            `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+             VALUES
+               ($1::uuid, $2::uuid, 1, '6422', 0, $3::numeric, $4::uuid),
+               ($1::uuid, $2::uuid, 2, '1331', 0, $5::numeric, $4::uuid),
+               ($1::uuid, $2::uuid, 3, '331', $6::numeric, 0, $4::uuid)`,
+            [org.orgId, revId, opts.subtotal, org.entity, opts.vat, total],
+          );
+          await client.query(
+            `INSERT INTO ludy_finance.purchase_document_void
+               (org_id, document_id, created_at, voided_by, reversal_entry_id, reason, legal_entity_id)
+             VALUES ($1::uuid, $2::uuid, $3::date, $4::uuid, $5::uuid, 'voided purchase parity check', $6::uuid)`,
+            [org.orgId, docId, entryDate, org.owner, revId, org.entity],
+          );
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+      for (const mark of opts.marks ?? []) {
+        await adminQuery(
+          `INSERT INTO ludy_finance.input_vat_check
+             (org_id, id, document_id, outcome, marked_by, created_at)
+           VALUES ($1::uuid, $2::uuid, $3::uuid, $4, $5::uuid, '2026-04-20T00:00:00Z'::timestamptz + ($6 || ' seconds')::interval)`,
+          [org.orgId, randomUUID(), docId, mark.outcome, org.owner, String(mark.atOffsetSec)],
+        );
+      }
+    };
+
+    // 1. Non-deductible cash purchase in 2026-04 (>= 5M): VAT = 1,000,000 -> NOT deductible.
+    await insertPurchase({
+      date: '2026-04-10',
+      series: '1C26T',
+      number: '0000101',
+      subtotal: '10000000',
+      vat: '1000000',
+      paymentMethod: 'TM',
+      marks: [{ outcome: 'not_deductible', atOffsetSec: 1 }],
+    });
+    // 2. Marked not_deductible then overridden by paid_by_bank in 2026-04: VAT = 800,000 -> deductible.
+    await insertPurchase({
+      date: '2026-04-12',
+      series: '1C26T',
+      number: '0000102',
+      subtotal: '8000000',
+      vat: '800000',
+      paymentMethod: 'TM',
+      marks: [
+        { outcome: 'not_deductible', atOffsetSec: 1 },
+        { outcome: 'paid_by_bank', atOffsetSec: 10 },
+      ],
+    });
+    // 3. Voided cash purchase in 2026-04 marked not_deductible: VAT = 600,000 -> excluded.
+    await insertPurchase({
+      date: '2026-04-14',
+      series: '1C26T',
+      number: '0000103',
+      subtotal: '6000000',
+      vat: '600000',
+      paymentMethod: 'TM',
+      voided: true,
+      marks: [{ outcome: 'not_deductible', atOffsetSec: 1 }],
+    });
+    // 3b. Stale same_day_total mark (void repro): two 3M cash invoices on 2026-04-20; A marked not_deductible,
+    // B later voided. Neither loadVatReport nor trends may treat A's stale mark as non-deductible.
+    await insertPurchase({
+      date: '2026-04-20',
+      series: '1C26T',
+      number: '0000104',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+      marks: [{ outcome: 'not_deductible', atOffsetSec: 1 }],
+    });
+    await insertPurchase({
+      date: '2026-04-20',
+      series: '1C26T',
+      number: '0000105',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+      voided: true,
+    });
+    // 3c. Stale same_day_total mark (month-split repro): two 3M cash invoices with invoice_date 2026-05-10,
+    // A posted in 2026-05 (marked not_deductible) and B posted in 2026-06. In 2026-05 alone A is < 5M.
+    await insertPurchase({
+      date: '2026-05-10',
+      entryDate: '2026-05-10',
+      series: '1C26T',
+      number: '0000106',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+      marks: [{ outcome: 'not_deductible', atOffsetSec: 1 }],
+    });
+    await insertPurchase({
+      date: '2026-05-10',
+      entryDate: '2026-06-02',
+      series: '1C26T',
+      number: '0000107',
+      subtotal: '2727273',
+      vat: '272727',
+      paymentMethod: 'TM',
+    });
+    // 4. Sales in 2026-04 generating output VAT = 5,000,000, and in 2026-06 generating output VAT = 1,000,000.
+    await postEntry(org, '2026-04-15', 'April sales VAT', [
+      { account: '1121', debit: '55000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '50000000' },
+      { account: '33311', debit: '0', credit: '5000000' },
+    ]);
+    await postEntry(org, '2026-06-15', 'June sales VAT', [
+      { account: '1121', debit: '11000000', credit: '0' },
+      { account: '5111', debit: '0', credit: '10000000' },
+      { account: '33311', debit: '0', credit: '1000000' },
+    ]);
+    // 5. Revised journal voucher: rev 1 in 2026-04 (input VAT 2M), superseded by rev 2 in 2026-05 (input VAT 500k).
+    const revisedSourceId = randomUUID();
+    const rev1Id = randomUUID();
+    const rev2Id = randomUUID();
+    if (!adminPool) throw new Error('adminPool not initialized');
+    const c = await adminPool.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, source_revision, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-04-18', 'VAT adj rev 1', 'finance.journal_voucher', $3::uuid, 1, $4::uuid)`,
+        [org.orgId, rev1Id, revisedSourceId, org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '1331', 2000000, 0, $3::uuid),
+           ($1::uuid, $2::uuid, 2, '1121', 0, 2000000, $3::uuid)`,
+        [org.orgId, rev1Id, org.entity],
+      );
+      const rev1ReversalId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-04-19', 'Reverse VAT adj rev 1', 'reversal', $3::uuid, $4::uuid, $5::uuid)`,
+        [org.orgId, rev1ReversalId, randomUUID(), rev1Id, org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '1331', 0, 2000000, $3::uuid),
+           ($1::uuid, $2::uuid, 2, '1121', 2000000, 0, $3::uuid)`,
+        [org.orgId, rev1ReversalId, org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry
+           (org_id, id, entry_date, description, source_type, source_id, source_revision, legal_entity_id)
+         VALUES ($1::uuid, $2::uuid, '2026-05-05', 'VAT adj rev 2', 'finance.journal_voucher', $3::uuid, 2, $4::uuid)`,
+        [org.orgId, rev2Id, revisedSourceId, org.entity],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES
+           ($1::uuid, $2::uuid, 1, '1331', 500000, 0, $3::uuid),
+           ($1::uuid, $2::uuid, 2, '1121', 0, 500000, $3::uuid)`,
+        [org.orgId, rev2Id, org.entity],
+      );
+      await c.query('COMMIT');
+    } catch (err) {
+      await c.query('ROLLBACK');
+      throw err;
+    } finally {
+      c.release();
+    }
+    // 6. Filed VAT carry-forward from 2026-03: 1,500,000 seeding 2026-04 opening credit.
+    await adminQuery(
+      `INSERT INTO ludy_finance.vat_return_filed
+         (org_id, id, legal_entity_id, period, status, source, carried_in_amount, deductible_amount, carried_out_amount, marked_by)
+       VALUES ($1::uuid, $2::uuid, $3::uuid, '2026-03', 'filed', 'entered', 0, 0, 1500000, $4::uuid)`,
+      [org.orgId, randomUUID(), org.entity, org.owner],
+    );
+
+    const [reportApr, reportMay, trends] = await Promise.all([
+      rt.query<VatReport>(
+        'finance.vat.period',
+        { period: '2026-04', legalEntityId: org.entity },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+      rt.query<VatReport>(
+        'finance.vat.period',
+        { period: '2026-05', legalEntityId: org.entity },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+      rt.query<CashflowTaxTrendResult>(
+        'finance.close_intelligence.cashflow_tax_trends',
+        { period: '2026-06', lookbackMonths: 3, legalEntityId: org.entity },
+        { actor: asUser(org.owner), orgId: org.orgId },
+      ),
+    ]);
+
+    expect(reportApr.paymentChecks.notDeductibleVat).toBe('1000000');
+    expect(reportMay.paymentChecks.notDeductibleVat).toBe('0');
+    expect(reportApr.carryForward.amount).toBe('1500000');
+
+    // April: output 5,000,000 - deductible input (1,000,000 + 800,000 + 272,727 - 1,000,000) - carry-forward 1,500,000 = 2,427,273.
+    // (Voided 600,000 and 272,727 excluded; stale mark on 2026-04-20 invoice 272,727 remains deductible;
+    // rev 1 of journal_voucher 2,000,000 excluded because rev 2 moved to 2026-05.)
+    const apr = trends.series.find((s) => s.period === '2026-04');
+    expect(apr?.inputVat).toBe('2072727');
+    expect(apr?.outputVat).toBe('5000000');
+    expect(apr?.vatPayable).toBe('2427273');
+
+    // May: rev 2 input VAT 500,000 + month-split invoice 272,727 (still deductible; sibling posted in 2026-06) -> vatPayable 0.
+    // Check June output VAT doesn't mask stale mark by adding no output VAT in May/June: running credit carries forward.
+    const may = trends.series.find((s) => s.period === '2026-05');
+    expect(may?.inputVat).toBe('772727');
+    expect(may?.vatPayable).toBe('0');
+
+    // June: verify May's stale mark did NOT shrink carried credit. Output 1,000,000 minus June input 272,727
+    // minus carried credit 772,727 = -45,454 -> vatPayable 0 (whereas counting the stale mark would yield 227,273 payable).
+    const jun = trends.series.find((s) => s.period === '2026-06');
+    expect(jun?.inputVat).toBe('272727');
+    expect(jun?.outputVat).toBe('1000000');
+    expect(jun?.vatPayable).toBe('0');
   });
 });

@@ -1211,6 +1211,225 @@ export const vatPeriodQuery = defineQuery({
   },
 });
 
+// Opening credit [22] of `periodText` from the previous filed VAT return alone (#1400, #13909),
+// matching loadVatReport's carryForward without scanning invoices or throwing PERIOD_TOO_LARGE.
+export async function loadVatCarryForward(
+  ctx: QueryContext,
+  periodText: string,
+  legalEntityId: string,
+): Promise<VatCarryForward> {
+  const period = vatPeriod(periodText);
+  const lookedFor = previousVatPeriods(period);
+  const filedMap = await filedReturns(ctx, legalEntityId, lookedFor);
+  const previous = lookedFor.map((p) => filedMap.get(p)).find((r) => r !== undefined) ?? null;
+  return { amount: previous?.carriedOut ?? '0', previous, lookedFor };
+}
+
+interface NotDeductibleCandidateRow {
+  period: string;
+  id: string;
+  party_id: string;
+  invoice_date: string;
+  total: string;
+  vat_amount: string;
+  payment_method: string | null;
+  tax_code: string | null;
+  is_marked: boolean;
+}
+
+// Monthly sum of vat_amount for non-voided purchase documents whose latest journal entry revision
+// falls in `periods`, whose latest input_vat_check mark is 'not_deductible', AND that are still
+// flagged by findPaymentChecks within their posting month (#13909).
+// Fetches only marked documents plus their non-voided, latest-revision purchase siblings in the
+// same entity, invoice date, posting month, and seller key (trimmed tax code or blank-tax-code
+// party_id) so stale marks (voided or month-split same_day_total siblings) match loadVatReport
+// exactly without materializing invoice rows or throwing PERIOD_TOO_LARGE over VAT_PERIOD_LIMIT.
+export async function loadMonthlyNotDeductibleVat(
+  ctx: QueryContext,
+  legalEntityId: string,
+  periods: readonly string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (periods.length === 0) return out;
+  const monthRanges = periods.map((p) => {
+    const parsed = vatPeriod(p);
+    if (parsed.kind !== 'month') throw new Error(`expected monthly VAT period: ${p}`);
+    return parsed;
+  });
+  const periodSet = new Set(monthRanges.map((r) => r.period));
+  const from = monthRanges.reduce((min, r) => (r.from < min ? r.from : min), monthRanges[0]!.from);
+  const to = monthRanges.reduce((max, r) => (r.to > max ? r.to : max), monthRanges[0]!.to);
+
+  const { rows } = await sql<NotDeductibleCandidateRow>`
+    WITH
+      marked_purchases AS MATERIALIZED (
+        SELECT
+          pg_catalog.to_char(j.entry_date, 'YYYY-MM') AS period,
+          d.id,
+          d.org_id,
+          d.legal_entity_id,
+          d.party_id,
+          d.invoice_date,
+          d.total,
+          d.vat_amount,
+          d.payment_method,
+          NULLIF(pg_catalog.btrim(p.tax_code), '') AS tax_code_key,
+          p.tax_code
+        FROM ludy_finance.journal_entry j
+        CROSS JOIN LATERAL (
+          SELECT doc.id, doc.org_id, doc.legal_entity_id, doc.party_id, doc.direction,
+                 doc.invoice_date, doc.total, doc.vat_amount, doc.payment_method
+          FROM ludy_finance.purchase_document doc
+          WHERE doc.org_id = j.org_id AND doc.id = j.source_id
+          LIMIT 1
+        ) d
+        LEFT JOIN LATERAL (
+          SELECT 1 AS voided
+          FROM ludy_finance.purchase_document_void pv
+          WHERE pv.org_id = d.org_id AND pv.document_id = d.id
+          LIMIT 1
+        ) v ON true
+        CROSS JOIN LATERAL (
+          SELECT c.outcome
+          FROM ludy_finance.input_vat_check c
+          WHERE c.org_id = d.org_id AND c.document_id = d.id
+          ORDER BY c.created_at DESC, c.id DESC
+          LIMIT 1
+        ) m
+        LEFT JOIN LATERAL (
+          SELECT party.tax_code
+          FROM ludy_kernel.party party
+          WHERE party.org_id = d.org_id AND party.id = d.party_id
+          LIMIT 1
+        ) p ON true
+        WHERE j.org_id = ${ctx.orgId}::uuid
+          AND j.legal_entity_id = ${legalEntityId}::uuid
+          AND j.source_type = 'finance.purchase_document'
+          AND j.entry_date >= ${from}::date
+          AND j.entry_date <= ${to}::date
+          AND d.legal_entity_id = ${legalEntityId}::uuid
+          AND d.direction = 'purchase'
+          AND j.source_revision = (
+            SELECT later.source_revision
+            FROM ludy_finance.journal_entry later
+            WHERE later.org_id = j.org_id
+              AND later.source_type = j.source_type
+              AND later.source_id = j.source_id
+            ORDER BY later.source_revision DESC
+            LIMIT 1
+          )
+          AND v.voided IS NULL
+          AND m.outcome = 'not_deductible'
+      ),
+      marked_groups AS MATERIALIZED (
+        SELECT DISTINCT org_id, legal_entity_id, period, invoice_date, tax_code_key,
+          CASE WHEN tax_code_key IS NULL THEN party_id ELSE NULL::uuid END AS party_key
+        FROM marked_purchases
+      ),
+      siblings AS MATERIALIZED (
+        SELECT DISTINCT
+          pg_catalog.to_char(sj.entry_date, 'YYYY-MM') AS period,
+          sd.id,
+          sd.party_id,
+          sd.invoice_date,
+          sd.total,
+          sd.vat_amount,
+          sd.payment_method,
+          sp.tax_code
+        FROM marked_groups mg
+        JOIN ludy_finance.purchase_document sd
+          ON sd.org_id = mg.org_id
+         AND sd.legal_entity_id = mg.legal_entity_id
+         AND sd.direction = 'purchase'
+         AND sd.invoice_date = mg.invoice_date
+        LEFT JOIN LATERAL (
+          SELECT party.tax_code
+          FROM ludy_kernel.party party
+          WHERE party.org_id = sd.org_id AND party.id = sd.party_id
+          LIMIT 1
+        ) sp ON true
+        CROSS JOIN LATERAL (
+          SELECT je.entry_date
+          FROM ludy_finance.journal_entry je
+          WHERE je.org_id = sd.org_id
+            AND je.source_type = 'finance.purchase_document'
+            AND je.source_id = sd.id
+          ORDER BY je.source_revision DESC
+          LIMIT 1
+        ) sj
+        LEFT JOIN LATERAL (
+          SELECT 1 AS voided
+          FROM ludy_finance.purchase_document_void pv
+          WHERE pv.org_id = sd.org_id AND pv.document_id = sd.id
+          LIMIT 1
+        ) sv ON true
+        WHERE sv.voided IS NULL
+          AND pg_catalog.to_char(sj.entry_date, 'YYYY-MM') = mg.period
+          AND (
+            (mg.tax_code_key IS NOT NULL AND NULLIF(pg_catalog.btrim(sp.tax_code), '') = mg.tax_code_key)
+            OR (mg.tax_code_key IS NULL AND NULLIF(pg_catalog.btrim(sp.tax_code), '') IS NULL AND sd.party_id = mg.party_key)
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM marked_purchases mp WHERE mp.id = sd.id AND mp.period = mg.period
+          )
+      )
+    SELECT
+      period,
+      id,
+      party_id,
+      invoice_date::text AS invoice_date,
+      total::text AS total,
+      vat_amount::text AS vat_amount,
+      payment_method,
+      tax_code,
+      TRUE AS is_marked
+    FROM marked_purchases
+    UNION ALL
+    SELECT
+      period,
+      id,
+      party_id,
+      invoice_date::text AS invoice_date,
+      total::text AS total,
+      vat_amount::text AS vat_amount,
+      payment_method,
+      tax_code,
+      FALSE AS is_marked
+    FROM siblings
+  `.execute(ctx.trx);
+
+  const byPeriod = new Map<string, NotDeductibleCandidateRow[]>();
+  for (const row of rows) {
+    if (!periodSet.has(row.period)) continue;
+    const list = byPeriod.get(row.period) ?? [];
+    list.push(row);
+    byPeriod.set(row.period, list);
+  }
+
+  for (const [period, group] of byPeriod) {
+    const flagged = findPaymentChecks(
+      group.map((r) => ({
+        id: r.id,
+        issueDate: r.invoice_date,
+        total: r.total,
+        paymentMethod: r.payment_method,
+        sellerTaxCode: r.tax_code,
+        partyId: r.party_id,
+      })),
+    );
+    let sum = money(0);
+    for (const r of group) {
+      if (r.is_marked && flagged.has(r.id)) {
+        sum = sum.plus(money(r.vat_amount));
+      }
+    }
+    if (!sum.isZero()) {
+      out.set(period, sum.toFixed());
+    }
+  }
+  return out;
+}
+
 // Lightweight SQL VAT totals for finance.vat.ledger_tie (#8358): computes the exact same input and output working VAT
 // totals as loadVatReport (excluding voided invoices, using latest journal entry revision for purchases, and excluding
 // supplementary late sales recorded after the period was filed or locked) without loading lines, tax tables, parties,
