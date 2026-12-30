@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (28 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14046, #14047, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (29 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -146,6 +146,49 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
             envelopeId: '{{trigger.envelope.id}}',
             description: 'Tạm ứng / đặt cọc theo hợp đồng eSign {{trigger.envelope.id}}',
           },
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'esign_post_seal_handoff_task',
+    titleVi: 'Hoàn tất ký eSign (không cọc) -> Tạo việc bàn giao & nhắc nội bộ',
+    titleEn: 'eSign completed (non-deposit) -> Post-seal handoff task & notice',
+    descriptionVi:
+      'Khi hồ sơ eSign không mật và không gắn đặt cọc (NDA, MSA, hợp đồng dịch vụ, biên bản nghiệm thu) hoàn tất niêm phong, tự động tạo đầu việc bàn giao nội bộ (R1) và gửi thông báo chỉ kèm liên kết. Loại trừ nghiêm ngặt hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư; không gọi AI, không tự gửi và không tạo giao dịch tiền.',
+    descriptionEn:
+      'When a non-confidential, non-deposit eSign envelope (NDA, MSA, service agreement, acceptance memo) completes sealing, automatically create an R1 post-seal handoff task and send a link-only notice. Strictly excludes HR contracts, meeting minutes, and private retained envelopes; zero AI calls, zero outbound sends, and zero money movement.',
+    category: 'sales_contracts',
+    triggerType: 'event',
+    triggerEvent: 'sign.envelope.completed',
+    triggerConfig: {},
+    conditions: {
+      combinator: 'and',
+      rules: [
+        { kind: 'rule', field: 'envelope.hasDeposit', op: 'eq', value: false },
+        { kind: 'rule', field: 'envelope.confidential', op: 'eq', value: false },
+      ],
+    },
+    requiredModules: ['sign'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_post_seal_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Bàn giao sau khi ký xong hồ sơ eSign ({{trigger.envelope.sourceKind}})',
+          description:
+            'Hồ sơ eSign {{trigger.envelope.id}} (nguồn: {{trigger.envelope.sourceKind}}) đã hoàn tất niêm phong. Vui lòng mở Ludy eSign để kiểm tra bản niêm phong và thực hiện bước bàn giao tiếp theo. Không gọi AI, không tự động gửi email hay tin nhắn và không phát sinh giao dịch tiền.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
         },
       },
     ],
