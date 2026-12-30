@@ -187,11 +187,46 @@ function PayrollVarianceBadges({ pack }: { pack: HrVyOpsPayrollVarianceReviewPac
                 </Badge>
               ))
             : null}
-          {pack.reasonCounts.slice(0, 6).map((item) => (
-            <Badge key={item.reason} variant="outline" className="tabular-nums">
-              {t(`payrollVariance.reasons.${item.reason}`)}: {String(item.count)}
+          {pack.hasBaseline && pack.departments.length > 6 ? (
+            <Badge variant="outline" className="tabular-nums">
+              +{String(pack.departments.length - 6)}
+            </Badge>
+          ) : null}
+          {[...pack.reasonCounts]
+            .sort((a, b) => {
+              const rank = (r: string) =>
+                r === 'refused_line' ? 0 : r === 'net_jump_over_20pct' ? 1 : 2;
+              return rank(a.reason) - rank(b.reason);
+            })
+            .map((item) => (
+              <Badge
+                key={item.reason}
+                variant={
+                  item.reason === 'refused_line'
+                    ? 'destructive'
+                    : item.reason === 'net_jump_over_20pct'
+                      ? 'warning'
+                      : 'outline'
+                }
+                className="tabular-nums"
+              >
+                {t(`payrollVariance.reasons.${item.reason}`)}: {String(item.count)}
+              </Badge>
+            ))}
+          {pack.movers.slice(0, 12).map((mover) => (
+            <Badge key={mover.alias} variant="outline" className="tabular-nums">
+              {mover.alias}
+              {mover.departmentAlias ? ` (${mover.departmentAlias})` : ''}
+              {mover.reasons.length > 0
+                ? `: ${mover.reasons.map((r) => t(`payrollVariance.reasons.${r}`)).join(', ')}`
+                : ''}
             </Badge>
           ))}
+          {pack.movers.length > 12 ? (
+            <Badge variant="outline" className="tabular-nums">
+              +{String(pack.movers.length - 12)}
+            </Badge>
+          ) : null}
         </>
       )}
     </div>

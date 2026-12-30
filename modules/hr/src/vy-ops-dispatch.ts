@@ -1154,6 +1154,11 @@ function buildPayrollVarianceReviewPack(
   // - Omit all individual salary/amount fields, raw employee UUIDs, department UUIDs, run UUIDs,
   //   employee names, and department names. Emit only D1..Dn / E1..En aliases and closed enums.
   const hasBaseline = core.baselineRun !== null;
+  // A freshly opened draft run with zero pay/adjustment lines would otherwise flag every
+  // baseline employee as a leaver (-100% net delta). Degrade cleanly to empty state.
+  if (core.headcount.current === 0) {
+    return buildEmptyPayrollVarianceReviewPack(month);
+  }
   const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const hasAnyMoneyDelta = (row: PayrollVarianceCoreResult['allRows'][number]): boolean =>
     !money(row.deltaNet).isZero() ||

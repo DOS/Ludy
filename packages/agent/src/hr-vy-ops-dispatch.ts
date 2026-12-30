@@ -79,6 +79,7 @@ const PAYROLL_CLOSE_EXPLICIT_RE =
   /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
 const PAYROLL_VARIANCE_RE =
   /(?:(?:bien dong|so sanh|chenh lech|tang giam)\s+(?:bang\s+)?luong|payroll\s+variance|variance\s+review|mom\s+payroll|month[- ]over[- ]month\s+(?:payroll|variance)|compare\s+payroll)/;
+const RELATIVE_MONTH_RE = /(?:\bthang\s+truoc\b|\bthang\s+nay\b|\blast\s+month\b|\bthis\s+month\b)/;
 const VARIANCE_COMPARISON_CLAUSE_RE =
   /\s*(?:so\s+voi|doi\s+chieu\s+voi|(?<!doi\s)\bvoi|vs\.?|versus|compared\s+(?:to|with)|against)\s+(?:(?:thang\s*)?(?:19|20)\d{2}-(?:0[1-9]|1[0-2])\b|(?:thang\s*)?(?:0?[1-9]|1[0-2])\/(?:19|20)\d{2}\b|thang\s*(?:1[0-2]|0?[1-9])(?!\d)(?:\s*(?:\/|-|nam)\s*(?:19|20)\d{2})?|thang\s+truoc\b|thang\s+nay\b|last\s+month\b|this\s+month\b|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+(?:19|20)\d{2})?)/gi;
 const PROBATION_CONTRACT_RE =
@@ -350,11 +351,18 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
 
   let extractedMonth: string | null;
   if (isVarianceOnly) {
-    // Only use full-text latest month when a target month exists outside the comparison clause,
-    // so "vs last month" still defaults to defaultMonth while "Oct vs Nov" picks Nov.
+    // Only use full-text latest month when a target month exists outside the comparison clause
+    // AND the comparison clause names an explicit month (not a relative month like "last month",
+    // which resolves against today rather than the target month).
     const stripped = extractLatestMonthFromText(monthNormText, monthOrigText, todayIso);
+    const clauses = text.match(VARIANCE_COMPARISON_CLAUSE_RE) ?? [];
+    const hasRelativeComparison = clauses.some((c) => RELATIVE_MONTH_RE.test(c));
     extractedMonth =
-      stripped === null ? null : extractLatestMonthFromText(text, sanitized, todayIso);
+      stripped === null
+        ? null
+        : hasRelativeComparison
+          ? stripped
+          : extractLatestMonthFromText(text, sanitized, todayIso);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso);
   }
