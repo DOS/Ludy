@@ -26,9 +26,12 @@ import {
   isValidCalendarDate,
   metricAggregationMode,
   periodDeltaFromKpiDelta,
+  pickAuthoritativeAlertCount,
   previousPeriodRange,
+  pruneAcknowledgeErrors,
   rangeForWindow,
   readAnalyticsUrlState,
+  resolveNextAlertFocusTarget,
   resolveViewerTimeZone,
   revertOptimisticAlertAcknowledge,
   shouldSyncAnalyticsUrl,
@@ -196,6 +199,14 @@ describe('analytics-ux helpers (#13841)', () => {
         status: 'up',
         isTinyChange: true,
         absPctRounded: '0.1',
+        pct: null,
+      });
+
+      expect(computePeriodDelta('999999.5', '1000000')).toMatchObject({
+        status: 'down',
+        isTinyChange: true,
+        absPctRounded: '0.1',
+        pct: null,
       });
 
       expect(computePeriodDelta('100', null)).toMatchObject({ status: 'unavailable', pct: null });
@@ -242,6 +253,7 @@ describe('analytics-ux helpers (#13841)', () => {
       expect(delta.status).toBe('up');
       expect(delta.diff).toBe('0.1234');
       expect(delta.isTinyChange).toBe(true);
+      expect(delta.pct).toBeNull();
     });
 
     it('maps backend AnalyticsKpiDelta faithfully and honors deltaPct withholding (#13893)', () => {
@@ -269,6 +281,35 @@ describe('analytics-ux helpers (#13841)', () => {
         status: 'up',
         isTinyChange: true,
         absPctRounded: '0.1',
+        pct: null,
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '999999.5',
+          previous: '1000000',
+          delta: '-0.5',
+          deltaPct: '-0.02',
+        }),
+      ).toMatchObject({
+        status: 'down',
+        isTinyChange: true,
+        absPctRounded: '0.1',
+        pct: null,
+      });
+
+      expect(
+        periodDeltaFromKpiDelta({
+          current: '1000000.6',
+          previous: '1000000',
+          delta: '0.6',
+          deltaPct: '0.06',
+        }),
+      ).toMatchObject({
+        status: 'up',
+        isTinyChange: true,
+        absPctRounded: '0.1',
+        pct: null,
       });
 
       expect(
@@ -437,6 +478,93 @@ describe('analytics-ux helpers (#13841)', () => {
         appliedOther!.rollback,
       );
       expect(revertedOther?.unacknowledgedCount).toBe(2);
+    });
+
+    it('resolves next focus target after acknowledging an alert (#13898)', () => {
+      // Prefers the next unacknowledged alert button forward.
+      expect(
+        resolveNextAlertFocusTarget(
+          ['a', 'b', 'c'],
+          'a',
+          new Set(['b', 'c']),
+          new Set(['b', 'c']),
+        ),
+      ).toEqual({ kind: 'button', id: 'b' });
+
+      // Falls back backward to previous unacknowledged button when acknowledging the last alert.
+      expect(
+        resolveNextAlertFocusTarget(
+          ['a', 'b', 'c'],
+          'c',
+          new Set(['a']),
+          new Set(['a', 'b']),
+        ),
+      ).toEqual({ kind: 'button', id: 'a' });
+
+      // Falls back to adjacent card in All view when no unacknowledged buttons remain.
+      expect(
+        resolveNextAlertFocusTarget(
+          ['a', 'b'],
+          'a',
+          new Set(),
+          new Set(['a', 'b']),
+        ),
+      ).toEqual({ kind: 'card', id: 'b' });
+
+      // Falls back to the acknowledged card itself when it is the only card left in All view.
+      expect(
+        resolveNextAlertFocusTarget(
+          ['a'],
+          'a',
+          new Set(),
+          new Set(['a']),
+        ),
+      ).toEqual({ kind: 'card', id: 'a' });
+
+      // Falls back to stable section container when all cards are removed in Unacknowledged view.
+      expect(
+        resolveNextAlertFocusTarget(
+          ['a'],
+          'a',
+          new Set(),
+          new Set(),
+        ),
+      ).toEqual({ kind: 'container' });
+    });
+
+    it('prunes stale acknowledge errors and picks only fresh authoritative alert counts (#13898)', () => {
+      const initialErrors = new Map<string, string>([
+        ['removed', 'Network error'],
+        ['acked-elsewhere', 'Conflict'],
+        ['still-open', 'Server error'],
+        ['in-flight', 'Previous error'],
+      ]);
+      const items = [
+        { id: 'acked-elsewhere', acknowledgedAt: '2026-12-15T02:00:00.000Z' },
+        { id: 'still-open', acknowledgedAt: null },
+      ];
+      const pruned = pruneAcknowledgeErrors(initialErrors, items, new Set(['in-flight']));
+      expect([...pruned.keys()]).toEqual(['still-open', 'in-flight']);
+
+      // Returns same Map reference when nothing is pruned.
+      const unchanged = pruneAcknowledgeErrors(pruned, items, new Set(['in-flight']));
+      expect(unchanged).toBe(pruned);
+
+      const empty = new Map<string, string>();
+      expect(pruneAcknowledgeErrors(empty, items)).toBe(empty);
+
+      // Only fresh server-verified alert list queries drive overview.series count reconciliation.
+      expect(
+        pickAuthoritativeAlertCount([
+          { data: { items: [], unacknowledgedCount: 1 }, isFresh: false },
+          { data: { items: [], unacknowledgedCount: 2 }, isFresh: true },
+        ]),
+      ).toBe(2);
+      expect(
+        pickAuthoritativeAlertCount([
+          { data: { items: [], unacknowledgedCount: 1 }, isFresh: false },
+        ]),
+      ).toBeNull();
     });
   });
 
