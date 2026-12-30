@@ -735,6 +735,52 @@ function flowMonthEndQuarterPeriod(periodYm: string): string {
   return `${periodYm.slice(0, 4)}-Q${quarter}`;
 }
 
+const FLOW_MONTH_END_STATUS_LABELS_VI: Readonly<Record<string, string>> = {
+  no_data: 'chưa có dữ liệu',
+  ready: 'sẵn sàng',
+  needs_review: 'cần rà soát',
+};
+
+const FLOW_MONTH_END_STATUS_LABELS_EN: Readonly<Record<string, string>> = {
+  no_data: 'no data yet',
+  ready: 'ready',
+  needs_review: 'needs review',
+};
+
+const FLOW_MONTH_END_WINDOW_LABELS_VI: Readonly<Record<string, string>> = {
+  d15: 'còn 15 ngày',
+  d7: 'còn 7 ngày',
+  d3: 'còn 3 ngày',
+  d1: 'còn 1 ngày',
+  d0: 'cuối kỳ',
+  post_end: 'sau cuối kỳ',
+};
+
+const FLOW_MONTH_END_WINDOW_LABELS_EN: Readonly<Record<string, string>> = {
+  d15: '15 days left',
+  d7: '7 days left',
+  d3: '3 days left',
+  d1: '1 day left',
+  d0: 'month end',
+  post_end: 'post month end',
+};
+
+function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
+  return language === 'en'
+    ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
+    : (FLOW_MONTH_END_STATUS_LABELS_VI[status] ?? status);
+}
+
+function flowMonthEndWindowLabel(windowKey: string, language: 'vi' | 'en' = 'vi'): string {
+  return language === 'en'
+    ? (FLOW_MONTH_END_WINDOW_LABELS_EN[windowKey] ?? windowKey)
+    : (FLOW_MONTH_END_WINDOW_LABELS_VI[windowKey] ?? windowKey);
+}
+
+function flowMonthEndStockCloseLabel(open: boolean, language: 'vi' | 'en' = 'vi'): string {
+  return language === 'en' ? (open ? 'yes' : 'no') : open ? 'có' : 'không';
+}
+
 async function isFirstMonthEndWindowForPeriod(
   trx: Transaction<Database>,
   orgId: string,
@@ -745,6 +791,10 @@ async function isFirstMonthEndWindowForPeriod(
 ): Promise<boolean> {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
   const keyPrefix = `sched:${flowId}:me:${compactEntity}:${periodYm}:`;
+  // Suppress duplicate task creation only if an earlier window for this (flow, entity, period)
+  // actually succeeded on kernel.flow.create_task OR an overlapping run with an unexpired lease
+  // is currently in flight. Partial/refused/expired runs must not block later windows from creating
+  // the month's kickoff task.
   const { rows } = await sql<{ exists: boolean }>`
     SELECT EXISTS (
       SELECT 1 FROM ludy_kernel.automation_flow_run r
@@ -752,7 +802,30 @@ async function isFirstMonthEndWindowForPeriod(
         AND r.flow_id = ${flowId}::uuid
         AND r.idempotency_key LIKE ${`${keyPrefix}%`}
         AND (${excludeIdempotencyKey ?? null}::text IS NULL OR r.idempotency_key <> ${excludeIdempotencyKey ?? null}::text)
-        AND r.status IN ('queued', 'running', 'waiting_ai', 'waiting_approval', 'succeeded', 'partial')
+        AND (
+          EXISTS (
+            SELECT 1 FROM ludy_kernel.automation_flow_step_run s
+            WHERE s.org_id = r.org_id
+              AND s.run_id = r.id
+              AND s.action_type = 'kernel.flow.create_task'
+              AND s.status = 'succeeded'
+          )
+          OR (
+            r.status IN ('queued', 'running', 'waiting_ai')
+            AND r.lease_expires_at > pg_catalog.now()
+            AND (
+              ${excludeIdempotencyKey ?? null}::text IS NULL
+              OR r.started_at < COALESCE(
+                (SELECT cur.started_at FROM ludy_kernel.automation_flow_run cur
+                 WHERE cur.org_id = ${orgId}::uuid
+                   AND cur.flow_id = ${flowId}::uuid
+                   AND cur.idempotency_key = ${excludeIdempotencyKey ?? null}::text
+                 LIMIT 1),
+                pg_catalog.now()
+              )
+            )
+          )
+        )
     ) AS exists`.execute(trx);
   return rows[0]?.exists !== true;
 }
@@ -1028,15 +1101,18 @@ function flowMonthEndFallbackSummary(
   const windowKey = String(triggerMap.get('monthEnd.window') ?? '');
   const monthEndDate = String(triggerMap.get('monthEnd.monthEndDate') ?? '');
   const status = String(triggerMap.get('monthEnd.status') ?? 'no_data');
+  const statusText = flowMonthEndStatusLabel(status, language);
+  const windowText = flowMonthEndWindowLabel(windowKey, language);
   const pendingProposals = Number(triggerMap.get('monthEnd.pendingProposals') ?? 0);
   const unbookedBankLines = Number(triggerMap.get('monthEnd.unbookedBankLines') ?? 0);
   const portalListsCount = Number(triggerMap.get('monthEnd.portalListsCount') ?? 0);
   const stockCloseOpen = triggerMap.get('monthEnd.stockCloseOpen') === true;
+  const stockCloseText = flowMonthEndStockCloseLabel(stockCloseOpen, language);
   const openItemsCount = Number(triggerMap.get('monthEnd.openItemsCount') ?? 0);
   if (language === 'en') {
-    return `Month-end close review for ${period} (window ${windowKey}, month end ${monthEndDate}, status: ${status}): ${pendingProposals} pending finance proposals, ${unbookedBankLines} unbooked bank lines, ${portalListsCount} portal invoice lists recorded, stock close open: ${stockCloseOpen ? 'yes' : 'no'} (open items: ${openItemsCount}). Open Ludy Finance to review and lock manually.`;
+    return `Month-end close review for ${period} (${windowText}, month end ${monthEndDate}, status: ${statusText}): ${pendingProposals} pending finance proposals, ${unbookedBankLines} unbooked bank lines, ${portalListsCount} portal invoice lists recorded, stock close open: ${stockCloseText} (open items: ${openItemsCount}). Open Ludy Finance to review and lock manually.`;
   }
-  return `Rà soát khóa sổ kỳ ${period} (mốc ${windowKey}, hạn cuối kỳ ${monthEndDate}, trạng thái: ${status}): ${pendingProposals} đề xuất tài chính chờ duyệt, ${unbookedBankLines} dòng sao kê chưa hạch toán, ${portalListsCount} bảng kê cổng thuế đã ghi nhận, khóa kho mở: ${stockCloseOpen ? 'có' : 'không'} (tổng mục mở: ${openItemsCount}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.`;
+  return `Rà soát khóa sổ kỳ ${period} (${windowText}, hạn cuối kỳ ${monthEndDate}, trạng thái: ${statusText}): ${pendingProposals} đề xuất tài chính chờ duyệt, ${unbookedBankLines} dòng sao kê chưa hạch toán, ${portalListsCount} bảng kê cổng thuế đã ghi nhận, khóa kho mở: ${stockCloseText} (tổng mục mở: ${openItemsCount}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.`;
 }
 
 function flowBudgetFallbackSummary(
@@ -3762,10 +3838,13 @@ async function hydrateTriggerSnapshot(
       values['monthEnd.monthEndDate'] = bounds.monthEndDate;
       values['monthEnd.hasData'] = readiness.hasData;
       values['monthEnd.status'] = readiness.status;
+      values['monthEnd.statusLabel'] = flowMonthEndStatusLabel(readiness.status, 'vi');
+      values['monthEnd.windowLabel'] = flowMonthEndWindowLabel(windowKey, 'vi');
       values['monthEnd.pendingProposals'] = readiness.pendingProposals;
       values['monthEnd.unbookedBankLines'] = readiness.unbookedBankLines;
       values['monthEnd.portalListsCount'] = readiness.portalListsCount;
       values['monthEnd.stockCloseOpen'] = readiness.stockCloseOpen;
+      values['monthEnd.stockCloseLabel'] = flowMonthEndStockCloseLabel(readiness.stockCloseOpen, 'vi');
       values['monthEnd.openItemsCount'] = readiness.openItemsCount;
       values['monthEnd.isFirstWindowForPeriod'] = isFirstWindow;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
@@ -7733,10 +7812,13 @@ async function loadDryRunSamples(
               'monthEnd.monthEndDate': w.monthEndDate,
               'monthEnd.hasData': readiness.hasData,
               'monthEnd.status': readiness.status,
+              'monthEnd.statusLabel': flowMonthEndStatusLabel(readiness.status, 'vi'),
+              'monthEnd.windowLabel': flowMonthEndWindowLabel(w.window, 'vi'),
               'monthEnd.pendingProposals': readiness.pendingProposals,
               'monthEnd.unbookedBankLines': readiness.unbookedBankLines,
               'monthEnd.portalListsCount': readiness.portalListsCount,
               'monthEnd.stockCloseOpen': readiness.stockCloseOpen,
+              'monthEnd.stockCloseLabel': flowMonthEndStockCloseLabel(readiness.stockCloseOpen, 'vi'),
               'monthEnd.openItemsCount': readiness.openItemsCount,
               'monthEnd.isFirstWindowForPeriod': true,
             },

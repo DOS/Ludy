@@ -643,7 +643,10 @@ describe('Wave 40-5 finance.month_end.approaching trigger & starter template (#1
     expect(steps[0]?.kind).toBe('ai');
     expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
     expect(typeof steps[0]?.config.fallbackText).toBe('string');
-    expect(String(steps[0]?.config.fallbackText)).toContain('stockCloseOpen');
+    expect(String(steps[0]?.config.fallbackText)).toContain('stockCloseLabel');
+    expect(String(steps[0]?.config.fallbackText)).toContain('statusLabel');
+    expect(String(steps[0]?.config.fallbackText)).toContain('windowLabel');
+    expect(String(steps[1]?.config.title)).toContain('windowLabel');
     expect(steps[1]?.when).toEqual({
       kind: 'rule',
       field: 'monthEnd.isFirstWindowForPeriod',

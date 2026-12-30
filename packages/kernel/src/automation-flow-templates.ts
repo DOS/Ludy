@@ -1161,7 +1161,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           instruction:
             'Tóm tắt ngắn gọn tình trạng sẵn sàng khóa sổ tháng dựa trên số lượng tổng hợp và trạng thái (no_data/ready/needs_review). Tuyệt đối không nêu số tài khoản thô, tên đối tác, mã số thuế, thông tin mật hoặc tự động ghi sổ, khóa kỳ hay nộp thuế.',
           fallbackText:
-            'Rà soát khóa sổ kỳ {{trigger.monthEnd.period}} (mốc {{trigger.monthEnd.window}}, hạn cuối kỳ {{trigger.monthEnd.monthEndDate}}, trạng thái: {{trigger.monthEnd.status}}): {{trigger.monthEnd.pendingProposals}} đề xuất tài chính chờ duyệt, {{trigger.monthEnd.unbookedBankLines}} dòng sao kê chưa hạch toán, {{trigger.monthEnd.portalListsCount}} bảng kê cổng thuế đã ghi nhận, khóa kho mở: {{trigger.monthEnd.stockCloseOpen}} (tổng mục mở: {{trigger.monthEnd.openItemsCount}}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.',
+            'Rà soát khóa sổ kỳ {{trigger.monthEnd.period}} ({{trigger.monthEnd.windowLabel}}, hạn cuối kỳ {{trigger.monthEnd.monthEndDate}}, trạng thái: {{trigger.monthEnd.statusLabel}}): {{trigger.monthEnd.pendingProposals}} đề xuất tài chính chờ duyệt, {{trigger.monthEnd.unbookedBankLines}} dòng sao kê chưa hạch toán, {{trigger.monthEnd.portalListsCount}} bảng kê cổng thuế đã ghi nhận, khóa kho mở: {{trigger.monthEnd.stockCloseLabel}} (tổng mục mở: {{trigger.monthEnd.openItemsCount}}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.',
         },
       },
       {
@@ -1175,7 +1175,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           value: true,
         },
         config: {
-          title: 'Chuẩn bị khóa sổ kỳ {{trigger.monthEnd.period}} ({{trigger.monthEnd.window}})',
+          title: 'Chuẩn bị khóa sổ kỳ {{trigger.monthEnd.period}} ({{trigger.monthEnd.windowLabel}})',
           description:
             '{{steps.summarize_month_end.summary}}\nMở Ludy Tài chính để kiểm tra checklist chốt sổ, đối chiếu bảng kê cổng thuế (ADR-0036 O3: nhập thủ công có hỗ trợ của người dùng) và chứng từ gốc hợp lệ (#8257). Hệ thống không tự động ghi sổ, không tự khóa kỳ và không tự nộp tờ khai thuế.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),

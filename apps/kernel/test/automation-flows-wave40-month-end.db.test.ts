@@ -28,6 +28,8 @@ import {
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
+import { systemMeter } from '../src/ai-meter.ts';
+import { runAutomationFlowAiJob } from '../src/automation-flows-ai-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -270,7 +272,7 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
         `SELECT description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1`,
         [orgA],
       );
-      expect(taskRow.rows[0]?.description).toContain('no_data');
+      expect(taskRow.rows[0]?.description).toContain('chưa có dữ liệu');
     });
 
     // 2. Seed real activity in entityA1, plus separate activity in entityA2 and orgB (for isolation).
@@ -354,12 +356,16 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
       );
       const task = taskRows.rows[0]!;
       expect(task.title).toContain(targetWindow.period);
-      expect(task.description).toContain('needs_review');
+      expect(task.title).not.toContain('(d7)');
+      expect(task.title).not.toContain('(d3)');
+      expect(task.description).toContain('cần rà soát');
       expect(task.description).toContain('1 đề xuất tài chính chờ duyệt');
       expect(task.description).toContain('1 dòng sao kê chưa hạch toán');
       expect(task.description).toContain('1 bảng kê cổng thuế đã ghi nhận');
-      expect(task.description).toContain('khóa kho mở: false');
+      expect(task.description).toContain('khóa kho mở: không');
       expect(task.description).toContain('tổng mục mở: 2');
+      expect(task.description).not.toContain('needs_review');
+      expect(task.description).not.toContain('khóa kho mở: false');
       expect(task.description).not.toContain('999988887777');
       expect(task.description).not.toContain('111122223333');
       expect(task.description).not.toContain('444455556666');
@@ -572,8 +578,8 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
           [orgA],
         )
       ).rows[0]!.description;
-      expect(desc).toContain('trạng thái: ready');
-      expect(desc).toContain('khóa kho mở: false');
+      expect(desc).toContain('trạng thái: sẵn sàng');
+      expect(desc).toContain('khóa kho mở: không');
       expect(desc).toContain('tổng mục mở: 0');
     });
 
@@ -610,9 +616,140 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
           [orgA],
         )
       ).rows[0]!.description;
-      expect(desc).toContain('trạng thái: needs_review');
-      expect(desc).toContain('khóa kho mở: true');
+      expect(desc).toContain('trạng thái: cần rà soát');
+      expect(desc).toContain('khóa kho mở: có');
       expect(desc).toContain('tổng mục mở: 1');
+    });
+
+    // 7. Partial/refused prior window does NOT suppress task creation in a later window, and
+    // deferred AI execution (deferAiSteps: true -> ai_preflight -> record_ai_step -> resume) succeeds cleanly.
+    await app.execute('kernel.flow.archive', { flowId: stockFlow.id }, { orgId: orgA, actor: asUser(ownerA) });
+    const entityA4 = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Chi nhanh A4 Deferred', 'branch', $3)`,
+        [orgA, entityA4, ownerA],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line (
+           org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, counterparty_account
+         ) VALUES ($1, $2, '1121', $3, 1, $4, 'Deferred AI test line', '800000.0000', '555566667777')`,
+        [orgA, entityA4, randomUUID(), `${currentMonth}-01`],
+      );
+    });
+    const deferredFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'finance_month_end_kickoff', enable: true, legalEntityId: entityA4 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const compactA4 = entityA4.replace(/-/g, '').toLowerCase();
+    const refusedRunId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_run (
+           org_id, id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+           idempotency_key, causation_root_event_id, acting_user_id, next_step_index,
+           status, reason_code, finished_at
+         ) VALUES (
+           $1, $2, $3, 1, $4, 'finance.month_end.approaching',
+           $5, $4, $6, 1, 'partial', 'POSITION_ARCHIVED', pg_catalog.now()
+         )`,
+        [
+          orgA,
+          refusedRunId,
+          deferredFlow.id,
+          randomUUID(),
+          `sched:${deferredFlow.id}:me:${compactA4}:${currentMonth}:d7`,
+          ownerA,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_step_run (
+           org_id, run_id, step_index, step_id, step_kind, action_type, risk_tier,
+           execution_mode, status, step_idempotency_key, error_code, finished_at
+         ) VALUES (
+           $1, $2, 1, 'create_close_task', 'action', 'kernel.flow.create_task', 'R1',
+           'auto_executed', 'refused', $3, 'POSITION_ARCHIVED', pg_catalog.now()
+         )`,
+        [orgA, refusedRunId, `step:${refusedRunId}:1`],
+      );
+    });
+
+    let tasksBeforeDeferred = 0;
+    await admin(async (c) => {
+      tasksBeforeDeferred = Number(
+        (await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [orgA]))
+          .rows[0]!.n,
+      );
+    });
+    const deferredKey = `sched:${deferredFlow.id}:me:${compactA4}:${currentMonth}:d3`;
+    const deferredEventId = randomUUID();
+    const deferredPayload = { legalEntityId: entityA4, period: currentMonth, window: 'd3' };
+    const parked = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: deferredFlow.id,
+        triggerEventId: deferredEventId,
+        triggerEventType: 'finance.month_end.approaching',
+        rawPayload: deferredPayload,
+        idempotencyKey: deferredKey,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(parked.status).toBe('waiting_ai');
+    expect(parked.pendingAiStep).toBeDefined();
+
+    const aiRes = await runAutomationFlowAiJob(
+      {
+        runtime: worker,
+        flowAiRunner: null,
+        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
+      },
+      {
+        orgId: orgA,
+        flowId: deferredFlow.id,
+        runId: parked.pendingAiStep!.runId,
+        stepIndex: parked.pendingAiStep!.stepIndex,
+        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
+        triggerEventId: deferredEventId,
+        triggerEventType: 'finance.month_end.approaching',
+        rawPayload: deferredPayload,
+      },
+    );
+    expect(aiRes.resume).toBe(true);
+    expect(aiRes.dispatchJob).toBeDefined();
+
+    const resumed = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: aiRes.dispatchJob!.flowId,
+        triggerEventId: aiRes.dispatchJob!.triggerEventId,
+        triggerEventType: aiRes.dispatchJob!.triggerEventType,
+        rawPayload: aiRes.dispatchJob!.rawPayload,
+        idempotencyKey: aiRes.dispatchJob!.idempotencyKey,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(resumed.status).toBe('succeeded');
+    await admin(async (c) => {
+      const tasksAfterDeferred = Number(
+        (await c.query<{ n: string }>(`SELECT count(*)::text AS n FROM ludy_kernel.task WHERE org_id = $1`, [orgA]))
+          .rows[0]!.n,
+      );
+      expect(tasksAfterDeferred).toBe(tasksBeforeDeferred + 1);
+      const latestTask = (
+        await c.query<{ title: string; description: string }>(
+          `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [orgA],
+        )
+      ).rows[0]!;
+      expect(latestTask.title).toContain('còn 3 ngày');
+      expect(latestTask.description).toContain('cần rà soát');
+      expect(latestTask.description).toContain('khóa kho mở: không');
+      expect(latestTask.description).not.toContain('555566667777');
     });
   });
 });
