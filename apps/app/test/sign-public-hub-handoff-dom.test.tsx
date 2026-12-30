@@ -105,6 +105,7 @@ async function submitForm(form: FakeDomNode | null): Promise<void> {
 const SIGNING_TOKEN = 'A'.repeat(43);
 
 const HUB_RESPONSE: PublicHubListResponse = {
+  orgSlug: 'acme',
   orgName: 'Acme VN',
   items: [
     {

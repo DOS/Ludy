@@ -156,7 +156,9 @@ export function publicBoardEmbedSnippet(
   // point the iframe at the kernel (serverOrigin) so Vercel's X-Frame-Options: DENY does not block embedding.
   const origin = options?.origin ?? (typeof window === 'undefined' ? '' : serverOrigin());
   const subdomainBase =
-    options?.subdomainBase !== undefined ? options.subdomainBase : resolvePublicSubdomainBase();
+    options?.subdomainBase !== undefined
+      ? options.subdomainBase
+      : resolvePublicSubdomainBase(options?.origin);
   const encodedBoard = encodeURIComponent(boardSlug);
   const url = publicPortalUrl({
     origin,

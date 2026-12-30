@@ -298,6 +298,25 @@ describe('share-link helpers and api-base with VITE_PUBLIC_SUBDOMAIN_* (#13922)'
     );
   });
 
+  it('respects explicit options.origin when resolving subdomain map inside publicBoardEmbedSnippet (#13954)', async () => {
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_BASE', '');
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_MAP', 'https://app.ludy.so=ludy.so');
+    vi.stubEnv('VITE_API_URL', 'https://api.ludy.vn');
+    vi.stubGlobal('window', { location: { origin: 'https://app.ludy.so' } });
+    vi.resetModules();
+
+    const { publicBoardEmbedSnippet } = await import('../src/components/project-roadmap-panel.tsx');
+    expect(publicBoardEmbedSnippet('acme-vn', 'product', 'Roadmap')).toContain(
+      'src="https://acme-vn.ludy.so/roadmap/product?embed=1"',
+    );
+    expect(publicBoardEmbedSnippet('acme-vn', 'product', 'Roadmap', { origin: 'https://app.ludy.vn' })).toContain(
+      'src="https://app.ludy.vn/-/roadmap/acme-vn/product?embed=1"',
+    );
+    expect(publicBoardEmbedSnippet('acme-vn', 'product', 'Roadmap', { origin: '' })).toContain(
+      'src="/-/roadmap/acme-vn/product?embed=1"',
+    );
+  });
+
   it('never treats beta-app.ludy.vn as a customer org subdomain when listed in VITE_PUBLIC_SUBDOMAIN_MAP or VITE_API_URL_ALIASES', async () => {
     vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_BASE', 'ludy.vn');
     vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_MAP', 'https://beta-app.ludy.vn=ludy.vn');
