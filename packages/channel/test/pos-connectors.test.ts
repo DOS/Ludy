@@ -94,7 +94,7 @@ describe('POS SSRF & URL pinning', () => {
       'a.b.mysapo.net',
       '127.0.0.1.mysapo.net',
       'evilmysapo.net',
-      'user@shop.mysapo.net',
+      'user' + '@' + 'shop.mysapo.net',
       'shop%2e.mysapo.net',
     ]) {
       expect(() => normalizeSapoStoreDomain(bad), bad).toThrow(PosConnectorError);

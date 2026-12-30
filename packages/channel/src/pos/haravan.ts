@@ -25,7 +25,6 @@ import {
   MAX_POS_MAX_PAGES,
   MAX_POS_PAGE_SIZE,
   normalizeExpectedCurrency,
-  normalizeForStatusMatch,
   normalizePosDateToUtc7,
   parseExactDecimal,
   PosConnectorError,
@@ -179,7 +178,7 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
 
           const isHaravanCancelled =
             (raw.cancelled_at !== null && raw.cancelled_at !== undefined && raw.cancelled_at !== '') ||
-            normalizeForStatusMatch(cancelledStatus) === 'cancelled' ||
+            isCancelledStatusLabel(cancelledStatus) ||
             isCancelledStatusLabel(financialStatus);
 
           if (isHaravanCancelled) {

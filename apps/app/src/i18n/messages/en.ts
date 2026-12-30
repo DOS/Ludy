@@ -32614,7 +32614,7 @@ export const en = {
     },
     pos: {
       sectionTitle: 'POS connectors (read-only): KiotViet, Sapo, Haravan',
-      sectionIntro: 'Read sales orders from official Open APIs to generate reconciliation previews and draft vouchers for review. Never modifies inventory, never writes back to POS, and never auto-posts.',
+      sectionIntro: 'Pull orders from official Open APIs into draft reconciliation previews. Never modifies inventory, writes to POS, or auto-posts.',
       readOnlyBadge: 'Read-only',
       noAutoPostBadge: 'No auto-posting',
       hostLabel: 'Pinned HTTPS host',
@@ -32628,7 +32628,7 @@ export const en = {
       lastTested: 'Last tested: {when}',
       lastSynced: 'Last synced: {when}',
       lastOrders: '{count} orders in last pull',
-      readOnlyGuardrail: 'Ludy issues read-only GET requests only to the pinned HTTPS host for {platform}, blocks redirects, and enforces response byte caps. Pulled data creates draft reconciliation previews only.',
+      readOnlyGuardrail: 'Only GET requests to the pinned HTTPS host for {platform}, redirects blocked, response size capped. Draft previews only.',
       testAction: 'Test connection',
       syncPreviewAction: 'Pull preview',
       previewTitle: 'Reconciliation preview for {period}',

@@ -603,6 +603,10 @@ export function scrubPosErrorMessage(
     const trimmed = secret.trim();
     if (trimmed.length < 3 || trimmed === '[REDACTED]') continue;
     out = out.split(trimmed).join('[REDACTED]');
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed && encoded.length >= 3) {
+      out = out.split(encoded).join('[REDACTED]');
+    }
   }
   out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
   out = out.replace(/(Basic\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]');
@@ -613,11 +617,26 @@ export function scrubPosErrorMessage(
   return out.slice(0, 500) || 'POS Open API request failed.';
 }
 
-function assertNonEmptySecret(value: string | undefined, maxLen: number, label: string, platform: PosPlatform): string | undefined {
+function assertNonEmptySecret(
+  value: string | undefined,
+  maxLen: number,
+  label: string,
+  platform: PosPlatform,
+  options: { readonly rejectColon?: boolean } = {},
+): string | undefined {
   if (value === undefined) return undefined;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > maxLen) {
     throw new PosConnectorError('POS_INVALID_CREDENTIALS', `${label} is invalid.`, { status: 400, platform });
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (options.rejectColon && trimmed[i] === ':')) {
+      throw new PosConnectorError('POS_INVALID_CREDENTIALS', `${label} contains disallowed characters.`, {
+        status: 400,
+        platform,
+      });
+    }
   }
   return trimmed;
 }
@@ -677,7 +696,7 @@ export function validatePosCredentials(raw: PosCredentials): PosCredentials {
   if (raw.platform === 'sapo') {
     const storeDomain = normalizeSapoStoreDomain(typeof raw.storeDomain === 'string' ? raw.storeDomain : '');
     const accessToken = assertNonEmptySecret(raw.accessToken, 4096, 'Sapo accessToken', 'sapo');
-    const apiKey = assertNonEmptySecret(raw.apiKey, 256, 'Sapo apiKey', 'sapo');
+    const apiKey = assertNonEmptySecret(raw.apiKey, 256, 'Sapo apiKey', 'sapo', { rejectColon: true });
     const apiSecret = assertNonEmptySecret(raw.apiSecret, 512, 'Sapo apiSecret', 'sapo');
     if (!accessToken && !(apiKey && apiSecret)) {
       throw new PosConnectorError(
@@ -1044,6 +1063,31 @@ export async function executePinnedGetJson(params: {
       );
     }
 
+    if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new PosConnectorError(
+        'POS_AUTH_FAILED',
+        scrubPosErrorMessage(
+          `${POS_PLATFORM_LABELS[platform]} authentication failed (HTTP ${response.status}).`,
+          secretsToScrub,
+        ),
+        { status: 401, platform },
+      );
+    }
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      const retryable = response.status >= 500 || response.status === 429;
+      throw new PosConnectorError(
+        'POS_UPSTREAM_ERROR',
+        scrubPosErrorMessage(
+          `${POS_PLATFORM_LABELS[platform]} API returned HTTP ${response.status}.`,
+          secretsToScrub,
+        ),
+        { status: retryable ? 502 : 400, platform, retryable },
+      );
+    }
+
     rawText = await readBoundedResponseText(response, maxResponseBytes, platform);
   } catch (error) {
     if (error instanceof PosConnectorError) throw error;
@@ -1070,29 +1114,6 @@ export async function executePinnedGetJson(params: {
     );
   } finally {
     clearTimeout(timer);
-  }
-
-  if (response.status === 401 || response.status === 403) {
-    throw new PosConnectorError(
-      'POS_AUTH_FAILED',
-      scrubPosErrorMessage(
-        `${POS_PLATFORM_LABELS[platform]} authentication failed (HTTP ${response.status}).`,
-        secretsToScrub,
-      ),
-      { status: 401, platform },
-    );
-  }
-
-  if (!response.ok) {
-    const retryable = response.status >= 500 || response.status === 429;
-    throw new PosConnectorError(
-      'POS_UPSTREAM_ERROR',
-      scrubPosErrorMessage(
-        `${POS_PLATFORM_LABELS[platform]} API returned HTTP ${response.status}: ${rawText}`,
-        secretsToScrub,
-      ),
-      { status: retryable ? 502 : 400, platform, retryable },
-    );
   }
 
   let parsed: unknown;

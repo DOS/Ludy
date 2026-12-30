@@ -533,8 +533,8 @@ export function MarketplaceConnectionsCard({
   const list = connections.data ?? [];
   const loading = providers.isLoading || connections.isLoading || (canManage && entities.isLoading);
   const failure = providers.error ?? connections.error ?? entities.error;
-  // No adapter on and nothing connected: nothing to show, so a deployment that offers none draws no card.
-  if (!loading && !failure && !marketplaceCardShown(adapters, list)) return null;
+  // No adapter on and nothing connected (and no POS connections supplied): nothing to show, so a deployment that offers none draws no card.
+  if (!loading && !failure && !marketplaceCardShown(adapters, list) && (posConnections?.length ?? 0) === 0) return null;
   const now = new Date();
   const needsAttention = (c: MarketplaceConnection) =>
     c.status !== 'active' ||

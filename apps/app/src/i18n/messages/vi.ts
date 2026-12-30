@@ -32643,7 +32643,7 @@ export const vi = {
     },
     pos: {
       sectionTitle: 'Kết nối POS (chỉ đọc): KiotViet, Sapo, Haravan',
-      sectionIntro: 'Đọc dữ liệu đơn bán hàng từ Open API chính thức để tạo bảng đối chiếu và chứng từ nháp chờ duyệt. Không sửa tồn kho, không ghi đơn lên POS và không tự động ghi sổ.',
+      sectionIntro: 'Đọc đơn từ Open API chính thức để tạo bản xem trước đối chiếu. Không sửa tồn kho, không ghi đơn lên POS, không tự ghi sổ.',
       readOnlyBadge: 'Chỉ đọc',
       noAutoPostBadge: 'Không tự ghi sổ',
       hostLabel: 'Máy chủ HTTPS cố định',
@@ -32657,7 +32657,7 @@ export const vi = {
       lastTested: 'Kiểm tra lần cuối: {when}',
       lastSynced: 'Đồng bộ gần nhất: {when}',
       lastOrders: '{count} đơn gần nhất',
-      readOnlyGuardrail: 'Ludy chỉ gọi lệnh đọc (GET) tới đúng tên miền HTTPS cố định của {platform}, chặn chuyển hướng và giới hạn dung lượng phản hồi. Dữ liệu trả về chỉ tạo bản xem trước đối chiếu/chứng từ nháp.',
+      readOnlyGuardrail: 'Chỉ gọi GET tới tên miền HTTPS cố định của {platform}, chặn chuyển hướng và giới hạn dung lượng. Chỉ tạo bản nháp chờ duyệt.',
       testAction: 'Kiểm tra kết nối',
       syncPreviewAction: 'Lấy dữ liệu xem trước',
       previewTitle: 'Bản xem trước đối chiếu kỳ {period}',

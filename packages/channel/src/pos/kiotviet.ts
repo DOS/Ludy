@@ -148,7 +148,7 @@ async function exchangeKiotVietOAuthToken(params: {
     throw new PosConnectorError(
       isTransient ? 'POS_UPSTREAM_ERROR' : 'POS_AUTH_FAILED',
       scrubPosErrorMessage(
-        `KiotViet OAuth token exchange failed (HTTP ${response.status}): ${rawText}`,
+        `KiotViet OAuth token exchange failed (HTTP ${response.status}).`,
         secretsToScrub,
       ),
       { status: isTransient ? 502 : 401, platform: 'kiotviet', retryable: isTransient },

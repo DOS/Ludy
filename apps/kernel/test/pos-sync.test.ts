@@ -173,4 +173,39 @@ describe('pos-sync kernel orchestration', () => {
       }),
     ).rejects.toThrow(/revoked/i);
   });
+
+  it('rejects negative fees or platform-withheld tax amounts so draft journal lines stay balanced', () => {
+    const baseSync = {
+      orgId: '11111111-1111-4111-8111-111111111111',
+      periodYm: '2026-12',
+      platform: 'kiotviet' as const,
+      provider: 'pos_kiotviet' as const,
+      sourceChannel: 'pos_open_api' as const,
+      readOnly: true as const,
+      autoPosted: false as const,
+      pagesFetched: 1,
+      truncated: false,
+      skippedOrderCount: 0,
+      orderCount: 1,
+      grossRevenue: '1000.00',
+      returnsAndDiscounts: '0.00',
+      netRevenue: '1000.00',
+      platformFees: '0.00',
+      shippingFees: '0.00',
+      netPayout: '1000.00',
+      totalCodAmount: '0.00',
+      currencyCode: 'VND',
+      sourceDocumentId: 'doc-neg',
+      filename: 'kiotviet-api-2026-12.json',
+      syncedAt: '2026-12-30T00:00:00.000Z',
+      orders: [],
+      warnings: [],
+    };
+    expect(() =>
+      buildPosReconciliationPreview({ ...baseSync, platformFees: '-50.00' }),
+    ).toThrow(/non-negative/i);
+    expect(() =>
+      buildPosReconciliationPreview(baseSync, { platformWithheldVat: '-100' }),
+    ).toThrow(/non-negative/i);
+  });
 });

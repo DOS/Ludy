@@ -255,6 +255,14 @@ export function buildPosReconciliationPreview(
   const otherAdjustments = money(options.otherAdjustments ?? '0');
   const bankNetReceived = options.bankNetReceived !== undefined ? money(options.bankNetReceived) : money(sync.netPayout);
 
+  if (platformFees.isNegative() || shippingFees.isNegative() || withheldVat.isNegative() || withheldPit.isNegative()) {
+    throw new PosConnectorError(
+      'POS_INVALID_MONEY',
+      'POS fees and platform-withheld tax amounts must be non-negative for draft reconciliation preview.',
+      { status: 400, platform: sync.platform },
+    );
+  }
+
   const withholding = reconcileMarketplaceWithholding({
     sellerKind,
     settlementDate,
@@ -275,7 +283,7 @@ export function buildPosReconciliationPreview(
   const netReceivableBeforeOtherDec = netRevenueDec.minus(totalFees).minus(withheldTotalDec);
 
   if (netRevenueDec.greaterThan(0)) {
-    // Draft only: double-entry TT133/TT200 proposal balanced to netRevenueDec (never auto-posted).
+    // Draft only: double-entry TT133/TT200 proposal balanced to max(netRevenueDec, totalFees + withheldTotalDec); never auto-posted.
     if (netReceivableBeforeOtherDec.greaterThan(0)) {
       draftLines.push({
         account: '131',
@@ -313,6 +321,16 @@ export function buildPosReconciliationPreview(
       credit: toMoney(netRevenueDec),
       memo: `${label} ${sync.periodYm}: Draft net sales revenue from read-only pull`,
     });
+
+    const totalDebitCheck = draftLines.reduce((acc, line) => acc.plus(money(line.debit)), money('0'));
+    const totalCreditCheck = draftLines.reduce((acc, line) => acc.plus(money(line.credit)), money('0'));
+    if (!totalDebitCheck.equals(totalCreditCheck)) {
+      throw new PosConnectorError(
+        'POS_INVALID_MONEY',
+        'Generated POS draft journal proposal is unbalanced.',
+        { status: 500, platform: sync.platform },
+      );
+    }
   }
 
   const warnings: string[] = [...sync.warnings];
@@ -348,7 +366,7 @@ export function buildPosReconciliationPreview(
     doubleTaxWarning: withholding.doubleTaxWarning,
     requiresAccountantSignOff: withholding.requiresAccountantSignOff,
     draftLines,
-    warnings: warnings.slice(0, 50),
+    warnings: warnings.slice(0, 50).map((w) => w.slice(0, 500)),
   };
 
   return { preview, withholding };
