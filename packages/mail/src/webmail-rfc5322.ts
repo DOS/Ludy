@@ -575,3 +575,61 @@ export function buildOutboundRfc822(input: BuildOutboundRfc822Input): {
     rfcMessageId,
   };
 }
+
+/** Attached file read back from a message of `buildOutboundRfc822`. */
+export interface DetachedOutboundFile {
+  filename: string;
+  contentType: string;
+  content: Buffer;
+  isInline: boolean;
+  contentId: string | null;
+}
+
+function readDetachedFile(part: string): DetachedOutboundFile | null {
+  const headerEnd = part.indexOf('\r\n\r\n');
+  if (headerEnd < 0) return null;
+  const headers = part.slice(0, headerEnd).replace(/\r\n /g, ' ');
+  const contentType = /^Content-Type: ([^;\r\n]+);/m.exec(headers)?.[1];
+  const disposition = /^Content-Disposition: (attachment|inline);(.*)$/m.exec(headers);
+  if (!contentType || !disposition || !/^Content-Transfer-Encoding: base64$/m.test(headers)) return null;
+  const params = disposition[2]!;
+  let filename = /^ filename="([^"]*)"$/.exec(params)?.[1];
+  if (filename === undefined) {
+    const encoded = [...params.matchAll(/; ?filename\*(?:\d+\*)?=([^;]*)|^ filename\*(?:\d+\*)?=([^;]*)/g)]
+      .map((section) => section[1] ?? section[2] ?? '')
+      .join('');
+    if (!encoded.startsWith("UTF-8''")) return null;
+    filename = decodeURIComponent(encoded.slice("UTF-8''".length));
+  }
+  return {
+    filename,
+    contentType,
+    content: Buffer.from(part.slice(headerEnd + 4), 'base64'),
+    isInline: disposition[1] === 'inline',
+    contentId: /^Content-ID: <(.+)>$/m.exec(headers)?.[1] ?? null,
+  };
+}
+
+/**
+ * Takes the attached files out of a message of `buildOutboundRfc822`, for a provider that wants large files apart from
+ * the message (#13982). Reads only what that builder writes; returns null for a message without attached files or of
+ * another shape. Pictures shown inside the HTML body stay in the message.
+ */
+export function detachOutboundFiles(rawRfc822: string): { rawRfc822: string; files: DetachedOutboundFile[] } | null {
+  const headerEnd = rawRfc822.indexOf('\r\n\r\n');
+  if (headerEnd < 0) return null;
+  // The builder writes this header last, and its boundary is random.
+  const mixed = /\r\nContent-Type: multipart\/mixed; boundary="(ludy-mix-[0-9a-f]{24})"$/.exec(rawRfc822.slice(0, headerEnd));
+  if (!mixed) return null;
+  const sections = `\r\n${rawRfc822.slice(headerEnd + 4)}`.split(`\r\n--${mixed[1]}`);
+  // Before the first boundary: nothing. After the last one: the closing `--`.
+  if (sections.length < 4 || sections[0] !== '' || sections.at(-1) !== '--') return null;
+  const parts = sections.slice(1, -1).map((section) => section.slice(2));
+  const files: DetachedOutboundFile[] = [];
+  for (const part of parts.slice(1)) {
+    const file = readDetachedFile(part);
+    if (!file) return null;
+    files.push(file);
+  }
+  return { rawRfc822: `${rawRfc822.slice(0, mixed.index)}\r\n${parts[0]!}`, files };
+}

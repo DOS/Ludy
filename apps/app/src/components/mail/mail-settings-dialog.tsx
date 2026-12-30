@@ -37,6 +37,7 @@ import {
   type MailboxEditSession,
 } from './mail-mailbox-preferences.tsx';
 import { canDisconnectMailbox } from './mail-mappers.ts';
+import { MailboxReconnectForm, canReconnectMailbox, reconnectHelpKey } from './mail-reconnect.tsx';
 import { MAIL_ACCOUNT_STATUS_LABELS } from './mail-utils.ts';
 
 export type MailSettingsTab = 'connect' | 'mailboxes' | 'domains';
@@ -51,6 +52,8 @@ export interface OrgMemberOption {
 export interface MailSettingsDialogProps {
   open: boolean;
   initialTab?: MailSettingsTab | undefined;
+  /** Opens the reconnect form of this mailbox on the mailboxes tab. */
+  initialReconnectId?: string | undefined;
   slug: string;
   mailboxes: MailMailboxView[];
   providerStatus: MailProviderStatusView | null;
@@ -253,9 +256,68 @@ function SharedMailboxMembersSection({
   );
 }
 
+export function MailOAuthConnectButtons({
+  providerStatus,
+  canManageShared,
+  pending,
+  onStartOAuth,
+}: {
+  providerStatus: MailProviderStatusView | null;
+  canManageShared: boolean;
+  pending: boolean;
+  onStartOAuth: (provider: MailOAuthProvider) => void;
+}) {
+  const t = useTranslations('ludyMail');
+  const items: ReadonlyArray<{
+    provider: MailOAuthProvider;
+    configured: boolean;
+    label: string;
+    testId: string;
+  }> = [
+    {
+      provider: 'gmail',
+      configured: Boolean(providerStatus?.gmailConfigured),
+      label: t('connectGmail'),
+      testId: 'mail-connect-gmail-btn',
+    },
+    {
+      provider: 'outlook',
+      configured: Boolean(providerStatus?.outlookConfigured),
+      label: t('connectOutlook'),
+      testId: 'mail-connect-outlook-btn',
+    },
+  ];
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {items.map((item) => (
+        <Button
+          key={item.provider}
+          type="button"
+          variant="outline"
+          disabled={!canManageShared || !item.configured || pending}
+          onClick={() => onStartOAuth(item.provider)}
+          data-testid={item.testId}
+          className="h-auto min-h-9 w-full min-w-0 flex-col items-start justify-center gap-1 py-2 text-left whitespace-normal max-md:min-h-11"
+        >
+          <span className="leading-snug">{item.label}</span>
+          {!item.configured && (
+            <Badge
+              variant="outline"
+              className="h-auto max-w-full shrink whitespace-normal text-left leading-tight"
+            >
+              {t('providerNotConfigured')}
+            </Badge>
+          )}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 export function MailSettingsDialog({
   open,
   initialTab = 'connect',
+  initialReconnectId,
   slug,
   mailboxes,
   providerStatus,
@@ -289,6 +351,8 @@ export function MailSettingsDialog({
   const [imapPassword, setImapPassword] = useState('');
   const [signatureMarkdown, setSignatureMarkdown] = useState('');
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [reconnectId, setReconnectId] = useState<string | null>(null);
+  const reconnectButtonRefs = useRef(new Map<string, HTMLButtonElement>());
   const [editSession, setEditSession] = useState<MailboxEditSession | null>(null);
   const editSessionRef = useRef(editSession);
   editSessionRef.current = editSession;
@@ -312,9 +376,9 @@ export function MailSettingsDialog({
   const effectiveScope: MailMailboxScope = canManageShared ? scope : 'private';
 
   const startOAuthMutation = useMutation({
-    mutationFn: (provider: MailOAuthProvider) =>
-      client.mail.mailboxStartOAuth({ provider, scope: effectiveScope }),
-    onSuccess: (res) => {
+    mutationFn: (input: { provider: MailOAuthProvider; scope: MailMailboxScope }) =>
+      client.mail.mailboxStartOAuth(input),
+    onSuccess: (res, { scope: startedScope }) => {
       try {
         const parsed = new URL(res.authorizeUrl);
         if (parsed.protocol !== 'https:') {
@@ -327,7 +391,7 @@ export function MailSettingsDialog({
       }
       setOauthRedirectError(null);
       rememberOAuthAttempt(res.state, slug);
-      rememberMailOAuthScope(res.state, effectiveScope);
+      rememberMailOAuthScope(res.state, startedScope);
       window.location.assign(res.authorizeUrl);
     },
   });
@@ -414,9 +478,11 @@ export function MailSettingsDialog({
   useEffect(() => {
     if (!open) {
       setEditSession(null);
+      setReconnectId(null);
       return;
     }
     setTab(initialTab);
+    setReconnectId(initialReconnectId ?? null);
     setDisconnectingId(null);
     setEditSession(null);
     setSavedId(null);
@@ -425,7 +491,7 @@ export function MailSettingsDialog({
     connectSandboxMutation.reset();
     connectImapMutation.reset();
     disconnectMutation.reset();
-  }, [initialTab, open]);
+  }, [initialReconnectId, initialTab, open]);
 
   useEffect(() => {
     if (defaultEmail) {
@@ -482,6 +548,7 @@ export function MailSettingsDialog({
                 onClick={() => {
                   setTab(item.id);
                   setEditSession(null);
+                  setReconnectId(null);
                 }}
                 data-testid={`mail-settings-tab-${item.id}`}
                 className="max-md:min-h-11"
@@ -594,42 +661,12 @@ export function MailSettingsDialog({
                       {t('oauthAdminOnlyHint')}
                     </p>
                   )}
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={
-                        !canManageShared || !providerStatus?.gmailConfigured || startOAuthMutation.isPending
-                      }
-                      onClick={() => startOAuthMutation.mutate('gmail')}
-                      data-testid="mail-connect-gmail-btn"
-                      className="justify-between max-md:min-h-11"
-                    >
-                      <span className="truncate">{t('connectGmail')}</span>
-                      {!providerStatus?.gmailConfigured && (
-                        <Badge variant="outline" className="shrink-0">
-                          {t('providerNotConfigured')}
-                        </Badge>
-                      )}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={
-                        !canManageShared || !providerStatus?.outlookConfigured || startOAuthMutation.isPending
-                      }
-                      onClick={() => startOAuthMutation.mutate('outlook')}
-                      data-testid="mail-connect-outlook-btn"
-                      className="justify-between max-md:min-h-11"
-                    >
-                      <span className="truncate">{t('connectOutlook')}</span>
-                      {!providerStatus?.outlookConfigured && (
-                        <Badge variant="outline" className="shrink-0">
-                          {t('providerNotConfigured')}
-                        </Badge>
-                      )}
-                    </Button>
-                  </div>
+                  <MailOAuthConnectButtons
+                    providerStatus={providerStatus}
+                    canManageShared={canManageShared}
+                    pending={startOAuthMutation.isPending}
+                    onStartOAuth={(provider) => startOAuthMutation.mutate({ provider, scope: effectiveScope })}
+                  />
                 </div>
 
                 <Separator />
@@ -791,6 +828,8 @@ export function MailSettingsDialog({
                   const canDisconnect = canDisconnectMailbox(mailbox, canManageShared, canConnect);
                   const canEdit = canEditMailboxPreferences(mailbox, canManageShared, canConnect);
                   const editing = canEdit && editSession?.mailboxId === mailbox.id;
+                  const canReconnect = canReconnectMailbox(mailbox, canManageShared, canConnect);
+                  const reconnecting = canReconnect && reconnectId === mailbox.id;
                   return (
                     <li
                       key={mailbox.id}
@@ -816,8 +855,29 @@ export function MailSettingsDialog({
                           </div>
                         </div>
 
-                        {(canEdit || canDisconnect) && (
+                        {(canEdit || canDisconnect || canReconnect) && (
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {canReconnect && (
+                              <Button
+                                ref={(node: HTMLButtonElement | null) => {
+                                  if (node) reconnectButtonRefs.current.set(mailbox.id, node);
+                                  else reconnectButtonRefs.current.delete(mailbox.id);
+                                }}
+                                type="button"
+                                size="xs"
+                                aria-label={t('reconnectAria', { email: mailbox.emailAddress })}
+                                aria-expanded={reconnecting}
+                                onClick={() => {
+                                  setSavedId(null);
+                                  setEditSession(null);
+                                  setReconnectId(reconnecting ? null : mailbox.id);
+                                }}
+                                data-testid={`mail-reconnect-btn-${mailbox.id}`}
+                                className="max-md:min-h-11"
+                              >
+                                {t('reconnectBtn')}
+                              </Button>
+                            )}
                             {canEdit && (
                               <Button
                                 ref={(node: HTMLButtonElement | null) => {
@@ -831,6 +891,7 @@ export function MailSettingsDialog({
                                 aria-expanded={editing}
                                 onClick={() => {
                                   setSavedId(null);
+                                  setReconnectId(null);
                                   setEditSession(
                                     editing ? null : { mailboxId: mailbox.id, token: ++editSessionSeqRef.current },
                                   );
@@ -880,6 +941,28 @@ export function MailSettingsDialog({
                         )}
                       </div>
 
+                      {mailbox.status === 'needs_reauth' && !canReconnect && (
+                        <p className="mt-2 text-xs text-muted-foreground">{t(reconnectHelpKey(mailbox.scope))}</p>
+                      )}
+                      {reconnecting && (
+                        <MailboxReconnectForm
+                          mailbox={mailbox}
+                          providerStatus={providerStatus}
+                          oauthPending={startOAuthMutation.isPending}
+                          onStartOAuth={() => {
+                            if (mailbox.provider !== 'gmail' && mailbox.provider !== 'outlook') return;
+                            startOAuthMutation.mutate({ provider: mailbox.provider, scope: mailbox.scope });
+                          }}
+                          onReconnected={() => {
+                            onStatusAnnouncement?.(t('reconnectSaved'));
+                            onOpenChange(false);
+                          }}
+                          onCancel={() => {
+                            setReconnectId(null);
+                            reconnectButtonRefs.current.get(mailbox.id)?.focus();
+                          }}
+                        />
+                      )}
                       {editing && editSession && (
                         <MailboxPreferencesForm
                           key={`${mailbox.id}:${editSession.token}`}

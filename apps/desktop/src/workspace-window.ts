@@ -168,6 +168,16 @@ const RESERVED_TOP_LEVEL_SLUGS = new Set([
   'static',
   'www',
   'system',
+  // Unified public org subdomain reservations (#13922).
+  'beta',
+  'billing',
+  'cdn',
+  'cloud',
+  'dev',
+  'mail',
+  'staging',
+  'test',
+  'ws',
 ]);
 
 export function extractWorkspaceOrgSlug(url: unknown): string | null {

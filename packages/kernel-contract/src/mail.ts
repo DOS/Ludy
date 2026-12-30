@@ -263,7 +263,8 @@ export const zMailFolderView = z.strictObject({
 });
 export type MailFolderView = z.infer<typeof zMailFolderView>;
 
-export const MAIL_VIRTUAL_FOLDERS = ['inbox', 'sent', 'drafts', 'starred', 'archive', 'trash', 'spam'] as const;
+/** `all_mail` is every folder but Spam and Trash, for a search over the whole mailbox (#13965). */
+export const MAIL_VIRTUAL_FOLDERS = ['inbox', 'sent', 'drafts', 'starred', 'archive', 'trash', 'spam', 'all_mail'] as const;
 export type MailVirtualFolder = (typeof MAIL_VIRTUAL_FOLDERS)[number];
 export const zMailVirtualFolder = z.enum(MAIL_VIRTUAL_FOLDERS);
 
@@ -311,6 +312,8 @@ export const zMailThreadSummaryView = z.strictObject({
   hasInvoiceCandidate: z.boolean(),
   labels: z.array(z.string()),
   privateDraftAuthorUserId: zId.nullable(),
+  /** The folders the caller can see the thread in. Set only in an `all_mail` list. */
+  folderIds: z.array(zId).optional(),
   aiSummary: z.string().nullable().optional(),
   aiCategory: z.string().nullable().optional(),
   aiActionItems: z.array(zMailAiActionItem).optional(),

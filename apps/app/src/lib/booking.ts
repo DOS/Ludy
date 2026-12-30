@@ -2,6 +2,7 @@
 // zone, the week the page reads, and the visitor's zone itself.
 import { BOOKING_MANAGE_TOKEN, zonedDate, zonedInstant, type BookingPage } from '@ludy/kernel-contract';
 import type { Locale } from '../i18n/locale.ts';
+import { publicPortalUrl } from './public-portal-url.ts';
 
 export type Slot = BookingPage['slots'][number];
 
@@ -86,8 +87,23 @@ export function manageTokenOf(hash: string): string | null {
  * The address of a type's public booking page. With a deal (#3103, #8250) the address carries its HMAC-signed deal
  * token (or a legacy unsigned deal UUID), and the page shows the visitor nothing of the deal.
  */
-export const bookingLinkOf = (origin: string, org: string, type: string, deal?: string) =>
-  `${origin}/-/b/${encodeURIComponent(org)}/${encodeURIComponent(type)}${deal ? `?deal=${encodeURIComponent(deal)}` : ''}`;
+export const bookingLinkOf = (
+  origin: string,
+  org: string,
+  type: string,
+  deal?: string,
+  subdomainBase?: string | null,
+) => {
+  const encodedType = encodeURIComponent(type);
+  const query = deal ? `?deal=${encodeURIComponent(deal)}` : '';
+  return publicPortalUrl({
+    origin,
+    orgSlug: org,
+    portalPath: `/book/${encodedType}${query}`,
+    fallbackPath: `/-/b/${encodeURIComponent(org)}/${encodedType}${query}`,
+    subdomainBase,
+  });
+};
 
 /** The app's own origin, where the public booking page lives; empty where there is no window (a server render in a test). */
 export const appOrigin = () => (typeof window === 'undefined' ? '' : (window.location?.origin ?? ''));

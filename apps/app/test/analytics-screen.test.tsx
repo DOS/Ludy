@@ -617,6 +617,114 @@ describe('Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841)', () => {
     );
     expect(errorHtml).toContain('Network error');
     expect(errorHtml).toContain('Retry');
+
+    // #13898: live region, dismissible ack error banner, and focusable heading/cards.
+    expect(memberHtml).toContain('data-testid="analytics-alerts-live-region"');
+    expect(memberHtml).toContain('aria-live="polite"');
+    expect(memberHtml).toContain('tabindex="-1"');
+
+    const ackErrorHtml = render(
+      <AnalyticsAlertsSection
+        items={sampleAlerts}
+        unacknowledgedCount={1}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+        acknowledgeError="Request timed out"
+        onDismissAcknowledgeError={() => undefined}
+      />,
+      'en',
+    );
+    expect(ackErrorHtml).toContain('Request timed out');
+    expect(ackErrorHtml).toContain('data-testid="analytics-alerts-dismiss-error"');
+    expect(ackErrorHtml).toContain('Dismiss error');
+
+    const ackErrorViHtml = render(
+      <AnalyticsAlertsSection
+        items={sampleAlerts}
+        unacknowledgedCount={1}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+        acknowledgeError="Hết thời gian chờ"
+        onDismissAcknowledgeError={() => undefined}
+      />,
+      'vi',
+    );
+    expect(ackErrorViHtml).toContain('Đóng thông báo lỗi');
+
+    // #13898: viewers do NOT see readOnlyHint when all visible alerts are already acknowledged.
+    const allAckedViewerHtml = render(
+      <AnalyticsAlertsSection
+        items={sampleAlerts.filter((a) => a.acknowledgedAt !== null)}
+        unacknowledgedCount={0}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={false}
+        onAcknowledge={() => undefined}
+      />,
+      'vi',
+    );
+    expect(allAckedViewerHtml).not.toContain('Bạn đang ở quyền xem');
+
+    // #13898: zero alerts ever detected uses empty state copy instead of "all acknowledged".
+    const neverDetectedEnHtml = render(
+      <AnalyticsAlertsSection
+        items={[]}
+        unacknowledgedCount={0}
+        hasAnyAlerts={false}
+        filter="unacknowledged"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+      />,
+      'en',
+    );
+    expect(neverDetectedEnHtml).toContain('No anomaly alerts');
+    expect(neverDetectedEnHtml).not.toContain('All anomaly alerts have been acknowledged.');
+
+    const neverDetectedViHtml = render(
+      <AnalyticsAlertsSection
+        items={[]}
+        unacknowledgedCount={0}
+        hasAnyAlerts={false}
+        filter="unacknowledged"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+      />,
+      'vi',
+    );
+    expect(neverDetectedViHtml).toContain('Chưa có cảnh báo bất thường');
+    expect(neverDetectedViHtml).not.toContain('Tất cả cảnh báo bất thường đã được xác nhận.');
+  });
+
+  it('keeps AnalyticsAlertsSection rendered outside AnalyticsOverviewPanel while seriesQuery is pending or errors (#13898)', () => {
+    client.seriesQueryInputs.length = 0;
+    const html = render(<AnalyticsPage />, 'en');
+    expect(html).toContain('data-testid="analytics-alerts-section"');
+    expect(html).toContain('aria-busy="true"');
+
+    // Note: in SSR static render, QueryClient caches can hold an error state cleanly only after fetch,
+    // so we verify the markup path explicitly renders AnalyticsAlertsSection with failedAcknowledgeIds too.
+    const failedAckHtml = render(
+      <AnalyticsAlertsSection
+        items={[]}
+        unacknowledgedCount={0}
+        filter="all"
+        onFilterChange={() => undefined}
+        canAcknowledge={true}
+        onAcknowledge={() => undefined}
+        acknowledgeError="Conflict"
+        failedAcknowledgeIds={new Set(['01950000-0000-7000-8000-000000000101'])}
+        onDismissAcknowledgeError={() => undefined}
+      />,
+      'en',
+    );
+    expect(failedAckHtml).toContain('Conflict');
+    expect(failedAckHtml).toContain('data-testid="analytics-alerts-dismiss-error"');
   });
 
   it('requests includeKpis: false only for previousSeriesQuery on AnalyticsPage (#13910)', () => {
@@ -660,5 +768,42 @@ describe('Analytics V1 Wave 1 Slice 2A & UX (#9127, #13841)', () => {
       'vi',
     );
     expect(htmlViZero).toContain('Chưa có ROAS (chi tiêu = 0)');
+
+    // #13934 P2 follow-up: distinguish Finance disabled from date-range mismatch when spend > 0.
+    const htmlEnFinanceOff = render(
+      <AnalyticsOverviewPanel
+        data={{
+          ...sampleSeries,
+          finance: { ...sampleSeries.finance, available: false },
+          marketing: { ...sampleSeries.marketing, adSpend: '1000', blendedRoas: null },
+        }}
+        windowDays={7}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'en',
+    );
+    expect(htmlEnFinanceOff).toContain('ROAS unavailable (Finance app not enabled)');
+    expect(htmlEnFinanceOff).not.toContain('ROAS unavailable for this range');
+
+    const htmlViFinanceOff = render(
+      <AnalyticsOverviewPanel
+        data={{
+          ...sampleSeries,
+          finance: { ...sampleSeries.finance, available: false },
+          marketing: { ...sampleSeries.marketing, adSpend: '1000', blendedRoas: null },
+        }}
+        windowDays={7}
+        onWindowDaysChange={() => undefined}
+        metricKeyFilter=""
+        onMetricKeyFilterChange={() => undefined}
+        onOpenSources={() => undefined}
+      />,
+      'vi',
+    );
+    expect(htmlViFinanceOff).toContain('Chưa có ROAS (ứng dụng Tài chính chưa bật)');
+    expect(htmlViFinanceOff).not.toContain('Không có ROAS cho khoảng ngày này');
   });
 });

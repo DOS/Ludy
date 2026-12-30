@@ -2,7 +2,7 @@
 // Pure, deterministic search filter token parser and composer for Ludy Mail (#13864).
 // Supports composable operators (has:attachment, is:unread, is:flagged, is:important, from:<value>)
 // while preserving Vietnamese accented and accent-free free-text search (#13745).
-import type { MailThreadSummaryView } from './types.ts';
+import type { MailFolderKind, MailThreadSummaryView } from './types.ts';
 
 export type MailSearchTokenKind = 'has_attachment' | 'is_unread' | 'is_flagged' | 'is_important' | 'from';
 
@@ -176,6 +176,20 @@ export function hasParsedMailSearchFilters(parsed: ParsedMailSearchQuery): boole
     parsed.attachmentsOnly ||
     parsed.fromTerms.length > 0
   );
+}
+
+/** Where a search looks: every folder but Spam and Trash, or the open folder only (#13965). */
+export type MailSearchScope = 'mailbox' | 'folder';
+
+/** The scope of the current search, or null when nothing is searched. In Spam and Trash a search starts in that folder. */
+export function resolveMailSearchScope(input: {
+  parsed: ParsedMailSearchQuery;
+  chosen: MailSearchScope | null;
+  folderKind: MailFolderKind | undefined;
+}): MailSearchScope | null {
+  const { parsed, chosen, folderKind } = input;
+  if (!parsed.freeText && !hasParsedMailSearchFilters(parsed)) return null;
+  return chosen ?? (folderKind === 'spam' || folderKind === 'trash' ? 'folder' : 'mailbox');
 }
 
 /**

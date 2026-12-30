@@ -57,6 +57,8 @@ import {
   composeMailServerSearchQuery,
   composeMailServerSenderQuery,
   parseMailSearchQuery,
+  resolveMailSearchScope,
+  type MailSearchScope,
 } from '../components/mail/mail-search-filters.ts';
 import {
   allocateUndoSendRecordId,
@@ -115,6 +117,7 @@ import {
   type MailDraftEdits,
   type ParkedMailDraft,
 } from '../components/mail/mail-mappers.ts';
+import { MailReconnectNotice, canReconnectMailbox } from '../components/mail/mail-reconnect.tsx';
 import { MailSettingsDialog, type MailSettingsTab } from '../components/mail/mail-settings-dialog.tsx';
 import { isSafePreviewUrl, isWideMailLayout, sanitizeAttachmentFilename } from '../components/mail/mail-utils.ts';
 import { MailWorkspace } from '../components/mail/mail-workspace.tsx';
@@ -223,11 +226,14 @@ export function MailPage() {
   const financeEnabled = useFinanceAppEnabled();
 
   const [searchInput, setSearchInput] = useState('');
+  // What the person chose for the current search; null keeps the default of the open folder.
+  const [chosenSearchScope, setChosenSearchScope] = useState<MailSearchScope | null>(null);
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [attachmentSearch, setAttachmentSearch] = useState('');
   const [debouncedAttachmentSearch, setDebouncedAttachmentSearch] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<MailSettingsTab>('connect');
+  const [settingsReconnectId, setSettingsReconnectId] = useState<string | undefined>(undefined);
   const [extraThreads, setExtraThreads] = useState<ContractMailThreadSummaryView[]>([]);
   const [keptThreads, setKeptThreads] = useState<ContractMailThreadSummaryView[]>([]);
   const [cursorOverride, setCursorOverride] = useState<MailThreadCursor | null | undefined>(undefined);
@@ -386,7 +392,11 @@ export function MailPage() {
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(searchInput.trim()), SEARCH_DEBOUNCE_MS);
+    const timer = setTimeout(() => {
+      const next = searchInput.trim();
+      setDebouncedSearch(next);
+      if (!next) setChosenSearchScope(null);
+    }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [searchInput]);
 
@@ -466,6 +476,12 @@ export function MailPage() {
   const parsedSearch = useMemo(() => parseMailSearchQuery(debouncedSearch), [debouncedSearch]);
   const serverSearchQuery = useMemo(() => composeMailServerSearchQuery(parsedSearch), [parsedSearch]);
   const serverSenderQuery = useMemo(() => composeMailServerSenderQuery(parsedSearch), [parsedSearch]);
+  const searchScope = resolveMailSearchScope({
+    parsed: parsedSearch,
+    chosen: chosenSearchScope,
+    folderKind: activeFolder?.kind,
+  });
+  const searchesMailbox = searchScope === 'mailbox';
   const effectiveFilterFlags = useMemo(() => {
     const base = quickFilterToThreadListInput(quickFilter);
     return {
@@ -494,18 +510,18 @@ export function MailPage() {
     setKeptThreads([]);
     setCursorOverride(undefined);
     setLoadingMore(false);
-  }, [activeMailboxId, activeFolderId, debouncedSearch, quickFilter]);
+  }, [activeMailboxId, activeFolderId, debouncedSearch, quickFilter, searchesMailbox]);
 
   const threadListInput = useMemo(
     () => ({
       ...(activeMailboxId ? { mailboxId: activeMailboxId } : {}),
-      ...(activeFolderId ? { folderId: activeFolderId } : {}),
+      ...(searchesMailbox ? { folder: 'all_mail' as const } : activeFolderId ? { folderId: activeFolderId } : {}),
       ...(serverSenderQuery ? { sender: serverSenderQuery } : {}),
       ...(serverSearchQuery ? { search: serverSearchQuery } : {}),
       ...effectiveFilterFlags,
       limit: 30,
     }),
-    [activeFolderId, activeMailboxId, effectiveFilterFlags, serverSearchQuery, serverSenderQuery],
+    [activeFolderId, activeMailboxId, effectiveFilterFlags, searchesMailbox, serverSearchQuery, serverSenderQuery],
   );
 
   const threadsQuery = useQuery({
@@ -546,12 +562,14 @@ export function MailPage() {
 
   const activeThreadId = useMemo(() => {
     if (attachmentsViewActive) return null;
+    // Opening marks an email read, so typing never opens the first result of a search.
+    if (searchScope !== null && !search.thread) return null;
     return resolveActiveThreadId({
       requestedThreadId: search.thread,
       threads: mergedContractThreads,
       quickFilter: effectiveQuickFilter,
     });
-  }, [attachmentsViewActive, effectiveQuickFilter, mergedContractThreads, search.thread]);
+  }, [attachmentsViewActive, effectiveQuickFilter, mergedContractThreads, search.thread, searchScope]);
   activeThreadIdRef.current = activeThreadId;
 
   const keepOpenedThread = useCallback(
@@ -583,7 +601,13 @@ export function MailPage() {
   const openThreadKept = keptThreads.some((item) => item.id === openThreadRow?.id);
   useEffect(() => {
     if (!openThreadRow || !openThreadKept) return;
-    setKeptThreads((prev) => prev.map((item) => (item.id === openThreadRow.id ? openThreadRow : item)));
+    setKeptThreads((prev) =>
+      prev.map((item) =>
+        item.id === openThreadRow.id
+          ? { ...openThreadRow, ...(item.folderIds ? { folderIds: item.folderIds } : {}) }
+          : item,
+      ),
+    );
   }, [openThreadKept, openThreadRow]);
 
   const threadLinksQuery = useQuery({
@@ -600,11 +624,10 @@ export function MailPage() {
         orgRole,
         mailboxRole: activeMailbox?.callerRole ?? null,
         messengerEnabled,
-        projectsEnabled,
         crmEnabled,
         financeEnabled,
       }),
-    [activeMailbox?.callerRole, crmEnabled, financeEnabled, messengerEnabled, orgRole, projectsEnabled],
+    [activeMailbox?.callerRole, crmEnabled, financeEnabled, messengerEnabled, orgRole],
   );
 
   const attachmentsQuery = useQuery({
@@ -3228,7 +3251,7 @@ export function MailPage() {
     [handleDownloadAttachment, revokeActivePreviewBlobUrl, t],
   );
 
-  threadQueryKeyRef.current = `${activeMailboxId ?? ''}:${activeFolderId ?? ''}:${quickFilter}:${debouncedSearch}`;
+  threadQueryKeyRef.current = `${activeMailboxId ?? ''}:${activeFolderId ?? ''}:${quickFilter}:${searchScope ?? ''}:${debouncedSearch}`;
 
   const handleLoadMoreThreads = useCallback(async () => {
     if (!nextCursor || loadingMore || !activeMailboxId) return;
@@ -3280,6 +3303,15 @@ export function MailPage() {
   const threadUnavailable =
     (threadDetailQuery.data === undefined && threadDetailQuery.errorUpdateCount > 0) ||
     (threadDetailQuery.data !== undefined && threadDetailQuery.data.thread.mailboxId !== activeMailboxId);
+  // A reply to the thread the list opened by default keeps that thread when a search changes the list.
+  const keepReplyThreadOpen = () => {
+    const replyThreadId =
+      composerDraft && composerDraft.mode !== 'new' ? (composerDraft.threadId ?? undefined) : undefined;
+    if (replyThreadId && !search.thread && !search.view && isWideMailLayout()) {
+      updateSearch({ thread: replyThreadId }, { replace: true });
+    }
+  };
+
   const pendingThreadState = !search.thread ? undefined : threadUnavailable ? 'unavailable' : 'loading';
 
   // Starts a composer session from a stored message, keeping the reply headers it was written with.
@@ -3327,14 +3359,15 @@ export function MailPage() {
     latestDraftRef.current = next;
   };
 
-  const openSettings = (tab: MailSettingsTab) => {
+  const openSettings = (tab: MailSettingsTab, reconnectId?: string) => {
     setSettingsTab(tab);
+    setSettingsReconnectId(reconnectId);
     setSettingsOpen(true);
   };
 
   if (mailboxesQuery.isPending && rawMailboxes.length === 0) {
     return (
-      <div className="flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
+      <div className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] flex-col bg-background p-6">
         <ScreenTitle name={t('pageTitle')} />
         <PageSkeleton />
       </div>
@@ -3343,7 +3376,7 @@ export function MailPage() {
 
   return (
     <div
-      className="flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
+      className="relative flex h-[calc(100dvh-var(--shell-topbar-h))] min-h-0 w-full flex-col overflow-hidden bg-background text-foreground"
       data-testid="mail-route-shell"
     >
       <ScreenTitle name={t('pageTitle')} />
@@ -3453,6 +3486,14 @@ export function MailPage() {
         </Alert>
       )}
 
+      {activeMailbox && (
+        <MailReconnectNotice
+          mailbox={activeMailbox}
+          canReconnect={canReconnectMailbox(activeMailbox, canManageShared, canConnect)}
+          onReconnect={() => openSettings('mailboxes', activeMailbox.id)}
+        />
+      )}
+
       {rawMailboxes.length === 0 ? (
         <section
           aria-label={t('pageTitle')}
@@ -3558,7 +3599,6 @@ export function MailPage() {
                 slug={slug}
                 links={threadLinksQuery.data ?? []}
                 messengerEnabled={messengerEnabled}
-                projectsEnabled={projectsEnabled}
                 crmEnabled={crmEnabled}
                 financeEnabled={financeEnabled}
               />
@@ -3641,6 +3681,14 @@ export function MailPage() {
           onSearchChange={(query) => {
             flushComposerDraftEdits();
             setSearchInput(query);
+            if (!query.trim()) return;
+            keepReplyThreadOpen();
+          }}
+          searchScope={searchScope}
+          onSearchScopeChange={(scope) => {
+            flushComposerDraftEdits();
+            keepReplyThreadOpen();
+            setChosenSearchScope(scope);
           }}
           quickFilter={quickFilter}
           onQuickFilterChange={(filter) => {
@@ -3671,10 +3719,12 @@ export function MailPage() {
           onTogglePin={railOrgKey ? handleToggleRailPin : undefined}
           onSelectMailbox={(mailboxId) => {
             // The composer closes when the mailbox changes (see the layout effect above).
+            setChosenSearchScope(null);
             updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
           }}
           onSelectFolder={(folderId) => {
             flushComposerDraftEdits();
+            if (searchInput.trim()) setChosenSearchScope('folder');
             updateSearch({ folder: folderId, thread: undefined, view: undefined });
           }}
           onSelectThread={(threadId) => {
@@ -3965,6 +4015,11 @@ export function MailPage() {
             tokenFlagged: t('searchTokenFlagged'),
             tokenImportant: t('searchTokenImportant'),
             tokenFromPrefix: t('searchTokenFromPrefix'),
+            searchResultsTitle: t('searchResultsTitle'),
+            searchScopeAria: t('searchScopeAria'),
+            searchScopeMailbox: t('searchScopeMailbox'),
+            searchScopeMailboxNote: t('searchScopeMailboxNote'),
+            searchScopeFolderEmpty: t('searchScopeFolderEmpty'),
           }}
           readerLabels={{
             expandAll: t('expandAllMessages'),
@@ -4052,6 +4107,7 @@ export function MailPage() {
       <MailSettingsDialog
         open={settingsOpen}
         initialTab={settingsTab}
+        initialReconnectId={settingsReconnectId}
         slug={slug}
         mailboxes={rawMailboxes}
         providerStatus={providerStatusQuery.data ?? null}

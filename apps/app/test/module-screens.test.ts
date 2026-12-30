@@ -460,6 +460,7 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
     ['/acme/crm/deals', '/acme/deals'],
     ['/acme/crm/contacts', '/acme/contacts'],
     ['/acme/crm/contacts/import', '/acme/contacts/import'],
+    ['/acme/crm/quotes', '/acme/quotes'],
   ]);
 
   it('sends every screen of crm, social, notes, ads, hr, meetings, projects and sign to the overview through the router, and opens the others', async () => {
@@ -491,14 +492,14 @@ describe('a module turned off (ADR-0031 §3, #1652)', () => {
   // with their search: every old address, route by route.
   it('opens every old crm address on its screen in the Engage app, keeping the search', async () => {
     session.modules = ['kernel', 'social', 'crm'];
-    expect([...CRM_ALIASES.keys()].sort()).toEqual(['/acme/crm', '/acme/crm/bookings', '/acme/crm/contacts', '/acme/crm/contacts/import', '/acme/crm/deals']);
+    expect([...CRM_ALIASES.keys()].sort()).toEqual(['/acme/crm', '/acme/crm/bookings', '/acme/crm/contacts', '/acme/crm/contacts/import', '/acme/crm/deals', '/acme/crm/quotes']);
     for (const [from, to] of CRM_ALIASES) {
       expect(await landing(from), from).toBe(to);
       expect(appOfPath(to), to).toBe('crm');
       expect(await landingWithSearch(`${from}?tab=next`), from).toBe(`${to}?tab=next`);
     }
     // The screens themselves, and the links that name them (Home's, a notification's), are where they were.
-    for (const path of ['/acme/bookings', '/acme/deals', '/acme/contacts', '/acme/contacts/import']) {
+    for (const path of ['/acme/bookings', '/acme/deals', '/acme/contacts', '/acme/contacts/import', '/acme/quotes']) {
       expect(await landing(path), path).toBe(path);
       expect(appOfPath(path), path).toBe('crm');
     }

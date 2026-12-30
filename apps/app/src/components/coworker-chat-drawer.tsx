@@ -2216,7 +2216,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
               key={message.id}
               data-testid="coworker-message-user"
               className={cn(
-                'ml-auto max-w-[85%] bg-primary text-sm text-primary-foreground',
+                'relative ml-auto max-w-[85%] bg-primary text-sm text-primary-foreground',
                 isWorkspace ? 'rounded-2xl px-3.5 py-2' : 'rounded-xl px-3 py-2',
               )}
             >
@@ -2302,7 +2302,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
         <ProposalSurface proposed className="space-y-1.5 p-3" data-testid="coworker-chat-streaming">
           <div className="flex items-center justify-between gap-2">
             <Badge variant="proposal">{t('aiBadge', { name: selectedName })}</Badge>
-            {isStreaming && (
+            {isStreaming && displayedChatState.streamingText !== '' && (
               <span className="text-xs text-muted-foreground">{t('streamingLabel', { name: selectedName })}</span>
             )}
           </div>
@@ -2310,8 +2310,14 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
           {displayedChatState.streamingText ? (
             <SafeChatMarkdown text={displayedChatState.streamingText} />
           ) : isStreaming ? (
-            <p className="text-sm whitespace-pre-wrap text-foreground [overflow-wrap:anywhere]">
-              {t('streamingLabel', { name: selectedName })}
+            <p role="status" className="flex items-center gap-2 text-sm text-foreground">
+              <span
+                aria-hidden="true"
+                className="inline-block size-1.5 shrink-0 rounded-full bg-primary animate-pulse motion-reduce:animate-none"
+              />
+              <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {t('streamingLabel', { name: selectedName })}
+              </span>
             </p>
           ) : null}
         </ProposalSurface>
@@ -2511,7 +2517,7 @@ export const CoworkerChatPanel = forwardRef<CoworkerChatPanelHandle, CoworkerCha
             aria-label={t('title', { name: selectedName })}
             data-testid="coworker-chat-messages"
             className={cn(
-              'overflow-y-auto',
+              'relative overflow-y-auto',
               isWorkspace
                 ? 'app-shell-scroll min-h-0 flex-1 px-4 py-4 md:px-6'
                 : embedded
