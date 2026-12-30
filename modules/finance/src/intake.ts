@@ -41,7 +41,6 @@ export type FinanceQueryList = QueryDef<any, any>[];
 import {
   INTAKE_ALLOWED_FILE_SOURCES,
   INTAKE_UNRESOLVED_REASON_VI,
-  applyPeriodMoveToPreview,
   canManageIntakeRules,
   classifyIntakeTier1,
   classifyIntakeTier1_5,
@@ -807,8 +806,26 @@ export const moveIntakeItemPeriod = defineCommand({
       );
     }
 
-    const nextPreview = applyPeriodMoveToPreview(preview, input.targetPeriod);
-    const nextWarnings = clearPeriodMismatchWarnings(warnings);
+    const nextBasePreview: IntakeExtractedPreview = {
+      ...(preview ?? {}),
+      accountingPeriod: input.targetPeriod,
+    };
+    const recomputed = detectIntakePeriodMismatch({
+      accountingPeriod: input.targetPeriod,
+      extractedPreview: nextBasePreview,
+      filename: existing.filename,
+      lockedThrough,
+    });
+    const nextPreview: IntakeExtractedPreview = {
+      ...nextBasePreview,
+      ...(recomputed.detectedPeriods.length > 0 ? { detectedPeriods: recomputed.detectedPeriods } : {}),
+      mismatchedPeriods: recomputed.mismatchedPeriods,
+    };
+    const baseWarnings = clearPeriodMismatchWarnings(warnings);
+    const nextWarnings = [...baseWarnings];
+    for (const w of recomputed.warnings) {
+      if (!nextWarnings.includes(w)) nextWarnings.push(w);
+    }
     const clearedWarnings = warnings.filter((w) => !nextWarnings.includes(w));
     const now = new Date();
 

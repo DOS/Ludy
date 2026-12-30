@@ -3,11 +3,12 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type {
-  IntakeBatchSpotCheckContract,
-  IntakeItemContract,
-  IntakeRuleMatchKindContract,
-  IntakeRuleTargetKindContract,
+import {
+  vietnamToday,
+  type IntakeBatchSpotCheckContract,
+  type IntakeItemContract,
+  type IntakeRuleMatchKindContract,
+  type IntakeRuleTargetKindContract,
 } from '@ludy/kernel-contract';
 import { requiresBatchSpotCheck } from '@ludy/l10n-vn';
 import { Badge } from '@ludy/ui/components/badge';
@@ -47,6 +48,7 @@ const UNIVERSAL_ACCEPT =
   '.xml,.pdf,.zip,.xlsx,.csv,.png,.jpg,.jpeg,.webp,application/xml,text/xml,application/pdf,application/zip,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv,image/png,image/jpeg,image/webp';
 
 const MAX_APPROVE_BATCH_ITEMS = 100;
+const PERIOD_YM_RE = /^(20\d{2})-(0[1-9]|1[0-2])$/;
 
 const TARGET_KINDS: readonly IntakeRuleTargetKindContract[] = [
   'purchase_invoice',
@@ -110,6 +112,7 @@ export function IntakePage() {
   const uploadingRef = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [accountingPeriod, setAccountingPeriod] = useState<string>(() => vietnamToday().slice(0, 7));
   const [uploadProgress, setUploadProgress] = useState<IntakeUploadProgress | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [approveSnapshotIds, setApproveSnapshotIds] = useState<string[] | null>(null);
@@ -157,6 +160,7 @@ export function IntakePage() {
     enabled: orgQuery.data !== undefined,
   });
   const lockedThrough = periodLockQuery.data?.lockedThrough ?? null;
+  const lockStateLoaded = periodLockQuery.isSuccess;
 
   const refreshIntake = useCallback(async () => {
     await queryClient.invalidateQueries({ queryKey: orpc.financeIntake.batchList.key() });
@@ -183,6 +187,7 @@ export function IntakePage() {
         }
 
         const targetBatchId = batchId;
+        const validAccountingPeriod = PERIOD_YM_RE.test(accountingPeriod) ? accountingPeriod : undefined;
         const { uploaded, failed } = await uploadIntakeFilesWithConcurrency({
           files,
           concurrency: FINANCE_INTAKE_UPLOAD_CONCURRENCY,
@@ -193,6 +198,7 @@ export function IntakePage() {
               await client.financeIntake.itemAdd({
                 batchId: targetBatchId,
                 fileId: ingested.fileId,
+                ...(validAccountingPeriod ? { accountingPeriod: validAccountingPeriod } : {}),
               });
             } catch (err) {
               if (ingested.duplicate && isForbiddenError(err)) {
@@ -220,7 +226,7 @@ export function IntakePage() {
         setUploadProgress(null);
       }
     },
-    [canApproveBatch, selectedBatchId, legalEntityId, refreshIntake, t],
+    [accountingPeriod, canApproveBatch, selectedBatchId, legalEntityId, refreshIntake, t],
   );
 
   const onDrop = useCallback(
@@ -299,7 +305,13 @@ export function IntakePage() {
       client.financeIntake.movePeriod(input),
     onSuccess: async (res) => {
       const mm = `${res.toPeriod.slice(5, 7)}/${res.toPeriod.slice(0, 4)}`;
-      toast(t('periodMismatch.moveSuccess', { period: mm }), 'success');
+      const stillMismatched = res.item.warnings.some((w) => w.startsWith('period_mismatch'));
+      toast(
+        stillMismatched
+          ? t('periodMismatch.moveSuccessWithWarning', { period: mm })
+          : t('periodMismatch.moveSuccess', { period: mm }),
+        'success',
+      );
       await queryClient.invalidateQueries({ queryKey: orpc.periodLock.state.key() });
       await refreshIntake();
     },
@@ -481,7 +493,23 @@ export function IntakePage() {
 
       {canApproveBatch ? (
         <Card>
-          <CardContent className="pt-6">
+          <CardContent className="space-y-3 pt-6">
+            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
+              <label
+                htmlFor="intake-accounting-period"
+                className="text-xs font-medium text-foreground"
+              >
+                {t('accountingPeriodLabel')}
+              </label>
+              <Input
+                id="intake-accounting-period"
+                type="month"
+                value={accountingPeriod}
+                onChange={(e) => setAccountingPeriod(e.target.value)}
+                className="min-h-11 w-full sm:w-44"
+                data-testid="intake-accounting-period-input"
+              />
+            </div>
             <div
               role="button"
               tabIndex={0}
@@ -622,6 +650,7 @@ export function IntakePage() {
       <PeriodMismatchQueue
         items={items}
         lockedThrough={lockedThrough}
+        lockStateLoaded={lockStateLoaded}
         canMove={canApproveBatch}
         pendingItemId={movePeriodMutation.isPending ? (movePeriodMutation.variables?.itemId ?? null) : null}
         batchKey={`${legalEntityId ?? 'default'}:${selectedBatchId ?? 'none'}`}
@@ -662,7 +691,7 @@ export function IntakePage() {
                 <TableBody>
                   {items.map((item) => {
                     const isEditing = editingItemId === item.id;
-                    const mismatchBadge = getMismatchBadgeKind(item, lockedThrough);
+                    const mismatchBadge = getMismatchBadgeKind(item, lockedThrough, lockStateLoaded);
                     return (
                       <TableRow key={item.id} {...getRowProps(item.id)}>
                         <TableCell>

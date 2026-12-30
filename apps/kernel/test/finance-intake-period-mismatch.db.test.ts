@@ -220,6 +220,29 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
       ),
     ).rejects.toMatchObject({ code: 'INTAKE_ITEM_NOT_CLEAN' });
 
+    // Moving to a different wrong open period (2026-11 -> 2026-12) or round-tripping back to 2026-11
+    // must NOT launder the mismatch warning or mark the item cleanHighConfidence.
+    const wrongTarget = await rt.execute<IntakeMovePeriodOutputContract>(
+      'finance.intake.move_period',
+      { itemId: added.item.id, targetPeriod: '2026-12' },
+      { actor: asUser(member), orgId },
+    );
+    expect(wrongTarget.fromPeriod).toBe('2026-11');
+    expect(wrongTarget.toPeriod).toBe('2026-12');
+    expect(wrongTarget.clearedWarnings).toEqual([]);
+    expect(wrongTarget.item.warnings).toEqual([PERIOD_MISMATCH_WARNING]);
+    expect(wrongTarget.item.cleanHighConfidence).toBe(false);
+    expect(wrongTarget.item.extractedPreview?.mismatchedPeriods).toEqual(['2026-10']);
+
+    const roundTrip = await rt.execute<IntakeMovePeriodOutputContract>(
+      'finance.intake.move_period',
+      { itemId: added.item.id, targetPeriod: '2026-11' },
+      { actor: asUser(member), orgId },
+    );
+    expect(roundTrip.clearedWarnings).toEqual([]);
+    expect(roundTrip.item.warnings).toEqual([PERIOD_MISMATCH_WARNING]);
+    expect(roundTrip.item.cleanHighConfidence).toBe(false);
+
     // Valid move clears mismatch warnings, preserves issueDate, restores cleanHighConfidence, and writes audit_event.
     const moved = await rt.execute<IntakeMovePeriodOutputContract>(
       'finance.intake.move_period',
@@ -240,12 +263,13 @@ suite('finance intake period mismatch & move_period (#13902)', () => {
     const auditRows = await admin(async (c) => {
       const r = await c.query<{ detail: Record<string, unknown> }>(
         `SELECT detail FROM ludy_kernel.audit_event
-         WHERE org_id = $1 AND command = 'finance.intake.move_period' AND outcome = 'ok'`,
+         WHERE org_id = $1 AND command = 'finance.intake.move_period' AND outcome = 'ok'
+         ORDER BY occurred_at DESC, id DESC`,
         [orgId],
       );
       return r.rows;
     });
-    expect(auditRows).toHaveLength(1);
+    expect(auditRows).toHaveLength(3);
     expect(auditRows[0]?.detail).toMatchObject({
       action: 'move_period',
       item_id: added.item.id,

@@ -33,6 +33,7 @@ export interface CandidateTargetPeriodOption {
 export interface PeriodMismatchQueueProps {
   readonly items: readonly IntakeItemContract[];
   readonly lockedThrough: string | null;
+  readonly lockStateLoaded?: boolean | undefined;
   readonly canMove: boolean;
   readonly pendingItemId: string | null;
   readonly batchKey: string;
@@ -73,6 +74,7 @@ export function isPeriodLockedByThroughUi(periodYm: string, lockedThrough: strin
 export function getMismatchBadgeKind(
   item: Pick<IntakeItemContract, 'warnings' | 'extractedPreview'>,
   lockedThrough: string | null,
+  lockStateLoaded = false,
 ): PeriodMismatchBadgeKind | null {
   const warnings = item.warnings ?? [];
   const preview = item.extractedPreview;
@@ -87,9 +89,10 @@ export function getMismatchBadgeKind(
     ...(preview?.accountingPeriod ? [preview.accountingPeriod] : []),
     ...(preview?.mismatchedPeriods ?? []),
   ];
-  const anyLocked =
-    warnings.includes(PERIOD_MISMATCH_LOCKED_TAG) ||
-    candidatePeriods.some((p) => isPeriodLockedByThroughUi(p, lockedThrough));
+  const liveLocked = candidatePeriods.some((p) => isPeriodLockedByThroughUi(p, lockedThrough));
+  const anyLocked = lockStateLoaded
+    ? liveLocked
+    : warnings.includes(PERIOD_MISMATCH_LOCKED_TAG) || liveLocked;
   if (anyLocked) return 'period_mismatch_locked';
 
   if (
@@ -170,6 +173,7 @@ function badgeVariantForMismatch(kind: PeriodMismatchBadgeKind): 'destructive' |
 export function PeriodMismatchQueue({
   items,
   lockedThrough,
+  lockStateLoaded = false,
   canMove,
   pendingItemId,
   batchKey,
@@ -190,7 +194,7 @@ export function PeriodMismatchQueue({
     () =>
       items
         .map((item) => {
-          const badgeKind = getMismatchBadgeKind(item, lockedThrough);
+          const badgeKind = getMismatchBadgeKind(item, lockedThrough, lockStateLoaded);
           if (!badgeKind) return null;
           return {
             item,
@@ -200,7 +204,7 @@ export function PeriodMismatchQueue({
           };
         })
         .filter((entry): entry is NonNullable<typeof entry> => entry !== null),
-    [items, lockedThrough],
+    [items, lockedThrough, lockStateLoaded],
   );
 
   useEffect(() => {

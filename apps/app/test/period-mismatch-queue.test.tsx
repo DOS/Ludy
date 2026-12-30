@@ -143,6 +143,14 @@ describe('PeriodMismatchQueue pure helpers (#13902)', () => {
     expect(getMismatchBadgeKind(plain, '2026-10-31')).toBe('period_mismatch_locked');
     expect(getQueueBlockKind(plain, '2026-11-30')).toBe('source_locked');
 
+    // Stale period_mismatch_locked tag clears once live lock state finishes loading as unlocked.
+    const staleLocked = makeItem({
+      warnings: ['period_mismatch_locked'],
+      extractedPreview: { accountingPeriod: '2026-10', detectedPeriods: ['2026-09'], mismatchedPeriods: ['2026-09'] },
+    });
+    expect(getMismatchBadgeKind(staleLocked, null, false)).toBe('period_mismatch_locked');
+    expect(getMismatchBadgeKind(staleLocked, null, true)).toBe('period_mismatch');
+
     const ambiguous = makeItem({
       warnings: ['period_mismatch_ambiguous'],
       extractedPreview: { accountingPeriod: '2026-11', detectedPeriods: ['2026-09', '2026-10'], mismatchedPeriods: ['2026-09', '2026-10'] },
@@ -193,6 +201,7 @@ describe('PeriodMismatchQueue component & mobile UX (#13902)', () => {
   async function mountQueue(props: {
     items: IntakeItemContract[];
     lockedThrough?: string | null;
+    lockStateLoaded?: boolean;
     canMove?: boolean;
     pendingItemId?: string | null;
     locale?: 'vi' | 'en';
@@ -209,6 +218,7 @@ describe('PeriodMismatchQueue component & mobile UX (#13902)', () => {
           <PeriodMismatchQueue
             items={props.items}
             lockedThrough={props.lockedThrough ?? null}
+            lockStateLoaded={props.lockStateLoaded}
             canMove={props.canMove ?? true}
             pendingItemId={props.pendingItemId ?? null}
             batchKey="batch-1"
@@ -304,6 +314,24 @@ describe('PeriodMismatchQueue component & mobile UX (#13902)', () => {
     });
     const btn = container.querySelector('[data-testid="period-mismatch-move-btn-0195a000-0000-7000-8000-000000000021"]');
     expect(btn?.disabled).toBe(true);
+  });
+
+  it('clears stale locked badge and enables move once lockStateLoaded is true and period is unlocked', async () => {
+    const staleLocked = makeItem({
+      id: '0195a000-0000-7000-8000-000000000022',
+      filename: 'unlocked-now.xml',
+      warnings: ['period_mismatch_locked'],
+      extractedPreview: { accountingPeriod: '2026-10', detectedPeriods: ['2026-09'], mismatchedPeriods: ['2026-09'] },
+    });
+    const container = await mountQueue({
+      items: [staleLocked],
+      lockedThrough: null,
+      lockStateLoaded: true,
+    });
+    expect(container.querySelector('[data-testid="period-mismatch-badge-period_mismatch_locked"]')).toBeNull();
+    expect(container.querySelector('[data-testid="period-mismatch-badge-period_mismatch"]')).not.toBeNull();
+    const btn = container.querySelector('[data-testid="period-mismatch-move-btn-0195a000-0000-7000-8000-000000000022"]');
+    expect(btn?.disabled).toBe(false);
   });
 
   it('hides move controls for read-only viewers and renders mobile-safe copy', async () => {
