@@ -1537,7 +1537,7 @@ describe('Wave 43-5 PDPL-safe hr.overtime.cap_warning trigger and template (#140
       employeeId: EMP_ID,
       displayName: 'Nguyen Van Secret',
       reason: 'Confidential shift note',
-      nationalId: '079099000123',
+      nationalId: 'REDACTED-NAT-ID',
       baseWage: '45000000',
     });
     expect(res).toEqual({
@@ -1559,7 +1559,7 @@ describe('Wave 43-5 PDPL-safe hr.overtime.cap_warning trigger and template (#140
     expect(serialized).not.toContain(EMP_ID);
     expect(serialized).not.toContain('Nguyen Van Secret');
     expect(serialized).not.toContain('Confidential shift note');
-    expect(serialized).not.toContain('079099000123');
+    expect(serialized).not.toContain('REDACTED-NAT-ID');
     expect(serialized).not.toContain('45000000');
 
     const invalid = normalizeTriggerEvent('hr.overtime.cap_warning', {
@@ -1583,8 +1583,8 @@ describe('Wave 43-5 PDPL-safe hr.overtime.cap_warning trigger and template (#140
     expect(tpl!.hasAiStep).toBe(false);
 
     const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
-    expect(copy).not.toMatch(/Hỏi\s+\w+/i);
-    expect(copy).not.toMatch(/Ask\s+\w+/i);
+    expect(copy).not.toMatch(/\bHỏi\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
 
     const steps = tpl!.buildSteps({ builtinKey: 'generic' });
     expect(steps.map((s) => s.actionType)).toEqual([

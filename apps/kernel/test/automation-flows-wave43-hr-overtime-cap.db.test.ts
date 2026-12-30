@@ -597,7 +597,7 @@ suite('Wave 43-5 hr.overtime.cap_warning trigger & PDPL-safe template (#14064)',
         legalEntityId: entityA,
         conditions: {
           combinator: 'and',
-          rules: [{ field: 'overtime.overMonthlyCount', op: 'gte', value: 2 }],
+          rules: [{ kind: 'rule', field: 'overtime.overMonthlyCount', op: 'gte', value: 2 }],
         },
         steps: [
           {
