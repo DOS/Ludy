@@ -107,6 +107,21 @@ suite('Ludy Flows Wave 41-1 finance.tax_deadline.approaching (#14016)', () => {
          )`,
         [opts.orgId, docId, opts.legalEntityId, partyId, `INV-${docId.slice(0, 8)}`, opts.invoiceDate, fileId, opts.createdBy],
       );
+      const purchaseEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (
+           org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+         ) VALUES ($1, $2, $3::date, 'Foreign SaaS invoice', 'finance.purchase_document', $4, $5)`,
+        [opts.orgId, purchaseEntryId, opts.invoiceDate, docId, opts.legalEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (
+           org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+         ) VALUES
+           ($1, $2, 1, '6422', 10000000, 0, NULL, $3),
+           ($1, $2, 2, '331', 0, 10000000, $4, $3)`,
+        [opts.orgId, purchaseEntryId, opts.legalEntityId, partyId],
+      );
       await c.query(
         `INSERT INTO ludy_finance.fct_assessment (
            org_id, id, legal_entity_id, period, purchase_document_id, party_id,
