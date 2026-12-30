@@ -70,6 +70,40 @@ function foldAsciiLines(input: string): string {
     .join('\n');
 }
 
+const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = Object.freeze({
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  aacute: 'á',
+  agrave: 'à',
+  acirc: 'â',
+  atilde: 'ã',
+  auml: 'ä',
+  aring: 'å',
+  eacute: 'é',
+  egrave: 'è',
+  ecirc: 'ê',
+  euml: 'ë',
+  iacute: 'í',
+  igrave: 'ì',
+  icirc: 'î',
+  iuml: 'ï',
+  oacute: 'ó',
+  ograve: 'ò',
+  ocirc: 'ô',
+  otilde: 'õ',
+  ouml: 'ö',
+  uacute: 'ú',
+  ugrave: 'ù',
+  ucirc: 'û',
+  uuml: 'ü',
+  yacute: 'ý',
+  dstrok: 'đ',
+});
+
 function decodeNumericXmlEntities(input: string): string {
   if (!input.includes('&')) return input;
   return input
@@ -85,12 +119,19 @@ function decodeNumericXmlEntities(input: string): string {
         ? String.fromCodePoint(code)
         : '';
     })
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+    .replace(/&([A-Za-z][A-Za-z0-9]{1,15});/g, (full, name: string) => {
+      const lower = name.toLowerCase();
+      const mapped = HTML_NAMED_ENTITIES[lower];
+      if (mapped === undefined) return full;
+      // Preserve uppercase for capital accented letters (e.g. &Ocirc; -> Ô).
+      if (name[0] === name[0]?.toUpperCase() && lower !== 'nbsp' && lower !== 'amp' && lower !== 'lt' && lower !== 'gt' && lower !== 'quot' && lower !== 'apos') {
+        return mapped.toUpperCase();
+      }
+      return mapped;
+    });
 }
+
+const UNRESOLVED_ENTITY_RE = /&[A-Za-z][A-Za-z0-9]{1,15};/;
 
 /**
  * Strips XML/HTML comments in linear time (ReDoS-safe).
@@ -437,6 +478,7 @@ export function parseEtaxNoticeTextOrXml(
   }
 
   // Negative notices MUST be checked across ALL code/description/CDATA fields BEFORE positive acceptance checks.
+  const hasUnresolvedEntity = UNRESOLVED_ENTITY_RE.test(`${metadata?.subject ?? ''} ${plainBody}`);
   let noticeKind: EtaxNoticeKind = 'unknown';
   if (
     foldedNoticeCodes.some(isNegativeNoticeCode) ||
@@ -445,6 +487,10 @@ export function parseEtaxNoticeTextOrXml(
   ) {
     noticeKind = 'rejected';
     warnings.push('GDT eTax notice indicates rejection or non-acceptance; do not mark return as accepted.');
+  } else if (hasUnresolvedEntity && !looksLikeXml) {
+    // Fail closed if unresolved HTML named entities remain in non-XML input so a hidden rejection is never marked accepted.
+    noticeKind = 'unknown';
+    warnings.push('Notice contains unresolved HTML named entities; verify acceptance status manually.');
   } else if (
     foldedNoticeCodes.some((c) => c.includes('tb01/ac') || c === 'ac' || c.includes('chap nhan')) ||
     /\btb01\s*\/\s*ac\b|\btb[-_]ac\b/.test(folded) ||
@@ -676,28 +722,46 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
         ? 'gnt_payment'
         : 'unknown';
 
-  const warnings = [...notice.warnings, ...gnt.warnings];
+  // Only merge GNT parser failure warnings when GNT was recognized or no eTax notice was recognized.
+  const warnings = [
+    ...notice.warnings,
+    ...(gnt.recognized || notice.noticeKind === 'unknown' ? gnt.warnings : []),
+  ];
+
+  // Exclude late-payment interest lines (e.g. 4918/4931/4917/4911) from principal tax amount comparisons.
+  const principalItems = gnt.items.filter((it) => it.taxType !== 'late_interest');
+  const hasLateInterestLines = principalItems.length !== gnt.items.length;
+  const activeGntItems = hasLateInterestLines && principalItems.length > 0 ? principalItems : gnt.items;
+  if (hasLateInterestLines && principalItems.length > 0) {
+    warnings.push('Late-payment interest lines excluded from principal tax amount comparison.');
+  }
 
   // For multi-item GNT receipts, avoid pairing the whole-document total with only the first subcode line.
   const isMultiItemGnt = gnt.items.length > 1;
-  let parsedReturnKind: TaxFilingReturnKind | null = gnt.suggestedReturnKind ?? notice.returnKind;
-  let parsedPeriod: string | null = gnt.taxPeriod ?? notice.taxPeriod;
+  let parsedReturnKind: TaxFilingReturnKind | null =
+    (activeGntItems[0]?.suggestedReturnKind ?? gnt.suggestedReturnKind) ?? notice.returnKind;
+  let parsedPeriod: string | null = (activeGntItems[0]?.taxPeriod ?? gnt.taxPeriod) ?? notice.taxPeriod;
   let parsedAmount: string | null = gnt.amount;
+  if (hasLateInterestLines && principalItems.length > 0) {
+    let sumPrincipal = money(0);
+    for (const it of principalItems) sumPrincipal = sumPrincipal.plus(money(it.amount));
+    parsedAmount = sumPrincipal.isZero() ? '0' : sumPrincipal.toFixed();
+  }
   let parsedCurrency: string | null = gnt.recognized ? gnt.currency : null;
-  let subcode: string | null = gnt.subcode;
-  let taxType: string | null = gnt.taxType;
+  let subcode: string | null = activeGntItems[0]?.subcode ?? gnt.subcode;
+  let taxType: string | null = activeGntItems[0]?.taxType ?? gnt.taxType;
 
-  if (isMultiItemGnt) {
+  if (isMultiItemGnt && activeGntItems.length > 1) {
     // Include null return kinds as distinct keys so 1052 (CIT) + 2862 (business license) is treated as mixed.
     const distinctKinds = new Set(
-      gnt.items.map((it) => it.suggestedReturnKind ?? `__subcode:${it.subcode}`),
+      activeGntItems.map((it) => it.suggestedReturnKind ?? `__subcode:${it.subcode}`),
     );
-    const distinctPeriods = new Set(gnt.items.map((it) => it.taxPeriod ?? '__missing_period'));
+    const distinctPeriods = new Set(activeGntItems.map((it) => it.taxPeriod ?? '__missing_period'));
     const hasMixedLines = distinctKinds.size > 1 || distinctPeriods.size > 1;
 
     if (hasMixedLines) {
       if (input.expectedReturnKind || input.expectedPeriod) {
-        const matchedItems = gnt.items.filter((it) => {
+        const matchedItems = activeGntItems.filter((it) => {
           const kindOk =
             !input.expectedReturnKind ||
             isReturnKindCompatible(input.expectedReturnKind, it.suggestedReturnKind, it.subcode);
@@ -790,10 +854,12 @@ export function evaluateEtaxReceiptMatch(input: EvaluateEtaxReceiptMatchInput): 
     else returnKindCheck = isReturnKindCompatible(input.expectedReturnKind, parsedReturnKind, subcode) ? 'match' : 'mismatch';
   }
 
-  // Amount check via strict decimal.js (only when currency is VND).
+  // Amount check via strict decimal.js (only when currency is VND; non-payment TB01/TB01-AC notices are not_applicable).
   let amountCheck: EtaxMatchCheckValue = 'not_applicable';
   let amountDelta: string | null = null;
-  if (input.expectedAmount !== undefined) {
+  const isNonPaymentNotice =
+    (noticeKind === 'tb01_received' || noticeKind === 'ac_accepted') && !gnt.recognized;
+  if (input.expectedAmount !== undefined && !isNonPaymentNotice) {
     if (!parsedAmount) {
       amountCheck = 'missing';
     } else if (parsedCurrency && parsedCurrency.toUpperCase() !== 'VND') {
@@ -1095,31 +1161,48 @@ export const financeTaxCitProvisionalPaid = defineQuery({
       .where(
         sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_entry r WHERE r.org_id = e.org_id AND r.reverses_entry_id = e.id)`,
       )
+      // Count only cash/bank CIT payments (offset 111*/112*), never accrual reductions (Dr 3334 / Cr 821*) or closing entries (911*).
+      .where(
+        sql<boolean>`EXISTS (SELECT 1 FROM ludy_finance.journal_line cb WHERE cb.org_id = e.org_id AND cb.entry_id = e.id AND cb.credit > 0 AND (${prefixConditionSql(sql.ref('cb.account_code'), '111')} OR ${prefixConditionSql(sql.ref('cb.account_code'), '112')}))`,
+      )
+      .where(
+        sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.journal_line cx WHERE cx.org_id = e.org_id AND cx.entry_id = e.id AND (${prefixConditionSql(sql.ref('cx.account_code'), '821')} OR ${prefixConditionSql(sql.ref('cx.account_code'), '911')}))`,
+      )
       .execute();
 
-    const entries = rows.map((r) => ({
-      entryDate: r.entry_date.slice(0, 10),
-      debit: r.debit,
-      description: r.description,
-    }));
+    const earlyYearEndCutoff = `${input.year}-03-31`;
+    const attributedEntries: Array<{ entryDate: string; debit: string; description: string }> = [];
+    let unattributedPostYearEndCount = 0;
+
+    for (const r of rows) {
+      const entryDate = r.entry_date.slice(0, 10);
+      const attributedYear = parseProvisionalCitTaxYear(r.description);
+      // Exclude unattributed Jan-Mar debits in either `year` or `year + 1` (ambiguous prior-year settlement) and warn.
+      const isAmbiguousEarlyYear =
+        (entryDate >= yearStart && entryDate <= earlyYearEndCutoff) ||
+        (entryDate > periodLastDate && entryDate <= filingDeadlineCutoff);
+      if (isAmbiguousEarlyYear && attributedYear === null) {
+        unattributedPostYearEndCount += 1;
+        continue;
+      }
+      attributedEntries.push({ entryDate, debit: r.debit, description: r.description });
+    }
 
     const paidByJan30 = sumProvisionalCitPayments3334({
       year: input.year,
       monthNumber: 12,
       periodLastDate,
-      entries,
+      entries: attributedEntries,
     });
 
     let byDeadlineTotal = money(paidByJan30);
-    let unattributedPostYearEndCount = 0;
-    for (const entry of entries) {
-      if (entry.entryDate > periodLastDate) {
-        const attributedYear = parseProvisionalCitTaxYear(entry.description);
-        if (attributedYear === null) {
-          unattributedPostYearEndCount += 1;
-        } else if (entry.entryDate > jan30Cutoff && entry.entryDate <= filingDeadlineCutoff && attributedYear === input.year) {
-          byDeadlineTotal = byDeadlineTotal.plus(money(entry.debit));
-        }
+    for (const entry of attributedEntries) {
+      if (
+        entry.entryDate > jan30Cutoff &&
+        entry.entryDate <= filingDeadlineCutoff &&
+        parseProvisionalCitTaxYear(entry.description) === input.year
+      ) {
+        byDeadlineTotal = byDeadlineTotal.plus(money(entry.debit));
       }
     }
 

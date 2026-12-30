@@ -321,9 +321,60 @@ describe('eTax email receipt match preview (#13900)', () => {
       'TB01: Hồ sơ không được tiếp nhận do sai MST',
       'TB01: Hồ sơ chưa được tiếp nhận',
       'TB01: Hồ sơ không đủ điều kiện tiếp nhận',
+      'Th&ocirc;ng b&aacute;o kh&ocirc;ng ch&#7845;p nh&#7853;n hồ sơ khai thuế TB01/AC',
+      'TB01/AC: hồ sơ không&nbsp;chấp nhận',
     ]) {
       const parsed = parseEtaxNoticeTextOrXml(phrase);
       expect(parsed.noticeKind, phrase).toBe('rejected');
     }
+
+    // Fail closed on unresolved HTML named entities in non-XML notices.
+    const unresolved = parseEtaxNoticeTextOrXml('TB01/AC: hồ sơ &customreject; chấp nhận');
+    expect(unresolved.noticeKind).toBe('unknown');
+  });
+
+  it('excludes late-payment interest from principal tax amount and suppresses false GNT warnings on TB01/AC', () => {
+    const citWithInterest = `<?xml version="1.0" encoding="UTF-8"?>
+      <GiayNopTien>
+        <soChungTu>GNT-INT-1</soChungTu>
+        <ngayNop>15/10/2026</ngayNop>
+        <mst>0312345678</mst>
+        <tongTien>6200000</tongTien>
+        <CTietNopTien><tieuMuc>1052</tieuMuc><kyThue>2026</kyThue><soTien>6000000</soTien></CTietNopTien>
+        <CTietNopTien><tieuMuc>4918</tieuMuc><kyThue>2026</kyThue><soTien>200000</soTien></CTietNopTien>
+      </GiayNopTien>`;
+    const res = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '0312345678',
+      expectedPeriod: '2026',
+      expectedReturnKind: 'cit_03_tndn',
+      expectedAmount: '6000000',
+      rawText: citWithInterest,
+      filename: 'int.xml',
+      existingReceipts: [],
+    });
+    expect(res.parsedAmount).toBe('6000000');
+    expect(res.checks.amount).toBe('match');
+    expect(res.matchStatus).toBe('matched');
+
+    // Recognized TB01/AC with expectedAmount set must reach 'matched' with amount='not_applicable' and zero GNT failure warning.
+    const tb01Ac = `
+      Thông báo chấp nhận hồ sơ khai thuế TB01/AC
+      Số thông báo: TB-2026-5555
+      MST: 0312345678
+      Kỳ tính thuế: Q3/2026
+      Tờ khai 01/CNKD`;
+    const acRes = evaluateEtaxReceiptMatch({
+      legalEntityId: '00000000-0000-4000-8000-000000000001',
+      expectedTaxCode: '0312345678',
+      expectedPeriod: '2026-Q3',
+      expectedReturnKind: 'vat_01_cnkd',
+      expectedAmount: '2500000',
+      rawText: tb01Ac,
+      existingReceipts: [],
+    });
+    expect(acRes.matchStatus).toBe('matched');
+    expect(acRes.checks.amount).toBe('not_applicable');
+    expect(acRes.warnings.some((w) => w.includes('does not match Vietnamese GNT'))).toBe(false);
   });
 });
