@@ -10,6 +10,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { exec, sql } from '../lib/db.ts';
 import { waitForMotionSettled } from '../lib/motion-settled.ts';
 import { createOrg, newEmail, signInNewUser, storedSession } from '../lib/session.ts';
+import { quickAddTodoAndWaitForSave } from '../lib/todo-quick-add.ts';
 
 const STRUCTURE_RULES = ['landmark-one-main', 'region', 'landmark-unique', 'page-has-heading-one', 'heading-order'];
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
@@ -201,9 +202,7 @@ test('Wave 29A E2E: multi-day capacity bar, free-slot discovery, atomic batch ti
 
   const quickAdd = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
   for (const title of [todoSmartTitle, todoBatchOneTitle, todoBatchTwoTitle]) {
-    await quickAdd.fill(title);
-    await quickAdd.press('Enter');
-    await expect(page.getByTestId('todo-row').filter({ hasText: title })).toBeVisible({ timeout: 10_000 });
+    await quickAddTodoAndWaitForSave(page, quickAdd, title);
   }
 
   const seededTodos = sql<{ id: string; title: string }>(
