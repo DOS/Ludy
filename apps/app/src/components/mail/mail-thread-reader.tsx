@@ -44,7 +44,6 @@ import type {
   MailAiSummaryDetail,
   MailAttachmentView,
   MailComposerDraft,
-  MailDraftVisibility,
   MailComposerMode,
   MailComposerSendPayload,
   MailDraftConflict,
@@ -118,7 +117,6 @@ export interface MailThreadReaderProps {
   onDraftChange?: ((draft: MailComposerDraft) => void) | undefined;
   shareable?: boolean | undefined;
   currentUserId?: string | null | undefined;
-  savedDraftVisibility?: { draftId: string; visibility: MailDraftVisibility } | null | undefined;
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
@@ -187,7 +185,6 @@ export function MailThreadReader({
   onDraftChange,
   shareable,
   currentUserId,
-  savedDraftVisibility,
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
@@ -1033,7 +1030,6 @@ export function MailThreadReader({
               readOnly={!canSend}
               shareable={shareable}
               currentUserId={currentUserId}
-              savedVisibility={savedDraftVisibility}
               attachmentSlot={attachmentSlot}
               labels={composerLabels}
               onSend={onSendEmail}

@@ -666,8 +666,19 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
     expect(badge()).toBe('Nháp riêng tư');
   });
 
+  it('keeps a take-back that was never saved marked unsaved after a remount', async () => {
+    const failed: MailComposerDraft = { ...SAMPLE_DRAFT, draftId: 'draft-1', confirmedVisibility: 'shared' };
+    const container = await render(<MailComposer initialDraft={failed} shareable onSend={() => undefined} />);
+    expect(container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent).toBe('Chưa lưu quyền xem');
+  });
+
   it('offers no take-back on a colleague draft and no control outside a shared mailbox', async () => {
-    const shared: MailComposerDraft = { ...SAMPLE_DRAFT, visibility: 'shared', authorUserId: 'user-a' };
+    const shared: MailComposerDraft = {
+      ...SAMPLE_DRAFT,
+      visibility: 'shared',
+      confirmedVisibility: 'shared',
+      authorUserId: 'user-a',
+    };
     const colleague = await render(
       <MailComposer initialDraft={shared} shareable currentUserId="user-b" onSend={() => undefined} />,
     );

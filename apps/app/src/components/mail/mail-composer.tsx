@@ -60,7 +60,6 @@ import type {
   MailComposerSendPayload,
   MailDraftConflict,
   MailSignatureOption,
-  MailDraftVisibility,
 } from './types.ts';
 
 export interface MailComposerLabels {
@@ -125,8 +124,6 @@ export interface MailComposerProps {
   /** The draft is in a shared mailbox the person can send from, so it can be shared with its members (#13987). */
   shareable?: boolean | undefined;
   currentUserId?: string | null | undefined;
-  /** The visibility the server last confirmed for a draft, after a save made here. */
-  savedVisibility?: { draftId: string; visibility: MailDraftVisibility } | null | undefined;
   attachmentSlot?: ReactNode | undefined;
   labels?: Partial<MailComposerLabels> | undefined;
   onSend: (payload: MailComposerSendPayload) => void;
@@ -366,7 +363,6 @@ export function MailComposer({
   readOnly = false,
   shareable = false,
   currentUserId = null,
-  savedVisibility = null,
   attachmentSlot,
   labels,
   onSend,
@@ -396,11 +392,8 @@ export function MailComposer({
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<string[]>([]);
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
   const [visibility, setVisibility] = useState(initialDraft.visibility);
-  const [openedVisibility] = useState(initialDraft.visibility);
   // Until the server confirms a change, others may still see (or not yet see) the draft.
-  const confirmedVisibility =
-    savedVisibility && savedVisibility.draftId === initialDraft.draftId ? savedVisibility.visibility : openedVisibility;
-  const visibilityPending = visibility !== confirmedVisibility;
+  const visibilityPending = visibility !== (initialDraft.confirmedVisibility ?? 'author_only');
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -672,6 +665,7 @@ export function MailComposer({
     draftContentHash: initialDraft.draftContentHash,
     visibility,
     authorUserId: initialDraft.authorUserId,
+    confirmedVisibility: initialDraft.confirmedVisibility,
     tainted: initialDraft.tainted,
     cautionNote: initialDraft.cautionNote,
     resetNonce: initialDraft.resetNonce,
@@ -697,6 +691,7 @@ export function MailComposer({
       draftContentHash: initialDraft.draftContentHash,
       visibility,
       authorUserId: initialDraft.authorUserId,
+      confirmedVisibility: initialDraft.confirmedVisibility,
       tainted: initialDraft.tainted,
       cautionNote: initialDraft.cautionNote,
       resetNonce: initialDraft.resetNonce,

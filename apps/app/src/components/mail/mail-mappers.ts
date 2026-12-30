@@ -255,6 +255,7 @@ export function mapAiDraftResultToComposer(
     draftVersion: result.draft.draftVersion,
     draftContentHash: result.draft.draftContentHash,
     visibility: result.draftVisibility,
+    confirmedVisibility: result.draftVisibility,
     tainted: result.tainted,
     cautionNote: result.cautionNote,
     resetNonce,
@@ -398,6 +399,7 @@ export function mapServerDraftToComposer(
     draftVersion: msg.draftVersion,
     draftContentHash: msg.draftContentHash ?? '',
     visibility: msg.draftVisibility,
+    confirmedVisibility: msg.draftVisibility,
     authorUserId: msg.draftAuthorUserId,
     tainted: msg.tainted,
     resetNonce,
@@ -567,6 +569,7 @@ export function mapFailedMessageToComposer(msg: ContractMailMessageView, resetNo
     draftVersion: 1,
     draftContentHash: '',
     authorUserId: undefined,
+    confirmedVisibility: undefined,
     visibility: 'author_only',
   };
 }
@@ -608,12 +611,14 @@ export function mergeComposerFieldChange(
       draftVersion: prev.draftVersion,
       draftContentHash: prev.draftContentHash,
       attachments: prev.attachments,
+      confirmedVisibility: prev.confirmedVisibility,
       cautionNote: nextDraft.cautionNote ?? prev.cautionNote ?? null,
     };
   }
   return {
     ...nextDraft,
     threadId: nextDraft.threadId ?? prev?.threadId ?? null,
+    confirmedVisibility: prev ? prev.confirmedVisibility : nextDraft.confirmedVisibility,
     cautionNote: nextDraft.cautionNote ?? prev?.cautionNote ?? null,
   };
 }

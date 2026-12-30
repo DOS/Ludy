@@ -40,7 +40,6 @@ import type {
   MailAiSummaryDetail,
   MailAttachmentView,
   MailComposerDraft,
-  MailDraftVisibility,
   MailComposerMode,
   MailComposerSendPayload,
   MailDraftConflict,
@@ -140,7 +139,6 @@ export interface MailWorkspaceProps {
   onTogglePin?: (() => void) | undefined;
   onComposerFieldChange?: ((draft: MailComposerDraft) => void) | undefined;
   currentUserId?: string | null | undefined;
-  savedDraftVisibility?: { draftId: string; visibility: MailDraftVisibility } | null | undefined;
   onResendAmbiguous?: ((messageId: string, sendAttempt: number) => void) | undefined;
   onEditDraft?: ((messageId: string) => void) | undefined;
   onDiscardDraft?: ((messageId: string) => void) | undefined;
@@ -337,7 +335,6 @@ export function MailWorkspace({
   onTogglePin,
   onComposerFieldChange,
   currentUserId,
-  savedDraftVisibility,
   onResendAmbiguous,
   onEditDraft,
   onDiscardDraft,
@@ -1153,7 +1150,6 @@ export function MailWorkspace({
           onDraftChange={onComposerFieldChange}
           shareable={activeMailbox?.scope === 'shared' && canSend}
           currentUserId={currentUserId}
-          savedDraftVisibility={savedDraftVisibility}
           onReloadDraft={onReloadDraft}
           onOverwriteDraft={onOverwriteDraft}
           onAttachFiles={onAttachFiles}

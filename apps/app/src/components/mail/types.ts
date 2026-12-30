@@ -190,6 +190,8 @@ export interface MailComposerDraft {
   draftVersion: number;
   draftContentHash: string;
   visibility: MailDraftVisibility;
+  /** What the server holds; `visibility` is what the person asked for. Undefined until first saved (private). */
+  confirmedVisibility?: MailDraftVisibility | undefined;
   /** Who wrote a saved draft. Undefined for one started here, null for one synced from the provider. */
   authorUserId?: string | null | undefined;
   tainted?: boolean | undefined;

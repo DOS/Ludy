@@ -242,10 +242,6 @@ export function MailPage() {
   const [previewUrls, setPreviewUrls] = useState<Record<string, string>>({});
   const [remoteImagesMap, setRemoteImagesMap] = useState<Record<string, boolean>>({});
   const [composerDraft, setComposerDraft] = useState<MailComposerDraft | null>(null);
-  const [savedDraftVisibility, setSavedDraftVisibility] = useState<{
-    draftId: string;
-    visibility: MailDraftVisibility;
-  } | null>(null);
   const [restoredDraftNonce, setRestoredDraftNonce] = useState<number | null>(null);
   const [composerConflict, setComposerConflict] = useState<MailDraftConflict | null>(null);
   const [pendingSend, setPendingSend] = useState<{
@@ -325,6 +321,7 @@ export function MailPage() {
         threadId: string | null;
         draftVersion: number;
         draftContentHash: string;
+        confirmedVisibility?: MailDraftVisibility;
         attachments: MailComposerDraft['attachments'];
       }
     >
@@ -361,6 +358,7 @@ export function MailPage() {
         threadId: string | null;
         draftVersion: number;
         draftContentHash: string;
+        confirmedVisibility?: MailDraftVisibility;
         attachments: MailComposerDraft['attachments'];
       }
     >
@@ -1249,6 +1247,7 @@ export function MailPage() {
         threadId: string | null;
         draftVersion: number;
         draftContentHash: string;
+        confirmedVisibility?: MailDraftVisibility;
         attachments: MailComposerDraft['attachments'];
       },
     ) => {
@@ -1330,6 +1329,7 @@ export function MailPage() {
                 threadId: latest.threadId ?? recorded.threadId,
                 draftVersion: recorded.draftVersion,
                 draftContentHash: recorded.draftContentHash,
+                confirmedVisibility: recorded.confirmedVisibility ?? latest.confirmedVisibility,
                 attachments: mergeSavedAttachments(
                   latest.attachments,
                   recorded.attachments,
@@ -1435,6 +1435,7 @@ export function MailPage() {
           threadId: saved.threadId,
           draftVersion: saved.draftVersion,
           draftContentHash: saved.draftContentHash,
+          confirmedVisibility: saved.draftVisibility,
           attachments: effectiveDraft.attachments,
         };
         recordSessionDraftState(sessionId, savedEntry);
@@ -1465,6 +1466,7 @@ export function MailPage() {
             threadId: current.threadId ?? saved.threadId,
             draftVersion: currentIsNewer ? current.draftVersion : saved.draftVersion,
             draftContentHash: currentIsNewer ? current.draftContentHash : saved.draftContentHash,
+            confirmedVisibility: currentIsNewer ? current.confirmedVisibility : saved.draftVisibility,
             attachments: mergeSavedAttachments(current.attachments, effectiveDraft.attachments, removedKeys),
           };
         }
@@ -1475,6 +1477,7 @@ export function MailPage() {
             threadId: saved.threadId,
             draftVersion: saved.draftVersion,
             draftContentHash: saved.draftContentHash,
+            confirmedVisibility: saved.draftVisibility,
           };
         }
         return saved;
@@ -1483,7 +1486,6 @@ export function MailPage() {
       }
     },
     onSuccess: (res, vars) => {
-      setSavedDraftVisibility({ draftId: res.message.id, visibility: res.draftVisibility });
       if (vars.parkedOrigin) {
         const parked = parkedDraftsRef.current.get(vars.parkedOrigin.mailboxId);
         if (parked && parked.inFlightSaveToken === vars.parkedOrigin.saveToken) {
@@ -1535,6 +1537,7 @@ export function MailPage() {
               threadId: current.threadId ?? res.threadId,
               draftVersion: currentIsNewer ? current.draftVersion : res.draftVersion,
               draftContentHash: currentIsNewer ? current.draftContentHash : res.draftContentHash,
+              confirmedVisibility: currentIsNewer ? current.confirmedVisibility : res.draftVisibility,
               attachments: mergeSavedAttachments(current.attachments, savedAtts, removedKeys),
             };
             latestDraftRef.current = next;
@@ -1561,6 +1564,7 @@ export function MailPage() {
           threadId: current.threadId ?? res.threadId,
           draftVersion: currentIsNewer ? current.draftVersion : res.draftVersion,
           draftContentHash: currentIsNewer ? current.draftContentHash : res.draftContentHash,
+          confirmedVisibility: currentIsNewer ? current.confirmedVisibility : res.draftVisibility,
         };
         latestDraftRef.current = next;
         return next;
@@ -1592,6 +1596,7 @@ export function MailPage() {
               latestSaved.draftVersion >= base.draftVersion
                 ? latestSaved.draftContentHash
                 : base.draftContentHash,
+            confirmedVisibility: latestSaved.confirmedVisibility ?? base.confirmedVisibility,
             attachments: mergeSavedAttachments(base.attachments, latestSaved.attachments, removedKeys),
           };
         };
@@ -1721,6 +1726,7 @@ export function MailPage() {
                   chainState.draftVersion >= rawLatest.draftVersion
                     ? chainState.draftContentHash
                     : rawLatest.draftContentHash,
+                confirmedVisibility: chainState.confirmedVisibility ?? rawLatest.confirmedVisibility,
                 attachments: mergeSavedAttachments(
                   rawLatest.attachments,
                   chainState.attachments,
@@ -1768,6 +1774,7 @@ export function MailPage() {
               threadId: saved.threadId,
               draftVersion: saved.draftVersion,
               draftContentHash: saved.draftContentHash,
+              confirmedVisibility: saved.draftVisibility,
               attachments: savedAttachments,
             };
             const tokenMap = draftStateByTokenRef.current;
@@ -1790,6 +1797,7 @@ export function MailPage() {
                   threadId: parked.draft.threadId ?? saved.threadId,
                   draftVersion: saved.draftVersion,
                   draftContentHash: saved.draftContentHash,
+                  confirmedVisibility: saved.draftVisibility,
                   attachments: mergeSavedAttachments(parked.draft.attachments, savedAttachments, removedKeys),
                 },
               });
@@ -1809,6 +1817,7 @@ export function MailPage() {
                   threadId: current.threadId ?? saved.threadId,
                   draftVersion: saved.draftVersion,
                   draftContentHash: saved.draftContentHash,
+                  confirmedVisibility: saved.draftVisibility,
                   attachments: mergeSavedAttachments(current.attachments, savedAttachments, removedKeys),
                 };
                 latestDraftRef.current = next;
@@ -2217,7 +2226,6 @@ export function MailPage() {
         current.signatureId,
         nextSessionId,
       );
-      setSavedDraftVisibility(null);
       setComposerDraft(next);
       latestDraftRef.current = next;
       activeDraftTokenRef.current = null;
@@ -2815,6 +2823,7 @@ export function MailPage() {
         threadId: saved.threadId,
         draftVersion: saved.draftVersion,
         draftContentHash: saved.draftContentHash,
+        confirmedVisibility: saved.draftVisibility,
         attachments: effectiveDraft.attachments,
       };
       recordSessionDraftState(queued.sessionId, savedEntry);
@@ -3591,7 +3600,6 @@ export function MailPage() {
           contactSuggestions={contactSuggestions}
           composerDraft={composerDraft}
           currentUserId={currentUserId}
-          savedDraftVisibility={savedDraftVisibility}
           restoredDraftNonce={restoredDraftNonce}
           composerConflict={composerConflict}
           composerSending={sendMessageMutation.isPending}
@@ -3768,8 +3776,6 @@ export function MailPage() {
           }}
           onComposerDraftChange={(draft) => {
             if (draft) flushPendingUndoSend();
-            // A newly loaded draft states its own visibility (#13987).
-            setSavedDraftVisibility(null);
             if (autosaveTimerRef.current) {
               clearTimeout(autosaveTimerRef.current);
               autosaveTimerRef.current = null;
