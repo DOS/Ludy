@@ -406,7 +406,7 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
     // and asserts zero auto-posting / inventory writes.
     const rawPreview = await readVerified(
       store,
-      { key: fileKey(orgA.orgId, syncOutcome.previewSha256), sha256: syncOutcome.previewSha256, generation: null },
+      { key: fileKey(orgA.orgId, syncOutcome2.previewSha256), sha256: syncOutcome2.previewSha256, generation: null },
       POS_PREVIEW_MAX_BYTES,
     );
     const preview = zPosReconciliationPreview.parse(JSON.parse(Buffer.from(rawPreview).toString('utf8')));
@@ -422,7 +422,7 @@ suite('POS worker pull, persistence, cross-org refusal, and expiry notices (#139
           (
             await c.query<{ n: string }>(
               `SELECT count(*)::text AS n FROM ludy_kernel.file WHERE org_id = $1 AND sha256 = $2 AND source = 'import' AND content_type = 'application/json'`,
-              [orgA.orgId, syncOutcome.previewSha256],
+              [orgA.orgId, syncOutcome2.previewSha256],
             )
           ).rows[0]?.n ?? '0',
         ),

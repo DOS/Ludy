@@ -1553,15 +1553,20 @@ export async function readAccessibleOrgFile(ctx: Pick<QueryContext, 'trx' | 'org
   }
   // Read-only POS reconciliation previews (#13957) are org-wide (no legal_entity_id column);
   // mirror posPreviewRef by returning 404 to members whose ctx_le_scope() does not cover '*'.
+  // Matches durable server-set filename pattern so the gate stays closed even after disconnect, expiry, or reconnect.
   if (file.source === 'import' && file.content_type === 'application/json') {
+    const isPosFilename = /^pos-preview-pos_(?:kiotviet|sapo|haravan)-/.test(file.filename);
     const { rows: posRef } = await sql<{ is_pos: boolean; whole: boolean }>`
       SELECT
-        EXISTS (
-          SELECT 1 FROM ludy_kernel.channel_connection c
-          WHERE c.org_id = ${ctx.orgId}::uuid
-            AND c.provider IN ('pos_kiotviet', 'pos_sapo', 'pos_haravan')
-            AND c.status = 'active'
-            AND c.status_reason LIKE '%' || ${file.sha256}::text || '%'
+        (
+          ${isPosFilename}::boolean
+          OR EXISTS (
+            SELECT 1 FROM ludy_kernel.channel_connection c
+            WHERE c.org_id = ${ctx.orgId}::uuid
+              AND c.provider IN ('pos_kiotviet', 'pos_sapo', 'pos_haravan')
+              AND c.status = 'active'
+              AND c.status_reason LIKE '%' || ${file.sha256}::text || '%'
+          )
         ) AS is_pos,
         coalesce('*' = ANY (ludy_kernel.ctx_le_scope()::text[]), false) AS whole
     `.execute(ctx.trx);

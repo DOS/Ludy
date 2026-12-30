@@ -7820,11 +7820,12 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
               }
               // An owner or admin asked for a saved POS connection test or 1-month reconciliation preview (Wave 40-2, Refs #13957).
               // Uses the existing finance-marketplace-poll queue with zero migrations; ids and YYYY-MM period only.
-              // Keyed on event_id so outbox replays deduplicate while rapid post-reconnect clicks still run (connectorProbeLimiter rate-limits the API).
+              // Keyed on event_id with singletonSeconds so outbox replays deduplicate while rapid post-reconnect clicks still run (connectorProbeLimiter rate-limits the API).
               if (finance && deps.channels?.broker && row.type === 'kernel.pos.test_requested' && typeof row.payload.connection_id === 'string') {
                 const connectionId = row.payload.connection_id;
                 await boss.send(QUEUES.marketplacePoll, { orgId: row.org_id, connectionId, kind: 'pos_test' } satisfies PosJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.marketplacePoll, `pos-test:${row.event_id}`),
+                  singletonSeconds: 300,
                   retryLimit: 0,
                 });
               }
@@ -7840,6 +7841,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 const periodYm = row.payload.period_ym;
                 await boss.send(QUEUES.marketplacePoll, { orgId: row.org_id, connectionId, kind: 'pos_sync', periodYm } satisfies PosJob, {
                   singletonKey: jobKey(row.org_id, QUEUES.marketplacePoll, `pos-sync:${row.event_id}`),
+                  singletonSeconds: 300,
                   retryLimit: 0,
                 });
               }
