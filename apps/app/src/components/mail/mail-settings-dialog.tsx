@@ -256,6 +256,64 @@ function SharedMailboxMembersSection({
   );
 }
 
+export function MailOAuthConnectButtons({
+  providerStatus,
+  canManageShared,
+  pending,
+  onStartOAuth,
+}: {
+  providerStatus: MailProviderStatusView | null;
+  canManageShared: boolean;
+  pending: boolean;
+  onStartOAuth: (provider: MailOAuthProvider) => void;
+}) {
+  const t = useTranslations('ludyMail');
+  const items: ReadonlyArray<{
+    provider: MailOAuthProvider;
+    configured: boolean;
+    label: string;
+    testId: string;
+  }> = [
+    {
+      provider: 'gmail',
+      configured: Boolean(providerStatus?.gmailConfigured),
+      label: t('connectGmail'),
+      testId: 'mail-connect-gmail-btn',
+    },
+    {
+      provider: 'outlook',
+      configured: Boolean(providerStatus?.outlookConfigured),
+      label: t('connectOutlook'),
+      testId: 'mail-connect-outlook-btn',
+    },
+  ];
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {items.map((item) => (
+        <Button
+          key={item.provider}
+          type="button"
+          variant="outline"
+          disabled={!canManageShared || !item.configured || pending}
+          onClick={() => onStartOAuth(item.provider)}
+          data-testid={item.testId}
+          className="h-auto min-h-9 w-full min-w-0 flex-col items-start justify-center gap-1 py-2 text-left whitespace-normal max-md:min-h-11"
+        >
+          <span className="leading-snug">{item.label}</span>
+          {!item.configured && (
+            <Badge
+              variant="outline"
+              className="h-auto max-w-full shrink whitespace-normal text-left leading-tight"
+            >
+              {t('providerNotConfigured')}
+            </Badge>
+          )}
+        </Button>
+      ))}
+    </div>
+  );
+}
+
 export function MailSettingsDialog({
   open,
   initialTab = 'connect',
@@ -603,42 +661,12 @@ export function MailSettingsDialog({
                       {t('oauthAdminOnlyHint')}
                     </p>
                   )}
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={
-                        !canManageShared || !providerStatus?.gmailConfigured || startOAuthMutation.isPending
-                      }
-                      onClick={() => startOAuthMutation.mutate({ provider: 'gmail', scope: effectiveScope })}
-                      data-testid="mail-connect-gmail-btn"
-                      className="justify-between max-md:min-h-11"
-                    >
-                      <span className="truncate">{t('connectGmail')}</span>
-                      {!providerStatus?.gmailConfigured && (
-                        <Badge variant="outline" className="shrink-0">
-                          {t('providerNotConfigured')}
-                        </Badge>
-                      )}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={
-                        !canManageShared || !providerStatus?.outlookConfigured || startOAuthMutation.isPending
-                      }
-                      onClick={() => startOAuthMutation.mutate({ provider: 'outlook', scope: effectiveScope })}
-                      data-testid="mail-connect-outlook-btn"
-                      className="justify-between max-md:min-h-11"
-                    >
-                      <span className="truncate">{t('connectOutlook')}</span>
-                      {!providerStatus?.outlookConfigured && (
-                        <Badge variant="outline" className="shrink-0">
-                          {t('providerNotConfigured')}
-                        </Badge>
-                      )}
-                    </Button>
-                  </div>
+                  <MailOAuthConnectButtons
+                    providerStatus={providerStatus}
+                    canManageShared={canManageShared}
+                    pending={startOAuthMutation.isPending}
+                    onStartOAuth={(provider) => startOAuthMutation.mutate({ provider, scope: effectiveScope })}
+                  />
                 </div>
 
                 <Separator />

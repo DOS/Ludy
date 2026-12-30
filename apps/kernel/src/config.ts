@@ -917,6 +917,12 @@ const schema = z.object({
   CALENDAR_MICROSOFT_CLIENT_ID: optional,
   CALENDAR_MICROSOFT_CLIENT_SECRET: optional,
   CALENDAR_MICROSOFT_TENANT: optional,
+  // Standalone Ludy Mail OAuth web clients (#13976). When unset, Ludy Mail falls back to CRM_GMAIL_* / CRM_OUTLOOK_* for backward compatibility.
+  MAIL_GMAIL_CLIENT_ID: optional,
+  MAIL_GMAIL_CLIENT_SECRET: optional,
+  MAIL_OUTLOOK_CLIENT_ID: optional,
+  MAIL_OUTLOOK_CLIENT_SECRET: optional,
+  MAIL_OUTLOOK_TENANT: optional,
   // 2-Way Sales Rep Mailbox Sync for Gmail and Microsoft 365 (#13111, Wave J4): optional operator OAuth web clients
   // with redirect URIs APP_URL/crm/mailbox/oauth/{gmail,outlook}/callback. When absent locally, sandbox mode stays usable in docker compose up.
   CRM_GMAIL_CLIENT_ID: optional,
@@ -1819,6 +1825,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (config.CALENDAR_GOOGLE_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CALENDAR_GOOGLE_CLIENT_ID)) throw new Error('CALENDAR_GOOGLE_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.CALENDAR_MICROSOFT_CLIENT_ID) !== Boolean(config.CALENDAR_MICROSOFT_CLIENT_SECRET)) throw new Error('set both CALENDAR_MICROSOFT_CLIENT_ID and CALENDAR_MICROSOFT_CLIENT_SECRET, or neither');
   if (config.CALENDAR_MICROSOFT_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.CALENDAR_MICROSOFT_CLIENT_ID)) throw new Error('CALENDAR_MICROSOFT_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
+  if (Boolean(config.MAIL_GMAIL_CLIENT_ID) !== Boolean(config.MAIL_GMAIL_CLIENT_SECRET)) throw new Error('set both MAIL_GMAIL_CLIENT_ID and MAIL_GMAIL_CLIENT_SECRET, or neither');
+  if (config.MAIL_GMAIL_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.MAIL_GMAIL_CLIENT_ID)) throw new Error('MAIL_GMAIL_CLIENT_ID is the client id of a Google OAuth web client');
+  if (Boolean(config.MAIL_OUTLOOK_CLIENT_ID) !== Boolean(config.MAIL_OUTLOOK_CLIENT_SECRET)) throw new Error('set both MAIL_OUTLOOK_CLIENT_ID and MAIL_OUTLOOK_CLIENT_SECRET, or neither');
+  if (config.MAIL_OUTLOOK_CLIENT_ID && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(config.MAIL_OUTLOOK_CLIENT_ID)) throw new Error('MAIL_OUTLOOK_CLIENT_ID is the application (client) id of a Microsoft Entra app registration, a UUID');
+  if (config.MAIL_OUTLOOK_TENANT && !/^(?:common|organizations|consumers|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,63})$/.test(config.MAIL_OUTLOOK_TENANT)) throw new Error('MAIL_OUTLOOK_TENANT is common, organizations, consumers, a directory id or a verified domain');
   if (Boolean(config.CRM_GMAIL_CLIENT_ID) !== Boolean(config.CRM_GMAIL_CLIENT_SECRET)) throw new Error('set both CRM_GMAIL_CLIENT_ID and CRM_GMAIL_CLIENT_SECRET, or neither');
   if (config.CRM_GMAIL_CLIENT_ID && !/^[0-9]{6,32}-[A-Za-z0-9_-]{8,64}\.apps\.googleusercontent\.com$/.test(config.CRM_GMAIL_CLIENT_ID)) throw new Error('CRM_GMAIL_CLIENT_ID is the client id of a Google OAuth web client');
   if (Boolean(config.CRM_OUTLOOK_CLIENT_ID) !== Boolean(config.CRM_OUTLOOK_CLIENT_SECRET)) throw new Error('set both CRM_OUTLOOK_CLIENT_ID and CRM_OUTLOOK_CLIENT_SECRET, or neither');
@@ -2214,9 +2225,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
     // A provider sends the authorization code to APP_URL (else PUBLIC_URL)/channels/oauth/<provider>/callback (#375, and /channels/oauth/github_app/callback for GitHub App setup/OAuth #5158), a
     // page of the web app.
-    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.CRM_GMAIL_CLIENT_ID, config.CRM_OUTLOOK_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
+    const oauthApps = [config.CHANNEL_META_APP_ID, config.CHANNEL_INSTAGRAM_APP_ID, config.CHANNEL_META_ADS_APP_ID, config.CHANNEL_META_ADS_WRITE_APP_ID, config.CHANNEL_GOOGLE_ADS_CLIENT_ID, config.CHANNEL_GOOGLE_ADS_WRITE_CLIENT_ID, config.CHANNEL_LINKEDIN_ADS_CLIENT_ID, config.CHANNEL_TIKTOK_ADS_APP_ID, config.CHANNEL_TIKTOK_ADS_WRITE_APP_ID, config.CHANNEL_X_ADS_CLIENT_ID, config.CHANNEL_X_ADS_WRITE_CLIENT_ID, config.CHANNEL_OAUTH_HUB_URL, config.CHANNEL_ZALO_APP_ID, config.CHANNEL_THREADS_APP_ID, config.CHANNEL_LINKEDIN_CLIENT_ID, config.CHANNEL_LINKEDIN_PAGE_CLIENT_ID, config.CHANNEL_GOOGLE_CLIENT_ID, config.CHANNEL_TIKTOK_CLIENT_KEY, config.CHANNEL_X_CLIENT_ID, config.CHANNEL_PINTEREST_APP_ID, config.CALENDAR_GOOGLE_CLIENT_ID, config.CALENDAR_MICROSOFT_CLIENT_ID, config.MAIL_GMAIL_CLIENT_ID, config.MAIL_OUTLOOK_CLIENT_ID, config.CRM_GMAIL_CLIENT_ID, config.CRM_OUTLOOK_CLIENT_ID, config.GITHUB_APP_CLIENT_ID];
     if (oauthApps.some(Boolean) && !appUrl(config).startsWith('https://')) {
-      throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, or GITHUB_APP_CLIENT_ID app is set');
+      throw new Error('channel OAuth sends authorization codes back to the web app (APP_URL, else PUBLIC_URL); on a public deployment it must be https when a CHANNEL_*, CALENDAR_*, MAIL_*, CRM_*, or GITHUB_APP_CLIENT_ID app is set');
     }
     if (config.APP_URL !== undefined && !config.APP_URL.startsWith('https://')) {
       throw new Error('APP_URL is where people open the app and every link in mail points at it; a public APP_URL must be https');
@@ -2775,6 +2786,54 @@ export function publicAuthUrl(config: Config): string {
 // directly when it is proxied, otherwise the Auth URL the SPA signs in with. null: not configured.
 export function liveAuthUrl(config: Config): string | null {
   return config.AUTH_UPSTREAM_URL ?? config.PUBLIC_AUTH_URL ?? null;
+}
+
+export interface MailOAuthResolvedConfig {
+  gmail?: { clientId: string; clientSecret: string };
+  outlook?: { clientId: string; clientSecret: string; tenant: string };
+}
+
+// Resolves canonical MAIL_GMAIL_* / MAIL_OUTLOOK_* OAuth settings for Ludy Mail (#13976),
+// falling back to CRM_GMAIL_* / CRM_OUTLOOK_* when the corresponding MAIL_* pair is unset.
+export function resolveMailOAuthConfig(
+  config: Pick<
+    Config,
+    | 'MAIL_GMAIL_CLIENT_ID'
+    | 'MAIL_GMAIL_CLIENT_SECRET'
+    | 'MAIL_OUTLOOK_CLIENT_ID'
+    | 'MAIL_OUTLOOK_CLIENT_SECRET'
+    | 'MAIL_OUTLOOK_TENANT'
+    | 'CRM_GMAIL_CLIENT_ID'
+    | 'CRM_GMAIL_CLIENT_SECRET'
+    | 'CRM_OUTLOOK_CLIENT_ID'
+    | 'CRM_OUTLOOK_CLIENT_SECRET'
+    | 'CRM_OUTLOOK_TENANT'
+  >,
+): MailOAuthResolvedConfig {
+  const gmail =
+    config.MAIL_GMAIL_CLIENT_ID && config.MAIL_GMAIL_CLIENT_SECRET
+      ? { clientId: config.MAIL_GMAIL_CLIENT_ID, clientSecret: config.MAIL_GMAIL_CLIENT_SECRET }
+      : config.CRM_GMAIL_CLIENT_ID && config.CRM_GMAIL_CLIENT_SECRET
+        ? { clientId: config.CRM_GMAIL_CLIENT_ID, clientSecret: config.CRM_GMAIL_CLIENT_SECRET }
+        : undefined;
+  const outlook =
+    config.MAIL_OUTLOOK_CLIENT_ID && config.MAIL_OUTLOOK_CLIENT_SECRET
+      ? {
+          clientId: config.MAIL_OUTLOOK_CLIENT_ID,
+          clientSecret: config.MAIL_OUTLOOK_CLIENT_SECRET,
+          tenant: config.MAIL_OUTLOOK_TENANT ?? 'common',
+        }
+      : config.CRM_OUTLOOK_CLIENT_ID && config.CRM_OUTLOOK_CLIENT_SECRET
+        ? {
+            clientId: config.CRM_OUTLOOK_CLIENT_ID,
+            clientSecret: config.CRM_OUTLOOK_CLIENT_SECRET,
+            tenant: config.CRM_OUTLOOK_TENANT ?? 'common',
+          }
+        : undefined;
+  return {
+    ...(gmail ? { gmail } : {}),
+    ...(outlook ? { outlook } : {}),
+  };
 }
 
 // The per-org abuse limits (#675) the worker checks, from ORG_LIMIT_*: attachment MB as bytes.
