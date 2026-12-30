@@ -498,6 +498,7 @@ async function buildStuckSignersAndInstallmentsPack(
   const stuckCutoff = new Date(now.getTime() - SIGN_STUCK_VIEWED_MS);
   const dueSoon7dYmd = addDaysIso(asOf, 7);
   const horizonEndYmd = addDaysIso(asOf, horizonDays);
+  const installmentScanEndYmd = addDaysIso(asOf, Math.max(horizonDays, 7));
 
   const [windowedRows, stuckCountRow, stuckRows, installmentRows] = await Promise.all([
     ctx.trx
@@ -576,7 +577,7 @@ async function buildStuckSignersAndInstallmentsPack(
       .where(sql<boolean>`ludy_kernel.org_app_on(ei.org_id, 'sign')`)
       .where('ei.status', '=', 'pending')
       .where('ei.due_date', 'is not', null)
-      .where('ei.due_date', '<=', horizonEndYmd)
+      .where('ei.due_date', '<=', installmentScanEndYmd)
       .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
       .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
@@ -646,7 +647,7 @@ async function buildStuckSignersAndInstallmentsPack(
       amt = new Decimal(0);
     }
 
-    if (row.auto_remind_enabled) {
+    if (row.auto_remind_enabled && (dueYmd < asOf || dueYmd <= horizonEndYmd)) {
       autoRemindEnabledCount += 1;
     }
 
@@ -659,7 +660,9 @@ async function buildStuckSignersAndInstallmentsPack(
       }
       bucket.overdue = bucket.overdue.plus(amt);
     } else {
-      dueInHorizonCount += 1;
+      if (dueYmd <= horizonEndYmd) {
+        dueInHorizonCount += 1;
+      }
       if (dueYmd <= dueSoon7dYmd) {
         dueSoon7dCount += 1;
         let bucket = totalsMap.get(currency);

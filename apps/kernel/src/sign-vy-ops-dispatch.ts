@@ -230,7 +230,12 @@ export async function runSignVyOpsDispatchRpc(
     selectedKind = planned.plan.kind;
     selectedWindowDays = input.windowDays ?? planned.plan.windowDays;
     selectedHorizonDays = input.horizonDays ?? planned.plan.horizonDays;
-    rationale = planned.plan.rationale;
+    const windowOverridden =
+      input.windowDays !== undefined && input.windowDays !== planned.plan.windowDays;
+    const horizonOverridden =
+      input.horizonDays !== undefined && input.horizonDays !== planned.plan.horizonDays;
+    // Omit planner rationale when explicit caller overrides change window/horizon so copy never disagrees with the pack.
+    rationale = windowOverridden || horizonOverridden ? null : planned.plan.rationale;
     if (aiState !== 'busy') aiState = planned.ai;
     fallback = planned.fallback;
     tainted = planned.tainted;

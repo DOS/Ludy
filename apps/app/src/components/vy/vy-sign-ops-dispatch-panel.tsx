@@ -142,7 +142,11 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
         </div>
       </div>
 
-      {signUnavailable ? (
+      {readiness.isPending ? (
+        <Card className="p-3.5 text-xs text-muted-foreground" aria-busy="true">
+          {t('loadingReadiness')}
+        </Card>
+      ) : signUnavailable ? (
         <Card className="p-3.5 text-xs text-muted-foreground">
           {language === 'en'
             ? (readiness.data?.actionHintEn ?? t('signUnavailable'))
