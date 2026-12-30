@@ -948,6 +948,8 @@ const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze
   'đồng việt nam': 'VND',
   'việt nam đồng': 'VND',
   'viet nam dong': 'VND',
+  'vietnam dong': 'VND',
+  'vietnamese dong': 'VND',
   'dong viet nam': 'VND',
   // USD
   $: 'USD',
@@ -1103,7 +1105,7 @@ function normalizeInstallmentCurrency(raw: string): string | null {
 }
 
 const CURRENCY_WORD_NO_WON_ALT = [
-  'đồng\\s+việt\\s+nam|việt\\s+nam\\s+đồng|viet\\s+nam\\s+dong|dong\\s+viet\\s+nam',
+  'đồng\\s+việt\\s+nam|việt\\s+nam\\s+đồng|viet\\s+nam\\s+dong|vietnam(?:ese)?\\s+dong|dong\\s+viet\\s+nam',
   '(?:đô|do)(?:\\s+la)?\\s+(?:singapore|sing|úc|uc|canada|hồng\\s+kông|hong\\s+kong|đài\\s+loan|dai\\s+loan|new\\s+zealand|nz|mỹ|my)',
   '(?:us|singapore|australian|canadian|hong\\s+kong|new\\s+zealand|taiwan)\\s+dollars?',
   '(?:bảng|bang)\\s+anh',
@@ -1198,7 +1200,32 @@ function isInstallmentAmountOrCurrencyMismatch(
   );
 }
 
+// Catch trailing foreign currency immediately after a matched VND/currency token on the same line,
+// e.g. "5.000.000 đồng đô la Mỹ", "5.000.000 đồng Euro", "5,000,000 VND (USD)", or "5,000,000 VND/USD".
+const TRAILING_CURRENCY_CI_RE = new RegExp(
+  `^(?:[ \\t]*[-/(\\[][ \\t]*|[ \\t]+)(?:(?:in|bằng|bang)[ \\t]+)?(${CURRENCY_SUFFIX_TOKEN_ALT})(?![\\p{L}\\p{N}]|['’]\\p{L})`,
+  'iu',
+);
+const TRAILING_CURRENCY_UPPER_ISO_RE = new RegExp(
+  `^(?:[ \\t]*[-/(\\[][ \\t]*|[ \\t]+)(?:(?:in|bằng|bang)[ \\t]+)?(${UPPERCASE_ONLY_ISO_ALT})(?![A-Za-z0-9]|['’][A-Za-z])`,
+  'u',
+);
+
 const INSTALLMENT_AMOUNT_TOKEN_RE = /(?<!\d)(?<!\d[.,])\d+(?:[.,]\d+)*/g;
+
+function hasConflictingTrailingCurrency(tail: string, expectedCurrency: string | null): boolean {
+  for (const re of [TRAILING_CURRENCY_CI_RE, TRAILING_CURRENCY_UPPER_ISO_RE]) {
+    const m = re.exec(tail);
+    if (!m) continue;
+    const tok = m[1];
+    if (!tok) continue;
+    const matched = normalizeInstallmentCurrency(tok);
+    if (expectedCurrency === null || matched === null || matched !== expectedCurrency) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function recordVerifiedSpan(spans: Set<string>, start: number, len: number): void {
   spans.add(`${start}:${start + len}`);
@@ -1242,6 +1269,9 @@ function hasMismatchedInstallmentAmount(
         continue;
       }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
+        return true;
+      }
+      if (hasConflictingTrailingCurrency(nfkc.slice(match.index + match[0].length), expectedCurrency)) {
         return true;
       }
       recordVerifiedSpan(verifiedAmountSpans, match.index, numTok.length);
@@ -1314,6 +1344,9 @@ function hasMismatchedInstallmentAmount(
         continue;
       }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
+        return true;
+      }
+      if (hasConflictingTrailingCurrency(nfkc.slice(match.index + match[0].length), expectedCurrency)) {
         return true;
       }
       recordVerifiedSpan(verifiedAmountSpans, match.index, numTok.length);

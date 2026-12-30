@@ -357,6 +357,11 @@ describe('Ludy Flows AI prompt fencing', () => {
       'Số tiền bằng đô: 5.000.000',
       'Số tiền bằng tệ: 5.000.000',
       'Đợt 2 (USD): 5.000.000',
+      'Số tiền: 5.000.000 đồng đô la Mỹ',
+      '5.000.000 đồng Euro',
+      '5.000.000 đồng Yên',
+      '5,000,000 VND (USD)',
+      '5,000,000 VND/USD',
     ]) {
       const badCurr = validateFlowDraftOutput(
         { subject: 'Payment reminder', body: wrongCurrencyBody },
@@ -388,6 +393,8 @@ describe('Ludy Flows AI prompt fencing', () => {
       'Số tiền cần thanh toán: 5.000.000 đong.',
       'Số tiền cần thanh toán: 5.000.000 VNĐ.',
       'Số tiền cần thanh toán: 5.000.000 ₫.',
+      'Amount due: 5,000,000 Vietnamese dong.',
+      'Amount due: 5,000,000 Vietnam dong.',
       'Số tiền cần thanh toán: 5.000.000 VND cho 5 dự án.',
       'Số tiền cần thanh toán: 5.000.000 VND (try 2 days).',
       'Số tiền (VND): 5.000.000',
