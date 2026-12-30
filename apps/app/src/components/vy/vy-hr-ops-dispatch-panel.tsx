@@ -65,8 +65,10 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
   const hrUnavailable =
     readiness.isError || (readiness.data !== undefined && !readiness.data.appEnabled);
 
-  const handleRunSelected = () => {
-    const sig = `${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
+  const resolveIdempotencyKey = (sig: string): string => {
+    if (pendingKeyRef.current?.sig === sig) {
+      return pendingKeyRef.current.key;
+    }
     let nonce: string;
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       nonce = crypto.randomUUID();
@@ -77,11 +79,15 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
     } else {
       nonce = `${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
     }
-    const idempotencyKey =
-      pendingKeyRef.current?.sig === sig
-        ? pendingKeyRef.current.key
-        : `hr-vy-${nonce}`;
+    const idempotencyKey = `hr-vy-${nonce}`;
     pendingKeyRef.current = { sig, key: idempotencyKey };
+    return idempotencyKey;
+  };
+
+  const handleRunSelected = () => {
+    const idempotencyKey = resolveIdempotencyKey(
+      `pack:${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`,
+    );
     dispatchMutation.mutate({
       kind: selectedKind,
       stageTasks,
@@ -95,11 +101,15 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
   const handleRunPrompt = () => {
     const trimmed = taskText.trim();
     if (!trimmed) return;
+    const idempotencyKey = resolveIdempotencyKey(
+      `prompt:${orgId}:${trimmed}:${stageTasks ? '1' : '0'}:${language}`,
+    );
     // Omit horizonDays and journeyFilter so extracted natural-language values are preserved.
     dispatchMutation.mutate({
       taskText: trimmed,
       stageTasks,
       language,
+      idempotencyKey,
     });
   };
 
