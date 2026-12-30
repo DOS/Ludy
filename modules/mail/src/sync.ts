@@ -30,6 +30,10 @@ const MAX_TRIAGE_EMITS_PER_SYNC = 50;
 // Mail filed long ago in the user's own folders is history: triaging it on first sync would only spend AI budget.
 const CUSTOM_FOLDER_TRIAGE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 
+function isSpamOrTrashKind(kind: string | undefined): boolean {
+  return kind === 'spam' || kind === 'trash';
+}
+
 export function resolveRemovedFolderIds(
   removedProviderFolderIds: readonly string[],
   folderIdByProvider: ReadonlyMap<string, string>,
@@ -311,6 +315,9 @@ export const mailSyncApply = defineCommand({
     const markPruneCandidate = (threadId: string, folderId: string) => {
       candidatePruneFolders.set(`${threadId}:${folderId}`, { threadId, folderId });
     };
+    // Threads where a message moved into Spam/Trash or was deleted; if every remaining message is in
+    // Spam/Trash, stale custom label placements are pruned so labelled spam/deleted mail stays out of All mail (#13995).
+    const pruneCustomIfAllGoneThreads = new Set<string>();
 
     let upserted = 0;
     for (const msg of input.messages) {
@@ -586,6 +593,10 @@ export const mailSyncApply = defineCommand({
           .execute();
       }
 
+      if (isSpamOrTrashKind(folderKindById.get(primaryFolderId))) {
+        pruneCustomIfAllGoneThreads.add(effectiveThreadId);
+      }
+
       affectedThreads.add(effectiveThreadId);
       if (effectiveThreadId !== threadRow.id) {
         affectedThreads.add(threadRow.id);
@@ -607,6 +618,7 @@ export const mailSyncApply = defineCommand({
       for (const row of removed) {
         affectedThreads.add(row.thread_id);
         markPruneCandidate(row.thread_id, row.folder_id);
+        pruneCustomIfAllGoneThreads.add(row.thread_id);
       }
     }
 
@@ -626,6 +638,7 @@ export const mailSyncApply = defineCommand({
       for (const row of removed) {
         affectedThreads.add(row.thread_id);
         markPruneCandidate(row.thread_id, row.folder_id);
+        pruneCustomIfAllGoneThreads.add(row.thread_id);
       }
     }
 
@@ -700,9 +713,13 @@ export const mailSyncApply = defineCommand({
           .execute();
 
         // A message keeps one folder only, so the other Gmail labels of its siblings are known from the thread alone:
-        // they stay unless Gmail says they were taken off (#13992).
+        // they stay unless Gmail says they were taken off (#13992). Once every message in the thread is in Spam or
+        // Trash, drop custom label placements so deleted/spam mail stays out of All mail and label folders (#13995).
+        const allInSpamOrTrash =
+          isSpamOrTrashKind(folderKindById.get(newFolderIds[0]!)) &&
+          siblingFolders.every((r) => isSpamOrTrashKind(folderKindById.get(r.folder_id)));
         const keptLabelIds: string[] = [];
-        if (upd.removedProviderFolderIds && siblingFolders.length > 0) {
+        if (upd.removedProviderFolderIds && siblingFolders.length > 0 && !allInSpamOrTrash) {
           const removedIds = resolveRemovedFolderIds(upd.removedProviderFolderIds, folderIdByProvider);
           const placements = await ctx.trx
             .selectFrom('ludy_mail.thread_folder')
@@ -769,6 +786,37 @@ export const mailSyncApply = defineCommand({
           .where('folder_id', '=', folderId)
           .execute();
       }
+    }
+
+    if (pruneCustomIfAllGoneThreads.size > 0) {
+      await sql`
+        DELETE FROM ludy_mail.thread_folder tf
+        USING ludy_mail.folder f
+        WHERE tf.org_id = ${ctx.orgId}::uuid
+          AND tf.mailbox_id = ${mailbox.id}::uuid
+          AND tf.thread_id = ANY(${[...pruneCustomIfAllGoneThreads]}::uuid[])
+          AND f.org_id = tf.org_id
+          AND f.mailbox_id = tf.mailbox_id
+          AND f.id = tf.folder_id
+          AND f.kind = 'custom'
+          AND EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = tf.org_id
+              AND m.mailbox_id = tf.mailbox_id
+              AND m.thread_id = tf.thread_id
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_mail.message m
+            JOIN ludy_mail.folder mf
+              ON mf.org_id = m.org_id
+             AND mf.mailbox_id = m.mailbox_id
+             AND mf.id = m.folder_id
+            WHERE m.org_id = tf.org_id
+              AND m.mailbox_id = tf.mailbox_id
+              AND m.thread_id = tf.thread_id
+              AND mf.kind NOT IN ('spam', 'trash')
+          )`.execute(ctx.trx);
     }
 
     // A draft discarded in a shared mailbox can leave its thread behind (mail.draft.discard). Only the system sees every
