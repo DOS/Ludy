@@ -83186,6 +83186,8 @@ export const en = {
       draftTasksHeading: 'Suggested review tasks',
       stagedTasksNote: 'Created {count} non-confidential internal review task(s).',
       noSideEffectsNote: 'Zero auto-send, zero auto-sign, zero signing links minted.',
+      truncatedNote: 'Scan limit reached; open the eSign screen to review all matching records.',
+      moreAlerts: '+{count} more alerts',
       openSignScreen: 'Open eSign screen',
       packs: {
         renewal_and_expiry_pack: {

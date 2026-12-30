@@ -83192,6 +83192,8 @@ export const vi = {
       draftTasksHeading: 'Đầu việc rà soát đề xuất',
       stagedTasksNote: 'Đã tạo {count} đầu việc rà soát nội bộ không chứa dữ liệu mật.',
       noSideEffectsNote: 'Không tự gửi, không tự ký, không tạo link ký.',
+      truncatedNote: 'Số liệu đã đạt giới hạn quét nhanh; mở màn hình Ký kết để xem toàn bộ.',
+      moreAlerts: '+{count} cảnh báo khác',
       openSignScreen: 'Mở màn hình Ký kết',
       packs: {
         renewal_and_expiry_pack: {

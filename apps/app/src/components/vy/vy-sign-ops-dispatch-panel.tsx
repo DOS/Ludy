@@ -27,11 +27,23 @@ export interface VySignOpsDispatchPanelProps {
   canManage: boolean;
 }
 
-const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, string>> = {
-  renewal_and_expiry_pack: '/$slug/sign',
-  post_seal_handoff_pack: '/$slug/sign',
-  stuck_signers_and_installments_pack: '/$slug/sign',
+const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, '/$slug/sign/envelopes'>> = {
+  renewal_and_expiry_pack: '/$slug/sign/envelopes',
+  post_seal_handoff_pack: '/$slug/sign/envelopes',
+  stuck_signers_and_installments_pack: '/$slug/sign/envelopes',
 };
+
+function makeIdempotencyNonce(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
+}
 
 export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDispatchPanelProps) {
   const t = useTranslations('vyWorkspace.signOpsDispatch');
@@ -65,21 +77,11 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
     readiness.isError || (readiness.data !== undefined && !readiness.data.appEnabled);
 
   const handleRunSelected = () => {
-    const sig = `${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
-    let nonce: string;
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      nonce = crypto.randomUUID();
-    } else if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      const bytes = new Uint8Array(16);
-      crypto.getRandomValues(bytes);
-      nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-    } else {
-      nonce = `${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
-    }
+    const sig = `pack:${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
     const idempotencyKey =
       pendingKeyRef.current?.sig === sig
         ? pendingKeyRef.current.key
-        : `sign-vy-${nonce}`;
+        : `sign-vy-${makeIdempotencyNonce()}`;
     pendingKeyRef.current = { sig, key: idempotencyKey };
     dispatchMutation.mutate({
       kind: selectedKind,
@@ -94,11 +96,18 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
   const handleRunPrompt = () => {
     const trimmed = taskText.trim();
     if (!trimmed) return;
+    const sig = `prompt:${orgId}:${stageTasks ? '1' : '0'}:${language}:${trimmed}`;
+    const idempotencyKey =
+      pendingKeyRef.current?.sig === sig
+        ? pendingKeyRef.current.key
+        : `sign-vy-p-${makeIdempotencyNonce()}`;
+    pendingKeyRef.current = { sig, key: idempotencyKey };
     // Omit windowDays and horizonDays so extracted natural-language values are preserved.
     dispatchMutation.mutate({
       taskText: trimmed,
       stageTasks,
       language,
+      idempotencyKey,
     });
   };
 
@@ -253,7 +262,20 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
                       {alert.alias}: {t(`alertKinds.${alert.kind}`)} ({t(`dayBuckets.${alert.dayBucket}`)})
                     </Badge>
                   ))}
+                  {lastResult.pack.alerts.length > 12 ? (
+                    <Badge variant="secondary" className="tabular-nums">
+                      {t('moreAlerts', { count: String(lastResult.pack.alerts.length - 12) })}
+                    </Badge>
+                  ) : null}
                 </div>
+              ) : null}
+
+              {(lastResult.pack.kind === 'stuck_signers_and_installments_pack'
+                ? lastResult.pack.pulse.truncated || lastResult.pack.installments.truncated
+                : lastResult.pack.truncated) ? (
+                <p data-testid="vy-sign-ops-truncated-note" className="text-xs text-warning">
+                  {t('truncatedNote')}
+                </p>
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (

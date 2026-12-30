@@ -10,6 +10,7 @@ import {
   AiBudgetExhaustedError,
   AiMeterMissingError,
   deterministicSignVyOpsPlanFallback,
+  hasSingleSignVyOpsTopic,
   withAiScope,
   type AiMeter,
   type InboxReader,
@@ -98,13 +99,6 @@ export async function runSignVyOpsDispatchRpc(
   let tainted = false;
 
   if (!selectedKind) {
-    if (input.idempotencyKey !== undefined) {
-      throw new DomainError(
-        'INVALID_INPUT',
-        400,
-        'Vui lòng chỉ định gói vận hành (kind) khi truyền idempotencyKey',
-      );
-    }
     const taskText = (input.taskText ?? '').trim();
     if (!taskText) {
       throw new DomainError(
@@ -121,7 +115,7 @@ export async function runSignVyOpsDispatchRpc(
     };
 
     let planned: SignVyOpsPlanResponse;
-    if (!ai.reader || !options.meter || readiness.aiStopped) {
+    if (!ai.reader || !options.meter || readiness.aiStopped || !hasSingleSignVyOpsTopic(taskText)) {
       planned = {
         ai: 'off',
         plan: deterministicSignVyOpsPlanFallback(facts),

@@ -60,7 +60,7 @@ const AMOUNT_RE =
 const CONFIDENTIAL_HINT_RE =
   /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token)\b/giu;
 const AUTONOMOUS_SIGN_CLAIM_RE =
-  /(?<![\p{L}])(?:auto[-_ ]?(?:send(?:ing)?|sign(?:ed|ing)?|mint(?:ed|ing)?)|already\s+(?:sent|signed|sealed|minted|reminded|emailed|voided)|will\s+(?:send|sign|seal|mint|remind|email|void)|tu\s+dong\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac|huy)|da\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac)|se\s+(?:gui|ky|niem\s+phong|tao\s+link))(?![\p{L}])/iu;
+  /(?<![\p{L}])(?:auto[-_ ]?(?:send(?:ing)?|sign(?:ed|ing)?|mint(?:ed|ing)?)|automatically\s+(?:sent|signed|sealed|minted|reminded|emailed|voided|send|sign|seal|mint|remind|email|void)|already\s+(?:automatically\s+)?(?:sent|signed|sealed|minted|reminded|emailed|voided)|will\s+(?:automatically\s+|auto[-_ ]?)?(?:send|sign|seal|mint|remind|email|void)|tu\s+dong\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac|huy)|da\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link|nhac)|se\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link))(?![\p{L}])/iu;
 
 const RENEWAL_EXPIRY_RE =
   /(?:gia han|het han|sap het han|renewal|expir(?:y|ing|ed)|ky bao truoc|notice window|obligation)/;
@@ -231,6 +231,14 @@ function isUnsafeRationale(
   const allowed = allowedRationaleFigures(facts, windowDays, horizonDays);
   if (draftFiguresOutside(normalized, allowed).length > 0) return true;
   return false;
+}
+
+/**
+ * Returns true strictly when deterministic topic extraction matches exactly one pack,
+ * so API callers avoid taking a DraftBudget ticket when no model call will occur.
+ */
+export function hasSingleSignVyOpsTopic(taskText: string): boolean {
+  return extractSignals(taskText).matchedTopics.length === 1;
 }
 
 /**

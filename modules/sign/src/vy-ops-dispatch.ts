@@ -17,6 +17,7 @@ import { sql } from 'kysely';
 import { Decimal, money } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import {
+  SIGN_FLOW_ALLOWED_SOURCE_KINDS,
   SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
   SIGN_VY_OPS_ALERTS_MAX,
   SIGN_VY_OPS_DISPATCH_KINDS,
@@ -62,6 +63,10 @@ const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
 const CONFIDENTIAL_SOURCE_KIND_SET: ReadonlySet<string> = new Set(
   SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
 );
+const ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS: ReadonlySet<string> = new Set([
+  ...SIGN_FLOW_ALLOWED_SOURCE_KINDS,
+  'external_archived',
+]);
 
 const EXPIRING_SOON_URGENT_HOURS = 72;
 const RENEWAL_SCAN_LIMIT = 500;
@@ -96,14 +101,13 @@ function isConfidentialEnvelopeRow(row: {
 }): boolean {
   if (CONFIDENTIAL_SOURCE_KIND_SET.has(row.source_kind)) return true;
   if (row.retained_org_visible === false) return true;
+  if (!ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS.has(row.source_kind)) return true;
   try {
-    assertAllowedFlowSourceKind(row.source_kind);
-  } catch (err) {
-    if (err instanceof DomainError && err.code === 'SIGN_CONFIDENTIAL_FLOW_BLOCKED') {
-      return true;
+    if (row.source_kind !== 'external_archived') {
+      assertAllowedFlowSourceKind(row.source_kind);
     }
-    // Non-confidential future source kinds remain allowed only when explicitly not confidential
-    // and retained_org_visible is not false.
+  } catch {
+    return true;
   }
   return false;
 }
@@ -266,7 +270,9 @@ async function buildRenewalAndExpiryPack(
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where('o.expiry_date', '<=', horizonEndYmd)
+      .where(
+        sql<boolean>`(o.expiry_date <= ${horizonEndYmd}::date OR (o.renewal_notice_days IS NOT NULL AND (o.expiry_date - o.renewal_notice_days) <= ${asOf}::date))`,
+      )
       .orderBy('o.expiry_date', 'asc')
       .limit(RENEWAL_SCAN_LIMIT + 1)
       .execute(),
@@ -300,19 +306,22 @@ async function buildRenewalAndExpiryPack(
     const expiryYmd = dateYmdOf(row.expiry_date);
     if (!expiryYmd) continue;
     const daysRemaining = dayEpochDays(expiryYmd) - todayEpoch;
+    const noticeDays =
+      typeof row.renewal_notice_days === 'number' && Number.isFinite(row.renewal_notice_days)
+        ? Math.max(0, Math.floor(row.renewal_notice_days))
+        : null;
     if (daysRemaining < 0) {
       overdueRenewalsCount += 1;
       rawAlerts.push({ kind: 'renewal_overdue', daysRemaining });
-    } else if (daysRemaining <= horizonDays) {
-      upcomingRenewalsCount += 1;
-      const noticeDays =
-        typeof row.renewal_notice_days === 'number' && Number.isFinite(row.renewal_notice_days)
-          ? Math.max(0, Math.floor(row.renewal_notice_days))
-          : null;
-      if (noticeDays !== null && daysRemaining <= noticeDays) {
+    } else {
+      const inNoticeWindow = noticeDays !== null && daysRemaining <= noticeDays;
+      if (daysRemaining <= horizonDays) {
+        upcomingRenewalsCount += 1;
+      }
+      if (inNoticeWindow) {
         noticeWindowDueCount += 1;
         rawAlerts.push({ kind: 'renewal_notice_due', daysRemaining });
-      } else {
+      } else if (daysRemaining <= horizonDays) {
         rawAlerts.push({ kind: 'renewal_upcoming', daysRemaining });
       }
     }
@@ -372,40 +381,56 @@ async function buildRenewalAndExpiryPack(
 async function buildPostSealHandoffPack(
   ctx: CommandContext,
 ): Promise<SignVyOpsPostSealHandoffPack> {
-  const rows = await ctx.trx
-    .selectFrom('ludy_sign.envelope as e')
-    .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
-      join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
-    )
-    .select([
-      'e.title',
-      'e.source_kind',
-      'e.retained_org_visible',
-      's.contract_direction',
-      's.sales_invoice_draft_id',
-      's.expense_bill_ref_id',
-      's.project_id',
-      's.crm_synced_at',
-      's.ops_status',
-    ])
-    .where('e.org_id', '=', ctx.orgId)
-    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-    .where('e.status', '=', 'completed')
-    .where('e.seal_status', '=', 'sealed')
-    .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
-    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-    .where((eb) =>
-      eb.or([
-        eb('s.ops_status', 'is', null),
-        eb('s.ops_status', 'in', ['pending', 'skipped']),
-      ]),
-    )
-    .orderBy(sql`e.completed_at DESC NULLS LAST`)
-    .orderBy('e.id', 'desc')
-    .limit(POST_SEAL_SCAN_LIMIT + 1)
-    .execute();
+  const [pendingRows, skippedCountRow] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+      )
+      .select([
+        'e.title',
+        'e.source_kind',
+        'e.retained_org_visible',
+        's.contract_direction',
+        's.sales_invoice_draft_id',
+        's.expense_bill_ref_id',
+        's.project_id',
+        's.crm_synced_at',
+        's.ops_status',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'completed')
+      .where('e.seal_status', '=', 'sealed')
+      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where((eb) =>
+        eb.or([
+          eb('s.ops_status', 'is', null),
+          eb('s.ops_status', '=', 'pending'),
+        ]),
+      )
+      .orderBy(sql`e.completed_at DESC NULLS LAST`)
+      .orderBy('e.id', 'desc')
+      .limit(POST_SEAL_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .innerJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+      )
+      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'completed')
+      .where('e.seal_status', '=', 'sealed')
+      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where('s.ops_status', '=', 'skipped')
+      .executeTakeFirst(),
+  ]);
 
-  const truncated = rows.length > POST_SEAL_SCAN_LIMIT;
+  const truncated = pendingRows.length > POST_SEAL_SCAN_LIMIT;
   let totalPending = 0;
   let revenuePending = 0;
   let expensePending = 0;
@@ -414,14 +439,10 @@ async function buildPostSealHandoffPack(
   let missingExpenseRefCount = 0;
   let missingProjectKickoffCount = 0;
   let missingCrmSyncCount = 0;
-  let skippedCount = 0;
+  const skippedCount = Number(skippedCountRow?.cnt ?? 0);
 
-  for (const row of rows.slice(0, POST_SEAL_SCAN_LIMIT)) {
+  for (const row of pendingRows.slice(0, POST_SEAL_SCAN_LIMIT)) {
     if (isConfidentialEnvelopeRow(row)) continue;
-    if (row.ops_status === 'skipped') {
-      skippedCount += 1;
-      continue;
-    }
     totalPending += 1;
     // Reuse modules/sign/src/post-seal.ts deterministic direction inference (never exposes title).
     const effectiveDirection =
@@ -472,7 +493,7 @@ async function buildStuckSignersAndInstallmentsPack(
   const dueSoon7dYmd = addDaysIso(asOf, 7);
   const horizonEndYmd = addDaysIso(asOf, horizonDays);
 
-  const [windowedRows, stuckRows, installmentRows] = await Promise.all([
+  const [windowedRows, stuckCountRow, stuckRows, installmentRows] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_sign.envelope as e')
       .select(['e.status', 'e.sent_at', 'e.completed_at', 'e.source_kind', 'e.retained_org_visible'])
@@ -484,8 +505,30 @@ async function buildStuckSignersAndInstallmentsPack(
       .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .orderBy('e.sent_at', 'desc')
-      .limit(PULSE_METRICS_SCAN_LIMIT)
+      .limit(PULSE_METRICS_SCAN_LIMIT + 1)
       .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', 'in', ['sent', 'in_progress'])
+      .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_sign.signer as st')
+            .select(sql`1`.as('one'))
+            .where('st.org_id', '=', ctx.orgId)
+            .whereRef('st.envelope_id', '=', 'e.id')
+            .where('st.signer_role', '!=', 'cc')
+            .where('st.status', '=', 'viewed')
+            .where('st.viewed_at', 'is not', null)
+            .where('st.viewed_at', '<=', stuckCutoff),
+        ),
+      )
+      .executeTakeFirst(),
     ctx.trx
       .selectFrom('ludy_sign.envelope as e')
       .innerJoin('ludy_sign.signer as st', (join) =>
@@ -508,7 +551,7 @@ async function buildStuckSignersAndInstallmentsPack(
       .where('st.viewed_at', '<=', stuckCutoff)
       .groupBy(['e.id', 'e.source_kind', 'e.retained_org_visible'])
       .orderBy(sql`pg_catalog.min(st.viewed_at) ASC`)
-      .limit(STUCK_SCAN_LIMIT)
+      .limit(STUCK_SCAN_LIMIT + 1)
       .execute(),
     ctx.trx
       .selectFrom('ludy_sign.envelope_installment as ei')
@@ -528,7 +571,7 @@ async function buildStuckSignersAndInstallmentsPack(
       .where('ei.status', '=', 'pending')
       .where('ei.due_date', 'is not', null)
       .where('ei.due_date', '<=', horizonEndYmd)
-      .where('e.status', '=', 'completed')
+      .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
       .where('e.source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .orderBy('ei.due_date', 'asc')
@@ -536,10 +579,12 @@ async function buildStuckSignersAndInstallmentsPack(
       .execute(),
   ]);
 
+  const pulseTruncated =
+    windowedRows.length > PULSE_METRICS_SCAN_LIMIT || stuckRows.length > STUCK_SCAN_LIMIT;
   let sentCount = 0;
   let completedCount = 0;
   const turnaroundHours: DecimalInstance[] = [];
-  for (const row of windowedRows) {
+  for (const row of windowedRows.slice(0, PULSE_METRICS_SCAN_LIMIT)) {
     if (isConfidentialEnvelopeRow(row)) continue;
     sentCount += 1;
     if (row.status === 'completed') {
@@ -553,11 +598,10 @@ async function buildStuckSignersAndInstallmentsPack(
     }
   }
 
-  let stuckViewed48hCount = 0;
+  const stuckViewed48hCount = Number(stuckCountRow?.cnt ?? 0);
   let stuckHoursMax: number | null = null;
-  for (const row of stuckRows) {
+  for (const row of stuckRows.slice(0, STUCK_SCAN_LIMIT)) {
     if (isConfidentialEnvelopeRow(row)) continue;
-    stuckViewed48hCount += 1;
     if (row.oldest_viewed_at !== null) {
       const oldestMs = new Date(row.oldest_viewed_at).getTime();
       if (Number.isFinite(oldestMs)) {
@@ -596,23 +640,27 @@ async function buildStuckSignersAndInstallmentsPack(
       amt = new Decimal(0);
     }
 
-    let bucket = totalsMap.get(currency);
-    if (!bucket) {
-      bucket = { overdue: new Decimal(0), dueSoon7d: new Decimal(0) };
-      totalsMap.set(currency, bucket);
-    }
-
     if (row.auto_remind_enabled) {
       autoRemindEnabledCount += 1;
     }
 
     if (dueYmd < asOf) {
       overdueCount += 1;
+      let bucket = totalsMap.get(currency);
+      if (!bucket) {
+        bucket = { overdue: new Decimal(0), dueSoon7d: new Decimal(0) };
+        totalsMap.set(currency, bucket);
+      }
       bucket.overdue = bucket.overdue.plus(amt);
     } else {
       dueInHorizonCount += 1;
       if (dueYmd <= dueSoon7dYmd) {
         dueSoon7dCount += 1;
+        let bucket = totalsMap.get(currency);
+        if (!bucket) {
+          bucket = { overdue: new Decimal(0), dueSoon7d: new Decimal(0) };
+          totalsMap.set(currency, bucket);
+        }
         bucket.dueSoon7d = bucket.dueSoon7d.plus(amt);
       }
     }
@@ -639,6 +687,7 @@ async function buildStuckSignersAndInstallmentsPack(
       avgTurnaroundHours,
       stuckViewed48hCount,
       stuckHoursMax,
+      truncated: pulseTruncated,
     },
     installments: {
       overdueCount,

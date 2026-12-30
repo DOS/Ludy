@@ -135,6 +135,7 @@ export const zSignVyOpsStuckAndInstallmentsPack = z.strictObject({
     avgTurnaroundHours: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
     stuckViewed48hCount: z.number().int().nonnegative(),
     stuckHoursMax: z.number().int().nonnegative().nullable(),
+    truncated: z.boolean(),
   }),
   installments: z.strictObject({
     overdueCount: z.number().int().nonnegative(),
@@ -178,8 +179,8 @@ export const zSignVyOpsDispatchRpcInput = z
     idempotencyKey: zSignVyOpsDispatchKey.optional(),
     expectedOwnerUserId: zId.nullable().optional(),
   })
-  .refine((v) => v.idempotencyKey === undefined || v.kind !== undefined, {
-    message: 'kind is required when idempotencyKey is supplied',
+  .refine((v) => v.idempotencyKey === undefined || v.kind !== undefined || (v.taskText?.trim().length ?? 0) > 0, {
+    message: 'kind or taskText is required when idempotencyKey is supplied',
     path: ['kind'],
   });
 export type SignVyOpsDispatchRpcInput = z.input<typeof zSignVyOpsDispatchRpcInput>;

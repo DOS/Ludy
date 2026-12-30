@@ -11,6 +11,7 @@ import {
   AiMeterMissingError,
   buildSignVyOpsDispatchPlanPrompt,
   deterministicSignVyOpsPlanFallback,
+  hasSingleSignVyOpsTopic,
   planSignVyOpsDispatch,
   sanitizeSignVyOpsTaskText,
   validateSignVyOpsDispatchPlanOutput,
@@ -93,6 +94,9 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
         language: 'en',
       }).kind,
     ).toBeNull();
+    expect(hasSingleSignVyOpsTopic(FACTS.taskText)).toBe(true);
+    expect(hasSingleSignVyOpsTopic('Check renewals and post-seal handoffs together')).toBe(false);
+    expect(hasSingleSignVyOpsTopic('What is the weather today?')).toBe(false);
   });
 
   it('refuses unsafe LLM rationales including auto-send, auto-sign, HTML, URLs, and ungrounded numbers', () => {

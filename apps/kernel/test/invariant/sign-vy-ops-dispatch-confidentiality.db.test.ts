@@ -26,7 +26,7 @@ import {
   type SignVyOpsDispatchResult,
   type SignVyOpsReadinessResult,
 } from '@ludy/kernel-contract';
-import { Runtime, type AgentActor, type UserActor } from '@ludy/kernel-runtime';
+import { Runtime, memberVyRuntime, type UserActor } from '@ludy/kernel-runtime';
 import { signCommands, signQueries } from '@ludy/mod-sign';
 import {
   createDbPool,
@@ -53,8 +53,10 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
   const dbName = `ludy_inv_sign_vy_ops_14017_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminPool: pg.Pool | undefined;
   let appPool: pg.Pool | undefined;
+  let workerPool: pg.Pool | undefined;
   let ids: DbIdentifiers;
   let app: Runtime;
+  let worker: Runtime;
 
   let ownerA = '';
   let adminA = '';
@@ -63,6 +65,8 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
   let ownerB = '';
   let orgA = '';
   let orgB = '';
+  let companyGrantA = '';
+  let memberGrantA = '';
 
   const browser = (userId: string): UserActor => ({ type: 'user', userId, aal: 'aal1' });
   const companyMcp = (userId: string, grantId: string): UserActor => ({
@@ -244,11 +248,21 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     appUrl.username = ids.roleName('ludy_app');
     appUrl.password = 'inv-app-pw';
 
+    const workerUrl = new URL(adminUrl);
+    workerUrl.username = ids.roleName('ludy_worker');
+    workerUrl.password = 'inv-worker-pw';
+
     adminPool = createRawPool({ connectionString: adminUrl, max: 4 });
     appPool = createDbPool({ connectionString: appUrl.toString(), max: 4 });
+    workerPool = createDbPool({ connectionString: workerUrl.toString(), max: 4 });
     const appDb = createDb(appPool);
+    const workerDb = createDb(workerPool);
 
     app = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [...kernelCommands, ...signCommands],
+      queries: [...kernelQueries({ inboundDomain: null }), ...signQueries],
+    });
+    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
       commands: [...kernelCommands, ...signCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...signQueries],
     });
@@ -308,9 +322,23 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
 
     await adminPool.query(
       `UPDATE ludy_kernel.tenant
-       SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['sign', 'meetings']::text[]))
+       SET apps_off = ARRAY(SELECT unnest(apps_off) EXCEPT SELECT unnest(ARRAY['sign', 'meetings']::text[])),
+           mcp_member_grants = true
        WHERE org_id = ANY($1::uuid[])`,
       [[orgA, orgB]],
+    );
+
+    companyGrantA = randomUUID();
+    memberGrantA = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgA, companyGrantA, ownerA, `client-${companyGrantA}`, `oauth-${companyGrantA}`],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind, member_id)
+       VALUES ($1, $2, $3, $4, 'Member MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'member', $3)`,
+      [orgA, memberGrantA, ownerA, `client-${memberGrantA}`, `oauth-${memberGrantA}`],
     );
 
     const fileA = await seedPdfFile(orgA, ownerA, 'normal-a');
@@ -375,7 +403,31 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     });
     secretTokens.push(envExpId, 'SECRET-EXP');
 
-    // Non-confidential sent envelope: expiring in 24h AND stuck signer viewed 60h ago.
+    // Non-confidential completed contract expiring in 45d with 60d notice window:
+    // MUST surface in noticeWindowDueCount even when horizonDays = 30.
+    const envNoticeBeyondId = await seedEnvelope({
+      orgId: orgA,
+      userId: ownerA,
+      title: 'SECRET-NOTICE-BEYOND',
+      status: 'completed',
+      sourceKind: 'standalone',
+      file: fileA,
+      sentHoursAgo: 96,
+      completedHoursAgo: 48,
+    });
+    secretTokens.push(envNoticeBeyondId, 'SECRET-NOTICE-BEYOND');
+    await seedObligation({
+      orgId: orgA,
+      envelopeId: envNoticeBeyondId,
+      userId: ownerA,
+      offsetDays: 45,
+      renewalNoticeDays: 60,
+      counterpartyName: 'SECRET-PARTY-BETA',
+    });
+    secretTokens.push('SECRET-PARTY-BETA');
+
+    // Non-confidential sent envelope: expiring in 24h, stuck signer viewed 60h ago,
+    // AND a pending overdue installment (5000000 VND) matching today-and-reminders.ts.
     const envStuckId = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
@@ -393,6 +445,17 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
       name: 'SECRET-SIGNER-NAME',
       email: 'secret-signer@example.test',
       viewedHoursAgo: 60,
+    });
+    await seedInstallment({
+      orgId: orgA,
+      envelopeId: envStuckId,
+      userId: ownerA,
+      seq: 1,
+      label: 'Sent overdue installment',
+      amount: '5000000',
+      offsetDays: -2,
+      memoToken: 'TT-14017S1',
+      autoRemindEnabled: false,
     });
 
     // Confidential hr_contract completed: must be excluded from renewals, post-seal, pulse, installments.
@@ -485,8 +548,7 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
   }, 60_000);
 
   afterAll(async () => {
-    await appPool?.end();
-    await adminPool?.end();
+    await Promise.all([appPool?.end(), workerPool?.end(), adminPool?.end()]);
     if (ADMIN) {
       await dropTestDatabase(ADMIN, dbName);
     }
@@ -514,11 +576,11 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     expect(renewal.pack.kind).toBe('renewal_and_expiry_pack');
     if (renewal.pack.kind === 'renewal_and_expiry_pack') {
       expect(renewal.pack.counts.upcomingRenewalsCount).toBe(1);
-      expect(renewal.pack.counts.noticeWindowDueCount).toBe(1);
+      expect(renewal.pack.counts.noticeWindowDueCount).toBe(2);
       expect(renewal.pack.counts.overdueRenewalsCount).toBe(0);
       expect(renewal.pack.counts.expiringSoonSentCount).toBe(1);
       expect(renewal.pack.counts.expiringSoonHorizonCount).toBe(1);
-      expect(renewal.pack.alerts.length).toBe(2);
+      expect(renewal.pack.alerts.length).toBe(3);
     }
     expect(renewal.autoSent).toBe(0);
     expect(renewal.autoSigned).toBe(0);
@@ -531,11 +593,11 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     );
     expect(postSeal.pack.kind).toBe('post_seal_handoff_pack');
     if (postSeal.pack.kind === 'post_seal_handoff_pack') {
-      expect(postSeal.pack.counts.totalPending).toBe(2);
-      expect(postSeal.pack.counts.revenuePending).toBe(1);
+      expect(postSeal.pack.counts.totalPending).toBe(3);
+      expect(postSeal.pack.counts.revenuePending).toBe(2);
       expect(postSeal.pack.counts.expensePending).toBe(1);
       expect(postSeal.pack.counts.internalPending).toBe(0);
-      expect(postSeal.pack.counts.missingInvoiceDraftCount).toBe(1);
+      expect(postSeal.pack.counts.missingInvoiceDraftCount).toBe(2);
       expect(postSeal.pack.counts.missingExpenseRefCount).toBe(1);
     }
 
@@ -546,15 +608,18 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     );
     expect(stuck.pack.kind).toBe('stuck_signers_and_installments_pack');
     if (stuck.pack.kind === 'stuck_signers_and_installments_pack') {
-      // Only envRevId, envExpId, envStuckId (3 sent, 2 completed); excludes hr_contract & meeting_minutes.
-      expect(stuck.pack.pulse.sentCount).toBe(3);
-      expect(stuck.pack.pulse.completedCount).toBe(2);
+      // Non-confidential envelopes: envRevId, envExpId, envNoticeBeyondId, envStuckId (4 sent, 3 completed);
+      // excludes hr_contract & meeting_minutes.
+      expect(stuck.pack.pulse.sentCount).toBe(4);
+      expect(stuck.pack.pulse.completedCount).toBe(3);
       expect(stuck.pack.pulse.stuckViewed48hCount).toBe(1);
-      expect(stuck.pack.installments.overdueCount).toBe(1);
+      expect(stuck.pack.pulse.truncated).toBe(false);
+      // Includes overdue installment on completed envRevId (15M) + sent envStuckId (5M) = 20M VND.
+      expect(stuck.pack.installments.overdueCount).toBe(2);
       expect(stuck.pack.installments.dueSoon7dCount).toBe(1);
       expect(stuck.pack.installments.autoRemindEnabledCount).toBe(1);
       expect(stuck.pack.installments.totalsByCurrency).toEqual([
-        { currency: 'VND', overdueTotal: '15000000', dueSoon7dTotal: '25000000' },
+        { currency: 'VND', overdueTotal: '20000000', dueSoon7dTotal: '25000000' },
       ]);
     }
 
@@ -579,26 +644,33 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     await expect(
-      app.query(SIGN_VY_OPS_READINESS_QUERY, {}, { actor: companyMcp(ownerA, randomUUID()), orgId: orgA }),
+      app.query(SIGN_VY_OPS_READINESS_QUERY, {}, { actor: companyMcp(ownerA, companyGrantA), orgId: orgA }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
     await expect(
       app.execute(
         SIGN_VY_OPS_DISPATCH_COMMAND,
         { kind: 'renewal_and_expiry_pack' },
-        { actor: memberMcp(ownerA, randomUUID()), orgId: orgA },
+        { actor: memberMcp(ownerA, memberGrantA), orgId: orgA },
       ),
     ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 
-    const memberVyActor: AgentActor = {
-      type: 'agent',
-      agentId: randomUUID(),
-      runId: randomUUID(),
-      memberVy: true,
-    };
+    const started = await worker.execute<{ agentId: string; runId: string }>(
+      'kernel.member_vy.run.start_daily',
+      { userId: ownerA, feature: 'vy.routine_run', subjectId: randomUUID() },
+      { actor: { type: 'system', component: 'vy.routines.worker' }, orgId: orgA },
+    );
+    const vyRt = memberVyRuntime(worker, orgA, { agentId: started.agentId, runId: started.runId });
+    await expect(vyRt.query(SIGN_VY_OPS_READINESS_QUERY, {})).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+    });
     await expect(
-      app.query(SIGN_VY_OPS_READINESS_QUERY, {}, { actor: memberVyActor, orgId: orgA }),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+      vyRt.execute(SIGN_VY_OPS_DISPATCH_COMMAND, { kind: 'renewal_and_expiry_pack' }),
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+    });
 
     await expect(
       app.query(
@@ -618,9 +690,15 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
   });
 
   it('stages exactly one generic zero-leak review task idempotently and mints zero signing tokens', async () => {
-    const tokensBefore = (
+    const eventsBefore = (
       await adminPool!.query<{ cnt: string }>(
         `SELECT pg_catalog.count(*)::text AS cnt FROM ludy_sign.signing_event WHERE org_id = $1`,
+        [orgA],
+      )
+    ).rows[0]!.cnt;
+    const tokensBefore = (
+      await adminPool!.query<{ cnt: string }>(
+        `SELECT pg_catalog.count(*)::text AS cnt FROM ludy_sign.signing_token WHERE org_id = $1`,
         [orgA],
       )
     ).rows[0]!.cnt;
@@ -652,12 +730,19 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
       expect(taskRow.description).not.toContain(secret);
     }
 
-    const tokensAfter = (
+    const eventsAfter = (
       await adminPool!.query<{ cnt: string }>(
         `SELECT pg_catalog.count(*)::text AS cnt FROM ludy_sign.signing_event WHERE org_id = $1`,
         [orgA],
       )
     ).rows[0]!.cnt;
+    const tokensAfter = (
+      await adminPool!.query<{ cnt: string }>(
+        `SELECT pg_catalog.count(*)::text AS cnt FROM ludy_sign.signing_token WHERE org_id = $1`,
+        [orgA],
+      )
+    ).rows[0]!.cnt;
+    expect(eventsAfter).toBe(eventsBefore);
     expect(tokensAfter).toBe(tokensBefore);
   });
 
@@ -666,12 +751,9 @@ suite('sign.vy_ops.* confidentiality, RBAC, branch-scope & zero-side-effect inva
       `UPDATE ludy_kernel.tenant SET apps_off = array_append(apps_off, 'sign') WHERE org_id = $1`,
       [orgB],
     );
-    const readiness = await app.query<SignVyOpsReadinessResult>(
-      SIGN_VY_OPS_READINESS_QUERY,
-      {},
-      { actor: browser(ownerB), orgId: orgB },
-    );
-    expect(readiness.appEnabled).toBe(false);
+    await expect(
+      app.query(SIGN_VY_OPS_READINESS_QUERY, {}, { actor: browser(ownerB), orgId: orgB }),
+    ).rejects.toMatchObject({ code: 'MODULE_OFF', status: 404 });
 
     await expect(
       app.execute(
