@@ -21,9 +21,11 @@ import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoPopover } from '@ludy/ui/components/info-popover';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
+import { StatCard, StatStrip } from '@ludy/ui/components/stat-card';
 import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { AdsBooksStrip } from '../components/ads-books-strip.tsx';
+import { AdsDailySpendChart } from '../components/ads-daily-spend-chart.tsx';
 import { AdsConnectDialog, ConnectGoogle, ConnectLinkedIn, ConnectMeta, ConnectSandboxForm, ConnectTikTok, ConnectX } from '../components/ads-connect-dialog.tsx';
 import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { AdsFlagSettingsCard } from '../components/ads-flag-settings.tsx';
@@ -70,6 +72,7 @@ import {
   type KeyHolder,
 } from '../lib/ads.ts';
 import { disconnectConfirmText, hasOpenWriteConnection } from '../lib/ads-write.ts';
+import { computeAdsKpis } from '../lib/ads-overview.ts';
 import { getConfig } from '../lib/auth.ts';
 import { monthLabel } from '../lib/period-lock.ts';
 import { toast } from '../lib/toast.ts';
@@ -407,14 +410,30 @@ function Stat({ label, note, children }: { label: string; note?: string | undefi
 // give way to a prompt: owners and admins are taken to the setting, the others are told who chooses.
 // `onChooseResult`: where the prompt takes an owner (the Ads settings, where the result kind is set); without it the field on this screen is focused.
 // `period` names the figures' own period in the heading (#3641): the range, its dates and the currency, so no figure stands without them.
-export function Totals({ summary, currency, canManage, onChooseResult, period }: { summary: AdsSummary; currency: string; canManage: boolean; onChooseResult?: () => void; period?: { kind: AdsRangeKind; from: string; to: string } }) {
+export function Totals({
+  summary,
+  currency,
+  canManage,
+  onChooseResult,
+  period,
+  attributedRevenue,
+}: {
+  summary: AdsSummary;
+  currency: string;
+  canManage: boolean;
+  onChooseResult?: () => void;
+  period?: { kind: AdsRangeKind; from: string; to: string };
+  attributedRevenue?: string | null | undefined;
+}) {
   const t = useTranslations('ads');
   const f = useFormat();
   const kindName = useKindName();
   const headingId = useId();
   const { total } = summary;
+  const kpis = computeAdsKpis(total, currency, attributedRevenue);
+  const hasRevenue = attributedRevenue !== null && attributedRevenue !== undefined && attributedRevenue.trim() !== '';
   return (
-    <section aria-labelledby={headingId} className="space-y-3">
+    <section aria-labelledby={headingId} className="min-w-0 space-y-3">
       <h2 id={headingId} className={H2}>
         {period ? t('totalsTitleFor', { range: t(`ranges.${period.kind}`), from: f.date(period.from), to: f.date(period.to), currency }) : t('totalsTitle')}
       </h2>
@@ -447,6 +466,29 @@ export function Totals({ summary, currency, canManage, onChooseResult, period }:
           )}
         </dl>
       </Card>
+      <StatStrip columns={3} className="grid-cols-1 gap-3 sm:grid-cols-3" data-testid="ads-efficiency-kpis">
+        <StatCard
+          density="compact"
+          className="min-w-0 [overflow-wrap:anywhere]"
+          label={t('totals.ctr')}
+          value={kpis.ctrPercent === null ? t('totals.notAvailable') : `${f.decimal(kpis.ctrPercent, 2)}%`}
+          hint={kpis.ctrPercent === null ? t('totals.noImpressionsYet') : t('totals.ctrHint')}
+        />
+        <StatCard
+          density="compact"
+          className="min-w-0 [overflow-wrap:anywhere]"
+          label={t('totals.cpc')}
+          value={kpis.cpc === null ? t('totals.notAvailable') : f.money(kpis.cpc, currency)}
+          hint={kpis.cpc === null ? t('totals.noClicksYet') : t('totals.cpcHint')}
+        />
+        <StatCard
+          density="compact"
+          className="min-w-0 [overflow-wrap:anywhere]"
+          label={t('totals.roas')}
+          value={kpis.roas === null ? t('totals.notAvailable') : `${f.decimal(kpis.roas, 2)}x`}
+          hint={kpis.roas !== null ? t('totals.roasHint') : hasRevenue ? t('totals.roasNoSpend') : t('totals.roasNoRevenue')}
+        />
+      </StatStrip>
       <p className="text-xs text-subtle-foreground">{t('howToRead')}</p>
     </section>
   );
@@ -840,7 +882,7 @@ function AccountPanel({
     return canManage ? <AdsSettingsCard key={`${account.id}:${account.resultKind}:${account.expenseAccountCode}:${account.legalEntityId}`} account={account} entities={entities} /> : null;
   }
   return (
-    <div className="space-y-8">
+    <div id="ads-account-panel" className="min-w-0 scroll-mt-4 space-y-8">
       <AccountHeader account={account} canRefresh={canRefresh} onRequested={onRequested} />
       {reconnect && canManage && account.provider === 'meta_ads' && (account.connectionStatus !== 'active' || endsSoon) && account.pausedReason !== 'platform_deletion' && (
         <Card className="block p-4">
@@ -891,6 +933,7 @@ function AccountPanel({
           ) : (
             <>
               <Totals summary={summary.data} currency={currency} canManage={canManage} period={{ kind: range, from: days.from, to: days.to }} {...(onOpenSettings ? { onChooseResult: onOpenSettings } : {})} />
+              {summary.data.days.length > 0 && <AdsDailySpendChart days={summary.data.days} currency={currency} rangeLabel={t(`ranges.${range}`)} />}
               <AdsManagedSpendCard month={range === 'lastMonth' ? days.from.slice(0, 7) : todayIn(account.timeZone, now).slice(0, 7)} />
               {canManage && <AdsCommittedStrip account={account} month={todayIn(account.timeZone, now).slice(0, 7)} />}
               {summary.data.days.length === 0 ? (
@@ -1081,8 +1124,8 @@ export function AdsPage() {
         </div>
       ) : (
         <div className="space-y-8">
-          <AdsWeeklyNoteCard />
-          {canManage && <AdsFlagsCard />}
+          <AdsWeeklyNoteCard slug={slug} />
+          {canManage && <AdsFlagsCard slug={slug} />}
           {list.length > 1 && (
             <Field label={t('accountLabel')} className="max-w-sm">
               {(control) => (
