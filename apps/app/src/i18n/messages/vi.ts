@@ -69699,6 +69699,10 @@ export const vi = {
         logic_source: 'Đọc cấu trúc các ô ký trên bản nháp để Vy gợi ý điều kiện hiển thị và công thức',
         post_seal_source: 'Đọc tổng giá trị hợp đồng đã niêm phong, đối tác và tiền cọc để Vy gợi ý nội dung hóa đơn',
       },
+      vy_ops: {
+        dispatch: 'Điều phối một trong 3 gói vận hành ký kết không mật (không tự gửi/ký)',
+        readiness: 'Kiểm tra trạng thái sẵn sàng và hạn mức AI cho điều phối vận hành ký kết',
+      },
       ai_analysis: {
         get: 'Đọc bản phân tích ô ký và điều khoản AI mới nhất của hồ sơ ký',
         record: 'Ghi kết quả phân tích AI cho hồ sơ ký (hệ thống)',

@@ -69666,6 +69666,10 @@ export const en = {
         logic_source: 'Read draft signing field definitions for Vy conditional logic and formula suggestions',
         post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',
       },
+      vy_ops: {
+        dispatch: 'Dispatch one of 3 non-confidential aggregate eSign operations packs (no auto-send/sign)',
+        readiness: 'Check eSign operations dispatch readiness and AI budget status',
+      },
       ai_analysis: {
         get: 'Read the latest AI field and clause analysis of an envelope',
         record: 'Record AI analysis results on a signing envelope (system)',

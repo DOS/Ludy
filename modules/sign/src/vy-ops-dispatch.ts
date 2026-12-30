@@ -250,6 +250,9 @@ async function buildRenewalAndExpiryPack(
   const horizonEndYmd = addDaysIso(asOf, horizonDays);
   const urgentExpiryCutoff = new Date(now.getTime() + EXPIRING_SOON_URGENT_HOURS * 3_600_000);
   const horizonExpiryCutoff = new Date(now.getTime() + horizonDays * 86_400_000);
+  const expiringScanCutoff = new Date(
+    Math.max(urgentExpiryCutoff.getTime(), horizonExpiryCutoff.getTime()),
+  );
 
   const [obligationRows, expiringRows] = await Promise.all([
     ctx.trx
@@ -287,7 +290,7 @@ async function buildRenewalAndExpiryPack(
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .where('e.expires_at', 'is not', null)
       .where('e.expires_at', '>', now)
-      .where('e.expires_at', '<=', horizonExpiryCutoff)
+      .where('e.expires_at', '<=', expiringScanCutoff)
       .orderBy('e.expires_at', 'asc')
       .limit(EXPIRING_SCAN_LIMIT + 1)
       .execute(),
@@ -336,7 +339,9 @@ async function buildRenewalAndExpiryPack(
     if (isConfidentialEnvelopeRow(row) || row.expires_at === null) continue;
     const expiresMs = new Date(row.expires_at).getTime();
     if (!Number.isFinite(expiresMs) || expiresMs <= now.getTime()) continue;
-    expiringSoonHorizonCount += 1;
+    if (expiresMs <= horizonExpiryCutoff.getTime()) {
+      expiringSoonHorizonCount += 1;
+    }
     if (expiresMs <= urgentExpiryCutoff.getTime()) {
       expiringSoonSentCount += 1;
     }
@@ -726,13 +731,17 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
           count: renewalTotal,
         });
       }
-      if (pack.counts.expiringSoonHorizonCount > 0) {
+      const expiringTotal = Math.max(
+        pack.counts.expiringSoonHorizonCount,
+        pack.counts.expiringSoonSentCount,
+      );
+      if (expiringTotal > 0) {
         tasks.push({
           key: 'sign.expiring_envelopes_review',
-          titleVi: `Theo dõi ${pack.counts.expiringSoonHorizonCount} hồ sơ đang gửi sắp hết hạn ký (${pack.counts.expiringSoonSentCount} trong 72h)`,
-          titleEn: `Follow up on ${pack.counts.expiringSoonHorizonCount} expiring sent envelopes (${pack.counts.expiringSoonSentCount} within 72h)`,
+          titleVi: `Theo dõi ${expiringTotal} hồ sơ đang gửi sắp hết hạn ký (${pack.counts.expiringSoonSentCount} trong 72h)`,
+          titleEn: `Follow up on ${expiringTotal} expiring sent envelopes (${pack.counts.expiringSoonSentCount} within 72h)`,
           priority: pack.counts.expiringSoonSentCount > 0 ? 'high' : 'medium',
-          count: pack.counts.expiringSoonHorizonCount,
+          count: expiringTotal,
         });
       }
       return tasks;
