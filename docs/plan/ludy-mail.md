@@ -222,7 +222,7 @@ All four cross-app actions live in the Pane 3 toolbar (and attachment cards) and
    - Invokes `kernel.task.create` (always available) or a `projects` task command (when a project is selected and `ctx.installed('projects') && ctx.appEnabled('projects')`) via `ctx.run` with a canonical source link back to the thread, and records `thread_link` (`target_kind = 'task'`).
 3. **Link to CRM Contact / Deal (`mail.thread.link_crm`):**
    - Deterministic email-address lookup via `ctx.query` against `crm` (when `ctx.installed('crm') && ctx.appEnabled('crm')`) surfaces matching Contact / Company / open Deals in Pane 3.
-   - The lookup reads From, `Reply-To`, To and Cc. After the matching people it lists the companies they work at, each with its open deals, because a deal usually belongs to the company while a person writes the email. A merged duplicate stands for the contact that was kept (#13958).
+   - The lookup reads From, `Reply-To`, To and Cc. After the matching people it lists the companies they work at, each with its open deals, because a deal usually belongs to the company while a person writes the email. A merged duplicate stands for the record that was kept, and its open deals are listed there (#13958).
    - User confirms linking the thread to a Contact or Deal (recording `thread_link` `crm_party` / `crm_deal` and posting a reference activity via an explicit CRM command through `ctx.run`, with zero cross-module SQL).
 4. **Send Invoice/Receipt Attachment to Finance (`mail.attachment.send_to_finance`):**
    - For `.xml` (Vietnamese e-invoice) and `.pdf` / image receipt attachments, Pane 3 renders a 1-click **"Đưa vào Tài chính"** button (when `finance` is effective for the org).

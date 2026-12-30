@@ -156,13 +156,14 @@ function stripControlChars(raw: string, maxLen: number): string {
 const MAX_MATCH_PARTIES = 20;
 const MAX_MATCH_COMPANIES = 10;
 const MAX_MATCH_DEALS = 10;
+const MAX_MATCH_DUPLICATES = 30;
 
 interface MatchedParty {
   id: string;
   name: string;
   kind: string;
   email: string;
-  // The kept record first, then the merged duplicates that led to it: a merge leaves deals on the record they were made for.
+  // The kept record first, then the duplicates merged into it: a merge leaves deals on the record they were made for.
   recordIds: string[];
 }
 
@@ -175,26 +176,20 @@ async function matchParties(
   emails: readonly string[],
 ): Promise<MatchedParty[]> {
   const matched = new Map<string, MatchedParty>();
-  const add = (row: { id: string; name: string; kind: string; email: string | null; record_id: string }): void => {
-    const known = matched.get(row.id);
-    if (!known) {
-      const recordIds = row.record_id === row.id ? [row.id] : [row.id, row.record_id];
-      matched.set(row.id, { id: row.id, name: row.name, kind: row.kind, email: row.email ?? '', recordIds });
-    } else if (!known.recordIds.includes(row.record_id)) {
-      known.recordIds.push(row.record_id);
-    }
+  const add = (row: { id: string; name: string; kind: string; email: string | null }): void => {
+    if (matched.has(row.id)) return;
+    matched.set(row.id, { id: row.id, name: row.name, kind: row.kind, email: row.email ?? '', recordIds: [row.id] });
   };
 
-  // The expression is the one of party_email_key_idx.
+  // The email is compared by the same expression as party_email_key_idx.
   const people = await sql<{
     id: string;
     name: string;
     kind: string;
     email: string | null;
-    record_id: string;
     company_id: string | null;
   }>`
-    SELECT p.id, p.name, p.kind, src.email, src.id AS record_id, p.company_id
+    SELECT p.id, p.name, p.kind, src.email, p.company_id
     FROM ludy_kernel.party src
     JOIN ludy_kernel.party p ON p.org_id = src.org_id AND p.id = COALESCE(src.duplicate_of, src.id)
     WHERE src.org_id = ${ctx.orgId}::uuid
@@ -209,17 +204,30 @@ async function matchParties(
 
   const companyIds = [...new Set(people.rows.flatMap((row) => (row.company_id ? [row.company_id] : [])))];
   if (companyIds.length > 0) {
-    const companies = await sql<{ id: string; name: string; kind: string; email: string | null; record_id: string }>`
-      SELECT c.id, c.name, c.kind, c.email, src.id AS record_id
+    const companies = await sql<{ id: string; name: string; kind: string; email: string | null }>`
+      SELECT DISTINCT c.id, c.name, c.kind, c.email
       FROM ludy_kernel.party src
       JOIN ludy_kernel.party c ON c.org_id = src.org_id AND c.id = COALESCE(src.duplicate_of, src.id)
       WHERE src.org_id = ${ctx.orgId}::uuid
         AND src.id = ANY(${companyIds}::uuid[])
         AND c.erased_at IS NULL
-      ORDER BY c.name, c.id, src.id
+      ORDER BY c.name, c.id
       LIMIT ${MAX_MATCH_COMPANIES}
     `.execute(ctx.trx);
     for (const row of companies.rows) add(row);
+  }
+
+  if (matched.size > 0) {
+    const duplicates = await sql<{ id: string; duplicate_of: string }>`
+      SELECT d.id, d.duplicate_of
+      FROM ludy_kernel.party d
+      WHERE d.org_id = ${ctx.orgId}::uuid
+        AND d.duplicate_of = ANY(${[...matched.keys()]}::uuid[])
+        AND d.erased_at IS NULL
+      ORDER BY d.duplicate_of, d.id
+      LIMIT ${MAX_MATCH_DUPLICATES}
+    `.execute(ctx.trx);
+    for (const row of duplicates.rows) matched.get(row.duplicate_of)?.recordIds.push(row.id);
   }
   return [...matched.values()];
 }

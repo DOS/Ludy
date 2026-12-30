@@ -488,6 +488,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
       (await api.execute<{ id: string }>('crm.deal.create', { partyId, title, amount: '1000000', expectedClose: null }, { actor: asOwner(), orgId })).id;
 
     const company = await createParty({ kind: 'organization', name: 'An Phat JSC' });
+    const companyDuplicate = await createParty({ kind: 'organization', name: 'An Phat (nhap)' });
     const employee = await createParty({ kind: 'person', name: 'Chi Hoa', email: 'Hoa@anphat.test' });
     const colleague = await createParty({ kind: 'person', name: 'Anh Binh', email: 'binh@anphat.test' });
     const formCustomer = await createParty({ kind: 'person', name: 'Khach Web', email: 'web@customer.test' });
@@ -495,6 +496,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     const duplicate = await createParty({ kind: 'person', name: 'Lan Cu', email: 'lan@old.test' });
     const erased = await createParty({ kind: 'person', name: 'Da Xoa', email: 'erased@anphat.test' });
     const companyDeal = await createDeal(company, 'Hop dong An Phat');
+    const companyDuplicateDeal = await createDeal(companyDuplicate, 'Bao gia An Phat');
     const keptDeal = await createDeal(kept, 'Don hang moi');
     const duplicateDeal = await createDeal(duplicate, 'Don hang cu');
     await withAdmin(async (c) => {
@@ -504,6 +506,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
         [employee, colleague],
       ]);
       await c.query(`UPDATE ludy_kernel.party SET duplicate_of = $2 WHERE org_id = $1 AND id = $3`, [orgId, kept, duplicate]);
+      await c.query(`UPDATE ludy_kernel.party SET duplicate_of = $2 WHERE org_id = $1 AND id = $3`, [orgId, company, companyDuplicate]);
       await c.query(`UPDATE ludy_kernel.party SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`, [orgId, erased]);
     });
 
@@ -533,6 +536,7 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
           }),
           message('form', 'noreply@forms.test', { replyToAddresses: [{ email: 'web@customer.test', name: null }] }),
           message('merged', 'lan@old.test'),
+          message('kept', 'lan@new.test'),
         ],
       },
       { actor: SYSTEM_SYNC, orgId },
@@ -557,10 +561,12 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(await matchesOf('company')).toEqual([
       { partyId: colleague, deals: [] },
       { partyId: employee, deals: [] },
-      { partyId: company, deals: [companyDeal] },
+      { partyId: company, deals: [companyDeal, companyDuplicateDeal] },
     ]);
     expect(await matchesOf('form')).toEqual([{ partyId: formCustomer, deals: [] }]);
+    // Whichever address wrote, the kept contact shows the deals of both records.
     expect(await matchesOf('merged')).toEqual([{ partyId: kept, deals: [keptDeal, duplicateDeal] }]);
+    expect(await matchesOf('kept')).toEqual([{ partyId: kept, deals: [keptDeal, duplicateDeal] }]);
 
     const linked = await api.execute<MailCrossAppLinkCrmResult>(
       'mail.cross_app.link_crm',
