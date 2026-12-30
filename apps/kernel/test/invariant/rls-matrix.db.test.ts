@@ -148,6 +148,9 @@ const MACHINERY = new Set([
   // #11757 (Messenger Pillar 2, Step 0): definer-only incoming webhooks (SHA-256 hook key & token hashes), outgoing webhook endpoints (broker-sealed HMAC secret envelopes), and metadata-only delivery logs:
   // reached only by definers, RLS enabled, zero login role grants. Land before their tables (PENDING_TABLES).
   'ludy_messenger.incoming_webhook',
+  // #13802 (Slice 2 Step 0b): async BlobStore delete queue for Messenger attachments (mirroring ludy_projects.task_attachment_blob_cleanup),
+  // reached only by definers, RLS enabled, FORCE RLS, agent_write_guard_install, zero login role grants. Lands before its table (PENDING_TABLES).
+  'ludy_messenger.message_attachment_blob_cleanup',
   'ludy_messenger.outgoing_webhook',
   'ludy_messenger.outgoing_webhook_delivery',
   // #3168: the message of a queued post to a minutes channel, kept only while the post is queued and deleted when it settles: reached only by definers, no login role grant.
@@ -348,6 +351,8 @@ const PENDING_TABLES = new Set<string>([
   // #11757 (Messenger Pillar 2, graduated from Step 0 #11777): ludy_messenger.incoming_webhook, outgoing_webhook, and outgoing_webhook_delivery graduated to active MACHINERY RLS checks.
   // #13802 (Slice 2 Step 0): isolated Messenger file/image attachment table (drafts nullable message_id, bound once on send).
   'ludy_messenger.message_attachment',
+  // #13802 (Slice 2 Step 0b): definer-only async BlobStore delete queue for Messenger attachments.
+  'ludy_messenger.message_attachment_blob_cleanup',
   // #7656 (the metadata of a member's own notes): ludy_notes.note_meta graduated to active RLS checks.
   // #8344 (Wave 17A Slice 2, step 0 -> Slice 2): ludy_notes.note_share_link and ludy_notes.note_share_otp graduated to active RLS checks.
   // #6748 / #6749 Step 0 -> #6752 (Wave 14A Slice 3, ADR-0067): ludy_notes.todo_feed graduated to active RLS checks.
@@ -12361,6 +12366,17 @@ const ROW_FACTORIES: Record<string, RowFactory> = {
         },
       };
     },
+  },
+  // Definer-only machinery (#13802 Slice 2 Step 0b): async BlobStore delete queue for Messenger attachments (mirroring ludy_projects.task_attachment_blob_cleanup); zero login role grants; lands in PENDING_TABLES before its migration.
+  'ludy_messenger.message_attachment_blob_cleanup': {
+    make: (o) => ({
+      row: {
+        org_id: o.id,
+        id: randomUUID(),
+        storage_key: `messenger/${o.id}/${randomUUID()}`,
+        attempts: 0,
+      },
+    }),
   },
   // #9580 (Phase 2A Ludy Messenger core, step 0 of 2; Refs #9274): per-user emoji reaction (NO_UPDATE).
   'ludy_messenger.message_reaction': {
