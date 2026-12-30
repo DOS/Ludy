@@ -2,7 +2,8 @@
 // Desktop appRail collapse state (#4519) and per-org app order (#13236): persisted per device in
 // localStorage, SSR-safe, storage-error-safe, synced across tabs, and guarded for the `[` focus shortcut.
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { APP_ORDER, type AppId } from './apps.ts';
+import { appOfModule, modulesOfApp } from '@ludy/kernel-contract';
+import { APP_ORDER, hasAlwaysOnItem, type AppId } from './apps.ts';
 
 export const APP_RAIL_COLLAPSED_STORAGE_KEY = 'ludy-app-rail-collapsed';
 export const APP_RAIL_WIDTH_STORAGE_KEY = 'ludy-app-rail-width';
@@ -1278,6 +1279,31 @@ export function toggleAppRailHidden(
     ? current.filter((id) => id !== appId)
     : [...current, appId];
   return setAppRailHidden(orgKey, next);
+}
+
+/**
+ * Pins one app back onto the rail by dropping it from the org's hidden list (#13914). The saved order is untouched,
+ * so the app returns to its saved slot, or its default one. Returns whether the app was hidden before.
+ */
+export function pinAppRailApp(orgKey: string | null | undefined, appId: AppId): boolean {
+  const current = readAppRailHidden(orgKey);
+  if (!current.includes(appId)) return false;
+  setAppRailHidden(orgKey, current.filter((id) => id !== appId));
+  return true;
+}
+
+/**
+ * The app that turning `moduleId` on takes from off to on, or null when its app already runs (#13914): another of its
+ * modules is effective, or it has a kernel screen no switch turns off (Work). `rows` is the org's list before the change.
+ */
+export function appTurnedOnByModule(
+  moduleId: string,
+  rows: readonly { readonly id: string; readonly effective: boolean }[],
+): AppId | null {
+  const appId = appOfModule(moduleId);
+  if (appId === null || hasAlwaysOnItem(appId)) return null;
+  const appModules: readonly string[] = modulesOfApp(appId);
+  return rows.some((row) => row.effective && appModules.includes(row.id)) ? null : appId;
 }
 
 /**
