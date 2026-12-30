@@ -94,6 +94,12 @@ CREATE TABLE IF NOT EXISTS ludy_messenger.message_attachment (
     FOREIGN KEY (org_id, author_user_id) REFERENCES ludy_kernel.tenant_member (org_id, user_id) ON DELETE SET NULL (author_user_id)
 );
 
+CREATE INDEX IF NOT EXISTS message_attachment_channel_fk_idx
+  ON ludy_messenger.message_attachment (org_id, channel_id);
+
+CREATE INDEX IF NOT EXISTS message_attachment_author_idx
+  ON ludy_messenger.message_attachment (org_id, author_user_id);
+
 CREATE INDEX IF NOT EXISTS message_attachment_message_idx
   ON ludy_messenger.message_attachment (org_id, message_id, created_at ASC, id ASC)
   WHERE message_id IS NOT NULL;
@@ -119,7 +125,8 @@ BEGIN
     EXECUTE 'REVOKE ALL ON TABLE ludy_messenger.message_attachment FROM authenticated';
   END IF;
 END $$;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE ludy_messenger.message_attachment TO ludy_tenant;
+GRANT SELECT, INSERT, DELETE ON TABLE ludy_messenger.message_attachment TO ludy_tenant;
+GRANT UPDATE (message_id) ON TABLE ludy_messenger.message_attachment TO ludy_tenant;
 
 DROP POLICY IF EXISTS messenger_message_attachment_user_or_system_read ON ludy_messenger.message_attachment;
 CREATE POLICY messenger_message_attachment_user_or_system_read ON ludy_messenger.message_attachment

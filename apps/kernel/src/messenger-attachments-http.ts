@@ -277,7 +277,7 @@ export function mountMessengerAttachmentRoutes(
             dims.width * dims.height > MAX_INLINE_IMAGE_PIXELS
           ) {
             throw new DomainError(
-              'IMAGE_DIMENSIONS_TOO_LARGE',
+              'ATTACHMENT_TOO_LARGE',
               413,
               'Độ phân giải ảnh vượt quá giới hạn an toàn (tối đa 40 MP / 16.384 px)',
             );

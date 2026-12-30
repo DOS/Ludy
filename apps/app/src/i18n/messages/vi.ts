@@ -63720,6 +63720,13 @@ export const vi = {
       mention: {
         candidates: 'Xem danh sách thành viên và đồng nghiệp AI có thể @nhắc trong kênh Tin nhắn',
       },
+      attachment: {
+        create: 'Lưu tệp đính kèm nháp trong kênh Tin nhắn',
+        delete_draft: 'Xóa tệp đính kèm nháp trong kênh Tin nhắn',
+        upload_check: 'Kiểm tra quyền tải tệp lên kênh Tin nhắn',
+        download_meta: 'Xem thông tin tệp đính kèm trong kênh Tin nhắn',
+        list: 'Xem danh sách tệp đính kèm trong kênh Tin nhắn',
+      },
       incoming_webhook: {
         list: 'Xem danh sách Incoming Webhook của kênh Tin nhắn',
         create: 'Tạo Incoming Webhook cho kênh Tin nhắn',
@@ -81897,6 +81904,7 @@ export const vi = {
       zoomIn: 'Phóng to',
       zoomOut: 'Thu nhỏ',
       zoomReset: 'Đặt lại tỷ lệ phóng',
+      close: 'Đóng xem ảnh',
     },
     pins: {
       channelPurposeHeading: 'Thông tin kênh',

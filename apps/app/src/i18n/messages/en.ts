@@ -63687,6 +63687,13 @@ export const en = {
       mention: {
         candidates: 'List human teammates and AI coworkers available to @mention in a Messenger channel',
       },
+      attachment: {
+        create: 'Create a draft attachment in a Messenger channel',
+        delete_draft: 'Delete a draft attachment from a Messenger channel',
+        upload_check: 'Check upload permission for a Messenger channel',
+        download_meta: 'Read attachment metadata for a Messenger channel',
+        list: 'List attachments in a Messenger channel',
+      },
       incoming_webhook: {
         list: 'List Messenger channel Incoming Webhooks',
         create: 'Create a Messenger channel Incoming Webhook',
@@ -81891,6 +81898,7 @@ export const en = {
       zoomIn: 'Zoom in',
       zoomOut: 'Zoom out',
       zoomReset: 'Reset zoom',
+      close: 'Close preview',
     },
     pins: {
       channelPurposeHeading: 'Channel notice',

@@ -549,7 +549,6 @@ export interface LudyMessengerSchema {
   'ludy_messenger.channel_member': MessengerChannelMemberTable;
   'ludy_messenger.message': MessengerMessageTable;
   'ludy_messenger.message_attachment': MessengerMessageAttachmentTable;
-  'ludy_messenger.message_attachment_blob_cleanup': MessengerMessageAttachmentBlobCleanupTable;
   'ludy_messenger.message_reaction': MessengerMessageReactionTable;
   'ludy_messenger.read_cursor': MessengerReadCursorTable;
 }
@@ -10539,6 +10538,23 @@ export interface MessengerChannelTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+/** ludy_messenger.message_attachment */
+export interface MessengerMessageAttachmentTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  channel_id: ColumnType<string, string, NotGranted>;
+  message_id: string | null;
+  author_user_id: ColumnType<string | null, string | null, NotGranted>;
+  filename: ColumnType<string, string, NotGranted>;
+  content_type: ColumnType<string, string, NotGranted>;
+  size_bytes: ColumnType<number, number, NotGranted>;
+  sha256: ColumnType<string, string, NotGranted>;
+  storage_key: ColumnType<string, string, NotGranted>;
+  image_width: ColumnType<number | null, number | null, NotGranted>;
+  image_height: ColumnType<number | null, number | null, NotGranted>;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+}
+
 /** ludy_messenger.message_reaction */
 export interface MessengerMessageReactionTable {
   org_id: ColumnType<string, string, NotGranted>;
@@ -10573,34 +10589,6 @@ export interface MessengerMessageTable {
   app_name: string | null;
   app_card: ColumnType<unknown, string | null | undefined, string | null>;
   has_attachments: Generated<boolean>;
-}
-
-/** ludy_messenger.message_attachment */
-export interface MessengerMessageAttachmentTable {
-  org_id: string;
-  id: Generated<string>;
-  channel_id: string;
-  message_id: string | null;
-  author_user_id: string | null;
-  filename: string;
-  content_type: string;
-  size_bytes: number;
-  sha256: string;
-  storage_key: string;
-  image_width: number | null;
-  image_height: number | null;
-  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
-}
-
-/** ludy_messenger.message_attachment_blob_cleanup */
-export interface MessengerMessageAttachmentBlobCleanupTable {
-  org_id: string;
-  id: Generated<string>;
-  storage_key: string;
-  queued_at: ColumnType<Date, Date | string | undefined, Date | string>;
-  not_before: ColumnType<Date, Date | string | undefined, Date | string>;
-  claimed_until: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
-  attempts: Generated<number>;
 }
 
 /** ludy_messenger.read_cursor */
