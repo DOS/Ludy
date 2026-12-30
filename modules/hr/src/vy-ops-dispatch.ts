@@ -1177,7 +1177,7 @@ function buildPayrollVarianceReviewPack(
     if (hasNetDelta) {
       nonZeroNetDeltaCountByDeptKey.set(deptKey, (nonZeroNetDeltaCountByDeptKey.get(deptKey) ?? 0) + 1);
     }
-    return { row, deltaNetMoney, hasMoneyDelta, isMover, deptKey };
+    return { row, deltaNetMoney, hasNetDelta, hasMoneyDelta, isMover, deptKey };
   });
 
   const isDeptSuppressed = (d: PayrollVarianceCoreResult['departments'][number]): boolean => {
@@ -1230,9 +1230,11 @@ function buildPayrollVarianceReviewPack(
   const departments = allDepartments.slice(0, HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX);
 
   let suppressedChangedEmployeeCount = 0;
-  for (const { hasMoneyDelta, deptKey } of rowMoverFlags) {
-    if (hasMoneyDelta && deptSuppressedByKey.get(deptKey) === true) {
-      suppressedChangedEmployeeCount += 1;
+  let suppressedNetChangedEmployeeCount = 0;
+  for (const { hasNetDelta, hasMoneyDelta, deptKey } of rowMoverFlags) {
+    if (deptSuppressedByKey.get(deptKey) === true) {
+      if (hasMoneyDelta) suppressedChangedEmployeeCount += 1;
+      if (hasNetDelta) suppressedNetChangedEmployeeCount += 1;
     }
   }
 
@@ -1252,8 +1254,9 @@ function buildPayrollVarianceReviewPack(
     getCurr: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
     getBase: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
     getDelta: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
+    forceSuppress = false,
   ): HrVyOpsVarianceMetric => {
-    if (totalsSuppressed) return suppressedMetric;
+    if (totalsSuppressed || forceSuppress) return suppressedMetric;
     let currCount = 0;
     let baseCount = 0;
     let deltaCount = 0;
@@ -1265,11 +1268,24 @@ function buildPayrollVarianceReviewPack(
     const hideCurr = currCount === 1;
     const hideBase = hasBaseline && baseCount === 1;
     const hideDelta = hasBaseline && deltaCount === 1;
+    if (!hasBaseline) {
+      return {
+        current: hideCurr ? null : m.current,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      };
+    }
+    // Suppress all four fields together so current - baseline, baseline + deltaAmount,
+    // or current - deltaAmount cannot derive a single-contributor figure.
+    if (hideCurr || hideBase || hideDelta) {
+      return suppressedMetric;
+    }
     return {
-      current: hideCurr ? null : m.current,
-      baseline: !hasBaseline || hideBase ? null : m.baseline,
-      deltaAmount: !hasBaseline || hideDelta ? null : m.deltaAmount,
-      deltaPercent: !hasBaseline || hideCurr || hideBase || hideDelta ? null : m.deltaPercent,
+      current: m.current,
+      baseline: m.baseline,
+      deltaAmount: m.deltaAmount,
+      deltaPercent: m.deltaPercent,
     };
   };
 
@@ -1351,6 +1367,7 @@ function buildPayrollVarianceReviewPack(
         (r) => r.currentNet,
         (r) => r.baselineNet,
         (r) => r.deltaNet,
+        hasBaseline && suppressedNetChangedEmployeeCount === 1,
       ),
       employerCost: mapMetricWithContributors(
         core.totals.employerCost,

@@ -893,9 +893,20 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(res.pack.suppressedDepartmentCount).toBe(2);
       expect(res.pack.departments.every((d) => d.suppressed && d.deltaNet === null)).toBe(true);
       expect(res.pack.totalsSuppressed).toBe(false);
-      // Net and gross each have only 1 changing contributor (empJoin), so both deltas are nulled.
-      expect(res.pack.totals.net.deltaAmount).toBeNull();
-      expect(res.pack.totals.gross.deltaAmount).toBeNull();
+      // Net and gross each have only 1 changing contributor (empJoin), so all four fields are nulled
+      // (preventing current - baseline reconstruction).
+      expect(res.pack.totals.net).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+      expect(res.pack.totals.gross).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
       // Employer cost has 2 changing contributors (empKeep +500000, empJoin +37700000).
       expect(res.pack.totals.employerCost.deltaAmount).toBe('38200000');
       expect(res.pack.movers).toEqual([]);
