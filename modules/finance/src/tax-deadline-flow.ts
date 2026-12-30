@@ -19,6 +19,7 @@ import {
   type VatFilingPeriod,
 } from '@ludy/kernel-contract';
 import {
+  TAX_DEADLINE_MAX_OVERDUE_DAYS,
   taxDeadlineBucket,
   type TaxDeadlineBucketKey,
 } from '@ludy/kernel';
@@ -141,6 +142,7 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
     horizonDays: z.number().int().min(1).max(14).default(14),
     limit: z.number().int().min(1).max(50).default(25),
     includeNoData: z.boolean().default(false),
+    includeReadiness: z.boolean().default(true),
     excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
     filterObligation: z.string().max(40).nullable().optional(),
     filterPeriod: z.string().max(32).nullable().optional(),
@@ -288,15 +290,21 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
         doneKeys.add(obligationKey(row.obligation as TaxCalendarObligation, row.period));
       }
 
-      const vatSupplements = await loadOpenVatReadinessSupplements(ctx, {
-        legalEntityId: ent.id,
-        entityKind: ent.kind,
-        today,
-        statutoryDues,
-        doneKeys,
-        receiptsByKey: receiptsData.byKey,
-        includeAmount: false,
-      });
+      const vatSupplements = input.includeReadiness
+        ? await loadOpenVatReadinessSupplements(ctx, {
+            legalEntityId: ent.id,
+            entityKind: ent.kind,
+            today,
+            statutoryDues,
+            doneKeys,
+            receiptsByKey: receiptsData.byKey,
+            includeAmount: false,
+            priorityPeriod:
+              input.filterObligation === 'vat_return' && input.filterPeriod
+                ? input.filterPeriod
+                : null,
+          })
+        : null;
 
       const hub = buildTaxCalendarHub({
         legalEntityId: ent.id,
@@ -311,8 +319,8 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
         receiptsByKey: receiptsData.byKey,
         canMarkObligation: () => false,
         fctAssessments: fctData.assessments,
-        supplements: vatSupplements.supplements,
-        truncated: receiptsData.truncated || fctData.truncated || vatSupplements.truncated,
+        ...(vatSupplements ? { supplements: vatSupplements.supplements } : {}),
+        truncated: receiptsData.truncated || fctData.truncated || (vatSupplements?.truncated ?? false),
       });
       const briefFacts = buildTaxCalendarBriefFacts(hub, 'vi');
 
@@ -325,9 +333,8 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
           if (input.filterDueDate && item.dueDate !== input.filterDueDate) continue;
         }
         if (item.daysLeft > input.horizonDays) continue;
-        // Bound scheduled overdue emissions to 89 days past due so they stay strictly inside
-        // automation_flow_run's 90-day retention window and never re-fire after pruning.
-        if (!hasFilter && item.daysLeft < -89) continue;
+        // Bound scheduled overdue emissions strictly inside automation_flow_run's 90-day retention window.
+        if (!hasFilter && item.daysLeft < -TAX_DEADLINE_MAX_OVERDUE_DAYS) continue;
         const bucket = taxDeadlineBucket(item.daysLeft);
         if (!bucket) continue;
 

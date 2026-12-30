@@ -455,6 +455,7 @@ export async function loadOpenVatReadinessSupplements(
     doneKeys: ReadonlySet<string>;
     receiptsByKey: ReadonlyMap<string, TaxCalendarReceiptRef>;
     includeAmount: boolean;
+    priorityPeriod?: string | null | undefined;
   },
 ): Promise<{ supplements: Map<string, TaxCalendarReadinessSupplement>; truncated: boolean }> {
   const supplements = new Map<string, TaxCalendarReadinessSupplement>();
@@ -463,15 +464,22 @@ export async function loadOpenVatReadinessSupplements(
     return { supplements, truncated };
   }
   const ninetyDayCutoff = addCalendarDays(input.today, TAX_CALENDAR_HORIZON_90D);
-  const openVatDues = input.statutoryDues
-    .filter((d) => {
-      if (d.obligation !== 'vat_return') return false;
-      if (d.dueDate > ninetyDayCutoff) return false;
-      if (input.doneKeys.has(obligationKey('vat_return', d.period))) return false;
-      if (input.receiptsByKey.has(receiptKey('vat_01_gtgt', d.period))) return false;
-      return true;
-    })
-    .slice(0, MAX_OPEN_VAT_ENRICH);
+  const matchingOpenVatDues = input.statutoryDues.filter((d) => {
+    if (d.obligation !== 'vat_return') return false;
+    if (d.dueDate > ninetyDayCutoff) return false;
+    if (input.doneKeys.has(obligationKey('vat_return', d.period))) return false;
+    if (input.receiptsByKey.has(receiptKey('vat_01_gtgt', d.period))) return false;
+    return true;
+  });
+  const openVatDues = (
+    input.priorityPeriod
+      ? [...matchingOpenVatDues].sort((a, b) => {
+          const aMatch = a.period === input.priorityPeriod ? 0 : 1;
+          const bMatch = b.period === input.priorityPeriod ? 0 : 1;
+          return aMatch - bMatch;
+        })
+      : matchingOpenVatDues
+  ).slice(0, MAX_OPEN_VAT_ENRICH);
 
   for (const d of openVatDues) {
     try {

@@ -562,6 +562,9 @@ export function evaluateMonthEndWindow(
 
 export const TAX_DEADLINE_BUCKET_KEYS = ['d14', 'd7', 'd3', 'd1', 'overdue'] as const;
 export type TaxDeadlineBucketKey = (typeof TAX_DEADLINE_BUCKET_KEYS)[number];
+// Bound scheduled/dry-run overdue emissions to 89 days past due so they stay strictly inside
+// automation_flow_run's 90-day retention window and never re-fire after pruning.
+export const TAX_DEADLINE_MAX_OVERDUE_DAYS = 89;
 
 export function taxDeadlineBucket(daysLeft: number): TaxDeadlineBucketKey | null {
   if (!Number.isFinite(daysLeft)) return null;

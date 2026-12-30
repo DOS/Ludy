@@ -112,6 +112,7 @@ import {
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
   TAX_DEADLINE_BUCKET_KEYS,
+  TAX_DEADLINE_MAX_OVERDUE_DAYS,
   evaluateMonthEndWindow,
   formatMonthEndWindowLabel,
   formatTaxDeadlineBucketLabel,
@@ -890,6 +891,7 @@ async function fetchTaxDeadlineCandidateForDispatch(
     horizonDays: 14,
     limit: 50,
     includeNoData: true,
+    includeReadiness: true,
     ...(obligation ? { filterObligation: obligation } : {}),
     ...(period ? { filterPeriod: period } : {}),
     ...(dueDate ? { filterDueDate: dueDate } : {}),
@@ -8340,6 +8342,7 @@ async function loadDryRunSamples(
         for (const item of openItems) {
           if (out.length >= limit) return out;
           if (item.daysLeft > horizonDays) continue;
+          if (item.daysLeft < -TAX_DEADLINE_MAX_OVERDUE_DAYS) continue;
           const bucket = taxDeadlineBucket(item.daysLeft);
           if (!bucket) continue;
           const bucketLabel = formatTaxDeadlineBucketLabel(bucket, item.daysLeft, 'vi');
@@ -10053,6 +10056,7 @@ export const flowScheduleCandidates = defineCommand({
             horizonDays,
             limit: Math.min(50, effectiveLimit * 5),
             includeNoData: false,
+            includeReadiness: false,
             excludeRunKeys,
           },
         );
