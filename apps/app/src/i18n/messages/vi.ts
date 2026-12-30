@@ -63738,6 +63738,7 @@ export const vi = {
       draft: {
         save: 'Lưu bản nháp email trong Mail',
         attach: 'Đính kèm tệp vào bản nháp email trong Mail',
+        attach_check: 'Kiểm tra bản nháp email nhận thêm được tệp trong Mail',
         discard: 'Bỏ bản nháp email trong Mail',
       },
       attachment: {
@@ -86156,6 +86157,7 @@ export const vi = {
     attachmentsUploadTooLarge: 'Tệp lớn hơn 25 MB.',
     attachmentsUploadTotalTooLarge: 'Tổng dung lượng tệp của một email tối đa 25 MB.',
     attachmentsUploadEmpty: 'Tệp này trống.',
+    attachmentsUploading: 'Đang đính kèm tệp. Vui lòng giữ trang này mở đến khi xong.',
     attachmentsUploadError: 'Không thể đính kèm tệp lúc này.',
     attachmentsDismissToSendHint: 'Đóng thông báo này để gửi thư không kèm các tệp chưa đính kèm được.',
     attachmentsUploaded: 'Đã đính kèm tệp {filename}.',

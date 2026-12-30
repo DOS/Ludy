@@ -2587,6 +2587,7 @@ export function MailPage() {
       recordSessionDraftState,
       saveDraftMutation,
       scheduleDebouncedAutosave,
+      slug,
       t,
     ],
   );
@@ -3133,7 +3134,9 @@ export function MailPage() {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       if (
         undoSendControllerRef.current?.status() === 'pending' ||
-        inFlightSendSessionsRef.current.size > 0
+        inFlightSendSessionsRef.current.size > 0 ||
+        // Text typed during an upload is saved after it.
+        activeAttachmentUploadsRef.current > 0
       ) {
         event.preventDefault();
         event.returnValue = '';
@@ -3582,6 +3585,13 @@ export function MailPage() {
         >
           <MailWorkspace
             className="min-h-0 flex-1"
+            attachmentSlot={
+              uploadingAttachmentCount > 0 ? (
+                <p role="status" className="text-xs text-muted-foreground" data-testid="mail-composer-uploading">
+                  {t('attachmentsUploading')}
+                </p>
+              ) : undefined
+            }
             mailboxes={uiMailboxes}
             selectedMailboxId={activeMailboxId}
             folders={uiFolders}

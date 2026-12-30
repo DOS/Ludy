@@ -25,7 +25,9 @@ import type {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MESSAGE_TIMEOUT_MS = 30_000;
 const DEFAULT_SYNC_CEILING_MS = 120_000;
-const SMTP_SLOW_UPLOAD_BYTES_PER_SECOND = 400 * 1024;
+// A large email needs longer than the defaults to reach a small server (#14033).
+const SLOW_UPLOAD_BYTES_PER_SECOND = 400 * 1024;
+const uploadTimeMs = (bytes: number) => Math.ceil(bytes / SLOW_UPLOAD_BYTES_PER_SECOND) * 1000;
 // Saving the copy of a sent email (#13942) holds the send worker, so it gets a shorter ceiling.
 const SENT_COPY_CEILING_MS = 60_000;
 const DEFAULT_SENT_COPY_RECHECK_MS = 2_000;
@@ -820,7 +822,7 @@ export class LudyMailImapSmtpConnector {
     if (messageId === null) return;
     const literal = Buffer.from(rawRfc822.replace(/\r\n|\r|\n/g, '\r\n'), 'utf8');
 
-    const overallDeadline = Date.now() + Math.min(SENT_COPY_CEILING_MS, this.syncCeilingMs);
+    const overallDeadline = Date.now() + Math.min(SENT_COPY_CEILING_MS + uploadTimeMs(literal.byteLength), this.syncCeilingMs);
     const socket = await this.connectFn({
       host: config.imapHost,
       port: config.imapPort,
@@ -875,7 +877,7 @@ export class LudyMailImapSmtpConnector {
         if (!line.startsWith('+')) {
           throw new DomainError('MAILBOX_APPEND_REFUSED', 503, 'IMAP server refused the copy of the sent email');
         }
-        reader.setOperationTimeout(this.messageTimeoutMs);
+        reader.setOperationTimeout(Math.max(this.messageTimeoutMs, uploadTimeMs(literal.byteLength)));
         socket.write(literal);
         socket.write('\r\n');
         const appended = await readImapTagged(reader, appendTag);
@@ -979,10 +981,8 @@ export class LudyMailImapSmtpConnector {
           smtpCode: dataStart.code,
         });
       }
-      // A large email needs longer than the default to leave a small server; overallDeadline still ends it.
-      reader.setOperationTimeout(
-        Math.max(this.messageTimeoutMs, Math.ceil(stuffed.length / SMTP_SLOW_UPLOAD_BYTES_PER_SECOND) * 1000),
-      );
+      // overallDeadline still ends it.
+      reader.setOperationTimeout(Math.max(this.messageTimeoutMs, uploadTimeMs(stuffed.length)));
       socket.write(`${stuffed}\r\n.\r\n`);
       const dataDone = await readSmtpResponse(reader);
       if (dataDone.code !== 250) {

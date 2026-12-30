@@ -63705,6 +63705,7 @@ export const en = {
       draft: {
         save: 'Save an email draft in Mail',
         attach: 'Attach a file to an email draft in Mail',
+        attach_check: 'Check that an email draft can take a file in Mail',
         discard: 'Discard an email draft in Mail',
       },
       attachment: {
@@ -86150,6 +86151,7 @@ export const en = {
     attachmentsUploadTooLarge: 'The file is larger than 25 MB.',
     attachmentsUploadTotalTooLarge: 'The files of one email can total at most 25 MB.',
     attachmentsUploadEmpty: 'This file is empty.',
+    attachmentsUploading: 'Attaching files. Keep this page open until it finishes.',
     attachmentsUploadError: 'Unable to attach file right now.',
     attachmentsDismissToSendHint: 'Dismiss this notice to send without the unattached files.',
     attachmentsUploaded: 'Attached {filename}.',

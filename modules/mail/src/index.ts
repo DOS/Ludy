@@ -53,6 +53,7 @@ export {
   MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT,
   MAIL_MESSAGE_SEND_FAILED_EVENT,
   computeDraftContentHash,
+  hasControlChar,
   sanitizeInboundThreadingHeader,
   sanitizeThreadingHeader,
 } from './drafts-send.ts';

@@ -4,11 +4,12 @@
 // read, so a refused file is neither buffered nor stored. That key is shared by every email of the org with the same
 // file, so a failure after the write must not delete it.
 import {
-  MAIL_ATTACHMENTS_MAX_BYTES,
   zMailDraftAttachCheckInput,
+  zMailDraftAttachInput,
   type MailDraftAttachCheckResult,
   type MailDraftAttachResult,
 } from '@ludy/kernel-contract';
+import { hasControlChar } from '@ludy/mod-mail';
 import { DomainError, mailKey, sha256Hex, type BlobStore, type Runtime } from '@ludy/kernel-runtime';
 import { readAttachmentUploadRequest } from './attachment-helpers.ts';
 import { actorOf, type AuthUser } from './auth.ts';
@@ -46,26 +47,27 @@ export async function handleMailAttachmentUpload(deps: {
   const declared = req.headers.get('transfer-encoding') === null ? Number(req.headers.get('content-length') ?? Number.NaN) : Number.NaN;
   if (declared > remainingBytes + MULTIPART_OVERHEAD_BYTES) throw tooLarge();
 
-  const { bytes, rawName, declaredType } = await readAttachmentUploadRequest(req, MAIL_ATTACHMENTS_MAX_BYTES);
-  if (bytes.byteLength > remainingBytes) throw tooLarge();
+  const { bytes, rawName, declaredType } = await readAttachmentUploadRequest(req, remainingBytes).catch((error: unknown) => {
+    throw error instanceof DomainError && error.code === 'TOO_LARGE' ? tooLarge() : error;
+  });
 
   const sha256 = sha256Hex(bytes);
   const storageKey = mailKey(orgId, sha256);
-  const contentType = declaredType?.trim() || 'application/octet-stream';
+  // The rules of mail.draft.attach for the name and type, asked before the bytes count and are stored.
+  const file = zMailDraftAttachInput.safeParse({
+    mailboxId,
+    messageId,
+    filename: rawName,
+    contentType: declaredType?.trim() || 'application/octet-stream',
+    sizeBytes: bytes.byteLength,
+    sha256,
+    storageKey,
+    ...(expectedDraftVersion === undefined ? {} : { expectedDraftVersion }),
+  });
+  if (!file.success || hasControlChar(file.data.filename) || hasControlChar(file.data.contentType)) {
+    throw new DomainError('VALIDATION', 422, 'Tên hoặc định dạng tệp đính kèm không hợp lệ');
+  }
   await deps.admitUploadBytes(user, orgId, bytes.byteLength);
-  await store.put(storageKey, bytes, contentType);
-  return runtime.execute<MailDraftAttachResult>(
-    'mail.draft.attach',
-    {
-      mailboxId,
-      messageId,
-      filename: rawName,
-      contentType,
-      sizeBytes: bytes.byteLength,
-      sha256,
-      storageKey,
-      ...(expectedDraftVersion === undefined ? {} : { expectedDraftVersion }),
-    },
-    { actor, orgId },
-  );
+  await store.put(storageKey, bytes, file.data.contentType);
+  return runtime.execute<MailDraftAttachResult>('mail.draft.attach', file.data, { actor, orgId });
 }

@@ -1418,6 +1418,7 @@ export const mailDraftAttachCheck = defineQuery({
         sql<string>`COALESCE(pg_catalog.sum(size_bytes), 0)::text`.as('bytes'),
       ])
       .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
       .where('message_id', '=', draft.id)
       .executeTakeFirstOrThrow();
     if (held.files >= MAX_ATTACHMENTS) {

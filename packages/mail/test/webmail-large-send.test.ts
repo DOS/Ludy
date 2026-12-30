@@ -98,6 +98,6 @@ describe('SMTP (#14033)', () => {
   it('reports an email over the size limit of the server as not sent; other late refusals stay uncertain', async () => {
     await expect(send('552 message too large')).rejects.toMatchObject({ details: { definite: true, smtpCode: 552 } });
     await expect(send('554 refused')).rejects.toMatchObject({ details: { definite: false, smtpCode: 554 } });
-    await expect(send('250 queued')).resolves.toMatchObject({ providerMessageId: '<m1@example.com>' });
+    await expect(send('250 queued')).resolves.toMatchObject({ providerMessageId: 'm1@example.com' });
   });
 });
