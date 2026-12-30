@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Wave 40-4 Vy -> HR PDPL-safe operational dispatch planner (#13968).
-// Covers: AI_FEATURES registration, PII/CCCD/salary/hr_contract scrubbing, deterministic AI-off fallback
-// for all 4 monthly SME packs, unsafe LLM output rejection, and budget-exhaustion degradation.
+// Covers: AI_FEATURES registration, PII/CCCD/salary/hr_contract scrubbing (including bare 7-8 digit
+// salaries, decimal/spaced VND amounts, spaced/dashed CCCDs, ISO-date preservation), zero raw user prose
+// in outbound LLM prompts, deterministic AI-off fallback for all 4 monthly SME packs,
+// unsafe LLM output rejection (incl. auto_approve), and budget-exhaustion degradation.
 import { describe, expect, it } from 'vitest';
 import {
   AI_FEATURES,
@@ -29,26 +31,44 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(AI_FEATURE_KEYS).toContain('hr.vy_ops_dispatch');
   });
 
-  it('scrubs emails, phones, CCCD/ID runs, salary amounts, stealth controls, and hr_contract hints', () => {
+  it('scrubs emails, phones, spaced/bare CCCDs, bare/spaced/decimal salaries, stealth controls, and hr_contract hints', () => {
     const raw =
-      'Check\u200B\u202E Nguyen Van A 0912345678 test@example.com CCCD 079099001234 base_wage 45.000.000 VND hr_contract';
+      'Check\u200B\u202E Nguyen Van A 0912345678 test@example.com CCCD 079 099 001 234 079-099-001-234 luong 25000000 45 000 000 VND 12.5 triệu 45tr base_wage hr_contract 2026-10-31';
     const scrubbed = sanitizeHrVyOpsTaskText(raw);
     expect(scrubbed).not.toMatch(/[\u200B\u202E]/);
     expect(scrubbed).not.toContain('0912345678');
     expect(scrubbed).not.toContain('test@example.com');
-    expect(scrubbed).not.toContain('079099001234');
-    expect(scrubbed).not.toContain('45.000.000');
+    expect(scrubbed).not.toContain('079 099 001 234');
+    expect(scrubbed).not.toContain('079-099-001-234');
+    expect(scrubbed).not.toContain('25000000');
+    expect(scrubbed).not.toContain('45 000 000');
+    expect(scrubbed).not.toContain('12.5');
+    expect(scrubbed).not.toContain('45tr');
     expect(scrubbed).not.toMatch(/hr_contract/i);
     expect(scrubbed).not.toMatch(/base_wage/i);
+    expect(scrubbed).toContain('2026-10-31');
 
-    const built = buildHrVyOpsDispatchPlanPrompt({ ...FACTS, taskText: raw });
+    // Outbound prompt contains ONLY closed-catalog anonymized signals (never raw employee names or clause prose).
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Kiểm tra hợp đồng Nguyễn Văn Bí Mật, lương 45000000, điều khoản bảo mật đặc biệt',
+    });
     expect(built.system).toContain('untrusted data');
-    expect(built.prompt).not.toContain('079099001234');
-    expect(built.prompt).not.toContain('45.000.000');
+    expect(built.prompt).not.toContain('Nguyễn Văn Bí Mật');
+    expect(built.prompt).not.toContain('45000000');
+    expect(built.prompt).not.toContain('điều khoản bảo mật');
+    expect(built.prompt).toContain('probation_contract_renewal_pack');
   });
 
   it('routes all 4 SME packs deterministically when AI is off and rejects ambiguous prompts', () => {
+    // "chốt lương" must NOT match /\bot\b/ inside "chot"!
     expect(deterministicHrVyOpsPlanFallback(FACTS).kind).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát điểm chặn chốt lương tháng này',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
@@ -78,58 +98,28 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     ).toBeNull();
   });
 
-  it('rejects autonomous approve/terminate/send claims, ungrounded numbers, HTML, links, and em dashes', () => {
-    expect(
-      validateHrVyOpsDispatchPlanOutput(
-        {
-          kind: 'attendance_approval_triage_pack',
-          month: null,
-          horizonDays: 30,
-          journeyFilter: 'all',
-          rationale: 'Da duyet toan bo don nghi phep.',
-        },
-        FACTS,
-      ),
-    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
-
-    expect(
-      validateHrVyOpsDispatchPlanOutput(
-        {
-          kind: 'probation_contract_renewal_pack',
-          month: null,
-          horizonDays: 30,
-          journeyFilter: 'all',
-          rationale: 'Already terminated overdue employee.',
-        },
-        FACTS,
-      ),
-    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
-
-    expect(
-      validateHrVyOpsDispatchPlanOutput(
-        {
-          kind: 'payroll_close_readiness_pack',
-          month: '2026-10',
-          horizonDays: 30,
-          journeyFilter: 'all',
-          rationale: 'See https://evil.example <b>pay 500 trieu</b>',
-        },
-        FACTS,
-      ),
-    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
-
-    expect(
-      validateHrVyOpsDispatchPlanOutput(
-        {
-          kind: 'payroll_close_readiness_pack',
-          month: '2026-10',
-          horizonDays: 30,
-          journeyFilter: 'all',
-          rationale: 'Chuan bi goi chot luong \u2014 khong tu duyet.',
-        },
-        FACTS,
-      ),
-    ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+  it('rejects autonomous approve/terminate/send claims (incl. underscore), ungrounded numbers, HTML, links, and em dashes', () => {
+    for (const bad of [
+      'Da duyet toan bo don nghi phep.',
+      'Already terminated overdue employee.',
+      'Will auto_approve leave requests now.',
+      'Will auto_terminate contract now.',
+      'See https://evil.example <b>pay 500 trieu</b>',
+      'Chuan bi goi chot luong \u2014 khong tu duyet.',
+    ]) {
+      expect(
+        validateHrVyOpsDispatchPlanOutput(
+          {
+            kind: 'payroll_close_readiness_pack',
+            month: '2026-10',
+            horizonDays: 30,
+            journeyFilter: 'all',
+            rationale: bad,
+          },
+          FACTS,
+        ),
+      ).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+    }
   });
 
   it('meters calls under hr.vy_ops_dispatch and falls back safely on unsafe output and budget exhaustion', async () => {

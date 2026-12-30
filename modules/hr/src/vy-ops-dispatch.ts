@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Wave 40-4 Vy -> HR PDPL-safe operational dispatch v1 (#13968).
 // Security & PDPL boundary:
-// - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced in code + RLS).
+// - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
 // - All 4 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
 //   and day buckets. Zero salaries, zero CCCDs, zero employee names, zero raw employee UUIDs,
 //   zero hr_contract text, zero sensitive journey items (`is_sensitive = true`), and zero undisclosed
 //   exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
-// - Optional `stageTasks: true` stages PDPL-safe internal review tasks via `ctx.run('kernel.task.create', ...)`.
+// - Reads `computePayrollGuidedStateCore` directly (never calls sensitive queries via ctx.query) and
+//   runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
+//   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
+// - Optional `stageTasks: true` creates ONLY a generic, zero-count, zero-PII admin-only reminder via
+//   `ctx.run('kernel.task.create', ...)` so org-visible tasks never leak HR counts to members/viewers.
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
 import { sql } from 'kysely';
 import {
@@ -21,9 +25,7 @@ import {
   zHrVyOpsDispatchResult,
   zHrVyOpsReadinessInput,
   zHrVyOpsReadinessResult,
-  type HrContractLifecycleQueueView,
   type HrPayrollGuidedStateResult,
-  type HrProbationDueQueueView,
   type HrVyOpsAlertKind,
   type HrVyOpsAttendanceTriagePack,
   type HrVyOpsDayBucket,
@@ -48,6 +50,7 @@ import {
   type QueryDef,
 } from '@ludy/kernel-runtime';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
+import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
@@ -58,6 +61,15 @@ const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
   'The HR app is currently disabled for this organization. An admin can re-enable it in Settings -> Apps.';
+
+// Generic zero-count reminder for org-visible ludy_kernel.task rows so members/viewers/other branches
+// never infer HR blockers, Art. 20 conversions, probation issues, or disclosed exits from shared tasks.
+const SHARED_TASK_TITLE_VI = 'Kiểm tra gói vận hành Nhân sự (chỉ quản trị viên)';
+const SHARED_TASK_TITLE_EN = 'Review HR operations pack (admin only)';
+const SHARED_TASK_DESC_VI =
+  'Có hạng mục vận hành Nhân sự cần chủ sở hữu hoặc quản trị viên rà soát trong màn hình Nhân sự. Chi tiết và số lượng được ẩn khỏi đầu việc dùng chung để bảo vệ dữ liệu PDPL.';
+const SHARED_TASK_DESC_EN =
+  'An HR operations pack is ready for owner or admin review inside the HR app. Counts and details are omitted from shared tasks to protect PDPL privacy.';
 
 function assertHrVyOpsHumanManager(
   ctx: Pick<QueryContext | CommandContext, 'actor' | 'role'>,
@@ -193,86 +205,251 @@ function buildPayrollClosePack(
   };
 }
 
-function buildProbationContractPack(
+async function buildProbationContractPack(
+  ctx: CommandContext,
+  legalEntityId: string | null,
+  asOf: string,
   horizonDays: number,
-  probation: HrProbationDueQueueView,
-  contracts: HrContractLifecycleQueueView,
-): HrVyOpsProbationContractPack {
-  interface RawAlert {
-    sortKey: string;
-    days: number;
-    kind: HrVyOpsAlertKind;
-    mustConvertToIndefinite: boolean;
-  }
-  const raw: RawAlert[] = [];
+): Promise<HrVyOpsProbationContractPack> {
+  // Direct aggregate-only SQL supporting the full 1..90 day horizon without ever selecting
+  // display names, salaries, CCCDs, bank codes, or hr_contract text into Node.js.
+  const { rows } = await sql<{
+    probation_day_30_count: string;
+    probation_end_warning_count: string;
+    probation_overdue_count: string;
+    contract_expired_count: string;
+    contract_expiring_count: string;
+    addendum_pending_count: string;
+    art20_must_convert_count: string;
+    alerts: Array<{
+      alias: string;
+      kind: HrVyOpsAlertKind;
+      days_until: number;
+      must_convert: boolean;
+    }>;
+    total_alerts: string;
+  }>`
+    WITH latest_probation_review AS (
+      SELECT DISTINCT ON (pr.employee_id)
+        pr.employee_id,
+        pr.decision,
+        pr.decided_at,
+        pr.period_start,
+        pr.period_end,
+        pr.probation_end_on,
+        pr.extended_until
+      FROM ludy_hr.probation_review pr
+      WHERE pr.org_id = ${ctx.orgId}::uuid
+        AND ${legalEntityScopeSql('pr.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND pr.legal_entity_id = ${legalEntityId}::uuid` : sql``}
+      ORDER BY pr.employee_id ASC, pr.decided_at DESC, pr.created_at DESC, pr.id DESC
+    ),
+    latest_emp AS (
+      SELECT DISTINCT ON (pe.employee_id)
+        pe.employee_id,
+        pe.effective_from,
+        pe.contract_type,
+        pe.term_months,
+        pe.fixed_term_sequence,
+        CASE
+          WHEN pe.probation_end_on IS NULL THEN NULL
+          WHEN lpr.decision IN ('pass', 'terminate') AND NOT EXISTS (
+            SELECT 1 FROM ludy_hr.payroll_employment conv
+            WHERE conv.org_id = ${ctx.orgId}::uuid
+              AND conv.employee_id = pe.employee_id
+              AND conv.probation_end_on IS NULL
+              AND (
+                conv.effective_from > coalesce(lpr.extended_until, lpr.probation_end_on, lpr.period_end)
+                OR (lpr.decided_at IS NOT NULL AND conv.created_at > lpr.decided_at AND conv.effective_from > lpr.period_start)
+              )
+          ) THEN NULL
+          WHEN lpr.decision = 'extend' AND NOT EXISTS (
+            SELECT 1 FROM ludy_hr.payroll_employment conv
+            WHERE conv.org_id = ${ctx.orgId}::uuid
+              AND conv.employee_id = pe.employee_id
+              AND conv.probation_end_on IS NULL
+              AND (
+                conv.effective_from > coalesce(lpr.extended_until, lpr.probation_end_on, lpr.period_end)
+                OR (lpr.decided_at IS NOT NULL AND conv.created_at > lpr.decided_at AND conv.effective_from > lpr.period_start)
+              )
+          ) THEN coalesce(lpr.extended_until, pe.probation_end_on)
+          ELSE pe.probation_end_on
+        END AS effective_probation_end_on,
+        pe.contract_end_on AS raw_contract_end_on,
+        CASE
+          WHEN pe.contract_type = 'fixed_term' THEN
+            coalesce(
+              pe.contract_end_on,
+              CASE
+                WHEN pe.term_months IS NOT NULL
+                  THEN (pe.effective_from + pg_catalog.make_interval(months => pe.term_months) - interval '1 day')::date
+                ELSE NULL
+              END
+            )
+          WHEN pe.contract_type = 'none' AND pe.probation_end_on IS NULL AND pe.contract_end_on IS NOT NULL
+            THEN pe.contract_end_on
+          ELSE NULL
+        END AS effective_contract_end_on
+      FROM ludy_hr.payroll_employment pe
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = pe.org_id
+       AND e.id = pe.employee_id
+       AND e.legal_entity_id = pe.legal_entity_id
+      LEFT JOIN latest_probation_review lpr
+        ON lpr.employee_id = pe.employee_id
+      WHERE pe.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'active'
+        AND e.erased_at IS NULL
+        AND pe.effective_from <= ${asOf}::date
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        AND ${legalEntityScopeSql('pe.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND e.legal_entity_id = ${legalEntityId}::uuid AND pe.legal_entity_id = ${legalEntityId}::uuid` : sql``}
+      ORDER BY pe.employee_id ASC, pe.effective_from DESC, pe.created_at DESC, pe.id DESC
+    ),
+    fixed_term_counts AS (
+      SELECT pe.employee_id, pg_catalog.count(*) AS ft_cnt
+      FROM ludy_hr.payroll_employment pe
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = pe.org_id AND e.id = pe.employee_id
+      WHERE pe.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'active'
+        AND e.erased_at IS NULL
+        AND pe.contract_type = 'fixed_term'
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        AND ${legalEntityScopeSql('pe.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND e.legal_entity_id = ${legalEntityId}::uuid AND pe.legal_entity_id = ${legalEntityId}::uuid` : sql``}
+      GROUP BY pe.employee_id
+    ),
+    raw_alerts AS (
+      SELECT
+        le.employee_id,
+        CASE
+          WHEN (le.effective_probation_end_on - ${asOf}::date) < 0 THEN 'probation_overdue'::text
+          WHEN (le.effective_probation_end_on - ${asOf}::date) <= 7 THEN 'probation_end_7d_warning'::text
+          ELSE 'probation_day_30_checkin'::text
+        END AS kind,
+        (le.effective_probation_end_on - ${asOf}::date)::integer AS days_until,
+        false AS must_convert
+      FROM latest_emp le
+      WHERE le.effective_probation_end_on IS NOT NULL
+        AND le.effective_probation_end_on <= (${asOf}::date + ${horizonDays}::integer)
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_hr.payroll_employment fut
+          WHERE fut.org_id = ${ctx.orgId}::uuid
+            AND fut.employee_id = le.employee_id
+            AND fut.effective_from > GREATEST(${asOf}::date, le.effective_probation_end_on)
+            AND fut.probation_end_on IS NULL
+        )
+      UNION ALL
+      SELECT
+        le.employee_id,
+        CASE
+          WHEN (le.effective_contract_end_on - ${asOf}::date) < 0 THEN 'contract_expired'::text
+          ELSE 'contract_expiring'::text
+        END AS kind,
+        (le.effective_contract_end_on - ${asOf}::date)::integer AS days_until,
+        (le.contract_type = 'fixed_term' AND (coalesce(le.fixed_term_sequence, 0) >= 2 OR coalesce(ftc.ft_cnt, 0) >= 2)) AS must_convert
+      FROM latest_emp le
+      LEFT JOIN fixed_term_counts ftc ON ftc.employee_id = le.employee_id
+      WHERE le.effective_contract_end_on IS NOT NULL
+        AND le.effective_contract_end_on <= (${asOf}::date + ${horizonDays}::integer)
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_hr.payroll_employment fut
+          WHERE fut.org_id = ${ctx.orgId}::uuid
+            AND fut.employee_id = le.employee_id
+            AND fut.effective_from > le.effective_from
+            AND (
+              fut.contract_end_on IS DISTINCT FROM le.raw_contract_end_on
+              OR (le.raw_contract_end_on IS NOT NULL AND fut.effective_from > le.raw_contract_end_on)
+            )
+        )
+      UNION ALL
+      SELECT
+        a.employee_id,
+        'addendum_pending'::text AS kind,
+        (a.effective_on - ${asOf}::date)::integer AS days_until,
+        false AS must_convert
+      FROM ludy_hr.contract_addendum a
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = a.org_id AND e.id = a.employee_id
+      WHERE a.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'active'
+        AND e.erased_at IS NULL
+        AND a.status = 'draft'
+        AND ${legalEntityScopeSql('a.legal_entity_id')}
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND a.legal_entity_id = ${legalEntityId}::uuid AND e.legal_entity_id = ${legalEntityId}::uuid` : sql``}
+    ),
+    ordered AS (
+      SELECT
+        employee_id,
+        kind,
+        days_until,
+        must_convert,
+        pg_catalog.row_number() OVER (ORDER BY days_until ASC, kind ASC, employee_id ASC) AS rn
+      FROM raw_alerts
+    ),
+    top_rows AS (
+      SELECT employee_id, kind, days_until, must_convert, rn
+      FROM ordered
+      WHERE rn <= ${HR_VY_OPS_ALERTS_MAX}::integer
+    ),
+    emp_first AS (
+      SELECT employee_id, pg_catalog.min(rn) AS first_rn
+      FROM top_rows
+      GROUP BY employee_id
+    ),
+    emp_alias AS (
+      SELECT employee_id, 'E' || (pg_catalog.row_number() OVER (ORDER BY first_rn ASC))::text AS alias
+      FROM emp_first
+    )
+    SELECT
+      (SELECT pg_catalog.count(*)::text FROM raw_alerts WHERE kind = 'probation_day_30_checkin') AS probation_day_30_count,
+      (SELECT pg_catalog.count(*)::text FROM raw_alerts WHERE kind = 'probation_end_7d_warning') AS probation_end_warning_count,
+      (SELECT pg_catalog.count(*)::text FROM raw_alerts WHERE kind = 'probation_overdue') AS probation_overdue_count,
+      (SELECT pg_catalog.count(*)::text FROM raw_alerts WHERE kind = 'contract_expired') AS contract_expired_count,
+      (SELECT pg_catalog.count(*)::text FROM raw_alerts WHERE kind = 'contract_expiring') AS contract_expiring_count,
+      (SELECT pg_catalog.count(*)::text FROM raw_alerts WHERE kind = 'addendum_pending') AS addendum_pending_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::text FROM raw_alerts WHERE must_convert = true) AS art20_must_convert_count,
+      (SELECT pg_catalog.count(*)::text FROM raw_alerts) AS total_alerts,
+      (SELECT coalesce(pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'alias', ea.alias,
+          'kind', tr.kind,
+          'days_until', tr.days_until,
+          'must_convert', tr.must_convert
+        ) ORDER BY tr.rn ASC
+      ), '[]'::jsonb)
+       FROM top_rows tr
+       INNER JOIN emp_alias ea ON ea.employee_id = tr.employee_id) AS alerts
+  `.execute(ctx.trx);
 
-  for (const item of probation.items) {
-    const kind: HrVyOpsAlertKind =
-      item.milestone === 'day_30_checkin'
-        ? 'probation_day_30_checkin'
-        : item.milestone === 'end_7d_warning'
-          ? 'probation_end_7d_warning'
-          : 'probation_overdue';
-    raw.push({
-      sortKey: `p:${item.employeeId}`,
-      days: item.daysRemaining,
-      kind,
-      mustConvertToIndefinite: false,
-    });
-  }
-
-  for (const item of contracts.items) {
-    const kind: HrVyOpsAlertKind =
-      item.milestone === 'fixed_term_expired'
-        ? 'contract_expired'
-        : item.milestone === 'fixed_term_expiring'
-          ? 'contract_expiring'
-          : 'addendum_pending';
-    raw.push({
-      sortKey: `c:${item.employeeId}`,
-      days: item.daysDelta,
-      kind,
-      mustConvertToIndefinite: item.mustConvertToIndefinite,
-    });
-  }
-
-  raw.sort((a, b) => a.days - b.days || a.kind.localeCompare(b.kind) || a.sortKey.localeCompare(b.sortKey));
-  const truncated = raw.length > HR_VY_OPS_ALERTS_MAX;
-  const sliced = raw.slice(0, HR_VY_OPS_ALERTS_MAX);
-
-  // Assign ephemeral aliases strictly per employee key within this response; never emit employee UUIDs or names.
-  const aliasByKey = new Map<string, string>();
-  let nextIdx = 1;
-  const alerts: HrVyOpsLifecycleAlertItem[] = sliced.map((entry) => {
-    const empKey = entry.sortKey.slice(2);
-    let alias = aliasByKey.get(empKey);
-    if (!alias) {
-      alias = `E${nextIdx}`;
-      nextIdx += 1;
-      aliasByKey.set(empKey, alias);
-    }
-    return {
-      alias,
-      kind: entry.kind,
-      dayBucket: dayBucketOf(entry.days),
-      mustConvertToIndefinite: entry.mustConvertToIndefinite,
-    };
-  });
+  const row = rows[0];
+  const rawAlerts = Array.isArray(row?.alerts) ? row.alerts : [];
+  const alerts: HrVyOpsLifecycleAlertItem[] = rawAlerts.map((item) => ({
+    alias: item.alias,
+    kind: item.kind,
+    dayBucket: dayBucketOf(Number(item.days_until ?? 0)),
+    mustConvertToIndefinite: item.must_convert === true,
+  }));
 
   return {
     kind: 'probation_contract_renewal_pack',
     horizonDays,
     counts: {
-      probationDay30Count: probation.day30Count,
-      probationEndWarningCount: probation.endWarningCount,
-      probationOverdueCount: probation.overdueCount,
-      contractExpiredCount: contracts.fixedTermExpiredCount,
-      contractExpiringCount: contracts.fixedTermExpiringCount,
-      addendumPendingCount: contracts.addendumPendingCount,
-      art20MustConvertCount: contracts.mustConvertCount,
+      probationDay30Count: Number(row?.probation_day_30_count ?? 0),
+      probationEndWarningCount: Number(row?.probation_end_warning_count ?? 0),
+      probationOverdueCount: Number(row?.probation_overdue_count ?? 0),
+      contractExpiredCount: Number(row?.contract_expired_count ?? 0),
+      contractExpiringCount: Number(row?.contract_expiring_count ?? 0),
+      addendumPendingCount: Number(row?.addendum_pending_count ?? 0),
+      art20MustConvertCount: Number(row?.art20_must_convert_count ?? 0),
     },
     alerts,
-    truncated,
+    truncated: Number(row?.total_alerts ?? 0) > HR_VY_OPS_ALERTS_MAX,
   };
 }
 
@@ -282,84 +459,101 @@ async function buildJourneyGapsPack(
   asOf: string,
   journeyFilter: 'all' | 'onboarding' | 'exit',
 ): Promise<HrVyOpsJourneyGapsPack> {
-  // Strictly mirrors #13735 and mcp_journey_gaps:
+  // Strictly aggregates inside PostgreSQL (GROUP BY + conditional COUNT) and mirrors #13735:
   // excludes is_sensitive = true, erased employees, and undisclosed exits (ended_on IS NULL).
   const { rows } = await sql<{
-    journey_kind: 'onboarding' | 'exit';
-    milestone: HrVyOpsJourneyGapsPack['byMilestone'][number]['milestone'];
-    owner_role: HrVyOpsJourneyGapsPack['byOwnerRole'][number]['ownerRole'];
-    is_overdue: boolean;
+    counts: {
+      totalPending: number;
+      totalOverdue: number;
+      onboardingPending: number;
+      onboardingOverdue: number;
+      exitPending: number;
+      exitOverdue: number;
+    };
+    byMilestone: HrVyOpsJourneyGapsPack['byMilestone'];
+    byOwnerRole: HrVyOpsJourneyGapsPack['byOwnerRole'];
   }>`
+    WITH visible_gaps AS (
+      SELECT
+        j.journey_kind,
+        j.milestone,
+        j.owner_role,
+        (j.due_on IS NOT NULL AND j.due_on < ${asOf}::date) AS is_overdue
+      FROM ludy_hr.employee_journey_item j
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = j.org_id AND e.id = j.employee_id
+      WHERE j.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND j.status = 'pending'
+        AND j.is_sensitive = false
+        AND e.erased_at IS NULL
+        AND (j.journey_kind <> 'exit' OR e.ended_on IS NOT NULL)
+        AND ${legalEntityScopeSql('j.legal_entity_id')}
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND j.legal_entity_id = ${legalEntityId}::uuid AND e.legal_entity_id = ${legalEntityId}::uuid` : sql``}
+        ${journeyFilter !== 'all' ? sql`AND j.journey_kind = ${journeyFilter}::text` : sql``}
+    )
     SELECT
-      j.journey_kind,
-      j.milestone,
-      j.owner_role,
-      (j.due_on IS NOT NULL AND j.due_on < ${asOf}::date) AS is_overdue
-    FROM ludy_hr.employee_journey_item j
-    INNER JOIN ludy_hr.payroll_employee e
-      ON e.org_id = j.org_id AND e.id = j.employee_id
-    WHERE j.org_id = ${ctx.orgId}::uuid
-      AND e.org_id = ${ctx.orgId}::uuid
-      AND j.status = 'pending'
-      AND j.is_sensitive = false
-      AND e.erased_at IS NULL
-      AND (j.journey_kind <> 'exit' OR e.ended_on IS NOT NULL)
-      AND ${legalEntityScopeSql('j.legal_entity_id')}
-      AND ${legalEntityScopeSql('e.legal_entity_id')}
-      ${legalEntityId !== null ? sql`AND j.legal_entity_id = ${legalEntityId}::uuid AND e.legal_entity_id = ${legalEntityId}::uuid` : sql``}
-      ${journeyFilter !== 'all' ? sql`AND j.journey_kind = ${journeyFilter}::text` : sql``}
+      (SELECT pg_catalog.jsonb_build_object(
+        'totalPending', pg_catalog.count(*),
+        'totalOverdue', pg_catalog.count(*) FILTER (WHERE is_overdue),
+        'onboardingPending', pg_catalog.count(*) FILTER (WHERE journey_kind = 'onboarding'),
+        'onboardingOverdue', pg_catalog.count(*) FILTER (WHERE journey_kind = 'onboarding' AND is_overdue),
+        'exitPending', pg_catalog.count(*) FILTER (WHERE journey_kind = 'exit'),
+        'exitOverdue', pg_catalog.count(*) FILTER (WHERE journey_kind = 'exit' AND is_overdue)
+      ) FROM visible_gaps) AS counts,
+      (SELECT coalesce(pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'milestone', m.milestone,
+          'pending', m.pending,
+          'overdue', m.overdue
+        ) ORDER BY m.milestone ASC
+      ), '[]'::jsonb)
+       FROM (
+         SELECT milestone, pg_catalog.count(*) AS pending, pg_catalog.count(*) FILTER (WHERE is_overdue) AS overdue
+         FROM visible_gaps
+         GROUP BY milestone
+       ) m) AS "byMilestone",
+      (SELECT coalesce(pg_catalog.jsonb_agg(
+        pg_catalog.jsonb_build_object(
+          'ownerRole', o.owner_role,
+          'pending', o.pending,
+          'overdue', o.overdue
+        ) ORDER BY o.owner_role ASC
+      ), '[]'::jsonb)
+       FROM (
+         SELECT owner_role, pg_catalog.count(*) AS pending, pg_catalog.count(*) FILTER (WHERE is_overdue) AS overdue
+         FROM visible_gaps
+         GROUP BY owner_role
+       ) o) AS "byOwnerRole"
   `.execute(ctx.trx);
 
-  let totalPending = 0;
-  let totalOverdue = 0;
-  let onboardingPending = 0;
-  let onboardingOverdue = 0;
-  let exitPending = 0;
-  let exitOverdue = 0;
-
-  const byMilestoneMap = new Map<HrVyOpsJourneyGapsPack['byMilestone'][number]['milestone'], { pending: number; overdue: number }>();
-  const byOwnerMap = new Map<HrVyOpsJourneyGapsPack['byOwnerRole'][number]['ownerRole'], { pending: number; overdue: number }>();
-
-  for (const row of rows) {
-    totalPending += 1;
-    const od = row.is_overdue === true ? 1 : 0;
-    totalOverdue += od;
-    if (row.journey_kind === 'onboarding') {
-      onboardingPending += 1;
-      onboardingOverdue += od;
-    } else {
-      exitPending += 1;
-      exitOverdue += od;
-    }
-
-    const ms = byMilestoneMap.get(row.milestone) ?? { pending: 0, overdue: 0 };
-    ms.pending += 1;
-    ms.overdue += od;
-    byMilestoneMap.set(row.milestone, ms);
-
-    const ow = byOwnerMap.get(row.owner_role) ?? { pending: 0, overdue: 0 };
-    ow.pending += 1;
-    ow.overdue += od;
-    byOwnerMap.set(row.owner_role, ow);
-  }
-
+  const row = rows[0];
   return {
     kind: 'onboarding_offboarding_gaps_pack',
     journeyFilter,
     counts: {
-      totalPending,
-      totalOverdue,
-      onboardingPending,
-      onboardingOverdue,
-      exitPending,
-      exitOverdue,
+      totalPending: Number(row?.counts?.totalPending ?? 0),
+      totalOverdue: Number(row?.counts?.totalOverdue ?? 0),
+      onboardingPending: Number(row?.counts?.onboardingPending ?? 0),
+      onboardingOverdue: Number(row?.counts?.onboardingOverdue ?? 0),
+      exitPending: Number(row?.counts?.exitPending ?? 0),
+      exitOverdue: Number(row?.counts?.exitOverdue ?? 0),
     },
-    byMilestone: [...byMilestoneMap.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([milestone, v]) => ({ milestone, pending: v.pending, overdue: v.overdue })),
-    byOwnerRole: [...byOwnerMap.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([ownerRole, v]) => ({ ownerRole, pending: v.pending, overdue: v.overdue })),
+    byMilestone: Array.isArray(row?.byMilestone)
+      ? row.byMilestone.map((m) => ({
+          milestone: m.milestone,
+          pending: Number(m.pending ?? 0),
+          overdue: Number(m.overdue ?? 0),
+        }))
+      : [],
+    byOwnerRole: Array.isArray(row?.byOwnerRole)
+      ? row.byOwnerRole.map((o) => ({
+          ownerRole: o.ownerRole,
+          pending: Number(o.pending ?? 0),
+          overdue: Number(o.overdue ?? 0),
+        }))
+      : [],
   };
 }
 
@@ -381,20 +575,30 @@ async function buildAttendanceTriagePack(
   }>`
     SELECT
       (SELECT pg_catalog.count(*)::text FROM ludy_hr.leave_request r
-        WHERE r.org_id = ${ctx.orgId}::uuid AND r.status IN ('pending_l1', 'pending_final')
-          AND ${legalEntityScopeSql('r.legal_entity_id')} ${leCond('r.legal_entity_id')}) AS leave_cnt,
+        INNER JOIN ludy_hr.payroll_employee e ON e.org_id = r.org_id AND e.id = r.employee_id
+        WHERE r.org_id = ${ctx.orgId}::uuid AND r.status IN ('pending_l1', 'pending_final') AND e.erased_at IS NULL
+          AND ${legalEntityScopeSql('r.legal_entity_id')} AND ${legalEntityScopeSql('e.legal_entity_id')}
+          ${leCond('r.legal_entity_id')} ${leCond('e.legal_entity_id')}) AS leave_cnt,
       (SELECT pg_catalog.count(*)::text FROM ludy_hr.overtime_request ot
-        WHERE ot.org_id = ${ctx.orgId}::uuid AND ot.status IN ('pending_l1', 'pending_final')
-          AND ${legalEntityScopeSql('ot.legal_entity_id')} ${leCond('ot.legal_entity_id')}) AS ot_cnt,
+        INNER JOIN ludy_hr.payroll_employee e ON e.org_id = ot.org_id AND e.id = ot.employee_id
+        WHERE ot.org_id = ${ctx.orgId}::uuid AND ot.status IN ('pending_l1', 'pending_final') AND e.erased_at IS NULL
+          AND ${legalEntityScopeSql('ot.legal_entity_id')} AND ${legalEntityScopeSql('e.legal_entity_id')}
+          ${leCond('ot.legal_entity_id')} ${leCond('e.legal_entity_id')}) AS ot_cnt,
       (SELECT pg_catalog.count(*)::text FROM ludy_hr.attendance_correction_request c
-        WHERE c.org_id = ${ctx.orgId}::uuid AND c.status IN ('pending', 'pending_l1', 'pending_final')
-          AND ${legalEntityScopeSql('c.legal_entity_id')} ${leCond('c.legal_entity_id')}) AS corr_cnt,
+        INNER JOIN ludy_hr.payroll_employee e ON e.org_id = c.org_id AND e.id = c.employee_id
+        WHERE c.org_id = ${ctx.orgId}::uuid AND c.status IN ('pending', 'pending_l1', 'pending_final') AND e.erased_at IS NULL
+          AND ${legalEntityScopeSql('c.legal_entity_id')} AND ${legalEntityScopeSql('e.legal_entity_id')}
+          ${leCond('c.legal_entity_id')} ${leCond('e.legal_entity_id')}) AS corr_cnt,
       (SELECT pg_catalog.count(*)::text FROM ludy_hr.shift_swap_request s
-        WHERE s.org_id = ${ctx.orgId}::uuid AND s.status = 'pending'
-          AND ${legalEntityScopeSql('s.legal_entity_id')} ${leCond('s.legal_entity_id')}) AS swap_cnt,
+        INNER JOIN ludy_hr.payroll_employee e ON e.org_id = s.org_id AND e.id = s.requester_employee_id
+        WHERE s.org_id = ${ctx.orgId}::uuid AND s.status = 'pending' AND e.erased_at IS NULL
+          AND ${legalEntityScopeSql('s.legal_entity_id')} AND ${legalEntityScopeSql('e.legal_entity_id')}
+          ${leCond('s.legal_entity_id')} ${leCond('e.legal_entity_id')}) AS swap_cnt,
       (SELECT pg_catalog.count(*)::text FROM ludy_hr.business_trip_request t
-        WHERE t.org_id = ${ctx.orgId}::uuid AND t.status IN ('pending_l1', 'pending_final')
-          AND ${legalEntityScopeSql('t.legal_entity_id')} ${leCond('t.legal_entity_id')}) AS trip_cnt,
+        INNER JOIN ludy_hr.payroll_employee e ON e.org_id = t.org_id AND e.id = t.employee_id
+        WHERE t.org_id = ${ctx.orgId}::uuid AND t.status IN ('pending_l1', 'pending_final') AND e.erased_at IS NULL
+          AND ${legalEntityScopeSql('t.legal_entity_id')} AND ${legalEntityScopeSql('e.legal_entity_id')}
+          ${leCond('t.legal_entity_id')} ${leCond('e.legal_entity_id')}) AS trip_cnt,
       (SELECT pg_catalog.count(*)::text FROM ludy_hr.employee_profile_change_request p
         INNER JOIN ludy_hr.payroll_employee e ON e.org_id = p.org_id AND e.id = p.employee_id
         WHERE p.org_id = ${ctx.orgId}::uuid AND p.status = 'pending' AND e.erased_at IS NULL
@@ -436,15 +640,22 @@ async function buildAttendanceTriagePack(
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
+      // Avoid double-counting refused_lines / rules_commentary already included in obstacles[].
+      const uncountedObstacles = pack.obstacles.filter(
+        (o) => o !== 'refused_lines' && o !== 'rules_commentary',
+      ).length;
       const blockers =
-        pack.obstacles.length +
+        uncountedObstacles +
         pack.onboardingBlockersCount +
         pack.variance.flaggedCount +
         pack.variance.refusedCount +
-        pack.variance.blockingRulesCount;
-      if (blockers === 0 && pack.unsyncedSources.leavePending + pack.unsyncedSources.overtimePending === 0) {
-        return [];
-      }
+        pack.variance.blockingRulesCount +
+        pack.unsyncedSources.leavePending +
+        pack.unsyncedSources.overtimePending +
+        pack.unsyncedSources.stage6bPendingSync +
+        pack.unsyncedSources.unsyncedCommissions +
+        pack.unsyncedSources.scheduledPayChangesDue;
+      if (blockers === 0) return [];
       return [
         {
           key: 'payroll.close_review',
@@ -563,7 +774,7 @@ export const hrVyOpsDispatch = defineCommand({
   risk: 'R1',
   sideEffect: 'internal',
   access: MANAGERS,
-  // Delegates optional internal review task creation via ctx.run('kernel.task.create', ...), so omits `writes`.
+  // Delegates optional generic admin-only reminder creation via ctx.run('kernel.task.create', ...), so omits `writes`.
   handler: async (ctx, rawInput: HrVyOpsDispatchInput): Promise<HrVyOpsDispatchResult> => {
     const input = zHrVyOpsDispatchInput.parse(rawInput);
     assertHrVyOpsHumanManager(ctx, input.expectedOwnerUserId);
@@ -574,31 +785,16 @@ export const hrVyOpsDispatch = defineCommand({
     let pack: HrVyOpsPackPayload;
     switch (input.kind) {
       case 'payroll_close_readiness_pack': {
-        const res = await ctx.query<HrPayrollGuidedStateResult>('hr.payroll.guided.state', {
+        // Call core helper directly on ctx (never ctx.query on sensitive queries, which fails with SENSITIVE_ONLY).
+        const state = await computePayrollGuidedStateCore(ctx, {
           month,
           ...(legalEntityId !== null ? { legalEntityId } : {}),
         });
-        if (res.status !== 'ok') {
-          throw new DomainError('MODULE_OFF', 404, HR_READINESS_HINT_OFF_VI);
-        }
-        pack = buildPayrollClosePack(month, res.value);
+        pack = buildPayrollClosePack(month, state);
         break;
       }
       case 'probation_contract_renewal_pack': {
-        const [probRes, contractRes] = await Promise.all([
-          ctx.query<HrProbationDueQueueView>('hr.probation.due_queue', {
-            horizonDays: Math.min(input.horizonDays, 60),
-            ...(legalEntityId !== null ? { legalEntityId } : {}),
-          }),
-          ctx.query<HrContractLifecycleQueueView>('hr.contract.lifecycle_queue', {
-            horizonDays: input.horizonDays,
-            ...(legalEntityId !== null ? { legalEntityId } : {}),
-          }),
-        ]);
-        if (probRes.status !== 'ok' || contractRes.status !== 'ok') {
-          throw new DomainError('MODULE_OFF', 404, HR_READINESS_HINT_OFF_VI);
-        }
-        pack = buildProbationContractPack(input.horizonDays, probRes.value, contractRes.value);
+        pack = await buildProbationContractPack(ctx, legalEntityId, asOf, input.horizonDays);
         break;
       }
       case 'onboarding_offboarding_gaps_pack': {
@@ -616,14 +812,14 @@ export const hrVyOpsDispatch = defineCommand({
     const stagedTaskIds: string[] = [];
 
     if (input.stageTasks && draftTasks.length > 0) {
-      for (const task of draftTasks) {
-        const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
-          title: input.language === 'en' ? task.titleEn : task.titleVi,
-          description: input.language === 'en' ? summaryEn : summaryVi,
-          assigneePositionId: null,
-        });
-        stagedTaskIds.push(created.taskId);
-      }
+      // Stage strictly ONE generic zero-count reminder so org-visible ludy_kernel.task never leaks
+      // HR counts, blocker breakdowns, Art. 20 conversions, or disclosed exits to members/viewers.
+      const created = await ctx.run<{ taskId: string }>('kernel.task.create', {
+        title: input.language === 'en' ? SHARED_TASK_TITLE_EN : SHARED_TASK_TITLE_VI,
+        description: input.language === 'en' ? SHARED_TASK_DESC_EN : SHARED_TASK_DESC_VI,
+        assigneePositionId: null,
+      });
+      stagedTaskIds.push(created.taskId);
     }
 
     ctx.audit({

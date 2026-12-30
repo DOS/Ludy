@@ -103,6 +103,13 @@ export async function runHrVyOpsDispatchRpc(
   let tainted = false;
 
   if (!selectedKind) {
+    if (input.idempotencyKey !== undefined) {
+      throw new DomainError(
+        'INVALID_INPUT',
+        400,
+        'Vui lòng chỉ định gói vận hành (kind) khi truyền idempotencyKey',
+      );
+    }
     const taskText = (input.taskText ?? '').trim();
     if (!taskText) {
       throw new DomainError(

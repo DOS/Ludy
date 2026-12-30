@@ -26,7 +26,6 @@ import {
   type OrchestrateVyToLyDispatchOutcome,
 } from './vy-ly-dispatch.ts';
 import {
-  createHrVyOpsDispatchGenerator,
   planHrVyOpsDispatch,
   type HrVyOpsPlanFacts,
   type HrVyOpsPlanGenerator,
@@ -2087,7 +2086,7 @@ export class InboxReader {
   private readonly generateSignAcceptanceDraft: SignAcceptanceDraftGenerator;
   private readonly generateVyCalendarSchedule: VyCalendarScheduleGenerator;
   private readonly generateVyRoutineDraftParse: VyRoutineDraftParseGenerator;
-  private readonly generateHrVyOpsDispatch: HrVyOpsPlanGenerator;
+  private readonly generateHrVyOpsDispatch: HrVyOpsPlanGenerator | null;
   private readonly payroll: PayrollCoworker;
   private readonly expenseVariance: ExpenseVarianceCoworker;
   private readonly unusualEntries: UnusualEntriesCoworker;
@@ -2144,7 +2143,7 @@ export class InboxReader {
     this.generateLaborCheck = generators.laborCheck ?? createLaborComplianceGenerator(config);
     this.generateVyCalendarSchedule = generators.vyCalendarSchedule ?? createVyCalendarScheduleGenerator(config);
     this.generateVyRoutineDraftParse = generators.vyRoutineDraftParse ?? createVyRoutineDraftParseGenerator(config);
-    this.generateHrVyOpsDispatch = generators.hrVyOpsDispatch ?? createHrVyOpsDispatchGenerator(config);
+    this.generateHrVyOpsDispatch = generators.hrVyOpsDispatch ?? null;
     this.generateRecruitingBrief = generators.recruitingBrief ?? createRecruitingBriefGenerator(config);
     this.generateAttendanceAnomalies = generators.attendanceAnomalies ?? createAttendanceAnomalyGenerator(config);
     this.generateCvExtract = generators.cvExtract ?? createCvExtractGenerator(config);
@@ -5154,13 +5153,15 @@ export class InboxReader {
     });
   }
 
-  /** Wave 40-4 Vy -> HR PDPL-safe operational dispatch planner (#13968): anonymized aggregate packs only. */
+  /** Wave 40-4 Vy -> HR PDPL-safe operational dispatch planner (#13968): anonymized aggregate signals only. */
   async planHrVyOpsDispatch(
     facts: HrVyOpsPlanFacts,
     onUsage?: (usage: AiUsage) => void,
   ): Promise<HrVyOpsPlanResponse> {
     return planHrVyOpsDispatch(
-      { generator: this.generateHrVyOpsDispatch, sink: onUsage },
+      this.generateHrVyOpsDispatch
+        ? { generator: this.generateHrVyOpsDispatch, sink: onUsage }
+        : { config: this.aiConfig, sink: onUsage },
       facts,
     );
   }

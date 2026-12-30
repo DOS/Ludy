@@ -14,7 +14,7 @@
 //   - member_vy agent context -> 403 FORBIDDEN (member_vy_sealed_closed)
 //   - company & member MCP grants -> 403 FORBIDDEN (mcp_sealed_closed)
 //   - cross-org legalEntityId -> 404 HR_LEGAL_ENTITY_NOT_FOUND
-//   - legalEntityId outside restricted admin scope -> 403 LEGAL_ENTITY_NOT_ALLOWED
+//   - legalEntityId outside restricted admin scope -> 403 FORBIDDEN
 // - Optional `stageTasks: true` creates strictly PDPL-safe internal review tasks via Runtime.execute().
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
 // Part of the invariant suite: imports only code under test and ./fixtures/.
@@ -406,6 +406,24 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
       404,
       'HR_LEGAL_ENTITY_NOT_FOUND',
     );
+
+    // Restricted admin assigned only to entityA1 is refused 403 FORBIDDEN on entityA2
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.role_assignment (org_id, user_id, role_key, legal_entity_id, granted_by)
+         VALUES ($1, $2, 'external_accountant', $3, $4)`,
+        [orgA, users.adminB, entityA1, users.ownerA],
+      ),
+    );
+    await expectRefused(
+      runtime.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'attendance_approval_triage_pack', legalEntityId: entityA2 },
+        { actor: browser(users.adminB), orgId: orgA },
+      ),
+      403,
+      'FORBIDDEN',
+    );
   });
 
   it('runs all 4 monthly SME packs with strict PDPL zero-leakage, #13735 exit disclosure, and safe task staging', async () => {
@@ -419,44 +437,59 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
     expect(readiness.appEnabled).toBe(true);
     expect(readiness.supportedPacks).toHaveLength(4);
 
-    // 1. payroll_close_readiness_pack
+    // 1. payroll_close_readiness_pack (with a real seeded draft payroll run -> hasRun: true)
+    const vnMonth = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 7);
+    const runId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+         VALUES ($1, $2, $3, $4, 'draft', 22)`,
+        [orgA, runId, entityA1, vnMonth],
+      ),
+    );
     const payrollPack = await runtime.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
-      { kind: 'payroll_close_readiness_pack', legalEntityId: entityA1 },
+      { kind: 'payroll_close_readiness_pack', legalEntityId: entityA1, month: vnMonth },
       { actor: owner, orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(payrollPack.pack.kind).toBe('payroll_close_readiness_pack');
+    if (payrollPack.pack.kind === 'payroll_close_readiness_pack') {
+      expect(payrollPack.pack.variance.hasRun).toBe(true);
+    }
     expect(payrollPack.autoApproved).toBe(0);
     expect(payrollPack.autoTerminated).toBe(0);
     expect(payrollPack.outboundSendsCreated).toBe(0);
     expect(payrollPack.requiresHumanApproval).toBe(true);
     assertNoPdplLeak(payrollPack);
 
-    // 2. probation_contract_renewal_pack
+    // 2. probation_contract_renewal_pack (horizonDays: 90 exercises full range without silent 60d cap)
     const probPack = await runtime.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
-      { kind: 'probation_contract_renewal_pack', horizonDays: 30, stageTasks: true },
+      { kind: 'probation_contract_renewal_pack', horizonDays: 90, stageTasks: true },
       { actor: owner, orgId: orgA, idempotencyKey: randomUUID() },
     );
     expect(probPack.pack.kind).toBe('probation_contract_renewal_pack');
     if (probPack.pack.kind === 'probation_contract_renewal_pack') {
+      expect(probPack.pack.horizonDays).toBe(90);
       expect(probPack.pack.counts.contractExpiringCount).toBe(2);
       expect(probPack.pack.alerts.every((a) => /^E\d+$/.test(a.alias))).toBe(true);
     }
-    expect(probPack.stagedTaskIds.length).toBeGreaterThanOrEqual(1);
+    expect(probPack.stagedTaskIds).toHaveLength(1);
     assertNoPdplLeak(probPack);
 
-    // Verify staged task row in DB carries zero PDPL values
+    // Verify staged task row in DB is a generic zero-count admin-only reminder (zero HR counts or PDPL values)
     const stagedRows = await admin((c) =>
       c.query<{ title: string; description: string | null }>(
         `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = ANY($2::uuid[])`,
         [orgA, probPack.stagedTaskIds],
       ),
     );
-    expect(stagedRows.rows.length).toBe(probPack.stagedTaskIds.length);
+    expect(stagedRows.rows).toHaveLength(1);
+    expect(stagedRows.rows[0]!.title).not.toMatch(/\d/);
+    expect(stagedRows.rows[0]!.description ?? '').not.toMatch(/\d/);
     assertNoPdplLeak(stagedRows.rows);
 
-    // 3. onboarding_offboarding_gaps_pack (#13735 exit disclosure enforced)
+    // 3. onboarding_offboarding_gaps_pack (#13735 exit disclosure enforced for 'all' and 'exit')
     const journeyPack = await runtime.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'onboarding_offboarding_gaps_pack', journeyFilter: 'all' },
@@ -474,6 +507,23 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
       });
     }
     assertNoPdplLeak(journeyPack);
+
+    const exitOnlyPack = await runtime.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'onboarding_offboarding_gaps_pack', journeyFilter: 'exit' },
+      { actor: owner, orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    if (exitOnlyPack.pack.kind === 'onboarding_offboarding_gaps_pack') {
+      expect(exitOnlyPack.pack.counts).toEqual({
+        totalPending: 1,
+        totalOverdue: 0,
+        onboardingPending: 0,
+        onboardingOverdue: 0,
+        exitPending: 1,
+        exitOverdue: 0,
+      });
+    }
+    assertNoPdplLeak(exitOnlyPack);
 
     // 4. attendance_approval_triage_pack (entity-scoped and org-wide)
     const triageOrg = await runtime.execute<HrVyOpsDispatchResult>(

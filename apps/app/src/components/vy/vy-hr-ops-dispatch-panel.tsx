@@ -2,7 +2,7 @@
 // Wave 40-4 Vy -> HR PDPL-safe operational dispatch surface inside Vy Workspace v2 (#13968).
 // Hard DESIGN.md 1.1 rule: Vy (gm) is the sole conversational interface. Zero "Hoi Ly" buttons
 // and zero separate HR chat drawer. Strictly gated to owner/admin in the UI and server-side.
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTranslations } from 'use-intl';
@@ -14,6 +14,7 @@ import {
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { cn } from '@ludy/ui/lib/utils';
 import { useLocaleSetting } from '../../i18n/provider.tsx';
 import { errorMessage, orpc } from '../../lib/api.ts';
@@ -75,13 +76,21 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
   const handleRunPrompt = () => {
     const trimmed = taskText.trim();
     if (!trimmed) return;
+    // Omit horizonDays and journeyFilter so extracted natural-language values are preserved.
     dispatchMutation.mutate({
       taskText: trimmed,
       stageTasks,
       language,
-      horizonDays: 30,
-      journeyFilter: 'all',
     });
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (taskText.trim().length > 0) {
+      handleRunPrompt();
+    } else {
+      handleRunSelected();
+    }
   };
 
   return (
@@ -114,80 +123,83 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
         </Card>
       ) : (
         <Card className="space-y-3 p-3.5">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {HR_VY_OPS_DISPATCH_KINDS.map((kind) => {
-              const active = selectedKind === kind;
-              return (
-                <button
-                  key={kind}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setSelectedKind(kind)}
-                  data-testid={`vy-hr-ops-pack-${kind}`}
-                  className={cn(
-                    'flex min-h-11 w-full flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors',
-                    active
-                      ? 'border-primary bg-accent text-foreground'
-                      : 'border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground',
-                  )}
-                >
-                  <span className="text-xs font-medium text-foreground">{t(`packs.${kind}.title`)}</span>
-                  <span className="text-[11px] text-muted-foreground">{t(`packs.${kind}.hint`)}</span>
-                </button>
-              );
-            })}
-          </div>
+          <form onSubmit={handleSubmit} className="space-y-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {HR_VY_OPS_DISPATCH_KINDS.map((kind) => {
+                const active = selectedKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSelectedKind(kind)}
+                    data-testid={`vy-hr-ops-pack-${kind}`}
+                    className={cn(
+                      'flex min-h-11 w-full flex-col items-start justify-center rounded-md border px-3 py-2 text-left transition-colors',
+                      active
+                        ? 'border-primary bg-accent text-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+                    )}
+                  >
+                    <span className="text-xs font-medium text-foreground">{t(`packs.${kind}.title`)}</span>
+                    <span className="text-xs text-muted-foreground">{t(`packs.${kind}.hint`)}</span>
+                  </button>
+                );
+              })}
+            </div>
 
-          <div className="space-y-2">
-            <label htmlFor="vy-hr-ops-task-input" className="block text-xs font-medium text-foreground">
-              {t('promptLabel')}
+            <div className="space-y-2">
+              <label htmlFor="vy-hr-ops-task-input" className="block text-xs font-medium text-foreground">
+                {t('promptLabel')}
+              </label>
+              <input
+                id="vy-hr-ops-task-input"
+                type="text"
+                value={taskText}
+                onChange={(e) => setTaskText(e.target.value)}
+                maxLength={600}
+                placeholder={t('promptPlaceholder')}
+                data-testid="vy-hr-ops-task-input"
+                className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            </div>
+
+            <label
+              htmlFor="vy-hr-ops-stage-tasks"
+              className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground"
+            >
+              <Checkbox
+                id="vy-hr-ops-stage-tasks"
+                checked={stageTasks}
+                onCheckedChange={(checked) => setStageTasks(checked === true)}
+                data-testid="vy-hr-ops-stage-tasks"
+              />
+              <span>{t('stageTasksLabel')}</span>
             </label>
-            <input
-              id="vy-hr-ops-task-input"
-              type="text"
-              value={taskText}
-              onChange={(e) => setTaskText(e.target.value)}
-              maxLength={600}
-              placeholder={t('promptPlaceholder')}
-              data-testid="vy-hr-ops-task-input"
-              className="min-h-11 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            />
-          </div>
 
-          <label className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-foreground">
-            <input
-              type="checkbox"
-              checked={stageTasks}
-              onChange={(e) => setStageTasks(e.target.checked)}
-              data-testid="vy-hr-ops-stage-tasks"
-              className="size-4 accent-primary"
-            />
-            <span>{t('stageTasksLabel')}</span>
-          </label>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              disabled={dispatchMutation.isPending}
-              onClick={handleRunSelected}
-              data-testid="vy-hr-ops-run-selected"
-              className={cn('min-h-11 px-3 text-xs', PHONE_TARGET)}
-            >
-              {dispatchMutation.isPending ? t('running') : t('runSelected')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={dispatchMutation.isPending || taskText.trim().length === 0}
-              onClick={handleRunPrompt}
-              data-testid="vy-hr-ops-run-prompt"
-              className={cn('min-h-11 px-3 text-xs', PHONE_TARGET)}
-            >
-              {t('runPrompt')}
-            </Button>
-          </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                disabled={dispatchMutation.isPending}
+                onClick={handleRunSelected}
+                data-testid="vy-hr-ops-run-selected"
+                className={cn('min-h-11 px-3 text-xs', PHONE_TARGET)}
+              >
+                {dispatchMutation.isPending ? t('running') : t('runSelected')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={dispatchMutation.isPending || taskText.trim().length === 0}
+                data-testid="vy-hr-ops-run-prompt"
+                className={cn('min-h-11 px-3 text-xs', PHONE_TARGET)}
+              >
+                {t('runPrompt')}
+              </Button>
+            </div>
+          </form>
 
           {dispatchMutation.isError ? (
             <ErrorText>{errorMessage(dispatchMutation.error)}</ErrorText>
@@ -204,7 +216,7 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
                   <Badge variant="secondary">{t(`aiStates.${lastResult.ai}`)}</Badge>
                   <Badge variant="warning">{t('reviewOnlyBadge')}</Badge>
                 </div>
-                <span className="text-[11px] text-muted-foreground tabular-nums">{lastResult.asOf}</span>
+                <span className="text-xs text-muted-foreground tabular-nums">{lastResult.asOf}</span>
               </div>
 
               <p className="text-xs text-foreground">
@@ -212,7 +224,7 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
               </p>
 
               {lastResult.rationale ? (
-                <p className="text-[11px] text-muted-foreground">{lastResult.rationale}</p>
+                <p className="text-xs text-muted-foreground">{lastResult.rationale}</p>
               ) : null}
 
               {lastResult.pack.kind === 'probation_contract_renewal_pack' &&
@@ -228,7 +240,7 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.draftTasks.length > 0 ? (
                 <div className="space-y-1">
-                  <p className="text-[11px] font-medium text-muted-foreground">{t('draftTasksHeading')}</p>
+                  <p className="text-xs font-medium text-muted-foreground">{t('draftTasksHeading')}</p>
                   <ul className="space-y-1 text-xs text-foreground">
                     {lastResult.draftTasks.map((task) => (
                       <li key={task.key} className="flex flex-wrap items-center justify-between gap-1">
@@ -241,13 +253,13 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
               ) : null}
 
               {lastResult.stagedTaskIds.length > 0 ? (
-                <p className="text-[11px] font-medium text-foreground tabular-nums">
+                <p className="text-xs font-medium text-foreground tabular-nums">
                   {t('stagedTasksNote', { count: lastResult.stagedTaskIds.length })}
                 </p>
               ) : null}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <span className="text-[11px] text-muted-foreground">{t('noSideEffectsNote')}</span>
+                <span className="text-xs text-muted-foreground">{t('noSideEffectsNote')}</span>
                 <Link
                   to={PACK_LINKS[lastResult.kind]}
                   params={{ slug }}
