@@ -160,7 +160,6 @@ export function toThreadSummaryView(row: {
   is_important: boolean;
   has_attachments: boolean;
   has_invoice_candidate: boolean;
-  labels: string[];
   private_draft_author_user_id: string | null;
   ai_summary?: string | null;
   ai_category?: string | null;
@@ -169,7 +168,7 @@ export function toThreadSummaryView(row: {
   ai_updated_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
-}): MailThreadSummaryView {
+}, labels: readonly string[]): MailThreadSummaryView {
   return zMailThreadSummaryView.parse({
     id: row.id,
     mailboxId: row.mailbox_id,
@@ -184,7 +183,7 @@ export function toThreadSummaryView(row: {
     isImportant: row.is_important,
     hasAttachments: row.has_attachments,
     hasInvoiceCandidate: row.has_invoice_candidate,
-    labels: row.labels ?? [],
+    labels: [...labels],
     privateDraftAuthorUserId: row.private_draft_author_user_id,
     aiSummary: row.ai_summary ?? null,
     aiCategory: row.ai_category ?? null,
@@ -194,6 +193,53 @@ export function toThreadSummaryView(row: {
     createdAt: isoOf(row.created_at),
     updatedAt: isoOf(row.updated_at),
   });
+}
+
+/**
+ * The names of the Gmail labels on each thread (#13992). thread.labels holds Gmail's own ids ("INBOX", "Label_12"), so the
+ * names come from the custom folders the thread is in: one per label, renamed with it. A folder still named by its id
+ * has no known label. Other providers have folders, not labels.
+ */
+async function threadLabelNames(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  threads: readonly { id: string; mailbox_id: string }[],
+): Promise<Map<string, string[]>> {
+  const names = new Map<string, string[]>();
+  if (threads.length === 0) return names;
+  const rows = await ctx.trx
+    .selectFrom('ludy_mail.thread_folder as tf')
+    .innerJoin('ludy_mail.folder as f', (join) =>
+      join
+        .onRef('f.org_id', '=', 'tf.org_id')
+        .onRef('f.mailbox_id', '=', 'tf.mailbox_id')
+        .onRef('f.id', '=', 'tf.folder_id'),
+    )
+    .innerJoin('ludy_mail.mailbox_account as mb', (join) =>
+      join.onRef('mb.org_id', '=', 'tf.org_id').onRef('mb.id', '=', 'tf.mailbox_id'),
+    )
+    .select(['tf.thread_id', 'f.name'])
+    .where('tf.org_id', '=', ctx.orgId)
+    .where('tf.mailbox_id', 'in', [...new Set(threads.map((thread) => thread.mailbox_id))])
+    .where('tf.thread_id', 'in', threads.map((thread) => thread.id))
+    .where('mb.provider', '=', 'gmail')
+    .where('f.kind', '=', 'custom')
+    .whereRef('f.name', '<>', 'f.provider_folder_id')
+    .orderBy('f.sort_order', 'asc')
+    .orderBy('f.id', 'asc')
+    .execute();
+  for (const row of rows) {
+    const list = names.get(row.thread_id);
+    if (!list) names.set(row.thread_id, [row.name]);
+    else if (!list.includes(row.name)) list.push(row.name);
+  }
+  return names;
+}
+
+async function threadSummary(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  row: Parameters<typeof toThreadSummaryView>[0],
+): Promise<MailThreadSummaryView> {
+  return toThreadSummaryView(row, (await threadLabelNames(ctx, [row])).get(row.id) ?? []);
 }
 
 const INLINE_PICTURE_TYPES: ReadonlySet<string> = new Set(MAIL_INLINE_PICTURE_TYPES);
@@ -786,7 +832,8 @@ export const mailThreadList = defineQuery({
 
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
-    let items = pageRows.map((row) => toThreadSummaryView(row));
+    const labelNames = await threadLabelNames(ctx, pageRows);
+    let items = pageRows.map((row) => toThreadSummaryView(row, labelNames.get(row.id) ?? []));
     if (input.folder === 'all_mail' && !input.folderId && items.length > 0) {
       const placements = await ctx.trx
         .selectFrom('ludy_mail.thread_folder as tf')
@@ -876,7 +923,7 @@ export const mailThreadGet = defineQuery({
       .execute();
 
     return zMailThreadDetailView.parse({
-      thread: toThreadSummaryView(thread),
+      thread: await threadSummary(ctx, thread),
       messages: messages.map((m) => toMessageView(m, attachmentsByMessage.get(m.id) ?? [])),
       folderIds: folderRows.map((r) => r.folder_id),
     });
@@ -977,7 +1024,7 @@ export const mailThreadMarkRead = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, read: input.read });
-    return toThreadSummaryView(updated);
+    return threadSummary(ctx, updated);
   },
 });
 
@@ -1009,7 +1056,7 @@ export const mailThreadSetFlagged = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, flagged: input.flagged });
-    return toThreadSummaryView(updated);
+    return threadSummary(ctx, updated);
   },
 });
 
@@ -1116,7 +1163,7 @@ export const mailThreadMove = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, targetFolderId: targetFolder.id, targetKind: targetFolder.kind });
-    return toThreadSummaryView(updated);
+    return threadSummary(ctx, updated);
   },
 });
 

@@ -975,6 +975,90 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect((await list(peer.id, { folder: 'all_mail', search: 'nhap rieng' })).items).toEqual([]);
   });
 
+  it('names the Gmail labels of a thread and never shows their ids (#13992)', async () => {
+    const owner = await newUser('owner-labels');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Gmail Labels Org');
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const setProvider = (provider: string) =>
+      withAdmin((c) => c.query('UPDATE ludy_mail.mailbox_account SET provider = $3 WHERE org_id = $1 AND id = $2', [orgId, mailbox.id, provider]));
+    await setProvider('gmail');
+
+    const mail = (key: string, threadKey: string, labels: string[]) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: labels,
+      direction: 'inbound',
+      fromAddress: 'an@minhphat.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Hỏi giá',
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels,
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+    });
+    const sync = (customerLabel: string, messages: ReturnType<typeof mail>[], flagUpdates: Record<string, unknown>[] = []) =>
+      worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: mailbox.id,
+          folders: [
+            { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+            { providerFolderId: 'Label_1', name: customerLabel, kind: 'custom', sortOrder: 100 },
+            { providerFolderId: 'Label_2', name: 'Gấp', kind: 'custom', sortOrder: 101 },
+          ],
+          messages,
+          flagUpdates,
+        },
+        { actor: { type: 'system', component: 'mail.sync' }, orgId },
+      );
+    // Label_9 is not in Gmail's label list, so its name is unknown.
+    await sync('Khách hàng', [
+      mail('a-1', 'labelled', ['INBOX', 'Label_2', 'Label_1', 'Label_9']),
+      mail('b-1', 'plain', ['INBOX']),
+    ]);
+
+    const actor = { actor: asUser(owner.id), orgId };
+    const list = async (input: Record<string, unknown> = {}) => {
+      const result = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id, ...input }, actor);
+      return new Map(result.items.map((item) => [item.providerThreadId, item]));
+    };
+    const first = await list();
+    expect(first.get('labelled')!.labels).toEqual(['Khách hàng', 'Gấp']);
+    expect(first.get('plain')!.labels).toEqual([]);
+    const threadId = first.get('labelled')!.id;
+    const labelsOf = async () =>
+      (await api.query<MailThreadDetailView>('mail.thread.get', { threadId }, actor)).thread.labels;
+    expect(await labelsOf()).toEqual(['Khách hàng', 'Gấp']);
+    const flagged = await api.execute<MailThreadListResult['items'][number]>('mail.thread.set_flagged', { threadId, flagged: true }, actor);
+    expect(flagged.labels).toEqual(['Khách hàng', 'Gấp']);
+
+    // A reply without the labels keeps them, and a label renamed in Gmail shows its new name.
+    await sync('Khách quen', [mail('a-2', 'labelled', ['INBOX'])]);
+    expect(await labelsOf()).toEqual(['Khách quen', 'Gấp']);
+    expect((await list({ folder: 'all_mail' })).get('labelled')!.labels).toEqual(['Khách quen', 'Gấp']);
+
+    // Reading that reply in Gmail keeps them too; taking a label off the first email removes only that one.
+    const update = (id: string, providerFolderIds: string[], removedProviderFolderIds: string[]) =>
+      sync('Khách quen', [], [{ providerMessageId: id, isRead: true, labels: providerFolderIds, providerFolderIds, removedProviderFolderIds }]);
+    await update('a-2', ['INBOX'], []);
+    expect(await labelsOf()).toEqual(['Khách quen', 'Gấp']);
+    await update('a-1', ['INBOX', 'Label_1'], ['Label_2']);
+    expect(await labelsOf()).toEqual(['Khách quen']);
+
+    // Elsewhere a custom folder is a folder, not a label.
+    await setProvider('outlook');
+    expect(await labelsOf()).toEqual([]);
+  });
+
   it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {
     const owner = await newUser('owner-sender');
     const peer = await newUser('peer-sender');

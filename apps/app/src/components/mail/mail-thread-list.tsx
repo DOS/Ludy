@@ -127,6 +127,8 @@ function ThreadRowSummary({
 }) {
   const isUnread = thread.unreadCount > 0;
   const senderText = formatParticipantLabel(thread.participants);
+  // A Gmail label is a folder too: a mailbox search already shows it as one (#13992).
+  const shownFolders = new Set(folderNames ? thread.folderIds?.map((folderId) => folderNames[folderId]) : []);
 
   return (
     <>
@@ -191,11 +193,13 @@ function ThreadRowSummary({
             Ưu tiên cao
           </Badge>
         )}
-        {thread.labels.map((label) => (
-          <Badge key={label} variant="outline">
-            {label}
-          </Badge>
-        ))}
+        {thread.labels
+          .filter((label) => !shownFolders.has(label))
+          .map((label) => (
+            <Badge key={label} variant="outline" className="max-w-full">
+              <span className="truncate">{label}</span>
+            </Badge>
+          ))}
         {thread.hasAttachments && (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground" aria-label="Có tệp đính kèm">
             <MailPaperclipIcon className="size-3.5" />

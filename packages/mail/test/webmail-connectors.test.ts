@@ -311,6 +311,7 @@ describe('@ludy/mail webmail connectors', () => {
                     { message: { id: 'label-draft-minimal' }, labelIds: ['STARRED'] },
                     { message: { id: 'label-inbox-existing' }, labelIds: ['STARRED'] },
                   ],
+                  labelsRemoved: [{ message: { id: 'label-inbox-existing' }, labelIds: ['UNREAD', 'Label_1'] }],
                 },
               ],
             }),
@@ -364,6 +365,8 @@ describe('@ludy/mail webmail connectors', () => {
     expect(seenUrls.some((u) => u.includes('/label-draft-inline?'))).toBe(false);
     expect(hist.upserts.map((m) => m.providerMessageId)).toEqual(['hist-inbox-2']);
     expect(hist.flagUpdates.map((f) => f.providerMessageId)).toEqual(['label-inbox-existing']);
+    // The labels taken off are named, without states such as UNREAD (#13992).
+    expect(hist.flagUpdates[0]!.removedProviderFolderIds).toEqual(['Label_1']);
 
     // 3) PendingIds drain skips DRAFT-labeled messages cleanly.
     const pendingCursor = JSON.stringify({ mode: 'history', historyId: '200', pendingIds: ['pending-draft', 'pending-real'], targetHistoryId: '201' });

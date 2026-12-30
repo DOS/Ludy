@@ -692,6 +692,7 @@ export const zMailSyncFlagUpdateItem = z.strictObject({
   isFlagged: z.boolean().optional(),
   labels: z.array(z.string().max(128)).max(50).optional(),
   providerFolderIds: z.array(z.string().min(1).max(256)).max(20).optional(),
+  removedProviderFolderIds: z.array(z.string().min(1).max(256)).max(50).optional(),
 });
 
 export const zMailSyncApplyInput = z.strictObject({
