@@ -196,7 +196,7 @@ suite('Wave 42-2 esign_post_seal_handoff_task template (#14045)', () => {
     expect(flow.templateKey).toBe('esign_post_seal_handoff_task');
     expect(flow.triggerEvent).toBe('sign.envelope.completed');
     expect(flow.maxRisk).toBe('R1');
-    expect(flow.hasAiStep).toBe(false);
+    expect(flow.steps.some((s) => s.kind === 'ai')).toBe(false);
 
     const dispatchEnvelope = (envelopeId: string, sourceKind: string) =>
       worker.execute<FlowDispatchResult>(
