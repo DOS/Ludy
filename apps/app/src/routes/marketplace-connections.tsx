@@ -7,7 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
-import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo } from '@ludy/kernel-contract';
+import type { LegalEntity, MarketplaceAdapterInfo, MarketplaceConnection, MarketplacePlatformInfo, PosConnectionSummary, PosPlatformKey, PosReconciliationPreview } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
@@ -495,10 +495,18 @@ export function MarketplaceConnectionsCard({
   role,
   orgSlug,
   layout = 'drawer',
+  posConnections,
+  posPreviews,
+  onPosTest,
+  onPosSyncPreview,
 }: {
   role: Role;
   orgSlug: string;
   layout?: 'drawer' | 'inline';
+  posConnections?: readonly PosConnectionSummary[] | undefined;
+  posPreviews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
+  onPosTest?: ((connectionId: string) => void) | undefined;
+  onPosSyncPreview?: ((connectionId: string) => void) | undefined;
 }) {
   const t = useTranslations('marketplaceConnections');
   const tDrawer = useTranslations('integrationsHub.drawer');
@@ -641,7 +649,293 @@ export function MarketplaceConnectionsCard({
         testId="marketplace-config-drawer"
       >
         {body}
+        <PosConnectionsSection
+          role={role}
+          nested
+          connections={posConnections}
+          previews={posPreviews}
+          onTest={onPosTest}
+          onSyncPreview={onPosSyncPreview}
+        />
       </IntegrationConfigDrawer>
     </>
+  );
+}
+
+const POS_PINNED_HOSTS: Readonly<Record<PosPlatformKey, string>> = {
+  kiotviet: 'public.kiotapi.com',
+  sapo: '*.mysapo.net',
+  haravan: 'apis.haravan.com',
+};
+
+const POS_PLATFORMS_ORDER: readonly PosPlatformKey[] = ['kiotviet', 'sapo', 'haravan'];
+
+function PosPlatformDetailsBody({
+  platform,
+  connections,
+  preview,
+  canManage,
+  onTest,
+  onSyncPreview,
+}: {
+  platform: PosPlatformKey;
+  connections: readonly PosConnectionSummary[];
+  preview?: PosReconciliationPreview | undefined;
+  canManage: boolean;
+  onTest?: ((connectionId: string) => void) | undefined;
+  onSyncPreview?: ((connectionId: string) => void) | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const f = useFormat();
+  const platformName = t(`platforms.${platform}.name` as never);
+  return (
+    <div className="min-w-0 space-y-3 overflow-x-hidden">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge variant="outline">{t('readOnlyBadge')}</Badge>
+        <Badge variant="secondary">{t('noAutoPostBadge')}</Badge>
+      </div>
+      <p className="text-xs leading-relaxed text-muted-foreground break-words">
+        {t('hostLabel')}: <code className="rounded bg-muted px-1.5 py-0.5 text-xs">{POS_PINNED_HOSTS[platform]}</code>
+      </p>
+      <p className="text-xs leading-relaxed text-muted-foreground break-words">
+        {t('readOnlyGuardrail', { platform: platformName })}
+      </p>
+      {connections.length === 0 ? (
+        <p className="text-xs text-subtle-foreground break-words">
+          {t('noConnectionYet', { platform: platformName })}
+        </p>
+      ) : (
+        <ul className="divide-y rounded-md border px-3">
+          {connections.map((conn) => {
+            const healthy = conn.status === 'active' && (conn.lastTestState === null || conn.lastTestState === 'works');
+            return (
+              <li key={conn.id} className="space-y-1.5 py-3" data-testid={`pos-connection-${conn.id}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-medium break-words">{conn.displayName}</span>
+                  <Badge variant={healthy ? 'success' : 'warning'}>
+                    {healthy ? t('statusConnected', { count: '1' }) : t('statusAttention')}
+                  </Badge>
+                </div>
+                <p className="text-xs text-muted-foreground break-words">
+                  {t('accountLabel', { account: conn.externalAccountId })}
+                </p>
+                {conn.lastTestState && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {t(`testStates.${conn.lastTestState}` as never)}
+                    {conn.lastTestedAt ? ` · ${t('lastTested', { when: f.dateTime(conn.lastTestedAt) })}` : ''}
+                  </p>
+                )}
+                {conn.lastSyncedAt && (
+                  <p className="text-xs text-muted-foreground break-words">
+                    {t('lastSynced', { when: f.dateTime(conn.lastSyncedAt) })}
+                    {conn.lastOrderCount !== null ? ` · ${t('lastOrders', { count: String(conn.lastOrderCount) })}` : ''}
+                  </p>
+                )}
+                {canManage && conn.status === 'active' && (onTest || onSyncPreview) && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {onTest && (
+                      <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onTest(conn.id)}>
+                        {t('testAction')}
+                      </Button>
+                    )}
+                    {onSyncPreview && (
+                      <Button type="button" size="sm" variant="outline" className="min-h-11" onClick={() => onSyncPreview(conn.id)}>
+                        {t('syncPreviewAction')}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {preview && (
+        <div
+          className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs"
+          data-testid={`pos-preview-${platform}`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-foreground">{t('previewTitle', { period: preview.periodYm })}</span>
+            <Badge variant="outline">{t('previewDraftBadge')}</Badge>
+          </div>
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewGross')}</dt>
+              <dd className="font-medium tabular-nums">{preview.grossRevenue} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewDiscounts')}</dt>
+              <dd className="font-medium tabular-nums">{preview.returnsAndDiscounts} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewNetRevenue')}</dt>
+              <dd className="font-medium tabular-nums">{preview.netRevenue} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewFees')}</dt>
+              <dd className="font-medium tabular-nums">{preview.platformFees} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewShipping')}</dt>
+              <dd className="font-medium tabular-nums">{preview.shippingFees} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewNetPayout')}</dt>
+              <dd className="font-medium tabular-nums">{preview.netPayout} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewCod')}</dt>
+              <dd className="font-medium tabular-nums">{preview.totalCodAmount} {preview.currencyCode}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt className="text-muted-foreground">{t('previewVariance')}</dt>
+              <dd className="font-medium tabular-nums">{preview.reconciledVariance} {preview.currencyCode}</dd>
+            </div>
+          </dl>
+          <p className="text-muted-foreground">{t('previewDraftLines', { count: String(preview.draftLines.length) })}</p>
+          {preview.truncated && <p className="font-medium text-warning">{t('previewTruncated')}</p>}
+          {preview.doubleTaxWarning && <p className="font-medium text-warning">{t('previewDoubleTaxWarning')}</p>}
+          {preview.requiresAccountantSignOff && <p className="text-muted-foreground">{t('previewSignOffRequired')}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Compact read-only POS connector summary cards for KiotViet, Sapo, and Haravan (Wave 39-5, Refs #13903).
+ * Uses #13840's IntegrationSummaryCard and IntegrationConfigDrawer when standalone, or clean expandable
+ * panels when nested inside MarketplaceConnectionsCard's drawer so mobile focus never traps nested modals.
+ */
+export function PosConnectionsSection({
+  role,
+  nested = false,
+  connections = [],
+  previews,
+  onTest,
+  onSyncPreview,
+}: {
+  role: Role;
+  nested?: boolean;
+  connections?: readonly PosConnectionSummary[] | undefined;
+  previews?: Partial<Record<PosPlatformKey, PosReconciliationPreview>> | undefined;
+  onTest?: ((connectionId: string) => void) | undefined;
+  onSyncPreview?: ((connectionId: string) => void) | undefined;
+}) {
+  const t = useTranslations('marketplaceConnections.pos');
+  const tDrawer = useTranslations('integrationsHub.drawer');
+  const headingId = useId();
+  const [activePlatform, setActivePlatform] = useState<PosPlatformKey | null>(null);
+  const canManage = role === 'owner' || role === 'admin';
+
+  const statusForPlatform = (platform: PosPlatformKey) => {
+    const items = connections.filter((c) => c.platform === platform && c.status !== 'revoked');
+    const attention = items.filter((c) => c.status !== 'active' || (c.lastTestState !== null && c.lastTestState !== 'works')).length;
+    if (attention > 0) return { label: t('statusAttention'), variant: 'warning' as const, items };
+    if (items.length > 0) return { label: t('statusConnected', { count: String(items.length) }), variant: 'success' as const, items };
+    return { label: t('statusDisconnected'), variant: 'secondary' as const, items };
+  };
+
+  return (
+    <section
+      aria-labelledby={headingId}
+      className={nested ? 'mt-4 min-w-0 space-y-3 border-t pt-4' : 'min-w-0 space-y-3'}
+      data-testid="pos-connections-section"
+    >
+      <div className="space-y-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <h4 id={headingId} className="text-sm font-semibold text-foreground break-words">
+            {t('sectionTitle')}
+          </h4>
+          <Badge variant="outline">{t('readOnlyBadge')}</Badge>
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground break-words">{t('sectionIntro')}</p>
+      </div>
+
+      <div className="grid min-w-0 gap-3">
+        {POS_PLATFORMS_ORDER.map((platform) => {
+          const { label, variant, items } = statusForPlatform(platform);
+          const name = t(`platforms.${platform}.name` as never);
+          const desc = t(`platforms.${platform}.description` as never);
+          if (nested) {
+            const expanded = activePlatform === platform;
+            return (
+              <Card key={platform} padding="sm" className="min-w-0 space-y-2" data-testid={`pos-summary-card-${platform}`}>
+                <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-foreground break-words">{name}</span>
+                      <Badge variant={variant}>{label}</Badge>
+                    </div>
+                    <p className="text-xs text-muted-foreground break-words">{desc}</p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="min-h-11 shrink-0"
+                    aria-expanded={expanded}
+                    data-testid={`pos-toggle-${platform}`}
+                    onClick={() => setActivePlatform(expanded ? null : platform)}
+                  >
+                    {canManage ? t('configure') : t('viewDetails')}
+                  </Button>
+                </div>
+                {expanded && (
+                  <div className="border-t pt-3">
+                    <PosPlatformDetailsBody
+                      platform={platform}
+                      connections={items}
+                      preview={previews?.[platform]}
+                      canManage={canManage}
+                      onTest={onTest}
+                      onSyncPreview={onSyncPreview}
+                    />
+                  </div>
+                )}
+              </Card>
+            );
+          }
+          return (
+            <IntegrationSummaryCard
+              key={platform}
+              testId={`pos-summary-card-${platform}`}
+              triggerTestId={`pos-open-drawer-${platform}`}
+              title={name}
+              description={desc}
+              statusLabel={label}
+              statusVariant={variant}
+              meta={<span>{POS_PINNED_HOSTS[platform]}</span>}
+              actionLabel={canManage ? t('configure') : t('viewDetails')}
+              onOpen={() => setActivePlatform(platform)}
+            />
+          );
+        })}
+      </div>
+
+      {!nested && activePlatform && (
+        <IntegrationConfigDrawer
+          open={activePlatform !== null}
+          onClose={() => setActivePlatform(null)}
+          title={t(`platforms.${activePlatform}.name` as never)}
+          description={t(`platforms.${activePlatform}.description` as never)}
+          statusLabel={statusForPlatform(activePlatform).label}
+          statusVariant={statusForPlatform(activePlatform).variant}
+          closeLabel={tDrawer('closeLabel')}
+          size="lg"
+          testId={`pos-config-drawer-${activePlatform}`}
+        >
+          <PosPlatformDetailsBody
+            platform={activePlatform}
+            connections={statusForPlatform(activePlatform).items}
+            preview={previews?.[activePlatform]}
+            canManage={canManage}
+            onTest={onTest}
+            onSyncPreview={onSyncPreview}
+          />
+        </IntegrationConfigDrawer>
+      )}
+    </section>
   );
 }

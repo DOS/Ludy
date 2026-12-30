@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// SSR rendering and guardrail tests for POS connector summary cards & IntegrationConfigDrawer
+// on marketplace-connections.tsx (Wave 39-5, Refs #13903).
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { IntlProvider } from 'use-intl';
+import { describe, expect, it, vi } from 'vitest';
+import type { PosConnectionSummary, PosReconciliationPreview } from '@ludy/kernel-contract';
+import { catalog } from '../src/i18n/runtime.ts';
+
+const client = vi.hoisted(() => ({ current: null as unknown as import('@tanstack/react-query').QueryClient }));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  client.current = new QC();
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') return () => ({ queryKey: path, queryFn: () => Promise.reject(new Error('not fetched')) });
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return { orpc: node([]), queryClient: client.current, errorMessage: (e: unknown) => String(e) };
+});
+
+const { PosConnectionsSection } = await import('../src/routes/marketplace-connections.tsx');
+
+const sampleConnections: PosConnectionSummary[] = [
+  {
+    id: '00000000-0000-4000-8000-000000000001',
+    provider: 'pos_kiotviet',
+    platform: 'kiotviet',
+    displayName: 'KiotViet (my-shop)',
+    externalAccountId: 'kiotviet:my-shop',
+    status: 'active',
+    lastTestState: 'works',
+    lastTestedAt: '2026-12-30T00:00:00.000Z',
+    lastSyncedAt: '2026-12-30T00:05:00.000Z',
+    lastOrderCount: 12,
+    readOnly: true,
+    autoPosted: false,
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000002',
+    provider: 'pos_sapo',
+    platform: 'sapo',
+    displayName: 'Sapo (demo.mysapo.net)',
+    externalAccountId: 'sapo:demo.mysapo.net',
+    status: 'active',
+    lastTestState: 'wrong_credentials',
+    lastTestedAt: '2026-12-30T00:00:00.000Z',
+    lastSyncedAt: null,
+    lastOrderCount: null,
+    readOnly: true,
+    autoPosted: false,
+  },
+];
+
+const samplePreview: PosReconciliationPreview = {
+  orgId: '11111111-1111-4111-8111-111111111111',
+  platform: 'kiotviet',
+  provider: 'pos_kiotviet',
+  periodYm: '2026-12',
+  sourceDocumentId: 'doc-1',
+  status: 'draft_proposal',
+  readOnly: true,
+  autoPosted: false,
+  inventoryMutated: false,
+  posWritesPerformed: 0,
+  requiresHumanApproval: true,
+  currencyCode: 'VND',
+  orderCount: 12,
+  skippedOrderCount: 1,
+  truncated: false,
+  grossRevenue: '5000000',
+  returnsAndDiscounts: '200000',
+  netRevenue: '4800000',
+  platformFees: '100000',
+  shippingFees: '50000',
+  netPayout: '4650000',
+  totalCodAmount: '1000000',
+  reconciledVariance: '0',
+  falseShortfallSuppressed: false,
+  doubleTaxWarning: true,
+  requiresAccountantSignOff: true,
+  draftLines: [
+    { account: '131', debit: '4650000', credit: '0', memo: 'Draft receivable' },
+    { account: '6421', debit: '150000', credit: '0', memo: 'Fees' },
+    { account: '5111', debit: '0', credit: '4800000', memo: 'Revenue' },
+  ],
+  warnings: [],
+};
+
+function renderPos(locale: 'vi' | 'en', role: 'owner' | 'viewer', nested = false) {
+  return renderToStaticMarkup(
+    <QueryClientProvider client={client.current}>
+      <IntlProvider locale={locale} messages={catalog(locale)}>
+        <PosConnectionsSection
+          role={role}
+          nested={nested}
+          connections={sampleConnections}
+          previews={{ kiotviet: samplePreview }}
+        />
+      </IntlProvider>
+    </QueryClientProvider>,
+  );
+}
+
+describe('PosConnectionsSection UI', () => {
+  it('renders KiotViet, Sapo, and Haravan summary cards with pinned hosts and 44px tap targets in VI and EN', () => {
+    const viHtml = renderPos('vi', 'owner');
+    expect(viHtml).toContain('pos-summary-card-kiotviet');
+    expect(viHtml).toContain('pos-summary-card-sapo');
+    expect(viHtml).toContain('pos-summary-card-haravan');
+    expect(viHtml).toContain('public.kiotapi.com');
+    expect(viHtml).toContain('*.mysapo.net');
+    expect(viHtml).toContain('apis.haravan.com');
+    expect(viHtml).toContain('min-h-11');
+    expect(viHtml).toContain('Cần kiểm tra');
+    expect(viHtml).toContain('Đã kết nối (1)');
+    expect(viHtml).toContain('Chưa kết nối');
+    expect(viHtml).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
+
+    const enHtml = renderPos('en', 'viewer');
+    expect(enHtml).toContain('Read-only');
+    expect(enHtml).toContain('View details');
+    expect(enHtml).toContain('Needs attention');
+    expect(enHtml).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
+  });
+
+  it('renders nested expandable cards cleanly with 44px toggle buttons and zero overflow classes', () => {
+    const nestedHtml = renderPos('vi', 'owner', true);
+    expect(nestedHtml).toContain('pos-toggle-kiotviet');
+    expect(nestedHtml).toContain('pos-toggle-sapo');
+    expect(nestedHtml).toContain('pos-toggle-haravan');
+    expect(nestedHtml).toContain('aria-expanded="false"');
+    expect(nestedHtml).toContain('min-w-0');
+    expect(nestedHtml).toContain('min-h-11');
+  });
+
+  it('keeps IntegrationConfigDrawer wiring and contains zero forbidden UI strings or em dashes', () => {
+    const src = readFileSync(resolve(import.meta.dirname, '../src/routes/marketplace-connections.tsx'), 'utf8');
+    expect(src).toContain('IntegrationConfigDrawer');
+    expect(src).toContain('IntegrationSummaryCard');
+    expect(src).not.toMatch(/Hỏi\s+Ly|Ask\s+Ly|\u2014/i);
+  });
+});
