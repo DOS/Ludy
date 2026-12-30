@@ -109,6 +109,7 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
   let erasedItemId = '';
   let completedItemId = '';
   let futureItemId = '';
+  let tooOldItemId = '';
   let entityBItemId = '';
   let otherOrgItemId = '';
   let journeyFlow: FlowView;
@@ -433,6 +434,17 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
         dueOn: todayIso,
         createdBy: owner,
       });
+      tooOldItemId = await seedJourneyItem(c, {
+        orgId,
+        legalEntityId: entityA,
+        employeeId: onboardEmpId,
+        journeyKind: 'onboarding',
+        milestone: 'day_90',
+        ownerRole: 'manager',
+        title: 'Past 90-day retention cap',
+        dueOn: plusDays(-95),
+        createdBy: owner,
+      });
       entityBItemId = await seedJourneyItem(c, {
         orgId,
         legalEntityId: entityB,
@@ -479,7 +491,7 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
           `SELECT * FROM ludy_hr.flow_overdue_journey_candidates_snapshot($1::date)`,
           [todayIso],
         ),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/permission denied|42501/i);
     } finally {
       appClient.release();
     }
@@ -502,7 +514,7 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
         { asOfDate: todayIso },
         { actor: asUser(owner), orgId },
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow(/FORBIDDEN|403/i);
   });
 
   it('returns strictly non-PII overdue candidates and fails closed on sensitive, erased, undisclosed exit, entity, and org', async () => {
@@ -525,6 +537,7 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
     expect(ids).not.toContain(erasedItemId);
     expect(ids).not.toContain(completedItemId);
     expect(ids).not.toContain(futureItemId);
+    expect(ids).not.toContain(tooOldItemId);
     expect(ids).not.toContain(entityBItemId);
     expect(ids).not.toContain(otherOrgItemId);
 
@@ -547,7 +560,7 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
 
   it('installs hr_journey_overdue_followup, sweeps once per bucket, creates content-free task & link-only notice, and never auto-terminates', async () => {
     const templates = await app.query<FlowTemplateView[]>(
-      'kernel.flow.templates_list',
+      'kernel.flow.templates.list',
       {},
       { actor: asUser(owner), orgId },
     );
@@ -640,6 +653,45 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
     expect(progRows).toHaveLength(1);
     expect(progRows[0]!.bucket).toBe('d7');
 
+    // Verify stale bucket and stale dueOn payloads are blocked before executing actions.
+    const staleBucketRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: journeyFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'hr.journey.overdue',
+        rawPayload: {
+          journeyItemId: overdueD7ItemId,
+          legalEntityId: entityA,
+          dueOn: plusDays(-8),
+          bucket: 'd1',
+        },
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(staleBucketRes.status).toBe('blocked');
+    expect(staleBucketRes.reasonCode).toBe('RECORD_UNREADABLE');
+
+    const staleDueRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: journeyFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'hr.journey.overdue',
+        rawPayload: {
+          journeyItemId: overdueD7ItemId,
+          legalEntityId: entityA,
+          dueOn: plusDays(-2),
+          bucket: 'd7',
+        },
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(staleDueRes.status).toBe('blocked');
+    expect(staleDueRes.reasonCode).toBe('RECORD_UNREADABLE');
+
     // Verify tasks and link-only notifications contain ZERO PII/title/description/UUIDs,
     // and onboarding employee was NEVER auto-terminated.
     await admin(async (c) => {
@@ -676,9 +728,11 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
 
   it('blocks custom AI steps on hr.journey.overdue with CONFIDENTIAL_AI_BLOCKED and zero LLM calls', async () => {
     let aiCalls = 0;
-    const forbidAiRunner = async () => {
-      aiCalls += 1;
-      throw new Error('AI runner must never be invoked for hr.journey.overdue');
+    const forbidAiRunner = {
+      executeStep: async () => {
+        aiCalls += 1;
+        throw new Error('AI runner must never be invoked for hr.journey.overdue');
+      },
     };
 
     const aiFlow = await app.execute<FlowView>(
@@ -750,5 +804,56 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
 
     const resumed = await runAutomationFlowJob({ runtime: worker }, aiRes.dispatchJob!);
     expect(resumed.status).toBe('succeeded');
+
+    // Sync direct path (deferAiSteps: false) also blocks AI and never invokes LLM.
+    const syncRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: aiFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'hr.journey.overdue',
+        rawPayload,
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(syncRes.status).toBe('succeeded');
+    expect(aiCalls).toBe(0);
+
+    // Custom flow interpolating trigger fields into org-visible task is refused.
+    const leakFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'HR Journey Leak Guard Test',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.journey.overdue',
+        legalEntityId: entityA,
+        steps: [
+          {
+            id: 'leak_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: {
+              title: 'Overdue {{trigger.journey.bucket}}',
+            },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await app.execute('kernel.flow.enable', { flowId: leakFlow.id }, { actor: asUser(owner), orgId });
+    const leakRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: leakFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'hr.journey.overdue',
+        rawPayload,
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(leakRes.status).toBe('failed');
+    expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
   });
 });

@@ -3201,6 +3201,7 @@ async function hydrateTriggerSnapshot(
     readonly currentIdempotencyKey?: string;
     readonly taxDeadlineCandidate?: FlowTaxDeadlineCandidateShape | null | 'module_disabled';
     readonly payableOverdueCandidate?: FlowOverduePayableCandidateShape | null | 'module_disabled';
+    readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
   const values: Record<string, unknown> = {};
@@ -4714,7 +4715,18 @@ async function hydrateTriggerSnapshot(
       }
       const journeyItemId = ref.ids.journeyItemId ?? ref.recordId;
       if (!journeyItemId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
-      const asOfDate = vietnamDateIso(new Date());
+      const cfg = flowRunContext?.triggerConfig;
+      const minDaysOverdue =
+        typeof cfg?.minDaysOverdue === 'number' &&
+        Number.isFinite(cfg.minDaysOverdue) &&
+        cfg.minDaysOverdue >= 1
+          ? Math.min(Math.floor(cfg.minDaysOverdue), 365)
+          : 1;
+      const journeyKindFilter =
+        cfg?.journeyKind === 'onboarding' || cfg?.journeyKind === 'exit'
+          ? cfg.journeyKind
+          : null;
+      const asOfDate = vietnamDateIso(now);
       const { rows } = await sql<HrJourneySnapshotRow>`
         SELECT
           journey_item_id,
@@ -4727,8 +4739,8 @@ async function hydrateTriggerSnapshot(
         FROM ludy_hr.flow_overdue_journey_candidates_snapshot(
           ${asOfDate}::date,
           ${flowLegalEntityId}::uuid,
-          1::integer,
-          NULL::text,
+          ${minDaysOverdue}::integer,
+          ${journeyKindFilter}::text,
           1::integer,
           ${journeyItemId}::uuid,
           NULL::text[],
@@ -4746,13 +4758,17 @@ async function hydrateTriggerSnapshot(
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
       const daysOverdue = Math.max(1, Number(row.days_overdue));
+      const bucket = journeyDaysOverdueBucketOf(daysOverdue);
+      if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
       values['journey.journeyItemId'] = row.journey_item_id;
       values['journey.legalEntityId'] = row.legal_entity_id;
       values['journey.journeyKind'] = row.journey_kind;
       values['journey.milestone'] = row.milestone;
       values['journey.ownerRole'] = row.owner_role;
       values['journey.daysOverdue'] = daysOverdue;
-      values['journey.bucket'] = journeyDaysOverdueBucketOf(daysOverdue);
+      values['journey.bucket'] = bucket;
       return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
     }
 
@@ -6195,6 +6211,7 @@ export const flowDispatch = defineCommand({
       {
         flowId: flow.id,
         currentIdempotencyKey: idempotencyKey,
+        triggerConfig: asRecord(flow.trigger_config),
         ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
         ...(payableOverdueCandidate !== undefined ? { payableOverdueCandidate } : {}),
       },
@@ -7820,6 +7837,7 @@ async function loadDryRunSamples(
           : null;
       const todayIso = vietnamDateIso(new Date());
       const maxDueIso = addCalendarDays(todayIso, -minDaysOverdue);
+      const minDueIso = addCalendarDays(todayIso, -89);
       let q = ctx.trx
         .selectFrom('ludy_hr.employee_journey_item as j')
         .innerJoin('ludy_hr.payroll_employee as e', (join) =>
@@ -7841,6 +7859,7 @@ async function loadDryRunSamples(
         .where('j.status', '=', 'pending')
         .where('j.due_on', 'is not', null)
         .where('j.due_on', '<=', maxDueIso)
+        .where('j.due_on', '>=', minDueIso)
         .where('j.is_sensitive', '=', false)
         .where('e.erased_at', 'is', null)
         .where((eb) =>
@@ -9688,6 +9707,7 @@ export const flowAiPreflight = defineCommand({
       {
         flowId: run.flow_id,
         currentIdempotencyKey: run.idempotency_key,
+        triggerConfig: asRecord(flow.trigger_config),
         ...(taxDeadlineCandidate !== undefined ? { taxDeadlineCandidate } : {}),
         ...(payableOverdueCandidate !== undefined ? { payableOverdueCandidate } : {}),
       },
@@ -11190,7 +11210,7 @@ export const flowScheduleCandidates = defineCommand({
           }
         }
         const excludeSet = new Set(excludeRunKeys);
-        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const pageSize = 100;
         const maxPages = 20;
         let afterDueOn: string | null = null;
         let afterItemId: string | null = null;

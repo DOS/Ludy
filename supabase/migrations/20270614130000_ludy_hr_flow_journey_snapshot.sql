@@ -86,6 +86,7 @@ BEGIN
       AND j.due_on IS NOT NULL
       AND j.due_on < p_as_of_date
       AND (p_as_of_date - j.due_on)::integer >= v_min_days
+      AND (p_as_of_date - j.due_on)::integer <= 89
       AND j.is_sensitive = false
       AND e.erased_at IS NULL
       AND (j.journey_kind <> 'exit' OR e.ended_on IS NOT NULL)
