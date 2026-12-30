@@ -136,6 +136,8 @@ export function resolveActiveOrgSubdomain(
   if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username !== '' || url.password !== '') {
     return null;
   }
+  // Registered app origins (for example https://app.ludy.vn, https://beta-app.ludy.vn) are never customer org subdomains (#13922).
+  if (aliasMap.has(url.origin)) return null;
   return parseOrgSubdomainHost(url.host, bases);
 }
 

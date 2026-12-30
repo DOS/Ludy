@@ -73,11 +73,13 @@ export function resolveApiBase(
   aliasMap: ReadonlyMap<string, string> = aliases,
 ): string {
   if (pageOrigin !== undefined) {
+    // Explicit app-to-API aliases (for example app.ludy.so, beta-app.ludy.vn) always take precedence so a live app
+    // origin can never be mistaken for a customer org subdomain (#13922).
+    const mapped = aliasMap.get(pageOrigin);
+    if (mapped !== undefined) return mapped;
     // Public org subdomains (<orgSlug>.<base>, #13922) proxy allowlisted public API routes (and /api/config)
     // through the edge Worker same-origin so no wildcard CORS is needed on api.<domain>.
     if (resolveActiveOrgSubdomain(pageOrigin) !== null) return '';
-    const mapped = aliasMap.get(pageOrigin);
-    if (mapped !== undefined) return mapped;
   }
   return defaultBase;
 }

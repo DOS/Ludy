@@ -112,6 +112,7 @@ describe('public-portal-url config parsers (#13922)', () => {
       base: 'ludy.so',
     });
     expect(resolveActiveOrgSubdomain('https://app.ludy.vn', 'ludy.vn', map)).toBeNull();
+    expect(resolveActiveOrgSubdomain('https://beta-app.ludy.vn', 'ludy.vn', parsePublicSubdomainMap('https://beta-app.ludy.vn=ludy.vn'))).toBeNull();
     expect(resolveActiveOrgSubdomain('https://billing.ludy.so', 'ludy.vn', map)).toBeNull();
     expect(resolveActiveOrgSubdomain('https://a.b.ludy.vn', 'ludy.vn', map)).toBeNull();
     expect(resolveActiveOrgSubdomain('https://acme-vn.ludy.vn:8443', 'ludy.vn', map)).toBeNull();
@@ -271,6 +272,25 @@ describe('share-link helpers and api-base with VITE_PUBLIC_SUBDOMAIN_* (#13922)'
     // Unmapped origin falls back to VITE_PUBLIC_SUBDOMAIN_BASE (ludy.vn).
     expect(bookingLinkOf('https://app.ludy.vn', 'acme-vn', 'tu-van')).toBe('https://acme-vn.ludy.vn/book/tu-van');
     expect(help.publicHelpCenterUrl('https://app.ludy.vn', 'acme-vn')).toBe('https://acme-vn.ludy.vn/help');
+  });
+
+  it('never treats beta-app.ludy.vn as a customer org subdomain when listed in VITE_PUBLIC_SUBDOMAIN_MAP or VITE_API_URL_ALIASES', async () => {
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_BASE', 'ludy.vn');
+    vi.stubEnv('VITE_PUBLIC_SUBDOMAIN_MAP', 'https://beta-app.ludy.vn=ludy.vn');
+    vi.stubEnv('VITE_API_URL', 'https://beta-api.ludy.vn');
+    vi.stubEnv('VITE_API_URL_ALIASES', 'https://beta-app.ludy.vn=https://beta-api.ludy.vn');
+    vi.stubGlobal('window', { location: { origin: 'https://beta-app.ludy.vn' } });
+    vi.resetModules();
+
+    const [{ resolveApiBase }, { createPublicSubdomainRewrite: createRewrite, resolveActiveOrgSubdomain: resolveActive }] = await Promise.all([
+      import('../src/lib/api-base.ts'),
+      import('../src/lib/public-portal-url.ts'),
+    ]);
+
+    expect(resolveActive('https://beta-app.ludy.vn')).toBeNull();
+    expect(resolveApiBase('https://beta-app.ludy.vn')).toBe('https://beta-api.ludy.vn');
+    expect(createRewrite().input({ url: new URL('https://beta-app.ludy.vn/roadmap/product') })).toBeUndefined();
+    expect(resolveApiBase('https://acme-vn.ludy.vn')).toBe('');
   });
 
   it('respects explicit empty origin even when window is defined and VITE_PUBLIC_SUBDOMAIN_MAP is set', async () => {

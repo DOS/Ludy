@@ -564,6 +564,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
 
     setStarting(true);
     setStartError(null);
+    let redirecting = false;
     try {
       const started = await publicHubSignApi.start({
         orgSlug,
@@ -581,6 +582,8 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
       const ceremonyAppOrigin = resolveAppOriginForOrgSubdomain();
       if (ceremonyAppOrigin && typeof window !== 'undefined') {
         // Signing ceremonies stay on APP_URL because /api/sign/{view,pdf,submit} are not exposed on org subdomains (#13922).
+        // Keep starting=true while navigation completes so a second click cannot call start() again.
+        redirecting = true;
         window.location.replace(buildSigningUrl(started.signingToken, ceremonyAppOrigin));
         return;
       }
@@ -612,7 +615,7 @@ export function SignPublicHubPage({ orgSlug: propOrgSlug }: { orgSlug?: string |
       }
       setStartError(publicErrorMessage(error, t('unavailableTitle')));
     } finally {
-      if (itemSessionRef.current === session) {
+      if (!redirecting && itemSessionRef.current === session) {
         setStarting(false);
       }
     }
