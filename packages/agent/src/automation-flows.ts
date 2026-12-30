@@ -5,6 +5,7 @@
 // when AI is off, kill-switched, budget-exhausted, or an output fails guards, pure deterministic fallbacks run.
 import { randomBytes } from 'node:crypto';
 import { generateText, NoObjectGeneratedError, Output } from 'ai';
+import { Decimal } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import { chatModel, type AiConfig } from './index.ts';
 import {
@@ -25,9 +26,14 @@ import { EMPTY_TOOLSET_HASH, hashPrompt, metered, type AiUsage } from './meter.t
 import type { BudgetAlertFacts, BudgetAlertSentenceResult } from './budget-alert.ts';
 import {
   buildDeterministicRenewalBrief,
+  buildSignInstallmentReminderDraftDeterministic,
+  checkSignInstallmentReminderDraftOutput,
   checkSignRenewalBriefOutput,
+  signInstallmentReminderDraftInstructions,
+  signInstallmentReminderDraftPrompt,
   signRenewalBriefInstructions,
   signRenewalBriefPrompt,
+  type SignInstallmentReminderDraftRequest,
   type SignRenewalBriefRequest,
 } from './sign-ai.ts';
 
@@ -57,7 +63,13 @@ const DONE_CLAIM_RE =
 
 export type FlowAiLanguage = 'vi' | 'en';
 export type FlowAiUrgency = 'low' | 'normal' | 'high';
-export type FlowAiDraftPurpose = 'payment_reminder' | 'inbound_reply' | 'deal_followup' | 'internal_note' | 'generic';
+export type FlowAiDraftPurpose =
+  | 'payment_reminder'
+  | 'inbound_reply'
+  | 'deal_followup'
+  | 'internal_note'
+  | 'sign_installment_reminder'
+  | 'generic';
 
 export interface FlowAiClassifyRequest {
   readonly kind: 'ai.classify';
@@ -519,7 +531,139 @@ function runSummarizeFallback(req: FlowAiSummarizeRequest): FlowAiSummarizeOutpu
   return { summary: plainLine(fallback, SUMMARIZE_MAX_CHARS) };
 }
 
+function formatFlowInstallmentDecimal(rawAmount: string, currency: string, language: FlowAiLanguage): string {
+  const safeCurrency = /^[A-Z]{3}$/.test(currency) ? currency : 'VND';
+  let normalized = '0';
+  try {
+    const d = new Decimal(rawAmount.trim());
+    if (d.isFinite() && d.gt(0)) {
+      normalized = d.toFixed(4).replace(/\.?0+$/, '') || '0';
+    }
+  } catch {
+    normalized = '0';
+  }
+  const [intPart = '0', fracPart] = normalized.split('.');
+  const thousandsSep = language === 'vi' ? '.' : ',';
+  const decimalSep = language === 'vi' ? ',' : '.';
+  const groupedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, thousandsSep);
+  return `${fracPart ? `${groupedInt}${decimalSep}${fracPart}` : groupedInt} ${safeCurrency}`;
+}
+
+function buildFlowInstallmentReminderRequest(req: FlowAiDraftRequest): {
+  request: SignInstallmentReminderDraftRequest;
+  isPositiveIntegerVnd: boolean;
+  exactAmount: string;
+  currency: string;
+} {
+  const rawSeq = req.facts['installment.seq'];
+  const installmentSeq =
+    typeof rawSeq === 'number' && Number.isFinite(rawSeq) && rawSeq >= 1
+      ? Math.min(999, Math.floor(rawSeq))
+      : 1;
+  const rawAmount = typeof req.facts['installment.amount'] === 'string' ? req.facts['installment.amount'].trim() : '0';
+  const rawCurrency = typeof req.facts['installment.currency'] === 'string' ? req.facts['installment.currency'].trim().toUpperCase() : 'VND';
+  const currency = /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : 'VND';
+  const rawDueDate = typeof req.facts['installment.dueDate'] === 'string' ? req.facts['installment.dueDate'].trim() : null;
+  const rawSourceKind = typeof req.facts['envelope.sourceKind'] === 'string' ? plainLine(req.facts['envelope.sourceKind'], 48) : 'standalone';
+  const rawBucket = typeof req.facts['installment.bucket'] === 'string' ? plainLine(req.facts['installment.bucket'], 16) : 'd7';
+
+  let isPositiveIntegerVnd = false;
+  let exactAmount = '0';
+  try {
+    const d = new Decimal(rawAmount);
+    if (d.isFinite() && d.gt(0)) {
+      exactAmount = d.toFixed(4).replace(/\.?0+$/, '') || '0';
+      isPositiveIntegerVnd = currency === 'VND' && d.isInteger();
+    }
+  } catch {
+    isPositiveIntegerVnd = false;
+  }
+
+  const label =
+    req.language === 'en'
+      ? `Installment #${installmentSeq} (${rawBucket})`
+      : `Đợt ${installmentSeq} (${rawBucket})`;
+  const title =
+    req.language === 'en'
+      ? `Signed contract (${rawSourceKind})`
+      : `Hợp đồng eSign (${rawSourceKind})`;
+  const paymentCode =
+    req.language === 'en'
+      ? '(add memo before sending)'
+      : '(bổ sung mã trước khi gửi)';
+
+  return {
+    request: {
+      orgName: 'Ludy',
+      envelopeTitle: title,
+      recipientName: null,
+      installmentSeq,
+      installmentLabel: label,
+      amount: exactAmount,
+      dueDate: rawDueDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDueDate) ? rawDueDate : null,
+      paymentCode,
+      bankName: null,
+      accountNumber: null,
+      accountHolder: null,
+      channel: 'email',
+      language: req.language,
+    },
+    isPositiveIntegerVnd,
+    exactAmount,
+    currency,
+  };
+}
+
+function buildFlowInstallmentReminderDeterministic(req: FlowAiDraftRequest): FlowAiDraftOutput {
+  const { request, isPositiveIntegerVnd, exactAmount, currency } = buildFlowInstallmentReminderRequest(req);
+  if (isPositiveIntegerVnd) {
+    const draft = buildSignInstallmentReminderDraftDeterministic(request);
+    return {
+      subject: req.includeSubject ? draft.subject.slice(0, DRAFT_SUBJECT_MAX) : null,
+      body: draft.body.slice(0, DRAFT_BODY_MAX),
+    };
+  }
+  const amountText = formatFlowInstallmentDecimal(exactAmount, currency, req.language);
+  const dueParts = request.dueDate ? request.dueDate.split('-') : null;
+  const dueText = dueParts && dueParts.length === 3 ? `${dueParts[2]}/${dueParts[1]}/${dueParts[0]}` : null;
+  if (req.language === 'en') {
+    const subject = req.includeSubject
+      ? plainLine(`Payment reminder: ${request.installmentLabel} - ${request.envelopeTitle}`, DRAFT_SUBJECT_MAX)
+      : null;
+    const body = [
+      'Hello,',
+      '',
+      `This is a polite draft payment reminder for installment #${request.installmentSeq} (${request.installmentLabel}) under ${request.envelopeTitle}.`,
+      `Amount due: ${amountText}${dueText ? ` (due ${dueText})` : ''}.`,
+      `Transfer memo: ${request.paymentCode}.`,
+      '',
+      'Please review and approve manually before sending.',
+    ]
+      .join('\n')
+      .slice(0, DRAFT_BODY_MAX);
+    return { subject, body };
+  }
+  const subject = req.includeSubject
+    ? plainLine(`Nhắc thanh toán ${request.installmentLabel} - ${request.envelopeTitle}`, DRAFT_SUBJECT_MAX)
+    : null;
+  const body = [
+    'Chào anh/chị,',
+    '',
+    `Đây là bản nháp lời nhắc thanh toán đợt ${request.installmentSeq} (${request.installmentLabel}) theo ${request.envelopeTitle}.`,
+    `Số tiền cần thanh toán: ${amountText}${dueText ? ` (hạn thanh toán ${dueText})` : ''}.`,
+    `Nội dung chuyển khoản: ${request.paymentCode}.`,
+    '',
+    'Vui lòng kiểm tra và xác nhận thủ công trước khi gửi.',
+  ]
+    .join('\n')
+    .slice(0, DRAFT_BODY_MAX);
+  return { subject, body };
+}
+
 function runDraftFallback(req: FlowAiDraftRequest): FlowAiDraftOutput {
+  if (req.purpose === 'sign_installment_reminder') {
+    return buildFlowInstallmentReminderDeterministic(req);
+  }
   const subject = req.includeSubject
     ? plainLine(
         req.fallbackSubject ??
@@ -712,11 +856,18 @@ export function validateFlowSummarizeOutput(
   return { summary: cleaned };
 }
 
+const REMINDER_DISREGARD_CLAUSE_RE =
+  /(?:nếu\s+(?:anh\/chị|quý\s+khách|bạn)\s+đã\s+(?:chuyển\s+khoản|thanh\s+toán)(?:\s+trước\s+đó)?\s*,\s*vui\s+lòng\s+bỏ\s+qua|\bif\s+you\s+have\s+already\s+(?:paid|transferred|wired)(?:\s+this\s+amount)?\s*,\s*please\s+(?:disregard|ignore))[^.!?\n]*/giu;
+
 export function validateFlowDraftOutput(
   raw: z.infer<typeof zDraftSchema>,
   req: FlowAiDraftRequest,
 ): FlowAiDraftOutput | null {
-  if (hasUnsafeText(raw.body) || DONE_CLAIM_RE.test(raw.body)) return null;
+  const bodyForDoneCheck =
+    req.purpose === 'sign_installment_reminder'
+      ? raw.body.normalize('NFC').replace(REMINDER_DISREGARD_CLAUSE_RE, '')
+      : raw.body;
+  if (hasUnsafeText(raw.body) || DONE_CLAIM_RE.test(bodyForDoneCheck)) return null;
   const body = stripStealthControls(raw.body).replace(/\r\n/g, '\n').trim();
   if (body.length === 0 || body.length > DRAFT_BODY_MAX) return null;
 
@@ -988,6 +1139,70 @@ export class FlowAiWriter {
   }
 
   private async draft(req: FlowAiDraftRequest): Promise<FlowAiStepResult> {
+    if (req.purpose === 'sign_installment_reminder') {
+      const { request: draftReq, isPositiveIntegerVnd } = buildFlowInstallmentReminderRequest(req);
+      if (!isPositiveIntegerVnd) {
+        return runFlowAiDeterministicFallback(req, 'NON_INTEGER_VND_AMOUNT');
+      }
+      const system = signInstallmentReminderDraftInstructions(req.language, 'email');
+      const prompt = signInstallmentReminderDraftPrompt(draftReq);
+      try {
+        const { output, usage } = await metered(
+          'sign.installment_reminder_draft',
+          () =>
+            generateText({
+              model: this.model(),
+              output: Output.object({ schema: zDraftSchema }),
+              system,
+              prompt,
+              maxOutputTokens: 640,
+              abortSignal: AbortSignal.timeout(this.config.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+              ...(this.config.maxRetries === undefined ? {} : { maxRetries: this.config.maxRetries }),
+            }),
+          undefined,
+          undefined,
+          undefined,
+          {
+            promptHash: hashPrompt({ system, prompt }),
+            toolsetHash: EMPTY_TOOLSET_HASH,
+          },
+        );
+        const tokensIn = usage.inputTokens ?? 0;
+        const tokensOut = usage.outputTokens ?? 0;
+        const checked = checkSignInstallmentReminderDraftOutput(draftReq, {
+          subject: req.includeSubject
+            ? (output?.subject ?? '')
+            : req.language === 'en'
+              ? 'Payment reminder'
+              : 'Nhắc thanh toán',
+          body: output?.body ?? '',
+        });
+        if (checked.kind !== 'drafted' || !checked.subject || !checked.body) {
+          return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', { tokensIn, tokensOut });
+        }
+        const validated = validateFlowDraftOutput(
+          { subject: req.includeSubject ? checked.subject : null, body: checked.body },
+          req,
+        );
+        if (!validated) {
+          return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', { tokensIn, tokensOut });
+        }
+        return {
+          mode: 'ai_executed',
+          tainted: true,
+          output: validated,
+          tokensIn,
+          tokensOut,
+          reasonCode: null,
+        };
+      } catch (err) {
+        if (NoObjectGeneratedError.isInstance(err)) {
+          return runFlowAiDeterministicFallback(req, 'AI_OUTPUT_REJECTED', usageFromNoObjectError(err));
+        }
+        throw err;
+      }
+    }
+
     const { system, prompt } = buildFlowDraftPrompt(req);
 
     try {

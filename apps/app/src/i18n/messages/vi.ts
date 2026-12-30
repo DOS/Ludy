@@ -83135,6 +83135,12 @@ export const vi = {
           scheduleLabel: 'Thứ Hai, 08:00',
           adminOnlyNote: 'Chỉ chủ sở hữu hoặc quản trị viên mới bật và chạy được mẫu riêng tư này.',
         },
+        weekly_sign_ops_pulse: {
+          name: 'Nhịp vận hành ký kết hàng tuần',
+          description: '{gm} tổng hợp số hợp đồng sắp gia hạn (30 ngày), hồ sơ sau niêm phong chờ xử lý, đợt thanh toán quá hạn và hồ sơ đã xem quá 48 giờ (loại trừ hợp đồng nhân sự và biên bản họp).',
+          instruction: 'Tổng hợp số hợp đồng sắp đến hạn gia hạn trong 30 ngày, hồ sơ sau niêm phong đang chờ xử lý, đợt thanh toán quá hạn và hồ sơ đã xem chưa ký quá 48 giờ. Chỉ trả về số đếm tổng hợp không mật, loại trừ hợp đồng nhân sự và biên bản họp.',
+          scheduleLabel: 'Thứ Hai, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Đang xếp hàng',

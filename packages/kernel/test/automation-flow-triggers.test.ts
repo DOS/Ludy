@@ -478,13 +478,45 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
     expect(Object.keys(spec.fields).some((k) => /email|name|memo|bank/i.test(k))).toBe(false);
   });
 
-  it('registers zero-setup R1 AI-off sign_installment_due_followup template without auto-send', () => {
+  it('registers sign_installment_due_followup with optional metered ai.draft fallback and zero auto-send', () => {
     const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_installment_due_followup');
     expect(tpl).toBeDefined();
     expect(tpl!.triggerType).toBe('schedule');
     expect(tpl!.triggerEvent).toBe('sign.installment.due');
     expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(true);
+    expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.descriptionEn).not.toMatch(/[\u2013\u2014]/);
+    expect(tpl!.titleVi).not.toMatch(/Hỏi\s+Ly/i);
+    expect(tpl!.titleEn).not.toMatch(/Ask\s+Ly/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.draft',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.purpose).toBe('sign_installment_reminder');
+    expect(steps[0]?.config.language).toBe('vi');
+    expect(steps[0]?.config.includeSubject).toBe(true);
+    expect(steps[1]?.kind).toBe('action');
+    expect(steps[2]?.kind).toBe('action');
+    expect(String(steps[1]?.config.description ?? '')).toContain('{{steps.draft_installment_reminder.body}}');
+    expect(String(steps[1]?.config.description ?? '')).toContain('KHÔNG tự động gửi');
+  });
+
+  it('registers zero-setup R1 AI-off sign_envelope_expiring_soon_review template without auto-send', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_envelope_expiring_soon_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.envelope.expiring_soon');
+    expect(tpl!.requiredModules).toEqual(['sign']);
     expect(tpl!.hasAiStep).toBe(false);
+    expect(tpl!.triggerConfig).toEqual({ withinDays: 3 });
     expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
     expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
     expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);

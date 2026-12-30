@@ -2696,6 +2696,11 @@ async function hydrateTriggerSnapshot(
 
     case 'sign.envelope.completed':
     case 'sign.envelope.expiring_soon': {
+      // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for branch-scoped
+      // actors or entity-scoped flows on expiring_soon (matching sign.installment.due & sign_ops_pulse).
+      if (triggerEvent === 'sign.envelope.expiring_soon' && (!actorCtx.wholeOrg || flowLegalEntityId !== null)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
       const envelopeId = ref.ids.envelopeId ?? ref.recordId;
       if (!envelopeId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       const env = await trx
@@ -2717,6 +2722,9 @@ async function hydrateTriggerSnapshot(
       const isPrivateRetained =
         env.source_kind === 'meeting_minutes' || env.retained_org_visible === false;
       const isConfidential = isHrContract || isPrivateRetained;
+      if (triggerEvent === 'sign.envelope.expiring_soon' && isConfidential) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
       if (isHrContract) {
         const canReadHr =
           actorCtx.role === 'owner' ||
@@ -7489,7 +7497,13 @@ export type FlowAiPreflightRequestPayload =
   | {
       readonly kind: 'ai.draft';
       readonly language: 'vi' | 'en';
-      readonly purpose: 'payment_reminder' | 'inbound_reply' | 'deal_followup' | 'internal_note' | 'generic';
+      readonly purpose:
+        | 'payment_reminder'
+        | 'inbound_reply'
+        | 'deal_followup'
+        | 'internal_note'
+        | 'sign_installment_reminder'
+        | 'generic';
       readonly sourceText: string;
       readonly facts: Readonly<Record<string, string | number | boolean | null>>;
       readonly instruction?: string | undefined;
@@ -8029,10 +8043,23 @@ export const flowAiPreflight = defineCommand({
         break;
       }
       case 'ai.draft': {
-        const validPurposes = new Set(['payment_reminder', 'inbound_reply', 'deal_followup', 'internal_note', 'generic']);
+        const validPurposes = new Set([
+          'payment_reminder',
+          'inbound_reply',
+          'deal_followup',
+          'internal_note',
+          'sign_installment_reminder',
+          'generic',
+        ]);
         const purpose =
           typeof step.config.purpose === 'string' && validPurposes.has(step.config.purpose)
-            ? (step.config.purpose as 'payment_reminder' | 'inbound_reply' | 'deal_followup' | 'internal_note' | 'generic')
+            ? (step.config.purpose as
+                | 'payment_reminder'
+                | 'inbound_reply'
+                | 'deal_followup'
+                | 'internal_note'
+                | 'sign_installment_reminder'
+                | 'generic')
             : 'generic';
         const resolvedFallbackBody =
           typeof step.config.fallbackBody === 'string' && step.config.fallbackBody.trim().length > 0
@@ -8780,6 +8807,19 @@ export const flowScheduleCandidates = defineCommand({
       }
 
       case 'sign.envelope.expiring_soon': {
+        // eSign envelopes are org-scoped (no legal_entity_id column); fail closed for entity-scoped
+        // flows or branch-scoped acting users (matching sign.installment.due and sign_ops_pulse).
+        if (flow.legal_entity_id !== null) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (!actorCtx || !actorCtx.activeMember || !actorCtx.accountActive || !actorCtx.wholeOrg) {
+          break;
+        }
         const withinDays =
           typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
             ? Math.min(Math.floor(cfg.withinDays), 30)
@@ -8788,6 +8828,7 @@ export const flowScheduleCandidates = defineCommand({
         const keyPrefix = `sched:${flow.id}:expiring:`;
         // Key dedupe by expiry date + daysLeftBucket (d3 / d1) per docs/plan/ludy-flows.md §3.2 so
         // an expiring envelope fires once per urgency bucket instead of repeating daily.
+        // Strictly exclude HR contracts, meeting minutes, and private retained envelopes.
         const { rows: envelopes } = await sql<{ id: string; expires_at: Date; exp_key: string; bucket: string }>`
           WITH eligible AS (
             SELECT
@@ -8800,10 +8841,13 @@ export const flowScheduleCandidates = defineCommand({
               END AS bucket
             FROM ludy_sign.envelope e
             WHERE e.org_id = ${ctx.orgId}::uuid
+              AND ludy_kernel.org_app_on(e.org_id, 'sign')
               AND e.status IN ('sent', 'in_progress')
               AND e.expires_at IS NOT NULL
               AND e.expires_at > ${ctx.now}
               AND e.expires_at <= ${horizon}
+              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+              AND e.retained_org_visible IS DISTINCT FROM false
           )
           SELECT e.id, e.expires_at, e.exp_key, e.bucket
           FROM eligible e

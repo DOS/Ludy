@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (22 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (23 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -696,21 +696,72 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
-    templateKey: 'sign_installment_due_followup',
-    titleVi: 'Đợt thanh toán eSign đến hạn/quá hạn -> Tạo việc rà soát thu hồi',
-    titleEn: 'eSign installment due/overdue -> Create collection review task',
+    templateKey: 'sign_envelope_expiring_soon_review',
+    titleVi: 'Hồ sơ eSign sắp hết hạn -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'eSign envelope expiring soon -> Review task & internal notice',
     descriptionVi:
-      'Quét các đợt thanh toán hợp đồng eSign đến hạn trong 7 ngày hoặc quá hạn (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư) và tự động tạo đầu việc rà soát nội bộ (R1) kèm số tiền chính xác. Không bao giờ tự gửi email hoặc tin nhắn.',
+      'Quét hồ sơ eSign đang gửi hoặc đang ký sắp hết hạn trong 3 ngày (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư), tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết. Không gọi AI và không tự gửi email/tin nhắn.',
     descriptionEn:
-      'Scan pending or overdue eSign contract installments due within 7 days (strictly excluding HR contracts, meeting minutes, and private retained envelopes) and create an R1 internal collection review task with exact decimal amounts. Never auto-sends emails or messages.',
+      'Scan active eSign envelopes expiring within 3 days (strictly excluding HR contracts, meeting minutes, and private retained envelopes), create an R1 internal review task, and send a link-only notice. Zero AI calls and zero auto-send.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.envelope.expiring_soon',
+    triggerConfig: { withinDays: 3 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['sign'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_expiry_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát hồ sơ eSign sắp hết hạn (còn {{trigger.envelope.daysUntilExpiry}} ngày)',
+          description:
+            'Hồ sơ eSign {{trigger.envelope.id}} (nguồn: {{trigger.envelope.sourceKind}}) sắp hết hạn trong {{trigger.envelope.daysUntilExpiry}} ngày. Vui lòng mở Ludy eSign để kiểm tra tiến độ ký hoặc gia hạn thủ công. Không tự động gửi email hay tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'sign_installment_due_followup',
+    titleVi: 'Đợt thanh toán eSign đến hạn/quá hạn -> Nháp lời nhắc & tạo việc rà soát',
+    titleEn: 'eSign installment due/overdue -> Draft reminder & collection review task',
+    descriptionVi:
+      'Quét các đợt thanh toán hợp đồng eSign đến hạn trong 7 ngày hoặc quá hạn (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư), soạn bản nháp lời nhắc thanh toán tiếng Việt (có mẫu dự phòng khi tắt AI) và đưa vào đầu việc rà soát nội bộ (R1) kèm số tiền chính xác. Chỉ lưu bản nháp chờ người duyệt, không bao giờ tự gửi email hoặc tin nhắn.',
+    descriptionEn:
+      'Scan pending or overdue eSign contract installments due within 7 days (strictly excluding HR contracts, meeting minutes, and private retained envelopes), stage a Vietnamese reminder draft (metered AI with deterministic AI-off fallback) inside an R1 internal collection review task with exact decimal amounts. Draft only for human approval; never auto-sends emails or messages.',
     category: 'sales_contracts',
     triggerType: 'schedule',
     triggerEvent: 'sign.installment.due',
     triggerConfig: { withinDays: 7 },
     conditions: EMPTY_CONDITIONS,
     requiredModules: ['sign'],
-    hasAiStep: false,
+    hasAiStep: true,
     buildSteps: (d) => [
+      {
+        id: 'draft_installment_reminder',
+        kind: 'ai',
+        actionType: 'ai.draft',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          purpose: 'sign_installment_reminder',
+          includeSubject: true,
+          instruction:
+            'Soạn bản nháp lời nhắc thanh toán đợt hợp đồng eSign lịch sự bằng tiếng Việt từ siêu dữ liệu không mật. Không bịa số tiền mới và không tự động gửi email hay tin nhắn.',
+        },
+      },
       {
         id: 'create_collection_task',
         kind: 'action',
@@ -719,7 +770,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title:
             'Rà soát đợt thanh toán #{{trigger.installment.seq}} ({{trigger.installment.bucket}}, hạn {{trigger.installment.dueDate}})',
           description:
-            'Hợp đồng eSign {{trigger.envelope.id}} có đợt thanh toán #{{trigger.installment.seq}} trị giá {{trigger.installment.amount}} {{trigger.installment.currency}} (hạn {{trigger.installment.dueDate}}, mốc {{trigger.installment.bucket}}, số ngày quá hạn: {{trigger.installment.overdueDays}}). Vui lòng mở Ludy eSign để kiểm tra sao kê và xác nhận hoặc nhắc thanh toán thủ công. Không tự động gửi email hay tin nhắn.',
+            'Hợp đồng eSign {{trigger.envelope.id}} có đợt thanh toán #{{trigger.installment.seq}} trị giá {{trigger.installment.amount}} {{trigger.installment.currency}} (hạn {{trigger.installment.dueDate}}, mốc {{trigger.installment.bucket}}, số ngày quá hạn: {{trigger.installment.overdueDays}}).\n\nBản nháp nhắc thanh toán (chờ người kiểm tra và gửi thủ công, KHÔNG tự động gửi):\nTiêu đề: {{steps.draft_installment_reminder.subject}}\n{{steps.draft_installment_reminder.body}}\n\nVui lòng mở Ludy eSign để kiểm tra sao kê và xác nhận hoặc nhắc thanh toán thủ công.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

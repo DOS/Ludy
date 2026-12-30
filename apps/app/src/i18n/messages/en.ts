@@ -83129,6 +83129,12 @@ export const en = {
           scheduleLabel: 'Monday, 08:00',
           adminOnlyNote: 'Only owners or admins can enable and run this private summary.',
         },
+        weekly_sign_ops_pulse: {
+          name: 'Weekly eSign operations pulse',
+          description: '{gm} summarizes upcoming contract renewals (30 days), pending post-seal envelopes, overdue installments, and envelopes viewed >48h (excludes HR contracts and meeting minutes).',
+          instruction: 'Summarize non-confidential counts for upcoming renewals in 30 days, pending post-seal envelopes, overdue installments, and viewed-not-signed envelopes over 48 hours. Strictly exclude HR contracts and meeting minutes.',
+          scheduleLabel: 'Monday, 08:00',
+        },
       },
       runStatuses: {
         queued: 'Queued',
