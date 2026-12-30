@@ -1087,7 +1087,7 @@ const INSTALLMENT_CURRENCY_MAP: Readonly<Record<string, string>> = Object.freeze
 });
 
 function normalizeInstallmentCurrency(raw: string): string | null {
-  const norm = raw.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+  const norm = raw.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ').replace(/^(rp)\.$/, '$1');
   if (!norm) return null;
   if (Object.hasOwn(INSTALLMENT_CURRENCY_MAP, norm)) return INSTALLMENT_CURRENCY_MAP[norm]!;
   const isoSymMatch = /^([a-z]{3})\s*([\$¥])$/.exec(norm);
@@ -1102,15 +1102,20 @@ function normalizeInstallmentCurrency(raw: string): string | null {
   return INSTALLMENT_ISO_CODES.has(upper) ? upper : null;
 }
 
-const CURRENCY_SUFFIX_TOKEN_ALT = [
+const CURRENCY_WORD_ALT = [
   'đồng\\s+việt\\s+nam|việt\\s+nam\\s+đồng|viet\\s+nam\\s+dong|dong\\s+viet\\s+nam',
   '(?:đô|do)(?:\\s+la)?\\s+(?:singapore|sing|úc|uc|canada|hồng\\s+kông|hong\\s+kong|đài\\s+loan|dai\\s+loan|new\\s+zealand|nz|mỹ|my)',
   '(?:us|singapore|australian|canadian|hong\\s+kong|new\\s+zealand|taiwan)\\s+dollars?',
   '(?:bảng|bang)\\s+anh',
   'nhân\\s+dân\\s+tệ|nhan\\s+dan\\s+te',
   'đô\\s+la|do\\s+la',
+  'dollars?|euros?|pounds?|yen|yên|yuan|baht|won|rúp|rubles?|pesos?|rupees?|francs?|ringgit|rupiah|dirhams?|riyals?',
+].join('|');
+
+const CURRENCY_SUFFIX_TOKEN_ALT = [
+  CURRENCY_WORD_ALT,
   'vn[d\\u0111]|[d\\u0111](?:ồng|ong)|\\u0111',
-  'dollars?|đô|euros?|pounds?|yen|yên|yuan|tệ|baht|won|rúp|rubles?|pesos?|rupees?|francs?|ringgit|rupiah|dirhams?|riyals?|rm|rp',
+  'đô|tệ|rm|rp\\.?|rs\\.?',
   `(?:${DOLLAR_ISO_ALT})\\s*\\$|(?:${YEN_ISO_ALT})\\s*¥`,
   '(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?:CN|JP)¥|\\p{Sc}',
   INSTALLMENT_ISO_ALT,
@@ -1119,32 +1124,38 @@ const CURRENCY_SUFFIX_TOKEN_ALT = [
 // Match ISO+$ / ISO+¥ and regional dollar/yen symbols (S$, A$, HK$, SGD $, AUD$, CN¥, etc.)
 // before bare \p{Sc} so regional prefixes never collapse into USD/JPY and unmapped \p{Sc} fails closed.
 // Guard against English contractions like "2 won't" via (?![\p{L}\p{N}]|['’]\p{L}).
+// Note: 'rs' / 'rs.' (and NFKC-normalized '₨') are matched but intentionally unmapped so they fail closed.
 const AMOUNT_BEFORE_CURRENCY_RE = new RegExp(
-  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*[-/]?[ \\t]*(${CURRENCY_SUFFIX_TOKEN_ALT})(?![\\p{L}\\p{N}]|['’]\\p{L})`,
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*([-/]?)[ \\t]*(${CURRENCY_SUFFIX_TOKEN_ALT})(?![\\p{L}\\p{N}]|['’]\\p{L})`,
   'giu',
 );
 const CURRENCY_PREFIX_AMOUNT_RE = new RegExp(
-  `((?<![\\p{L}\\p{N}])(?:${DOLLAR_ISO_ALT})\\s*\\$|(?<![\\p{L}\\p{N}])(?:${YEN_ISO_ALT})\\s*¥|(?<![\\p{L}\\p{N}])(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?<![\\p{L}\\p{N}])(?:CN|JP)¥|\\p{Sc}|(?<![\\p{L}\\p{N}])(?:vn\\u0111|rm|rp|${INSTALLMENT_ISO_ALT}))[ \\t]*[-:/]?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  `((?<![\\p{L}\\p{N}])(?:${DOLLAR_ISO_ALT})\\s*\\$|(?<![\\p{L}\\p{N}])(?:${YEN_ISO_ALT})\\s*¥|(?<![\\p{L}\\p{N}])(?:SG|AU|CA|HK|NZ|NT|TW|MX|BR|US|S|A|C|R)\\$|(?<![\\p{L}\\p{N}])(?:CN|JP)¥|\\p{Sc}|(?<![\\p{L}\\p{N}])(?:vn\\u0111|rm|rp\\.?|rs\\.?|${INSTALLMENT_ISO_ALT}))[ \\t]*([-:/]?)[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'giu',
 );
-// Bracketed currencies such as "5,000,000 (USD)", "Amount due (USD): 5,000,000", or "Số tiền [VND]: 5.000.000".
-// Require an explicit opening bracket not preceded by an amount so both "(5,000,000 VND) 25/12/2026"
-// and "5.000.000 (VND) 25/12/2026" are never misread as "(VND) 25".
+// Currency words before a colon and amount, e.g. "Amount due in US dollars: 5,000,000" or "Số tiền bằng đô la: 5.000.000".
+const CURRENCY_WORD_PREFIX_COLON_RE = new RegExp(
+  `(?<![\\p{L}\\p{N}])(${CURRENCY_WORD_ALT}|đồng|dong)[ \\t]*:[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  'giu',
+);
+// Bracketed currencies such as "5,000,000 (USD)", "Amount due (USD): 5,000,000", "Amount due (in USD): 5,000,000",
+// or "Số tiền [VND]: 5.000.000". Require an explicit opening bracket not preceded by an amount so both
+// "(5,000,000 VND) 25/12/2026" and "5.000.000 (VND) 25/12/2026" are never misread as "(VND) 25".
 const AMOUNT_BRACKET_CURRENCY_RE = new RegExp(
   `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])`,
   'giu',
 );
 const CURRENCY_BRACKET_AMOUNT_RE = new RegExp(
-  `(?<!\\d[ \\t]*)([(\\[])\\s*(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])[ \\t]*:?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  `(?<!\\d[ \\t]*)([(\\[])\\s*(?:(?:in|bằng|bang)[ \\t]+)?(${CURRENCY_SUFFIX_TOKEN_ALT})\\s*([)\\]])[ \\t]*:?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'giu',
 );
 // Uppercase-only check for ISO codes like TRY/MAD/PEN/ALL/BOB/CUP/TOP so lowercase English words never false-positive.
 const UPPERCASE_ISO_SUFFIX_RE = new RegExp(
-  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*[-/]?[ \\t]*(${UPPERCASE_ONLY_ISO_ALT})(?![A-Za-z0-9]|['’][A-Za-z])`,
+  `(?<![\\d.,])(\\d+(?:[.,]\\d+)*)[ \\t]*([-/]?)[ \\t]*(${UPPERCASE_ONLY_ISO_ALT})(?![A-Za-z0-9]|['’][A-Za-z])`,
   'gu',
 );
 const UPPERCASE_ISO_PREFIX_RE = new RegExp(
-  `(?<![A-Za-z0-9])(${UPPERCASE_ONLY_ISO_ALT})[ \\t]*[-:/]?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  `(?<![A-Za-z0-9])(${UPPERCASE_ONLY_ISO_ALT})[ \\t]*([-:/]?)[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'gu',
 );
 const UPPERCASE_ISO_AFTER_BRACKET_RE = new RegExp(
@@ -1152,7 +1163,7 @@ const UPPERCASE_ISO_AFTER_BRACKET_RE = new RegExp(
   'gu',
 );
 const UPPERCASE_ISO_BEFORE_BRACKET_RE = new RegExp(
-  `(?<!\\d[ \\t]*)([(\\[])\\s*(${UPPERCASE_ONLY_ISO_ALT})\\s*([)\\]])[ \\t]*:?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
+  `(?<!\\d[ \\t]*)([(\\[])\\s*(?:(?:in|bằng|bang)[ \\t]+)?(${UPPERCASE_ONLY_ISO_ALT})\\s*([)\\]])[ \\t]*:?[ \\t]*(\\d+(?:[.,]\\d+)*)`,
   'gu',
 );
 const LABELED_AMOUNT_RE =
@@ -1206,8 +1217,13 @@ function hasMismatchedInstallmentAmount(
     re.lastIndex = 0;
     for (const match of nfkc.matchAll(re)) {
       const numTok = match[1];
-      const currTok = match[2];
+      const sep = match[2];
+      const currTok = match[3];
       if (!numTok || !currTok) continue;
+      // Avoid misreading "Installment #2 - VND 5,000,000" as "2 - VND" when a separator precedes a currency with its own amount.
+      if (sep && match.index !== undefined && /^[ \t]*[-:/]?[ \t]*\d/.test(nfkc.slice(match.index + match[0].length))) {
+        continue;
+      }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
         return true;
       }
@@ -1217,11 +1233,25 @@ function hasMismatchedInstallmentAmount(
     re.lastIndex = 0;
     for (const match of nfkc.matchAll(re)) {
       const currTok = match[1];
-      const numTok = match[2];
+      const sep = match[2];
+      const numTok = match[3];
       if (!currTok || !numTok) continue;
+      // Avoid misreading "5.000.000 VND - 25/12/2026" as "VND - 25" when a separator follows a currency already attached to an amount.
+      if (sep && match.index !== undefined && /\d[ \t]*$/.test(nfkc.slice(0, match.index))) {
+        continue;
+      }
       if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
         return true;
       }
+    }
+  }
+  CURRENCY_WORD_PREFIX_COLON_RE.lastIndex = 0;
+  for (const match of nfkc.matchAll(CURRENCY_WORD_PREFIX_COLON_RE)) {
+    const currTok = match[1];
+    const numTok = match[2];
+    if (!currTok || !numTok) continue;
+    if (isInstallmentAmountOrCurrencyMismatch(numTok, currTok, expectedCanonical, expectedCurrency)) {
+      return true;
     }
   }
   for (const re of [AMOUNT_BRACKET_CURRENCY_RE, UPPERCASE_ISO_AFTER_BRACKET_RE]) {

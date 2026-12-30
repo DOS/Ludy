@@ -338,6 +338,13 @@ describe('Ludy Flows AI prompt fencing', () => {
       '5,000,000 MAD',
       '5,000,000 PEN',
       '5.000.000 (USD) 25/12/2026',
+      'Amount due in US dollars: 5,000,000',
+      'Số tiền bằng đô la: 5.000.000',
+      'Amount due (in USD): 5,000,000',
+      'Rs 5,000,000',
+      'Rs. 5,000,000',
+      '5,000,000 Rs',
+      'Rp. 5.000.000',
     ]) {
       const badCurr = validateFlowDraftOutput(
         { subject: 'Payment reminder', body: wrongCurrencyBody },
@@ -375,6 +382,8 @@ describe('Ludy Flows AI prompt fencing', () => {
       'Số tiền VND: 5.000.000',
       '(5.000.000 VND) 25/12/2026',
       '5.000.000 (VND) 25/12/2026',
+      '5.000.000 VND - 25/12/2026',
+      'Installment #2 - VND 5,000,000',
       'Installment 2 won\'t be charged twice for 5,000,000 VND.',
       'Installment 2 won’t be charged twice for 5,000,000 VND.',
     ]) {
