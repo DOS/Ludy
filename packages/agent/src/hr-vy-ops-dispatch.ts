@@ -454,10 +454,10 @@ export function validateHrVyOpsDispatchPlanOutput(
   );
   if (!rationale) return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
 
-  if (output.month !== null && !zMonthStr.safeParse(output.month).success) {
+  if (output.month != null && !zMonthStr.safeParse(output.month).success) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
-  if (output.horizonDays !== null && (!Number.isInteger(output.horizonDays) || output.horizonDays < 1 || output.horizonDays > 90)) {
+  if (output.horizonDays != null && (!Number.isInteger(output.horizonDays) || output.horizonDays < 1 || output.horizonDays > 90)) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
   if (isUnsafeRationale(rationale, facts, output.month, output.horizonDays)) {

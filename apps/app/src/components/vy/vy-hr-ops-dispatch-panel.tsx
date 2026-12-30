@@ -67,10 +67,20 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
   const handleRunSelected = () => {
     const sig = `${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
+    let nonce: string;
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      nonce = crypto.randomUUID();
+    } else if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      nonce = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    } else {
+      nonce = `${Date.now().toString(36)}-${Math.floor(performance.now() * 1000).toString(36)}`;
+    }
     const idempotencyKey =
       pendingKeyRef.current?.sig === sig
         ? pendingKeyRef.current.key
-        : `hr-vy-${crypto.randomUUID()}`;
+        : `hr-vy-${nonce}`;
     pendingKeyRef.current = { sig, key: idempotencyKey };
     dispatchMutation.mutate({
       kind: selectedKind,
@@ -263,7 +273,7 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.stagedTaskIds.length > 0 ? (
                 <p className="text-xs font-medium text-foreground tabular-nums">
-                  {t('stagedTasksNote', { count: lastResult.stagedTaskIds.length })}
+                  {t('stagedTasksNote', { count: String(lastResult.stagedTaskIds.length) })}
                 </p>
               ) : null}
 

@@ -17,9 +17,7 @@
 import { sql } from 'kysely';
 import {
   HR_VY_OPS_ALERTS_MAX,
-  HR_VY_OPS_DISPATCH_COMMAND,
   HR_VY_OPS_DISPATCH_KINDS,
-  HR_VY_OPS_READINESS_QUERY,
   vietnamToday,
   zHrVyOpsDispatchInput,
   zHrVyOpsDispatchResult,
@@ -522,7 +520,7 @@ async function buildProbationContractPack(
     return {
       alias,
       kind: entry.kind,
-      dayBucket: dayBucketOf(entry.daysUntil),
+      dayBucket: entry.kind === 'probation_overdue' ? 'overdue' : dayBucketOf(entry.daysUntil),
       mustConvertToIndefinite: entry.mustConvert,
     };
   });
@@ -845,7 +843,7 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
 }
 
 export const hrVyOpsReadiness = defineQuery({
-  name: HR_VY_OPS_READINESS_QUERY,
+  name: 'hr.vy_ops.readiness',
   input: zHrVyOpsReadinessInput,
   access: MANAGERS,
   handler: async (ctx, input: HrVyOpsReadinessInput): Promise<HrVyOpsReadinessResult> => {
@@ -870,7 +868,7 @@ export const hrVyOpsReadiness = defineQuery({
 });
 
 export const hrVyOpsDispatch = defineCommand({
-  name: HR_VY_OPS_DISPATCH_COMMAND,
+  name: 'hr.vy_ops.dispatch',
   input: zHrVyOpsDispatchInput,
   risk: 'R1',
   sideEffect: 'internal',

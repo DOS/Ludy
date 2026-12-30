@@ -318,8 +318,8 @@ suite('Wave 40-4 Vy -> HR PDPL-safe operational dispatch invariants (#13968)', (
         ],
       );
       await c.query(
-        `INSERT INTO ludy_hr.contract_addendum (org_id, id, legal_entity_id, employee_id, employment_id, addendum_number, effective_on, change_summary, status, created_by)
-         VALUES ($1, $2, $3, $4, $5, 'ART20-EXC-001', $6, 'Statutory Art. 20 exception', 'issued', $7)`,
+        `INSERT INTO ludy_hr.contract_addendum (org_id, id, legal_entity_id, employee_id, employment_id, addendum_number, effective_on, change_summary, status, issued_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'ART20-EXC-001', $6, 'Statutory Art. 20 exception', 'issued', now(), $7)`,
         [orgA, randomUUID(), entityA1, empArt20ExcA1, art20ExcEmploymentId, vnToday, users.ownerA],
       );
       await c.query(

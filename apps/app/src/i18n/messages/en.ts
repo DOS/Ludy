@@ -43453,6 +43453,7 @@ export const en = {
       hr_leave_calendar_brief: 'Summarize the 4 leave calendar coverage, SLA, balance, and pack guard checks (aliases E1..En, D1..Dn only)',
       hr_attendance_workbench_brief: 'Summarize the 4 attendance exception, overtime cap, and pre-payroll freeze checks (aliases E1..En, D1..Dn only)',
       hr_recruiting_pipeline_brief: 'Summarize the 4 recruiting SLA, overdue scorecard, offer readiness, and onboarding checks (aliases C1..Cn, O1..On, D1..Dn only)',
+      hr_vy_ops_dispatch: 'Classify and prepare 4 PDPL-safe aggregate HR operations packs from anonymized counts only',
       today_brief: "Vy's daily brief on Home",
       today_weekly: "Vy's \"This week\" on Home",
       kernel_coworker_chat: 'Interactive coworker chat via external agent gateway',
@@ -60069,6 +60070,8 @@ export const en = {
       HR_DEPENDENT_END_BEFORE_START: 'The end date cannot be before the registration date',
       HR_LEGAL_ENTITY_REQUIRED: 'Choose the legal entity of the employee',
       HR_LEGAL_ENTITY_NOT_FOUND: 'This legal entity was not found',
+      HR_VY_OPS_NO_MATCH: 'Could not match the request to one of the 4 HR operations packs. Try naming payroll close, probation/contracts, onboarding/exit gaps, or pending approvals.',
+      INVALID_INPUT: 'Some input values are invalid. Please review and try again.',
       HR_DEPARTMENT_NOT_FOUND: 'This department was not found',
       HR_DEPARTMENT_ARCHIVED: 'This department has been archived',
       HR_DEPARTMENT_NAME_TAKEN: 'This legal entity already has a department with that name',
@@ -66364,6 +66367,10 @@ export const en = {
         journey_gaps: 'Count missing onboarding and disclosed exit journey steps via MCP (PDPL-safe aggregates)',
         lifecycle_alerts: 'List probation-end and contract-expiry alerts via MCP (E1..En aliases and day buckets only)',
         pending_approvals: 'Count pending HR approval requests via MCP (aggregate counts only)',
+      },
+      vy_ops: {
+        dispatch: 'Dispatch one of 4 PDPL-safe aggregate HR operations packs (zero PII, no auto-approve)',
+        readiness: 'Check HR operations dispatch readiness and AI budget status',
       },
       onboarding: {
         approve: 'Approve an employee onboarding confirmation and apply profile updates',
@@ -83067,11 +83074,11 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 4 anonymized aggregate HR packs directly inside {gm}. Zero salaries, ID numbers, names, or contract text are sent to AI.',
+      subtitle: 'Run 4 anonymized aggregate HR packs directly here. Zero salaries, ID numbers, names, or contract text are sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',
-      promptLabel: 'Or type a short request for {gm} to route',
+      promptLabel: 'Or type a short request to route',
       promptPlaceholder: 'Example: Check payroll close blockers for this month...',
       stageTasksLabel: 'Stage internal review tasks (zero PII)',
       runSelected: 'Run selected pack',
@@ -83085,7 +83092,7 @@ export const en = {
       packs: {
         payroll_close_readiness_pack: {
           title: 'Payroll close readiness',
-          hint: 'Stage 42 blocker counts, onboarding gaps & flags',
+          hint: 'Payroll close blocker counts, onboarding gaps & flags',
         },
         probation_contract_renewal_pack: {
           title: 'Probation & contract renewal',

@@ -43484,6 +43484,7 @@ export const vi = {
       hr_leave_calendar_brief: 'Tóm tắt 4 kiểm tra độ phủ, SLA duyệt đơn, số phép và tuân thủ lịch nghỉ phép (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_attendance_workbench_brief: 'Tóm tắt 4 kiểm tra ngoại lệ chấm công, làm thêm giờ và khóa công trước kỳ lương (chỉ mã ẩn danh E1..En, D1..Dn)',
       hr_recruiting_pipeline_brief: 'Tóm tắt 4 kiểm tra SLA tuyển dụng, phiếu phỏng vấn quá hạn, thư mời nhận việc và onboarding (chỉ mã ẩn danh C1..Cn, O1..On, D1..Dn)',
+      hr_vy_ops_dispatch: 'Phân loại và tổng hợp 4 gói vận hành nhân sự an toàn PDPL chỉ từ số liệu ẩn danh',
       today_brief: 'Bản tin hằng ngày của Vy trên Tổng quan',
       today_weekly: 'Mục "Tuần này" của Vy trên Tổng quan',
       kernel_coworker_chat: 'Trò chuyện với cộng sự AI qua cổng agent bên ngoài',
@@ -60102,6 +60103,8 @@ export const vi = {
       HR_DEPENDENT_END_BEFORE_START: 'Ngày kết thúc không thể trước ngày đăng ký',
       HR_LEGAL_ENTITY_REQUIRED: 'Hãy chọn pháp nhân của nhân viên',
       HR_LEGAL_ENTITY_NOT_FOUND: 'Không tìm thấy pháp nhân này',
+      HR_VY_OPS_NO_MATCH: 'Chưa khớp yêu cầu với 4 gói vận hành nhân sự. Hãy thử nêu rõ chốt lương, thử việc/hợp đồng, hành trình nhận/nghỉ việc hoặc đơn chờ duyệt.',
+      INVALID_INPUT: 'Một số thông tin đầu vào chưa hợp lệ. Vui lòng kiểm tra lại và thử lại.',
       HR_DEPARTMENT_NOT_FOUND: 'Không tìm thấy phòng ban này',
       HR_DEPARTMENT_ARCHIVED: 'Phòng ban này đã được lưu trữ',
       HR_DEPARTMENT_NAME_TAKEN: 'Pháp nhân này đã có phòng ban với tên đó',
@@ -66397,6 +66400,10 @@ export const vi = {
         journey_gaps: 'Đếm số bước hành trình hội nhập và nghỉ việc còn thiếu qua MCP (ẩn danh, bỏ mục nhạy cảm)',
         lifecycle_alerts: 'Xem cảnh báo hết thử việc và hết hạn hợp đồng qua MCP (mã ẩn danh E1..En và nhóm ngày)',
         pending_approvals: 'Đếm số đơn nhân sự chờ duyệt qua MCP (chỉ trả số lượng tổng hợp)',
+      },
+      vy_ops: {
+        dispatch: 'Điều phối một trong 4 gói vận hành nhân sự ẩn danh an toàn PDPL (không PII, không tự duyệt)',
+        readiness: 'Kiểm tra mức sẵn sàng điều phối vận hành nhân sự và hạn mức AI',
       },
       onboarding: {
         approve: 'Duyệt phiếu xác nhận thông tin nhận việc và cập nhật hồ sơ nhân viên',
@@ -83073,11 +83080,11 @@ export const vi = {
     },
     hrOpsDispatch: {
       heading: 'Điều phối vận hành Nhân sự (an toàn PDPL)',
-      subtitle: 'Tổng hợp 4 gói số liệu ẩn danh ngay trong {gm}. Không gửi lương, CCCD, tên nhân viên hay nội dung hợp đồng cho AI.',
+      subtitle: 'Tổng hợp 4 gói số liệu ẩn danh ngay tại đây. Không gửi lương, CCCD, tên nhân viên hay nội dung hợp đồng cho AI.',
       pdplBadge: 'Chỉ số đếm ẩn danh',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên',
       hrUnavailable: 'Ứng dụng Nhân sự hiện đang tắt hoặc bạn không có quyền quản trị.',
-      promptLabel: 'Hoặc nhập yêu cầu ngắn để {gm} phân loại',
+      promptLabel: 'Hoặc nhập yêu cầu ngắn để phân loại',
       promptPlaceholder: 'Ví dụ: Rà soát điểm chặn chốt lương tháng này...',
       stageTasksLabel: 'Tạo đầu việc rà soát nội bộ (không chứa PII)',
       runSelected: 'Chạy gói đã chọn',
@@ -83091,7 +83098,7 @@ export const vi = {
       packs: {
         payroll_close_readiness_pack: {
           title: 'Sẵn sàng chốt lương',
-          hint: 'Số điểm chặn Stage 42, thiếu hồ sơ & dòng cảnh báo',
+          hint: 'Số điểm chặn chốt lương, thiếu hồ sơ & dòng cảnh báo',
         },
         probation_contract_renewal_pack: {
           title: 'Thử việc & Gia hạn HĐ',
