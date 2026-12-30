@@ -631,12 +631,17 @@ import {
   marketplaceStockAnomalyAi,
   summarizeMarketplaceStockAnomalyWithLy,
 } from './marketplace-stock-anomaly-ai.ts';
+import {
+  posDraftMemoAi,
+  summarizePosDraftMemoWithLy,
+} from './pos-draft-memo-ai.ts';
 import { einvoiceReasonAi, suggestCorrectionReason } from './einvoice-reason-ai.ts';
 import { crmFollowupAi, draftCrmFollowup } from './crm-followup-ai.ts';
 import { meetingBriefAi, prepareMeetingBrief } from './crm-meeting-brief-ai.ts';
 import { calendarVyScheduleAi, proposeCalendarSchedule } from './calendar-vy-schedule-ai.ts';
 import { parseVyRoutineDraftRpc, vyRoutineDraftParseAi } from './vy-routine-draft-parse-ai.ts';
 import { hrVyOpsAi, runHrVyOpsDispatchRpc } from './hr-vy-ops-dispatch.ts';
+import { runSignVyOpsDispatchRpc, signVyOpsAi } from './sign-vy-ops-dispatch.ts';
 import { meetingResearchAi, prepareMeetingResearch } from './crm-meeting-research-ai.ts';
 import { contactProfileExtractAi, extractContactProfileWithDy } from './contact-profile-ai.ts';
 import {
@@ -948,16 +953,28 @@ import { explainMisaAmisBlockers, misaAmisBlockerNotesAi } from './finance-misa-
 import { runIntegrationProbe } from './integration-probe.ts';
 import { createPosApiConnector, PosConnectorError, validatePosCredentials, type PosCredentials } from '@ludy/channel';
 import { platformForPosProvider, preparePosChannelConnection } from './pos-sync.ts';
+import { POS_PREVIEW_MAX_BYTES } from './pos-job.ts';
+import { zPosReconciliationPreview, type PosTestState } from '@ludy/kernel-contract';
+import {
+  buildPosPreviewJournalLines,
+  isPosPeriodClosedAt,
+  withPosPreviewProposalAuth,
+} from '@ludy/mod-finance';
+import { posDraftMemoPostedMessage } from '@ludy/agent';
 
 const POS_ERROR_MESSAGES_VI: Readonly<Partial<Record<PosConnectorError['code'], string>>> = {
   POS_INVALID_URL: 'Địa chỉ máy chủ POS không hợp lệ.',
+  POS_INVALID_SCOPE: 'Phạm vi tổ chức POS không hợp lệ.',
+  POS_INVALID_PERIOD: 'Kỳ kế toán POS không hợp lệ (định dạng YYYY-MM).',
   POS_INSECURE_URL: 'Kết nối POS bắt buộc dùng giao thức HTTPS.',
   POS_HOST_NOT_ALLOWED: 'Tên miền POS không nằm trong danh sách cho phép (kiểm tra tên miền *.mysapo.net với Sapo).',
   POS_SSRF_BLOCKED: 'Đã chặn địa chỉ POS không an toàn.',
   POS_REDIRECT_BLOCKED: 'Đã chặn chuyển hướng không an toàn từ máy chủ POS.',
+  POS_WRITE_METHOD_FORBIDDEN: 'Chỉ cho phép thao tác chỉ đọc (GET) trên kết nối POS.',
   POS_AUTH_FAILED: 'Xác thực với POS thất bại. Hãy kiểm tra lại thông tin đăng nhập.',
   POS_REQUEST_TIMEOUT: 'Kết nối tới POS quá thời gian chờ. Hãy thử lại sau.',
   POS_RESPONSE_TOO_LARGE: 'Phản hồi từ POS vượt quá giới hạn dung lượng cho phép.',
+  POS_REQUEST_REJECTED: 'Máy chủ POS từ chối yêu cầu (lỗi 4xx không thử lại). Hãy kiểm tra cấu hình hoặc quyền API.',
   POS_INVALID_CREDENTIALS: 'Thông tin đăng nhập POS chưa đúng hoặc thiếu trường bắt buộc.',
   POS_INVALID_RESPONSE: 'Phản hồi từ POS không đúng định dạng mong đợi.',
   POS_INVALID_MONEY: 'Dữ liệu tiền tệ từ POS không hợp lệ.',
@@ -2636,6 +2653,12 @@ export function createRpcHandler(
       : null,
     suggestionBudget(),
   );
+  const posDraftMemoCoworker = posDraftMemoAi(
+    conversationReader?.posDraftMemo
+      ? { posDraftMemo: conversationReader.posDraftMemo.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
 
   // The sales coworker on the lines of a quote (#2698): the same reader and model, a budget of its own. It is told the deal, the customer's latest words (only while the org's switch for AI on customers'
   // words is on) and the earlier quotes to them, and what it answers only fills the editor as proposals that a person applies or drops.
@@ -2823,6 +2846,12 @@ export function createRpcHandler(
   const hrVyOpsCoworker = hrVyOpsAi(
     conversationReader?.planHrVyOpsDispatch
       ? { planHrVyOpsDispatch: conversationReader.planHrVyOpsDispatch.bind(conversationReader) }
+      : null,
+    suggestionBudget(),
+  );
+  const signVyOpsCoworker = signVyOpsAi(
+    conversationReader?.planSignVyOpsDispatch
+      ? { planSignVyOpsDispatch: conversationReader.planSignVyOpsDispatch.bind(conversationReader) }
       : null,
     suggestionBudget(),
   );
@@ -15706,7 +15735,7 @@ export function createRpcHandler(
           }),
         ),
       },
-      // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5, Refs #13903).
+      // Read-only Vietnamese SME POS Open API connections (KiotViet, Sapo, Haravan; Wave 39-5 #13903, Wave 40-2 #13957).
       // Reuses kernel.channel.connect / kernel.channel.disconnect and the existing CredentialBroker; zero DB credential reads in API.
       pos: {
         list: os.marketplace.pos.list.handler(({ context }) =>
@@ -15718,6 +15747,11 @@ export function createRpcHandler(
                 externalAccountId: string;
                 displayName: string;
                 status: 'active' | 'expired' | 'revoked' | 'error';
+                lastTestState: PosTestState | null;
+                lastTestedAt: string | null;
+                lastSyncedAt: string | null;
+                lastOrderCount: number | null;
+                lastPreviewSha256?: string | null;
               }>
             >('kernel.pos.list', {}, { actor, orgId });
             return rows.map((row) => ({
@@ -15727,13 +15761,261 @@ export function createRpcHandler(
               displayName: row.displayName,
               externalAccountId: row.externalAccountId,
               status: row.status,
-              lastTestState: null,
-              lastTestedAt: null,
-              lastSyncedAt: null,
-              lastOrderCount: null,
+              lastTestState: row.lastTestState,
+              lastTestedAt: row.lastTestedAt,
+              lastSyncedAt: row.lastSyncedAt,
+              lastOrderCount: row.lastOrderCount,
+              lastPreviewSha256: row.lastPreviewSha256 ?? null,
               readOnly: true as const,
               autoPosted: false as const,
             }));
+          }),
+        ),
+        test: os.marketplace.pos.test.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kiểm tra được kết nối POS');
+            const ticket = connectorProbeLimiter.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã kiểm tra kết nối nhiều lần trong phút này, hãy thử lại sau', {
+                retryAfterSeconds: ticket.retryAfterSeconds,
+              });
+            }
+            return runtime.execute<{ queued: true }>('kernel.pos.request_test', { connectionId: input.id }, { actor, orgId });
+          }),
+        ),
+        syncPreview: os.marketplace.pos.syncPreview.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            await requireOwnerOrAdmin(context, 'Chỉ chủ sở hữu hoặc quản trị viên mới kéo dữ liệu xem trước POS');
+            const ticket = connectorProbeLimiter.take(orgId, actor.userId);
+            if (!ticket.allowed) {
+              throw new DomainError('RATE_LIMITED', 429, 'Đã yêu cầu kéo dữ liệu nhiều lần trong phút này, hãy thử lại sau', {
+                retryAfterSeconds: ticket.retryAfterSeconds,
+              });
+            }
+            return runtime.execute<{ queued: true; periodYm: string }>(
+              'kernel.pos.request_sync_preview',
+              { connectionId: input.id, periodYm: input.periodYm },
+              { actor, orgId },
+            );
+          }),
+        ),
+        preview: os.marketplace.pos.preview.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            if (!store) return null;
+            const row = await runtime.query<{ id: string; previewSha256: string | null } | null>(
+              'kernel.pos.preview_ref',
+              { connectionId: input.id },
+              { actor, orgId },
+            );
+            if (!row || !row.previewSha256) return null;
+            try {
+              const bytes = await readVerified(
+                store,
+                { key: fileKey(orgId, row.previewSha256), sha256: row.previewSha256, generation: null },
+                POS_PREVIEW_MAX_BYTES,
+              );
+              const parsed = zPosReconciliationPreview.safeParse(JSON.parse(Buffer.from(bytes).toString('utf8')));
+              if (!parsed.success || parsed.data.orgId !== orgId) return null;
+              return parsed.data;
+            } catch (error) {
+              if (error instanceof BlobNotFoundError || error instanceof BlobIntegrityError || error instanceof SyntaxError) return null;
+              throw error;
+            }
+          }),
+        ),
+        proposeDraft: os.marketplace.pos.proposeDraft.handler(({ context, input }) =>
+          inFinance(context, async (orgId, actor) => {
+            const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+            if (role === 'viewer') {
+              throw new DomainError('FORBIDDEN', 403, 'Người xem không tạo được đề xuất phiếu kế toán nháp từ POS');
+            }
+            if (!store) {
+              throw new DomainError('POS_PREVIEW_NOT_FOUND', 503, 'Kho lưu trữ bản xem trước POS chưa sẵn sàng');
+            }
+            const row = await runtime.query<{
+              id: string;
+              provider: 'pos_kiotviet' | 'pos_sapo' | 'pos_haravan';
+              externalAccountId: string;
+              status: 'active' | 'expired' | 'revoked' | 'error';
+              lastSyncedAt: string | null;
+              previewSha256: string | null;
+            } | null>('kernel.pos.preview_ref', { connectionId: input.id }, { actor, orgId });
+            if (!row) {
+              throw new DomainError('POS_PREVIEW_NOT_FOUND', 404, 'Không tìm thấy kết nối hoặc bản xem trước POS');
+            }
+            if (row.status !== 'active') {
+              throw new DomainError('CHANNEL_NOT_ACTIVE', 409, 'Kết nối POS không còn hoạt động');
+            }
+            if (!row.previewSha256) {
+              throw new DomainError('POS_PREVIEW_NOT_FOUND', 404, 'Kết nối POS này chưa có bản xem trước đối chiếu');
+            }
+            if (input.expectedPreviewSha256 && input.expectedPreviewSha256.toLowerCase() !== row.previewSha256.toLowerCase()) {
+              throw new DomainError('POS_PREVIEW_STALE', 409, 'Bản xem trước POS đã thay đổi; hãy tải lại trước khi lập đề xuất');
+            }
+            let bytes: Uint8Array;
+            try {
+              bytes = await readVerified(
+                store,
+                { key: fileKey(orgId, row.previewSha256), sha256: row.previewSha256, generation: null },
+                POS_PREVIEW_MAX_BYTES,
+              );
+            } catch (error) {
+              if (error instanceof BlobNotFoundError || error instanceof BlobIntegrityError) {
+                throw new DomainError('POS_PREVIEW_NOT_FOUND', 404, 'Không đọc được bản xem trước POS đã xác thực');
+              }
+              throw error;
+            }
+            let rawJson: unknown;
+            try {
+              rawJson = JSON.parse(Buffer.from(bytes).toString('utf8'));
+            } catch {
+              throw new DomainError('POS_INVALID_RESPONSE', 422, 'Dữ liệu bản xem trước POS không hợp lệ');
+            }
+            const parsed = zPosReconciliationPreview.safeParse(rawJson);
+            if (!parsed.success || parsed.data.orgId !== orgId || parsed.data.provider !== row.provider || parsed.data.platform !== platformForPosProvider(row.provider)) {
+              throw new DomainError('POS_INVALID_RESPONSE', 422, 'Bản xem trước POS không khớp phạm vi tổ chức hoặc nền tảng');
+            }
+            const preview = parsed.data;
+            if (!isPosPeriodClosedAt(preview.periodYm, row.lastSyncedAt)) {
+              throw new DomainError(
+                'POS_PREVIEW_PERIOD_OPEN',
+                422,
+                `Kỳ ${preview.periodYm} chưa kết thúc tại thời điểm đồng bộ bản xem trước; hãy đồng bộ một kỳ đã kết thúc trước khi tạo đề xuất phiếu nháp`,
+                { periodYm: preview.periodYm, lastSyncedAt: row.lastSyncedAt },
+              );
+            }
+            const lang = input.lang ?? 'vi';
+            const prepCtx = await runtime.query<{
+              shopKey: string;
+              existing: { id: string; status: 'pending' | 'approved' | 'executed'; total: string | null; lineCount: number | null } | null;
+              legalEntityId: string;
+              regime: Parameters<typeof buildPosPreviewJournalLines>[1]['regime'];
+              bookCurrency: string;
+            }>(
+              'finance.pos_preview.proposal_context',
+              {
+                provider: row.provider,
+                externalAccountId: row.externalAccountId,
+                ...(preview.canonicalShopId ? { canonicalShopId: preview.canonicalShopId } : {}),
+                periodYm: preview.periodYm,
+              },
+              { actor, orgId },
+            );
+            const built = buildPosPreviewJournalLines(preview, {
+              shopKey: prepCtx.shopKey,
+              regime: prepCtx.regime,
+              bookCurrency: prepCtx.bookCurrency,
+              partyId: input.partyId,
+              lang,
+            });
+            const duplicateMemo = (alreadyPosted: boolean, existingTotal: string | null) => {
+              if (alreadyPosted) return posDraftMemoPostedMessage(lang, preview.platform, preview.periodYm);
+              const differs = existingTotal !== null && existingTotal !== built.total;
+              if (lang === 'en') {
+                return differs
+                  ? `An active draft proposal already exists for ${preview.periodYm} with stored total ${existingTotal} ${preview.currencyCode} (newer preview total is ${built.total} ${preview.currencyCode}). Open the existing proposal to approve or reject it before proposing the updated snapshot.`
+                  : `An active draft proposal already exists for ${preview.periodYm} (${existingTotal ?? built.total} ${preview.currencyCode}).`;
+              }
+              return differs
+                ? `Đã có đề xuất đang chờ duyệt cho kỳ ${preview.periodYm} với tổng tiền đã lưu ${existingTotal} ${preview.currencyCode} (bản xem trước mới là ${built.total} ${preview.currencyCode}). Hãy mở đề xuất cũ để duyệt hoặc từ chối trước khi tạo lại.`
+                : `Đã có đề xuất đang chờ duyệt cho kỳ ${preview.periodYm} (${existingTotal ?? built.total} ${preview.currencyCode}).`;
+            };
+            if (prepCtx.existing) {
+              const alreadyPosted = prepCtx.existing.status === 'executed';
+              return {
+                proposalId: prepCtx.existing.id,
+                duplicate: true,
+                alreadyPosted,
+                previewSha256: row.previewSha256,
+                periodYm: preview.periodYm,
+                platform: preview.platform,
+                currencyCode: preview.currencyCode,
+                total: prepCtx.existing.total ?? built.total,
+                lineCount: prepCtx.existing.lineCount ?? built.lines.length,
+                doubleTaxWarning: built.doubleTaxWarning,
+                requiresAccountantSignOff: built.requiresAccountantSignOff,
+                warnings: built.warnings,
+                ai: 'off' as const,
+                memo: duplicateMemo(alreadyPosted, prepCtx.existing.total),
+              };
+            }
+            // Optional AI briefing memo runs strictly outside DB transactions under the org AI budget meter and kill switch.
+            const memoAi = await withKillSwitchOff(runtime, { actor, orgId }, posDraftMemoCoworker);
+            const memoResult = await summarizePosDraftMemoWithLy(memoAi, orgId, actor.userId, preview, lang);
+            try {
+              const requested = await withPosPreviewProposalAuth(
+                {
+                  orgId,
+                  userId: actor.userId,
+                  connectionId: input.id,
+                  expectedPreviewSha256: row.previewSha256,
+                  shopKey: prepCtx.shopKey,
+                  periodYm: preview.periodYm,
+                  legalEntityId: prepCtx.legalEntityId,
+                  date: built.date,
+                  description: built.description,
+                  lines: built.lines,
+                },
+                () =>
+                  runtime.execute<{ proposalId: string }>(
+                    'kernel.proposal.request',
+                    {
+                      command: 'finance.journal_voucher.record',
+                      input: {
+                        date: built.date,
+                        description: built.description,
+                        legalEntityId: prepCtx.legalEntityId,
+                        lines: built.lines,
+                      },
+                    },
+                    { actor, orgId, ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}) },
+                  ),
+              );
+              return {
+                proposalId: requested.proposalId,
+                duplicate: false,
+                alreadyPosted: false,
+                previewSha256: row.previewSha256,
+                periodYm: preview.periodYm,
+                platform: preview.platform,
+                currencyCode: preview.currencyCode,
+                total: built.total,
+                lineCount: built.lines.length,
+                doubleTaxWarning: built.doubleTaxWarning,
+                requiresAccountantSignOff: built.requiresAccountantSignOff,
+                warnings: built.warnings,
+                ai: memoResult.ai,
+                memo: memoResult.memo,
+              };
+            } catch (error) {
+              if (
+                error instanceof DomainError &&
+                error.code === 'POS_PREVIEW_ALREADY_PROPOSED' &&
+                error.details &&
+                typeof error.details.proposalId === 'string'
+              ) {
+                const alreadyPosted = error.details.status === 'executed';
+                const existingTotal = typeof error.details.total === 'string' ? error.details.total : null;
+                const existingLineCount = typeof error.details.lineCount === 'number' ? error.details.lineCount : null;
+                return {
+                  proposalId: error.details.proposalId,
+                  duplicate: true,
+                  alreadyPosted,
+                  previewSha256: row.previewSha256,
+                  periodYm: preview.periodYm,
+                  platform: preview.platform,
+                  currencyCode: preview.currencyCode,
+                  total: existingTotal ?? built.total,
+                  lineCount: existingLineCount ?? built.lines.length,
+                  doubleTaxWarning: built.doubleTaxWarning,
+                  requiresAccountantSignOff: built.requiresAccountantSignOff,
+                  warnings: built.warnings,
+                  ai: 'off' as const,
+                  memo: duplicateMemo(alreadyPosted, existingTotal),
+                };
+              }
+              throw error;
+            }
           }),
         ),
         testDraft: os.marketplace.pos.testDraft.handler(({ context, input }) =>
@@ -24878,6 +25160,20 @@ export function createRpcHandler(
           }),
         ),
       },
+      vyOps: {
+        readiness: os.sign.vyOps.readiness.handler(signQuery('sign.vy_ops.readiness')),
+        dispatch: os.sign.vyOps.dispatch.handler(({ context, input }) =>
+          inSign(context, (orgId, actor) =>
+            runSignVyOpsDispatchRpc(
+              signVyOpsCoworker,
+              runtime,
+              input,
+              { actor, orgId },
+              { meter: aiMeter ? aiMeter(actor) : null },
+            ),
+          ),
+        ),
+      },
     },
     analytics: {
       overview: {
@@ -25471,6 +25767,7 @@ export function createRpcHandler(
       threadGet: os.mail.threadGet.handler(mailQuery('mail.thread.get')),
       threadMarkRead: os.mail.threadMarkRead.handler(mailCommand('mail.thread.mark_read')),
       threadSetFlagged: os.mail.threadSetFlagged.handler(mailCommand('mail.thread.set_flagged')),
+      threadSetImportant: os.mail.threadSetImportant.handler(mailCommand('mail.thread.set_important')),
       threadMove: os.mail.threadMove.handler(mailCommand('mail.thread.move')),
       draftSave: os.mail.draftSave.handler(mailCommand('mail.draft.save')),
       draftDiscard: os.mail.draftDiscard.handler(mailCommand('mail.draft.discard')),

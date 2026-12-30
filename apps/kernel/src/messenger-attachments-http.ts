@@ -15,7 +15,11 @@ import {
   MESSENGER_ALLOWED_ATTACHMENT_TYPES,
   MESSENGER_ATTACHMENT_FILENAME_MAX,
   MESSENGER_DOC_MAX_BYTES,
+  MESSENGER_GIF_MAX_FRAMES,
+  MESSENGER_GIF_MAX_TOTAL_PIXELS,
   MESSENGER_IMAGE_MAX_BYTES,
+  MESSENGER_INLINE_IMAGE_MAX_DIMENSION,
+  MESSENGER_INLINE_IMAGE_MAX_PIXELS,
   MESSENGER_INLINE_IMAGE_TYPES,
   zId,
   type MessengerAttachmentView,
@@ -42,11 +46,31 @@ import { imageSize } from './media-probe.ts';
 
 const MESSENGER_ATTACHMENT_BODY_LIMIT = MESSENGER_DOC_MAX_BYTES + 128 * 1024;
 const MESSENGER_ATTACHMENT_CSP = "default-src 'none'; sandbox";
-const MAX_INLINE_IMAGE_DIMENSION = 16_384;
-const MAX_INLINE_IMAGE_PIXELS = 40_000_000;
+const MAX_GIF_BLOCKS = 100_000;
 
-function probeGifSize(bytes: Uint8Array): { width: number; height: number } | null {
-  if (bytes.byteLength < 10) return null;
+export interface GifProbeResult {
+  width: number;
+  height: number;
+  frames: number;
+  totalFramePixels: number;
+  exceeded: null | 'dimensions' | 'frames' | 'frame_pixels' | 'blocks';
+}
+
+export interface GifProbeLimits {
+  maxDimension?: number;
+  maxPixels?: number;
+  maxFrames?: number;
+  maxTotalPixels?: number;
+  maxBlocks?: number;
+}
+
+/**
+ * Pure bounded GIF87a/GIF89a header and block scanner (#13911).
+ * Skips global/local color tables, extension sub-blocks, and image data sub-blocks without decoding pixels,
+ * so embedded 0x2C bytes inside comments/extensions are never miscounted as frames.
+ */
+export function inspectGif(bytes: Uint8Array, limits: GifProbeLimits = {}): GifProbeResult | null {
+  if (bytes.byteLength < 13) return null;
   const sig = String.fromCharCode(
     bytes[0] ?? 0,
     bytes[1] ?? 0,
@@ -59,7 +83,104 @@ function probeGifSize(bytes: Uint8Array): { width: number; height: number } | nu
   const width = (bytes[6] ?? 0) | ((bytes[7] ?? 0) << 8);
   const height = (bytes[8] ?? 0) | ((bytes[9] ?? 0) << 8);
   if (width < 1 || height < 1) return null;
-  return { width, height };
+
+  const maxDimension = limits.maxDimension ?? MESSENGER_INLINE_IMAGE_MAX_DIMENSION;
+  const maxPixels = limits.maxPixels ?? MESSENGER_INLINE_IMAGE_MAX_PIXELS;
+  const maxFrames = limits.maxFrames ?? MESSENGER_GIF_MAX_FRAMES;
+  const maxTotalPixels = limits.maxTotalPixels ?? MESSENGER_GIF_MAX_TOTAL_PIXELS;
+  const maxBlocks = limits.maxBlocks ?? MAX_GIF_BLOCKS;
+
+  const packed = bytes[10] ?? 0;
+  let offset = 13;
+  if ((packed & 0x80) !== 0) {
+    offset += 3 * (1 << ((packed & 0x07) + 1));
+    if (offset > bytes.byteLength) return null;
+  }
+
+  if (width > maxDimension || height > maxDimension || width * height > maxPixels) {
+    return { width, height, frames: 0, totalFramePixels: 0, exceeded: 'dimensions' };
+  }
+
+  let steps = 0;
+  const skipSubBlocks = (): 'ok' | 'invalid' | 'too_many_blocks' => {
+    while (true) {
+      if (++steps > maxBlocks) return 'too_many_blocks';
+      if (offset >= bytes.byteLength) return 'invalid';
+      const subLen = bytes[offset++]!;
+      if (subLen === 0) return 'ok';
+      offset += subLen;
+      if (offset > bytes.byteLength) return 'invalid';
+    }
+  };
+
+  let frames = 0;
+  let totalFramePixels = 0;
+  const screenPixels = width * height;
+  let maxWidth = width;
+  let maxHeight = height;
+  let sawTrailer = false;
+
+  while (offset < bytes.byteLength) {
+    if (++steps > maxBlocks) {
+      return { width, height, frames, totalFramePixels, exceeded: 'blocks' };
+    }
+    const introducer = bytes[offset++]!;
+    if (introducer === 0x3b) {
+      sawTrailer = true;
+      break;
+    }
+    if (introducer === 0x21) {
+      if (offset >= bytes.byteLength) return null;
+      offset += 1;
+      const skipped = skipSubBlocks();
+      if (skipped === 'invalid') return null;
+      if (skipped === 'too_many_blocks') {
+        return { width, height, frames, totalFramePixels, exceeded: 'blocks' };
+      }
+      continue;
+    }
+    if (introducer === 0x2c) {
+      if (offset + 9 > bytes.byteLength) return null;
+      const frameWidth = (bytes[offset + 4] ?? 0) | ((bytes[offset + 5] ?? 0) << 8);
+      const frameHeight = (bytes[offset + 6] ?? 0) | ((bytes[offset + 7] ?? 0) << 8);
+      const imgPacked = bytes[offset + 8] ?? 0;
+      offset += 9;
+      if (frameWidth < 1 || frameHeight < 1) return null;
+      if (
+        frameWidth > maxDimension ||
+        frameHeight > maxDimension ||
+        frameWidth * frameHeight > maxPixels
+      ) {
+        return { width, height, frames: frames + 1, totalFramePixels, exceeded: 'dimensions' };
+      }
+      frames += 1;
+      if (frames > maxFrames) {
+        return { width, height, frames, totalFramePixels, exceeded: 'frames' };
+      }
+      if (frameWidth > maxWidth) maxWidth = frameWidth;
+      if (frameHeight > maxHeight) maxHeight = frameHeight;
+      totalFramePixels += Math.max(screenPixels, frameWidth * frameHeight);
+      if (totalFramePixels > maxTotalPixels) {
+        return { width: maxWidth, height: maxHeight, frames, totalFramePixels, exceeded: 'frame_pixels' };
+      }
+      if ((imgPacked & 0x80) !== 0) {
+        offset += 3 * (1 << ((imgPacked & 0x07) + 1));
+        if (offset > bytes.byteLength) return null;
+      }
+      if (offset >= bytes.byteLength) return null;
+      offset += 1;
+      const skipped = skipSubBlocks();
+      if (skipped === 'invalid') return null;
+      if (skipped === 'too_many_blocks') {
+        return { width, height, frames, totalFramePixels, exceeded: 'blocks' };
+      }
+      continue;
+    }
+    return null;
+  }
+
+  if (!sawTrailer || frames < 1) return null;
+  return { width: maxWidth, height: maxHeight, frames, totalFramePixels, exceeded: null };
 }
 
 const ALLOWED_SET: ReadonlySet<string> = new Set(MESSENGER_ALLOWED_ATTACHMENT_TYPES);
@@ -262,25 +383,54 @@ export function mountMessengerAttachmentRoutes(
           );
         }
 
-        const dims = isImage
-          ? contentType === 'image/gif'
-            ? probeGifSize(finalBytes)
-            : imageSize(finalBytes, contentType)
-          : null;
+        let dims: { width: number; height: number } | null = null;
         if (isImage) {
-          if (!dims) {
-            throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'Tệp ảnh không hợp lệ hoặc bị hỏng');
-          }
-          if (
-            dims.width > MAX_INLINE_IMAGE_DIMENSION ||
-            dims.height > MAX_INLINE_IMAGE_DIMENSION ||
-            dims.width * dims.height > MAX_INLINE_IMAGE_PIXELS
-          ) {
-            throw new DomainError(
-              'ATTACHMENT_TOO_LARGE',
-              413,
-              'Độ phân giải ảnh vượt quá giới hạn an toàn (tối đa 40 MP / 16.384 px)',
-            );
+          if (contentType === 'image/gif') {
+            const gif = inspectGif(finalBytes);
+            if (!gif) {
+              throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'Tệp ảnh không hợp lệ hoặc bị hỏng');
+            }
+            if (gif.exceeded === 'frames') {
+              throw new DomainError(
+                'ATTACHMENT_TOO_LARGE',
+                413,
+                `Ảnh GIF vượt quá số khung hình cho phép (tối đa ${MESSENGER_GIF_MAX_FRAMES} khung)`,
+              );
+            }
+            if (gif.exceeded === 'frame_pixels') {
+              throw new DomainError(
+                'ATTACHMENT_TOO_LARGE',
+                413,
+                `Tổng điểm ảnh các khung GIF vượt quá giới hạn an toàn (tối đa ${MESSENGER_GIF_MAX_TOTAL_PIXELS / 1_000_000} MP)`,
+              );
+            }
+            if (gif.exceeded === 'blocks') {
+              throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'Cấu trúc ảnh GIF quá phức tạp');
+            }
+            if (gif.exceeded === 'dimensions') {
+              throw new DomainError(
+                'ATTACHMENT_TOO_LARGE',
+                413,
+                `Độ phân giải ảnh vượt quá giới hạn an toàn (tối đa ${MESSENGER_INLINE_IMAGE_MAX_PIXELS / 1_000_000} MP / ${MESSENGER_INLINE_IMAGE_MAX_DIMENSION.toLocaleString('vi-VN')} px)`,
+              );
+            }
+            dims = { width: gif.width, height: gif.height };
+          } else {
+            dims = imageSize(finalBytes, contentType);
+            if (!dims) {
+              throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'Tệp ảnh không hợp lệ hoặc bị hỏng');
+            }
+            if (
+              dims.width > MESSENGER_INLINE_IMAGE_MAX_DIMENSION ||
+              dims.height > MESSENGER_INLINE_IMAGE_MAX_DIMENSION ||
+              dims.width * dims.height > MESSENGER_INLINE_IMAGE_MAX_PIXELS
+            ) {
+              throw new DomainError(
+                'ATTACHMENT_TOO_LARGE',
+                413,
+                `Độ phân giải ảnh vượt quá giới hạn an toàn (tối đa ${MESSENGER_INLINE_IMAGE_MAX_PIXELS / 1_000_000} MP / ${MESSENGER_INLINE_IMAGE_MAX_DIMENSION.toLocaleString('vi-VN')} px)`,
+              );
+            }
           }
         }
 
@@ -310,7 +460,7 @@ export function mountMessengerAttachmentRoutes(
             { actor: actorOf(user), orgId },
           );
         } catch (error) {
-          await store.delete(storageKey).catch((cleanupErr: unknown) => {
+          await store.delete(storageKey, { retention: 'expire' }).catch((cleanupErr: unknown) => {
             console.error(
               '[messenger-attachments] failed to roll back uploaded blob',
               cleanupErr instanceof Error ? cleanupErr.name : 'error',

@@ -10,9 +10,12 @@ import {
   MESSENGER_COWORKER_KEYS,
   MESSENGER_DOC_MAX_BYTES,
   MESSENGER_IMAGE_MAX_BYTES,
+  MESSENGER_INLINE_IMAGE_MAX_DIMENSION,
+  MESSENGER_INLINE_IMAGE_MAX_PIXELS,
   MESSENGER_INLINE_IMAGE_TYPES,
   MESSENGER_MAX_ATTACHMENTS,
   MESSENGER_MAX_MENTIONS,
+  MESSENGER_MESSAGE_IMAGE_MAX_PIXELS,
   tableWrite,
   zMessengerAppCard,
   zMessengerMentionCandidatesInput,
@@ -888,6 +891,42 @@ export const messengerMentionCandidates = defineQuery({
   },
 });
 
+export function assertMessengerMessageImagePixelBudget(
+  images: ReadonlyArray<{ width: number | null; height: number | null }>,
+): void {
+  let totalImagePixels = 0;
+  for (const img of images) {
+    if (img.width === null || img.height === null) continue;
+    const w = img.width;
+    const h = img.height;
+    const pixels = w * h;
+    if (
+      !Number.isSafeInteger(w) ||
+      !Number.isSafeInteger(h) ||
+      w < 1 ||
+      h < 1 ||
+      w > MESSENGER_INLINE_IMAGE_MAX_DIMENSION ||
+      h > MESSENGER_INLINE_IMAGE_MAX_DIMENSION ||
+      !Number.isSafeInteger(pixels) ||
+      pixels > MESSENGER_INLINE_IMAGE_MAX_PIXELS
+    ) {
+      throw new DomainError(
+        'ATTACHMENT_TOO_LARGE',
+        413,
+        `One or more inline images exceed the ${MESSENGER_INLINE_IMAGE_MAX_PIXELS / 1_000_000} MP / ${MESSENGER_INLINE_IMAGE_MAX_DIMENSION} px limit`,
+      );
+    }
+    totalImagePixels += pixels;
+    if (!Number.isSafeInteger(totalImagePixels) || totalImagePixels > MESSENGER_MESSAGE_IMAGE_MAX_PIXELS) {
+      throw new DomainError(
+        'ATTACHMENT_TOO_LARGE',
+        413,
+        `Total inline image resolution exceeds the ${MESSENGER_MESSAGE_IMAGE_MAX_PIXELS / 1_000_000} MP per-message limit`,
+      );
+    }
+  }
+}
+
 export const messengerMessageSend = defineCommand({
   name: 'messenger.message.send',
   input: zMessengerMessageSendInput,
@@ -1061,6 +1100,7 @@ export const messengerMessageSend = defineCommand({
         throw new DomainError('VALIDATION', 422, 'One or more draft attachments could not be found in this channel');
       }
       const attById = new Map(attRows.map((r) => [r.id.toLowerCase(), r]));
+      const inlineImageDims: Array<{ width: number | null; height: number | null }> = [];
       for (const fileId of attachmentFileIds) {
         const att = attById.get(fileId);
         if (!att || att.channel_id !== channel.id || att.message_id !== null) {
@@ -1086,11 +1126,13 @@ export const messengerMessageSend = defineCommand({
         if (!(MESSENGER_ALLOWED_ATTACHMENT_TYPES as readonly string[]).includes(att.content_type)) {
           throw new DomainError('UNSUPPORTED_FILE_TYPE', 415, 'One or more attachments have an unsupported file type');
         }
-        const maxBytes = (MESSENGER_INLINE_IMAGE_TYPES as readonly string[]).includes(att.content_type)
-          ? MESSENGER_IMAGE_MAX_BYTES
-          : MESSENGER_DOC_MAX_BYTES;
+        const isInlineImage = (MESSENGER_INLINE_IMAGE_TYPES as readonly string[]).includes(att.content_type);
+        const maxBytes = isInlineImage ? MESSENGER_IMAGE_MAX_BYTES : MESSENGER_DOC_MAX_BYTES;
         if (!Number.isSafeInteger(att.size_bytes) || att.size_bytes < 1 || att.size_bytes > maxBytes) {
           throw new DomainError('ATTACHMENT_TOO_LARGE', 413, 'One or more attachments exceed the size limit');
+        }
+        if (isInlineImage) {
+          inlineImageDims.push({ width: att.image_width, height: att.image_height });
         }
         attachments.push({
           fileId: att.id,
@@ -1102,6 +1144,7 @@ export const messengerMessageSend = defineCommand({
             : {}),
         });
       }
+      assertMessengerMessageImagePixelBudget(inlineImageDims);
     }
 
     const mentionedHumanNames = new Set<string>();

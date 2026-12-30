@@ -7,7 +7,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseAst } from 'vitest/node';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { SYSTEM_SCOPE, jobGroup, jobKey, systemJobKey } from '../src/job-keys.ts';
 import { MAIL_QUEUES, QUEUES, SOCIAL_PUBLISH_QUEUES } from '../src/jobs-schema.ts';
 
@@ -164,24 +164,27 @@ const HEAD = "import { jobGroup, jobKey, systemJobKey } from './job-keys.ts';\n"
 const planted = (body: string) => ({ [`${SRC}/planted.ts`]: HEAD + body });
 
 describe('every pg-boss key of the kernel is built by job-keys.ts (#1694)', () => {
+  let sources: Record<string, string>;
+  beforeAll(() => {
+    sources = kernelSources();
+  }, 30_000);
+
   it('finds no raw key in apps/kernel/src', () => {
-    const sources = kernelSources();
     const found = scan(sources);
     expect(found.problems).toEqual([]);
     // The scan sees the worker's keys, so a parser that found nothing could not pass it.
     expect(found.keys).toBeGreaterThanOrEqual(30);
     expect(found.groups).toBeGreaterThanOrEqual(2);
     expect(Object.keys(sources)).toContain(`${SRC}/mail-queue.ts`);
-  });
+  }, 30_000);
 
   it('fails once a raw key is planted in the real sources', () => {
-    const sources = kernelSources();
     const mail = sources[`${SRC}/mail-queue.ts`] as string;
     const built = 'singletonKey: jobKey(row.org_id, queue, row.message_id)';
     expect(mail).toContain(built);
     const found = scan({ ...sources, [`${SRC}/mail-queue.ts`]: mail.replace(built, 'singletonKey: row.message_id') });
     expect(found.problems).toEqual([expect.stringMatching(/^apps\/kernel\/src\/mail-queue\.ts:\d+: singletonKey row\.message_id is not built by jobKey or systemJobKey\(\) of job-keys\.ts$/)]);
-  });
+  }, 30_000);
 
   it.each([
     ['a raw id', "boss.send(q, data, { singletonKey: row.message_id });"],

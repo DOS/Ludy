@@ -702,18 +702,10 @@ describe('Meetings skeleton shimmer, loaded reveal, and interactive classes (#98
         </QueryClientProvider>,
       );
 
-      for (const trigger of [
-        'meetings-tool-digest',
-        'meetings-tool-customer-voice',
-        'meetings-tool-ask',
-        'meetings-tool-search',
-        'meetings-tool-trackers',
-        'meetings-tool-load',
-      ]) {
-        const tag = hubHtml.match(new RegExp(`<button[^>]*data-testid="${trigger}"[^>]*>`))?.[0] ?? '';
-        expect(tag).toContain('meetings-tool-trigger');
-        expect(tag).toContain('max-md:min-h-11');
-      }
+      const toolsTriggerTag = hubHtml.match(/<button[^>]*data-testid="meetings-tools-trigger"[^>]*>/)?.[0] ?? '';
+      expect(toolsTriggerTag).toContain('meetings-tool-trigger');
+      expect(toolsTriggerTag).toContain('max-md:min-h-11');
+      expect(hubHtml).not.toContain('data-testid="meetings-tool-ask"');
 
       const chipTag = hubHtml.match(/<button[^>]*data-testid="meetings-chip-search"[^>]*>/)?.[0] ?? '';
       expect(chipTag).toContain('meetings-filter-chip');

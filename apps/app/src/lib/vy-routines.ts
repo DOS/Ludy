@@ -59,6 +59,7 @@ export const ROUTINE_STEP_PRESETS: readonly RoutineStepPreset[] = Object.freeze(
   { stepKey: 'ly_receivables', coworkerKey: 'finance', domainRead: 'finance_receivables', actionKind: 'review_task' },
   { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
   { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
+  { stepKey: 'ly_tax_calendar', coworkerKey: 'finance', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
   { stepKey: 'dy_sales', coworkerKey: 'sales', domainRead: 'crm_sales_week', actionKind: 'review_task' },
   { stepKey: 'uy_social', coworkerKey: 'marketing', domainRead: 'social_summary', actionKind: 'none' },
   { stepKey: 'uy_ads', coworkerKey: 'marketing', domainRead: 'ads_summary', actionKind: 'none' },

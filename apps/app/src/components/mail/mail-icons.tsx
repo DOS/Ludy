@@ -40,6 +40,14 @@ export function MailStarIcon({ filled = false, ...props }: IconProps & { filled?
   );
 }
 
+export function MailImportantIcon({ filled = false, ...props }: IconProps & { filled?: boolean }) {
+  return (
+    <IconFrame fill={filled ? 'currentColor' : 'none'} {...props}>
+      <path d="M4 5h10l6 7-6 7H4l5-7Z" />
+    </IconFrame>
+  );
+}
+
 export function MailPaperclipIcon(props: IconProps) {
   return (
     <IconFrame {...props}>

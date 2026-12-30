@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Shared SSRF guardrails, lossless JSON money parsing (exact BigInt decimals, zero JS float math),
+// Shared SSRF guardrails, lossless JSON money parsing (decimal.js via @ludy/l10n-vn, zero JS float math),
 // bounded streaming reads, timeout/redirect enforcement, and secret scrubbing for Vietnamese SME
 // read-only POS Open API connectors (KiotViet, Sapo, Haravan; Refs #13903).
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
+import { Decimal, money, type DecimalValue } from '@ludy/l10n-vn';
 import { requestSignal, type Fetch } from '../oauth.ts';
 
 export const POS_PLATFORMS = ['kiotviet', 'sapo', 'haravan'] as const;
@@ -80,6 +81,7 @@ export type PosConnectorErrorCode =
   | 'POS_AUTH_FAILED'
   | 'POS_REQUEST_TIMEOUT'
   | 'POS_RESPONSE_TOO_LARGE'
+  | 'POS_REQUEST_REJECTED'
   | 'POS_UPSTREAM_ERROR'
   | 'POS_INVALID_RESPONSE'
   | 'POS_INVALID_MONEY'
@@ -197,13 +199,14 @@ export interface PosSyncResult {
   readonly totalCodAmount: string;
   readonly currencyCode: string;
   readonly sourceDocumentId: string;
+  readonly canonicalShopId?: string;
   readonly filename: string;
   readonly syncedAt: string;
   readonly orders: readonly PosNormalizedOrderRow[];
   readonly warnings: readonly string[];
 }
 
-export type PosConnectionTestState = 'works' | 'wrong_credentials' | 'rate_limited' | 'unreachable' | 'invalid_response';
+export type PosConnectionTestState = 'works' | 'wrong_credentials' | 'rate_limited' | 'request_rejected' | 'unreachable' | 'invalid_response';
 
 export interface PosConnectionTestResult {
   readonly state: PosConnectionTestState;
@@ -226,38 +229,16 @@ export interface PosApiConnectorOptions {
   readonly now?: () => Date;
 }
 
-export interface ExactDecimal {
-  readonly value: bigint;
-  readonly scale: number;
-}
+const ZERO_DECIMAL: DecimalValue = money(0);
+// Bounded below @ludy/l10n-vn Decimal precision (40 significant digits):
+// integers above 20 digits are rejected with POS_INVALID_MONEY, while fractional digits
+// beyond 18 decimal places are truncated toward zero before calling money() so noisy
+// JSON/decimal residue (e.g. 5.820766091346741e-11, 28-digit .NET decimals) never aborts
+// a tenant's period sync and never silently rounds inside Decimal(40).
+export const MAX_POS_DECIMAL_INT_DIGITS = 20;
+export const MAX_POS_DECIMAL_FRAC_DIGITS = 18;
 
-const ZERO_DECIMAL: ExactDecimal = Object.freeze({ value: 0n, scale: 0 });
-
-function pow10(n: number): bigint {
-  let result = 1n;
-  for (let i = 0; i < n; i += 1) result *= 10n;
-  return result;
-}
-
-export function decimalZero(): ExactDecimal {
-  return ZERO_DECIMAL;
-}
-
-export function decimalAdd(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
-  if (left.scale === right.scale) return { value: left.value + right.value, scale: left.scale };
-  if (left.scale > right.scale) {
-    return { value: left.value + right.value * pow10(left.scale - right.scale), scale: left.scale };
-  }
-  return { value: left.value * pow10(right.scale - left.scale) + right.value, scale: right.scale };
-}
-
-export function decimalSub(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
-  return decimalAdd(left, { value: -right.value, scale: right.scale });
-}
-
-export function decimalIsNegative(d: ExactDecimal): boolean {
-  return d.value < 0n;
-}
+export const ZERO_POS_DECIMAL: DecimalValue = ZERO_DECIMAL;
 
 /**
  * Expands a decimal or bounded scientific notation string into an exact decimal string
@@ -288,7 +269,7 @@ export function parseExactDecimal(
   raw: unknown,
   fieldName: string,
   platform: PosPlatform,
-): ExactDecimal {
+): DecimalValue {
   if (raw === undefined || raw === null || raw === '') return ZERO_DECIMAL;
   let text: string;
   if (typeof raw === 'number') {
@@ -336,34 +317,31 @@ export function parseExactDecimal(
       { status: 502, platform },
     );
   }
-  const sign = m[1] === '-' ? -1n : 1n;
-  const intPart = m[2] ?? '0';
-  const fracPart = m[3] ?? '';
-  const magnitude = BigInt(intPart + fracPart);
-  return { value: magnitude === 0n ? 0n : sign * magnitude, scale: fracPart.length };
+  const sign = m[1] ?? '';
+  const sigInt = (m[2] ?? '0').replace(/^0+/, '');
+  if (sigInt.length > MAX_POS_DECIMAL_INT_DIGITS) {
+    throw new PosConnectorError(
+      'POS_INVALID_MONEY',
+      `Monetary value for "${fieldName}" from ${platform} exceeds supported precision (max ${MAX_POS_DECIMAL_INT_DIGITS} integer digits).`,
+      { status: 502, platform },
+    );
+  }
+  const rawFrac = (m[3] ?? '').slice(0, MAX_POS_DECIMAL_FRAC_DIGITS);
+  let fracEnd = rawFrac.length;
+  while (fracEnd > 0 && rawFrac.charCodeAt(fracEnd - 1) === 48) fracEnd -= 1;
+  const sigFrac = rawFrac.slice(0, fracEnd);
+  if (!sigInt && !sigFrac) return ZERO_DECIMAL;
+  const normalized = `${sign}${sigInt || '0'}${sigFrac ? `.${sigFrac}` : ''}`;
+  return money(normalized);
 }
 
 /**
- * Formats an exact decimal rounded HALF_UP to 2 decimal places (canonical accounting string).
+ * Formats a Decimal value rounded HALF_UP to 2 decimal places (canonical accounting string).
  */
-export function formatExactDecimal2(dec: ExactDecimal): string {
-  const negative = dec.value < 0n;
-  const abs = negative ? -dec.value : dec.value;
-  let scaled: bigint;
-  if (dec.scale === 2) {
-    scaled = abs;
-  } else if (dec.scale < 2) {
-    scaled = abs * pow10(2 - dec.scale);
-  } else {
-    const factor = pow10(dec.scale - 2);
-    const quotient = abs / factor;
-    const remainder = abs % factor;
-    scaled = remainder * 2n >= factor ? quotient + 1n : quotient;
-  }
-  const whole = scaled / 100n;
-  const frac = (scaled % 100n).toString().padStart(2, '0');
-  const sign = negative && scaled !== 0n ? '-' : '';
-  return `${sign}${whole.toString()}.${frac}`;
+export function formatExactDecimal2(dec: DecimalValue): string {
+  const rounded = dec.toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+  if (rounded.isZero()) return '0.00';
+  return rounded.toFixed(2, Decimal.ROUND_HALF_UP);
 }
 
 /**
@@ -1084,13 +1062,14 @@ export async function executePinnedGetJson(params: {
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       const retryable = response.status >= 500 || response.status === 429;
+      const isNonRetryable4xx = !retryable && response.status >= 400 && response.status < 500;
       throw new PosConnectorError(
-        'POS_UPSTREAM_ERROR',
+        isNonRetryable4xx ? 'POS_REQUEST_REJECTED' : 'POS_UPSTREAM_ERROR',
         scrubPosErrorMessage(
           `${POS_PLATFORM_LABELS[platform]} API returned HTTP ${response.status}.`,
           secretsToScrub,
         ),
-        { status: retryable ? 502 : 400, platform, retryable },
+        { status: retryable ? 502 : response.status, platform, retryable },
       );
     }
 
@@ -1158,6 +1137,12 @@ export function mapErrorToTestState(error: unknown): {
     if (error.code === 'POS_UPSTREAM_ERROR' && /\bHTTP 429\b/.test(error.message)) {
       return { state: 'rate_limited', errorCode: error.code };
     }
+    if (
+      error.code === 'POS_REQUEST_REJECTED' ||
+      (error.code === 'POS_UPSTREAM_ERROR' && !error.retryable && error.status >= 400 && error.status < 500)
+    ) {
+      return { state: 'request_rejected', errorCode: error.code };
+    }
     return { state: 'unreachable', errorCode: error.code };
   }
   return { state: 'unreachable', errorCode: undefined };
@@ -1172,40 +1157,41 @@ export function finalizePosSyncResult(params: {
   readonly orders: readonly PosNormalizedOrderRow[];
   readonly currencyCode: string;
   readonly sourceDocumentId: string;
+  readonly canonicalShopId?: string;
   readonly syncedAt: string;
   readonly warnings: string[];
 }): PosSyncResult {
-  const { scope, platform, pagesFetched, truncated, skippedOrderCount, orders, currencyCode, sourceDocumentId, syncedAt, warnings } = params;
+  const { scope, platform, pagesFetched, truncated, skippedOrderCount, orders, currencyCode, sourceDocumentId, canonicalShopId, syncedAt, warnings } = params;
 
-  let totalGross = decimalZero();
-  let totalDiscounts = decimalZero();
-  let totalNetRevenue = decimalZero();
-  let totalPlatformFees = decimalZero();
-  let totalShippingFees = decimalZero();
-  let totalNetPayout = decimalZero();
-  let totalCod = decimalZero();
+  let totalGross = ZERO_DECIMAL;
+  let totalDiscounts = ZERO_DECIMAL;
+  let totalNetRevenue = ZERO_DECIMAL;
+  let totalPlatformFees = ZERO_DECIMAL;
+  let totalShippingFees = ZERO_DECIMAL;
+  let totalNetPayout = ZERO_DECIMAL;
+  let totalCod = ZERO_DECIMAL;
 
   for (const order of orders) {
-    totalGross = decimalAdd(totalGross, parseExactDecimal(order.grossRevenue, 'grossRevenue', platform));
-    totalDiscounts = decimalAdd(totalDiscounts, parseExactDecimal(order.returnsAndDiscounts, 'returnsAndDiscounts', platform));
-    totalNetRevenue = decimalAdd(totalNetRevenue, parseExactDecimal(order.netRevenue, 'netRevenue', platform));
-    totalPlatformFees = decimalAdd(totalPlatformFees, parseExactDecimal(order.platformFees, 'platformFees', platform));
-    totalShippingFees = decimalAdd(totalShippingFees, parseExactDecimal(order.shippingFees, 'shippingFees', platform));
-    totalNetPayout = decimalAdd(totalNetPayout, parseExactDecimal(order.netPayout, 'netPayout', platform));
-    totalCod = decimalAdd(totalCod, parseExactDecimal(order.codAmount, 'codAmount', platform));
+    totalGross = totalGross.plus(parseExactDecimal(order.grossRevenue, 'grossRevenue', platform));
+    totalDiscounts = totalDiscounts.plus(parseExactDecimal(order.returnsAndDiscounts, 'returnsAndDiscounts', platform));
+    totalNetRevenue = totalNetRevenue.plus(parseExactDecimal(order.netRevenue, 'netRevenue', platform));
+    totalPlatformFees = totalPlatformFees.plus(parseExactDecimal(order.platformFees, 'platformFees', platform));
+    totalShippingFees = totalShippingFees.plus(parseExactDecimal(order.shippingFees, 'shippingFees', platform));
+    totalNetPayout = totalNetPayout.plus(parseExactDecimal(order.netPayout, 'netPayout', platform));
+    totalCod = totalCod.plus(parseExactDecimal(order.codAmount, 'codAmount', platform));
   }
 
-  if (decimalIsNegative(totalDiscounts)) {
+  if (totalDiscounts.lessThan(0)) {
     warnings.push(`Net returnsAndDiscounts was negative (${formatExactDecimal2(totalDiscounts)}); clamped to 0.00.`);
-    totalDiscounts = decimalZero();
+    totalDiscounts = ZERO_DECIMAL;
   }
-  if (decimalIsNegative(totalPlatformFees)) {
+  if (totalPlatformFees.lessThan(0)) {
     warnings.push(`Net platformFees was negative (${formatExactDecimal2(totalPlatformFees)}); clamped to 0.00.`);
-    totalPlatformFees = decimalZero();
+    totalPlatformFees = ZERO_DECIMAL;
   }
-  if (decimalIsNegative(totalShippingFees)) {
+  if (totalShippingFees.lessThan(0)) {
     warnings.push(`Net shippingFees was negative (${formatExactDecimal2(totalShippingFees)}); clamped to 0.00.`);
-    totalShippingFees = decimalZero();
+    totalShippingFees = ZERO_DECIMAL;
   }
 
   return {
@@ -1229,6 +1215,7 @@ export function finalizePosSyncResult(params: {
     totalCodAmount: formatExactDecimal2(totalCod),
     currencyCode,
     sourceDocumentId,
+    ...(canonicalShopId ? { canonicalShopId } : {}),
     filename: `${platform}-api-${scope.periodYm}.json`,
     syncedAt,
     orders,
@@ -1268,14 +1255,14 @@ export function sumNestedLineAmounts(
   fieldNames: readonly string[],
   label: string,
   platform: PosPlatform,
-): ExactDecimal {
-  if (!Array.isArray(items)) return decimalZero();
-  let total = decimalZero();
+): DecimalValue {
+  if (!Array.isArray(items)) return ZERO_DECIMAL;
+  let total = ZERO_DECIMAL;
   for (const item of items) {
     if (!isObjectRecord(item)) continue;
     for (const field of fieldNames) {
       if (item[field] !== undefined && item[field] !== null) {
-        total = decimalAdd(total, parseExactDecimal(item[field], label, platform));
+        total = total.plus(parseExactDecimal(item[field], label, platform));
         break;
       }
     }
@@ -1283,9 +1270,9 @@ export function sumNestedLineAmounts(
   return total;
 }
 
-export function sumRefundAmounts(refunds: unknown, platform: PosPlatform): ExactDecimal {
-  if (!Array.isArray(refunds)) return decimalZero();
-  let total = decimalZero();
+export function sumRefundAmounts(refunds: unknown, platform: PosPlatform): DecimalValue {
+  if (!Array.isArray(refunds)) return ZERO_DECIMAL;
+  let total = ZERO_DECIMAL;
   for (const refund of refunds) {
     if (!isObjectRecord(refund)) continue;
     if (Array.isArray(refund.transactions) && refund.transactions.length > 0) {
@@ -1299,11 +1286,11 @@ export function sumRefundAmounts(refunds: unknown, platform: PosPlatform): Exact
           if (tx.kind.trim().toLowerCase() !== 'refund') continue;
         }
         if (tx.amount !== undefined && tx.amount !== null) {
-          total = decimalAdd(total, parseExactDecimal(tx.amount, 'refund.amount', platform));
+          total = total.plus(parseExactDecimal(tx.amount, 'refund.amount', platform));
         }
       }
     } else if (refund.amount !== undefined && refund.amount !== null) {
-      total = decimalAdd(total, parseExactDecimal(refund.amount, 'refund.amount', platform));
+      total = total.plus(parseExactDecimal(refund.amount, 'refund.amount', platform));
     }
   }
   return total;

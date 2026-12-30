@@ -55,6 +55,7 @@ import { VyRoutineBatchCard } from './vy-routine-batch-card.tsx';
 import { VyRoutineDraftCard } from './vy-routine-draft-card.tsx';
 import { VyRoutineEditorDialog } from './vy-routine-editor-dialog.tsx';
 import { VyHrOpsDispatchPanel } from './vy-hr-ops-dispatch-panel.tsx';
+import { VySignOpsDispatchPanel } from './vy-sign-ops-dispatch-panel.tsx';
 
 export interface VyRoutinesPanelProps {
   orgId: string;
@@ -182,6 +183,27 @@ function resolveStarterCopy(
         description: t('starters.weekly_sign_ops_pulse.description'),
         instruction: t('starters.weekly_sign_ops_pulse.instruction'),
         scheduleLabel: t('starters.weekly_sign_ops_pulse.scheduleLabel'),
+      };
+    case 'weekly_tax_calendar_readiness':
+      return {
+        name: t('starters.weekly_tax_calendar_readiness.name'),
+        description: t('starters.weekly_tax_calendar_readiness.description'),
+        instruction: t('starters.weekly_tax_calendar_readiness.instruction'),
+        scheduleLabel: t('starters.weekly_tax_calendar_readiness.scheduleLabel'),
+      };
+    case 'monthly_finance_close_check':
+      return {
+        name: t('starters.monthly_finance_close_check.name'),
+        description: t('starters.monthly_finance_close_check.description'),
+        instruction: t('starters.monthly_finance_close_check.instruction'),
+        scheduleLabel: t('starters.monthly_finance_close_check.scheduleLabel'),
+      };
+    case 'weekly_cash_risk_check':
+      return {
+        name: t('starters.weekly_cash_risk_check.name'),
+        description: t('starters.weekly_cash_risk_check.description'),
+        instruction: t('starters.weekly_cash_risk_check.instruction'),
+        scheduleLabel: t('starters.weekly_cash_risk_check.scheduleLabel'),
       };
   }
 }
@@ -1205,6 +1227,14 @@ export function VyRoutinesPanel({
 
         {canManageCoworkers ? (
           <VyHrOpsDispatchPanel
+            orgId={orgId}
+            slug={slug}
+            canManage={canManageCoworkers}
+          />
+        ) : null}
+
+        {canManageCoworkers ? (
+          <VySignOpsDispatchPanel
             orgId={orgId}
             slug={slug}
             canManage={canManageCoworkers}

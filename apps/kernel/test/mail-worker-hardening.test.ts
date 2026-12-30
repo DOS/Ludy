@@ -684,6 +684,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
       providerFolderIds: ['', 'INBOX'],
       isRead: false,
       isFlagged: false,
+      isImportant: true,
       labels: ['x'.repeat(200)],
       internalDate: '2026-12-28T17:00:00+07:00',
       rawRfc822: Buffer.from('Subject: Oversized From\r\n\r\nHello', 'utf8'),
@@ -844,6 +845,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
     expect(first?.sentAt).toBe('2026-12-28T10:00:00.000Z');
     expect(first?.attachments[0]?.contentId?.length).toBe(255);
     expect(first?.labels[0]?.length).toBe(100);
+    expect(first?.isImportant).toBe(true);
 
     expect(second?.fromAddress).toBe('unknown@unknown.invalid');
     expect(second?.direction).toBe('inbound');
@@ -887,6 +889,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
                 providerFolderIds: ['INBOX'],
                 isRead: false,
                 isFlagged: true,
+                isImportant: true,
                 internalDate: '2026-12-28T10:00:00.000Z',
                 rawRfc822: Buffer.from('CORRUPT', 'utf8'),
               },
@@ -935,6 +938,7 @@ describe('mail-worker Batch 105 P1 sync resilience (#13576)', () => {
           subject: '[Unreadable message]',
           bodyText: '[Message content could not be parsed: invalid]',
           isFlagged: true,
+          isImportant: true,
         },
         {
           providerMessageId: 'gm-large-2',

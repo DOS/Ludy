@@ -4,11 +4,12 @@
 // mailbox connect/settings/shared-member dialogs, attachment finder/upload/download, 409 DRAFT_CONFLICT recovery,
 // and explicit human R2 Gửi confirmation. 100% functional with AI off; strict Vy-only boundary (DESIGN.md 1.1).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useRouter, useSearch } from '@tanstack/react-router';
 import { useLocale, useTranslations } from 'use-intl';
 import {
-  MAIL_RPC_ATTACHMENT_MAX_BYTES,
+  MAIL_ATTACHMENTS_MAX_BYTES,
+  type MailAttachmentCursor,
   type MailAttachmentFinderItem,
   type MailMailboxView,
   type MailMessageView as ContractMailMessageView,
@@ -98,6 +99,7 @@ import {
   mergeComposerFieldChange,
   mergeSavedAttachments,
   mergeThreadPages,
+  nextAttachmentCursor,
   planMailboxSwitchDraftTransition,
   quickFilterToThreadListInput,
   recordDraftEdit,
@@ -137,6 +139,7 @@ import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
 import { client, clientForOrg, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
+import { uploadMailDraftAttachment } from '../lib/attachments.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
 import { getConfig } from '../lib/auth.ts';
 import { toast } from '../lib/toast.ts';
@@ -150,6 +153,7 @@ import {
 const MAIL_NAV_PATH = '/$slug/mail' as const;
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 const SEARCH_DEBOUNCE_MS = 250;
+const ATTACHMENTS_PAGE_SIZE = 50;
 
 export interface MailRouteSearch {
   mailbox?: string | undefined;
@@ -157,16 +161,6 @@ export interface MailRouteSearch {
   thread?: string | undefined;
   filter?: Exclude<MailQuickFilter, 'all'> | undefined;
   view?: 'attachments' | undefined;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
 }
 
 interface QueuedUndoSend {
@@ -549,7 +543,7 @@ export function MailPage() {
 
   // Rows held on the client (later pages and the kept rows) are not refetched, so mutations patch them here.
   const patchHeldThreads = useCallback(
-    (threadIds: string[], patch: Partial<Pick<ContractMailThreadSummaryView, 'unreadCount' | 'isFlagged'>>) => {
+    (threadIds: string[], patch: Partial<Pick<ContractMailThreadSummaryView, 'unreadCount' | 'isFlagged' | 'isImportant'>>) => {
       const ids = new Set(threadIds);
       setExtraThreads((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, ...patch } : item)));
       setKeptThreads((prev) => prev.map((item) => (ids.has(item.id) ? { ...item, ...patch } : item)));
@@ -634,17 +628,21 @@ export function MailPage() {
     [activeMailbox?.callerRole, crmEnabled, financeEnabled, messengerEnabled, orgRole],
   );
 
-  const attachmentsQuery = useQuery({
-    ...orpc.mail.attachmentList.queryOptions({
-      input: {
+  const attachmentsQuery = useInfiniteQuery({
+    ...orpc.mail.attachmentList.infiniteOptions({
+      input: (cursor: MailAttachmentCursor | undefined) => ({
         mailboxId: activeMailboxId ?? '00000000-0000-0000-0000-000000000000',
         ...(debouncedAttachmentSearch ? { search: debouncedAttachmentSearch } : {}),
-        limit: 50,
-      },
+        ...(cursor ? { cursor } : {}),
+        limit: ATTACHMENTS_PAGE_SIZE,
+      }),
+      initialPageParam: undefined as MailAttachmentCursor | undefined,
+      getNextPageParam: (page) => nextAttachmentCursor(page, ATTACHMENTS_PAGE_SIZE),
     }),
     enabled: Boolean(activeMailboxId) && attachmentsViewActive,
     staleTime: 15_000,
   });
+  const attachmentItems = useMemo(() => attachmentsQuery.data?.pages.flat() ?? [], [attachmentsQuery.data]);
 
   const inboxUnreadByMailbox = useMemo(() => {
     const map = new Map<string, number>();
@@ -940,6 +938,7 @@ export function MailPage() {
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.mailboxList.key() });
+    void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
   }, []);
 
   // Mutations
@@ -980,6 +979,16 @@ export function MailPage() {
       client.mail.threadSetFlagged({ threadId, flagged }),
     onSuccess: (_, { threadId, flagged }) => {
       patchHeldThreads([threadId], { isFlagged: flagged });
+      invalidateMailQueries();
+    },
+    onError: (err) => setActionError(errorMessage(err)),
+  });
+
+  const toggleImportantMutation = useMutation({
+    mutationFn: ({ threadId, important }: { threadId: string; important: boolean }) =>
+      client.mail.threadSetImportant({ threadId, important }),
+    onSuccess: (_, { threadId, important }) => {
+      patchHeldThreads([threadId], { isImportant: important });
       invalidateMailQueries();
     },
     onError: (err) => setActionError(errorMessage(err)),
@@ -2365,7 +2374,7 @@ export function MailPage() {
       const reportError = (targetFile: AttachmentFileIdentity, reason: string) => {
         recordAttachmentError(sessionId, targetFile, reason);
       };
-      if (file.size > MAIL_RPC_ATTACHMENT_MAX_BYTES) {
+      if (file.size > MAIL_ATTACHMENTS_MAX_BYTES) {
         reportError(file, t('attachmentsUploadTooLarge'));
         return 'failed';
       }
@@ -2378,11 +2387,6 @@ export function MailPage() {
       activeAttachmentUploadsRef.current += 1;
       setUploadingAttachmentCount(activeAttachmentUploadsRef.current);
       try {
-        // Read and encode file bytes before joining the unified draft FIFO queue
-        // so no await occurs between acquiring the slot, reading draftVersion, and uploading.
-        const buffer = await file.arrayBuffer();
-        if (sessionId !== composerSessionIdRef.current) return 'aborted';
-        const contentBase64 = arrayBufferToBase64(buffer);
         const previousOp = draftOpQueueRef.current;
         let releaseOp: () => void = () => undefined;
         draftOpQueueRef.current = new Promise<void>((resolve) => {
@@ -2401,6 +2405,12 @@ export function MailPage() {
           if (composerConflictRef.current) {
             reportError(file, t('attachmentsUploadError'));
             return 'conflict';
+          }
+
+          const attachedBytes = currentDraft.attachments.reduce((sum, att) => sum + att.sizeBytes, 0);
+          if (attachedBytes + file.size > MAIL_ATTACHMENTS_MAX_BYTES) {
+            reportError(file, t('attachmentsUploadTotalTooLarge'));
+            return 'failed';
           }
 
           let messageId = currentDraft.draftId ?? null;
@@ -2422,14 +2432,7 @@ export function MailPage() {
             draftThreadId = latestDraftRef.current.threadId ?? draftThreadId;
           }
 
-          const uploaded = await client.mail.attachmentUpload({
-            mailboxId: activeMailboxId,
-            messageId,
-            filename: file.name,
-            contentType: file.type || 'application/octet-stream',
-            contentBase64,
-            expectedDraftVersion: draftVersion,
-          });
+          const uploaded = await uploadMailDraftAttachment(messageId, draftVersion, file, slug);
           const uploadedAttachment = {
             id: uploaded.attachment.id,
             filename: uploaded.attachment.filename,
@@ -2584,6 +2587,7 @@ export function MailPage() {
       recordSessionDraftState,
       saveDraftMutation,
       scheduleDebouncedAutosave,
+      slug,
       t,
     ],
   );
@@ -2596,7 +2600,7 @@ export function MailPage() {
       const startDraftId = latestDraftRef.current?.draftId ?? composerDraft?.draftId ?? null;
       const { accepted, oversized } = partitionDroppedFilesBySize(
         files,
-        MAIL_RPC_ATTACHMENT_MAX_BYTES,
+        MAIL_ATTACHMENTS_MAX_BYTES,
       );
       for (const file of oversized) {
         recordAttachmentError(startSessionId, file, t('attachmentsUploadTooLarge'));
@@ -3130,7 +3134,9 @@ export function MailPage() {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       if (
         undoSendControllerRef.current?.status() === 'pending' ||
-        inFlightSendSessionsRef.current.size > 0
+        inFlightSendSessionsRef.current.size > 0 ||
+        // Text typed during an upload is saved after it.
+        activeAttachmentUploadsRef.current > 0
       ) {
         event.preventDefault();
         event.returnValue = '';
@@ -3579,6 +3585,13 @@ export function MailPage() {
         >
           <MailWorkspace
             className="min-h-0 flex-1"
+            attachmentSlot={
+              uploadingAttachmentCount > 0 ? (
+                <p role="status" className="text-xs text-muted-foreground" data-testid="mail-composer-uploading">
+                  {t('attachmentsUploading')}
+                </p>
+              ) : undefined
+            }
             mailboxes={uiMailboxes}
             selectedMailboxId={activeMailboxId}
             folders={uiFolders}
@@ -3759,6 +3772,9 @@ export function MailPage() {
             onToggleStar={(threadId, nextFlagged) => {
               toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
             }}
+            onToggleImportant={(threadId, nextImportant) => {
+              toggleImportantMutation.mutate({ threadId, important: nextImportant });
+            }}
             onMarkThreadsRead={(threadIds) => {
               releaseHeldUnread(threadIds);
               markReadMutation.mutate(threadIds);
@@ -3908,6 +3924,7 @@ export function MailPage() {
               }
               const merged = mergeComposerFieldChange(latestDraftRef.current, draft);
               latestDraftRef.current = merged;
+              draftEditsRef.current = recordDraftEdit(draftEditsRef.current, composerSessionIdRef.current);
               saveDraftMutation.mutate({
                 draft: merged,
                 sessionId: composerSessionIdRef.current,
@@ -4033,6 +4050,7 @@ export function MailPage() {
               tokenUnread: t('searchTokenUnread'),
               tokenFlagged: t('searchTokenFlagged'),
               tokenImportant: t('searchTokenImportant'),
+              markImportant: t('markImportantAria'),
               tokenFromPrefix: t('searchTokenFromPrefix'),
               searchResultsTitle: t('searchResultsTitle'),
               searchScopeAria: t('searchScopeAria'),
@@ -4048,6 +4066,8 @@ export function MailPage() {
               printThreadAria: t('printThreadAria'),
               exportEml: t('exportEmlBtn'),
               exportEmlAria: t('exportEmlAria'),
+              important: t('searchTokenImportant'),
+              markImportant: t('markImportantAria'),
             }}
             printLabels={{
               title: t('printDialogTitle'),
@@ -4098,8 +4118,15 @@ export function MailPage() {
             readerOverrideSlot={
               attachmentsViewActive ? (
                 <MailAttachmentsPanel
-                  items={attachmentsQuery.data ?? []}
+                  items={attachmentItems}
                   loading={attachmentsQuery.isPending}
+                  error={attachmentsQuery.isError ? errorMessage(attachmentsQuery.error) : null}
+                  nextPageFailed={attachmentsQuery.isFetchNextPageError}
+                  hasMore={attachmentsQuery.hasNextPage}
+                  fetching={attachmentsQuery.isFetching}
+                  loadingMore={attachmentsQuery.isFetchingNextPage}
+                  onLoadMore={() => void attachmentsQuery.fetchNextPage()}
+                  onRetry={() => void attachmentsQuery.refetch()}
                   downloadingId={downloadingAttachmentId}
                   sendingFinanceId={sendingFinanceAttachmentId}
                   search={attachmentSearch}

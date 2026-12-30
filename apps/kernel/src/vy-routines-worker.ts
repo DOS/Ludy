@@ -168,7 +168,8 @@ function moduleForStep(step: VyRoutinePlanStep): string | null {
     step.domainRead === 'finance_overview' ||
     step.domainRead === 'finance_receivables' ||
     step.domainRead === 'finance_cash_risk' ||
-    step.domainRead === 'finance_month_close_status'
+    step.domainRead === 'finance_month_close_status' ||
+    step.domainRead === 'finance_tax_calendar_readiness'
   ) {
     return 'finance';
   }

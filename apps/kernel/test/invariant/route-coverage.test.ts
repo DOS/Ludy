@@ -810,6 +810,7 @@ describe('route enumeration with an extension token (#2582)', () => {
       ['POST', '/api/rpc/notes/attachments/list'],
       ['POST', '/api/rpc/notes/attachments/delete'],
       ['POST', `/api/notes/${UUID}/attachments`],
+      ['POST', `/api/mail/drafts/${UUID}/attachments`],
       ['GET', `/api/notes/attachments/${UUID}`],
       ['POST', `/api/projects/${UUID}/tasks/${UUID}/attachments`],
       ['GET', `/api/projects/attachments/${UUID}`],

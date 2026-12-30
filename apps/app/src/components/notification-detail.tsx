@@ -21,6 +21,8 @@ import {
   memberNameOf,
   misaConnectionProduct,
   misaConnectionReason,
+  posConnectionProduct,
+  posConnectionReason,
   formatRelativeNotificationTime,
   groupSubjectCount,
   notificationApp,
@@ -122,6 +124,11 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
         if (misaProduct !== null) {
           const misaReason = misaConnectionReason(n.detail.reason);
           return accountant ? t(`text.connection_attention_accountant_misa_${misaReason}`, { product: misaProduct }) : t(`text.connection_attention_misa_${misaReason}`, { product: misaProduct });
+        }
+        const posProduct = posConnectionProduct(n.detail);
+        if (posProduct !== null) {
+          const posReason = posConnectionReason(n.detail.reason);
+          return accountant ? t(`text.connection_attention_accountant_pos_${posReason}`, { product: posProduct }) : t(`text.connection_attention_pos_${posReason}`, { product: posProduct });
         }
         if (isEInvoiceConnectionNotice(n.detail)) {
           const einvoiceReason = einvoiceConnectionReason(n.detail.reason);

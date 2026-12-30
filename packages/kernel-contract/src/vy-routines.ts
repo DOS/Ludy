@@ -118,6 +118,7 @@ export const VY_ROUTINE_DOMAIN_READS = [
   'finance_receivables',
   'finance_cash_risk',
   'finance_month_close_status',
+  'finance_tax_calendar_readiness',
   'crm_sales_week',
   'social_summary',
   'ads_summary',
@@ -167,6 +168,9 @@ export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
   'weekly_teamwork_blockers',
   'weekly_hr_operations_pulse',
   'weekly_sign_ops_pulse',
+  'weekly_tax_calendar_readiness',
+  'monthly_finance_close_check',
+  'weekly_cash_risk_check',
 ] as const;
 export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
 
@@ -273,6 +277,48 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     scheduleCron: '0 8 * * 1',
     coworkerPlan: [
       { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_tax_calendar_readiness',
+    persistedStarterKind: 'custom',
+    name: 'Rà soát sẵn sàng lịch thuế hàng tuần',
+    description:
+      'Vy phối hợp Ly tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7/14/30 ngày và mục thuế nhà thầu đang mở (GTGT, TNCN, TNDN, FCT) mỗi sáng thứ Hai. Chỉ số đếm tổng hợp không mật, không lưu mật khẩu cổng thuế và không tự nộp tờ khai.',
+    instruction:
+      'Tổng hợp số lượng nghĩa vụ thuế quá hạn, sắp đến hạn trong 7, 14 và 30 ngày cùng mục thuế nhà thầu đang mở (GTGT, TNCN, TNDN, FCT). Chỉ trả về số đếm tổng hợp không mật, không nêu số tiền hay thông tin cổng thuế.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 8 * * 1',
+    coworkerPlan: [
+      { stepKey: 'ly_tax_calendar', coworkerKey: 'finance', domainRead: 'finance_tax_calendar_readiness', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'monthly_finance_close_check',
+    persistedStarterKind: 'custom',
+    name: 'Kiểm tra trạng thái chốt sổ đầu tháng',
+    description:
+      'Vy phối hợp Ly rà soát nhanh 5 nhóm chốt sổ lõi của tháng trước (đề xuất chờ duyệt, sao kê chưa hạch toán, khóa kho, tờ khai GTGT và khóa kỳ) vào sáng mùng 1 hàng tháng. Không tự ghi sổ hay khóa kỳ.',
+    instruction:
+      'Kiểm tra trạng thái chốt sổ tháng trước (đề xuất tài chính chờ duyệt, dòng sao kê chưa hạch toán, khóa kho, tờ khai GTGT và khóa kỳ). Chỉ nêu tóm tắt kiểm tra nhanh 5 nhóm lõi và nhắc mở màn hình Chốt sổ cuối tháng để rà soát đủ.',
+    scheduleKind: 'monthly',
+    scheduleCron: '0 8 1 * *',
+    coworkerPlan: [
+      { stepKey: 'ly_month_close', coworkerKey: 'finance', domainRead: 'finance_month_close_status', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_cash_risk_check',
+    persistedStarterKind: 'custom',
+    name: 'Rà soát rủi ro dòng tiền hàng tuần',
+    description:
+      'Vy phối hợp Ly kiểm tra điểm thấp nhất dòng tiền, số ngày quỹ âm, dòng sao kê chưa hạch toán và khoản chi đã duyệt/ngoại tệ chờ giải ngân vào sáng thứ Ba hàng tuần. Chỉ đọc số liệu, không tự chuyển tiền hay ghi sổ.',
+    instruction:
+      'Rà soát điểm thấp nhất dòng tiền, số ngày quỹ âm, dòng sao kê chưa hạch toán và các khoản chi đã duyệt/ngoại tệ đang chờ giải ngân. Chỉ trả về số liệu dạng chuỗi thập phân để đọc, không tự chuyển tiền hay ghi sổ.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 8 * * 2',
+    coworkerPlan: [
+      { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
     ],
   },
 ]);

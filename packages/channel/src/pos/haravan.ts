@@ -9,9 +9,6 @@ import {
   buildConnectorBaseConfig,
   buildPosSourceDocumentId,
   clampBoundedInt,
-  decimalAdd,
-  decimalSub,
-  decimalZero,
   DEFAULT_POS_MAX_PAGES,
   DEFAULT_POS_PAGE_SIZE,
   executePinnedGetJson,
@@ -32,6 +29,7 @@ import {
   sumNestedLineAmounts,
   sumRefundAmounts,
   validatePosCredentials,
+  ZERO_POS_DECIMAL,
   type PosApiConnector,
   type PosApiConnectorOptions,
   type PosConnectionTestResult,
@@ -43,6 +41,63 @@ import {
 
 // Haravan REST /com/orders.json caps page size at 50 items per request.
 const HARAVAN_MAX_PAGE_SIZE = 50;
+
+async function verifyHaravanShopId(params: {
+  readonly baseOrigin: string;
+  readonly expectedShopId: string;
+  readonly accessToken: string;
+  readonly fetchImpl: NonNullable<PosApiConnectorOptions['fetchImpl']>;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes: number;
+}): Promise<string | undefined> {
+  const expected = params.expectedShopId.trim().toLowerCase();
+  if (!expected) return undefined;
+  const shopUrl = new URL('/com/shop.json', params.baseOrigin);
+  const payload = await executePinnedGetJson({
+    platform: 'haravan',
+    url: shopUrl.toString(),
+    headers: { Authorization: `Bearer ${params.accessToken}` },
+    fetchImpl: params.fetchImpl,
+    timeoutMs: params.timeoutMs,
+    maxResponseBytes: params.maxResponseBytes,
+    secretsToScrub: [params.accessToken],
+  });
+  const shop = payload.shop;
+  if (!isObjectRecord(shop)) {
+    throw new PosConnectorError(
+      'POS_INVALID_RESPONSE',
+      'Haravan /com/shop.json response is missing the shop object.',
+      { status: 502, platform: 'haravan' },
+    );
+  }
+  const rawDomain = typeof shop.myharavan_domain === 'string' ? shop.myharavan_domain.trim().toLowerCase() : '';
+  const bareDomainSlug = rawDomain.endsWith('.myharavan.com') ? rawDomain.slice(0, -'.myharavan.com'.length) : '';
+  const altDomain = typeof shop.domain === 'string' ? shop.domain.trim().toLowerCase() : '';
+  const candidates = [
+    shop.id !== undefined && shop.id !== null ? String(shop.id) : '',
+    rawDomain,
+    bareDomainSlug,
+    altDomain,
+  ]
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  if (!candidates.includes(expected)) {
+    throw new PosConnectorError(
+      'POS_INVALID_CREDENTIALS',
+      'Haravan access token does not match the configured shopId.',
+      { status: 403, platform: 'haravan' },
+    );
+  }
+  const canonicalId = shop.id !== undefined && shop.id !== null ? String(shop.id).trim() : '';
+  if (!/^\d+$/.test(canonicalId)) {
+    throw new PosConnectorError(
+      'POS_INVALID_RESPONSE',
+      'Haravan /com/shop.json response is missing a numeric shop.id.',
+      { status: 502, platform: 'haravan' },
+    );
+  }
+  return canonicalId;
+}
 
 export function createHaravanConnector(options: PosApiConnectorOptions = {}): PosApiConnector {
   const cfg = buildConnectorBaseConfig(options);
@@ -67,6 +122,16 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
           validated.apiBaseUrl ?? HARAVAN_DEFAULT_API_BASE_URL,
           { purpose: 'api' },
         ).origin;
+        if (validated.shopId) {
+          await verifyHaravanShopId({
+            baseOrigin,
+            expectedShopId: validated.shopId,
+            accessToken: validated.accessToken,
+            fetchImpl: cfg.fetchImpl,
+            timeoutMs: cfg.timeoutMs,
+            maxResponseBytes: cfg.maxResponseBytes,
+          });
+        }
         const url = new URL('/com/orders.json', baseOrigin);
         url.searchParams.set('limit', '1');
         url.searchParams.set('page', '1');
@@ -116,6 +181,18 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
         { purpose: 'api' },
       ).origin;
       const secretsToScrub = [validated.accessToken];
+
+      let canonicalShopId: string | undefined;
+      if (validated.shopId) {
+        canonicalShopId = await verifyHaravanShopId({
+          baseOrigin,
+          expectedShopId: validated.shopId,
+          accessToken: validated.accessToken,
+          fetchImpl: cfg.fetchImpl,
+          timeoutMs: cfg.timeoutMs,
+          maxResponseBytes: cfg.maxResponseBytes,
+        });
+      }
 
       const orders: PosNormalizedOrderRow[] = [];
       const seenOrderIds = new Set<string>();
@@ -219,21 +296,18 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
               : sumNestedLineAmounts(raw.shipping_lines, ['price'], 'shipping_lines.price', 'haravan');
           const taxDec = parseExactDecimal(raw.total_tax, 'total_tax', 'haravan');
           const hasLineItemsPrice = raw.total_line_items_price !== undefined && raw.total_line_items_price !== null;
-          if (hasLineItemsPrice && taxDec.value !== 0n) {
+          if (hasLineItemsPrice && !taxDec.isZero()) {
             nonZeroTaxWithLineItemsCount += 1;
           }
           const totalLineItemsDec = hasLineItemsPrice
             ? parseExactDecimal(raw.total_line_items_price, 'total_line_items_price', 'haravan')
-            : decimalAdd(
-                decimalSub(
-                  decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'haravan'), buyerShippingDec),
-                  taxDec,
-                ),
-                discountDec,
-              );
+            : parseExactDecimal(raw.total_price, 'total_price', 'haravan')
+                .minus(buyerShippingDec)
+                .minus(taxDec)
+                .plus(discountDec);
 
-          const returnsAndDiscountsDec = decimalAdd(discountDec, refundDec);
-          const netRevDec = decimalSub(totalLineItemsDec, returnsAndDiscountsDec);
+          const returnsAndDiscountsDec = discountDec.plus(refundDec);
+          const netRevDec = totalLineItemsDec.minus(returnsAndDiscountsDec);
 
           // In Haravan REST API, shipping_lines[].price is buyer-paid; only seller-borne shipping deducts from payout.
           const sellerShippingDec = parseExactDecimal(
@@ -252,7 +326,7 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
           const netPayoutDec =
             raw.net_payout !== undefined && raw.net_payout !== null
               ? parseExactDecimal(raw.net_payout, 'net_payout', 'haravan')
-              : decimalSub(decimalSub(netRevDec, platformFeeDec), sellerShippingDec);
+              : netRevDec.minus(platformFeeDec).minus(sellerShippingDec);
 
           const paymentMethod =
             typeof raw.gateway === 'string' && raw.gateway.trim() ? raw.gateway.trim() : undefined;
@@ -268,23 +342,23 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
           const hasOutstanding = raw.total_outstanding !== undefined && raw.total_outstanding !== null;
           const buyerGrossTotalDec =
             raw.total_price !== undefined && raw.total_price !== null
-              ? decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'haravan'), refundDec)
-              : decimalAdd(decimalAdd(netRevDec, buyerShippingDec), taxDec);
+              ? parseExactDecimal(raw.total_price, 'total_price', 'haravan').minus(refundDec)
+              : netRevDec.plus(buyerShippingDec).plus(taxDec);
           if (!hasExplicitCod && !hasOutstanding && isPartiallyPaid && paymentMethod && isCodPaymentLabel(paymentMethod)) {
             partiallyPaidWithoutOutstandingCount += 1;
           }
           const outstandingDec = hasOutstanding
             ? parseExactDecimal(raw.total_outstanding, 'total_outstanding', 'haravan')
             : isPaid || isPartiallyPaid
-              ? decimalZero()
+              ? ZERO_POS_DECIMAL
               : buyerGrossTotalDec;
           const codDec = hasExplicitCod
             ? parseExactDecimal(raw.cod_amount, 'cod_amount', 'haravan')
             : paymentMethod && isCodPaymentLabel(paymentMethod)
-              ? outstandingDec.value > 0n
+              ? outstandingDec.greaterThan(0)
                 ? outstandingDec
-                : decimalZero()
-              : decimalZero();
+                : ZERO_POS_DECIMAL
+              : ZERO_POS_DECIMAL;
 
           const invoiceNumber =
             typeof raw.einvoice_number === 'string' && raw.einvoice_number.trim()
@@ -342,6 +416,7 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
         orders,
         currencyCode,
         sourceDocumentId: buildPosSourceDocumentId('haravan', scope, input.sourceDocumentId),
+        ...(canonicalShopId ? { canonicalShopId } : {}),
         syncedAt: input.syncedAt ?? cfg.now().toISOString(),
         warnings,
       });

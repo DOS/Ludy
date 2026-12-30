@@ -4,13 +4,15 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 4 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   and day buckets. Zero salaries, zero CCCDs, zero employee names, zero raw employee UUIDs,
-//   zero hr_contract text, zero sensitive journey items (`is_sensitive = true`), and zero undisclosed
-//   exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
-// - Reads `computePayrollGuidedStateCore` directly (never calls sensitive queries via ctx.query) and
-//   runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
-//   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
+// - All 5 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, and day buckets. Zero salaries, zero CCCDs, zero employee names,
+//   zero raw employee UUIDs, zero insurance_number_sealed values, zero hr_contract text, zero sensitive
+//   journey items (`is_sensitive = true`), and zero undisclosed exit journey items
+//   (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
+// - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, and `computeBhxhFundReconcile`
+//   directly (never calls sensitive queries via ctx.query; zero cross-module SQL) and runs aggregate-only
+//   SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB), and attendance
+//   approval triage (`erased_at IS NULL` across all 7 tables).
 // - Optional `stageTasks: true` creates ONLY a generic, zero-count, zero-PII admin-only reminder via
 //   `ctx.run('kernel.task.create', ...)` so org-visible tasks never leak HR counts to members/viewers.
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
@@ -25,9 +27,12 @@ import {
   zHrVyOpsReadinessResult,
   type HrContractForm,
   type HrContractType,
+  type HrPayrollBhxhReconcileResult,
+  type HrPayrollGlReconcileResult,
   type HrPayrollGuidedStateResult,
   type HrVyOpsAlertKind,
   type HrVyOpsAttendanceTriagePack,
+  type HrVyOpsBhxhGlReconcilePack,
   type HrVyOpsDayBucket,
   type HrVyOpsDispatchInput,
   type HrVyOpsDispatchResult,
@@ -46,6 +51,7 @@ import {
   deriveFixedTermEndDateIso,
   diffCalendarDays,
   evaluateArt20OverdueConversion,
+  money,
   parseIsoCalendarDate,
 } from '@ludy/l10n-vn';
 import {
@@ -57,15 +63,16 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
-import { isProbationReviewStillActive } from './contract-renewal.ts';
+import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
+import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 4 gói vận hành nhân sự an toàn PDPL; không gửi lương, CCCD, tên nhân viên hay nội dung hợp đồng cho AI.';
+  'Vy sẵn sàng tổng hợp 5 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu tổng hợp 334/338x/3335/141 và C12); không gửi lương, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 4 PDPL-safe HR operations packs; zero salaries, ID numbers, names, or contract text are sent to AI.';
+  'Vy is ready to prepare 5 PDPL-safe HR operations packs (including aggregate 334/338x/3335/141 and C12 reconcile); zero salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -227,134 +234,379 @@ function buildPayrollClosePack(
   };
 }
 
+const HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP = 24;
+const HR_VY_OPS_FUTURE_TERM_LIMIT = 12;
+
+interface BoundedTermHistoryEntry {
+  effective_from: string;
+  contract_type: string;
+  contract_form: string | null;
+  term_months: number | null;
+  contract_end_on: string | null;
+  fixed_term_sequence: number | null;
+  probation_end_on: string | null;
+}
+
+interface BoundedFutureEndEntry {
+  effective_from: string;
+  contract_type: string;
+  term_months: number | null;
+  contract_end_on: string | null;
+}
+
+interface BoundedCandidateRow {
+  id: string;
+  employee_id: string;
+  effective_from: Date | string;
+  contract_type: string;
+  contract_form: string | null;
+  term_months: number | null;
+  contract_end_on: Date | string | null;
+  fixed_term_sequence: number | null;
+  probation_end_on: Date | string | null;
+  review_decision: string | null;
+  review_extended_until: Date | string | null;
+  review_is_active: boolean;
+  has_art20_exception: boolean;
+  future_has_indefinite: boolean;
+  future_max_effective_from: Date | string | null;
+  future_max_non_prob_effective_from: Date | string | null;
+  active_history: BoundedTermHistoryEntry[] | null;
+  future_end_candidates: BoundedFutureEndEntry[] | null;
+}
+
 async function buildProbationContractPack(
   ctx: CommandContext,
   legalEntityId: string | null,
   asOf: string,
   horizonDays: number,
 ): Promise<HrVyOpsProbationContractPack> {
-  // Select strictly non-PII employment term columns (never display_name, base_wage, probation_wage,
-  // id_number, bank_code, or hr_contract text) and reuse canonical @ludy/l10n-vn evaluators for
-  // Art. 20 renewal history and probation day-30 check-in rules.
+  // Bound all reads in PostgreSQL and select strictly non-PII employment term columns (never
+  // display_name, base_wage, probation_wage, id_number, bank_code, or hr_contract text):
+  // - Return 1 row per active candidate employee (on probation or definite-term contract only;
+  //   indefinite non-probation staff produce zero rows).
+  // - Evaluate latest probation_review active status in SQL (matching isProbationReviewStillActive).
+  // - Cap substantive active term history since the last indefinite contract at 24 rows/employee.
+  // - Aggregate future conversion/renewal flags in SQL plus at most 12 future end-date rows/employee.
+  // - Check ART20- exceptions via EXISTS (zero non-ART20 issued addendums leave PostgreSQL).
+  // - Count all draft addendums in SQL and return at most HR_VY_OPS_ALERTS_MAX (50) earliest rows.
   const todayCal = parseIsoCalendarDate(asOf);
   const horizonEnd = addCalendarDaysIso(asOf, horizonDays) ?? asOf;
   const day30WindowStart = addCalendarDaysIso(asOf, -7) ?? asOf;
 
-  const termRows = await ctx.trx
-    .selectFrom('ludy_hr.payroll_employment as pe')
-    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-      j
-        .onRef('e.org_id', '=', 'pe.org_id')
-        .onRef('e.id', '=', 'pe.employee_id')
-        .onRef('e.legal_entity_id', '=', 'pe.legal_entity_id'),
+  const { rows: candidateRows } = await sql<BoundedCandidateRow>`
+    WITH latest_active AS (
+      SELECT DISTINCT ON (pe.employee_id)
+        pe.id,
+        pe.org_id,
+        pe.legal_entity_id,
+        pe.employee_id,
+        pe.effective_from,
+        pe.contract_type,
+        pe.contract_form,
+        pe.term_months,
+        pe.contract_end_on,
+        pe.fixed_term_sequence,
+        pe.probation_end_on
+      FROM ludy_hr.payroll_employment pe
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = pe.org_id
+        AND e.id = pe.employee_id
+        AND e.legal_entity_id = pe.legal_entity_id
+      WHERE pe.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'active'
+        AND e.erased_at IS NULL
+        AND pe.effective_from <= ${asOf}::date
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        AND ${legalEntityScopeSql('pe.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND e.legal_entity_id = ${legalEntityId}::uuid AND pe.legal_entity_id = ${legalEntityId}::uuid` : sql``}
+      ORDER BY pe.employee_id ASC, pe.effective_from DESC, pe.created_at DESC, pe.id DESC
+    ),
+    candidates AS (
+      SELECT *
+      FROM latest_active la
+      WHERE la.probation_end_on IS NOT NULL
+        OR la.contract_type = 'fixed_term'
+        OR (la.contract_type = 'none' AND la.contract_end_on IS NOT NULL AND la.probation_end_on IS NULL)
     )
-    .select([
-      'pe.employee_id',
-      'pe.effective_from',
-      'pe.contract_type',
-      'pe.contract_form',
-      'pe.term_months',
-      'pe.contract_end_on',
-      'pe.fixed_term_sequence',
-      'pe.probation_end_on',
-      'pe.created_at',
-      'pe.id',
-    ])
-    .where('pe.org_id', '=', ctx.orgId)
-    .where('e.org_id', '=', ctx.orgId)
-    .where('e.status', '=', 'active')
-    .where('e.erased_at', 'is', null)
-    .where(legalEntityScopeSql('e.legal_entity_id'))
-    .where(legalEntityScopeSql('pe.legal_entity_id'))
-    .$if(legalEntityId !== null, (q) =>
-      q.where('e.legal_entity_id', '=', legalEntityId!).where('pe.legal_entity_id', '=', legalEntityId!),
-    )
-    .orderBy('pe.employee_id', 'asc')
-    .orderBy('pe.effective_from', 'asc')
-    .orderBy('pe.created_at', 'asc')
-    .orderBy('pe.id', 'asc')
-    .execute();
+    SELECT
+      c.id,
+      c.employee_id,
+      c.effective_from,
+      c.contract_type,
+      c.contract_form,
+      c.term_months,
+      c.contract_end_on,
+      c.fixed_term_sequence,
+      c.probation_end_on,
+      lr.decision AS review_decision,
+      lr.extended_until AS review_extended_until,
+      CASE
+        WHEN lr.decision IS NULL THEN false
+        ELSE NOT EXISTS (
+          SELECT 1
+          FROM ludy_hr.payroll_employment p2
+          WHERE p2.org_id = ${ctx.orgId}::uuid
+            AND p2.legal_entity_id = c.legal_entity_id
+            AND p2.employee_id = c.employee_id
+            AND p2.effective_from <= ${asOf}::date
+            AND p2.probation_end_on IS NULL
+            AND (
+              p2.effective_from > coalesce(lr.extended_until, lr.probation_end_on, lr.period_end)
+              OR (
+                lr.decided_at IS NOT NULL
+                AND p2.created_at > lr.decided_at
+                AND p2.effective_from > lr.period_start
+              )
+            )
+            AND ${legalEntityScopeSql('p2.legal_entity_id')}
+        )
+      END AS review_is_active,
+      EXISTS (
+        SELECT 1
+        FROM ludy_hr.contract_addendum a
+        WHERE a.org_id = ${ctx.orgId}::uuid
+          AND a.legal_entity_id = c.legal_entity_id
+          AND a.employee_id = c.employee_id
+          AND a.employment_id = c.id
+          AND a.status IN ('draft', 'issued')
+          AND pg_catalog.upper(a.addendum_number) LIKE 'ART20-%'
+          AND ${legalEntityScopeSql('a.legal_entity_id')}
+      ) AS has_art20_exception,
+      fs.has_indefinite AS future_has_indefinite,
+      fs.max_effective_from AS future_max_effective_from,
+      fs.max_non_prob_effective_from AS future_max_non_prob_effective_from,
+      ah.rows AS active_history,
+      fe.rows AS future_end_candidates
+    FROM candidates c
+    LEFT JOIN LATERAL (
+      SELECT
+        pr.decision,
+        pr.decided_at,
+        pr.period_start,
+        pr.period_end,
+        pr.probation_end_on,
+        pr.extended_until
+      FROM ludy_hr.probation_review pr
+      WHERE pr.org_id = ${ctx.orgId}::uuid
+        AND pr.legal_entity_id = c.legal_entity_id
+        AND pr.employee_id = c.employee_id
+        AND ${legalEntityScopeSql('pr.legal_entity_id')}
+      ORDER BY pr.decided_at DESC, pr.created_at DESC, pr.id DESC
+      LIMIT 1
+    ) lr ON true
+    LEFT JOIN LATERAL (
+      SELECT pg_catalog.max(pi.effective_from) AS max_indef_eff
+      FROM ludy_hr.payroll_employment pi
+      WHERE pi.org_id = ${ctx.orgId}::uuid
+        AND pi.legal_entity_id = c.legal_entity_id
+        AND pi.employee_id = c.employee_id
+        AND pi.effective_from <= ${asOf}::date
+        AND pi.contract_type = 'indefinite'
+        AND ${legalEntityScopeSql('pi.legal_entity_id')}
+    ) li ON true
+    LEFT JOIN LATERAL (
+      SELECT coalesce(
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_object(
+            'effective_from', h.effective_from,
+            'contract_type', h.contract_type,
+            'contract_form', h.contract_form,
+            'term_months', h.term_months,
+            'contract_end_on', h.contract_end_on,
+            'fixed_term_sequence', h.fixed_term_sequence,
+            'probation_end_on', h.probation_end_on
+          ) ORDER BY h.effective_from ASC, h.created_at ASC, h.id ASC
+        ),
+        '[]'::jsonb
+      ) AS rows
+      FROM (
+        SELECT
+          d.id,
+          d.effective_from,
+          d.contract_type,
+          d.contract_form,
+          d.term_months,
+          d.contract_end_on,
+          d.fixed_term_sequence,
+          d.probation_end_on,
+          d.created_at
+        FROM (
+          -- Collapse mid-term wage amendments sharing the same explicit contract_end_on and
+          -- fixed_term_sequence before capping, while keeping rows with NULL contract_end_on
+          -- distinct by id so consecutive contracts without explicit end dates never collapse.
+          SELECT DISTINCT ON (
+            pe.contract_type,
+            pe.contract_end_on,
+            pe.fixed_term_sequence,
+            CASE WHEN pe.contract_end_on IS NULL THEN pe.id ELSE '00000000-0000-0000-0000-000000000000'::uuid END
+          )
+            pe.id,
+            pe.effective_from,
+            pe.contract_type,
+            pe.contract_form,
+            pe.term_months,
+            pe.contract_end_on,
+            pe.fixed_term_sequence,
+            pe.probation_end_on,
+            pe.created_at
+          FROM ludy_hr.payroll_employment pe
+          WHERE pe.org_id = ${ctx.orgId}::uuid
+            AND pe.legal_entity_id = c.legal_entity_id
+            AND pe.employee_id = c.employee_id
+            AND pe.effective_from <= ${asOf}::date
+            AND (
+              c.contract_type = 'fixed_term'
+              OR (c.contract_type = 'none' AND c.contract_end_on IS NOT NULL AND c.probation_end_on IS NULL)
+            )
+            AND (li.max_indef_eff IS NULL OR pe.effective_from > li.max_indef_eff)
+            AND (
+              pe.id = c.id
+              OR pe.contract_type = 'fixed_term'
+              OR (
+                pe.contract_type = 'none'
+                AND pe.probation_end_on IS NULL
+                AND (pe.contract_end_on IS NOT NULL OR pe.contract_form IS NOT NULL)
+              )
+            )
+            AND NOT (
+              pe.id <> c.id
+              AND pe.contract_type = 'fixed_term'
+              AND pe.contract_end_on IS NULL
+              AND pe.term_months IS NULL
+              AND pe.fixed_term_sequence IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM ludy_hr.payroll_employment pe2
+                WHERE pe2.org_id = ${ctx.orgId}::uuid
+                  AND pe2.legal_entity_id = c.legal_entity_id
+                  AND pe2.employee_id = c.employee_id
+                  AND pe2.effective_from < pe.effective_from
+                  AND (li.max_indef_eff IS NULL OR pe2.effective_from > li.max_indef_eff)
+                  AND pe2.contract_type = 'fixed_term'
+                  AND pe.effective_from <= coalesce(
+                    pe2.contract_end_on,
+                    CASE
+                      WHEN pe2.term_months BETWEEN 1 AND 36
+                        THEN (pe2.effective_from + pg_catalog.make_interval(months => pe2.term_months))::date - 1
+                      ELSE NULL
+                    END
+                  )
+                  AND ${legalEntityScopeSql('pe2.legal_entity_id')}
+              )
+            )
+            AND ${legalEntityScopeSql('pe.legal_entity_id')}
+          ORDER BY
+            pe.contract_type,
+            pe.contract_end_on,
+            pe.fixed_term_sequence,
+            CASE WHEN pe.contract_end_on IS NULL THEN pe.id ELSE '00000000-0000-0000-0000-000000000000'::uuid END,
+            pe.effective_from ASC,
+            pe.created_at ASC,
+            pe.id ASC
+        ) d
+        ORDER BY d.effective_from DESC, d.created_at DESC, d.id DESC
+        LIMIT ${HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP + 1}::int
+      ) h
+    ) ah ON true
+    LEFT JOIN LATERAL (
+      SELECT
+        coalesce(pg_catalog.bool_or(pf.contract_type = 'indefinite'), false) AS has_indefinite,
+        pg_catalog.max(pf.effective_from) AS max_effective_from,
+        pg_catalog.max(pf.effective_from) FILTER (WHERE pf.probation_end_on IS NULL) AS max_non_prob_effective_from
+      FROM ludy_hr.payroll_employment pf
+      WHERE pf.org_id = ${ctx.orgId}::uuid
+        AND pf.legal_entity_id = c.legal_entity_id
+        AND pf.employee_id = c.employee_id
+        AND pf.effective_from > ${asOf}::date
+        AND ${legalEntityScopeSql('pf.legal_entity_id')}
+    ) fs ON true
+    LEFT JOIN LATERAL (
+      SELECT coalesce(
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_object(
+            'effective_from', f.effective_from,
+            'contract_type', f.contract_type,
+            'term_months', f.term_months,
+            'contract_end_on', f.contract_end_on
+          )
+        ),
+        '[]'::jsonb
+      ) AS rows
+      FROM (
+        SELECT pf.effective_from, pf.contract_type, pf.term_months, pf.contract_end_on
+        FROM ludy_hr.payroll_employment pf
+        WHERE pf.org_id = ${ctx.orgId}::uuid
+          AND pf.legal_entity_id = c.legal_entity_id
+          AND pf.employee_id = c.employee_id
+          AND pf.effective_from > ${asOf}::date
+          AND (
+            pf.contract_end_on IS NOT NULL
+            OR (pf.contract_type = 'fixed_term' AND pf.term_months IS NOT NULL)
+          )
+          AND ${legalEntityScopeSql('pf.legal_entity_id')}
+        ORDER BY coalesce(
+          pf.contract_end_on,
+          CASE
+            WHEN pf.contract_type = 'fixed_term' AND pf.term_months BETWEEN 1 AND 36
+              THEN (pf.effective_from + pg_catalog.make_interval(months => pf.term_months))::date - 1
+            ELSE pf.effective_from
+          END
+        ) DESC, pf.effective_from DESC, pf.id DESC
+        LIMIT ${HR_VY_OPS_FUTURE_TERM_LIMIT}::int
+      ) f
+    ) fe ON true
+    ORDER BY c.employee_id ASC
+  `.execute(ctx.trx);
 
-  const reviewRows = await ctx.trx
-    .selectFrom('ludy_hr.probation_review as pr')
-    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-      j.onRef('e.org_id', '=', 'pr.org_id').onRef('e.id', '=', 'pr.employee_id'),
+  const { rows: draftAggRows } = await sql<{
+    total_count: number;
+    alerts: Array<{ employee_id: string; effective_on: string }>;
+  }>`
+    WITH draft_pool AS (
+      SELECT a.employee_id, a.effective_on, a.id
+      FROM ludy_hr.contract_addendum a
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = a.org_id
+        AND e.legal_entity_id = a.legal_entity_id
+        AND e.id = a.employee_id
+      WHERE a.org_id = ${ctx.orgId}::uuid
+        AND e.org_id = ${ctx.orgId}::uuid
+        AND e.status = 'active'
+        AND e.erased_at IS NULL
+        AND a.status = 'draft'
+        AND ${legalEntityScopeSql('a.legal_entity_id')}
+        AND ${legalEntityScopeSql('e.legal_entity_id')}
+        ${legalEntityId !== null ? sql`AND a.legal_entity_id = ${legalEntityId}::uuid AND e.legal_entity_id = ${legalEntityId}::uuid` : sql``}
     )
-    .select([
-      'pr.employee_id',
-      'pr.decision',
-      'pr.decided_at',
-      'pr.period_start',
-      'pr.period_end',
-      'pr.probation_end_on',
-      'pr.extended_until',
-    ])
-    .where('pr.org_id', '=', ctx.orgId)
-    .where('e.org_id', '=', ctx.orgId)
-    .where('e.status', '=', 'active')
-    .where('e.erased_at', 'is', null)
-    .where(legalEntityScopeSql('pr.legal_entity_id'))
-    .where(legalEntityScopeSql('e.legal_entity_id'))
-    .$if(legalEntityId !== null, (q) =>
-      q.where('pr.legal_entity_id', '=', legalEntityId!).where('e.legal_entity_id', '=', legalEntityId!),
-    )
-    .orderBy('pr.employee_id', 'asc')
-    .orderBy('pr.decided_at', 'desc')
-    .orderBy('pr.created_at', 'desc')
-    .orderBy('pr.id', 'desc')
-    .execute();
-
-  const addendumRows = await ctx.trx
-    .selectFrom('ludy_hr.contract_addendum as a')
-    .innerJoin('ludy_hr.payroll_employee as e', (j) =>
-      j.onRef('e.org_id', '=', 'a.org_id').onRef('e.id', '=', 'a.employee_id'),
-    )
-    .select(['a.employee_id', 'a.employment_id', 'a.addendum_number', 'a.status', 'a.effective_on'])
-    .where('a.org_id', '=', ctx.orgId)
-    .where('e.org_id', '=', ctx.orgId)
-    .where('e.status', '=', 'active')
-    .where('e.erased_at', 'is', null)
-    .where('a.status', 'in', ['draft', 'issued'])
-    .where(legalEntityScopeSql('a.legal_entity_id'))
-    .where(legalEntityScopeSql('e.legal_entity_id'))
-    .$if(legalEntityId !== null, (q) =>
-      q.where('a.legal_entity_id', '=', legalEntityId!).where('e.legal_entity_id', '=', legalEntityId!),
-    )
-    .execute();
-
-  const art20ExceptionEmploymentIds = new Set<string>();
-  const draftAddendumRows: Array<{ employee_id: string; effective_on: Date | string }> = [];
-  for (const add of addendumRows) {
-    if (add.employment_id && add.addendum_number.toUpperCase().startsWith('ART20-')) {
-      art20ExceptionEmploymentIds.add(add.employment_id);
-    }
-    if (add.status === 'draft') {
-      draftAddendumRows.push(add);
-    }
-  }
+    SELECT
+      (SELECT pg_catalog.count(*)::int FROM draft_pool) AS total_count,
+      (SELECT coalesce(
+        pg_catalog.jsonb_agg(
+          pg_catalog.jsonb_build_object(
+            'employee_id', d.employee_id,
+            'effective_on', d.effective_on
+          ) ORDER BY d.effective_on ASC, d.employee_id ASC, d.id ASC
+        ),
+        '[]'::jsonb
+      )
+      FROM (
+        SELECT employee_id, effective_on, id
+        FROM draft_pool
+        ORDER BY effective_on ASC, employee_id ASC, id ASC
+        LIMIT ${HR_VY_OPS_ALERTS_MAX}::int
+      ) d) AS alerts
+  `.execute(ctx.trx);
 
   const toIsoDate = (v: Date | string | null | undefined): string | null => {
     if (v === null || v === undefined) return null;
     return typeof v === 'string' ? v.slice(0, 10) : v.toISOString().slice(0, 10);
   };
 
-  const activeTermsByEmp = new Map<string, typeof termRows>();
-  const futureTermsByEmp = new Map<string, typeof termRows>();
-  for (const row of termRows) {
-    const eff = toIsoDate(row.effective_from);
-    if (!eff) continue;
-    const targetMap = eff <= asOf ? activeTermsByEmp : futureTermsByEmp;
-    const list = targetMap.get(row.employee_id) ?? [];
-    list.push(row);
-    targetMap.set(row.employee_id, list);
-  }
-
-  const latestReviewByEmp = new Map<string, (typeof reviewRows)[number]>();
-  for (const r of reviewRows) {
-    if (!latestReviewByEmp.has(r.employee_id)) {
-      latestReviewByEmp.set(r.employee_id, r);
-    }
-  }
+  const draftAgg = draftAggRows[0];
+  const addendumPendingCount = Number(draftAgg?.total_count ?? 0);
+  const draftAddendumRows = Array.isArray(draftAgg?.alerts) ? draftAgg.alerts : [];
 
   interface RawAlert {
     employeeId: string;
@@ -370,24 +622,19 @@ async function buildProbationContractPack(
   let probationOverdueCount = 0;
   let contractExpiredCount = 0;
   let contractExpiringCount = 0;
-  let addendumPendingCount = 0;
+  let historyOverflowed = false;
   const mustConvertEmployees = new Set<string>();
 
-  for (const [employeeId, empTerms] of activeTermsByEmp.entries()) {
-    const futureTerms = futureTermsByEmp.get(employeeId) ?? [];
-    const latestTerm = empTerms[empTerms.length - 1];
-    if (!latestTerm) continue;
-    const latestEff = toIsoDate(latestTerm.effective_from)!;
-    const rawLatestReview = latestReviewByEmp.get(employeeId) ?? null;
-    const termsCreatedAsc = empTerms.map((t) => ({
-      effectiveFrom: toIsoDate(t.effective_from)!,
-      probationEndOn: toIsoDate(t.probation_end_on),
-      createdAt: t.created_at instanceof Date ? t.created_at.toISOString() : String(t.created_at),
-    }));
-    const activeReview =
-      rawLatestReview !== null && isProbationReviewStillActive(rawLatestReview, termsCreatedAsc)
-        ? rawLatestReview
-        : null;
+  for (const latestTerm of candidateRows) {
+    const employeeId = latestTerm.employee_id;
+    const latestEff = toIsoDate(latestTerm.effective_from);
+    if (!latestEff) continue;
+    const activeReview = latestTerm.review_is_active && latestTerm.review_decision !== null
+      ? {
+          decision: latestTerm.review_decision,
+          extended_until: latestTerm.review_extended_until,
+        }
+      : null;
 
     // 1. Probation alert logic matching modules/hr/src/probation.ts canonical rules (ending takes priority over day-30).
     const rawProbEnd = toIsoDate(latestTerm.probation_end_on);
@@ -400,12 +647,11 @@ async function buildProbationContractPack(
       }
     }
 
+    const futureMaxNonProbStart = toIsoDate(latestTerm.future_max_non_prob_effective_from);
     const convertedFuture =
       effectiveProbEnd !== null &&
-      futureTerms.some((fut) => {
-        const futStart = toIsoDate(fut.effective_from);
-        return toIsoDate(fut.probation_end_on) === null && futStart !== null && futStart > effectiveProbEnd!;
-      });
+      futureMaxNonProbStart !== null &&
+      futureMaxNonProbStart > effectiveProbEnd;
 
     if (effectiveProbEnd !== null && !convertedFuture && todayCal !== null) {
       const startCal = parseIsoCalendarDate(latestEff);
@@ -442,18 +688,6 @@ async function buildProbationContractPack(
     if (activeReview?.decision === 'terminate') continue;
 
     // 3. Contract expiry & Art. 20 check using canonical analyzeContractRenewalHistory + evaluateArt20OverdueConversion.
-    const art20 = analyzeContractRenewalHistory(
-      empTerms.map((t) => ({
-        effectiveFrom: toIsoDate(t.effective_from)!,
-        contractType: t.contract_type as HrContractType,
-        contractForm: (t.contract_form as HrContractForm | null) ?? null,
-        termMonths: t.term_months,
-        contractEndOn: toIsoDate(t.contract_end_on),
-        fixedTermSequence: t.fixed_term_sequence,
-        probationEndOn: toIsoDate(t.probation_end_on),
-      })),
-    );
-
     const isDefinite =
       latestTerm.contract_type === 'fixed_term' ||
       (latestTerm.contract_type === 'none' &&
@@ -461,6 +695,22 @@ async function buildProbationContractPack(
         latestTerm.probation_end_on === null);
 
     if (isDefinite && todayCal !== null) {
+      const empTerms = Array.isArray(latestTerm.active_history) ? latestTerm.active_history : [];
+      if (empTerms.length > HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP) {
+        historyOverflowed = true;
+      }
+      const art20 = analyzeContractRenewalHistory(
+        empTerms.slice(-HR_VY_OPS_ACTIVE_TERM_HISTORY_CAP).map((t) => ({
+          effectiveFrom: toIsoDate(t.effective_from)!,
+          contractType: t.contract_type as HrContractType,
+          contractForm: (t.contract_form as HrContractForm | null) ?? null,
+          termMonths: t.term_months,
+          contractEndOn: toIsoDate(t.contract_end_on),
+          fixedTermSequence: t.fixed_term_sequence,
+          probationEndOn: toIsoDate(t.probation_end_on),
+        })),
+      );
+
       const explicitEnd = toIsoDate(latestTerm.contract_end_on);
       const contractEndOn =
         explicitEnd ??
@@ -471,17 +721,23 @@ async function buildProbationContractPack(
         const cEndCal = parseIsoCalendarDate(contractEndOn);
         if (cEndCal !== null) {
           // Match modules/hr/src/probation.ts renewedFuture guard: skip contracts already renewed or converted.
-          const renewedFuture = futureTerms.some((fut) => {
-            const futStart = toIsoDate(fut.effective_from);
-            if (!futStart) return false;
-            if (fut.contract_type === 'indefinite' || futStart > contractEndOn) return true;
-            const futEnd =
-              toIsoDate(fut.contract_end_on) ??
-              (fut.contract_type === 'fixed_term' && fut.term_months !== null
-                ? deriveFixedTermEndDateIso(futStart, fut.term_months)
-                : null);
-            return futEnd !== null && futEnd > contractEndOn;
-          });
+          const futureMaxStart = toIsoDate(latestTerm.future_max_effective_from);
+          const futureEndCandidates = Array.isArray(latestTerm.future_end_candidates)
+            ? latestTerm.future_end_candidates
+            : [];
+          const renewedFuture =
+            latestTerm.future_has_indefinite === true ||
+            (futureMaxStart !== null && futureMaxStart > contractEndOn) ||
+            futureEndCandidates.some((fut) => {
+              const futStart = toIsoDate(fut.effective_from);
+              if (!futStart) return false;
+              const futEnd =
+                toIsoDate(fut.contract_end_on) ??
+                (fut.contract_type === 'fixed_term' && fut.term_months !== null
+                  ? deriveFixedTermEndDateIso(futStart, fut.term_months)
+                  : null);
+              return futEnd !== null && futEnd > contractEndOn;
+            });
           if (renewedFuture) continue;
           const daysDelta = diffCalendarDays(todayCal, cEndCal);
           if (daysDelta <= horizonDays) {
@@ -490,8 +746,7 @@ async function buildProbationContractPack(
               asOf,
               consecutiveFixedTermCount: art20.consecutiveFixedTermCount,
             });
-            const hasArt20Exception = art20ExceptionEmploymentIds.has(latestTerm.id);
-            const mustConvert = !hasArt20Exception && art20Eval.mustConvertToIndefinite;
+            const mustConvert = !latestTerm.has_art20_exception && art20Eval.mustConvertToIndefinite;
             if (mustConvert) mustConvertEmployees.add(employeeId);
             if (daysDelta < 0) {
               contractExpiredCount += 1;
@@ -507,7 +762,6 @@ async function buildProbationContractPack(
   }
 
   for (const add of draftAddendumRows) {
-    addendumPendingCount += 1;
     const eff = toIsoDate(add.effective_on);
     const effCal = eff ? parseIsoCalendarDate(eff) : null;
     const daysUntil = todayCal && effCal ? diffCalendarDays(todayCal, effCal) : 0;
@@ -517,7 +771,8 @@ async function buildProbationContractPack(
   rawAlerts.sort(
     (a, b) => a.daysUntil - b.daysUntil || a.kind.localeCompare(b.kind) || a.employeeId.localeCompare(b.employeeId),
   );
-  const truncated = rawAlerts.length > HR_VY_OPS_ALERTS_MAX;
+  const omittedDraftAddendums = Math.max(0, addendumPendingCount - draftAddendumRows.length);
+  const truncated = historyOverflowed || rawAlerts.length + omittedDraftAddendums > HR_VY_OPS_ALERTS_MAX;
   const sliced = rawAlerts.slice(0, HR_VY_OPS_ALERTS_MAX);
 
   // Ephemeral E1..En aliases only; zero employee UUIDs or names leave this function.
@@ -740,6 +995,93 @@ async function buildAttendanceTriagePack(
   };
 }
 
+function buildBhxhGlReconcilePack(
+  gl: HrPayrollGlReconcileResult,
+  bhxh: HrPayrollBhxhReconcileResult,
+): HrVyOpsBhxhGlReconcilePack {
+  const c12Status =
+    bhxh.c12.status === 'confirmed' || bhxh.c12.status === 'previewed'
+      ? bhxh.c12.status
+      : null;
+  return {
+    kind: 'bhxh_gl_reconcile_pack',
+    month: gl.month,
+    quarter: gl.quarter,
+    regime: gl.regimeSource === 'finance' ? gl.regime : bhxh.regime,
+    mapStatus: gl.mapStatus,
+    glAvailable: gl.glAvailable && bhxh.glAvailable,
+    frozenRunCount: gl.frozenRunCount,
+    totals: {
+      expectedAccrued: gl.totals.expectedAccrued,
+      glPeriodCredit: gl.totals.glPeriodCredit,
+      glPeriodDebit: gl.totals.glPeriodDebit,
+      accrualDelta: gl.totals.accrualDelta,
+      unpaidRemaining: gl.totals.unpaidRemaining,
+      expectedExpenseDebit: gl.totals.expectedExpenseDebit,
+      glExpenseDebit: gl.totals.glExpenseDebit,
+      expenseDelta: gl.totals.expenseDelta,
+    },
+    proposals: {
+      pendingPostingCount: gl.proposals.pendingPostingCount,
+      approvedPostingCount: gl.proposals.approvedPostingCount,
+      pendingPaymentCount: gl.proposals.pendingPaymentCount,
+      approvedPaymentCount: gl.proposals.approvedPaymentCount,
+    },
+    accounts: gl.accounts.map((a) => ({
+      accountCode: a.accountCode,
+      kind: a.kind,
+      expectedAccrued: a.expectedAccrued,
+      glPeriodCredit: a.glPeriodCredit,
+      glPeriodDebit: a.glPeriodDebit,
+      accrualDelta: a.accrualDelta,
+      unpaidRemaining: a.unpaidRemaining,
+      status: a.status,
+    })),
+    pitTieOut: {
+      quarter: gl.pitTieOut.quarter,
+      monthExpectedPit: gl.pitTieOut.monthExpectedPit,
+      monthGl3335Credit: gl.pitTieOut.monthGl3335Credit,
+      monthDelta: gl.pitTieOut.monthDelta,
+      quarterExpectedPit: gl.pitTieOut.quarterExpectedPit,
+      quarterGl3335Credit: gl.pitTieOut.quarterGl3335Credit,
+      quarterDelta: gl.pitTieOut.quarterDelta,
+      status: gl.pitTieOut.status,
+    },
+    funds: bhxh.funds.map((f) => ({
+      fund: f.fund,
+      accountCode: f.accountCode,
+      payrollTotal: f.payrollTotal,
+      glCredit: f.glCredit,
+      glDebit: f.glDebit,
+      delta: f.delta,
+      unpaidRemaining: f.unpaidRemaining,
+      status: f.status,
+    })),
+    c12: {
+      imported: bhxh.c12.imported,
+      status: c12Status,
+      c12Total: bhxh.c12.c12Total,
+      payrollBhxhTotal: bhxh.c12.payrollBhxhTotal,
+      diffTotal: bhxh.c12.diffTotal,
+      missingCount: bhxh.c12.missingCount,
+      extraCount: bhxh.c12.extraCount,
+      diffCount: bhxh.c12.diffCount,
+    },
+    movements: {
+      d02Increase: bhxh.movements.d02Increase,
+      d02Adjust: bhxh.movements.d02Adjust,
+      d02Decrease: bhxh.movements.d02Decrease,
+      d02Total: bhxh.movements.d02Total,
+    },
+    tk1ts: {
+      activeEmployeeCount: bhxh.tk1ts.activeEmployeeCount,
+      withInsuranceCount: bhxh.tk1ts.withInsuranceCount,
+      missingInsuranceCount: bhxh.tk1ts.missingInsuranceCount,
+      erasedCount: bhxh.tk1ts.erasedCount,
+    },
+  };
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -826,6 +1168,65 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         },
       ];
     }
+    case 'bhxh_gl_reconcile_pack': {
+      const tasks: HrVyOpsDraftTaskSpec[] = [];
+      let glIssueCount = 0;
+      let hasMismatch = false;
+      const hasFrozenRun = pack.frozenRunCount > 0;
+      if (pack.glAvailable && hasFrozenRun) {
+        // Deduplicate by accountCode across GL accounts (334/338x/3335/141) and BHXH funds (338x).
+        const mismatchCodes = new Set<string>();
+        const unpostedCodes = new Set<string>();
+        for (const a of pack.accounts) {
+          if (a.status === 'mismatch') mismatchCodes.add(a.accountCode);
+          else if (a.status === 'unposted') unpostedCodes.add(a.accountCode);
+        }
+        // Only merge 338x fund statuses when books use a Vietnamese chart (tt133/tt99),
+        // because bhxh-fund-reconcile reduces other regimes to tt133 account codes.
+        if (pack.regime === 'tt133' || pack.regime === 'tt99') {
+          for (const f of pack.funds) {
+            if (f.status === 'mismatch') mismatchCodes.add(f.accountCode);
+            else if (f.status === 'unposted') unpostedCodes.add(f.accountCode);
+          }
+        }
+        for (const code of mismatchCodes) unpostedCodes.delete(code);
+        const pitCode = pack.accounts.find((a) => a.kind === 'pit')?.accountCode ?? '3335';
+        const pitAlreadyCounted = mismatchCodes.has(pitCode) || unpostedCodes.has(pitCode);
+        const pitExtra =
+          !pitAlreadyCounted &&
+          (pack.pitTieOut.status === 'mismatch' || pack.pitTieOut.status === 'unposted')
+            ? 1
+            : 0;
+        hasMismatch = mismatchCodes.size > 0 || pack.pitTieOut.status === 'mismatch';
+        glIssueCount = mismatchCodes.size + unpostedCodes.size + pitExtra;
+      }
+      const c12RowIssues = hasFrozenRun && pack.c12.imported
+        ? pack.c12.missingCount + pack.c12.extraCount + pack.c12.diffCount
+        : 0;
+      const c12HasAmountDiff = hasFrozenRun && pack.c12.imported && !money(pack.c12.diffTotal).isZero();
+      // Only add the aggregate amount-diff sentinel when individual C12 discrepancy row counts are all 0.
+      const c12Issues = c12RowIssues > 0 ? c12RowIssues : (c12HasAmountDiff ? 1 : 0);
+      const reconcileIssues = glIssueCount + c12Issues;
+      if (reconcileIssues > 0) {
+        tasks.push({
+          key: 'bhxh.reconcile',
+          titleVi: `Rà soát đối chiếu lương-sổ cái và C12 tháng ${pack.month} (${reconcileIssues} mục)`,
+          titleEn: `Review payroll-GL and C12 reconcile for ${pack.month} (${reconcileIssues} items)`,
+          priority: hasMismatch || c12Issues > 0 ? 'high' : 'medium',
+          count: reconcileIssues,
+        });
+      }
+      if (pack.tk1ts.missingInsuranceCount > 0) {
+        tasks.push({
+          key: 'bhxh.tk1ts',
+          titleVi: `Bổ sung hồ sơ TK1-TS còn thiếu mã số BHXH (${pack.tk1ts.missingInsuranceCount} hồ sơ ẩn danh)`,
+          titleEn: `Complete TK1-TS insurance number records (${pack.tk1ts.missingInsuranceCount} anonymized)`,
+          priority: 'medium',
+          count: pack.tk1ts.missingInsuranceCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -853,6 +1254,41 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
         summaryVi: `Phân loại đơn chờ duyệt: tổng ${pack.totalPending} (nghỉ phép ${pack.counts.leave}, tăng ca ${pack.counts.overtime}, điều chỉnh công ${pack.counts.attendanceCorrection}, đổi ca ${pack.counts.shiftSwap}, công tác ${pack.counts.businessTrip}, hồ sơ ${pack.counts.profileChange}, xác nhận ${pack.counts.employmentLetter}).`,
         summaryEn: `Approval triage: ${pack.totalPending} pending (leave ${pack.counts.leave}, OT ${pack.counts.overtime}, corrections ${pack.counts.attendanceCorrection}, shift swap ${pack.counts.shiftSwap}, trips ${pack.counts.businessTrip}, profile ${pack.counts.profileChange}, letters ${pack.counts.employmentLetter}).`,
       };
+    case 'bhxh_gl_reconcile_pack': {
+      const c12Vi = pack.c12.imported
+        ? `C12 thiếu ${pack.c12.missingCount}/dư ${pack.c12.extraCount}/lệch ${pack.c12.diffCount}`
+        : 'C12 chưa nhập';
+      const c12En = pack.c12.imported
+        ? `C12 missing ${pack.c12.missingCount}/extra ${pack.c12.extraCount}/diff ${pack.c12.diffCount}`
+        : 'C12 not imported';
+      if (!pack.glAvailable) {
+        return {
+          summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: chưa có sổ cái GL, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
+          summaryEn: `GL & BHXH reconcile ${pack.month}: GL unavailable, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+        };
+      }
+      if (pack.frozenRunCount === 0) {
+        return {
+          summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: chưa có bảng lương đã duyệt, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
+          summaryEn: `GL & BHXH reconcile ${pack.month}: no approved payroll run yet, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+        };
+      }
+      const glMismatch = new Set(pack.accounts.filter((a) => a.status === 'mismatch').map((a) => a.accountCode)).size;
+      const glUnposted = new Set(
+        pack.accounts
+          .filter((a) => a.status === 'unposted' && !pack.accounts.some((m) => m.accountCode === a.accountCode && m.status === 'mismatch'))
+          .map((a) => a.accountCode),
+      ).size;
+      const useFunds = pack.regime === 'tt133' || pack.regime === 'tt99';
+      const bhxhMismatch = useFunds ? pack.funds.filter((f) => f.status === 'mismatch').length : 0;
+      const bhxhUnposted = useFunds ? pack.funds.filter((f) => f.status === 'unposted').length : 0;
+      const fundSummaryVi = useFunds ? `, quỹ 338x ${bhxhMismatch} lệch/${bhxhUnposted} chưa hạch toán` : '';
+      const fundSummaryEn = useFunds ? `, funds ${bhxhMismatch} mismatch/${bhxhUnposted} unposted` : '';
+      return {
+        summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: GL ${glMismatch} lệch/${glUnposted} chưa hạch toán, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status})${fundSummaryVi}, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
+        summaryEn: `GL & BHXH reconcile ${pack.month}: GL ${glMismatch} mismatch/${glUnposted} unposted, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status})${fundSummaryEn}, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+      };
+    }
   }
 }
 
@@ -870,7 +1306,7 @@ export const hrVyOpsReadiness = defineQuery({
     const meta = await readHrSelfAiMeta(ctx, false);
 
     return zHrVyOpsReadinessResult.parse({
-      coworkerKey: 'finance',
+      coworkerKey: 'gm',
       appEnabled,
       aiStopped: meta.aiStopped,
       aiBudgetSpent: meta.aiBudgetSpent,
@@ -918,6 +1354,20 @@ export const hrVyOpsDispatch = defineCommand({
       }
       case 'attendance_approval_triage_pack': {
         pack = await buildAttendanceTriagePack(ctx, legalEntityId);
+        break;
+      }
+      case 'bhxh_gl_reconcile_pack': {
+        // Call aggregate-only core helpers directly and sequentially on ctx (never ctx.query on sensitive queries).
+        const gl = await computePayrollGlReconcile(ctx, {
+          month,
+          ...(legalEntityId !== null ? { legalEntityId } : {}),
+        });
+        const bhxh = await computeBhxhFundReconcile(ctx, {
+          month,
+          ...(legalEntityId !== null ? { legalEntityId } : {}),
+        });
+        effectiveLegalEntityId = gl.legalEntityId;
+        pack = buildBhxhGlReconcilePack(gl, bhxh);
         break;
       }
     }

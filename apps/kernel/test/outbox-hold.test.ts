@@ -20,6 +20,8 @@ const KERNEL_OWN = new Set([
   'kernel.channel.connected',
   'kernel.channel.disconnected',
   'kernel.channel.expired',
+  'kernel.pos.test_requested',
+  'kernel.pos.sync_requested',
   // The kernel's notifications and agent proposals (KERNEL_NOTIFYING_EVENTS and the proposal commands): the kernel's own consumers.
   'kernel.file.read_failed',
   'kernel.task.created',

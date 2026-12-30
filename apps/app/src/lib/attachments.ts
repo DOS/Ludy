@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared browser attachment helpers (clipboard extraction, blob download, and project task attachment transfers).
 import {
+  MAIL_ATTACHMENTS_MAX_BYTES,
   MESSENGER_DOC_MAX_BYTES,
   MESSENGER_IMAGE_MAX_BYTES,
   MESSENGER_INLINE_IMAGE_TYPES,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
   PROJECT_TASK_ATTACHMENT_MAX_BYTES,
+  type MailDraftAttachResult,
   type MessengerAttachmentView,
   type ProjectCommsAttachmentItem,
   type ProjectTaskAttachment,
@@ -222,5 +224,21 @@ export async function deleteMessengerDraftAttachment(
       method: 'DELETE',
       ...(orgSlug === undefined ? {} : { orgSlug }),
     },
+  );
+}
+
+export async function uploadMailDraftAttachment(
+  messageId: string,
+  draftVersion: number,
+  file: File,
+  orgSlug?: string | null,
+): Promise<MailDraftAttachResult> {
+  return postAttachmentFile<MailDraftAttachResult>(
+    `/api/mail/drafts/${encodeURIComponent(messageId)}/attachments?draftVersion=${draftVersion}`,
+    file,
+    MAIL_ATTACHMENTS_MAX_BYTES,
+    orgSlug,
+    () => new ClientError('ludyMail.attachmentsUploadEmpty', (t) => t('ludyMail.attachmentsUploadEmpty')),
+    () => new ClientError('ludyMail.attachmentsUploadTooLarge', (t) => t('ludyMail.attachmentsUploadTooLarge')),
   );
 }

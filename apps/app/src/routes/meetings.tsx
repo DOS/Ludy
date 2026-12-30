@@ -5,17 +5,13 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   MEETING_AUDIO_RETENTION_CHOICES,
-  MEETING_PLATFORMS,
-  MEETING_STATUSES,
   MEETING_TEXT_RETENTION_CHOICES,
   MEETING_VIDEO_RETENTION_CHOICES,
   getSampleMeetingData,
   type LiveConsentMethod,
   type MeetingLanguage,
   type MeetingListItem,
-  type MeetingPlatform,
   type MeetingSettings,
-  type MeetingStatus,
   type MeetingVisibility,
 } from '@ludy/kernel-contract';
 import { RECORDING_NOTICE } from '@ludy/meeting-recorder';
@@ -26,6 +22,7 @@ import { Checkbox } from '@ludy/ui/components/checkbox';
 import { FilterBar } from '@ludy/ui/components/filter-bar';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
+import { Menu, MenuChevron, MenuContent, MenuItem, MenuTrigger } from '@ludy/ui/components/menu';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from '@ludy/ui/components/popover';
 import { Sheet, SheetBody, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@ludy/ui/components/sheet';
@@ -58,12 +55,10 @@ import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
 import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
-import { MeetingsDailyRitualBar } from '../components/meetings-daily-ritual-bar.tsx';
-import { MeetingsHubQuickActionsBar } from '../components/meetings-hub-actions.tsx';
-import { MeetingsHubTodayPanel } from '../components/meetings-hub-today.tsx';
+import { MeetingsHubQuickActionsBar, type HubDialogMode } from '../components/meetings-hub-actions.tsx';
+import { MeetingsNextBanner } from '../components/meetings-next-banner.tsx';
 import { MeetingCompilationExportDialog, type MeetingCompilationScope } from '../components/meeting-compilation-export-dialog.tsx';
-import { MeetingsHubAttentionBar } from '../components/meetings-hub-attention-bar.tsx';
-import { MeetingHubSmartViewsBar } from '../components/meeting-hub-smart-views-bar.tsx';
+import { MeetingsFilterGroupPopover } from '../components/meetings-filter-group-popover.tsx';
 import { DesktopNotetakerBar } from '../components/desktop-notetaker-controls.tsx';
 import { MeetingMediaDropzone } from '../components/meeting-media-dropzone.tsx';
 import { RecordingNotice } from '../components/recording-notice.tsx';
@@ -90,6 +85,7 @@ import {
   type MeetingSmartChip,
   type SaveMeetingHubViewResult,
 } from '../lib/meeting-hub-views.ts';
+import { COMPILATION_EXPORT_COPY } from '../lib/meeting-compilation-export.ts';
 import { formatQuickMeetingTitle, QUICK_TITLE_MAX_CHARS, resolveQuickTitleLocale } from '../lib/meeting-quick-title.ts';
 import { getMeetingReelCopy } from '../lib/meeting-reel.ts';
 import { getTeamInsightsCopy } from '../lib/meeting-team-insights.ts';
@@ -122,13 +118,12 @@ import {
   syncMeetingsFilterUrl,
   syncMeetingsTabUrl,
   type MeetingListFilter,
-  type MeetingMediaFilter,
   type MeetingSort,
   type MeetingsTab,
 } from '../lib/meetings-list.ts';
-import { buildMeetingsHubAttention } from '../lib/meetings-hub-attention.ts';
 import '../styles/meetings-ux.css';
 import { isImeComposing } from '../lib/ime.ts';
+import { vietnamDayForMs } from '../lib/meeting-prep-copy.ts';
 import { toast } from '../lib/toast.ts';
 import { startSafeViewTransition } from '../lib/view-transition.ts';
 
@@ -1040,7 +1035,9 @@ export function MeetingsPage() {
   const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [attentionDismissedSlug, setAttentionDismissedSlug] = useState<string | null>(null);
+  const [hubDialogMode, setHubDialogMode] = useState<HubDialogMode>(null);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const [filter, setFilter] = useState<MeetingListFilter>(() => initialUrlState.filter);
   const [sort, setSort] = useState<MeetingSort>(() => initialUrlState.sort);
   const [activeChip, setActiveChip] = useState<MeetingSmartChip>('all');
@@ -1053,6 +1050,9 @@ export function MeetingsPage() {
     setActiveChip('all');
     setGroupBy('none');
     setActiveSavedViewId(null);
+    setHubDialogMode(null);
+    setExportDialogOpen(false);
+    setToolsMenuOpen(false);
   }
   const nonSearchSyncKey = (f: MeetingListFilter, s: MeetingSort): string =>
     JSON.stringify([
@@ -1221,7 +1221,7 @@ export function MeetingsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const openActionsPresetRef = useRef<HTMLButtonElement | null>(null);
+  const toolsTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Deduplicated with MeetingAsk's own query so ?tool=ask focus waits until the ask textarea mounts.
   const askStatusResolved =
@@ -1272,7 +1272,8 @@ export function MeetingsPage() {
   const orgRole = orgQuery.data?.role;
   const currentUserId = useQuery(orpc.me.get.queryOptions()).data?.userId ?? null;
   const canSeeLoad = orgRole === 'owner' || orgRole === 'admin';
-  const canCompileReel = orgRole === 'owner' || orgRole === 'admin' || orgRole === 'member';
+  const canCreate = orgRole === 'owner' || orgRole === 'admin' || orgRole === 'member';
+  const canCompileReel = canCreate;
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const hubViewsCopy = getMeetingHubViewsCopy(locale);
   const savedViewsStorageKey = useMemo(
@@ -1346,24 +1347,35 @@ export function MeetingsPage() {
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
-  // Keep #6546 lazy gate when calendar read is off, while preloading today.facts for the Daily Ritual Bar and Today badge once calendar read is enabled.
+  // Keep #6546 lazy gate when calendar read is off, while preloading today.facts for the Today badge once calendar read is enabled.
   const todayAgendaQuery = useQuery({
     ...orpc.meetings.today.facts.queryOptions({ input: {} }),
     enabled: meetingsOn && (activeTab === 'today' || upcomingAgendaQuery.data?.enabled === true),
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
-  const calendarProvidersQuery = useQuery({
-    ...orpc.calendar.providers.queryOptions(),
-    enabled: meetingsOn && upcomingAgendaQuery.data?.enabled === false && orgRole !== 'viewer',
-    staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-  });
+
+  // Refetch Today and Upcoming badge counts if the page stays open across midnight Vietnam time.
+  const lastVnDayRef = useRef<string>(vietnamDayForMs(Date.now()));
+  const todayEnabled = todayAgendaQuery.isEnabled;
+  const refetchUpcoming = upcomingAgendaQuery.refetch;
+  const refetchToday = todayAgendaQuery.refetch;
+  useEffect(() => {
+    if (!meetingsOn) return;
+    const id = setInterval(() => {
+      const nextDay = vietnamDayForMs(Date.now());
+      if (nextDay !== lastVnDayRef.current) {
+        lastVnDayRef.current = nextDay;
+        void refetchUpcoming();
+        if (todayEnabled) void refetchToday();
+      }
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [meetingsOn, todayEnabled, refetchUpcoming, refetchToday]);
 
   // The labels the recorders put on the meetings the person reads (#4955): each row of the list carries them (#4966), so the list shows them, filters by them, offers the choices of the meetings it holds, and
   // the search asks the server for the lines of the labelled meetings (#4965).
   const allMeetings = meetingsQuery.data ?? [];
-  const attentionSummary = useMemo(() => buildMeetingsHubAttention(allMeetings), [allMeetings]);
   const labelChoices = useMemo(() => labelChoicesOf(allMeetings), [allMeetings]);
   const entityChoices = useMemo(() => entityChoicesOf(allMeetings), [allMeetings]);
   const totalOpenActions = openActionsTotalQuery.data?.totalOpen ?? 0;
@@ -1406,7 +1418,22 @@ export function MeetingsPage() {
     return match.id;
   }, [activeSavedViewId, savedViews, activeChip, groupBy, currentFilterSnapshotJson]);
   const activeFilterCount = countActiveMeetingFilters(filter);
+  const filterGroupBadgeCount =
+    activeFilterCount +
+    (filter.mineOnly ? 1 : 0) +
+    (filter.hasOpenActions ? 1 : 0) +
+    (filter.dateRange !== 'all' ? 1 : 0) +
+    (activeChip !== 'all' ? 1 : 0) +
+    (groupBy !== 'none' ? 1 : 0);
   const filterOrSearchActive = hasActiveMeetingFilter(filter) || activeChip !== 'all';
+  const hasAnyFilterOrGroup = filterOrSearchActive || groupBy !== 'none';
+
+  const resetAllFiltersAndGrouping = () => {
+    setFilter(EMPTY_MEETING_FILTER);
+    setActiveChip('all');
+    setGroupBy('none');
+    setActiveSavedViewId(null);
+  };
 
   const handleSelectChip = (chip: MeetingSmartChip) => {
     setActiveChip(chip);
@@ -1593,6 +1620,47 @@ export function MeetingsPage() {
       clear: () => setFilter((cur) => ({ ...cur, projectId: '' })),
     });
   }
+  if (filter.mineOnly) {
+    activeChips.push({
+      key: 'mine',
+      label: t('filters.mineChip'),
+      clear: () => setFilter((cur) => ({ ...cur, mineOnly: false })),
+    });
+  }
+  if (filter.hasOpenActions) {
+    activeChips.push({
+      key: 'open-actions',
+      label: t('filters.openActionsChip'),
+      clear: () => setFilter((cur) => ({ ...cur, hasOpenActions: false })),
+    });
+  }
+  if (filter.dateRange !== 'all') {
+    const rangeLabel =
+      filter.dateRange === '7d'
+        ? t('filters.rangeChip7d')
+        : filter.dateRange === '30d'
+          ? t('filters.rangeChip30d')
+          : t('filters.rangeChipThisMonth');
+    activeChips.push({
+      key: 'range',
+      label: rangeLabel,
+      clear: () => setFilter((cur) => ({ ...cur, dateRange: 'all' })),
+    });
+  }
+  if (activeChip !== 'all') {
+    activeChips.push({
+      key: 'smart-chip',
+      label: t('filters.smartChipLabel', { label: hubViewsCopy.chips[activeChip] }),
+      clear: () => handleSelectChip('all'),
+    });
+  }
+  if (groupBy !== 'none') {
+    activeChips.push({
+      key: 'group-by',
+      label: t('filters.groupByChip', { label: hubViewsCopy.groupModes[groupBy] }),
+      clear: () => handleGroupByChange('none'),
+    });
+  }
 
   const toggleTool = (tool: UtilityTool) => {
     askDeepLinkActiveRef.current = false;
@@ -1662,13 +1730,76 @@ export function MeetingsPage() {
   ]);
 
   return (
-    <div className="meetings-page-root space-y-6 px-4 pt-4 pb-6 md:px-6 md:pt-5 md:pb-24" data-testid="meetings-workspace">
+    <div className="meetings-page-root space-y-3 px-4 pt-3 pb-6 md:px-6 md:pt-4 md:pb-24" data-testid="meetings-workspace">
       <div className="meetings-page-header">
         <PageHeader
           title={t('title')}
           subtitle={t('subtitle')}
           actions={
             <div className="flex flex-wrap items-center gap-2 lg:shrink-0 lg:flex-nowrap">
+              <Menu>
+                <MenuTrigger
+                  data-testid="meetings-more-trigger"
+                  aria-label={t('moreActionsAria')}
+                  render={<Button type="button" variant="outline" className="max-md:min-h-11" />}
+                >
+                  {t('moreActions')}
+                  <MenuChevron />
+                </MenuTrigger>
+                <MenuContent align="end" data-testid="meetings-more-menu">
+                  {canCreate && (
+                    <>
+                      <MenuItem
+                        data-testid="meetings-hub-start-instant"
+                        onClick={() => setHubDialogMode('instant')}
+                      >
+                        {t('hub.startInstant')}
+                      </MenuItem>
+                      <MenuItem
+                        data-testid="meetings-hub-join-by-link"
+                        onClick={() => setHubDialogMode('join')}
+                      >
+                        {t('hub.joinByLink')}
+                      </MenuItem>
+                      <MenuItem
+                        data-testid="meetings-hub-schedule"
+                        onClick={() => setHubDialogMode('schedule')}
+                      >
+                        {t('hub.scheduleMeeting')}
+                      </MenuItem>
+                    </>
+                  )}
+                  <MenuItem
+                    data-testid="meetings-hub-ai-minutes"
+                    render={<Link to="/$slug/meetings/record" params={{ slug }} />}
+                  >
+                    {t('record.open')}
+                  </MenuItem>
+                  <MenuItem
+                    data-testid="meetings-open-reel"
+                    render={<Link to="/$slug/meetings/reel" params={{ slug }} />}
+                  >
+                    {getMeetingReelCopy(locale).entryButton}
+                  </MenuItem>
+                  {canCompileReel && (
+                    <MenuItem
+                      data-testid="meetings-open-insights"
+                      render={<Link to="/$slug/meetings/insights" params={{ slug }} />}
+                    >
+                      {getTeamInsightsCopy(locale).entryButton}
+                    </MenuItem>
+                  )}
+                  {canCompileReel && (
+                    <MenuItem
+                      data-testid="meetings-open-compilation-export"
+                      disabled={!compilationSourceReady}
+                      onClick={() => setExportDialogOpen(true)}
+                    >
+                      {COMPILATION_EXPORT_COPY[locale].triggerLabel}
+                    </MenuItem>
+                  )}
+                </MenuContent>
+              </Menu>
               <Button
                 type="button"
                 variant="outline"
@@ -1678,43 +1809,6 @@ export function MeetingsPage() {
               >
                 {t('settingsTrigger')}
               </Button>
-              <Link
-                to="/$slug/meetings/reel"
-                params={{ slug }}
-                className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}
-                data-testid="meetings-open-reel"
-              >
-                {getMeetingReelCopy(locale).entryButton}
-              </Link>
-              {canCompileReel && (
-                <Link
-                  to="/$slug/meetings/insights"
-                  params={{ slug }}
-                  className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}
-                  data-testid="meetings-open-insights"
-                >
-                  {getTeamInsightsCopy(locale).entryButton}
-                </Link>
-              )}
-              {canCompileReel && (
-                <MeetingCompilationExportDialog
-                  slug={slug}
-                  orgId={orgQuery.data?.orgId}
-                  orgName={orgQuery.data?.name}
-                  orgRole={orgRole}
-                  orgMembers={orgQuery.data?.members}
-                  scope={compilationScope}
-                  initialDateRange={filter.dateRange}
-                  meetings={compilationCandidateMeetings}
-                  disabled={!compilationSourceReady}
-                  buttonVariant="outline"
-                  buttonClassName="max-md:min-h-11"
-                  testId="meetings-open-compilation-export"
-                />
-              )}
-              <Link to="/$slug/meetings/record" params={{ slug }} className={buttonVariants({ variant: 'outline', className: 'max-md:min-h-11' })}>
-                {t('record.open')}
-              </Link>
               <Button type="button" onClick={() => setModalOpen(true)} className="max-md:min-h-11">
                 {t('new')}
               </Button>
@@ -1729,135 +1823,209 @@ export function MeetingsPage() {
       {/* Recordings a meeting platform finished (C1, #3173): the member's own, imported with a click; the copied audio is claimed on the next visit to any Meetings page. */}
       <ImportAutoClaim />
 
-      {/* Meetings home (Epic #13354): the quick-action grid (start, join, schedule, AI Minutes) beside the meetings left today. */}
+      {/* Hidden quick-action dialogs opened from the header "More" menu (#14037). */}
       <MeetingsHubQuickActionsBar
         slug={slug}
         orgRole={orgRole}
         currentUserId={currentUserId}
         members={orgQuery.data?.members}
-        aside={(openSchedule) => <MeetingsHubTodayPanel slug={slug} onSchedule={openSchedule} />}
+        hideGrid
+        dialogMode={hubDialogMode}
+        onDialogModeChange={setHubDialogMode}
       />
 
-      <Tabs value={activeTab} onValueChange={handleTabChange} data-testid="meetings-tabs">
-        <TabsList ref={tabsListRef} className="meetings-tablist-scroll w-full max-w-full justify-start sm:w-fit">
-          <TabsTrigger value="recorded" className="flex-none shrink-0" data-testid="meetings-tab-recorded">
-            <span>{t('tabs.recorded')}</span>
-            {meetingsQuery.data !== undefined && (
-              <Badge variant="secondary" className="tabular-nums">
-                {f.number(allMeetings.length)}
-              </Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="today" className="flex-none shrink-0" data-testid="meetings-tab-today">
-            <span>{t('tabs.today')}</span>
-            {todayAgendaQuery.data?.enabled && todayAgendaQuery.data.items.length > 0 && (
-              <Badge variant="secondary" className="tabular-nums">
-                {f.number(todayAgendaQuery.data.items.length)}
-              </Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="upcoming" className="flex-none shrink-0" data-testid="meetings-tab-upcoming">
-            <span>{t('tabs.upcoming')}</span>
-            {upcomingAgendaQuery.data?.enabled && upcomingAgendaQuery.data.events.length > 0 && (
-              <Badge variant="secondary" className="tabular-nums">
-                {f.number(upcomingAgendaQuery.data.events.length)}
-              </Badge>
-            )}
-          </TabsTrigger>
-          <TabsTrigger value="decisions" className="flex-none shrink-0" data-testid="meetings-tab-decisions">
-            <span>{t('tabs.decisions')}</span>
-          </TabsTrigger>
-          <TabsTrigger value="actions" className="flex-none shrink-0" data-testid="meetings-tab-actions">
-            <span>{t('tabs.actions')}</span>
-            {totalOpenActions > 0 && (
-              <Badge variant="secondary" className="tabular-nums">
-                {f.number(totalOpenActions)}
-              </Badge>
-            )}
-          </TabsTrigger>
-        </TabsList>
+      {canCompileReel && (
+        <MeetingCompilationExportDialog
+          slug={slug}
+          orgId={orgQuery.data?.orgId}
+          orgName={orgQuery.data?.name}
+          orgRole={orgRole}
+          orgMembers={orgQuery.data?.members}
+          scope={compilationScope}
+          initialDateRange={filter.dateRange}
+          meetings={compilationCandidateMeetings}
+          disabled={!compilationSourceReady}
+          open={exportDialogOpen}
+          onOpenChange={setExportDialogOpen}
+          hideTrigger
+          testId="meetings-open-compilation-export-dialog-trigger"
+        />
+      )}
 
-        <TabsContent value="recorded" className="space-y-4 pt-2">
+      {/* Slim 1-line next-meeting banner shown ONLY on Recorded tab when a meeting is running now or upcoming today (#14037). */}
+      {activeTab === 'recorded' && <MeetingsNextBanner slug={slug} />}
+
+      <Tabs value={activeTab} onValueChange={handleTabChange} data-testid="meetings-tabs" className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <TabsList ref={tabsListRef} className="meetings-tablist-scroll min-w-0 flex-1 justify-start sm:flex-initial">
+            <TabsTrigger value="recorded" className="flex-none shrink-0" data-testid="meetings-tab-recorded">
+              <span>{t('tabs.recorded')}</span>
+              {meetingsQuery.data !== undefined && (
+                <Badge variant="secondary" className="tabular-nums">
+                  {f.number(allMeetings.length)}
+                </Badge>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="today" className="flex-none shrink-0" data-testid="meetings-tab-today">
+              <span>{t('tabs.today')}</span>
+              {todayAgendaQuery.data?.enabled && todayAgendaQuery.data.items.length > 0 && (
+                <Badge variant="secondary" className="tabular-nums">
+                  {f.number(todayAgendaQuery.data.items.length)}
+                </Badge>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="upcoming" className="flex-none shrink-0" data-testid="meetings-tab-upcoming">
+              <span>{t('tabs.upcoming')}</span>
+              {upcomingAgendaQuery.data?.enabled && upcomingAgendaQuery.data.events.length > 0 && (
+                <Badge variant="secondary" className="tabular-nums">
+                  {f.number(upcomingAgendaQuery.data.events.length)}
+                </Badge>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="decisions" className="flex-none shrink-0" data-testid="meetings-tab-decisions">
+              <span>{t('tabs.decisions')}</span>
+            </TabsTrigger>
+            <TabsTrigger value="actions" className="flex-none shrink-0" data-testid="meetings-tab-actions">
+              <span>{t('tabs.actions')}</span>
+              {totalOpenActions > 0 && (
+                <Badge variant="secondary" className="tabular-nums">
+                  {f.number(totalOpenActions)}
+                </Badge>
+              )}
+            </TabsTrigger>
+          </TabsList>
+
+          {activeTab === 'recorded' && (
+            <Popover open={toolsMenuOpen} onOpenChange={setToolsMenuOpen}>
+              <PopoverTrigger
+                data-testid="meetings-tools-trigger"
+                aria-label={t('toolsMenuAria')}
+                aria-expanded={toolsMenuOpen}
+                render={
+                  <Button
+                    ref={toolsTriggerRef}
+                    type="button"
+                    variant={activeTool !== null && activeTool !== 'ask' ? 'secondary' : 'outline'}
+                    size="sm"
+                    className="meetings-tool-trigger shrink-0 max-md:min-h-11"
+                  />
+                }
+              >
+                {t('toolsMenu')}
+              </PopoverTrigger>
+              <PopoverContent align="end" data-testid="meetings-tools-popover" className="w-56 space-y-1 p-2">
+                <PopoverTitle className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                  {t('toolsMenuAria')}
+                </PopoverTitle>
+                <div className="flex flex-col gap-1">
+                  <Button
+                    type="button"
+                    variant={activeTool === 'digest' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="meetings-tool-trigger w-full justify-start max-md:min-h-11"
+                    aria-expanded={activeTool === 'digest'}
+                    aria-controls="meetings-tool-panel-digest"
+                    data-testid="meetings-tool-digest"
+                    onClick={() => {
+                      toggleTool('digest');
+                      setToolsMenuOpen(false);
+                    }}
+                  >
+                    {t('tools.digest')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={activeTool === 'customerVoice' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="meetings-tool-trigger w-full justify-start max-md:min-h-11"
+                    aria-expanded={activeTool === 'customerVoice'}
+                    aria-controls="meetings-tool-panel-customer-voice"
+                    data-testid="meetings-tool-customer-voice"
+                    onClick={() => {
+                      toggleTool('customerVoice');
+                      setToolsMenuOpen(false);
+                    }}
+                  >
+                    {t('tools.customerVoice')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={activeTool === 'search' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="meetings-tool-trigger w-full justify-start max-md:min-h-11"
+                    aria-expanded={activeTool === 'search'}
+                    aria-controls="meetings-tool-panel-search"
+                    data-testid="meetings-tool-search"
+                    onClick={() => {
+                      toggleTool('search');
+                      setToolsMenuOpen(false);
+                    }}
+                  >
+                    {t('tools.search')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={activeTool === 'trackers' ? 'secondary' : 'ghost'}
+                    size="sm"
+                    className="meetings-tool-trigger w-full justify-start max-md:min-h-11"
+                    aria-expanded={activeTool === 'trackers'}
+                    aria-controls="meetings-tool-panel-trackers"
+                    data-testid="meetings-tool-trackers"
+                    onClick={() => {
+                      toggleTool('trackers');
+                      setToolsMenuOpen(false);
+                    }}
+                  >
+                    {t('tools.trackers')}
+                  </Button>
+                  {canSeeLoad && (
+                    <Button
+                      type="button"
+                      variant={activeTool === 'load' ? 'secondary' : 'ghost'}
+                      size="sm"
+                      className="meetings-tool-trigger w-full justify-start max-md:min-h-11"
+                      aria-expanded={activeTool === 'load'}
+                      aria-controls="meetings-tool-panel-load"
+                      data-testid="meetings-tool-load"
+                      onClick={() => {
+                        toggleTool('load');
+                        setToolsMenuOpen(false);
+                      }}
+                    >
+                      {t('tools.load')}
+                    </Button>
+                  )}
+                </div>
+              </PopoverContent>
+            </Popover>
+          )}
+        </div>
+
+        <TabsContent value="recorded" className="space-y-3 pt-1">
           <PlatformRecordings slug={slug} />
 
-          {/* Compact collapsible utility strip: at most one AI/search tool expanded at a time so the table stays above the fold. */}
-          <div className="meetings-utility-strip space-y-3" data-testid="meetings-utility-strip">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant={activeTool === 'digest' ? 'secondary' : 'outline'}
-                size="sm"
-                className="meetings-tool-trigger max-md:min-h-11"
-                aria-expanded={activeTool === 'digest'}
-                aria-controls="meetings-tool-panel-digest"
-                data-testid="meetings-tool-digest"
-                onClick={() => toggleTool('digest')}
-              >
-                {t('tools.digest')}
-              </Button>
-              <Button
-                type="button"
-                variant={activeTool === 'customerVoice' ? 'secondary' : 'outline'}
-                size="sm"
-                className="meetings-tool-trigger max-md:min-h-11"
-                aria-expanded={activeTool === 'customerVoice'}
-                aria-controls="meetings-tool-panel-customer-voice"
-                data-testid="meetings-tool-customer-voice"
-                onClick={() => toggleTool('customerVoice')}
-              >
-                {t('tools.customerVoice')}
-              </Button>
-              <Button
-                type="button"
-                variant={activeTool === 'ask' ? 'secondary' : 'outline'}
-                size="sm"
-                className="meetings-tool-trigger max-md:min-h-11"
-                aria-expanded={activeTool === 'ask'}
-                aria-controls="meetings-tool-panel-ask"
-                data-testid="meetings-tool-ask"
-                onClick={() => toggleTool('ask')}
-              >
-                {t('tools.ask')}
-              </Button>
-              <Button
-                type="button"
-                variant={activeTool === 'search' ? 'secondary' : 'outline'}
-                size="sm"
-                className="meetings-tool-trigger max-md:min-h-11"
-                aria-expanded={activeTool === 'search'}
-                aria-controls="meetings-tool-panel-search"
-                data-testid="meetings-tool-search"
-                onClick={() => toggleTool('search')}
-              >
-                {t('tools.search')}
-              </Button>
-              <Button
-                type="button"
-                variant={activeTool === 'trackers' ? 'secondary' : 'outline'}
-                size="sm"
-                className="meetings-tool-trigger max-md:min-h-11"
-                aria-expanded={activeTool === 'trackers'}
-                aria-controls="meetings-tool-panel-trackers"
-                data-testid="meetings-tool-trackers"
-                onClick={() => toggleTool('trackers')}
-              >
-                {t('tools.trackers')}
-              </Button>
-              {canSeeLoad && (
+          {/* Expanded tool panel (0px height when closed; supports ?tool=ask deep-link without a standalone toolbar button). */}
+          <div className={activeTool === null ? 'hidden' : 'space-y-2'} data-testid="meetings-tool-panels">
+            {activeTool !== null && (
+              <div className="flex justify-end">
                 <Button
                   type="button"
-                  variant={activeTool === 'load' ? 'secondary' : 'outline'}
-                  size="sm"
-                  className="meetings-tool-trigger max-md:min-h-11"
-                  aria-expanded={activeTool === 'load'}
-                  aria-controls="meetings-tool-panel-load"
-                  data-testid="meetings-tool-load"
-                  onClick={() => toggleTool('load')}
+                  variant="ghost"
+                  size="xs"
+                  data-testid="meetings-tool-close"
+                  className="text-muted-foreground hover:text-foreground max-md:min-h-11"
+                  onClick={() => {
+                    askDeepLinkActiveRef.current = false;
+                    setAskDeepLinkActive(false);
+                    clearAskToolUrl();
+                    setActiveTool(null);
+                    toolsTriggerRef.current?.focus?.({ preventScroll: true });
+                  }}
                 >
-                  {t('tools.load')}
+                  {t('closeTool')}
                 </Button>
-              )}
-            </div>
+              </div>
+            )}
             <div id="meetings-tool-panel-digest" hidden={activeTool !== 'digest'}>
               {openedTools.has('digest') && <MeetingDigest slug={slug} />}
             </div>
@@ -1880,61 +2048,7 @@ export function MeetingsPage() {
             )}
           </div>
 
-          <MeetingsDailyRitualBar
-            slug={slug}
-            todayFacts={todayAgendaQuery.data}
-            upcomingAgenda={upcomingAgendaQuery.data}
-            meetings={allMeetings}
-            serverTotalOpenActions={openActionsTotalQuery.data?.totalOpen}
-            openActionsFilterActive={filter.hasOpenActions}
-            onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
-            onOpenTodayTab={() => handleTabChange('today')}
-            onOpenActionsTab={() => handleTabChange('actions')}
-            onVietnamDayChange={() => {
-              void upcomingAgendaQuery.refetch();
-              if (todayAgendaQuery.isEnabled) {
-                void todayAgendaQuery.refetch();
-              }
-            }}
-            todayDataUpdatedAt={todayAgendaQuery.dataUpdatedAt}
-            canRecord={orgRole !== 'viewer'}
-            hasCalendarProviders={(calendarProvidersQuery.data?.length ?? 0) > 0}
-          />
-
-          <MeetingsHubAttentionBar
-            slug={slug}
-            summary={attentionSummary}
-            serverTotalOpenActions={openActionsTotalQuery.data?.totalOpen}
-            openActionsFilterActive={filter.hasOpenActions}
-            onToggleOpenActionsFilter={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
-            dismissed={attentionDismissedSlug === slug}
-            onDismiss={() => {
-              setAttentionDismissedSlug(slug);
-              const focusTarget = openActionsPresetRef.current ?? searchInputRef.current;
-              focusTarget?.focus?.({ preventScroll: true });
-            }}
-          />
-
-          {!meetingsQuery.error && (allMeetings.length > 0 || savedViews.length > 0 || activeChip !== 'all' || groupBy !== 'none') && (
-            <MeetingHubSmartViewsBar
-              activeChip={activeChip}
-              counts={smartChipCounts}
-              onSelectChip={handleSelectChip}
-              groupBy={groupBy}
-              onGroupByChange={handleGroupByChange}
-              savedViews={savedViews}
-              activeSavedViewId={effectiveActiveSavedViewId}
-              canSaveViews={savedViewsStorageKey !== null}
-              onSaveView={handleSaveCurrentView}
-              onApplySavedView={handleApplySavedView}
-              onDeleteSavedView={handleDeleteSavedView}
-              canCompileReel={canCompileReel}
-              reelSelection={filteredReelSelection}
-              onCompileFilteredReel={handleCompileFilteredReel}
-            />
-          )}
-
-          <div className="space-y-2">
+          <div className="space-y-1.5">
             <FilterBar
               variant="embedded"
               data-testid="meetings-toolbar"
@@ -1968,218 +2082,29 @@ export function MeetingsPage() {
                 </div>
               }
               filters={
-                <Popover>
-                  <PopoverTrigger
-                    data-testid="meetings-filter-trigger"
-                    aria-label={activeFilterCount > 0 ? t('filters.buttonCount', { count: String(activeFilterCount) }) : t('filters.button')}
-                    render={<Button type="button" variant="outline" className="shrink-0 max-md:min-h-11" />}
-                  >
-                    {t('filters.button')}
-                    {activeFilterCount > 0 && (
-                      <span className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground tabular-nums">
-                        {activeFilterCount}
-                      </span>
-                    )}
-                  </PopoverTrigger>
-                  <PopoverContent data-testid="meetings-filter-popover">
-                    <PopoverTitle>{t('filters.button')}</PopoverTitle>
-                    <div className="mt-3 flex flex-col gap-3">
-                      <div className="flex flex-col gap-1">
-                        <Label htmlFor="meeting-filter-status" className="text-xs text-subtle-foreground">
-                          {t('filters.status')}
-                        </Label>
-                        <NativeSelect
-                          id="meeting-filter-status"
-                          size="sm"
-                          className="w-full [&_select]:max-md:min-h-11"
-                          value={filter.status}
-                          onChange={(e) => setFilter((cur) => ({ ...cur, status: e.target.value as MeetingStatus | 'all' }))}
-                        >
-                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                          {MEETING_STATUSES.map((s) => (
-                            <NativeSelectOption key={s} value={s}>
-                              {t(`status.${s}`)}
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
-                      </div>
-
-                      <div className="flex flex-col gap-1">
-                        <Label htmlFor="meeting-filter-visibility" className="text-xs text-subtle-foreground">
-                          {t('filters.visibility')}
-                        </Label>
-                        <NativeSelect
-                          id="meeting-filter-visibility"
-                          size="sm"
-                          className="w-full [&_select]:max-md:min-h-11"
-                          value={filter.visibility}
-                          onChange={(e) => setFilter((cur) => ({ ...cur, visibility: e.target.value as MeetingVisibility | 'all' }))}
-                        >
-                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                          <NativeSelectOption value="attendees">{t('badgeAttendees')}</NativeSelectOption>
-                          <NativeSelectOption value="org">{t('badgeOrg')}</NativeSelectOption>
-                        </NativeSelect>
-                      </div>
-
-                      <div className="flex flex-col gap-1">
-                        <Label htmlFor="meeting-filter-media" className="text-xs text-subtle-foreground">
-                          {t('filters.media')}
-                        </Label>
-                        <NativeSelect
-                          id="meeting-filter-media"
-                          size="sm"
-                          className="w-full [&_select]:max-md:min-h-11"
-                          value={filter.media}
-                          onChange={(e) => setFilter((cur) => ({ ...cur, media: e.target.value as MeetingMediaFilter }))}
-                        >
-                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                          <NativeSelectOption value="audio">{t('badgeAudio')}</NativeSelectOption>
-                          <NativeSelectOption value="video">{t('badgeVideo')}</NativeSelectOption>
-                          <NativeSelectOption value="transcript">{t('badgeTranscript')}</NativeSelectOption>
-                        </NativeSelect>
-                      </div>
-
-                      {(labelChoices.length > 0 || filter.label !== '') && (
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="meeting-filter-label" className="text-xs text-subtle-foreground">
-                            {tLabels('filter')}
-                          </Label>
-                          <NativeSelect
-                            id="meeting-filter-label"
-                            size="sm"
-                            className="w-full [&_select]:max-md:min-h-11"
-                            value={filter.label}
-                            onChange={(e) => setFilter((cur) => ({ ...cur, label: e.target.value }))}
-                          >
-                            <NativeSelectOption value="">{tLabels('filterAll')}</NativeSelectOption>
-                            {filter.label !== '' && !labelChoices.some((c) => c.label === filter.label) && <NativeSelectOption value={filter.label}>{filter.label}</NativeSelectOption>}
-                            {labelChoices.map((c) => (
-                              <NativeSelectOption key={c.label} value={c.label}>
-                                {`${c.label} (${c.count})`}
-                              </NativeSelectOption>
-                            ))}
-                          </NativeSelect>
-                        </div>
-                      )}
-
-                      {(entityChoices.parties.length > 0 || filter.partyId !== '') && (
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="meeting-filter-party" className="text-xs text-subtle-foreground">
-                            {t('filters.party')}
-                          </Label>
-                          <NativeSelect
-                            id="meeting-filter-party"
-                            size="sm"
-                            className="w-full [&_select]:max-md:min-h-11"
-                            value={filter.partyId}
-                            onChange={(e) => setFilter((cur) => ({ ...cur, partyId: e.target.value }))}
-                          >
-                            <NativeSelectOption value="">{t('filters.all')}</NativeSelectOption>
-                            {filter.partyId !== '' && !entityChoices.parties.some((c) => c.id === filter.partyId) && (
-                              <NativeSelectOption value={filter.partyId}>{filter.partyId}</NativeSelectOption>
-                            )}
-                            {entityChoices.parties.map((c) => (
-                              <NativeSelectOption key={c.id} value={c.id}>
-                                {`${c.name} (${c.count})`}
-                              </NativeSelectOption>
-                            ))}
-                          </NativeSelect>
-                        </div>
-                      )}
-
-                      {(entityChoices.deals.length > 0 || filter.dealId !== '') && (
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="meeting-filter-deal" className="text-xs text-subtle-foreground">
-                            {t('filters.deal')}
-                          </Label>
-                          <NativeSelect
-                            id="meeting-filter-deal"
-                            size="sm"
-                            className="w-full [&_select]:max-md:min-h-11"
-                            value={filter.dealId}
-                            onChange={(e) => setFilter((cur) => ({ ...cur, dealId: e.target.value }))}
-                          >
-                            <NativeSelectOption value="">{t('filters.all')}</NativeSelectOption>
-                            {filter.dealId !== '' && !entityChoices.deals.some((c) => c.id === filter.dealId) && (
-                              <NativeSelectOption value={filter.dealId}>{filter.dealId}</NativeSelectOption>
-                            )}
-                            {entityChoices.deals.map((c) => (
-                              <NativeSelectOption key={c.id} value={c.id}>
-                                {`${c.name} (${c.count})`}
-                              </NativeSelectOption>
-                            ))}
-                          </NativeSelect>
-                        </div>
-                      )}
-
-                      {(entityChoices.projects.length > 0 || filter.projectId !== '') && (
-                        <div className="flex flex-col gap-1">
-                          <Label htmlFor="meeting-filter-project" className="text-xs text-subtle-foreground">
-                            {t('filters.project')}
-                          </Label>
-                          <NativeSelect
-                            id="meeting-filter-project"
-                            size="sm"
-                            className="w-full [&_select]:max-md:min-h-11"
-                            value={filter.projectId}
-                            onChange={(e) => setFilter((cur) => ({ ...cur, projectId: e.target.value }))}
-                          >
-                            <NativeSelectOption value="">{t('filters.all')}</NativeSelectOption>
-                            {filter.projectId !== '' && !entityChoices.projects.some((c) => c.id === filter.projectId) && (
-                              <NativeSelectOption value={filter.projectId}>{filter.projectId}</NativeSelectOption>
-                            )}
-                            {entityChoices.projects.map((c) => (
-                              <NativeSelectOption key={c.id} value={c.id}>
-                                {`${c.name} (${c.count})`}
-                              </NativeSelectOption>
-                            ))}
-                          </NativeSelect>
-                        </div>
-                      )}
-
-                      <div className="flex flex-col gap-1">
-                        <Label htmlFor="meeting-filter-platform" className="text-xs text-subtle-foreground">
-                          {t('filters.platform')}
-                        </Label>
-                        <NativeSelect
-                          id="meeting-filter-platform"
-                          size="sm"
-                          className="w-full [&_select]:max-md:min-h-11"
-                          value={filter.platform}
-                          onChange={(e) => setFilter((cur) => ({ ...cur, platform: e.target.value as MeetingPlatform | 'all' }))}
-                        >
-                          <NativeSelectOption value="all">{t('filters.all')}</NativeSelectOption>
-                          {MEETING_PLATFORMS.map((p) => (
-                            <NativeSelectOption key={p} value={p}>
-                              {t(`agenda.service.${p}`)}
-                            </NativeSelectOption>
-                          ))}
-                        </NativeSelect>
-                      </div>
-
-                      {activeFilterCount > 0 && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="max-md:min-h-11"
-                          data-testid="meetings-filter-reset"
-                          onClick={() =>
-                            setFilter((cur) => ({
-                              ...EMPTY_MEETING_FILTER,
-                              search: cur.search,
-                              mineOnly: cur.mineOnly,
-                              hasOpenActions: cur.hasOpenActions,
-                              dateRange: cur.dateRange,
-                            }))
-                          }
-                        >
-                          {t('filters.reset')}
-                        </Button>
-                      )}
-                    </div>
-                  </PopoverContent>
-                </Popover>
+                <MeetingsFilterGroupPopover
+                  filter={filter}
+                  setFilter={setFilter}
+                  badgeCount={filterGroupBadgeCount}
+                  labelChoices={labelChoices}
+                  entityChoices={entityChoices}
+                  activeChip={activeChip}
+                  smartChipCounts={smartChipCounts}
+                  onSelectChip={handleSelectChip}
+                  groupBy={groupBy}
+                  onGroupByChange={handleGroupByChange}
+                  savedViews={savedViews}
+                  activeSavedViewId={effectiveActiveSavedViewId}
+                  canSaveViews={savedViewsStorageKey !== null}
+                  onSaveView={handleSaveCurrentView}
+                  onApplySavedView={handleApplySavedView}
+                  onDeleteSavedView={handleDeleteSavedView}
+                  canCompileReel={canCompileReel}
+                  reelSelection={filteredReelSelection}
+                  onCompileFilteredReel={handleCompileFilteredReel}
+                  onResetAll={resetAllFiltersAndGrouping}
+                  hasAnyActive={hasAnyFilterOrGroup}
+                />
               }
               actions={
                 <NativeSelect
@@ -2211,79 +2136,20 @@ export function MeetingsPage() {
                         <span aria-hidden="true">×</span>
                       </button>
                     ))}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="max-md:min-h-11 text-muted-foreground hover:text-foreground"
+                      data-testid="meetings-quick-triage-reset"
+                      onClick={resetAllFiltersAndGrouping}
+                    >
+                      {t('filters.reset')}
+                    </Button>
                   </div>
                 ) : undefined
               }
             />
-            <div
-              role="group"
-              aria-label={t('filters.quickTriageGroup')}
-              data-testid="meetings-quick-triage"
-              className="flex flex-wrap items-center gap-2"
-            >
-              <Button
-                type="button"
-                size="sm"
-                variant={filter.mineOnly ? 'secondary' : 'outline'}
-                aria-pressed={filter.mineOnly}
-                className="max-md:min-h-11"
-                data-testid="meetings-preset-mine"
-                onClick={() => setFilter((cur) => ({ ...cur, mineOnly: !cur.mineOnly }))}
-              >
-                {t('filters.presetMine')}
-              </Button>
-              <Button
-                ref={openActionsPresetRef}
-                type="button"
-                size="sm"
-                variant={filter.hasOpenActions ? 'secondary' : 'outline'}
-                aria-pressed={filter.hasOpenActions}
-                className="max-md:min-h-11"
-                data-testid="meetings-preset-open-actions"
-                onClick={() => setFilter((cur) => ({ ...cur, hasOpenActions: !cur.hasOpenActions }))}
-              >
-                {t('filters.presetOpenActions')}
-              </Button>
-              {(
-                [
-                  ['7d', 'filters.presetRange7d'],
-                  ['30d', 'filters.presetRange30d'],
-                  ['this_month', 'filters.presetRangeThisMonth'],
-                ] as const
-              ).map(([rangeKey, labelKey]) => {
-                const active = filter.dateRange === rangeKey;
-                return (
-                  <Button
-                    key={rangeKey}
-                    type="button"
-                    size="sm"
-                    variant={active ? 'secondary' : 'outline'}
-                    aria-pressed={active}
-                    className="max-md:min-h-11"
-                    data-testid={`meetings-preset-range-${rangeKey}`}
-                    onClick={() => setFilter((cur) => ({ ...cur, dateRange: cur.dateRange === rangeKey ? 'all' : rangeKey }))}
-                  >
-                    {t(labelKey)}
-                  </Button>
-                );
-              })}
-              {filterOrSearchActive && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="max-md:min-h-11 text-muted-foreground hover:text-foreground"
-                  data-testid="meetings-quick-triage-reset"
-                  onClick={() => {
-                    setFilter(EMPTY_MEETING_FILTER);
-                    setActiveChip('all');
-                    setActiveSavedViewId(null);
-                  }}
-                >
-                  {t('filters.reset')}
-                </Button>
-              )}
-            </div>
             <p
               role="status"
               className={filterOrSearchActive && meetingsQuery.data !== undefined ? 'text-xs text-muted-foreground' : 'sr-only'}
@@ -2365,11 +2231,7 @@ export function MeetingsPage() {
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => {
-                    setFilter(EMPTY_MEETING_FILTER);
-                    setActiveChip('all');
-                    setActiveSavedViewId(null);
-                  }}
+                  onClick={resetAllFiltersAndGrouping}
                   className="max-md:min-h-11"
                   data-testid="meetings-clear-filters"
                 >

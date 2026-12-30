@@ -21,11 +21,13 @@ import {
   upsertIdentity,
 } from '@ludy/kernel';
 import { projectsCommands, projectsQueries } from '@ludy/mod-projects';
-import type {
-  VyActivityDetailResult,
-  VyRoutineRunDetailView,
-  VyRoutineRunView,
-  VyRoutineView,
+import {
+  VY_ROUTINE_STARTERS,
+  validateRoutineSchedule,
+  type VyActivityDetailResult,
+  type VyRoutineRunDetailView,
+  type VyRoutineRunView,
+  type VyRoutineView,
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, type UserActor } from '@ludy/kernel-runtime';
 import { makeWakeSecret } from '../src/mcp-wake-setup.ts';
@@ -1166,5 +1168,108 @@ suite('Vy Routines Slice 1 end-to-end CRUD, halt hooks, Mode A, and Mode B worke
       expect(claimed.routineRun.privateRead).toBe(true);
       expect(claimed.routineRun.sourceScope).toBe('member_private');
     }
+  });
+
+  it('Wave 42-1: activates weekly_cash_risk_check as custom (0 migrations) and runs read-only finance_cash_risk (#14044)', async () => {
+    const starter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'weekly_cash_risk_check');
+    expect(starter).toBeDefined();
+    expect(starter!.persistedStarterKind).toBe('custom');
+    expect(starter!.scheduleKind).toBe('weekly');
+    expect(starter!.scheduleCron).toBe('0 8 * * 2');
+    expect(validateRoutineSchedule(starter!.scheduleKind, starter!.scheduleCron, 'Asia/Ho_Chi_Minh').ok).toBe(true);
+
+    const cashOrg = await createOrg(appRt, asUser(ownerId), `CashRiskW42 ${randomUUID().slice(0, 6)}`);
+    const cashEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [cashOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    const routine = await appRt.execute<VyRoutineView>(
+      'kernel.vy.routine.create',
+      {
+        name: starter!.name,
+        description: starter!.description,
+        instruction: starter!.instruction,
+        starterKind: 'custom',
+        scheduleKind: starter!.scheduleKind,
+        scheduleCron: starter!.scheduleCron,
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [...starter!.coworkerPlan],
+        unhiredPolicy: 'deterministic_fallback',
+        maxProposalsPerRun: 15,
+      },
+      { actor: asUser(ownerId), orgId: cashOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(routine.starterKind).toBe('custom');
+    expect(routine.scheduleKind).toBe('weekly');
+    expect(routine.scheduleCron).toBe('0 8 * * 2');
+    expect(routine.coworkerPlan).toEqual([
+      { stepKey: 'ly_cash_risk', coworkerKey: 'finance', domainRead: 'finance_cash_risk', actionKind: 'none' },
+    ]);
+
+    const journalCountBefore = await admin(
+      async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1`,
+              [cashOrg.orgId],
+            )
+          ).rows[0]!.n,
+        ),
+    );
+    const paymentCountBefore = await admin(
+      async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_finance.supplier_payment WHERE org_id = $1`,
+              [cashOrg.orgId],
+            )
+          ).rows[0]!.n,
+        ),
+    );
+
+    const read = await appRt.query<{ recordsReadCount: number; counts: Record<string, unknown>; summary: string }>(
+      'kernel.vy.routine.domain_read',
+      { domainRead: 'finance_cash_risk', legalEntityId: cashEntity },
+      { actor: asUser(ownerId), orgId: cashOrg.orgId },
+    );
+    expect(read.counts.cash_risk_has_data).toBe(false);
+    expect(read.counts.cash_risk_band).toBe('no_data');
+    expect(read.counts.cash_risk_booked_cash_amount).toBe('0');
+    expect(read.counts.cash_risk_approved_ap_amount).toBe('0');
+    expect(read.counts.cash_risk_low_point_amount).toBe('0');
+
+    // Read-only guarantee: zero journal entries or supplier payments created.
+    const journalCountAfter = await admin(
+      async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_finance.journal_entry WHERE org_id = $1`,
+              [cashOrg.orgId],
+            )
+          ).rows[0]!.n,
+        ),
+    );
+    const paymentCountAfter = await admin(
+      async (c) =>
+        Number(
+          (
+            await c.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM ludy_finance.supplier_payment WHERE org_id = $1`,
+              [cashOrg.orgId],
+            )
+          ).rows[0]!.n,
+        ),
+    );
+    expect(journalCountAfter).toBe(journalCountBefore);
+    expect(paymentCountAfter).toBe(paymentCountBefore);
   });
 });

@@ -369,46 +369,20 @@ export async function financeTaxCalendarHub(
   }
 
   // Bounded open VAT enrichment (loadVatReport + vatLedgerTie) within 90d for non-household entities
-  if (entityKind !== 'household') {
-    const openVatDues = statutoryDues
-      .filter((d) => {
-        if (d.obligation !== 'vat_return') return false;
-        if (d.dueDate > ninetyDayCutoff) return false;
-        if (doneKeys.has(obligationKey('vat_return', d.period))) return false;
-        if (receiptsData.byKey.has(receiptKey('vat_01_gtgt', d.period))) return false;
-        return true;
-      })
-      .slice(0, MAX_OPEN_VAT_ENRICH);
-
-    for (const d of openVatDues) {
-      try {
-        const report = await loadVatReport(ctx, d.period, legalEntityId);
-        const values = form01XmlValues(report.indicators, {
-          carriedForward: report.carryForward.amount,
-          deductible: report.paymentChecks.suggested25,
-        });
-        const payable = new Decimal(values['40']);
-        const tie = await vatLedgerTie(ctx, legalEntityId, report.period, {
-          input: report.input.totals.vat,
-          output: report.output.totals.vat,
-        });
-        const inputDiff = new Decimal(tie.input.difference).abs();
-        const outputDiff = new Decimal(tie.output.difference).abs();
-        const hasTieMismatch = inputDiff.greaterThan(0) || outputDiff.greaterThan(0);
-
-        supplements.set(obligationKey('vat_return', d.period), {
-          estimatedAmountVnd: payable.greaterThan(0) ? canonical(payable) : null,
-          blockerCount: hasTieMismatch ? 1 : 0,
-          readinessNotes: hasTieMismatch ? ['vat_ledger_mismatch'] : [],
-        });
-      } catch (error: unknown) {
-        if (isVatPeriodTooLarge(error) || error instanceof HtkkAmountError) {
-          truncated = true;
-        } else {
-          throw error;
-        }
-      }
-    }
+  const vatSupplements = await loadOpenVatReadinessSupplements(ctx, {
+    legalEntityId,
+    entityKind,
+    today,
+    statutoryDues,
+    doneKeys,
+    receiptsByKey: receiptsData.byKey,
+    includeAmount: true,
+  });
+  for (const [key, value] of vatSupplements.supplements) {
+    supplements.set(key, value);
+  }
+  if (vatSupplements.truncated) {
+    truncated = true;
   }
 
   // Bounded open CIT provisional enrichment within 90d for non-household calendar-year entities
@@ -464,6 +438,83 @@ export async function financeTaxCalendarHub(
     supplements,
     truncated,
   });
+}
+
+/**
+ * Bounded open VAT ledger-tie readiness supplement loader shared by finance.tax_calendar.hub
+ * and finance.flow.tax_deadline_candidates. When includeAmount is false, strictly omits
+ * estimatedAmountVnd so flow triggers remain amount-free and PII-free.
+ */
+export async function loadOpenVatReadinessSupplements(
+  ctx: QueryContext,
+  input: {
+    legalEntityId: string;
+    entityKind: string;
+    today: string;
+    statutoryDues: ReadonlyArray<{ obligation: TaxObligation; period: string; dueDate: string }>;
+    doneKeys: ReadonlySet<string>;
+    receiptsByKey: ReadonlyMap<string, TaxCalendarReceiptRef>;
+    includeAmount: boolean;
+    priorityPeriod?: string | null | undefined;
+  },
+): Promise<{ supplements: Map<string, TaxCalendarReadinessSupplement>; truncated: boolean }> {
+  const supplements = new Map<string, TaxCalendarReadinessSupplement>();
+  let truncated = false;
+  if (input.entityKind === 'household') {
+    return { supplements, truncated };
+  }
+  const ninetyDayCutoff = addCalendarDays(input.today, TAX_CALENDAR_HORIZON_90D);
+  const matchingOpenVatDues = input.statutoryDues.filter((d) => {
+    if (d.obligation !== 'vat_return') return false;
+    if (d.dueDate > ninetyDayCutoff) return false;
+    if (input.doneKeys.has(obligationKey('vat_return', d.period))) return false;
+    if (input.receiptsByKey.has(receiptKey('vat_01_gtgt', d.period))) return false;
+    return true;
+  });
+  const openVatDues = (
+    input.priorityPeriod
+      ? [...matchingOpenVatDues].sort((a, b) => {
+          const aMatch = a.period === input.priorityPeriod ? 0 : 1;
+          const bMatch = b.period === input.priorityPeriod ? 0 : 1;
+          return aMatch - bMatch;
+        })
+      : matchingOpenVatDues
+  ).slice(0, MAX_OPEN_VAT_ENRICH);
+
+  for (const d of openVatDues) {
+    try {
+      const report = await loadVatReport(ctx, d.period, input.legalEntityId);
+      let estimatedAmountVnd: string | null | undefined = undefined;
+      if (input.includeAmount) {
+        const values = form01XmlValues(report.indicators, {
+          carriedForward: report.carryForward.amount,
+          deductible: report.paymentChecks.suggested25,
+        });
+        const payable = new Decimal(values['40']);
+        estimatedAmountVnd = payable.greaterThan(0) ? canonical(payable) : null;
+      }
+      const tie = await vatLedgerTie(ctx, input.legalEntityId, report.period, {
+        input: report.input.totals.vat,
+        output: report.output.totals.vat,
+      });
+      const inputDiff = new Decimal(tie.input.difference).abs();
+      const outputDiff = new Decimal(tie.output.difference).abs();
+      const hasTieMismatch = inputDiff.greaterThan(0) || outputDiff.greaterThan(0);
+
+      supplements.set(obligationKey('vat_return', d.period), {
+        ...(input.includeAmount ? { estimatedAmountVnd } : {}),
+        blockerCount: hasTieMismatch ? 1 : 0,
+        readinessNotes: hasTieMismatch ? ['vat_ledger_mismatch'] : [],
+      });
+    } catch (error: unknown) {
+      if (isVatPeriodTooLarge(error) || error instanceof HtkkAmountError) {
+        truncated = true;
+      } else {
+        throw error;
+      }
+    }
+  }
+  return { supplements, truncated };
 }
 
 export const financeTaxCalendarHubQuery = defineQuery({

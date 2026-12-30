@@ -883,6 +883,9 @@ describe('loadVatCarryForward & loadMonthlyNotDeductibleVat (#13909)', () => {
         return [];
       }
       if (s.includes('AS input') && s.includes('AS output')) {
+        if (/e\.entry_date\s*<[^=]/.test(s)) {
+          return [];
+        }
         if (s.includes('GROUP BY')) {
           return [{ period: '2026-01', input: '3000000', output: '5000000' }];
         }

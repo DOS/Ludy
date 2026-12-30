@@ -5,6 +5,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { MemberRole } from '@ludy/db';
 import {
+  MAIL_ATTACHMENTS_MAX_BYTES,
+  MAIL_ATTACHMENTS_MAX_COUNT,
+  zMailDraftAttachCheckInput,
+  zMailDraftAttachCheckResult,
   zMailDraftAttachInput,
   zMailDraftAttachResult,
   zMailDraftDiscardInput,
@@ -18,6 +22,7 @@ import {
   zMailMessageSendInput,
   zMailMessageSendResult,
   type MailAddress,
+  type MailDraftAttachCheckResult,
   type MailDraftAttachResult,
   type MailDraftDiscardResult,
   type MailDraftSaveResult,
@@ -26,7 +31,7 @@ import {
   type MailMessageSendResult,
 } from '@ludy/kernel-contract';
 import { sql } from 'kysely';
-import { DomainError, defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import {
   parseAddressList,
   recomputeThreadMetadata,
@@ -34,6 +39,7 @@ import {
   requireHumanMailUser,
   requireMailboxAccess,
   requireSystemMailActor,
+  scrubSharedDraftOnlyThread,
   toAttachmentView,
   toMessageView,
 } from './threads.ts';
@@ -46,8 +52,8 @@ export const MAIL_MESSAGE_SEND_AMBIGUOUS_EVENT = 'mail.message.send_ambiguous';
 export const MAIL_MESSAGE_SEND_FAILED_EVENT = 'mail.message.send_failed';
 
 const MAX_TOTAL_RECIPIENTS = 100;
-const MAX_ATTACHMENTS = 20;
-const MAX_ATTACHMENT_TOTAL_BYTES = 25 * 1024 * 1024;
+const MAX_ATTACHMENTS = MAIL_ATTACHMENTS_MAX_COUNT;
+const MAX_ATTACHMENT_TOTAL_BYTES = MAIL_ATTACHMENTS_MAX_BYTES;
 
 const LOCAL_ALLOWED = new Set(
   "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.!#$%&'*+/=?^_`{|}~-".split(''),
@@ -533,7 +539,43 @@ export const mailDraftSave = defineCommand({
         .returningAll()
         .executeTakeFirstOrThrow();
 
-      await recomputeThreadMetadata(ctx, mailbox.id, existing.thread_id);
+      // On a shared -> author_only transition in a shared mailbox, perform a full scrub (flags, labels,
+      // and non-Drafts folder links) if no non-private message remains visible to the caller (#13989).
+      // Subsequent saves/attaches rely on recomputeThreadMetadata, which preserves flags/labels/folders
+      // while keeping private_draft_author_user_id NULL.
+      if (
+        mailbox.scope === 'shared' &&
+        existing.draft_visibility === 'shared' &&
+        nextVisibility === 'author_only'
+      ) {
+        await ctx.trx
+          .selectFrom('ludy_mail.thread')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('id', '=', existing.thread_id)
+          .forUpdate()
+          .executeTakeFirst();
+        const visible = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select(
+            sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as(
+              'for_everyone',
+            ),
+          )
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('thread_id', '=', existing.thread_id)
+          .executeTakeFirstOrThrow();
+        if (visible.for_everyone === 0) {
+          await scrubSharedDraftOnlyThread(ctx, mailbox.id, existing.thread_id, draftsFolderId);
+          await refreshFolderUnreadCounts(ctx, mailbox.id);
+        } else {
+          await recomputeThreadMetadata(ctx, mailbox.id, existing.thread_id);
+        }
+      } else {
+        await recomputeThreadMetadata(ctx, mailbox.id, existing.thread_id);
+      }
 
       ctx.audit({
         mailboxId: mailbox.id,
@@ -686,7 +728,8 @@ export const mailDraftSave = defineCommand({
     }
 
     // Recomputes thread metadata strictly preserving author_only isolation:
-    // if attached to an existing shared thread, shared thread subject/snippet/participants remain UNCHANGED.
+    // if attached to an existing shared thread, shared thread subject/snippet/participants remain UNCHANGED;
+    // in a shared draft-only thread not owned solely by the caller, private_draft_author_user_id stays NULL (#13989).
     await recomputeThreadMetadata(ctx, mailbox.id, threadId);
 
     ctx.audit({
@@ -1327,6 +1370,68 @@ export const mailMessageRecordSend = defineCommand({
   },
 });
 
+function assertDraftTakesFiles(
+  draft: { status: string; draft_visibility: string; draft_author_user_id: string | null; draft_version: number },
+  userId: string,
+  expectedDraftVersion: number | undefined,
+): void {
+  if (draft.status !== 'draft') {
+    throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã được đưa vào hàng đợi hoặc đã gửi');
+  }
+  if (draft.draft_visibility === 'author_only' && draft.draft_author_user_id !== userId) {
+    throw new DomainError('FORBIDDEN', 403, 'Không có quyền sửa bản nháp riêng của thành viên khác');
+  }
+  if (expectedDraftVersion !== undefined && draft.draft_version !== expectedDraftVersion) {
+    throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã bị thay đổi bởi phiên khác; vui lòng tải lại');
+  }
+}
+
+/**
+ * Asked before the upload route reads a file (#14033), so a refused file is neither read nor stored. It locks nothing:
+ * mail.draft.attach checks all of it again.
+ */
+export const mailDraftAttachCheck = defineQuery({
+  name: 'mail.draft.attach_check',
+  input: zMailDraftAttachCheckInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailDraftAttachCheckResult> => {
+    requireHumanMailUser(ctx);
+    const draft = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['id', 'mailbox_id', 'status', 'draft_visibility', 'draft_author_user_id', 'draft_version'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+    if (!draft) {
+      throw new DomainError('MAIL_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp');
+    }
+    const { mailbox, userId } = await requireMailboxAccess(ctx, draft.mailbox_id, 'write');
+    if (mailbox.status !== 'active') {
+      throw new DomainError('MAILBOX_INACTIVE', 409, 'Hộp thư hiện không ở trạng thái hoạt động');
+    }
+    assertDraftTakesFiles(draft, userId, input.expectedDraftVersion);
+
+    const held = await ctx.trx
+      .selectFrom('ludy_mail.message_attachment')
+      .select([
+        sql<number>`pg_catalog.count(*)::int`.as('files'),
+        sql<string>`COALESCE(pg_catalog.sum(size_bytes), 0)::text`.as('bytes'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('message_id', '=', draft.id)
+      .executeTakeFirstOrThrow();
+    if (held.files >= MAX_ATTACHMENTS) {
+      throw new DomainError('MAIL_TOO_MANY_ATTACHMENTS', 422, `Mỗi thư chỉ được đính kèm tối đa ${MAX_ATTACHMENTS} tệp`);
+    }
+    const remainingBytes = MAX_ATTACHMENT_TOTAL_BYTES - Number(held.bytes);
+    if (remainingBytes < 1) {
+      throw new DomainError('MAIL_ATTACHMENT_TOO_LARGE', 422, 'Tổng dung lượng tệp đính kèm vượt quá 25 MB');
+    }
+    return zMailDraftAttachCheckResult.parse({ mailboxId: mailbox.id, remainingBytes });
+  },
+});
+
 export const mailDraftAttach = defineCommand({
   name: 'mail.draft.attach',
   input: zMailDraftAttachInput,
@@ -1355,15 +1460,7 @@ export const mailDraftAttach = defineCommand({
     if (!existing) {
       throw new DomainError('MAIL_DRAFT_NOT_FOUND', 404, 'Không tìm thấy bản nháp');
     }
-    if (existing.status !== 'draft') {
-      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã được đưa vào hàng đợi hoặc đã gửi');
-    }
-    if (existing.draft_visibility === 'author_only' && existing.draft_author_user_id !== userId) {
-      throw new DomainError('FORBIDDEN', 403, 'Không có quyền sửa bản nháp riêng của thành viên khác');
-    }
-    if (input.expectedDraftVersion !== undefined && existing.draft_version !== input.expectedDraftVersion) {
-      throw new DomainError('DRAFT_CONFLICT', 409, 'Bản nháp đã bị thay đổi bởi phiên khác; vui lòng tải lại');
-    }
+    assertDraftTakesFiles(existing, userId, input.expectedDraftVersion);
 
     const currentAttachments = await ctx.trx
       .selectFrom('ludy_mail.message_attachment')
@@ -1547,36 +1644,7 @@ export const mailDraftDiscard = defineCommand({
       // The thread may hold a colleague's private draft, and deleting it would delete that draft too (ON DELETE CASCADE).
       // Keep it for them, without any text of the discarded draft and out of every folder but Drafts, which lists it only
       // for a member who can read a message in it. The next sync sees every draft and removes it when it is really empty.
-      await ctx.trx
-        .deleteFrom('ludy_mail.thread_folder')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('thread_id', '=', draft.thread_id)
-        .where('folder_id', '<>', draft.folder_id)
-        .execute();
-      await ctx.trx
-        .updateTable('ludy_mail.thread')
-        .set({
-          subject: '',
-          snippet: '',
-          participants: JSON.stringify([]),
-          message_count: 0,
-          unread_count: 0,
-          is_flagged: false,
-          is_important: false,
-          labels: [],
-          has_attachments: false,
-          has_invoice_candidate: false,
-          ai_summary: null,
-          ai_action_items: null,
-          ai_category: null,
-          private_draft_author_user_id: null,
-          updated_at: ctx.now,
-        })
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('id', '=', draft.thread_id)
-        .execute();
+      await scrubSharedDraftOnlyThread(ctx, mailbox.id, draft.thread_id, draft.folder_id);
     }
     await refreshFolderUnreadCounts(ctx, mailbox.id);
 
@@ -1602,3 +1670,5 @@ export const draftSendCommands = [
   mailMessageBeginSend,
   mailMessageRecordSend,
 ] as const;
+
+export const draftSendQueries = [mailDraftAttachCheck] as const;

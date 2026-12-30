@@ -445,6 +445,12 @@ export const zMailThreadSetFlaggedInput = z.strictObject({
 });
 export type MailThreadSetFlaggedInput = z.infer<typeof zMailThreadSetFlaggedInput>;
 
+export const zMailThreadSetImportantInput = z.strictObject({
+  threadId: zId,
+  important: z.boolean(),
+});
+export type MailThreadSetImportantInput = z.infer<typeof zMailThreadSetImportantInput>;
+
 export const zMailThreadMoveInput = z.strictObject({
   threadId: zId,
   targetFolderKind: z.enum(['inbox', 'archive', 'trash', 'spam']).optional(),
@@ -679,6 +685,8 @@ export const zMailSyncMessageItem = z.strictObject({
   hasRemoteImages: z.boolean().default(false),
   isRead: z.boolean().default(false),
   isFlagged: z.boolean().default(false),
+  /** The provider marks this email important (Gmail's IMPORTANT label). */
+  isImportant: z.boolean().default(false),
   labels: z.array(z.string().max(128)).max(50).default([]),
   sentAt: z.iso.datetime().nullable().optional(),
   attachments: z.array(zMailSyncAttachmentItem).max(50).default([]),
@@ -1224,6 +1232,8 @@ export const zMailFinishOAuthInput = z.strictObject({
 });
 export type MailFinishOAuthInput = z.infer<typeof zMailFinishOAuthInput>;
 
+// The RPC body is capped at 1 MB. The app uploads through POST /api/mail/drafts/:messageId/attachments (#14033); this
+// procedure stays for app tabs opened before that.
 export const MAIL_RPC_ATTACHMENT_MAX_BYTES = 700 * 1024;
 
 export const zMailDraftAttachInput = z.strictObject({
@@ -1245,6 +1255,23 @@ export const zMailDraftAttachResult = z.strictObject({
 });
 export type MailDraftAttachResult = z.infer<typeof zMailDraftAttachResult>;
 
+/** Largest file, and largest total of all files, one email can carry (docs/plan/ludy-mail.md 4.3). */
+export const MAIL_ATTACHMENTS_MAX_BYTES = 25 * 1024 * 1024;
+export const MAIL_ATTACHMENTS_MAX_COUNT = 20;
+
+export const zMailDraftAttachCheckInput = z.strictObject({
+  messageId: zId,
+  expectedDraftVersion: z.number().int().min(1).optional(),
+});
+export type MailDraftAttachCheckInput = z.infer<typeof zMailDraftAttachCheckInput>;
+
+/** The draft can take one more file, of at most `remainingBytes`. */
+export const zMailDraftAttachCheckResult = z.strictObject({
+  mailboxId: zId,
+  remainingBytes: z.number().int().min(1).max(MAIL_ATTACHMENTS_MAX_BYTES),
+});
+export type MailDraftAttachCheckResult = z.infer<typeof zMailDraftAttachCheckResult>;
+
 export const zMailAttachmentUploadInput = z.strictObject({
   mailboxId: zId,
   messageId: zId,
@@ -1255,9 +1282,17 @@ export const zMailAttachmentUploadInput = z.strictObject({
 });
 export type MailAttachmentUploadInput = z.infer<typeof zMailAttachmentUploadInput>;
 
+/** The last file of a page: `at` is its `sentAt`, or its `createdAt` when it has none. */
+export const zMailAttachmentCursor = z.strictObject({
+  at: z.iso.datetime(),
+  id: zId,
+});
+export type MailAttachmentCursor = z.infer<typeof zMailAttachmentCursor>;
+
 export const zMailAttachmentListInput = z.strictObject({
   mailboxId: zId,
   search: z.string().trim().max(200).optional(),
+  cursor: zMailAttachmentCursor.optional(),
   limit: z.number().int().min(1).max(100).default(50),
 });
 export type MailAttachmentListInput = z.infer<typeof zMailAttachmentListInput>;

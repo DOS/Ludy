@@ -110,7 +110,7 @@ const DEFAULT_COMPOSER_LABELS: MailComposerLabels = {
   linkErrorInvalidScheme: 'Chỉ hỗ trợ liên kết https:, http: hoặc mailto:.',
   linkErrorInvalidUrl: 'Đường dẫn URL không hợp lệ.',
   dropzoneTitle: 'Thả tệp vào đây để đính kèm',
-  dropzoneHint: 'Hỗ trợ tệp đính kèm tối đa 700 KB mỗi tệp.',
+  dropzoneHint: 'Tối đa 25 MB tệp cho mỗi email.',
 };
 
 export interface MailComposerProps {
@@ -411,8 +411,16 @@ export function MailComposer({
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<string[]>([]);
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
   const [visibility, setVisibility] = useState(initialDraft.visibility);
-  // Until the server confirms a change, others may still see (or not yet see) the draft.
-  const visibilityPending = visibility !== (initialDraft.confirmedVisibility ?? 'author_only');
+  const [visibilitySaveInFlight, setVisibilitySaveInFlight] = useState(false);
+  // Until the server confirms a change (and any save queued behind an earlier visibility change settles),
+  // others may still see (or not yet see) the draft (#13987, #13989).
+  const visibilityPending =
+    visibilitySaveInFlight || visibility !== (initialDraft.confirmedVisibility ?? 'author_only');
+  useEffect(() => {
+    if (!saving && visibilitySaveInFlight) {
+      setVisibilitySaveInFlight(false);
+    }
+  }, [saving, visibilitySaveInFlight]);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -653,7 +661,9 @@ export function MailComposer({
   }, [initialDraft.attachments, removedAttachmentIds]);
 
   // Only the author may take a shared draft back: it would disappear from everyone else.
-  const canUnshare = initialDraft.authorUserId === undefined || initialDraft.authorUserId === currentUserId;
+  const canUnshare =
+    initialDraft.authorUserId === undefined ||
+    (currentUserId !== null && initialDraft.authorUserId === currentUserId);
   const totalRecipients = toList.length + ccList.length + bccList.length;
   const activeSignature = signatures.find((sig) => sig.id === signatureId) ?? null;
   const lastNotifiedFieldsRef = useRef<string>(
@@ -891,7 +901,7 @@ export function MailComposer({
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">{MODE_TITLES[initialDraft.mode]}</h2>
           <span role="status">
             <Badge variant="outline" data-testid="mail-composer-visibility-badge">
@@ -907,10 +917,25 @@ export function MailComposer({
               onClick={() => {
                 const next = visibility === 'shared' ? 'author_only' : 'shared';
                 setVisibility(next);
-                // Saved at once: closing the composer drops a pending autosave.
-                onSaveDraft?.({ ...currentDraftState(), visibility: next });
+                if (onSaveDraft) {
+                  if (saving) {
+                    setVisibilitySaveInFlight(true);
+                  }
+                  lastNotifiedFieldsRef.current = JSON.stringify([
+                    toList,
+                    ccList,
+                    bccList,
+                    subject,
+                    bodyText,
+                    signatureId,
+                    next,
+                  ]);
+                  // Saved at once: closing the composer drops a pending autosave.
+                  onSaveDraft({ ...currentDraftState(), visibility: next });
+                }
               }}
               data-testid="mail-composer-share-btn"
+              className="max-md:min-h-11"
             >
               {visibility === 'shared' ? 'Đặt lại riêng tư' : 'Chia sẻ nháp'}
             </Button>

@@ -109,6 +109,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'envelope.confidential': { kind: 'boolean' },
     },
   },
+  'sign.envelope.attention_needed': {
+    module: 'sign',
+    confidential: true,
+    fields: {
+      'envelope.id': { kind: 'string' },
+      'envelope.reason': { kind: 'string' },
+      'envelope.sourceKind': { kind: 'string' },
+      'envelope.confidential': { kind: 'boolean' },
+      'envelope.openChangeRequestCount': { kind: 'number' },
+      'envelope.daysSinceEvent': { kind: 'number' },
+      'envelope.bucket': { kind: 'string' },
+    },
+  },
   'sign.obligation.renewal_due': {
     module: 'sign',
     confidential: true,
@@ -210,6 +223,28 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'party.hasZaloConsent': { kind: 'boolean' },
     },
   },
+  'finance.payable.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'payableOverdue.legalEntityId': { kind: 'string' },
+      'payableOverdue.asOfDate': { kind: 'string' },
+      'payableOverdue.bucket': { kind: 'string' },
+      'payableOverdue.bucketLabel': { kind: 'string' },
+      'payableOverdue.currency': { kind: 'string' },
+      'payableOverdue.bucketAmountDue': { kind: 'decimal' },
+      'payableOverdue.bucketSupplierCount': { kind: 'number' },
+      'payableOverdue.bucketDocumentCount': { kind: 'number' },
+      'payableOverdue.maxDaysOverdue': { kind: 'number' },
+      'payableOverdue.oldestDueDate': { kind: 'string' },
+      'payableOverdue.totalOverdueAmount': { kind: 'decimal' },
+      'payableOverdue.totalOverdueSupplierCount': { kind: 'number' },
+      'payableOverdue.totalOverdueDocumentCount': { kind: 'number' },
+      'payableOverdue.estimatedDueDates': { kind: 'boolean' },
+      'payableOverdue.truncated': { kind: 'boolean' },
+      'payableOverdue.hasData': { kind: 'boolean' },
+    },
+  },
   'finance.expense_budget.threshold_crossed': {
     module: 'finance',
     confidential: false,
@@ -270,6 +305,30 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'monthEnd.stockCloseLabel': { kind: 'string' },
       'monthEnd.openItemsCount': { kind: 'number' },
       'monthEnd.isFirstWindowForPeriod': { kind: 'boolean' },
+    },
+  },
+  'finance.tax_deadline.approaching': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'taxDeadline.legalEntityId': { kind: 'string' },
+      'taxDeadline.obligation': { kind: 'string' },
+      'taxDeadline.obligationLabel': { kind: 'string' },
+      'taxDeadline.period': { kind: 'string' },
+      'taxDeadline.dueDate': { kind: 'string' },
+      'taxDeadline.daysLeft': { kind: 'number' },
+      'taxDeadline.bucket': { kind: 'string' },
+      'taxDeadline.bucketLabel': { kind: 'string' },
+      'taxDeadline.overdue': { kind: 'boolean' },
+      'taxDeadline.readiness': { kind: 'string' },
+      'taxDeadline.readinessLabel': { kind: 'string' },
+      'taxDeadline.blockerCount': { kind: 'number' },
+      'taxDeadline.attentionCount': { kind: 'number' },
+      'taxDeadline.hasData': { kind: 'boolean' },
+      'taxDeadline.overdueCount': { kind: 'number' },
+      'taxDeadline.dueSoon7dCount': { kind: 'number' },
+      'taxDeadline.blockedCount': { kind: 'number' },
+      'taxDeadline.fctOpenCount': { kind: 'number' },
     },
   },
   'projects.task.created': {
@@ -536,6 +595,99 @@ export function evaluateMonthEndWindow(
   return matches;
 }
 
+export const TAX_DEADLINE_BUCKET_KEYS = ['d14', 'd7', 'd3', 'd1', 'overdue'] as const;
+export type TaxDeadlineBucketKey = (typeof TAX_DEADLINE_BUCKET_KEYS)[number];
+// Bound scheduled/dry-run overdue emissions to 89 days past due so they stay strictly inside
+// automation_flow_run's 90-day retention window and never re-fire after pruning.
+export const TAX_DEADLINE_MAX_OVERDUE_DAYS = 89;
+
+export function taxDeadlineBucket(daysLeft: number): TaxDeadlineBucketKey | null {
+  if (!Number.isFinite(daysLeft)) return null;
+  const days = Math.trunc(daysLeft);
+  if (days < 0) return 'overdue';
+  if (days <= 1) return 'd1';
+  if (days <= 3) return 'd3';
+  if (days <= 7) return 'd7';
+  if (days <= 14) return 'd14';
+  return null;
+}
+
+export function formatTaxDeadlineBucketLabel(
+  bucket: TaxDeadlineBucketKey,
+  daysLeft: number,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const days = Math.trunc(daysLeft);
+  if (bucket === 'overdue' || days < 0) {
+    const absDays = Math.abs(days);
+    return language === 'en'
+      ? `overdue ${absDays} ${absDays === 1 ? 'day' : 'days'}`
+      : `quá hạn ${absDays} ngày`;
+  }
+  if (days === 0) {
+    return language === 'en' ? 'due today' : 'hạn hôm nay';
+  }
+  return language === 'en'
+    ? `due in ${days} ${days === 1 ? 'day' : 'days'}`
+    : `còn ${days} ngày`;
+}
+
+export const SIGN_ATTENTION_REASONS = ['declined', 'change_request_open'] as const;
+export type SignAttentionReason = (typeof SIGN_ATTENTION_REASONS)[number];
+
+const SIGN_ATTENTION_REASON_SET: ReadonlySet<string> = new Set(SIGN_ATTENTION_REASONS);
+const SIGN_ATTENTION_BUCKET_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+
+export function normalizeSignAttentionReason(raw: unknown): SignAttentionReason | null {
+  if (typeof raw === 'string' && SIGN_ATTENTION_REASON_SET.has(raw)) {
+    return raw as SignAttentionReason;
+  }
+  return null;
+}
+
+export function normalizeSignAttentionBucket(raw: unknown): string | null {
+  if (typeof raw === 'string' && SIGN_ATTENTION_BUCKET_RE.test(raw)) {
+    return raw;
+  }
+  return null;
+}
+
+export const PAYABLE_OVERDUE_BUCKET_KEYS = [
+  'overdue_1_30',
+  'overdue_31_60',
+  'overdue_61_90',
+  'overdue_over_90',
+] as const;
+export type PayableOverdueBucketKey = (typeof PAYABLE_OVERDUE_BUCKET_KEYS)[number];
+
+export function formatPayableOverdueBucketLabel(
+  bucket: PayableOverdueBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case 'overdue_1_30':
+        return '1-30 days overdue';
+      case 'overdue_31_60':
+        return '31-60 days overdue';
+      case 'overdue_61_90':
+        return '61-90 days overdue';
+      case 'overdue_over_90':
+        return 'over 90 days overdue';
+    }
+  }
+  switch (bucket) {
+    case 'overdue_1_30':
+      return 'quá hạn 1-30 ngày';
+    case 'overdue_31_60':
+      return 'quá hạn 31-60 ngày';
+    case 'overdue_61_90':
+      return 'quá hạn 61-90 ngày';
+    case 'overdue_over_90':
+      return 'quá hạn trên 90 ngày';
+  }
+}
+
 export interface NormalizedTriggerRef {
   readonly eventType: FlowTriggerEvent;
   readonly recordId: string | null;
@@ -635,6 +787,24 @@ export function normalizeTriggerEvent(
         scalars: { sourceKind, daysUntilExpiry },
       };
     }
+    case 'sign.envelope.attention_needed': {
+      // Strictly drop all untrusted counterparty prose (comments, clause excerpts, author labels, titles, emails).
+      const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
+      const reason = normalizeSignAttentionReason(rawPayload.reason);
+      const rawOpenCount = readNum(rawPayload, 'openChangeRequestCount', 'open_change_request_count');
+      const openChangeRequestCount =
+        rawOpenCount !== null && rawOpenCount >= 0 ? Math.floor(rawOpenCount) : null;
+      const rawDaysSince = readNum(rawPayload, 'daysSinceEvent', 'days_since_event');
+      const daysSinceEvent =
+        rawDaysSince !== null && rawDaysSince >= 0 ? Math.floor(rawDaysSince) : null;
+      const bucket = normalizeSignAttentionBucket(rawPayload.bucket);
+      return {
+        eventType,
+        recordId: envelopeId,
+        ids: { envelopeId },
+        scalars: { reason, openChangeRequestCount, daysSinceEvent, bucket },
+      };
+    }
     case 'sign.obligation.renewal_due': {
       const obligationId = readUuid(rawPayload, 'obligationId', 'obligation_id');
       const envelopeId = readUuid(rawPayload, 'envelopeId', 'envelope_id');
@@ -721,6 +891,22 @@ export function normalizeTriggerEvent(
         scalars: { overdueDays, amountDue, currency, invoiceSource },
       };
     }
+    case 'finance.payable.overdue': {
+      // Strictly exclude caller-supplied amounts, counts, supplier names, bank account numbers, or tax codes.
+      // Aggregate overdue 331 facts are always hydrated authoritatively via finance.flow.overdue_payable_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (PAYABLE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { bucket },
+      };
+    }
     case 'finance.expense_budget.threshold_crossed': {
       const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
       const month = readStr(rawPayload, 'month', 'periodYm', 'period_ym');
@@ -785,6 +971,25 @@ export function normalizeTriggerEvent(
         recordId: legalEntityId,
         ids: { legalEntityId },
         scalars: { period, window: windowKey, monthEndDate, daysUntilEnd },
+      };
+    }
+    case 'finance.tax_deadline.approaching': {
+      // Strictly exclude caller-supplied amounts, readiness counts, tax codes, receipt numbers, or credentials.
+      // Readiness facts are always hydrated authoritatively via finance.flow.tax_deadline_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const obligation = readStr(rawPayload, 'obligation');
+      const period = readStr(rawPayload, 'period');
+      const dueDate = readStr(rawPayload, 'dueDate', 'due_date');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (TAX_DEADLINE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { obligation, period, dueDate, bucket },
       };
     }
     case 'projects.task.created': {

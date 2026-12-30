@@ -230,13 +230,14 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
     expect(selfOnb.total).toBe(adminOnb.items.filter((i) => !i.isSensitive).length);
     expect(selfOnb.items.every((item) => !item.isSensitive)).toBe(true);
 
-    // 3a. Before ended_on is set, owner/admin still see pre-seeded exit items, while self_list and
-    //     direct RLS SELECT hide ALL exit items (including is_sensitive = false).
+    // 3a. Before ended_on is set, owner/admin still see pre-seeded exit items AND the persisted custom
+    //     anchorDate ('2026-12-20'), while self_list and direct RLS SELECT hide ALL exit items (including is_sensitive = false).
     const adminExitBeforeEnd = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
       employeeId: o.employeeId,
       journeyKind: 'exit',
     });
     expect(adminExitBeforeEnd.total).toBe(5);
+    expect(adminExitBeforeEnd.anchorDate).toBe('2026-12-20');
     expect(adminExitBeforeEnd.items.some((item) => !item.isSensitive)).toBe(true);
     expect(adminExitBeforeEnd.items.some((item) => item.isSensitive)).toBe(true);
 
@@ -572,5 +573,230 @@ suite('HR Wave 36-3 employee journey checklist (#13685)', () => {
       [o.orgId],
     );
     expect(Number(remaining.rows[0]?.cnt ?? 0)).toBe(0);
+  });
+
+  it('persists custom anchorDate on create_from_template across re-reads and uses it for added suggested items (#13749)', async () => {
+    const o = await setupOrg();
+
+    // 1. Exit journey seeded with custom anchorDate while employee ended_on is still unset.
+    await o.exec<HrJourneyCreateFromTemplateResult>(
+      o.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: o.employeeId,
+        journeyKind: 'exit',
+        anchorDate: '2027-01-10',
+        language: 'en',
+      },
+    );
+
+    const exitRead = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+    });
+    expect(exitRead.anchorDate).toBe('2027-01-10');
+    const clearance = exitRead.items.find((i) => i.templateKey === 'exit_admin_clearance');
+    expect(clearance?.dueOn).toBe('2027-01-24');
+
+    // Employee still cannot read exit anchorDate before ended_on is set.
+    const selfExit = await o.query<HrJourneyListResult>(o.member, 'hr.journey.self_list', {
+      journeyKind: 'exit',
+    });
+    expect(selfExit.anchorDate).toBeNull();
+    expect(selfExit.total).toBe(0);
+
+    // Removing a template item and adding it back via add_item (without explicit dueOn)
+    // computes dueOn from the persisted custom anchorDate + template offsetDays (14).
+    await o.exec(o.admin, 'hr.journey.remove_item', { itemId: clearance!.id });
+    const readdedClearance = await o.exec<HrJourneyItemView>(o.admin, 'hr.journey.add_item', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+      milestone: 'exit',
+      category: 'offboarding_admin',
+      templateKey: 'exit_admin_clearance',
+      title: 'Issue exit letter and complete statutory filings',
+      ownerRole: 'hr',
+      isSensitive: true,
+    });
+    expect(readdedClearance.dueOn).toBe('2027-01-24');
+
+    // Removing another template item and re-seeding without anchorDate keeps the persisted custom anchorDate.
+    const finalPay = exitRead.items.find((i) => i.templateKey === 'exit_final_pay_settle');
+    await o.exec(o.admin, 'hr.journey.remove_item', { itemId: finalPay!.id });
+    const reseed = await o.exec<HrJourneyCreateFromTemplateResult>(
+      o.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: o.employeeId,
+        journeyKind: 'exit',
+        language: 'en',
+      },
+    );
+    expect(reseed.insertedCount).toBe(1);
+    const exitAfterReseed = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+    });
+    expect(exitAfterReseed.anchorDate).toBe('2027-01-10');
+    expect(
+      exitAfterReseed.items.find((i) => i.templateKey === 'exit_final_pay_settle')?.dueOn,
+    ).toBe('2027-01-17');
+
+    // Re-seeding with a different anchorDate does NOT override the already-persisted custom anchorDate.
+    const accessRevoke = exitAfterReseed.items.find((i) => i.templateKey === 'exit_access_revoke');
+    await o.exec(o.admin, 'hr.journey.remove_item', { itemId: accessRevoke!.id });
+    const reseedOverride = await o.exec<HrJourneyCreateFromTemplateResult>(
+      o.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: o.employeeId,
+        journeyKind: 'exit',
+        anchorDate: '2027-02-01',
+        language: 'en',
+      },
+    );
+    expect(reseedOverride.insertedCount).toBe(1);
+    const exitAfterOverride = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'exit',
+    });
+    expect(exitAfterOverride.anchorDate).toBe('2027-01-10');
+    expect(
+      exitAfterOverride.items.find((i) => i.templateKey === 'exit_access_revoke')?.dueOn,
+    ).toBe('2027-01-10');
+
+    // 1b. Partial journey seeded with NULL anchor_date, then seeded with custom anchorDate:
+    //     backfills existing NULL rows so deleting the newly inserted item still preserves anchorDate.
+    const partialOrg = await setupOrg();
+    await partialOrg.exec<HrJourneyCreateFromTemplateResult>(
+      partialOrg.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: partialOrg.employeeId,
+        journeyKind: 'exit',
+        language: 'en',
+      },
+    );
+    const partialBefore = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    const removedBeforeCustom = partialBefore.items.find((i) => i.templateKey === 'exit_admin_clearance')!;
+    await partialOrg.exec(partialOrg.admin, 'hr.journey.remove_item', { itemId: removedBeforeCustom.id });
+    const partialReseed = await partialOrg.exec<HrJourneyCreateFromTemplateResult>(
+      partialOrg.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: partialOrg.employeeId,
+        journeyKind: 'exit',
+        anchorDate: '2027-02-10',
+        language: 'en',
+      },
+    );
+    expect(partialReseed.insertedCount).toBe(1);
+    const partialAfterSeed = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    const fifthItem = partialAfterSeed.items.find((i) => i.templateKey === 'exit_admin_clearance')!;
+    expect(fifthItem.dueOn).toBe('2027-02-24');
+    await partialOrg.exec(partialOrg.admin, 'hr.journey.remove_item', { itemId: fifthItem.id });
+    const partialAfterDelete = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    expect(partialAfterDelete.total).toBe(4);
+    expect(partialAfterDelete.anchorDate).toBe('2027-02-10');
+    // Existing pending template rows that previously had due_on = NULL are backfilled too.
+    expect(
+      partialAfterDelete.items.find((i) => i.templateKey === 'exit_final_pay_settle')?.dueOn,
+    ).toBe('2027-02-17');
+    expect(
+      partialAfterDelete.items.find((i) => i.templateKey === 'exit_knowledge_handover')?.dueOn,
+    ).toBe('2027-02-10');
+
+    // Pin intended contract: once a custom exit anchorDate is persisted, setting ended_on to a
+    // different date keeps the custom anchorDate (matching existing items' dueOn) rather than
+    // silently drifting between old and newly added items.
+    await partialOrg.exec(partialOrg.owner, 'hr.payroll.employee.end', {
+      employeeId: partialOrg.employeeId,
+      endedOn: '2027-03-01',
+    });
+    const partialAfterEnd = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.admin,
+      'hr.journey.list',
+      { employeeId: partialOrg.employeeId, journeyKind: 'exit' },
+    );
+    expect(partialAfterEnd.anchorDate).toBe('2027-02-10');
+    const partialSelfAfterEnd = await partialOrg.query<HrJourneyListResult>(
+      partialOrg.member,
+      'hr.journey.self_list',
+      { journeyKind: 'exit' },
+    );
+    expect(partialSelfAfterEnd.anchorDate).toBe('2027-02-10');
+
+    // 2. Onboarding journey seeded with custom anchorDate overriding effective_from ('2026-12-01').
+    await o.exec<HrJourneyCreateFromTemplateResult>(
+      o.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: o.employeeId,
+        journeyKind: 'onboarding',
+        anchorDate: '2026-12-15',
+        language: 'vi',
+      },
+    );
+    const onbAdmin = await o.query<HrJourneyListResult>(o.admin, 'hr.journey.list', {
+      employeeId: o.employeeId,
+      journeyKind: 'onboarding',
+    });
+    expect(onbAdmin.anchorDate).toBe('2026-12-15');
+    const onbSelf = await o.query<HrJourneyListResult>(o.member, 'hr.journey.self_list', {
+      journeyKind: 'onboarding',
+    });
+    expect(onbSelf.anchorDate).toBe('2026-12-15');
+
+    const day30 = onbAdmin.items.find((i) => i.templateKey === 'onb_d30_training_basics');
+    expect(day30?.dueOn).toBe('2027-01-14');
+    await o.exec(o.admin, 'hr.journey.remove_item', { itemId: day30!.id });
+    const readdedDay30 = await o.exec<HrJourneyItemView>(o.admin, 'hr.journey.add_item', {
+      employeeId: o.employeeId,
+      journeyKind: 'onboarding',
+      milestone: 'day_30',
+      category: 'training',
+      templateKey: 'onb_d30_training_basics',
+      title: 'Hoan thanh dao tao nghiep vu co ban',
+      ownerRole: 'manager',
+      isSensitive: false,
+    });
+    expect(readdedDay30.dueOn).toBe('2027-01-14');
+
+    // Confirm default onboarding without custom anchorDate leaves DB anchor_date NULL.
+    const defaultOrg = await setupOrg();
+    await defaultOrg.exec<HrJourneyCreateFromTemplateResult>(
+      defaultOrg.admin,
+      'hr.journey.create_from_template',
+      {
+        employeeId: defaultOrg.employeeId,
+        journeyKind: 'onboarding',
+        language: 'vi',
+      },
+    );
+    const nullCheck = await adminPool.query<{ cnt: string }>(
+      `SELECT COUNT(*)::text AS cnt
+         FROM ludy_hr.employee_journey_item
+        WHERE org_id = $1 AND employee_id = $2 AND anchor_date IS NOT NULL`,
+      [defaultOrg.orgId, defaultOrg.employeeId],
+    );
+    expect(Number(nullCheck.rows[0]?.cnt ?? 0)).toBe(0);
+    const defaultOnb = await defaultOrg.query<HrJourneyListResult>(
+      defaultOrg.admin,
+      'hr.journey.list',
+      { employeeId: defaultOrg.employeeId, journeyKind: 'onboarding' },
+    );
+    expect(defaultOnb.anchorDate).toBe('2026-12-01');
   });
 });

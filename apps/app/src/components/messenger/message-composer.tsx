@@ -94,6 +94,39 @@ export interface MessengerComposerProps {
 const MAX_MESSAGE_LENGTH = 10_000;
 const AUTO_GROW_MAX_PX = 160;
 const INLINE_IMAGE_SET: ReadonlySet<string> = new Set(MESSENGER_INLINE_IMAGE_TYPES);
+
+/**
+ * Pure merge helper for failed message sends (#13911):
+ * restores previously submitted attachments first and appends newly attached items,
+ * deduplicating by draft id and uploaded fileId, capped at `max`.
+ */
+export function mergeRestoredDraftAttachments<
+  T extends { id: string; status: string; uploaded?: { fileId: string } | undefined },
+>(
+  saved: readonly T[],
+  current: readonly T[],
+  max: number = MESSENGER_MAX_ATTACHMENTS,
+): { merged: T[]; dropped: T[] } {
+  const seenIds = new Set<string>();
+  const seenFileIds = new Set<string>();
+  const merged: T[] = [];
+  const dropped: T[] = [];
+
+  for (const item of [...saved, ...current]) {
+    const fileId = item.uploaded?.fileId.toLowerCase();
+    if (seenIds.has(item.id) || (fileId && seenFileIds.has(fileId))) {
+      continue;
+    }
+    seenIds.add(item.id);
+    if (fileId) seenFileIds.add(fileId);
+    if (merged.length < max) {
+      merged.push(item);
+    } else {
+      dropped.push(item);
+    }
+  }
+  return { merged, dropped };
+}
 const BLOCKED_ACTIVE_EXTENSIONS = /\.(?:svg|svgz|html?|xhtml|xml|xsl|xslt|js|mjs|cjs|jsx|ts|tsx|css|php|phtml|asp|aspx|jsp|sh|bat|cmd|ps1|exe|dll|msi|scr|jar|vbs|vbe|hta|lnk|pif|wsf|wsh|reg|inf)$/i;
 const FILE_INPUT_ACCEPT =
   'image/jpeg,image/png,image/webp,image/gif,application/pdf,.docx,.xlsx,.zip,.txt,.csv,.md';
@@ -261,7 +294,15 @@ export function MessengerComposer({
   const sentFileIdsRef = useRef<Set<string>>(new Set());
   const pendingIdempotencyRef = useRef<{ signature: string; key: string } | null>(null);
   const draftAttachmentsRef = useRef<MessengerDraftAttachment[]>([]);
-  draftAttachmentsRef.current = draftAttachments;
+  const updateDraftAttachments = useCallback(
+    (updater: (prev: MessengerDraftAttachment[]) => MessengerDraftAttachment[]) => {
+      const next = updater(draftAttachmentsRef.current);
+      draftAttachmentsRef.current = next;
+      reservedCountRef.current = next.length;
+      setDraftAttachments(next);
+    },
+    [],
+  );
   const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
   const isComposingRef = useRef(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -363,7 +404,7 @@ export function MessengerComposer({
           previewUrl,
           status: 'uploading',
         };
-        setDraftAttachments((prev) => [...prev, nextItem]);
+        updateDraftAttachments((prev) => [...prev, nextItem]);
 
         void uploadMessengerAttachment(channelId, file, orgSlug)
           .then((uploaded) => {
@@ -372,7 +413,7 @@ export function MessengerComposer({
               void deleteMessengerDraftAttachment(channelId, uploaded.fileId, orgSlug).catch(() => {});
               return;
             }
-            setDraftAttachments((prev) =>
+            updateDraftAttachments((prev) =>
               prev.map((entry) =>
                 entry.id === itemId
                   ? {
@@ -389,7 +430,11 @@ export function MessengerComposer({
           })
           .catch((err) => {
             if (!mountedRef.current) return;
-            setDraftAttachments((prev) =>
+            if (removedDraftIdsRef.current.has(itemId)) {
+              removedDraftIdsRef.current.delete(itemId);
+              return;
+            }
+            updateDraftAttachments((prev) =>
               prev.map((entry) =>
                 entry.id === itemId
                   ? { ...entry, status: 'error', errorText: errorMessage(err) }
@@ -399,7 +444,7 @@ export function MessengerComposer({
           });
       }
     },
-    [channelId, disabled, orgSlug, tAtt],
+    [channelId, disabled, orgSlug, tAtt, updateDraftAttachments],
   );
 
   const handleRemoveDraftAttachment = useCallback(
@@ -410,16 +455,12 @@ export function MessengerComposer({
       }
       const draftToDelete = target?.status === 'ready' && target.uploaded ? target.uploaded.fileId : null;
       if (target?.previewUrl) revokePreviewUrl(target.previewUrl);
-      setDraftAttachments((prev) => {
-        const next = prev.filter((entry) => entry.id !== id);
-        reservedCountRef.current = next.length;
-        return next;
-      });
+      updateDraftAttachments((prev) => prev.filter((entry) => entry.id !== id));
       if (draftToDelete && channelId) {
         void deleteMessengerDraftAttachment(channelId, draftToDelete, orgSlug).catch(() => {});
       }
     },
-    [channelId, orgSlug, revokePreviewUrl],
+    [channelId, orgSlug, revokePreviewUrl, updateDraftAttachments],
   );
 
   const handlePaste = useCallback(
@@ -664,8 +705,7 @@ export function MessengerComposer({
           : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     pendingIdempotencyRef.current = { signature: submitSignature, key: clientIdempotencyKey };
     setDraft('');
-    setDraftAttachments([]);
-    reservedCountRef.current = 0;
+    updateDraftAttachments(() => []);
     selectionRef.current = { start: 0, end: 0 };
     setPickedHumans([]);
     setPickedCoworkerAliases([]);
@@ -691,24 +731,42 @@ export function MessengerComposer({
       })
       .catch(() => {
         for (const id of attachmentFileIds) sentFileIdsRef.current.delete(id);
-        // Restore draft, tracked mentions, and attachments when send fails (keeping pendingIdempotencyRef for retry).
-        setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
-        setDraftAttachments((prev) => {
-          if (prev.length === 0) {
-            reservedCountRef.current = savedAttachments.length;
-            return savedAttachments;
-          }
-          if (pendingIdempotencyRef.current?.key === clientIdempotencyKey) {
-            pendingIdempotencyRef.current = null;
-          }
+        if (!mountedRef.current) {
           for (const item of savedAttachments) {
             if (item.previewUrl) revokePreviewUrl(item.previewUrl);
             if (item.status === 'ready' && item.uploaded && channelId) {
               void deleteMessengerDraftAttachment(channelId, item.uploaded.fileId, orgSlug).catch(() => {});
             }
           }
-          return prev;
-        });
+          return;
+        }
+        // Restore draft, tracked mentions, and merge restored attachments with any attached while send was in flight.
+        // Keep pendingIdempotencyRef intact so retrying the original message payload reuses its idempotency key.
+        setDraft((prev) => (prev.trim().length === 0 ? trimmed : prev));
+        const { merged, dropped } = mergeRestoredDraftAttachments(
+          savedAttachments,
+          draftAttachmentsRef.current,
+          MESSENGER_MAX_ATTACHMENTS,
+        );
+        updateDraftAttachments(() => merged);
+        if (dropped.length > 0) {
+          for (const item of dropped) {
+            if (item.status === 'uploading') {
+              removedDraftIdsRef.current.add(item.id);
+            }
+            if (item.previewUrl) revokePreviewUrl(item.previewUrl);
+            if (item.status === 'ready' && item.uploaded && channelId) {
+              void deleteMessengerDraftAttachment(channelId, item.uploaded.fileId, orgSlug).catch(() => {});
+            }
+          }
+          toast(
+            tAtt('mergedAttachmentsDropped', {
+              max: String(MESSENGER_MAX_ATTACHMENTS),
+              count: String(dropped.length),
+            }),
+            'error',
+          );
+        }
         setPickedHumans((prev) => (prev.length === 0 ? savedHumans : prev));
         setPickedCoworkerAliases((prev) => (prev.length === 0 ? savedCoworkerAliases : prev));
       });

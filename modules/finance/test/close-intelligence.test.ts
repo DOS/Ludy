@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeCashflowTaxTrends,
   buildPeriodWindow,
+  rollOpeningVatCredit,
+  rollVatMonth,
   shiftMonth,
 } from '../src/domain/cashflow-tax-trends.ts';
 import {
@@ -623,6 +625,51 @@ describe('cashflow-tax-trends domain', () => {
     const streakAlert = res.alerts.find((a) => a.code === 'NEGATIVE_CASHFLOW_STREAK');
     expect(streakAlert?.severity).toBe('low');
     expect(streakAlert?.period).toBe('2026-04');
+  });
+
+  it('rolls opening VAT carryover month-by-month so 3-month and 6-month lookbacks match (#13931)', () => {
+    const monthly = [
+      { period: '2026-01', inputVat: '0', outputVat: '10000000' },
+      { period: '2026-02', inputVat: '10000000', outputVat: '0' },
+      { period: '2026-03', inputVat: '0', outputVat: '10000000' },
+    ];
+    const runLookback = (windowStart: string, notDeductible = new Map<string, string>()) => {
+      const prior = monthly.filter((m) => m.period < windowStart);
+      let runningCredit = rollOpeningVatCredit(prior, notDeductible);
+      const out = new Map<string, string>();
+      for (const row of monthly.filter((m) => m.period >= windowStart)) {
+        const rolled = rollVatMonth(runningCredit, row.inputVat, row.outputVat, notDeductible.get(row.period) ?? '0');
+        out.set(row.period, rolled.vatPayable);
+        runningCredit = rolled.closingCredit;
+      }
+      return out;
+    };
+
+    const sixMonth = runLookback('2025-12');
+    const threeMonth = runLookback('2026-03');
+    expect(sixMonth.get('2026-01')).toBe('10000000');
+    expect(sixMonth.get('2026-02')).toBe('0');
+    expect(sixMonth.get('2026-03')).toBe('0');
+    expect(threeMonth.get('2026-03')).toBe(sixMonth.get('2026-03'));
+
+    // Unsorted pre-window rows with non-deductible input VAT and zero-activity month.
+    const unsortedCredit = rollOpeningVatCredit(
+      [
+        { period: '2026-03', inputVat: '0', outputVat: '0' },
+        { period: '2026-02', inputVat: '0', outputVat: '5000000.25' },
+        { period: '2026-01', inputVat: '10000000.75', outputVat: '0' },
+      ],
+      new Map([['2026-01', '4000000']]),
+    );
+    expect(unsortedCredit).toBe('1000000.5');
+    expect(rollVatMonth('0', '2000000', '1000000', '5000000')).toEqual({
+      vatPayable: '1000000',
+      closingCredit: '0',
+    });
+    expect(rollVatMonth('-500', '0', '1000', '0')).toEqual({
+      vatPayable: '1000',
+      closingCredit: '0',
+    });
   });
 });
 

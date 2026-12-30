@@ -23,6 +23,7 @@ import {
   zMailThreadMarkReadInput,
   zMailThreadMoveInput,
   zMailThreadSetFlaggedInput,
+  zMailThreadSetImportantInput,
   zMailThreadSummaryView,
   type MailAddress,
   type MailAiActionItem,
@@ -356,12 +357,62 @@ function makeSnippet(bodyText: string): string {
 }
 
 /**
+ * Scrubs a shared-mailbox draft-only thread so it stays reachable in Drafts for any colleague who
+ * may hold a hidden author_only draft there, without leaking private text/counts (#13741, #13989).
+ * Pass `keepDraftsFolderId` for a full reset (discard or shared -> author_only transition) to also
+ * clear flags/labels and drop non-Drafts folder links.
+ */
+export async function scrubSharedDraftOnlyThread(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
+  mailboxId: string,
+  threadId: string,
+  keepDraftsFolderId?: string,
+): Promise<void> {
+  if (keepDraftsFolderId) {
+    await ctx.trx
+      .deleteFrom('ludy_mail.thread_folder')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('thread_id', '=', threadId)
+      .where('folder_id', '<>', keepDraftsFolderId)
+      .execute();
+  }
+  const baseFields = {
+    subject: '',
+    snippet: '',
+    participants: JSON.stringify([]),
+    message_count: 0,
+    unread_count: 0,
+    has_attachments: false,
+    has_invoice_candidate: false,
+    ai_summary: null,
+    ai_action_items: null,
+    ai_category: null,
+    private_draft_author_user_id: null,
+    updated_at: ctx.now,
+  };
+  await ctx.trx
+    .updateTable('ludy_mail.thread')
+    .set(
+      keepDraftsFolderId
+        ? { ...baseFields, is_flagged: false, is_important: false, labels: [] }
+        : baseFields,
+    )
+    .where('org_id', '=', ctx.orgId)
+    .where('mailbox_id', '=', mailboxId)
+    .where('id', '=', threadId)
+    .execute();
+}
+
+/**
  * Recomputes thread metadata while STRICTLY preserving author_only draft isolation:
  * - If the thread contains any non-private message (non-draft OR shared draft), thread subject,
  *   snippet, participants, counts, and timestamps are computed EXCLUSIVELY from those shared
  *   messages (never from author_only drafts) and private_draft_author_user_id is cleared to NULL.
  * - If the thread contains ONLY author_only draft(s), private_draft_author_user_id is set to the
- *   author's userId so RLS hides the thread row completely from all other mailbox members.
+ *   author's userId so RLS hides the thread row completely from all other mailbox members,
+ *   except for non-system callers in a shared mailbox whose thread currently has
+ *   private_draft_author_user_id IS NULL, because RLS hides colleagues' private drafts (#13989).
  */
 export async function recomputeThreadMetadata(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'actor'>,
@@ -407,6 +458,31 @@ export async function recomputeThreadMetadata(
   const isPrivateDraftOnly = sharedCount === 0;
   const visibleCount = isPrivateDraftOnly ? totalCount : sharedCount;
   const unreadCount = isPrivateDraftOnly ? 0 : (counts?.unread_count ?? 0);
+
+  if (isPrivateDraftOnly && ctx.actor.type !== 'system') {
+    const mailboxRow = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select('scope')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', mailboxId)
+      .executeTakeFirst();
+    if (mailboxRow?.scope === 'shared') {
+      const threadRow = await ctx.trx
+        .selectFrom('ludy_mail.thread')
+        .select('private_draft_author_user_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailboxId)
+        .where('id', '=', threadId)
+        .forUpdate()
+        .executeTakeFirst();
+      // In a shared mailbox, never move private_draft_author_user_id from NULL to the caller:
+      // RLS hides colleagues' private drafts, so claiming the thread would hide them (#13989).
+      if (threadRow?.private_draft_author_user_id === null) {
+        await scrubSharedDraftOnlyThread(ctx, mailboxId, threadId);
+        return;
+      }
+    }
+  }
 
   // Fetch only the latest visible message (with a bounded 400-char body slice) for snippet & timestamp.
   let latestQuery = ctx.trx
@@ -701,7 +777,15 @@ export const mailThreadList = defineQuery({
       )`);
     } else if (input.folder) {
       if (input.folder === 'starred') {
-        q = q.where('t.is_flagged', '=', true);
+        q = q.where('t.is_flagged', '=', true).where(sql<boolean>`(
+          t.message_count > 0
+          OR EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id
+              AND m.mailbox_id = t.mailbox_id
+              AND m.thread_id = t.id
+          )
+        )`);
       } else if (input.folder === 'drafts') {
         // Show only threads containing at least one RLS-visible draft message.
         q = q.where(sql<boolean>`EXISTS (
@@ -767,6 +851,18 @@ export const mailThreadList = defineQuery({
     }
     if (input.importantOnly) {
       q = q.where('t.is_important', '=', true);
+    }
+    if (input.flaggedOnly || input.importantOnly) {
+      // Never a blank row for a thread that holds only drafts the caller cannot see (#13989).
+      q = q.where(sql<boolean>`(
+        t.message_count > 0
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.message m
+          WHERE m.org_id = t.org_id
+            AND m.mailbox_id = t.mailbox_id
+            AND m.thread_id = t.id
+        )
+      )`);
     }
     if (input.attachmentsOnly) {
       q = q.where('t.has_attachments', '=', true);
@@ -1060,6 +1156,39 @@ export const mailThreadSetFlagged = defineCommand({
   },
 });
 
+// A person's own mark (#14024). Vy's triage and a new email Gmail marks important set the same field.
+export const mailThreadSetImportant = defineCommand({
+  name: 'mail.thread.set_important',
+  input: zMailThreadSetImportantInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailThreadSummaryView> => {
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.threadId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!thread) {
+      throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
+    }
+    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+
+    const updated = await ctx.trx
+      .updateTable('ludy_mail.thread')
+      .set({ is_important: input.important, updated_at: ctx.now })
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, important: input.important });
+    return threadSummary(ctx, updated);
+  },
+});
+
 export const mailThreadMove = defineCommand({
   name: 'mail.thread.move',
   input: zMailThreadMoveInput,
@@ -1167,6 +1296,56 @@ export const mailThreadMove = defineCommand({
   },
 });
 
+/**
+ * The conversations of a mailbox that were moved to Spam or Trash. As in the mail search (#13965), one deleted email
+ * does not count while the conversation is kept in another folder, Sent and Drafts aside. Read once per query, not once
+ * per file.
+ */
+const threadsInSpamOrTrash = (orgId: string, mailboxId: string): RawBuilder<unknown> => sql`(
+  SELECT tf.thread_id
+  FROM ludy_mail.thread_folder tf
+  JOIN ludy_mail.folder f
+    ON f.org_id = tf.org_id
+   AND f.mailbox_id = tf.mailbox_id
+   AND f.id = tf.folder_id
+  WHERE tf.org_id = ${orgId}::uuid
+    AND tf.mailbox_id = ${mailboxId}::uuid
+    AND f.kind IN ('spam', 'trash')
+    AND NOT EXISTS (
+      SELECT 1
+      FROM ludy_mail.thread_folder kept
+      JOIN ludy_mail.folder kept_folder
+        ON kept_folder.org_id = kept.org_id
+       AND kept_folder.mailbox_id = kept.mailbox_id
+       AND kept_folder.id = kept.folder_id
+      WHERE kept.org_id = tf.org_id
+        AND kept.mailbox_id = tf.mailbox_id
+        AND kept.thread_id = tf.thread_id
+        AND kept_folder.kind NOT IN ('spam', 'trash', 'sent', 'drafts')
+    )
+)`;
+
+/**
+ * For a query that names ludy_mail.message "m": this email alone was put in Spam or Trash while its conversation stays
+ * elsewhere. mail.thread.move changes the placement only, not m.folder_id, so a restored email needs the placement too.
+ */
+const emailInSpamOrTrash = sql<boolean>`EXISTS (
+  SELECT 1
+  FROM ludy_mail.thread_folder own
+  JOIN ludy_mail.folder own_folder
+    ON own_folder.org_id = own.org_id
+   AND own_folder.mailbox_id = own.mailbox_id
+   AND own_folder.id = own.folder_id
+  WHERE own.org_id = m.org_id
+    AND own.mailbox_id = m.mailbox_id
+    AND own.thread_id = m.thread_id
+    AND own.folder_id = m.folder_id
+    AND own_folder.kind IN ('spam', 'trash')
+)`;
+
+/** The date the finder shows on a file, in milliseconds as the cursor holds it. */
+const attachmentListedAt = sql<Date>`pg_catalog.date_trunc('milliseconds', COALESCE(m.sent_at, a.created_at))`;
+
 export const mailAttachmentList = defineQuery({
   name: 'mail.attachment.list',
   input: zMailAttachmentListInput,
@@ -1207,7 +1386,15 @@ export const mailAttachmentList = defineQuery({
           eb('m.draft_visibility', '=', 'shared'),
           eb('m.draft_author_user_id', '=', userId),
         ]),
+      )
+      .where(sql<boolean>`m.thread_id NOT IN ${threadsInSpamOrTrash(ctx.orgId, input.mailboxId)}`)
+      .where(sql<boolean>`NOT ${emailInSpamOrTrash}`);
+
+    if (input.cursor) {
+      query = query.where(
+        sql<boolean>`(${attachmentListedAt}, a.id) < (${new Date(input.cursor.at)}::timestamptz, ${input.cursor.id}::uuid)`,
       );
+    }
 
     if (input.search) {
       const escaped = input.search.replace(/[%_\\]/g, '\\$&');
@@ -1229,7 +1416,8 @@ export const mailAttachmentList = defineQuery({
     }
 
     const rows = await query
-      .orderBy('a.created_at', 'desc')
+      .orderBy(attachmentListedAt, 'desc')
+      .orderBy('a.id', 'desc')
       .limit(input.limit)
       .execute();
 
@@ -1310,4 +1498,4 @@ export const threadQueries = [
   mailAttachmentList,
   mailAttachmentGet,
 ] as const;
-export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadMove] as const;
+export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadSetImportant, mailThreadMove] as const;

@@ -7,7 +7,7 @@
 // - Zero silent drops: callers attach beforeunload while pending and call flush() on SPA unmount.
 
 import { mergeSavedAttachments } from './mail-mappers.ts';
-import type { MailComposerDraft } from './types.ts';
+import type { MailComposerDraft, MailDraftVisibility } from './types.ts';
 
 export const MAIL_UNDO_SEND_DELAY_MS = 6_000;
 
@@ -16,6 +16,7 @@ export interface SavedDraftMetadata {
   threadId: string | null;
   draftVersion: number;
   draftContentHash: string;
+  confirmedVisibility?: MailDraftVisibility | undefined;
   attachments: MailComposerDraft['attachments'];
 }
 
@@ -53,6 +54,10 @@ export function mergeDraftWithSavedMetadata(
       latestSaved.draftVersion >= baseDraft.draftVersion
         ? latestSaved.draftContentHash
         : baseDraft.draftContentHash,
+    confirmedVisibility:
+      latestSaved.draftVersion >= baseDraft.draftVersion
+        ? (latestSaved.confirmedVisibility ?? baseDraft.confirmedVisibility)
+        : baseDraft.confirmedVisibility,
     attachments: mergeSavedAttachments(baseDraft.attachments, latestSaved.attachments, removedKeys),
   };
 }

@@ -414,7 +414,7 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
       const digestPanel = container.querySelector('#meetings-tool-panel-digest');
 
       expect(recordedTab?.getAttribute('aria-selected')).toBe('true');
-      expect(askTrigger?.getAttribute('aria-expanded')).toBe('true');
+      expect(askTrigger).toBeNull();
       expect(askPanel?.hasAttribute('hidden')).toBe(false);
       expect(digestPanel?.hasAttribute('hidden')).toBe(true);
       expect(scrollCalls).toContainEqual({ id: 'meetings-tool-panel-ask', options: { block: 'nearest' } });
@@ -495,7 +495,8 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
       }
 
       expect(container.querySelector('[data-testid="meetings-tab-recorded"]')?.getAttribute('aria-selected')).toBe('true');
-      expect(container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded')).toBe('true');
+      expect(container.querySelector('[data-testid="meetings-tool-ask"]')).toBeNull();
+      expect(container.querySelector('#meetings-tool-panel-ask')?.hasAttribute('hidden')).toBe(false);
       const askInput = container.querySelector('[data-testid="meeting-ask-input"]');
       expect(askInput !== null).toBe(true);
       expect((document as unknown as { activeElement: unknown }).activeElement).toBe(askInput);
@@ -511,8 +512,8 @@ describe('MeetingsPage ?tool=ask deep-link support', () => {
           await new Promise<void>((resolve) => setTimeout(resolve, 2));
         });
       }
-      expect(container.querySelector('[data-testid="meetings-tool-digest"]')?.getAttribute('aria-expanded')).toBe('true');
-      expect(container.querySelector('[data-testid="meetings-tool-ask"]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(container.querySelector('#meetings-tool-panel-digest')?.hasAttribute('hidden')).toBe(false);
+      expect(container.querySelector('#meetings-tool-panel-ask')?.hasAttribute('hidden')).toBe(true);
       expect(container.querySelector('[data-testid="meeting-digest"]')).not.toBeNull();
     } finally {
       globalThis.addEventListener = origAdd;
@@ -681,7 +682,8 @@ describe('SSR safety for MeetingsPage without window', () => {
         </IntlProvider>
       </QueryClientProvider>,
     );
-    expect(html).toContain('data-testid="meetings-tool-ask"');
+    expect(html).toContain('data-testid="meetings-tools-trigger"');
+    expect(html).not.toContain('data-testid="meetings-tool-ask"');
     expect(html).not.toContain('data-testid="meeting-ask"');
   });
 });

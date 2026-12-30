@@ -247,7 +247,7 @@ export const POS_PROVIDER_KEYS = ['pos_kiotviet', 'pos_sapo', 'pos_haravan'] as 
 export const zPosProvider = z.enum(POS_PROVIDER_KEYS);
 export type PosProviderKey = z.infer<typeof zPosProvider>;
 
-export const POS_TEST_STATE_KEYS = ['works', 'wrong_credentials', 'rate_limited', 'unreachable', 'invalid_response'] as const;
+export const POS_TEST_STATE_KEYS = ['works', 'wrong_credentials', 'rate_limited', 'request_rejected', 'unreachable', 'invalid_response'] as const;
 export const zPosTestState = z.enum(POS_TEST_STATE_KEYS);
 export type PosTestState = z.infer<typeof zPosTestState>;
 
@@ -262,6 +262,7 @@ export const zPosConnectionSummary = z.object({
   lastTestedAt: z.iso.datetime({ offset: true }).nullable(),
   lastSyncedAt: z.iso.datetime({ offset: true }).nullable(),
   lastOrderCount: z.number().int().nonnegative().nullable(),
+  lastPreviewSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable().optional(),
   readOnly: z.literal(true),
   autoPosted: z.literal(false),
 });
@@ -281,6 +282,7 @@ export const zPosReconciliationPreview = z.object({
   provider: zPosProvider,
   periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
   sourceDocumentId: z.string().min(1).max(120),
+  canonicalShopId: z.string().regex(/^\d+$/).max(64).optional(),
   status: z.literal('draft_proposal'),
   readOnly: z.literal(true),
   autoPosted: z.literal(false),
@@ -355,3 +357,34 @@ export const zPosTestDraftResult = z.object({
   errorCode: z.string().max(64).optional(),
 });
 export type PosTestDraftResult = z.infer<typeof zPosTestDraftResult>;
+
+// Wave 41-3 (Refs #14018): create an unposted, balanced R3 draft voucher proposal from a verified POS preview blob.
+export const POS_DRAFT_PROPOSAL_AI_STATES = ['off', 'used', 'busy', 'budget', 'failed', 'refused'] as const;
+export type PosDraftProposalAiState = (typeof POS_DRAFT_PROPOSAL_AI_STATES)[number];
+
+export const zPosDraftProposalInput = z.strictObject({
+  id: zId,
+  expectedPreviewSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  partyId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zId.optional(),
+});
+export type PosDraftProposalInput = z.infer<typeof zPosDraftProposalInput>;
+
+export const zPosDraftProposalResult = z.object({
+  proposalId: zId,
+  duplicate: z.boolean(),
+  alreadyPosted: z.boolean(),
+  previewSha256: z.string().regex(/^[0-9a-f]{64}$/),
+  periodYm: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  platform: zPosPlatform,
+  currencyCode: z.string().regex(/^[A-Z]{3}$/),
+  total: z.string().regex(/^-?\d+(?:\.\d{1,4})?$/),
+  lineCount: z.number().int().positive(),
+  doubleTaxWarning: z.boolean(),
+  requiresAccountantSignOff: z.boolean(),
+  warnings: z.array(z.string().max(500)).max(50),
+  ai: z.enum(POS_DRAFT_PROPOSAL_AI_STATES),
+  memo: z.string().max(600),
+});
+export type PosDraftProposalResult = z.infer<typeof zPosDraftProposalResult>;

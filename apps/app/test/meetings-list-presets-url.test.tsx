@@ -3,7 +3,7 @@
 // date ranges, URL-synced filters/sort with org-switch tenancy reset, and Decision Register
 // quick date presets + 1-click plain-text copy.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DecisionRegister, DecisionRegisterInput, MeetingListItem } from '@ludy/kernel-contract';
@@ -52,6 +52,56 @@ const mockState = vi.hoisted(() => ({
 vi.mock('../src/lib/toast.ts', () => ({
   toast: vi.fn(),
 }));
+
+vi.mock('@ludy/ui/components/popover', async () => {
+  const { cloneElement, createContext, createElement, isValidElement, useContext, useState } = await import('react');
+  const PopoverCtx = createContext<{ open: boolean; setOpen: (next: boolean) => void }>({
+    open: false,
+    setOpen: () => undefined,
+  });
+  return {
+    Popover: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open?: boolean;
+      onOpenChange?: (next: boolean) => void;
+      children?: ReactNode;
+    }) => {
+      const [internalOpen, setInternalOpen] = useState(false);
+      const isOpen = open === undefined ? internalOpen : Boolean(open);
+      const setOpen = (next: boolean) => {
+        if (open === undefined) setInternalOpen(next);
+        onOpenChange?.(next);
+      };
+      return createElement(PopoverCtx.Provider, { value: { open: isOpen, setOpen } }, children);
+    },
+    PopoverTrigger: ({
+      render,
+      children,
+      ...rest
+    }: {
+      render?: ReactElement;
+      children?: ReactNode;
+      [k: string]: unknown;
+    }) => {
+      const ctx = useContext(PopoverCtx);
+      const onClick = () => ctx.setOpen(!ctx.open);
+      if (render && isValidElement(render)) {
+        return cloneElement(render as ReactElement<Record<string, unknown>>, { ...rest, onClick }, children);
+      }
+      return createElement('button', { type: 'button', ...rest, onClick }, children);
+    },
+    PopoverContent: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) => {
+      const ctx = useContext(PopoverCtx);
+      if (!ctx.open) return null;
+      return createElement('div', { 'data-slot': 'popover-content', ...rest }, children);
+    },
+    PopoverTitle: ({ children, ...rest }: { children?: ReactNode; [k: string]: unknown }) =>
+      createElement('div', { 'data-slot': 'popover-title', ...rest }, children),
+  };
+});
 
 vi.mock('../src/lib/org-modules.ts', () => ({
   installedModules: () => ['kernel', 'crm', 'projects', 'meetings'],
@@ -519,6 +569,12 @@ describe('MeetingsPage quick-triage DOM, URL sync, popstate, and org-switch rese
       expect(container.querySelectorAll('[data-testid="meeting-row"]')).toHaveLength(3);
       expect(replaceCalls).toEqual([]);
 
+      const filterTrigger = container.querySelector('[data-testid="meetings-filter-trigger"]');
+      expect(filterTrigger).not.toBeNull();
+      await act(async () => {
+        if (filterTrigger) clickNode(filterTrigger);
+      });
+
       const mineBtn = container.querySelector('[data-testid="meetings-preset-mine"]');
       const openBtn = container.querySelector('[data-testid="meetings-preset-open-actions"]');
       const range7dBtn = container.querySelector('[data-testid="meetings-preset-range-7d"]');
@@ -618,6 +674,10 @@ describe('MeetingsPage quick-triage DOM, URL sync, popstate, and org-switch rese
       });
       await flushMicrotasks();
 
+      const filterTrigger = container.querySelector('[data-testid="meetings-filter-trigger"]');
+      await act(async () => {
+        if (filterTrigger) clickNode(filterTrigger);
+      });
       expect(container.querySelector('[data-testid="meetings-preset-mine"]')?.getAttribute('aria-pressed')).toBe('true');
       expect((container.querySelector('#meeting-sort') as FakeDomNode | null)?.value).toBe('title_asc');
       expect(mockState.meetingListInputs.some((input) => input.partyId === PARTY_A)).toBe(true);
