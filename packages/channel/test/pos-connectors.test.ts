@@ -555,17 +555,30 @@ describe('POS connectors runtime guardrails', () => {
     expect(formatExactDecimal2(parseExactDecimal('-0.004', 'a', 'haravan'))).toBe('0.00');
     expect(formatExactDecimal2(parseExactDecimal('-0', 'a', 'kiotviet'))).toBe('0.00');
 
-    // Huge integers beyond Number.MAX_SAFE_INTEGER and extreme scale delta
+    // Huge integers beyond Number.MAX_SAFE_INTEGER and bounded scale precision (no silent rounding)
     const hugeSum = parseExactDecimal('9007199254740993', 'a', 'kiotviet')
       .plus(parseExactDecimal('9007199254740995', 'b', 'kiotviet'));
     expect(formatExactDecimal2(hugeSum)).toBe('18014398509481988.00');
-    const wideScale = parseExactDecimal('1e18', 'a', 'kiotviet')
-      .plus(parseExactDecimal('1e-18', 'b', 'kiotviet'));
-    expect(wideScale.toFixed()).toBe('1000000000000000000.000000000000000001');
-    expect(formatExactDecimal2(wideScale)).toBe('1000000000000000000.00');
+    const maxPrecisionSum = parseExactDecimal('99999999999999999999', 'a', 'kiotviet')
+      .plus(parseExactDecimal('0.000000000001', 'b', 'kiotviet'));
+    expect(maxPrecisionSum.toFixed()).toBe('99999999999999999999.000000000001');
+    expect(formatExactDecimal2(maxPrecisionSum)).toBe('99999999999999999999.00');
+    expect(formatExactDecimal2(parseExactDecimal('0000000000000000000000100.500000000000000', 'a', 'kiotviet'))).toBe('100.50');
+    expect(formatExactDecimal2(parseExactDecimal('0.000000000000000000000000', 'a', 'kiotviet'))).toBe('0.00');
 
-    // Negative zero and invalid inputs
-    const invalidInputs: unknown[] = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '10 000', 'abc', '9.9e25', {}];
+    // Values that would exceed Decimal(precision=40) during arithmetic are rejected explicitly
+    const invalidInputs: unknown[] = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      '10 000',
+      'abc',
+      '9.9e25',
+      '0.0000001e-18',
+      '999999999999999999999',
+      '123.1234567890123',
+      {},
+    ];
     for (const bad of invalidInputs) {
       expect(() => parseExactDecimal(bad, 'amount', 'kiotviet'), String(bad)).toThrow(PosConnectorError);
     }

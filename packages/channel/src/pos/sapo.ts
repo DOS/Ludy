@@ -2,7 +2,6 @@
 // Read-only Sapo Open API adapter (https://<store>.mysapo.net/admin/orders.json).
 // Enforces strict single-label *.mysapo.net pinning, redirect blocking, byte caps, lossless money,
 // and explicit currency checks. Never mutates inventory or orders; drops buyer PII (Refs #13903).
-import { money } from '@ludy/l10n-vn';
 import {
   assertAllowedPosApiUrl,
   assertOrderCurrencyMatches,
@@ -31,6 +30,7 @@ import {
   sumNestedLineAmounts,
   sumRefundAmounts,
   validatePosCredentials,
+  ZERO_POS_DECIMAL,
   type PosApiConnector,
   type PosApiConnectorOptions,
   type PosConnectionTestResult,
@@ -304,15 +304,15 @@ export function createSapoConnector(options: PosApiConnectorOptions = {}): PosAp
           const outstandingDec = hasOutstanding
             ? parseExactDecimal(raw.total_outstanding, 'total_outstanding', 'sapo')
             : isPaid || isPartiallyPaid
-              ? money(0)
+              ? ZERO_POS_DECIMAL
               : buyerGrossTotalDec;
           const codDec = hasExplicitCod
             ? parseExactDecimal(raw.cod_amount, 'cod_amount', 'sapo')
             : paymentMethod && isCodPaymentLabel(paymentMethod)
               ? outstandingDec.greaterThan(0)
                 ? outstandingDec
-                : money(0)
-              : money(0);
+                : ZERO_POS_DECIMAL
+              : ZERO_POS_DECIMAL;
 
           const invoiceNumber =
             typeof raw.einvoice_number === 'string' && raw.einvoice_number.trim()

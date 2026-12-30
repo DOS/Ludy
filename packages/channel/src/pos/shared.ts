@@ -229,6 +229,12 @@ export interface PosApiConnectorOptions {
 }
 
 const ZERO_DECIMAL: DecimalValue = money(0);
+// Bounded below @ludy/l10n-vn Decimal precision (40 significant digits) so summing up to
+// MAX_POS_MAX_PAGES * MAX_POS_PAGE_SIZE (10,000) orders never suffers intermediate rounding.
+export const MAX_POS_DECIMAL_INT_DIGITS = 20;
+export const MAX_POS_DECIMAL_FRAC_DIGITS = 12;
+
+export const ZERO_POS_DECIMAL: DecimalValue = ZERO_DECIMAL;
 
 /**
  * Expands a decimal or bounded scientific notation string into an exact decimal string
@@ -299,15 +305,27 @@ export function parseExactDecimal(
     );
   }
 
-  if (!DECIMAL_INPUT_RE.test(text)) {
+  const m = DECIMAL_INPUT_RE.exec(text);
+  if (!m) {
     throw new PosConnectorError(
       'POS_INVALID_MONEY',
       `Invalid decimal value for "${fieldName}" from ${platform}.`,
       { status: 502, platform },
     );
   }
-  const parsed = money(text);
-  return parsed.isZero() ? ZERO_DECIMAL : parsed;
+  const sign = m[1] ?? '';
+  const sigInt = (m[2] ?? '0').replace(/^0+/, '');
+  const sigFrac = (m[3] ?? '').replace(/0+$/, '');
+  if (sigInt.length > MAX_POS_DECIMAL_INT_DIGITS || sigFrac.length > MAX_POS_DECIMAL_FRAC_DIGITS) {
+    throw new PosConnectorError(
+      'POS_INVALID_MONEY',
+      `Monetary value for "${fieldName}" from ${platform} exceeds supported precision (max ${MAX_POS_DECIMAL_INT_DIGITS} integer digits, ${MAX_POS_DECIMAL_FRAC_DIGITS} fractional digits).`,
+      { status: 502, platform },
+    );
+  }
+  if (!sigInt && !sigFrac) return ZERO_DECIMAL;
+  const normalized = `${sign}${sigInt || '0'}${sigFrac ? `.${sigFrac}` : ''}`;
+  return money(normalized);
 }
 
 /**

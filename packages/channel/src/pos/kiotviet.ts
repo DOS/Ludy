@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Read-only KiotViet Open API adapter (https://public.kiotapi.com/invoices, OAuth https://id.kiotviet.vn/connect/token
 // with read-only PublicApi.Access scope). Never mutates inventory or orders; drops buyer PII at the edge (Refs #13903).
-import { money, type DecimalValue } from '@ludy/l10n-vn';
+import { type DecimalValue } from '@ludy/l10n-vn';
 import { requestSignal, type Fetch } from '../oauth.ts';
 import {
   assertAllowedPosApiUrl,
@@ -32,6 +32,7 @@ import {
   resolvePeriodDateBounds,
   scrubPosErrorMessage,
   validatePosCredentials,
+  ZERO_POS_DECIMAL,
   type KiotVietCredentials,
   type PosApiConnector,
   type PosApiConnectorOptions,
@@ -393,7 +394,7 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
               ? parseExactDecimal(raw.shippingFee, 'shippingFee', 'kiotviet')
               : delivery
                 ? parseExactDecimal(delivery.price, 'invoiceDelivery.price', 'kiotviet')
-                : money(0);
+                : ZERO_POS_DECIMAL;
 
           const platformFeeDec =
             raw.platformFee !== undefined && raw.platformFee !== null
@@ -427,8 +428,8 @@ export function createKiotVietConnector(options: PosApiConnectorOptions = {}): P
               : hasCodPayment
                 ? outstandingDec.greaterThan(0)
                   ? outstandingDec
-                  : money(0)
-                : money(0);
+                  : ZERO_POS_DECIMAL
+                : ZERO_POS_DECIMAL;
 
           const invoiceNumber =
             typeof raw.eInvoiceCode === 'string' && raw.eInvoiceCode.trim()
