@@ -70,15 +70,20 @@ const AUTONOMOUS_HR_CLAIM_RE =
 
 const PAYROLL_RE =
   /(?:chot luong|bang luong|ky luong|khoa luong|payroll|payslip|variance|bien dong luong|stage 42|bl-42)/;
+const PAYROLL_CLOSE_EXPLICIT_RE =
+  /(?:chot luong|khoa luong|payroll\s+close|close\s+payroll|stage\s*42|bl-42)/;
 const PROBATION_CONTRACT_RE =
   /(?:thu viec|gia han|hop dong|het han|probation|contract renewal|art\.?\s*20|art\.?\s*25|dieu 20|dieu 25|phu luc)/;
 const JOURNEY_RE =
   /(?:onboarding|offboarding|nhan viec|nghi viec|hanh trinh|ban giao|journey|checklist)/;
 const ATTENDANCE_RE =
   /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|approval|duyet don|doi ca|cong tac|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction)/;
-// Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536).
+// Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account context
+// for bare numeric codes (141/334/338/3335) so headcounts or room numbers never collide.
+const BHXH_GL_ACCOUNT_CODE_RE =
+  /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl|doi\s+chieu)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
-  /(?:\bbhxh\b|\bbhyt\b|\bbhtn\b|\bkpcd\b|\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|\b334\b|\b338[2-6x]?\b|\b3335\b|\b141\b|05\/kk[- ]?tncn|doi chieu\s+(?:luong|so cai|bao hiem|bhxh)|gl reconcile|payroll[- ]to[- ]gl|social insurance reconcile)/;
+  /(?:\bbhxh\b|\bbhyt\b|\bbhtn\b|\bkpcd\b|\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bang\s+)?(?:luong|so cai|bao hiem|bhxh)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -264,11 +269,16 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
-  if (PAYROLL_RE.test(text)) matchedTopics.push('payroll_close_readiness_pack');
+  const matchedBhxhGl = BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text);
+  // Allow "payroll-to-GL reconcile" and "doi chieu bang luong voi so cai" without colliding with PAYROLL_RE,
+  // while keeping explicit dual-intent requests (e.g. "chot luong va doi chieu BHXH C12") ambiguous.
+  if (PAYROLL_RE.test(text) && (!matchedBhxhGl || PAYROLL_CLOSE_EXPLICIT_RE.test(text))) {
+    matchedTopics.push('payroll_close_readiness_pack');
+  }
   if (PROBATION_CONTRACT_RE.test(text)) matchedTopics.push('probation_contract_renewal_pack');
   if (JOURNEY_RE.test(text)) matchedTopics.push('onboarding_offboarding_gaps_pack');
   if (ATTENDANCE_RE.test(text)) matchedTopics.push('attendance_approval_triage_pack');
-  if (BHXH_GL_RECONCILE_RE.test(text)) matchedTopics.push('bhxh_gl_reconcile_pack');
+  if (matchedBhxhGl) matchedTopics.push('bhxh_gl_reconcile_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);

@@ -326,9 +326,9 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       [orgId, empId, entityId, empWithIns, `${vnMonth}-01`, owner],
     );
     await adminPool.query(
-      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
-       VALUES ($1, $2, $3, $4, 'approved', 22)`,
-      [orgId, runId, entityId, vnMonth],
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, approved_by, approved_at, approval)
+       VALUES ($1, $2, $3, $4, 'approved', 22, $5, now(), '{}'::jsonb)`,
+      [orgId, runId, entityId, vnMonth, owner],
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.payroll_line
@@ -397,6 +397,15 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(result.pack.funds.some((f) => f.fund === 'social' && f.status === 'unposted')).toBe(true);
       expect(result.pack.accounts.some((a) => a.accountCode === '334' && a.status === 'unposted')).toBe(true);
     }
+
+    // glAvailable is false (finance not installed), so GL/fund/PIT statuses must NOT inflate draftTasks
+    // or claim accounts are unposted in the summary; only C12 (missing 1 + diff 1 = 2) and TK1-TS (1) appear.
+    expect(result.summaryVi).toContain('chưa có sổ cái GL');
+    expect(result.summaryEn).toContain('GL unavailable');
+    expect(result.draftTasks).toMatchObject([
+      { key: 'bhxh.reconcile', priority: 'high', count: 2 },
+      { key: 'bhxh.tk1ts', priority: 'medium', count: 1 },
+    ]);
 
     const serialized = JSON.stringify(result);
     for (const secret of [

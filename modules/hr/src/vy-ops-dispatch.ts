@@ -1007,7 +1007,7 @@ function buildBhxhGlReconcilePack(
     kind: 'bhxh_gl_reconcile_pack',
     month: gl.month,
     quarter: gl.quarter,
-    regime: gl.regime,
+    regime: gl.regimeSource === 'finance' ? gl.regime : bhxh.regime,
     mapStatus: gl.mapStatus,
     glAvailable: gl.glAvailable && bhxh.glAvailable,
     frozenRunCount: gl.frozenRunCount,
@@ -1170,28 +1170,44 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
     }
     case 'bhxh_gl_reconcile_pack': {
       const tasks: HrVyOpsDraftTaskSpec[] = [];
-      const glMismatch = pack.accounts.filter((a) => a.status === 'mismatch').length;
-      const glUnposted = pack.accounts.filter((a) => a.status === 'unposted').length;
-      const bhxhMismatch = pack.funds.filter((f) => f.status === 'mismatch').length;
-      const bhxhUnposted = pack.funds.filter((f) => f.status === 'unposted').length;
-      const pitIssue =
-        pack.pitTieOut.status === 'mismatch' || pack.pitTieOut.status === 'unposted' ? 1 : 0;
-      const c12HasAmountDiff = pack.c12.imported && !money(pack.c12.diffTotal).isZero();
-      const c12Issues = pack.c12.imported
-        ? pack.c12.missingCount + pack.c12.extraCount + pack.c12.diffCount + (c12HasAmountDiff ? 1 : 0)
+      let glIssueCount = 0;
+      let hasMismatch = false;
+      if (pack.glAvailable) {
+        // Deduplicate by accountCode across GL accounts (334/338x/3335/141) and BHXH funds (338x).
+        const mismatchCodes = new Set<string>();
+        const unpostedCodes = new Set<string>();
+        for (const a of pack.accounts) {
+          if (a.status === 'mismatch') mismatchCodes.add(a.accountCode);
+          else if (a.status === 'unposted') unpostedCodes.add(a.accountCode);
+        }
+        for (const f of pack.funds) {
+          if (f.status === 'mismatch') mismatchCodes.add(f.accountCode);
+          else if (f.status === 'unposted') unpostedCodes.add(f.accountCode);
+        }
+        for (const code of mismatchCodes) unpostedCodes.delete(code);
+        const pitCode = pack.accounts.find((a) => a.kind === 'pit')?.accountCode ?? '3335';
+        const pitAlreadyCounted = mismatchCodes.has(pitCode) || unpostedCodes.has(pitCode);
+        const pitExtra =
+          !pitAlreadyCounted &&
+          (pack.pitTieOut.status === 'mismatch' || pack.pitTieOut.status === 'unposted')
+            ? 1
+            : 0;
+        hasMismatch = mismatchCodes.size > 0 || pack.pitTieOut.status === 'mismatch';
+        glIssueCount = mismatchCodes.size + unpostedCodes.size + pitExtra;
+      }
+      const c12RowIssues = pack.c12.imported
+        ? pack.c12.missingCount + pack.c12.extraCount + pack.c12.diffCount
         : 0;
-      const reconcileIssues = glMismatch + glUnposted + bhxhMismatch + bhxhUnposted + pitIssue + c12Issues;
+      const c12HasAmountDiff = pack.c12.imported && !money(pack.c12.diffTotal).isZero();
+      // Only add the aggregate amount-diff sentinel when individual C12 discrepancy row counts are all 0.
+      const c12Issues = c12RowIssues > 0 ? c12RowIssues : (c12HasAmountDiff ? 1 : 0);
+      const reconcileIssues = glIssueCount + c12Issues;
       if (reconcileIssues > 0) {
-        const isHigh =
-          glMismatch > 0 ||
-          bhxhMismatch > 0 ||
-          pack.pitTieOut.status === 'mismatch' ||
-          c12Issues > 0;
         tasks.push({
           key: 'bhxh.reconcile',
           titleVi: `Rà soát đối chiếu lương-sổ cái và C12 tháng ${pack.month} (${reconcileIssues} mục)`,
           titleEn: `Review payroll-GL and C12 reconcile for ${pack.month} (${reconcileIssues} items)`,
-          priority: isHigh ? 'high' : 'medium',
+          priority: hasMismatch || c12Issues > 0 ? 'high' : 'medium',
           count: reconcileIssues,
         });
       }
@@ -1234,16 +1250,22 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
         summaryEn: `Approval triage: ${pack.totalPending} pending (leave ${pack.counts.leave}, OT ${pack.counts.overtime}, corrections ${pack.counts.attendanceCorrection}, shift swap ${pack.counts.shiftSwap}, trips ${pack.counts.businessTrip}, profile ${pack.counts.profileChange}, letters ${pack.counts.employmentLetter}).`,
       };
     case 'bhxh_gl_reconcile_pack': {
-      const glMismatch = pack.accounts.filter((a) => a.status === 'mismatch').length;
-      const glUnposted = pack.accounts.filter((a) => a.status === 'unposted').length;
-      const bhxhMismatch = pack.funds.filter((f) => f.status === 'mismatch').length;
-      const bhxhUnposted = pack.funds.filter((f) => f.status === 'unposted').length;
       const c12Vi = pack.c12.imported
         ? `C12 thiếu ${pack.c12.missingCount}/dư ${pack.c12.extraCount}/lệch ${pack.c12.diffCount}`
         : 'C12 chưa nhập';
       const c12En = pack.c12.imported
         ? `C12 missing ${pack.c12.missingCount}/extra ${pack.c12.extraCount}/diff ${pack.c12.diffCount}`
         : 'C12 not imported';
+      if (!pack.glAvailable) {
+        return {
+          summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: chưa có sổ cái GL, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
+          summaryEn: `GL & BHXH reconcile ${pack.month}: GL unavailable, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+        };
+      }
+      const glMismatch = pack.accounts.filter((a) => a.status === 'mismatch').length;
+      const glUnposted = pack.accounts.filter((a) => a.status === 'unposted').length;
+      const bhxhMismatch = pack.funds.filter((f) => f.status === 'mismatch').length;
+      const bhxhUnposted = pack.funds.filter((f) => f.status === 'unposted').length;
       return {
         summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: GL ${glMismatch} lệch/${glUnposted} chưa hạch toán, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status}), quỹ 338x ${bhxhMismatch} lệch/${bhxhUnposted} chưa hạch toán, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
         summaryEn: `GL & BHXH reconcile ${pack.month}: GL ${glMismatch} mismatch/${glUnposted} unposted, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status}), funds ${bhxhMismatch} mismatch/${bhxhUnposted} unposted, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,

@@ -269,7 +269,12 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
               ) : null}
 
               {lastResult.pack.kind === 'bhxh_gl_reconcile_pack' ? (
-                <div data-testid="vy-hr-ops-bhxh-gl-badges" className="flex flex-wrap gap-1.5">
+                <div
+                  role="group"
+                  aria-label={t('bhxhGl.badgesLabel')}
+                  data-testid="vy-hr-ops-bhxh-gl-badges"
+                  className="flex flex-wrap gap-1.5"
+                >
                   {!lastResult.pack.glAvailable ? (
                     <Badge variant="warning">{t('bhxhGl.glUnavailable')}</Badge>
                   ) : null}

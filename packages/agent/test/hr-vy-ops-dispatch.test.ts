@@ -125,6 +125,51 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Chốt lương và đối chiếu BHXH C12 cùng lúc',
       }).kind,
     ).toBeNull();
+    // Explicit payroll-to-GL reconcile phrases must NOT collide with PAYROLL_RE.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Run payroll-to-GL reconcile for 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu bảng lương với sổ cái tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    // Bare numeric quantities (e.g. 141 employees, room 141) must NOT match account code 141.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt đơn nghỉ phép cho 141 nhân viên',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check room 141 status',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    // Verify fallback rationale passes validateHrVyOpsDispatchPlanOutput cleanly.
+    const bhxhFallback = deterministicHrVyOpsPlanFallback({
+      ...FACTS,
+      taskText: 'Đối chiếu BHXH C12 tháng 2026-10',
+    });
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: bhxhFallback.kind,
+          month: bhxhFallback.month,
+          horizonDays: bhxhFallback.horizonDays,
+          journeyFilter: bhxhFallback.journeyFilter,
+          rationale: bhxhFallback.rationale,
+        },
+        FACTS,
+      ),
+    ).toMatchObject({ kind: 'ok' });
   });
 
   it('extracts Vietnamese and English relative/named months relative to todayIso', () => {

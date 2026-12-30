@@ -83150,6 +83150,7 @@ export const en = {
         },
       },
       bhxhGl: {
+        badgesLabel: 'GL and BHXH C12 aggregate summary',
         glUnavailable: 'GL ledger unavailable',
         glBadge: 'GL: {matched} matched / {mismatch} mismatch / {unposted} unposted',
         pitBadge: '05/KK-TNCN vs 3335: {status}',
