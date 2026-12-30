@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (23 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (24 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1130,6 +1130,63 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           description:
             '{{steps.summarize_portal_list.summary}}\nBảng kê được nhập sau bước hỗ trợ của người dùng (ADR-0036 O3: không lưu mật khẩu cổng thuế, không xử lý CAPTCHA). Luồng không tự động ghi sổ hoặc gửi tin nhắn.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'finance_month_end_kickoff',
+    titleVi: 'Sắp cuối tháng -> Tóm tắt sẵn sàng & tạo việc khóa sổ',
+    titleEn: 'Month-end approaching -> Readiness summary & close kickoff task',
+    descriptionVi:
+      'Tự động chạy theo cửa sổ trước/sau ngày cuối tháng (bỏ qua kỳ đã khóa và tổ chức chưa có dữ liệu theo #13707). Ly tóm tắt số lượng sẵn sàng tổng hợp (không chứa số tài khoản thô/mật khẩu, có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát nội bộ và gửi thông báo chỉ kèm liên kết. Không tự động ghi sổ, khóa kỳ hay nộp thuế.',
+    descriptionEn:
+      'Runs on a configurable window before/after month end (skips locked periods and empty orgs per #13707). Ly summarizes aggregate readiness counts only (zero raw account numbers or secrets, deterministic fallback when AI is off), creates an internal review task, and sends a link-only notice. Never auto-posts, auto-locks, or files taxes.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.month_end.approaching',
+    triggerConfig: { leadDays: 5, graceDaysAfter: 5 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_month_end',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng sẵn sàng khóa sổ tháng dựa trên số lượng tổng hợp và trạng thái (no_data/ready/needs_review). Tuyệt đối không nêu số tài khoản thô, tên đối tác, mã số thuế, thông tin mật hoặc tự động ghi sổ, khóa kỳ hay nộp thuế.',
+          fallbackText:
+            'Rà soát khóa sổ kỳ {{trigger.monthEnd.period}} ({{trigger.monthEnd.windowLabel}}, hạn cuối kỳ {{trigger.monthEnd.monthEndDate}}, trạng thái: {{trigger.monthEnd.statusLabel}}): {{trigger.monthEnd.pendingProposals}} đề xuất tài chính chờ duyệt, {{trigger.monthEnd.unbookedBankLines}} dòng sao kê chưa hạch toán, {{trigger.monthEnd.portalListsCount}} bảng kê cổng thuế đã ghi nhận, khóa kho mở: {{trigger.monthEnd.stockCloseLabel}} (tổng mục mở: {{trigger.monthEnd.openItemsCount}}). Mở Ludy Tài chính để kiểm tra, hoàn tất đối chiếu và tự tay khóa sổ.',
+        },
+      },
+      {
+        id: 'create_close_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        when: {
+          kind: 'rule',
+          field: 'monthEnd.isFirstWindowForPeriod',
+          op: 'eq',
+          value: true,
+        },
+        config: {
+          title: 'Chuẩn bị khóa sổ kỳ {{trigger.monthEnd.period}} ({{trigger.monthEnd.windowLabel}})',
+          description:
+            '{{steps.summarize_month_end.summary}}\nMở Ludy Tài chính để kiểm tra checklist chốt sổ, đối chiếu bảng kê cổng thuế (ADR-0036 O3: nhập thủ công có hỗ trợ của người dùng) và chứng từ gốc hợp lệ (#8257). Hệ thống không tự động ghi sổ, không tự khóa kỳ và không tự nộp tờ khai thuế.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
         },
       },
     ],

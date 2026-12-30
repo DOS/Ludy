@@ -86,7 +86,14 @@ export {
 } from './automation-flow-dsl.ts';
 export {
   FLOW_TRIGGER_SPECS,
+  MONTH_END_WINDOW_KEYS,
+  evaluateMonthEndWindow,
+  formatMonthEndWindowLabel,
+  monthEndPeriodBounds,
+  monthEndWindowBucket,
   normalizeTriggerEvent,
+  type MonthEndWindowKey,
+  type MonthEndWindowMatch,
   type NormalizedTriggerRef,
   type TriggerSpec,
 } from './automation-flow-triggers.ts';
