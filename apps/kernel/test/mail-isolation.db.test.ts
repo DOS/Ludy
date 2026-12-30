@@ -592,11 +592,47 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await sync();
     expect(await rows('thread', open.threadId)).toBe(0);
 
-    // The thread is marked as the owner's own private one, yet holds a colleague's draft: that draft still survives.
+    // Taking a shared draft back in a draft-only thread keeps it visible to a colleague with their own private draft,
+    // without leaking the taken-back draft's text (#13989).
     const narrowed = await save(owner.id, shared.id, { subject: 'Nháp chung', draftVisibility: 'shared' });
     const inside = await save(sender.id, shared.id, { threadId: narrowed.threadId, subject: 'Góp ý' });
-    const madePrivate = await save(owner.id, shared.id, { messageId: narrowed.message.id, subject: 'Nháp chung', draftVisibility: 'author_only' });
-    expect((await discard(owner.id, narrowed.message.id, madePrivate.draftVersion)).threadEmptied).toBe(true);
+    const madePrivate = await save(owner.id, shared.id, { messageId: narrowed.message.id, subject: 'Nháp chung bí mật', draftVisibility: 'author_only' });
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(reader.id, shared.id)).not.toContain(narrowed.threadId);
+    const hiddenView = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(sender.id), orgId });
+    expect(hiddenView.thread).toMatchObject({ subject: '', snippet: '' });
+    expect(hiddenView.messages.map((m) => m.id)).toEqual([inside.message.id]);
+    // A follow-up autosave or mark_read by either member must keep the thread reachable and preserve a star set after take-back.
+    await api.execute('mail.thread.set_flagged', { threadId: narrowed.threadId, flagged: true }, { actor: asUser(owner.id), orgId });
+    const resaved = await save(owner.id, shared.id, {
+      messageId: narrowed.message.id,
+      subject: 'Nháp chung bí mật 2',
+      draftVisibility: 'author_only',
+      expectedDraftVersion: madePrivate.draftVersion,
+    });
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
+    const afterResave = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(owner.id), orgId });
+    expect(afterResave.thread.isFlagged).toBe(true);
+    // A starred scrubbed draft-only thread must not appear as a blank row in a viewer's Starred list (#13989).
+    const readerStarred = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folder: 'starred' },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerStarred.items.map((item) => item.id)).not.toContain(narrowed.threadId);
+    const readerFlagged = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, flaggedOnly: true },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerFlagged.items.map((item) => item.id)).not.toContain(narrowed.threadId);
+    await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.mark_read', { threadId: narrowed.threadId, read: true }, { actor: asUser(sender.id), orgId });
+    expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
+    expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
+    expect((await discard(owner.id, narrowed.message.id, resaved.draftVersion)).threadEmptied).toBe(true);
     expect(await rows('message', inside.message.id)).toBe(1);
     expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
 

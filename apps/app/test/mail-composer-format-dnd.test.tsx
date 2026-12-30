@@ -643,36 +643,111 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
     return container;
   }
 
+  async function renderWithRoot(node: ReactNode) {
+    harness = createScopedDomHarness();
+    const body = harness.installScopedDom();
+    const container = new FakeDomNode(1, 'div');
+    body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+    await act(async () => {
+      root.render(node);
+    });
+    return { container, root };
+  }
+
   const SHARE = 'button[data-testid="mail-composer-share-btn"]';
 
-  it('shares a draft and lets its author take it back', async () => {
+  it('shares a draft and lets its author take it back without firing duplicate onDraftChange', async () => {
     const onSaveDraft = vi.fn();
+    const onDraftChange = vi.fn();
     const container = await render(
-      <MailComposer initialDraft={SAMPLE_DRAFT} shareable onSend={() => undefined} onSaveDraft={onSaveDraft} />,
+      <MailComposer
+        initialDraft={SAMPLE_DRAFT}
+        shareable
+        onSend={() => undefined}
+        onSaveDraft={onSaveDraft}
+        onDraftChange={onDraftChange}
+      />,
     );
     const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
 
     await act(async () => {
       clickNode(container.querySelector(SHARE)!);
     });
-    // Saved at once, and not reported as shared before the server confirms it.
+    // Saved at once, not reported as shared before the server confirms it, and no duplicate debounced change.
+    expect(onSaveDraft).toHaveBeenCalledTimes(1);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'shared' }));
+    expect(onDraftChange).not.toHaveBeenCalled();
     expect(badge()).toBe('Chưa lưu quyền xem');
 
     await act(async () => {
       clickNode(container.querySelector(SHARE)!);
     });
+    expect(onSaveDraft).toHaveBeenCalledTimes(2);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
+    expect(onDraftChange).not.toHaveBeenCalled();
     expect(badge()).toBe('Nháp riêng tư');
   });
 
-  it('keeps a take-back that was never saved marked unsaved after a remount', async () => {
-    const failed: MailComposerDraft = { ...SAMPLE_DRAFT, draftId: 'draft-1', confirmedVisibility: 'shared' };
-    const container = await render(<MailComposer initialDraft={failed} shareable onSend={() => undefined} />);
-    expect(container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent).toBe('Chưa lưu quyền xem');
+  it('keeps visibility unconfirmed while a save is still in flight after share then take-back (#13989)', async () => {
+    const onSaveDraft = vi.fn();
+    const { container, root } = await renderWithRoot(
+      <MailComposer
+        initialDraft={SAMPLE_DRAFT}
+        shareable
+        saving
+        onSend={() => undefined}
+        onSaveDraft={onSaveDraft}
+      />,
+    );
+    const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
+
+    await act(async () => {
+      clickNode(container.querySelector(SHARE)!);
+    });
+    expect(badge()).toBe('Chưa lưu quyền xem');
+
+    await act(async () => {
+      clickNode(container.querySelector(SHARE)!);
+    });
+    expect(badge()).toBe('Chưa lưu quyền xem');
+
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={{ ...SAMPLE_DRAFT, confirmedVisibility: 'author_only' }}
+          shareable
+          saving={false}
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+        />,
+      );
+    });
+    expect(badge()).toBe('Nháp riêng tư');
   });
 
-  it('offers no take-back on a colleague draft and no control outside a shared mailbox', async () => {
+  it('keeps failed share and take-back visibility changes marked unsaved after a remount (#13989)', async () => {
+    const failedTakeBack: MailComposerDraft = { ...SAMPLE_DRAFT, draftId: 'draft-1', confirmedVisibility: 'shared' };
+    const takeBackContainer = await render(<MailComposer initialDraft={failedTakeBack} shareable onSend={() => undefined} />);
+    expect(takeBackContainer.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent).toBe(
+      'Chưa lưu quyền xem',
+    );
+    await harness!.teardownScopedDom();
+
+    const failedShare: MailComposerDraft = {
+      ...SAMPLE_DRAFT,
+      draftId: 'draft-2',
+      visibility: 'shared',
+      confirmedVisibility: 'author_only',
+    };
+    const shareContainer = await render(<MailComposer initialDraft={failedShare} shareable onSend={() => undefined} />);
+    expect(shareContainer.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent).toBe(
+      'Chưa lưu quyền xem',
+    );
+  });
+
+  it('offers no take-back on a colleague or null-author draft, wraps header on narrow screens, and hides control outside a shared mailbox', async () => {
     const shared: MailComposerDraft = {
       ...SAMPLE_DRAFT,
       visibility: 'shared',
@@ -683,6 +758,22 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
       <MailComposer initialDraft={shared} shareable currentUserId="user-b" onSend={() => undefined} />,
     );
     expect(colleague.querySelector(SHARE)).toBeNull();
+    const headerInner = colleague
+      .querySelector('[data-testid="mail-composer-visibility-badge"]')!
+      .parentElement!.parentElement!;
+    expect(headerInner.className.split(/\s+/)).toContain('flex-wrap');
+    await harness!.teardownScopedDom();
+
+    const unknownAuthor: MailComposerDraft = {
+      ...SAMPLE_DRAFT,
+      visibility: 'shared',
+      confirmedVisibility: 'shared',
+      authorUserId: null,
+    };
+    const nullCurrentUser = await render(
+      <MailComposer initialDraft={unknownAuthor} shareable currentUserId={null} onSend={() => undefined} />,
+    );
+    expect(nullCurrentUser.querySelector(SHARE)).toBeNull();
     await harness!.teardownScopedDom();
 
     const personal = await render(<MailComposer initialDraft={SAMPLE_DRAFT} onSend={() => undefined} />);

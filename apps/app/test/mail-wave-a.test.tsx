@@ -310,12 +310,21 @@ describe('Mail Wave A Undo Send controller & recovery helpers (#13801)', () => {
 
   it('merges newer server-saved draft metadata when restoring after Undo or failure', () => {
     const merged = mergeDraftWithSavedMetadata(
-      { ...EMPTY_DRAFT, subject: 'Draft v1', draftId: null, draftVersion: 1, draftContentHash: '' },
+      {
+        ...EMPTY_DRAFT,
+        subject: 'Draft v1',
+        draftId: null,
+        draftVersion: 1,
+        draftContentHash: '',
+        visibility: 'shared',
+        confirmedVisibility: 'author_only',
+      },
       {
         draftId: 'msg-saved-1',
         threadId: 'th-saved-1',
         draftVersion: 3,
         draftContentHash: 'hash-v3',
+        confirmedVisibility: 'shared',
         attachments: [
           { id: 'att-1', filename: 'a.pdf', contentType: 'application/pdf', sizeBytes: 1200 },
         ],
@@ -325,7 +334,48 @@ describe('Mail Wave A Undo Send controller & recovery helpers (#13801)', () => {
     expect(merged.threadId).toBe('th-saved-1');
     expect(merged.draftVersion).toBe(3);
     expect(merged.draftContentHash).toBe('hash-v3');
+    expect(merged.confirmedVisibility).toBe('shared');
     expect(merged.attachments.map((a) => a.id)).toEqual(['att-1']);
+
+    // An older saved snapshot must not regress confirmedVisibility.
+    const olderIgnored = mergeDraftWithSavedMetadata(
+      {
+        ...EMPTY_DRAFT,
+        draftId: 'msg-saved-1',
+        draftVersion: 4,
+        draftContentHash: 'hash-v4',
+        visibility: 'author_only',
+        confirmedVisibility: 'shared',
+      },
+      {
+        draftId: 'msg-saved-1',
+        threadId: 'th-saved-1',
+        draftVersion: 2,
+        draftContentHash: 'hash-v2',
+        confirmedVisibility: 'author_only',
+        attachments: [],
+      },
+    );
+    expect(olderIgnored.confirmedVisibility).toBe('shared');
+
+    const newerWithoutVisibility = mergeDraftWithSavedMetadata(
+      {
+        ...EMPTY_DRAFT,
+        draftId: 'msg-saved-1',
+        draftVersion: 1,
+        draftContentHash: 'hash-v1',
+        visibility: 'shared',
+        confirmedVisibility: 'shared',
+      },
+      {
+        draftId: 'msg-saved-1',
+        threadId: 'th-saved-1',
+        draftVersion: 2,
+        draftContentHash: 'hash-v2',
+        attachments: [],
+      },
+    );
+    expect(newerWithoutVisibility.confirmedVisibility).toBe('shared');
 
     const newerSession = pickNewerSavedDraft(
       { draftId: 'msg-1', threadId: 'th-1', draftVersion: 2, draftContentHash: 'h2', attachments: [] },
