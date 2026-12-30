@@ -97,7 +97,10 @@ describe('MailOAuthConnectButtons (#13976)', () => {
       'vi',
       false,
     );
-    const matches = html.match(/disabled=""/g) ?? [];
-    expect(matches).toHaveLength(2);
+    const buttons = html.match(/<button\b[^>]*>/g) ?? [];
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button).toMatch(/\sdisabled=""/);
+    }
   });
 });
