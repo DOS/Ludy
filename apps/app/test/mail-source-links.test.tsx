@@ -43,10 +43,10 @@ describe('findMailSourceRefs', () => {
     }
   });
 
-  it('lists each email once, at most three', () => {
+  it('lists each email once and keeps the last three, where Mail writes its own', () => {
     const threads = [1, 2, 3, 4].map((n) => `01900000-0000-7000-8000-00000000001${n}`);
     const text = [threads[0], ...threads].map((thread) => path('acme', thread)).join(' ');
-    expect(findMailSourceRefs(text, 'acme').map((ref) => ref.thread)).toEqual(threads.slice(0, 3));
+    expect(findMailSourceRefs(text, 'acme').map((ref) => ref.thread)).toEqual(threads.slice(-3));
   });
 
   it('ignores another organisation, another host and other paths', () => {

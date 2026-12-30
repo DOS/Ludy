@@ -89,6 +89,7 @@ import { toast } from '../../lib/toast.ts';
 import { ConfirmDialog } from '../confirm-dialog.tsx';
 import { DateInput } from '../date-input.tsx';
 import { meetingsInstalled } from '../linked-meetings.tsx';
+import { MailSourceLinks } from '../mail-source-links.tsx';
 import { RecordNotesPanel, notesInstalled } from '../notes-panel.tsx';
 import { ProjectTaskCustomFieldsSection } from '../project-custom-fields-dialog.tsx';
 import { ProjectDependencies, shouldConfirmBlockedStatusMove, splitTaskDependencies } from '../project-dependencies.tsx';
