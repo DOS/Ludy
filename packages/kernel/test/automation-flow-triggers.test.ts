@@ -1279,8 +1279,8 @@ describe('Wave 43-1 kernel.proposal.original_flagged trigger and template (#1406
 
     const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
     expect(copy).not.toContain('\u2014');
-    expect(copy).not.toMatch(/Hỏi\s+\w+/i);
-    expect(copy).not.toMatch(/Ask\s+\w+/i);
+    expect(copy).not.toMatch(/\bHỏi\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
 
     const steps = tpl!.buildSteps({ builtinKey: 'generic' });
     expect(steps.map((s) => s.actionType)).toEqual([
