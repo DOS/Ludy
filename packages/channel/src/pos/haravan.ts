@@ -2,6 +2,7 @@
 // Read-only Haravan Open API adapter (https://apis.haravan.com/com/orders.json).
 // Enforces pinned HTTPS host, redirect blocking, byte caps, lossless money, and explicit currency
 // checks. Never mutates inventory or orders; drops buyer PII at the edge (Refs #13903).
+import { money } from '@ludy/l10n-vn';
 import {
   assertAllowedPosApiUrl,
   assertOrderCurrencyMatches,
@@ -9,9 +10,6 @@ import {
   buildConnectorBaseConfig,
   buildPosSourceDocumentId,
   clampBoundedInt,
-  decimalAdd,
-  decimalSub,
-  decimalZero,
   DEFAULT_POS_MAX_PAGES,
   DEFAULT_POS_PAGE_SIZE,
   executePinnedGetJson,
@@ -288,21 +286,18 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
               : sumNestedLineAmounts(raw.shipping_lines, ['price'], 'shipping_lines.price', 'haravan');
           const taxDec = parseExactDecimal(raw.total_tax, 'total_tax', 'haravan');
           const hasLineItemsPrice = raw.total_line_items_price !== undefined && raw.total_line_items_price !== null;
-          if (hasLineItemsPrice && taxDec.value !== 0n) {
+          if (hasLineItemsPrice && !taxDec.isZero()) {
             nonZeroTaxWithLineItemsCount += 1;
           }
           const totalLineItemsDec = hasLineItemsPrice
             ? parseExactDecimal(raw.total_line_items_price, 'total_line_items_price', 'haravan')
-            : decimalAdd(
-                decimalSub(
-                  decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'haravan'), buyerShippingDec),
-                  taxDec,
-                ),
-                discountDec,
-              );
+            : parseExactDecimal(raw.total_price, 'total_price', 'haravan')
+                .minus(buyerShippingDec)
+                .minus(taxDec)
+                .plus(discountDec);
 
-          const returnsAndDiscountsDec = decimalAdd(discountDec, refundDec);
-          const netRevDec = decimalSub(totalLineItemsDec, returnsAndDiscountsDec);
+          const returnsAndDiscountsDec = discountDec.plus(refundDec);
+          const netRevDec = totalLineItemsDec.minus(returnsAndDiscountsDec);
 
           // In Haravan REST API, shipping_lines[].price is buyer-paid; only seller-borne shipping deducts from payout.
           const sellerShippingDec = parseExactDecimal(
@@ -321,7 +316,7 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
           const netPayoutDec =
             raw.net_payout !== undefined && raw.net_payout !== null
               ? parseExactDecimal(raw.net_payout, 'net_payout', 'haravan')
-              : decimalSub(decimalSub(netRevDec, platformFeeDec), sellerShippingDec);
+              : netRevDec.minus(platformFeeDec).minus(sellerShippingDec);
 
           const paymentMethod =
             typeof raw.gateway === 'string' && raw.gateway.trim() ? raw.gateway.trim() : undefined;
@@ -337,23 +332,23 @@ export function createHaravanConnector(options: PosApiConnectorOptions = {}): Po
           const hasOutstanding = raw.total_outstanding !== undefined && raw.total_outstanding !== null;
           const buyerGrossTotalDec =
             raw.total_price !== undefined && raw.total_price !== null
-              ? decimalSub(parseExactDecimal(raw.total_price, 'total_price', 'haravan'), refundDec)
-              : decimalAdd(decimalAdd(netRevDec, buyerShippingDec), taxDec);
+              ? parseExactDecimal(raw.total_price, 'total_price', 'haravan').minus(refundDec)
+              : netRevDec.plus(buyerShippingDec).plus(taxDec);
           if (!hasExplicitCod && !hasOutstanding && isPartiallyPaid && paymentMethod && isCodPaymentLabel(paymentMethod)) {
             partiallyPaidWithoutOutstandingCount += 1;
           }
           const outstandingDec = hasOutstanding
             ? parseExactDecimal(raw.total_outstanding, 'total_outstanding', 'haravan')
             : isPaid || isPartiallyPaid
-              ? decimalZero()
+              ? money(0)
               : buyerGrossTotalDec;
           const codDec = hasExplicitCod
             ? parseExactDecimal(raw.cod_amount, 'cod_amount', 'haravan')
             : paymentMethod && isCodPaymentLabel(paymentMethod)
-              ? outstandingDec.value > 0n
+              ? outstandingDec.greaterThan(0)
                 ? outstandingDec
-                : decimalZero()
-              : decimalZero();
+                : money(0)
+              : money(0);
 
           const invoiceNumber =
             typeof raw.einvoice_number === 'string' && raw.einvoice_number.trim()

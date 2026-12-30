@@ -7,6 +7,7 @@ import {
   assertReadOnlyPosMethod,
   createPosApiConnector,
   expandNumericLexeme,
+  finalizePosSyncResult,
   formatExactDecimal2,
   isCodPaymentLabel,
   normalizePosDateToUtc7,
@@ -526,5 +527,82 @@ describe('POS connectors runtime guardrails', () => {
     const parsed = parsePosResponseJson(raw) as Record<string, unknown>;
     expect(parsed.priceCodPayment).toBe('9007199254740993.25');
     expect(parsed.total_outstanding).toBe('9007199254740995.50');
+  });
+
+  it('preserves decimal.js parity across scientific notation, negative refunds, scale alignment, and huge integers', () => {
+    // Scientific notation within bounded exponent range
+    expect(formatExactDecimal2(parseExactDecimal('1.5e6', 'total', 'kiotviet'))).toBe('1500000.00');
+    expect(formatExactDecimal2(parseExactDecimal('1.23e-4', 'discount', 'sapo'))).toBe('0.00');
+    expect(formatExactDecimal2(parseExactDecimal('1.255e1', 'price', 'haravan'))).toBe('12.55');
+    expect(formatExactDecimal2(parseExactDecimal('-2.5e3', 'refund_amount', 'sapo'))).toBe('-2500.00');
+
+    // Scale alignment and HALF_UP rounding (avoiding IEEE-754 float drift)
+    const sumAligned = parseExactDecimal('0.1', 'a', 'kiotviet')
+      .plus(parseExactDecimal('0.2', 'b', 'kiotviet'));
+    expect(formatExactDecimal2(sumAligned)).toBe('0.30');
+
+    const mixedScale = parseExactDecimal('1000.1234', 'a', 'sapo')
+      .plus(parseExactDecimal('2000.5', 'b', 'sapo'))
+      .minus(parseExactDecimal('500.0034', 'c', 'sapo'));
+    expect(formatExactDecimal2(mixedScale)).toBe('2500.62');
+
+    // HALF_UP tie-breaking for positive and negative values, and canonical positive zero
+    expect(formatExactDecimal2(parseExactDecimal('0.005', 'a', 'kiotviet'))).toBe('0.01');
+    expect(formatExactDecimal2(parseExactDecimal('0.015', 'a', 'kiotviet'))).toBe('0.02');
+    expect(formatExactDecimal2(parseExactDecimal('-0.005', 'a', 'kiotviet'))).toBe('-0.01');
+    expect(formatExactDecimal2(parseExactDecimal('-100.555', 'a', 'sapo'))).toBe('-100.56');
+    expect(formatExactDecimal2(parseExactDecimal('-0.001', 'a', 'haravan'))).toBe('0.00');
+    expect(formatExactDecimal2(parseExactDecimal('-0.004', 'a', 'haravan'))).toBe('0.00');
+    expect(formatExactDecimal2(parseExactDecimal('-0', 'a', 'kiotviet'))).toBe('0.00');
+
+    // Huge integers beyond Number.MAX_SAFE_INTEGER and extreme scale delta
+    const hugeSum = parseExactDecimal('9007199254740993', 'a', 'kiotviet')
+      .plus(parseExactDecimal('9007199254740995', 'b', 'kiotviet'));
+    expect(formatExactDecimal2(hugeSum)).toBe('18014398509481988.00');
+    const wideScale = parseExactDecimal('1e18', 'a', 'kiotviet')
+      .plus(parseExactDecimal('1e-18', 'b', 'kiotviet'));
+    expect(wideScale.toFixed()).toBe('1000000000000000000.000000000000000001');
+    expect(formatExactDecimal2(wideScale)).toBe('1000000000000000000.00');
+
+    // Negative zero and invalid inputs
+    const invalidInputs: unknown[] = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, '10 000', 'abc', '9.9e25', {}];
+    for (const bad of invalidInputs) {
+      expect(() => parseExactDecimal(bad, 'amount', 'kiotviet'), String(bad)).toThrow(PosConnectorError);
+    }
+
+    // finalizePosSyncResult clamps strictly negative fees/discounts without false warning on -0.00
+    const res = finalizePosSyncResult({
+      scope: { orgId: 'org-1', periodYm: '2026-12' },
+      platform: 'sapo',
+      pagesFetched: 1,
+      truncated: false,
+      skippedOrderCount: 0,
+      orders: [
+        {
+          orderId: 'SO-REFUND',
+          orderDate: '2026-12-05',
+          status: 'refunded',
+          grossRevenue: '100000.00',
+          returnsAndDiscounts: '-5000.00',
+          netRevenue: '-50000.25',
+          platformFees: '-0.00',
+          shippingFees: '-1500.50',
+          netPayout: '-51500.75',
+          codAmount: '0.00',
+        },
+      ],
+      currencyCode: 'VND',
+      sourceDocumentId: 'doc-1',
+      syncedAt: '2026-12-06T00:00:00.000Z',
+      warnings: [],
+    });
+    expect(res.returnsAndDiscounts).toBe('0.00');
+    expect(res.platformFees).toBe('0.00');
+    expect(res.shippingFees).toBe('0.00');
+    expect(res.netRevenue).toBe('-50000.25');
+    expect(res.netPayout).toBe('-51500.75');
+    expect(res.warnings.some((w) => w.includes('returnsAndDiscounts'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('shippingFees'))).toBe(true);
+    expect(res.warnings.some((w) => w.includes('platformFees'))).toBe(false);
   });
 });
