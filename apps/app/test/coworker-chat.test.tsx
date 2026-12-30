@@ -2385,7 +2385,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     const encoder = new TextEncoder();
     const streamingLabel = viMessages.coworkerChat.streamingLabel.replace('{name}', COWORKER_ROSTER.gm);
     const countOccurrences = (text: string, needle: string): number => text.split(needle).length - 1;
-    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
 
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -2452,7 +2452,12 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
       );
     });
 
-    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-input')), 'composer ready');
+    await waitUntil(
+      () =>
+        Boolean(findByTestId(container, 'coworker-chat-input')) &&
+        Boolean(findByTestId(container, 'coworker-chat-empty')),
+      'composer ready and initial history hydrated',
+    );
     await act(async () => {
       typeInput(findByTestId(container, 'coworker-chat-input')!, 'Kiem tra trang thai streaming');
     });
@@ -2461,7 +2466,11 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     });
 
     // 1. Streaming with empty text: rendered once in body with role="status" and pulse indicator.
-    await waitUntil(() => Boolean(findByTestId(container, 'coworker-chat-interrupt')), 'stream running');
+    await waitUntil(
+      () => Boolean(findByTestId(container, 'coworker-chat-interrupt')) && streamController !== undefined,
+      'stream running',
+    );
+    const controller = streamController!;
     const emptyBubble = findByTestId(container, 'coworker-chat-streaming')!;
     expect(countOccurrences(textContentOf(emptyBubble), streamingLabel)).toBe(1);
     const statusEl = findAll(emptyBubble, (n) => n.attrs.get('role') === 'status')[0];
@@ -2474,7 +2483,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
 
     // 2. Streaming with tool trace + empty text: still rendered once in body with role="status".
     await act(async () => {
-      streamController.enqueue(
+      controller.enqueue(
         encoder.encode(
           'event: agent.tool_call\ndata: {"type":"agent.tool_call","sessionId":"sess-label","runId":"run-label-1","toolCallId":"tc-1","tool":"tasks.list"}\n\n',
         ),
@@ -2490,7 +2499,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
 
     // 3. Streaming with partial text: moves to header span, still rendered once without body role="status".
     await act(async () => {
-      streamController.enqueue(
+      controller.enqueue(
         encoder.encode(
           'event: agent.message_delta\ndata: {"type":"agent.message_delta","sessionId":"sess-label","runId":"run-label-1","messageId":"m-label","delta":"Dang phan tich..."}\n\n',
         ),
@@ -2506,10 +2515,10 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
 
     // 4. Streaming ends: streamingLabel count is 0.
     await act(async () => {
-      streamController.enqueue(
+      controller.enqueue(
         encoder.encode('event: session.status_idle\ndata: {"type":"session.status_idle","sessionId":"sess-label","runId":"run-label-1"}\n\n'),
       );
-      streamController.close();
+      controller.close();
     });
     await waitUntil(
       () => !findByTestId(container, 'coworker-chat-streaming') && !findByTestId(container, 'coworker-chat-interrupt'),
