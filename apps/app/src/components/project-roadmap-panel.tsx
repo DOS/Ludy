@@ -38,7 +38,8 @@ import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { toast } from '../lib/toast.ts';
-import { publicPortalUrl } from '../lib/public-portal-url.ts';
+import { serverOrigin } from '../lib/api-base.ts';
+import { publicPortalUrl, resolvePublicSubdomainBase } from '../lib/public-portal-url.ts';
 
 function refreshRoadmapQueries() {
   void queryClient.invalidateQueries({ queryKey: orpc.projects.roadmap.boards.key() });
@@ -151,14 +152,20 @@ export function publicBoardEmbedSnippet(
   title = 'Public Roadmap',
   options?: { origin?: string; subdomainBase?: string | null },
 ): string {
-  const origin = options?.origin ?? (typeof window === 'undefined' ? '' : window.location.origin);
+  // Align with helpCenterEmbedSnippet (#13425): on split deployments without VITE_PUBLIC_SUBDOMAIN_*,
+  // point the iframe at the kernel (serverOrigin) so Vercel's X-Frame-Options: DENY does not block embedding.
+  const origin = options?.origin ?? (typeof window === 'undefined' ? '' : serverOrigin());
+  const subdomainBase =
+    options?.subdomainBase !== undefined
+      ? options.subdomainBase
+      : resolvePublicSubdomainBase(options?.origin);
   const encodedBoard = encodeURIComponent(boardSlug);
   const url = publicPortalUrl({
     origin,
     orgSlug,
     portalPath: `/roadmap/${encodedBoard}?embed=1`,
     fallbackPath: `/-/roadmap/${encodeURIComponent(orgSlug)}/${encodedBoard}?embed=1`,
-    subdomainBase: options?.subdomainBase,
+    subdomainBase,
   });
   const safeTitle = title.replace(/["&<>]/g, '');
   return `<iframe src="${url}" title="${safeTitle || 'Public Roadmap'}" width="100%" height="680" loading="lazy" style="border:0;border-radius:12px"></iframe>`;

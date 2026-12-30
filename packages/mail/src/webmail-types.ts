@@ -106,6 +106,8 @@ export interface WebmailFlagUpdate {
   isFlagged?: boolean;
   labels?: string[];
   providerFolderIds?: string[];
+  /** Gmail: the labels taken off this message. Its other emails keep the conversation in every label not named here. */
+  removedProviderFolderIds?: string[];
 }
 
 export interface WebmailFolderSyncState {

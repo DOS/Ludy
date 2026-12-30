@@ -115,6 +115,8 @@ export interface MailThreadReaderProps {
   onSendEmail?: ((payload: MailComposerSendPayload) => void) | undefined;
   onSaveDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onDraftChange?: ((draft: MailComposerDraft) => void) | undefined;
+  shareable?: boolean | undefined;
+  currentUserId?: string | null | undefined;
   onReloadDraft?: (() => void) | undefined;
   onOverwriteDraft?: ((draft: MailComposerDraft) => void) | undefined;
   onAttachFiles?: (() => void) | undefined;
@@ -181,6 +183,8 @@ export function MailThreadReader({
   onSendEmail,
   onSaveDraft,
   onDraftChange,
+  shareable,
+  currentUserId,
   onReloadDraft,
   onOverwriteDraft,
   onAttachFiles,
@@ -514,8 +518,8 @@ export function MailThreadReader({
               </Badge>
             )}
             {thread.labels.map((label) => (
-              <Badge key={label} variant="outline">
-                {label}
+              <Badge key={label} variant="outline" className="max-w-full">
+                <span className="truncate">{label}</span>
               </Badge>
             ))}
           </div>
@@ -846,7 +850,7 @@ export function MailThreadReader({
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="proposal">Bản nháp gợi ý AI</Badge>
               <span className="text-xs text-foreground">
-                Có sẵn bản nháp trả lời riêng tư để bạn xem, chỉnh sửa và tự bấm Gửi email.
+                Có sẵn bản nháp trả lời{thread.aiReplyDraft.visibility === 'author_only' ? ' riêng tư' : ''} để bạn xem, chỉnh sửa và tự bấm Gửi email.
               </span>
             </div>
             {onOpenAiDraft && (
@@ -1024,6 +1028,8 @@ export function MailThreadReader({
               sending={composerSending}
               saving={composerSaving}
               readOnly={!canSend}
+              shareable={shareable}
+              currentUserId={currentUserId}
               attachmentSlot={attachmentSlot}
               labels={composerLabels}
               onSend={onSendEmail}

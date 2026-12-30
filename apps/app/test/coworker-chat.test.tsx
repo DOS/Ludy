@@ -1445,6 +1445,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     expect(findByTestId(container, 'coworker-chat-new-thread')).toBeUndefined();
     expect(findByTestId(container, 'coworker-chat-disclaimer')).toBeUndefined();
     const embeddedMessages = findByTestId(container, 'coworker-chat-messages')!;
+    expect(embeddedMessages.className.split(/\s+/)).toContain('relative');
     expect(embeddedMessages.className).not.toContain('rounded-xl');
     expect(embeddedMessages.className).not.toContain('border-border');
     expect(embeddedMessages.className).not.toContain('max-h-80');
@@ -2218,6 +2219,7 @@ describe('CoworkerChatPanel & VyDrawer mounted DOM behavior (#5683)', () => {
     // Internal <ludy_org_live_data> framing must NEVER appear in displayed user messages.
     const userMsg = findByTestId(container, 'coworker-message-user');
     expect(userMsg).toBeDefined();
+    expect(userMsg!.className.split(/\s+/)).toContain('relative');
     expect(textContentOf(userMsg!)).toContain('Dự báo dòng tiền 30 ngày tới');
     expect(textContentOf(userMsg!)).not.toContain('ludy_org_live_data');
     expect(textContentOf(userMsg!)).not.toContain('LUDY_FIRST_PARTY_ORG_CONTEXT_V1');

@@ -1853,6 +1853,22 @@ export function SignCeremonyPage() {
               ? 'completed'
               : submitRes.envelopeStatus || 'in_progress';
           const directMeta = consumeDirectHandoffReceiptMeta();
+          const serverHasCountersigner =
+            submitRes.hasCountersigner !== undefined
+              ? submitRes.hasCountersigner
+              : viewState.hasCountersigner;
+          const resolvedHasCountersigner =
+            nextEnvelopeStatus !== 'completed' &&
+            (serverHasCountersigner !== undefined
+              ? serverHasCountersigner
+              : Boolean(directMeta?.hasCountersigner));
+          const resolvedCountersignerRoleLabel = resolvedHasCountersigner
+            ? submitRes.hasCountersigner !== undefined
+              ? (submitRes.countersignerRoleLabel ?? null)
+              : viewState.hasCountersigner !== undefined
+                ? (viewState.countersignerRoleLabel ?? null)
+                : (directMeta?.countersignerRoleLabel ?? null)
+            : null;
           setViewState({
             state: 'already_completed',
             ...(viewState.orgName ? { orgName: viewState.orgName } : {}),
@@ -1864,10 +1880,10 @@ export function SignCeremonyPage() {
             ...(viewState.roleLabel ? { roleLabel: viewState.roleLabel } : {}),
             signedAt: submitRes.signedAt,
             ...(nextEnvelopeStatus === 'completed' ? { completedAt: submitRes.signedAt } : {}),
-            ...(nextEnvelopeStatus !== 'completed' && directMeta?.hasCountersigner
+            ...(resolvedHasCountersigner
               ? {
                   hasCountersigner: true,
-                  countersignerRoleLabel: directMeta.countersignerRoleLabel,
+                  countersignerRoleLabel: resolvedCountersignerRoleLabel,
                 }
               : {}),
             ...(wasInPerson ? { inPerson: true } : {}),

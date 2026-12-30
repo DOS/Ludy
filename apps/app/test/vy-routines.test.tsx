@@ -523,6 +523,22 @@ describe('Vy Routines helpers (#13543)', () => {
     expect(isRoutineStarterActive(hrStarter!, [unrelatedCustom])).toBe(false);
     expect(isRoutineStarterActive(hrStarter!, [hrCustomArchived])).toBe(false);
     expect(isRoutineStarterActive(hrStarter!, [unrelatedCustom, hrCustomActive])).toBe(true);
+
+    const signStarter = VY_ROUTINE_STARTERS.find((s) => s.starterKind === 'weekly_sign_ops_pulse');
+    expect(signStarter).toBeDefined();
+    expect(isPrivateHrPulseStarter(signStarter!)).toBe(false);
+    expect(resolveStarterPersistedKind(signStarter!)).toBe('custom');
+    expect(signStarter!.coworkerPlan).toEqual([
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+    ]);
+    const signCustomActive = makeRoutine({
+      id: 'r-custom-sign',
+      starterKind: 'custom',
+      status: 'active',
+      coworkerPlan: [{ stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' }],
+    });
+    expect(isRoutineStarterActive(signStarter!, [unrelatedCustom, hrCustomActive])).toBe(false);
+    expect(isRoutineStarterActive(signStarter!, [signCustomActive])).toBe(true);
   });
 });
 
@@ -720,6 +736,22 @@ describe('Vy Routines Slice 3 UI (#13543)', () => {
       }),
     );
     expect(ownerContainer.querySelector('[data-testid="vy-starter-admin-only-weekly_hr_operations_pulse"]')).toBeNull();
+
+    // Zero-setup eSign ops pulse starter persists as 'custom' (0 migrations) with Vy ('gm') only.
+    mockState.createHandler.mockClear();
+    await act(async () => {
+      clickNode(ownerContainer.querySelector('[data-testid="vy-starter-activate-weekly_sign_ops_pulse"]')!);
+    });
+    await flush();
+    expect(mockState.createHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
+        starterKind: 'custom',
+        timezone: 'Asia/Ho_Chi_Minh',
+        coworkerPlan: [
+          { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
+        ],
+      }),
+    );
 
     await domHarness.teardownScopedDom();
 

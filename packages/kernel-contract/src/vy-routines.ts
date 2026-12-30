@@ -166,6 +166,7 @@ export const VY_ROUTINE_STARTER_TEMPLATE_KEYS = [
   'weekly_content_campaign_pace',
   'weekly_teamwork_blockers',
   'weekly_hr_operations_pulse',
+  'weekly_sign_ops_pulse',
 ] as const;
 export type VyRoutineStarterTemplateKey = (typeof VY_ROUTINE_STARTER_TEMPLATE_KEYS)[number];
 
@@ -258,6 +259,20 @@ export const VY_ROUTINE_STARTERS: readonly VyRoutineStarterDefinition[] = Object
     scheduleCron: '0 8 * * 1',
     coworkerPlan: [
       { stepKey: 'vy_hr_pulse', coworkerKey: 'gm', domainRead: 'hr_operations_pulse', actionKind: 'none' },
+    ],
+  },
+  {
+    starterKind: 'weekly_sign_ops_pulse',
+    persistedStarterKind: 'custom',
+    name: 'Nhịp vận hành ký kết hàng tuần',
+    description:
+      'Vy tổng hợp số hợp đồng sắp đến hạn gia hạn (30 ngày tới), hồ sơ sau niêm phong chờ xử lý, đợt thanh toán quá hạn và hồ sơ đã xem chưa ký quá 48 giờ (chỉ số đếm tổng hợp không mật, loại trừ hợp đồng nhân sự và biên bản họp).',
+    instruction:
+      'Tổng hợp số hợp đồng sắp đến hạn gia hạn trong 30 ngày, hồ sơ sau niêm phong đang chờ xử lý, đợt thanh toán quá hạn và hồ sơ đã xem chưa ký quá 48 giờ. Chỉ trả về số đếm tổng hợp không mật, loại trừ hợp đồng nhân sự và biên bản họp.',
+    scheduleKind: 'weekly',
+    scheduleCron: '0 8 * * 1',
+    coworkerPlan: [
+      { stepKey: 'vy_sign_ops', coworkerKey: 'gm', domainRead: 'sign_ops_pulse', actionKind: 'none' },
     ],
   },
 ]);

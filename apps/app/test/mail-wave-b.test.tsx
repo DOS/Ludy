@@ -49,6 +49,7 @@ import {
   insertMailSearchToken,
   parseMailSearchQuery,
   removeMailSearchToken,
+  resolveMailSearchScope,
   threadMatchesFromTerms,
   threadMatchesParsedSearch,
 } from '../src/components/mail/mail-search-filters.ts';
@@ -491,6 +492,72 @@ describe('Mail Wave B mounted DOM behavior (#13864)', () => {
       clickNode(removeAttachment!);
     });
     expect(onSearchChange).toHaveBeenCalledWith('hoa don from:lan');
+  });
+
+  it('searches the whole mailbox by default, and starts in the folder in Spam and Trash (#13965)', () => {
+    const scope = (query: string, folderKind: 'inbox' | 'spam' | 'trash' | undefined, chosen: 'mailbox' | 'folder' | null = null) =>
+      resolveMailSearchScope({ parsed: parseMailSearchQuery(query), chosen, folderKind });
+    expect(scope('bao gia', 'inbox')).toBe('mailbox');
+    expect(scope('is:unread', 'inbox')).toBe('mailbox');
+    expect(scope('from:lan', undefined)).toBe('mailbox');
+    expect(scope('bao gia', 'spam')).toBe('folder');
+    expect(scope('bao gia', 'trash')).toBe('folder');
+    expect(scope('bao gia', 'inbox', 'folder')).toBe('folder');
+    expect(scope('bao gia', 'trash', 'mailbox')).toBe('mailbox');
+    // Nothing is searched yet, whatever was chosen before.
+    for (const query of ['', '   ', 'from:']) expect(scope(query, 'inbox', 'folder')).toBeNull();
+  });
+
+  it('says where a search looks, switches it, and shows the folder of each result (#13965)', async () => {
+    const onSearchScopeChange = vi.fn();
+    const { container, root } = createContainer();
+    const thread = { ...SUMMARY_THREADS[0]!, folderIds: ['f-archive', 'f-gone'], labels: ['Lưu trữ', 'Gấp'] };
+    const chips = (name: string) => (container.textContent ?? '').split(name).length - 1;
+    const show = (searchScope: 'mailbox' | 'folder' | null, threads: MailThreadSummaryView[]) =>
+      act(async () => {
+        root.render(
+          <MailThreadList
+            folderTitle="Hộp thư đến"
+            threads={threads}
+            selectedThreadId={null}
+            searchQuery={searchScope ? 'hoa don' : ''}
+            quickFilter="all"
+            searchScope={searchScope}
+            onSearchScopeChange={onSearchScopeChange}
+            folderNames={{ 'f-archive': 'Lưu trữ', 'f-inbox': 'Hộp thư đến' }}
+            onSearchChange={vi.fn()}
+            onQuickFilterChange={vi.fn()}
+            onSelectThread={vi.fn()}
+          />,
+        );
+      });
+    const pressed = (scope: string) =>
+      container.querySelector(`[data-testid="mail-search-scope-${scope}"]`)!.getAttribute('aria-pressed');
+    const badge = (folderId: string) =>
+      container.querySelector(`[data-testid="mail-thread-folder-${thread.id}-${folderId}"]`);
+
+    await show(null, [thread]);
+    expect(container.querySelector('[data-testid="mail-search-scope"]')).toBeNull();
+    expect(badge('f-archive')).toBeNull();
+
+    await show('mailbox', [thread]);
+    expect(container.querySelector('h1')!.textContent).toBe('Kết quả tìm kiếm');
+    expect(pressed('mailbox')).toBe('true');
+    expect(pressed('folder')).toBe('false');
+    expect(badge('f-archive')!.textContent).toBe('Lưu trữ');
+    // A label that is one of the folders shown is not repeated (#13992).
+    expect(chips('Lưu trữ')).toBe(1);
+    expect(chips('Gấp')).toBe(1);
+    expect(badge('f-gone')).toBeNull();
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="mail-search-scope-folder"]')!);
+    });
+    expect(onSearchScopeChange).toHaveBeenCalledWith('folder');
+
+    // An empty result of one folder points to the whole mailbox.
+    await show('folder', []);
+    expect(container.querySelector('h1')!.textContent).toBe('Hộp thư đến');
+    expect(container.querySelector('[data-testid="mail-thread-list-empty"]')!.textContent).toContain('Cả hộp thư');
   });
 
   it('shows Expand/Collapse all only on multi-message threads and notifies onMessageExpand', async () => {

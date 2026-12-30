@@ -632,6 +632,89 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(await rows('message', queued.message.id)).toBe(1);
   });
 
+  it('keeps a sent email in its conversation when its copy is synced from the Sent folder (#13942)', async () => {
+    const owner = await newUser('owner-sent-copy');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Sent Copy Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const draft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      { mailboxId: box.id, toAddresses: [{ email: 'khach@other.test' }], subject: 'Báo giá', bodyText: 'Chào anh' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute(
+      'mail.message.send',
+      { messageId: draft.message.id, expectedDraftVersion: draft.draftVersion, expectedContentHash: draft.draftContentHash },
+      { actor: asUser(owner.id), orgId },
+    );
+    const system = { actor: { type: 'system' as const, component: 'mail.send' }, orgId };
+    const plan = await worker.execute<{ rfcMessageId: string | null }>('mail.message.begin_send', { messageId: draft.message.id }, system);
+
+    // The copy arrives with a conversation id Ludy does not know and with References to an email of another
+    // conversation, before the outcome is recorded.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20 }],
+        messages: [
+          {
+            providerMessageId: 'imap:Sent:9:2',
+            providerThreadId: 'imap-msg:older@example.com',
+            providerFolderIds: ['Sent'],
+            providerUid: 2,
+            rfcMessageId: '<older@example.com>',
+            direction: 'outbound',
+            fromAddress: 'toi@example.com',
+            fromName: null,
+            toAddresses: [{ email: 'khach@other.test', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            subject: 'Thư cũ',
+            bodyText: 'Chào anh',
+            isRead: true,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 10, 1, 8)).toISOString(),
+            attachments: [],
+          },
+          {
+            providerMessageId: 'imap:Sent:9:3',
+            providerThreadId: 'imap-msg:unknown@example.com',
+            providerFolderIds: ['Sent'],
+            providerUid: 3,
+            rfcMessageId: plan.rfcMessageId,
+            referencesIds: ['<older@example.com>'],
+            direction: 'outbound',
+            fromAddress: 'toi@example.com',
+            fromName: null,
+            toAddresses: [{ email: 'khach@other.test', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            subject: 'Báo giá',
+            bodyText: 'Chào anh',
+            isRead: true,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    const stored = await withAdmin((c) =>
+      c.query<{ id: string; thread_id: string; status: string }>(
+        'SELECT id, thread_id, status FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = $3',
+        [orgId, box.id, plan.rfcMessageId],
+      ),
+    );
+    expect(stored.rows).toEqual([{ id: draft.message.id, thread_id: draft.threadId, status: 'sent' }]);
+  });
+
   it('finds email without accents, by word start, domain and recipient, and never what the caller cannot read (#13745)', async () => {
     const owner = await newUser('owner-search');
     const peer = await newUser('peer-search');
@@ -730,6 +813,19 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       expect(mine.items.map((item) => item.id)).toEqual([draft.threadId]);
       expect(await find(search, peer.id)).toEqual([]);
     }
+
+    // Once shared, a colleague can edit the draft, but only its author may take it back (#13987).
+    const save = (userId: string, draftVisibility: 'shared' | 'author_only') =>
+      api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        { mailboxId: shared.id, messageId: draft.message.id, subject: 'Giảm giá đặc biệt', bodyText: 'Nháp', draftVisibility },
+        { actor: asUser(userId), orgId },
+      );
+    await save(owner.id, 'shared');
+    await expect(save(peer.id, 'author_only')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect((await save(peer.id, 'shared')).draftVisibility).toBe('shared');
+    expect((await save(owner.id, 'author_only')).draftVisibility).toBe('author_only');
+
     const privateBox = await api.execute<MailMailboxView>(
       'mail.mailbox.connect',
       { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
@@ -781,6 +877,206 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       await c.query('COMMIT');
     });
     expect(await find('bao gia')).toEqual(['quote']);
+  });
+
+  it('searches every folder but Spam and Trash, and never shows a private draft placement (#13965)', async () => {
+    const owner = await newUser('owner-allmail');
+    const peer = await newUser('peer-allmail');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'All Mail Org');
+    await addMember(orgId, owner.id, peer, 'member');
+    const shared = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute('mail.mailbox.member_set', { mailboxId: shared.id, userId: peer.id, role: 'sender' }, { actor: asUser(owner.id), orgId });
+
+    const kinds = ['inbox', 'sent', 'archive', 'custom', 'spam', 'trash'] as const;
+    const mail = (key: string, threadKey: string, folder: string) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: [folder],
+      direction: 'inbound',
+      fromAddress: 'an@minhphat.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Báo giá',
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: shared.id,
+        folders: kinds.map((kind, i) => ({ providerFolderId: `X-${kind}`, name: `X ${kind}`, kind, sortOrder: 200 + i })),
+        messages: [
+          ...kinds.map((kind) => mail(kind, kind, `X-${kind}`)),
+          // One email of this conversation was deleted; the other is still in the inbox.
+          mail('half-1', 'half', 'X-inbox'),
+          mail('half-2', 'half', 'X-trash'),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+
+    const list = (userId: string, input: Record<string, unknown>) =>
+      api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, ...input }, { actor: asUser(userId), orgId });
+    const keys = (result: MailThreadListResult) => result.items.map((item) => item.providerThreadId).sort();
+    const folderKinds = async (item: MailThreadListResult['items'][number] | undefined) =>
+      withAdmin(async (c) => {
+        const r = await c.query<{ kind: string }>(
+          'SELECT kind FROM ludy_mail.folder WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY kind',
+          [orgId, item?.folderIds ?? []],
+        );
+        return r.rows.map((row) => row.kind);
+      });
+
+    const found = await list(owner.id, { folder: 'all_mail', search: 'bao gia' });
+    expect(keys(found)).toEqual(['archive', 'custom', 'half', 'inbox', 'sent']);
+    expect(await folderKinds(found.items.find((item) => item.providerThreadId === 'archive'))).toEqual(['archive']);
+    expect(await folderKinds(found.items.find((item) => item.providerThreadId === 'half'))).toEqual(['inbox', 'trash']);
+    expect(keys(await list(owner.id, { folder: 'all_mail', sender: 'minhphat' }))).toEqual(['archive', 'custom', 'half', 'inbox', 'sent']);
+
+    // Pages follow each other without a gap or a repeat.
+    const first = await list(owner.id, { folder: 'all_mail', search: 'bao gia', limit: 3 });
+    const second = await list(owner.id, { folder: 'all_mail', search: 'bao gia', limit: 3, cursor: first.nextCursor! });
+    expect([...keys(first), ...keys(second)].sort()).toEqual(['archive', 'custom', 'half', 'inbox', 'sent']);
+
+    // A list of one folder keeps its shape.
+    const inbox = await list(owner.id, { folder: 'inbox', search: 'bao gia' });
+    expect(keys(inbox)).toEqual(['half', 'inbox']);
+    expect(inbox.items.every((item) => item.folderIds === undefined)).toBe(true);
+
+    // A conversation we answered stays in Sent when it is moved to Trash or Spam: it still leaves the results.
+    const sent = found.items.find((item) => item.providerThreadId === 'sent')!;
+    for (const targetFolderKind of ['trash', 'spam']) {
+      await api.execute('mail.thread.move', { threadId: sent.id, targetFolderKind }, { actor: asUser(owner.id), orgId });
+      expect(keys(await list(owner.id, { folder: 'all_mail', search: 'bao gia' }))).toEqual(['archive', 'custom', 'half', 'inbox']);
+      expect(keys(await list(owner.id, { folder: 'sent', search: 'bao gia' }))).toEqual(['sent']);
+    }
+
+    // The owner's private reply puts the archived conversation in Drafts too: only the owner is shown that.
+    const archived = found.items.find((item) => item.providerThreadId === 'archive')!;
+    await api.execute(
+      'mail.draft.save',
+      { mailboxId: shared.id, threadId: archived.id, toAddresses: [{ email: 'an@minhphat.test' }], subject: 'Re: Báo giá', bodyText: 'Nháp riêng' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const seenBy = async (userId: string) =>
+      folderKinds((await list(userId, { folder: 'all_mail', search: 'bao gia' })).items.find((item) => item.id === archived.id));
+    expect(await seenBy(owner.id)).toEqual(['archive', 'drafts']);
+    expect(await seenBy(peer.id)).toEqual(['archive']);
+    expect((await list(peer.id, { folder: 'all_mail', search: 'nhap rieng' })).items).toEqual([]);
+  });
+
+  it('names the Gmail labels of a thread and never shows their ids (#13992)', async () => {
+    const owner = await newUser('owner-labels');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Gmail Labels Org');
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const setProvider = (provider: string) =>
+      withAdmin((c) => c.query('UPDATE ludy_mail.mailbox_account SET provider = $3 WHERE org_id = $1 AND id = $2', [orgId, mailbox.id, provider]));
+    await setProvider('gmail');
+
+    const mail = (key: string, threadKey: string, labels: string[]) => ({
+      providerMessageId: key,
+      providerThreadId: threadKey,
+      providerFolderIds: labels,
+      direction: 'inbound',
+      fromAddress: 'an@minhphat.test',
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Hỏi giá',
+      bodyText: '',
+      isRead: true,
+      isFlagged: false,
+      labels,
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+    });
+    const sync = (customerLabel: string, messages: ReturnType<typeof mail>[], flagUpdates: Record<string, unknown>[] = []) =>
+      worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: mailbox.id,
+          folders: [
+            { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+            { providerFolderId: 'TRASH', name: 'Trash', kind: 'trash', sortOrder: 60 },
+            { providerFolderId: 'Label_1', name: customerLabel, kind: 'custom', sortOrder: 100 },
+            { providerFolderId: 'Label_2', name: 'Gấp', kind: 'custom', sortOrder: 101 },
+          ],
+          messages,
+          flagUpdates,
+        },
+        { actor: { type: 'system', component: 'mail.sync' }, orgId },
+      );
+    // Label_9 is not in Gmail's label list, so its name is unknown.
+    await sync('Khách hàng', [
+      mail('a-1', 'labelled', ['INBOX', 'Label_2', 'Label_1', 'Label_9']),
+      mail('b-1', 'plain', ['INBOX']),
+    ]);
+
+    const actor = { actor: asUser(owner.id), orgId };
+    const list = async (input: Record<string, unknown> = {}) => {
+      const result = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id, ...input }, actor);
+      return new Map(result.items.map((item) => [item.providerThreadId, item]));
+    };
+    const first = await list();
+    expect(first.get('labelled')!.labels).toEqual(['Khách hàng', 'Gấp']);
+    expect(first.get('plain')!.labels).toEqual([]);
+    const threadId = first.get('labelled')!.id;
+    const labelsOf = async () =>
+      (await api.query<MailThreadDetailView>('mail.thread.get', { threadId }, actor)).thread.labels;
+    expect(await labelsOf()).toEqual(['Khách hàng', 'Gấp']);
+    const flagged = await api.execute<MailThreadListResult['items'][number]>('mail.thread.set_flagged', { threadId, flagged: true }, actor);
+    expect(flagged.labels).toEqual(['Khách hàng', 'Gấp']);
+
+    // A reply without the labels keeps them, and a label renamed in Gmail shows its new name.
+    await sync('Khách quen', [mail('a-2', 'labelled', ['INBOX'])]);
+    expect(await labelsOf()).toEqual(['Khách quen', 'Gấp']);
+    expect((await list({ folder: 'all_mail' })).get('labelled')!.labels).toEqual(['Khách quen', 'Gấp']);
+
+    // Reading that reply in Gmail keeps them too; taking a label off the first email removes only that one.
+    const update = (id: string, providerFolderIds: string[], removedProviderFolderIds: string[]) =>
+      sync('Khách quen', [], [{ providerMessageId: id, isRead: true, labels: providerFolderIds, providerFolderIds, removedProviderFolderIds }]);
+    await update('a-2', ['INBOX'], []);
+    expect(await labelsOf()).toEqual(['Khách quen', 'Gấp']);
+    await update('a-1', ['INBOX', 'Label_1'], ['Label_2']);
+    expect(await labelsOf()).toEqual(['Khách quen']);
+
+    // Trashing both messages drops custom label placements so the thread leaves All mail and its label folder,
+    // and restoring one brings the label back (#13995).
+    const folders = await api.query<MailFolderView[]>('mail.folder.list', { mailboxId: mailbox.id }, actor);
+    const label1FolderId = folders.find((f) => f.name === 'Khách quen')!.id;
+    await update('a-1', ['TRASH'], ['INBOX']);
+    expect((await list({ folder: 'all_mail' })).has('labelled')).toBe(true);
+    await update('a-2', ['TRASH'], ['INBOX']);
+    expect((await list({ folder: 'all_mail' })).has('labelled')).toBe(false);
+    expect((await list({ folderId: label1FolderId })).has('labelled')).toBe(false);
+    expect((await list({ folder: 'trash' })).has('labelled')).toBe(true);
+    await update('a-1', ['INBOX', 'Label_1'], ['TRASH']);
+    expect((await list({ folder: 'all_mail' })).get('labelled')!.labels).toEqual(['Khách quen']);
+    expect((await list({ folderId: label1FolderId })).has('labelled')).toBe(true);
+
+    // Full re-sync upsert moving the last non-trash message to Trash also drops stale custom label placements (#13995).
+    await sync('Khách quen', [mail('a-1', 'labelled', ['TRASH'])]);
+    expect((await list({ folder: 'all_mail' })).has('labelled')).toBe(false);
+    expect((await list({ folderId: label1FolderId })).has('labelled')).toBe(false);
+
+    // Elsewhere a custom folder is a folder, not a label.
+    await setProvider('outlook');
+    expect(await labelsOf()).toEqual([]);
   });
 
   it('filters threads strictly by sender via mail.thread.list without matching To/Cc/body (#13864)', async () => {

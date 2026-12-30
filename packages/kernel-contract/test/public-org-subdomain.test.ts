@@ -12,8 +12,21 @@ import {
 } from '../src/public-org-subdomain.ts';
 
 describe('public-org-subdomain helpers (#13922)', () => {
-  it('includes all 9 newly reserved system subdomain labels', () => {
-    for (const label of ['beta', 'billing', 'cdn', 'cloud', 'dev', 'mail', 'staging', 'test', 'ws']) {
+  it('includes all newly reserved system subdomain labels (#13922, #13954)', () => {
+    for (const label of [
+      'beta',
+      'beta-api',
+      'beta-app',
+      'billing',
+      'cdn',
+      'cloud',
+      'dev',
+      'mail',
+      'preview',
+      'staging',
+      'test',
+      'ws',
+    ]) {
       expect(RESERVED_ORG_SLUGS, label).toContain(label);
     }
   });

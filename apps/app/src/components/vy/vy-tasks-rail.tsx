@@ -65,6 +65,8 @@ export interface VyTasksRailProps {
   gmName?: string | undefined;
   canCreateTask?: boolean | undefined;
   onQuickCreateTask?: ((title: string) => Promise<void>) | undefined;
+  /** Optional coworker dispatch panel rendered inside Vy rail (e.g. Vy -> Ly, #13966). */
+  dispatchActions?: ReactNode | undefined;
   onStartSuggestedItem?: ((item: VyRailItem) => Promise<void>) | undefined;
   onSelectItem?: (item: VyRailItem) => void;
   onSelectTask?: (task: TaskItem) => void;
@@ -116,6 +118,7 @@ export function VyTasksRail({
   gmName = 'Vy',
   canCreateTask = false,
   onQuickCreateTask,
+  dispatchActions,
   onStartSuggestedItem,
   onSelectItem,
   onSelectTask,
@@ -431,6 +434,8 @@ export function VyTasksRail({
               )
             ) : null}
 
+            {dispatchActions ? <div className="min-w-0">{dispatchActions}</div> : null}
+
             {/* Airy lifecycle filter pills */}
             <div
               role="tablist"
@@ -475,7 +480,7 @@ export function VyTasksRail({
           id={`${idBase}-panel`}
           role="tabpanel"
           aria-labelledby={`${idBase}-tab-${activeFilter}`}
-          className="app-shell-scroll flex-1 overflow-y-auto"
+          className="app-shell-scroll relative flex-1 overflow-y-auto"
         >
           {isPending ? (
             <div aria-busy="true" data-testid="vy-rail-skeleton" className="divide-y divide-border/40">

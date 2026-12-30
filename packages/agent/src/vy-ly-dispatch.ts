@@ -818,8 +818,9 @@ export async function orchestrateVyToLyDispatch(
         (!input.legalEntityId ||
           existing.legalEntityId.toLowerCase() === input.legalEntityId.toLowerCase())
       ) {
+        const replayStatus = existing.status === 'empty' ? 'empty' : 'reused';
         return {
-          status: 'reused',
+          status: replayStatus,
           dispatched: true,
           ai: 'off',
           killSwitched,
@@ -829,7 +830,7 @@ export async function orchestrateVyToLyDispatch(
               : 'Trả lại kết quả điều phối đã hoàn tất trước đó cho khóa chống lặp này.',
           tainted: existing.tainted,
           readResults: [],
-          result: { ...existing, status: 'reused' },
+          result: { ...existing, status: replayStatus },
         };
       }
     } catch (err: unknown) {

@@ -34,10 +34,13 @@ import {
 } from './mail-composer-format.ts';
 import {
   MAIL_CONTACT_SOURCE_LABELS,
+  extractActiveRecipientToken,
   filterMailContactSuggestions,
+  mergeMailContactSuggestions,
   splitRecipientInputPrefix,
   type MailContactSuggestion,
 } from './mail-contact-suggestions.ts';
+import { useMailRecipientSearch } from './mail-recipient-search-context.ts';
 import {
   MailAlertIcon,
   MailLinkIcon,
@@ -121,6 +124,9 @@ export interface MailComposerProps {
   sending?: boolean | undefined;
   saving?: boolean | undefined;
   readOnly?: boolean | undefined;
+  /** The draft is in a shared mailbox the person can send from, so it can be shared with its members (#13987). */
+  shareable?: boolean | undefined;
+  currentUserId?: string | null | undefined;
   attachmentSlot?: ReactNode | undefined;
   labels?: Partial<MailComposerLabels> | undefined;
   onSend: (payload: MailComposerSendPayload) => void;
@@ -178,46 +184,57 @@ function RecipientChipField({
   const errorId = `${inputId}-error`;
   const listboxId = `${inputId}-suggestions`;
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
+  // Kept by email, not by position: a server result that arrives late must not move the highlight to another person.
+  const [activeEmail, setActiveEmail] = useState<string | null>(null);
+  const { onTokenChange, found } = useMailRecipientSearch();
 
   const filteredSuggestions = useMemo(
     () =>
-      disabled || contactSuggestions.length === 0
+      disabled
         ? []
-        : filterMailContactSuggestions(contactSuggestions, inputValue, excludeEmails, 8),
-    [contactSuggestions, disabled, excludeEmails, inputValue],
+        : filterMailContactSuggestions(
+            mergeMailContactSuggestions(contactSuggestions, found),
+            inputValue,
+            excludeEmails,
+            8,
+          ),
+    [contactSuggestions, disabled, excludeEmails, found, inputValue],
   );
+  const activeIndex = filteredSuggestions.findIndex((item) => item.email === activeEmail);
   const showSuggestions = dropdownOpen && filteredSuggestions.length > 0;
 
   useEffect(() => {
-    // Keep activeIndex at -1 until the user explicitly navigates with Arrow keys or hovers,
+    // Keep nothing highlighted until the user explicitly navigates with Arrow keys or hovers,
     // so pressing Enter on a valid typed email (e.g. "an@example.com") never swaps in a substring match ("lan@example.com").
-    setActiveIndex(-1);
-  }, [filteredSuggestions.length, inputValue]);
+    setActiveEmail(null);
+  }, [inputValue]);
 
   const handleSelectSuggestion = (item: MailContactSuggestion) => {
     onPickSuggestion(item.email);
+    onTokenChange('');
     setDropdownOpen(false);
-    setActiveIndex(-1);
+    setActiveEmail(null);
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent?.isComposing) return;
     if (showSuggestions && event.key === 'ArrowDown') {
       event.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % filteredSuggestions.length);
+      setActiveEmail(filteredSuggestions[(activeIndex + 1) % filteredSuggestions.length]!.email);
       return;
     }
     if (showSuggestions && event.key === 'ArrowUp') {
       event.preventDefault();
-      setActiveIndex((prev) => (prev <= 0 ? filteredSuggestions.length - 1 : prev - 1));
+      setActiveEmail(
+        filteredSuggestions[activeIndex <= 0 ? filteredSuggestions.length - 1 : activeIndex - 1]!.email,
+      );
       return;
     }
     if (showSuggestions && event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       setDropdownOpen(false);
-      setActiveIndex(-1);
+      setActiveEmail(null);
       return;
     }
     if (event.key === 'Enter' || event.key === ',' || event.key === ';') {
@@ -280,15 +297,20 @@ function RecipientChipField({
           aria-describedby={errorText ? errorId : undefined}
           placeholder="Nhập email rồi nhấn Enter..."
           data-testid={`mail-composer-${fieldKey}-input`}
-          onFocus={() => setDropdownOpen(true)}
+          onFocus={() => {
+            setDropdownOpen(true);
+            onTokenChange(extractActiveRecipientToken(inputValue));
+          }}
           onChange={(e) => {
             onInputChange(e.target.value);
+            onTokenChange(extractActiveRecipientToken(e.target.value));
             setDropdownOpen(true);
           }}
           onKeyDown={handleKeyDown}
           onBlur={(e) => {
             setDropdownOpen(false);
-            setActiveIndex(-1);
+            setActiveEmail(null);
+            onTokenChange('');
             onCommitInput(e.currentTarget.value);
           }}
           className="h-7 min-w-40 flex-1 border-0 bg-transparent px-1 py-0 shadow-none focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent"
@@ -316,7 +338,7 @@ function RecipientChipField({
                   event.preventDefault();
                 }}
                 onMouseMove={() => {
-                  if (activeIndex !== idx) setActiveIndex(idx);
+                  if (!isActive) setActiveEmail(item.email);
                 }}
                 onClick={() => handleSelectSuggestion(item)}
                 className={cn(
@@ -358,6 +380,8 @@ export function MailComposer({
   sending = false,
   saving = false,
   readOnly = false,
+  shareable = false,
+  currentUserId = null,
   attachmentSlot,
   labels,
   onSend,
@@ -386,6 +410,9 @@ export function MailComposer({
   const [bodyText, setBodyText] = useState(initialDraft.bodyText);
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<string[]>([]);
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
+  const [visibility, setVisibility] = useState(initialDraft.visibility);
+  // Until the server confirms a change, others may still see (or not yet see) the draft.
+  const visibilityPending = visibility !== (initialDraft.confirmedVisibility ?? 'author_only');
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -566,7 +593,7 @@ export function MailComposer({
     }
   };
 
-  const canDropAttachments = Boolean(onDropFiles) && !readOnly && !sending && !conflict;
+  const canDropAttachments = Boolean(onDropFiles) && !readOnly && !sending && !conflict && !visibilityPending;
 
   useEffect(() => {
     if (!canDropAttachments && isDraggingFiles) {
@@ -625,6 +652,8 @@ export function MailComposer({
     return initialDraft.attachments.filter((item) => !removedSet.has(item.id));
   }, [initialDraft.attachments, removedAttachmentIds]);
 
+  // Only the author may take a shared draft back: it would disappear from everyone else.
+  const canUnshare = initialDraft.authorUserId === undefined || initialDraft.authorUserId === currentUserId;
   const totalRecipients = toList.length + ccList.length + bccList.length;
   const activeSignature = signatures.find((sig) => sig.id === signatureId) ?? null;
   const lastNotifiedFieldsRef = useRef<string>(
@@ -635,6 +664,7 @@ export function MailComposer({
       initialDraft.subject,
       initialDraft.bodyText,
       initialDraft.signatureId ?? '',
+      initialDraft.visibility,
     ]),
   );
 
@@ -652,14 +682,16 @@ export function MailComposer({
     signatureId: signatureId || null,
     draftVersion: initialDraft.draftVersion,
     draftContentHash: initialDraft.draftContentHash,
-    visibility: initialDraft.visibility,
+    visibility,
+    authorUserId: initialDraft.authorUserId,
+    confirmedVisibility: initialDraft.confirmedVisibility,
     tainted: initialDraft.tainted,
     cautionNote: initialDraft.cautionNote,
     resetNonce: initialDraft.resetNonce,
   });
 
   useEffect(() => {
-    const serialized = JSON.stringify([toList, ccList, bccList, subject, bodyText, signatureId]);
+    const serialized = JSON.stringify([toList, ccList, bccList, subject, bodyText, signatureId, visibility]);
     if (serialized === lastNotifiedFieldsRef.current) return;
     lastNotifiedFieldsRef.current = serialized;
     onDraftChange?.({
@@ -676,12 +708,14 @@ export function MailComposer({
       signatureId: signatureId || null,
       draftVersion: initialDraft.draftVersion,
       draftContentHash: initialDraft.draftContentHash,
-      visibility: initialDraft.visibility,
+      visibility,
+      authorUserId: initialDraft.authorUserId,
+      confirmedVisibility: initialDraft.confirmedVisibility,
       tainted: initialDraft.tainted,
       cautionNote: initialDraft.cautionNote,
       resetNonce: initialDraft.resetNonce,
     });
-  }, [toList, ccList, bccList, subject, bodyText, signatureId]);
+  }, [toList, ccList, bccList, subject, bodyText, signatureId, visibility]);
 
   const commitRecipientField = (
     field: RecipientFieldKey,
@@ -859,10 +893,27 @@ export function MailComposer({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-foreground">{MODE_TITLES[initialDraft.mode]}</h2>
-          {initialDraft.visibility === 'author_only' && (
+          <span role="status">
             <Badge variant="outline" data-testid="mail-composer-visibility-badge">
-              Nháp riêng tư
+              {visibilityPending ? 'Chưa lưu quyền xem' : visibility === 'shared' ? 'Nháp chung' : 'Nháp riêng tư'}
             </Badge>
+          </span>
+          {shareable && !readOnly && (visibility === 'author_only' || canUnshare) && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={sending || Boolean(conflict)}
+              onClick={() => {
+                const next = visibility === 'shared' ? 'author_only' : 'shared';
+                setVisibility(next);
+                // Saved at once: closing the composer drops a pending autosave.
+                onSaveDraft?.({ ...currentDraftState(), visibility: next });
+              }}
+              data-testid="mail-composer-share-btn"
+            >
+              {visibility === 'shared' ? 'Đặt lại riêng tư' : 'Chia sẻ nháp'}
+            </Button>
           )}
           {totalRecipients > 0 && (
             <span className="text-xs text-muted-foreground tabular-nums">
@@ -917,7 +968,7 @@ export function MailComposer({
         >
           <Badge variant="proposal">Gợi ý AI</Badge>
           <span>
-            Bản nháp do AI đề xuất (chỉ mình bạn thấy). Hãy kiểm tra kỹ nội dung và người nhận trước khi bấm Gửi email.
+            Bản nháp do AI đề xuất{visibility === 'author_only' && !visibilityPending ? ' (chỉ mình bạn thấy)' : ''}. Hãy kiểm tra kỹ nội dung và người nhận trước khi bấm Gửi email.
             {initialDraft.cautionNote ? ` (${initialDraft.cautionNote})` : ''}
           </span>
         </div>
@@ -1321,7 +1372,7 @@ export function MailComposer({
               type="button"
               size="sm"
               variant="outline"
-              disabled={readOnly || sending}
+              disabled={readOnly || sending || visibilityPending}
               onClick={onAttachFiles}
               data-testid="mail-composer-attach-btn"
             >

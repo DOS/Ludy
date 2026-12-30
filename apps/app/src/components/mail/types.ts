@@ -87,6 +87,8 @@ export interface MailThreadSummaryView {
   aiSummary?: string | null | undefined;
   aiActionItems?: MailAiActionItem[] | undefined;
   aiTainted?: boolean | undefined;
+  /** The folders the thread is in. A list has them only for a search over the whole mailbox. */
+  folderIds?: string[] | undefined;
 }
 
 export interface MailAttachmentView {
@@ -149,7 +151,6 @@ export interface MailAiReplyDraftProposal {
 export interface MailThreadDetailView extends MailThreadSummaryView {
   messages: MailMessageView[];
   aiReplyDraft?: MailAiReplyDraftProposal | null | undefined;
-  folderIds?: string[] | undefined;
 }
 
 export interface MailSignatureOption {
@@ -189,6 +190,10 @@ export interface MailComposerDraft {
   draftVersion: number;
   draftContentHash: string;
   visibility: MailDraftVisibility;
+  /** What the server holds; `visibility` is what the person asked for. Undefined until first saved (private). */
+  confirmedVisibility?: MailDraftVisibility | undefined;
+  /** Who wrote a saved draft. Undefined for one started here, null for one synced from the provider. */
+  authorUserId?: string | null | undefined;
   tainted?: boolean | undefined;
   cautionNote?: string | null | undefined;
   resetNonce?: number | undefined;

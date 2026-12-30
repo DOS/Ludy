@@ -21,7 +21,7 @@ SELECT
   ) AS is_externally_synced
 FROM ludy_kernel.tenant t
 WHERE pg_catalog.lower(pg_catalog.btrim(t.slug)) IN (
-  'beta', 'beta-api', 'beta-app', 'billing', 'cdn', 'cloud', 'dev', 'mail', 'staging', 'test', 'ws'
+  'beta', 'beta-api', 'beta-app', 'billing', 'cdn', 'cloud', 'dev', 'mail', 'preview', 'staging', 'test', 'ws'
 )
 ORDER BY t.status, t.slug;
 ```
@@ -33,7 +33,7 @@ Handle each classification before proceeding:
 - **`status <> 'active'` (closed/inactive):** `tenant_slug_guard` fires only on `INSERT` or `UPDATE OF slug`; `kernel.org.rename_slug` refuses non-active orgs (`ORG_CLOSED`). Record the row and leave it untouched unless the org is reactivated (in which case rename it before reactivation).
 - **`is_externally_synced = true`:** **STOP.** `assertOrgSlugMutable` rejects `kernel.org.rename_slug` with `EXTERNAL_ORG_SLUG_LOCKED`. Escalate to owner JOY and the Platform PO for an approved exception or coordinated external-slug migration plan before enabling subdomain routing for that label.
 
-The paired migration `20270614080000_ludy_projects_roadmap_default_board.sql` adds the default-board resolver used by `/roadmap` (sentinel `-`). Both migrations are already on `dev` from Step 1 (PR `#13935`). Note that `beta-app` and `beta-api` are checked above because they serve live beta traffic (`.github/workflows/beta-freshness.yml`, `.github/workflows/deploy.yml`) and are not yet in `RESERVED_ORG_SLUGS`; reserve both in a forward migration before enabling `*.ludy.vn` in production.
+The paired migration `20270614080000_ludy_projects_roadmap_default_board.sql` adds the default-board resolver used by `/roadmap` (sentinel `-`). Both migrations are already on `dev` from Step 1 (PR `#13935`). The follow-up migration `20270614100000_ludy_kernel_reserve_beta_preview_slugs.sql` (`#13954`) reserves `beta-api`, `beta-app`, and `preview` in `RESERVED_ORG_SLUGS`, `apps/desktop/src/workspace-window.ts`, and `ludy_kernel.is_reserved_org_slug`.
 
 ## 2. Environment variables
 
@@ -49,12 +49,12 @@ All four variables are optional public DNS suffixes or origins (never secrets).
 Notes:
 - `PUBLIC_SUBDOMAIN_BASE` and `VITE_PUBLIC_SUBDOMAIN_BASE` accept a bare DNS suffix only (no scheme, leading/trailing dot, path, port, or wildcard).
 - `PUBLIC_SUBDOMAIN_ALIASES` requires `PUBLIC_SUBDOMAIN_BASE` to be set.
-- `VITE_PUBLIC_SUBDOMAIN_MAP` pairs exact `http(s)` app origins with a bare DNS suffix (`<appOrigin>=<subdomainBase>`). Unmapped origins fall back to `VITE_PUBLIC_SUBDOMAIN_BASE`, and when both are unset every share-link helper falls back to `<origin><fallbackPath>`.
+- `VITE_PUBLIC_SUBDOMAIN_MAP` pairs exact `http(s)` app origins with a bare DNS suffix (`<appOrigin>=<subdomainBase>`). List the **single canonical `<appOrigin>=<subdomainBase>` pair per environment** (for example production: `https://app.ludy.vn=ludy.vn`, beta: `https://beta-app.ludy.vn=ludy.vn`), because `resolveAppOriginForOrgSubdomain()` reverse-maps the active subdomain suffix to the first matching `<appOrigin>` for `/sign` handoff. When a single multi-domain production build serves multiple domains (for example `app.ludy.vn` and `app.ludy.so`), each distinct subdomain base gets its own single canonical app origin (`https://app.ludy.vn=ludy.vn,https://app.ludy.so=ludy.so`). Unmapped origins fall back to `VITE_PUBLIC_SUBDOMAIN_BASE`, and when both are unset every share-link helper falls back to `<origin><fallbackPath>`.
 - When the browser runs on a valid configured org subdomain (`<orgSlug>.<base>`):
   - `resolveApiBase()` in `apps/app/src/lib/api-base.ts` returns `''` (same-origin) even when `VITE_API_URL` is set, so `/api/config` and the 5 public API prefixes route through the Worker without cross-origin CORS failures.
-  - `createPublicSubdomainRewrite()` in `apps/app/src/lib/public-portal-url.ts` (wired into `createRouter` in `apps/app/src/router.tsx`) maps pretty paths (`/roadmap/<board>`, `/book/<type>`, `/careers`, `/help`, `/help/<article>`, `/sign`) to internal SPA routes on input and back on output, preserving query strings and `#` fragments. `/sign` is rewritten only when `VITE_PUBLIC_SUBDOMAIN_MAP` lists the matching `<appOrigin>=<subdomainBase>` pair so `sign-public-hub.tsx` hands started signing ceremonies off to `https://<appOrigin>/-/sign#<token>` (where `/api/sign/{view,pdf,submit}` live; cross-origin `sessionStorage` receipt countersigner metadata does not transfer across origins and is tracked separately).
+  - `createPublicSubdomainRewrite()` in `apps/app/src/lib/public-portal-url.ts` (wired into `createRouter` in `apps/app/src/router.tsx`) maps pretty paths (`/roadmap/<board>`, `/book/<type>`, `/careers`, `/help`, `/help/<article>`, `/sign`) to internal SPA routes on input and back on output, preserving query strings and `#` fragments. `/sign` is rewritten only when `VITE_PUBLIC_SUBDOMAIN_MAP` lists the matching `<appOrigin>=<subdomainBase>` pair so `sign-public-hub.tsx` hands started signing ceremonies off to `https://<appOrigin>/-/sign#<token>` (where `/api/sign/{view,pdf,submit}` live; `/api/sign/view` and `/api/sign/submit` return `hasCountersigner` and `countersignerRoleLabel` after passcode/OTP gates so cross-origin post-sign receipts do not rely on `sessionStorage`, `#13954`).
   - `loadSourceCatalog()` in `apps/app/src/i18n/catalog-source.browser.ts` maps pretty subdomain pathnames via `resolveSubdomainInternalPathname()` before calling `initialChunksForPath()` so public pages stay on lightweight public locale chunks instead of loading `core`.
-- For GitHub prebuilt Vercel deploys, update `VERCEL_PUBLIC_ENV_PROD_JSON` (and `VERCEL_PUBLIC_ENV_BETA_JSON` if testing on beta, always listing `"https://beta-app.ludy.vn=ludy.vn"` inside `VITE_PUBLIC_SUBDOMAIN_MAP` so `beta-app.ludy.vn` is never parsed as a customer org subdomain) per [vercel-prebuilt.md](vercel-prebuilt.md).
+- For GitHub prebuilt Vercel deploys, update `VERCEL_PUBLIC_ENV_PROD_JSON` (and `VERCEL_PUBLIC_ENV_BETA_JSON` if testing on beta, using `"https://beta-app.ludy.vn=ludy.vn"` as the single canonical entry in `VITE_PUBLIC_SUBDOMAIN_MAP`) per [vercel-prebuilt.md](vercel-prebuilt.md).
 
 ## 3. Cloudflare wildcard DNS and Worker edge routing contract
 
@@ -66,7 +66,7 @@ The edge Worker lives in the private Ludy Cloud / infrastructure layer (never in
    - `*.ludy.vn` (pointed at the Worker / placeholder `AAAA 100::` when bound by Worker route).
    - `*.ludy.so` (same pattern).
 2. Confirm Universal SSL covers `*.ludy.vn` and `*.ludy.so` (single-label wildcard; nested subdomains such as `a.b.ludy.vn` are not supported and must be rejected).
-3. Exclude all system/reserved and live non-tenant hosts so they bypass the org-subdomain Worker completely (including `app.*`, `api.*`, `beta-app.*`, `beta-api.*`, `www.*`, `status.*`, `docs.*`, `mail.*`, `beta.*`, `staging.*`, `dev.*`, `cdn.*`, `assets.*`, `static.*`, `auth.*`, `mcp.*`, `ws.*`, `billing.*`, `cloud.*`, `admin.*`, `support.*`, `test.*`, and `help.*`).
+3. Exclude all system/reserved and live non-tenant hosts so they bypass the org-subdomain Worker completely (including `app.*`, `api.*`, `beta-app.*`, `beta-api.*`, `preview.*`, `www.*`, `status.*`, `docs.*`, `mail.*`, `beta.*`, `staging.*`, `dev.*`, `cdn.*`, `assets.*`, `static.*`, `auth.*`, `mcp.*`, `ws.*`, `billing.*`, `cloud.*`, `admin.*`, `support.*`, `test.*`, and `help.*`).
 
 ### 3.2 Mandatory Worker request-handling rules
 
@@ -102,7 +102,7 @@ Per `AGENTS.md`, Production, DNS, secret, and credential steps are executed by t
 ### 4.1 Rollout sequence
 
 1. **Pre-deploy SQL collision check (read-only):**
-   Run the Section 1 query via `psql` against the target database before applying `20270614070000_ludy_kernel_reserve_subdomain_slugs.sql`. Stop if any `is_externally_synced = true` row matches.
+   Run the Section 1 query via `psql` against the target database before applying `20270614070000_ludy_kernel_reserve_subdomain_slugs.sql` and `20270614100000_ludy_kernel_reserve_beta_preview_slugs.sql`. Stop if any `is_externally_synced = true` row matches.
 2. **Backend deploy (with subdomain env, UI still on `/-/...`):**
    - Set on the API runtime (Cloud Run service or container env, per [deploy.md](deploy.md)):
      ```env
@@ -137,7 +137,7 @@ Per `AGENTS.md`, Production, DNS, secret, and credential steps are executed by t
    ```
    Repeat for `ludy.so` when dual-domain is enabled.
 5. **Enable UI share-link build variables (new `release` build):**
-   - Update `VERCEL_PUBLIC_ENV_PROD_JSON` (per [vercel-prebuilt.md](vercel-prebuilt.md)) to add to the `app` object (keeping `VITE_API_URL` and `VITE_API_URL_ALIASES` unchanged):
+   - Update `VERCEL_PUBLIC_ENV_PROD_JSON` (per [vercel-prebuilt.md](vercel-prebuilt.md)) to add to the `app` object (keeping `VITE_API_URL` and `VITE_API_URL_ALIASES` unchanged; list the single canonical `<appOrigin>=<subdomainBase>` per environment, e.g. prod `https://app.ludy.vn=ludy.vn`, beta `https://beta-app.ludy.vn=ludy.vn`):
      ```json
      "VITE_PUBLIC_SUBDOMAIN_BASE": "ludy.vn",
      "VITE_PUBLIC_SUBDOMAIN_MAP": "https://app.ludy.vn=ludy.vn,https://app.ludy.so=ludy.so"
@@ -147,8 +147,8 @@ Per `AGENTS.md`, Production, DNS, secret, and credential steps are executed by t
 
 ### 4.2 Rollback steps
 
-1. **Revert UI share links immediately (zero data loss):** remove `VITE_PUBLIC_SUBDOMAIN_BASE` and `VITE_PUBLIC_SUBDOMAIN_MAP` from `VERCEL_PUBLIC_ENV_PROD_JSON` and re-run `.github/workflows/deploy-vercel-prebuilt.yml` on `release` (`apps=app`, `build_only=false`, `force=true`). All copy-link helpers revert to `<origin>/-/...` and `/careers/<orgSlug>`.
-2. **Pause edge routing:** disable the org-subdomain Worker routes in Cloudflare. Existing `https://app.ludy.vn/-/...` links keep working untouched.
+1. **Revert UI share links immediately (zero data loss):** remove `VITE_PUBLIC_SUBDOMAIN_BASE` and `VITE_PUBLIC_SUBDOMAIN_MAP` from `VERCEL_PUBLIC_ENV_PROD_JSON` and re-run `.github/workflows/deploy-vercel-prebuilt.yml` on `release` (`apps=app`, `build_only=false`, `force=true`). All newly copied share links revert to `<origin>/-/...` and `/careers/<orgSlug>` (embed snippets revert to `PUBLIC_URL/-/...`). Under **Option 2** (Worker serving HTML from Vercel), removing these vars also disables `createPublicSubdomainRewrite()` on already-distributed `<orgSlug>.<base>` links even while the Worker remains active; to keep existing links working, either keep a rewrite-capable bundle live or replace the Worker route with explicit redirects first (`?embed=1` must redirect to `PUBLIC_URL/-/...`, never `app.<base>`, because Vercel sends `X-Frame-Options: DENY`).
+2. **Pause edge routing (breaks distributed subdomain links):** disabling the org-subdomain Worker routes in Cloudflare immediately breaks any already-distributed `https://<orgSlug>.<base>/...` links (returning DNS/origin errors instead of portal pages). Default rollback therefore stops at step 1 unless the Worker route is replaced with a redirect rule sending non-embed `<orgSlug>.<base>` portal paths to `https://app.<base>/-/...` (and `/careers/<orgSlug>`) and `?embed=1` requests to `PUBLIC_URL/-/...`. Existing `https://app.ludy.vn/-/...` links keep working untouched.
 3. **Disable kernel config (optional):** remove `PUBLIC_SUBDOMAIN_BASE` and `PUBLIC_SUBDOMAIN_ALIASES` from the API env and roll the API deployment (no migration rollback required; reserved slugs remain safely enforced).
 
 ## 5. Live QA checklist

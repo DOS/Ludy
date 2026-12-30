@@ -215,7 +215,7 @@ export function VyOutputsTab({
         id={`${idBase}-output-panel`}
         role="tabpanel"
         aria-labelledby={`${idBase}-output-tab-${kindFilter}`}
-        className="app-shell-scroll flex-1 overflow-y-auto"
+        className="app-shell-scroll relative flex-1 overflow-y-auto"
       >
         {isPending ? (
           <div aria-busy="true" data-testid="vy-outputs-skeleton" className="divide-y divide-border/60">

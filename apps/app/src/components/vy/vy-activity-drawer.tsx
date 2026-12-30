@@ -345,7 +345,7 @@ export function VyActivityDrawer({
       </div>
 
       {/* Scrollable body */}
-      <div className="app-shell-scroll min-h-0 flex-1 overflow-y-auto px-4 py-3">
+      <div className="app-shell-scroll relative min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {detailQuery.isPending ? (
           <div aria-busy="true" data-testid="vy-activity-drawer-skeleton" className="space-y-4">
             <span className="sr-only">{t('loading')}</span>

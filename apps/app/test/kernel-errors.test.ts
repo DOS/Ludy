@@ -258,10 +258,11 @@ const NOT_SHOWN: Record<string, string> = {
   COVER_NEEDS_VIDEO: 'external social api v1',
   IDEMPOTENCY_KEY_MISMATCH: 'external social api v1',
   SOCIAL_QUERY_TOKEN_FORBIDDEN: 'external social api v1',
-  // 2-Way Sales Rep Mailbox Sync & Ludy Mail connector internal refusals (#13111, #13414): raised only inside background worker sync/send/revoke or low-level IMAP/SMTP connector guards, never returned to the SPA.
+  // 2-Way Sales Rep Mailbox Sync & Ludy Mail connector internal refusals (#13111, #13414, #13942): raised only inside background worker sync/send/revoke or low-level IMAP/SMTP connector guards, never returned to the SPA.
   CREDENTIAL_BROKER_UNAVAILABLE: 'rep mailbox worker',
   CREDENTIAL_REQUIRED: 'rep mailbox connect contract',
   MAIL_EXTRACT_TRANSIENT: 'ludy mail worker sync',
+  MAILBOX_APPEND_REFUSED: 'ludy mail connector',
   MAILBOX_AUTH_FAILED: 'ludy mail connector',
   MAILBOX_CONNECTION_CLOSED: 'ludy mail connector',
   MAILBOX_HOST_BLOCKED: 'rep mailbox adapter egress',
@@ -272,6 +273,7 @@ const NOT_SHOWN: Record<string, string> = {
   MAILBOX_SEND_FAILED: 'rep mailbox adapter send',
   MAILBOX_SEND_INVALID: 'ludy mail connector',
   MAILBOX_SEND_UNKNOWN: 'rep mailbox adapter send',
+  MAILBOX_SENT_FOLDER_MISSING: 'ludy mail connector',
   MAILBOX_SYNC_FAILED: 'rep mailbox adapter sync',
   MAILBOX_URL_INVALID: 'rep mailbox adapter egress',
   OAUTH_EXPIRED: 'rep mailbox worker token refresh',

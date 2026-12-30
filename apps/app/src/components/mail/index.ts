@@ -63,6 +63,7 @@ export {
   threadMatchesFromTerms,
   threadMatchesParsedSearch,
   type MailSearchFilterFlags,
+  type MailSearchScope,
   type MailSearchToken,
   type MailSearchTokenKind,
   type ParsedMailSearchQuery,

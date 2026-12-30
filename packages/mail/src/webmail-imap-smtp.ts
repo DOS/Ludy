@@ -25,6 +25,10 @@ import type {
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MESSAGE_TIMEOUT_MS = 30_000;
 const DEFAULT_SYNC_CEILING_MS = 120_000;
+// Saving the copy of a sent email (#13942) holds the send worker, so it gets a shorter ceiling.
+const SENT_COPY_CEILING_MS = 60_000;
+const DEFAULT_SENT_COPY_RECHECK_MS = 2_000;
+const MAX_SENT_FOLDERS_CHECKED = 3;
 const MAX_LINE_BYTES = 65_536;
 const MAX_LITERAL_BYTES = 25 * 1024 * 1024;
 const MAX_LIST_FOLDERS = 200;
@@ -56,6 +60,8 @@ export interface ImapSmtpConnectorOptions {
   messageTimeoutMs?: number;
   /** Overall wall-clock ceiling in ms for a single syncFolder or sendRaw session (default 120,000 ms). */
   syncCeilingMs?: number;
+  /** Wait before looking a second time for a copy the server files itself (default 2,000 ms). */
+  sentCopyRecheckMs?: number;
   connectFn?: GuardedTlsConnectFn;
   // Tests only: forwarded to guardedTlsConnect (e.g. test resolver, anyPort, test CA).
   tlsTestOverrides?: Pick<GuardedTlsOptions, 'resolve' | 'allowed' | 'anyPort' | 'tlsOptions'>;
@@ -599,6 +605,18 @@ function extractHeaderMessageId(rawRfc822: string): string | null {
   return match?.[1] ?? null;
 }
 
+/**
+ * Conversation id of an email this mailbox sent. The send and the later sync of the Sent folder derive the same id, so
+ * the synced copy stays in the conversation the email was written in (#13942).
+ */
+function sentThreadId(messageId: string | null): string | null {
+  return messageId !== null && messageId.length <= 240 && !/\p{Cc}/u.test(messageId) ? `imap-msg:${messageId}` : null;
+}
+
+function sentThreadIdOfRaw(raw: Uint8Array): string | null {
+  return sentThreadId(extractHeaderMessageId(Buffer.from(raw.subarray(0, MAX_LINE_BYTES)).toString('utf8')));
+}
+
 function buildOversizedMessageStub(headerBytes: Uint8Array | null, reportedSize: number | null): Uint8Array {
   const safeHeaders: string[] = [];
   if (headerBytes && headerBytes.byteLength > 0) {
@@ -637,6 +655,7 @@ export class LudyMailImapSmtpConnector {
   private readonly timeoutMs: number;
   private readonly messageTimeoutMs: number;
   private readonly syncCeilingMs: number;
+  private readonly sentCopyRecheckMs: number;
   private readonly connectFn: GuardedTlsConnectFn;
   private readonly tlsTestOverrides: ImapSmtpConnectorOptions['tlsTestOverrides'];
 
@@ -648,6 +667,7 @@ export class LudyMailImapSmtpConnector {
     this.syncCeilingMs =
       options.syncCeilingMs ??
       (options.timeoutMs !== undefined ? Math.max(this.timeoutMs * 8, this.messageTimeoutMs * 2) : DEFAULT_SYNC_CEILING_MS);
+    this.sentCopyRecheckMs = options.sentCopyRecheckMs ?? DEFAULT_SENT_COPY_RECHECK_MS;
     this.connectFn = options.connectFn ?? guardedTlsConnect;
     this.tlsTestOverrides = options.tlsTestOverrides;
   }
@@ -663,6 +683,49 @@ export class LudyMailImapSmtpConnector {
         throw new DomainError('MAILBOX_PORT_BLOCKED', 400, 'SMTP requires port 465 (SMTPS) or 587 (STARTTLS)');
       }
     }
+  }
+
+  /** Reads the greeting, logs in and lists the folders on an open IMAP connection (tags A001 to A004). */
+  private async loginAndListFolders(
+    socket: tls.TLSSocket,
+    reader: LineSocketReader,
+    secret: WebmailImapSmtpSecret,
+  ): Promise<WebmailFolderSummary[]> {
+    const greeting = await reader.nextLine();
+    if (!greeting.toUpperCase().startsWith('* OK')) {
+      throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
+    }
+    reader.setOperationTimeout(this.timeoutMs);
+    socket.write(`A001 LOGIN ${escapeImapQuoted(secret.username)} ${escapeImapQuoted(secret.password)}\r\n`);
+    const login = await readImapTagged(reader, 'A001');
+    if (login.status !== 'OK') {
+      throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
+    }
+    reader.setOperationTimeout(this.timeoutMs);
+    socket.write('A002 CAPABILITY\r\n');
+    const capability = await readImapTagged(reader, 'A002');
+    const supportsSpecialUse = capability.untagged.some(
+      (line) => /^\* CAPABILITY /i.test(line) && line.toUpperCase().split(/\s+/).includes('SPECIAL-USE'),
+    );
+
+    // RFC 6154: a server may send special-use attributes only when asked. Fall back to the plain LIST when it refuses.
+    let listLines: string[] | null = null;
+    if (supportsSpecialUse) {
+      reader.setOperationTimeout(this.timeoutMs);
+      socket.write('A003 LIST "" "*" RETURN (SPECIAL-USE)\r\n');
+      const extended = await readImapTagged(reader, 'A003');
+      if (extended.status === 'OK') listLines = extended.untagged;
+    }
+    if (listLines === null) {
+      reader.setOperationTimeout(this.timeoutMs);
+      socket.write('A004 LIST "" "*"\r\n');
+      const list = await readImapTagged(reader, 'A004');
+      if (list.status !== 'OK') {
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP LIST command failed');
+      }
+      listLines = list.untagged;
+    }
+    return buildImapFolderSummaries(listLines);
   }
 
   /** Verifies IMAP credentials over DNS-pinned IMAPS 993 and returns discovered mailbox folders. */
@@ -683,43 +746,9 @@ export class LudyMailImapSmtpConnector {
     });
     const reader = new LineSocketReader(socket, this.timeoutMs);
     try {
-      const greeting = await reader.nextLine();
-      if (!greeting.toUpperCase().startsWith('* OK')) {
-        throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
-      }
-      reader.setOperationTimeout(this.timeoutMs);
-      socket.write(`A001 LOGIN ${escapeImapQuoted(secret.username)} ${escapeImapQuoted(secret.password)}\r\n`);
-      const login = await readImapTagged(reader, 'A001');
-      if (login.status !== 'OK') {
-        throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
-      }
-      reader.setOperationTimeout(this.timeoutMs);
-      socket.write('A002 CAPABILITY\r\n');
-      const capability = await readImapTagged(reader, 'A002');
-      const supportsSpecialUse = capability.untagged.some(
-        (line) => /^\* CAPABILITY /i.test(line) && line.toUpperCase().split(/\s+/).includes('SPECIAL-USE'),
-      );
-
-      // RFC 6154: a server may send special-use attributes only when asked. Fall back to the plain LIST when it refuses.
-      let listLines: string[] | null = null;
-      if (supportsSpecialUse) {
-        reader.setOperationTimeout(this.timeoutMs);
-        socket.write('A003 LIST "" "*" RETURN (SPECIAL-USE)\r\n');
-        const extended = await readImapTagged(reader, 'A003');
-        if (extended.status === 'OK') listLines = extended.untagged;
-      }
-      if (listLines === null) {
-        reader.setOperationTimeout(this.timeoutMs);
-        socket.write('A004 LIST "" "*"\r\n');
-        const list = await readImapTagged(reader, 'A004');
-        if (list.status !== 'OK') {
-          throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP LIST command failed');
-        }
-        listLines = list.untagged;
-      }
+      const folders = await this.loginAndListFolders(socket, reader, secret);
       socket.write('A005 LOGOUT\r\n');
-
-      return buildImapFolderSummaries(listLines);
+      return folders;
     } finally {
       reader.dispose();
       socket.destroy();
@@ -766,6 +795,94 @@ export class LudyMailImapSmtpConnector {
         throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'SMTP authentication rejected by server');
       }
       socket.write('QUIT\r\n');
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  /**
+   * Appends an email that SMTP accepted to the mailbox's own Sent folder, because SMTP files no copy (#13942). Does
+   * nothing when the server already filed one. Call it only after the outcome of the send is recorded: it takes
+   * seconds, and a failure here says nothing about the send.
+   */
+  async saveSentCopy(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    rawRfc822: string,
+  ): Promise<void> {
+    this.assertConfig(config);
+    assertNoControlChars(secret.username, 'IMAP username');
+    assertNoControlChars(secret.password, 'IMAP password');
+    // Without a Message-ID a copy the server filed cannot be recognised.
+    const messageId = extractHeaderMessageId(rawRfc822);
+    if (messageId === null) return;
+    const literal = Buffer.from(rawRfc822.replace(/\r\n|\r|\n/g, '\r\n'), 'utf8');
+
+    const overallDeadline = Date.now() + Math.min(SENT_COPY_CEILING_MS, this.syncCeilingMs);
+    const socket = await this.connectFn({
+      host: config.imapHost,
+      port: config.imapPort,
+      mode: 'implicit',
+      timeoutMs: Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now())),
+      ...this.tlsTestOverrides,
+    });
+    const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
+    let tagSeq = 1;
+    const nextTag = () => `C${String(tagSeq++).padStart(3, '0')}`;
+    try {
+      const folders = await this.loginAndListFolders(socket, reader, secret);
+      const sentFolders = folders.filter((folder) => folder.kind === 'sent').slice(0, MAX_SENT_FOLDERS_CHECKED);
+      const target = sentFolders[0];
+      if (!target) throw new DomainError('MAILBOX_SENT_FOLDER_MISSING', 404, 'IMAP server lists no Sent folder');
+
+      const alreadyFiled = async (): Promise<boolean> => {
+        for (const folder of sentFolders) {
+          reader.setOperationTimeout(this.timeoutMs);
+          const examineTag = nextTag();
+          socket.write(`${examineTag} EXAMINE ${escapeImapQuoted(folder.providerFolderId)}\r\n`);
+          const examined = await readImapTagged(reader, examineTag);
+          const uids = new Set<number>();
+          let searched = false;
+          if (examined.status === 'OK') {
+            reader.setOperationTimeout(this.timeoutMs);
+            const searchTag = nextTag();
+            socket.write(`${searchTag} UID SEARCH HEADER Message-ID ${escapeImapQuoted(messageId)}\r\n`);
+            searched = (await reader.readSearchTagged(searchTag, uids)).status === 'OK';
+          }
+          // Not knowing is not the same as "no copy": a missing copy is better than two. Only the main folder must answer.
+          if (!searched && folder === target) throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP Sent folder could not be searched');
+          if (uids.size > 0) return true;
+        }
+        return false;
+      };
+
+      let filed = await alreadyFiled();
+      if (!filed) {
+        // Some servers file their own copy a moment after they accept the email.
+        await new Promise<void>((resolve) => setTimeout(resolve, this.sentCopyRecheckMs));
+        filed = await alreadyFiled();
+      }
+      if (!filed) {
+        reader.setOperationTimeout(this.timeoutMs);
+        const appendTag = nextTag();
+        socket.write(
+          `${appendTag} APPEND ${escapeImapQuoted(target.providerFolderId)} (\\Seen) {${literal.byteLength}}\r\n`,
+        );
+        let line = await reader.nextLine();
+        for (let guard = 0; guard < 100 && line.startsWith('* '); guard += 1) line = await reader.nextLine();
+        if (!line.startsWith('+')) {
+          throw new DomainError('MAILBOX_APPEND_REFUSED', 503, 'IMAP server refused the copy of the sent email');
+        }
+        reader.setOperationTimeout(this.messageTimeoutMs);
+        socket.write(literal);
+        socket.write('\r\n');
+        const appended = await readImapTagged(reader, appendTag);
+        if (appended.status !== 'OK') {
+          throw new DomainError('MAILBOX_APPEND_REFUSED', 503, 'IMAP server refused the copy of the sent email');
+        }
+      }
+      socket.write(`${nextTag()} LOGOUT\r\n`);
     } finally {
       reader.dispose();
       socket.destroy();
@@ -872,9 +989,10 @@ export class LudyMailImapSmtpConnector {
         });
       }
       socket.write('QUIT\r\n');
+      const messageId = extractHeaderMessageId(input.rawRfc822);
       return {
-        providerMessageId: extractHeaderMessageId(input.rawRfc822) ?? `smtp-${Date.now()}`,
-        providerThreadId: input.providerThreadId ?? null,
+        providerMessageId: messageId ?? `smtp-${Date.now()}`,
+        providerThreadId: input.providerThreadId ?? sentThreadId(messageId),
       };
     } finally {
       reader.dispose();
@@ -1331,7 +1449,7 @@ export class LudyMailImapSmtpConnector {
           accumulatedRawBytes += stubBytes.byteLength;
           upserts.push({
             providerMessageId,
-            providerThreadId: providerMessageId,
+            providerThreadId: (opts?.isSentFolder ? sentThreadIdOfRaw(stubBytes) : null) ?? providerMessageId,
             providerFolderIds: [folderName],
             providerUid: uid,
             rawRfc822: stubBytes,
@@ -1344,7 +1462,7 @@ export class LudyMailImapSmtpConnector {
           accumulatedRawBytes += rawBytes.byteLength;
           upserts.push({
             providerMessageId,
-            providerThreadId: providerMessageId,
+            providerThreadId: (opts?.isSentFolder ? sentThreadIdOfRaw(rawBytes) : null) ?? providerMessageId,
             providerFolderIds: [folderName],
             providerUid: uid,
             rawRfc822: rawBytes,

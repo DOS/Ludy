@@ -160,7 +160,6 @@ export function toThreadSummaryView(row: {
   is_important: boolean;
   has_attachments: boolean;
   has_invoice_candidate: boolean;
-  labels: string[];
   private_draft_author_user_id: string | null;
   ai_summary?: string | null;
   ai_category?: string | null;
@@ -169,7 +168,7 @@ export function toThreadSummaryView(row: {
   ai_updated_at?: Date | string | null;
   created_at: Date | string;
   updated_at: Date | string;
-}): MailThreadSummaryView {
+}, labels: readonly string[]): MailThreadSummaryView {
   return zMailThreadSummaryView.parse({
     id: row.id,
     mailboxId: row.mailbox_id,
@@ -184,7 +183,7 @@ export function toThreadSummaryView(row: {
     isImportant: row.is_important,
     hasAttachments: row.has_attachments,
     hasInvoiceCandidate: row.has_invoice_candidate,
-    labels: row.labels ?? [],
+    labels: [...labels],
     privateDraftAuthorUserId: row.private_draft_author_user_id,
     aiSummary: row.ai_summary ?? null,
     aiCategory: row.ai_category ?? null,
@@ -194,6 +193,53 @@ export function toThreadSummaryView(row: {
     createdAt: isoOf(row.created_at),
     updatedAt: isoOf(row.updated_at),
   });
+}
+
+/**
+ * The names of the Gmail labels on each thread (#13992). thread.labels holds Gmail's own ids ("INBOX", "Label_12"), so the
+ * names come from the custom folders the thread is in: one per label, renamed with it. A folder still named by its id
+ * has no known label. Other providers have folders, not labels.
+ */
+async function threadLabelNames(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  threads: readonly { id: string; mailbox_id: string }[],
+): Promise<Map<string, string[]>> {
+  const names = new Map<string, string[]>();
+  if (threads.length === 0) return names;
+  const rows = await ctx.trx
+    .selectFrom('ludy_mail.thread_folder as tf')
+    .innerJoin('ludy_mail.folder as f', (join) =>
+      join
+        .onRef('f.org_id', '=', 'tf.org_id')
+        .onRef('f.mailbox_id', '=', 'tf.mailbox_id')
+        .onRef('f.id', '=', 'tf.folder_id'),
+    )
+    .innerJoin('ludy_mail.mailbox_account as mb', (join) =>
+      join.onRef('mb.org_id', '=', 'tf.org_id').onRef('mb.id', '=', 'tf.mailbox_id'),
+    )
+    .select(['tf.thread_id', 'f.name'])
+    .where('tf.org_id', '=', ctx.orgId)
+    .where('tf.mailbox_id', 'in', [...new Set(threads.map((thread) => thread.mailbox_id))])
+    .where('tf.thread_id', 'in', threads.map((thread) => thread.id))
+    .where('mb.provider', '=', 'gmail')
+    .where('f.kind', '=', 'custom')
+    .whereRef('f.name', '<>', 'f.provider_folder_id')
+    .orderBy('f.sort_order', 'asc')
+    .orderBy('f.id', 'asc')
+    .execute();
+  for (const row of rows) {
+    const list = names.get(row.thread_id);
+    if (!list) names.set(row.thread_id, [row.name]);
+    else if (!list.includes(row.name)) list.push(row.name);
+  }
+  return names;
+}
+
+async function threadSummary(
+  ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
+  row: Parameters<typeof toThreadSummaryView>[0],
+): Promise<MailThreadSummaryView> {
+  return toThreadSummaryView(row, (await threadLabelNames(ctx, [row])).get(row.id) ?? []);
 }
 
 const INLINE_PICTURE_TYPES: ReadonlySet<string> = new Set(MAIL_INLINE_PICTURE_TYPES);
@@ -563,6 +609,22 @@ function mailSearchQuery(search: string): RawBuilder<unknown> {
   return sql`(${asTyped} || (${sql.join(parts, sql` && `)}))`;
 }
 
+/**
+ * For a query that names ludy_mail.thread_folder "tf" and ludy_mail.folder "f": Drafts counts only when the caller can
+ * read a message kept there (a draft, or an email not sent yet). In a shared mailbox the placement can stand for another
+ * member's private draft (#13741).
+ */
+const placementVisible = sql<boolean>`(
+  f.kind <> 'drafts'
+  OR EXISTS (
+    SELECT 1 FROM ludy_mail.message m
+    WHERE m.org_id = tf.org_id
+      AND m.mailbox_id = tf.mailbox_id
+      AND m.thread_id = tf.thread_id
+      AND m.folder_id = tf.folder_id
+  )
+)`;
+
 export const mailFolderList = defineQuery({
   name: 'mail.folder.list',
   input: zMailFolderListInput,
@@ -624,8 +686,6 @@ export const mailThreadList = defineQuery({
     }
 
     if (input.folderId) {
-      // Drafts lists only threads where the caller can read a message kept there (a draft, or an email not sent yet):
-      // in a shared mailbox the placement can stand for another member's private draft (#13741).
       q = q.where(sql<boolean>`EXISTS (
         SELECT 1
         FROM ludy_mail.thread_folder tf
@@ -637,16 +697,7 @@ export const mailThreadList = defineQuery({
           AND tf.mailbox_id = t.mailbox_id
           AND tf.thread_id = t.id
           AND tf.folder_id = ${input.folderId}::uuid
-          AND (
-            f.kind <> 'drafts'
-            OR EXISTS (
-              SELECT 1 FROM ludy_mail.message m
-              WHERE m.org_id = tf.org_id
-                AND m.mailbox_id = tf.mailbox_id
-                AND m.thread_id = tf.thread_id
-                AND m.folder_id = tf.folder_id
-            )
-          )
+          AND ${placementVisible}
       )`);
     } else if (input.folder) {
       if (input.folder === 'starred') {
@@ -659,6 +710,37 @@ export const mailThreadList = defineQuery({
             AND m.mailbox_id = t.mailbox_id
             AND m.thread_id = t.id
             AND m.status = 'draft'
+        )`);
+      } else if (input.folder === 'all_mail') {
+        // One deleted email must not hide a conversation still kept in another folder. Sent and Drafts do not count as
+        // such a folder: moving a conversation to Spam or Trash leaves those placements in place (#13965).
+        q = q.where(sql<boolean>`EXISTS (
+          SELECT 1
+          FROM ludy_mail.thread_folder tf
+          JOIN ludy_mail.folder f
+            ON f.org_id = tf.org_id
+           AND f.mailbox_id = tf.mailbox_id
+           AND f.id = tf.folder_id
+          WHERE tf.org_id = t.org_id
+            AND tf.mailbox_id = t.mailbox_id
+            AND tf.thread_id = t.id
+            AND f.kind NOT IN ('spam', 'trash')
+            AND ${placementVisible}
+            AND (
+              f.kind NOT IN ('sent', 'drafts')
+              OR NOT EXISTS (
+                SELECT 1
+                FROM ludy_mail.thread_folder gone
+                JOIN ludy_mail.folder gone_folder
+                  ON gone_folder.org_id = gone.org_id
+                 AND gone_folder.mailbox_id = gone.mailbox_id
+                 AND gone_folder.id = gone.folder_id
+                WHERE gone.org_id = t.org_id
+                  AND gone.mailbox_id = t.mailbox_id
+                  AND gone.thread_id = t.id
+                  AND gone_folder.kind IN ('spam', 'trash')
+              )
+            )
         )`);
       } else {
         const folderKind: MailFolderKind = input.folder;
@@ -750,7 +832,33 @@ export const mailThreadList = defineQuery({
 
     const hasMore = rows.length > limit;
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
-    const items = pageRows.map((row) => toThreadSummaryView(row));
+    const labelNames = await threadLabelNames(ctx, pageRows);
+    let items = pageRows.map((row) => toThreadSummaryView(row, labelNames.get(row.id) ?? []));
+    if (input.folder === 'all_mail' && !input.folderId && items.length > 0) {
+      const placements = await ctx.trx
+        .selectFrom('ludy_mail.thread_folder as tf')
+        .innerJoin('ludy_mail.folder as f', (join) =>
+          join
+            .onRef('f.org_id', '=', 'tf.org_id')
+            .onRef('f.mailbox_id', '=', 'tf.mailbox_id')
+            .onRef('f.id', '=', 'tf.folder_id'),
+        )
+        .select(['tf.thread_id', 'tf.folder_id'])
+        .where('tf.org_id', '=', ctx.orgId)
+        .where('tf.mailbox_id', 'in', [...new Set(items.map((item) => item.mailboxId))])
+        .where('tf.thread_id', 'in', items.map((item) => item.id))
+        .where(placementVisible)
+        .orderBy('f.sort_order', 'asc')
+        .orderBy('f.id', 'asc')
+        .execute();
+      const folderIdsByThread = new Map<string, string[]>();
+      for (const row of placements) {
+        const ids = folderIdsByThread.get(row.thread_id);
+        if (ids) ids.push(row.folder_id);
+        else folderIdsByThread.set(row.thread_id, [row.folder_id]);
+      }
+      items = items.map((item) => ({ ...item, folderIds: folderIdsByThread.get(item.id) ?? [] }));
+    }
     const last = items[items.length - 1];
     return zMailThreadListResult.parse({
       items,
@@ -815,7 +923,7 @@ export const mailThreadGet = defineQuery({
       .execute();
 
     return zMailThreadDetailView.parse({
-      thread: toThreadSummaryView(thread),
+      thread: await threadSummary(ctx, thread),
       messages: messages.map((m) => toMessageView(m, attachmentsByMessage.get(m.id) ?? [])),
       folderIds: folderRows.map((r) => r.folder_id),
     });
@@ -916,7 +1024,7 @@ export const mailThreadMarkRead = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, read: input.read });
-    return toThreadSummaryView(updated);
+    return threadSummary(ctx, updated);
   },
 });
 
@@ -948,7 +1056,7 @@ export const mailThreadSetFlagged = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, flagged: input.flagged });
-    return toThreadSummaryView(updated);
+    return threadSummary(ctx, updated);
   },
 });
 
@@ -1055,7 +1163,7 @@ export const mailThreadMove = defineCommand({
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, targetFolderId: targetFolder.id, targetKind: targetFolder.kind });
-    return toThreadSummaryView(updated);
+    return threadSummary(ctx, updated);
   },
 });
 
