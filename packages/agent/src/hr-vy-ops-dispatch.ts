@@ -374,18 +374,49 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
     const clauses = text.match(VARIANCE_COMPARISON_CLAUSE_RE) ?? [];
     const hasRelativeComparison = clauses.some((c) => RELATIVE_MONTH_RE.test(c));
     const targetHasExplicitYear = /\b(?:19|20)\d{2}\b/.test(monthNormText);
+    const targetHasRelative = /(?:\bthang\s+truoc\b|\bthang\s+nay\b|\blast\s+month\b|\bthis\s+month\b)/.test(
+      monthNormText,
+    );
     const comparisonMissingYear = clauses.some((c) => !/\b(?:19|20)\d{2}\b/.test(c));
     const clauseYearMatch = clauses.map((c) => c.match(/\b((?:19|20)\d{2})\b/)).find(Boolean);
-    const effectiveToday =
-      !targetHasExplicitYear && !comparisonMissingYear && clauseYearMatch
-        ? `${clauseYearMatch[1]}-12-31`
-        : todayIso;
-    extractedMonth =
-      stripped === null
-        ? null
-        : hasRelativeComparison || (targetHasExplicitYear && comparisonMissingYear)
-          ? stripped
-          : extractLatestMonthFromText(text, sanitized, effectiveToday, true);
+    if (stripped === null) {
+      extractedMonth = null;
+    } else if (hasRelativeComparison || (targetHasExplicitYear && comparisonMissingYear)) {
+      extractedMonth = stripped;
+    } else if (!targetHasExplicitYear && !comparisonMissingYear && clauseYearMatch) {
+      const clauseText = clauses.join(' ');
+      const clauseYm = extractLatestMonthFromText(clauseText, clauseText, todayIso, true);
+      if (!clauseYm) {
+        extractedMonth = stripped;
+      } else if (targetHasRelative) {
+        // Relative target ("this month" / "last month") always resolves against real todayIso.
+        extractedMonth = stripped >= clauseYm ? stripped : clauseYm;
+      } else {
+        // Resolve bare target month to the year closest to clauseYm and not after todayIso.
+        const curYm = todayIso.slice(0, 7);
+        const [clauseY, clauseM] = clauseYm.split('-').map(Number);
+        const targetM = Number(stripped.slice(5, 7));
+        const ymToIndex = (ym: string) => {
+          const [y, m] = ym.split('-').map(Number);
+          return y! * 12 + (m! - 1);
+        };
+        const clauseIdx = ymToIndex(clauseYm);
+        const candidates = [clauseY! - 1, clauseY!, clauseY! + 1]
+          .map((y) => formatYm(y, targetM))
+          .filter((ym) => ym <= curYm);
+        let bestTarget = stripped;
+        if (candidates.length > 0 && Number.isInteger(clauseM)) {
+          bestTarget = candidates.reduce((best, cand) =>
+            Math.abs(ymToIndex(cand) - clauseIdx) < Math.abs(ymToIndex(best) - clauseIdx)
+              ? cand
+              : best,
+          );
+        }
+        extractedMonth = bestTarget >= clauseYm ? bestTarget : clauseYm;
+      }
+    } else {
+      extractedMonth = extractLatestMonthFromText(text, sanitized, todayIso, true);
+    }
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso);
   }
