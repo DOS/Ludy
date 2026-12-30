@@ -63,6 +63,18 @@ describe('mail server presets (#14009)', () => {
     expect(resolve({ email: at('hotmail.com'), presetId: 'other' }).passwordAccepted).toBe(true);
   });
 
+  it('uses the servers the help page of each service gives', () => {
+    const servers = MAIL_SERVER_PRESETS.flatMap(({ id, servers: s }) => (s ? [[id, s.imapHost, s.smtpHost, s.smtpPort]] : []));
+    expect(servers).toEqual([
+      ['gmail', 'imap.gmail.com', 'smtp.gmail.com', 465],
+      ['zoho_business', 'imappro.zoho.com', 'smtppro.zoho.com', 465],
+      ['zoho_personal', 'imap.zoho.com', 'smtp.zoho.com', 465],
+      ['yandex', 'imap.yandex.com', 'smtp.yandex.com', 465],
+      ['yahoo', 'imap.mail.yahoo.com', 'smtp.mail.yahoo.com', 465],
+      ['icloud', 'imap.mail.me.com', 'smtp.mail.me.com', 587],
+    ]);
+  });
+
   it('gives servers the connect command accepts, and a text for every choice in both languages', () => {
     for (const preset of MAIL_SERVER_PRESETS) {
       for (const locale of ['vi', 'en'] as const) {

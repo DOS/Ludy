@@ -761,7 +761,11 @@ export function MailSettingsDialog({
                         className="text-xs text-muted-foreground"
                         data-testid="mail-imap-provider-hint"
                       >
-                        {t(serverPreset.hintKey)}
+                        {t(
+                          serverPreset.id === 'microsoft' && !(canManageShared && providerStatus?.outlookConfigured)
+                            ? 'serverHintMicrosoftUnavailable'
+                            : serverPreset.hintKey,
+                        )}
                       </p>
                       {serverPreset.helpUrl && (
                         <a
