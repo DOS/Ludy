@@ -1,0 +1,153 @@
+# EAS Cloud build ignore rules for Ludy Mobile (@ludy/mobile).
+#
+# IMPORTANT: When .easignore exists, EAS CLI completely ignores .gitignore.
+# Every safety exclusion from .gitignore (dependencies, .env* secrets, VCS,
+# agent worktrees, build outputs, logs, editor/OS files) is repeated below at
+# the bottom so later rules cannot be undone by earlier `!` negations.
+#
+# Keep in root (not ignored): package.json, pnpm-lock.yaml, pnpm-workspace.yaml,
+# .npmrc (if present), tsconfig.base.json, tsconfig.lib.json, patches/
+# (referenced by patchedDependencies in pnpm-workspace.yaml), .gitattributes,
+# and LICENSE.
+
+# -----------------------------------------------------------------------------
+# 1. Unrelated monorepo directories and tests
+# -----------------------------------------------------------------------------
+/docs/
+/supabase/
+/spikes/
+/test/
+/.github/
+/.githooks/
+
+# Keep only the root `prepare` script target (`node tools/install-git-hooks.mjs`).
+/tools/*
+!/tools/install-git-hooks.mjs
+
+# Keep every workspace member's package.json so `pnpm install --frozen-lockfile`
+# matches every importer in pnpm-lock.yaml; keep full sources only for
+# apps/mobile, packages/client, and packages/kernel-contract.
+/e2e/*
+!/e2e/package.json
+
+/modules/*/*
+!/modules/*/package.json
+
+/apps/*/*
+!/apps/*/package.json
+!/apps/mobile/*
+
+/packages/*/*
+!/packages/*/package.json
+!/packages/client/*
+!/packages/kernel-contract/*
+
+# Tests and native/bundler outputs inside the kept mobile workspaces.
+/apps/mobile/test/
+/apps/mobile/ios/
+/apps/mobile/android/
+/packages/client/test/
+/packages/kernel-contract/test/
+
+# Unrelated root docs, compose, and test configs.
+/.dockerignore
+/.dependency-cruiser.mjs
+/.gitignore
+/.gitleaks.toml
+/AGENTS.md
+/CHANGELOG.md
+/CLA.md
+/CONTRIBUTING.md
+/DESIGN.md
+/Dockerfile
+/README.md
+/SECURITY.md
+/TRADEMARKS.md
+/docker-compose.yml
+/docker-compose.split.yml
+/knip.jsonc
+/renovate.json
+/tsconfig.dts.base.json
+/vitest.config.ts
+/vitest.invariant.config.ts
+
+# -----------------------------------------------------------------------------
+# 2. Safety exclusions repeated from .gitignore (applied last so nothing
+#    above can accidentally re-include secrets, deps, worktrees, or binaries)
+# -----------------------------------------------------------------------------
+# Dependencies
+node_modules
+.pnpm-store
+
+# Build outputs and caches
+.next/
+out/
+dist/
+build/
+coverage/
+.expo/
+web-build/
+.turbo/
+.cache/
+
+# VCS and local agent/tool directories (AGENTS.md, "Worktrees")
+.git/
+.agents/
+.claude/
+.codex/
+.cursor/
+.qwen/
+
+# Environment variables and local secrets/credentials (never upload any .env*)
+.env
+.env*
+*.env
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.der
+*.jks
+*.keystore
+*.mobileprovision
+*.cer
+*.csr
+google-services.json
+GoogleService-Info.plist
+credentials.json
+service-account*.json
+firebase-adminsdk*.json
+
+# Mobile build binaries
+*.apk
+*.aab
+*.ipa
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+*.log
+
+# Editor & OS files
+.DS_Store
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Temporary files
+*.tsbuildinfo
+.tsbuild/
+next-env.d.ts
+
+# Local artifacts and Playwright output
+.data/
+.playwright-mcp/
+test-results/
+playwright-report/
