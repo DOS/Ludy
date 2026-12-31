@@ -14,6 +14,7 @@ import { Runtime } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { addDays, financeCommands, financeQueries } from '@ludy/mod-finance';
 import { socialCommands, socialQueries } from '@ludy/mod-social';
+import { syncPeriodBalanceDelta } from './finance-period-delta-sync.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -82,6 +83,8 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
           `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id) VALUES ($1, $2, 1, $3, $5, 0, CASE WHEN $3 = '131' THEN $6::uuid END, $7), ($1, $2, 2, $4, 0, $5, CASE WHEN $4 = '131' THEN $6::uuid END, $7)`,
           [orgId, id, debit, credit, amount, partyId, legalEntity],
         );
+        // A month-end as-of read takes non-party balances from the monthly deltas only, which post_journal_entry writes and a direct insert skips.
+        await syncPeriodBalanceDelta(c, orgId, id);
         await c.query('COMMIT');
       });
       return id;
@@ -103,6 +106,7 @@ suite('"Tuần này" figures, end to end (#3257)', () => {
            WHERE org_id = $1 AND entry_id = $3`,
           [orgId, id, originalId],
         );
+        await syncPeriodBalanceDelta(c, orgId, id);
         await c.query('COMMIT');
       });
       return id;
