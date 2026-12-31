@@ -135,23 +135,39 @@ function foldVietnamese(raw: string): string {
 const cleanSingleLine = (value: string, max: number): string =>
   value.replace(/\s+/g, ' ').trim().slice(0, max);
 
+// Match unaccented "vat" (tax) on NFC text so Vietnamese "vật" ("vật tư", "đồ vật") does not match.
+const VAT_TOKEN_RE = /(?:^|[^\p{L}])vat(?=$|[^\p{L}])/iu;
+
 const PRICING_RE =
-  /\b(bao gia|gia bao nhieu|gia sao|bang gia|chi phi|pricing|price|quote|quotation|cost|discount|chiet khau|combo|goi dich vu|vat|hoa don)\b/i;
-const SALES_LEAD_RE =
-  /\b(mua|dat hang|chot don|tu van|dang ky|book|lich hen|demo|trial|dung thu|order|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
+  /\b(bao gia|gia bao nhieu|gia sao|bang gia|chi phi|pricing|price|quote|quotation|cost|discount|chiet khau|combo|goi dich vu)\b/i;
+// Match "mua" (buy) on NFC text so Vietnamese "mưa" (rain), "mùa" (season) or "múa" (dance) never folds to "mua".
+const SALES_LEAD_ACCENTED_RE = /(?:^|[^\p{L}])mua(?=$|[^\p{L}])/iu;
+const SALES_LEAD_FOLDED_RE =
+  /\b(dat hang|chot don|tu van|dang ky|book|lich hen|demo|trial|dung thu|order|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
+// Post-purchase wording signals an existing customer rather than a new buying lead.
+const PAST_PURCHASE_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:đã\s+(?:mua|đặt|nhận|thanh\s+toán|chốt\s+đơn)|mới\s+(?:mua|đặt|nhận)|(?:mua|đặt(?:\s+hàng)?|nhận\s+hàng|dùng|thanh\s+toán)\s+rồi|(?:mua|đặt(?:\s+hàng)?)\s+(?:hôm\s+(?:qua|trước)|tuần\s+(?:trước|rồi)|tháng\s+(?:trước|rồi)|lần\s+trước|xong)|đơn\s+(?:đã\s+đặt|của\s+(?:mình|em|tôi|anh|chị)))(?=$|[^\p{L}])/iu;
+const PAST_PURCHASE_FOLDED_RE =
+  /\b(da (?:mua|dat|nhan|thanh toan|chot don)|moi (?:mua|dat|nhan)|(?:mua|dat(?: hang)?|nhan hang|dung|thanh toan) roi|(?:mua|dat(?: hang)?) (?:hom (?:qua|truoc)|tuan (?:truoc|roi)|thang (?:truoc|roi)|lan truoc|xong)|don (?:da dat|cua (?:minh|em|toi|anh|chi))|already (?:bought|purchased|ordered|paid)|just (?:bought|purchased|ordered)|(?:bought|purchased|ordered) (?:it|this|that|from|yesterday|last|earlier|already)|placed an order (?:yesterday|last|earlier|already)|my (?:order|purchase)|existing order|previous order|past order|last order|for order|with order|about order|order #?\d+)\b/i;
+// Explicit active or repeat buying intent still counts as sales_lead alongside shipping/payment/policy questions.
+// Match "mua" on NFC text so "mưa" (rain) never flips a past purchase back into an active lead.
+const ACTIVE_SALES_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt)|(?:đặt|dat)\s+mua|mua\s+(?:thêm|them|nữa|nua|lại|lai|ngay|luôn|luon)|đặt\s+(?:thêm|nữa|lại|ngay|luôn))(?=$|[^\p{L}])/iu;
+const ACTIVE_SALES_FOLDED_RE =
+  /\b((?:muon|can|dinh|tinh|sap) dat|dat (?:them|nua|lai|ngay|luon)|dat hang (?:ngay|luon)|chot don|dang ky|book|lich hen|demo|trial|dung thu|hop tac|so luong lon|nhap hang|(?:want|would like|i'd like|id like|looking|need|ready) to (?:buy|order|purchase|book|subscribe)|place an order|(?:buy|order|purchase) (?:more|another|again)|reorder)\b/i;
 // Accented Vietnamese complaint check avoids conflating "lời" ("trả lời") with "lỗi" (defect).
 const COMPLAINT_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:lỗi|khiếu\s+nại|hỏng|bể\s+vỡ|giao\s+nhầm|giao\s+thiếu|chậm\s+trễ|hoàn\s+tiền|thất\s+vọng|tệ\s+quá|lừa\s+đảo)(?=$|[^\p{L}])/iu;
 const COMPLAINT_FOLDED_RE =
   /\b(khieu nai|bi loi|hang loi|san pham loi|loi ky thuat|loi nha san xuat|hong|be vo|giao nham|giao thieu|cham tre|hoan tien|that vong|te qua|complaint|broken|damaged|refund|wrong item|late delivery|scam|lua dao)\b/i;
-const SUPPORT_RE =
-  /\b(doi tra|bao hanh|giao hang|van chuyen|thanh toan|huong dan|cach dung|ho tro|kich hoat|dang nhap|mat khau|return|warranty|shipping|delivery|payment|support|help|how to|policy)\b/i;
+const SUPPORT_FOLDED_RE =
+  /\b(doi tra|bao hanh|giao hang|van chuyen|thanh toan|hoa don|invoice|receipt|huong dan|cach dung|ho tro|kich hoat|dang nhap|mat khau|return|warranty|shipping|delivery|payment|support|help|how to|how do i|how can i|activate|set ?up|policy)\b/i;
 const URGENT_RE =
   /\b(gap|ngay hom nay|hoa toc|khan cap|asap|urgent|today|right now|ngay bay gio)\b/i;
 const ORDER_ISSUE_RE = /\b(ma don|don hang|van don|order|tracking|ship)\b/i;
 const WARRANTY_RETURN_RE = /\b(doi tra|bao hanh|hoan tien|return|exchange|warranty|refund)\b/i;
 const SHIPPING_RE = /\b(giao hang|van chuyen|phi ship|shipping|delivery)\b/i;
-const PAYMENT_RE = /\b(thanh toan|chuyen khoan|vietqr|cod|hoa don|vat|payment|invoice)\b/i;
+const PAYMENT_RE = /\b(thanh toan|chuyen khoan|vietqr|cod|hoa don|payment|invoice|receipt)\b/i;
 const BOOKING_RE = /\b(dat lich|lich hen|booking|appointment|demo|tu van)\b/i;
 
 /**
@@ -164,20 +180,29 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
     .map((m) => m.trim())
     .filter(Boolean)
     .join(' ');
-  const folded = foldVietnamese(joined);
+  const normalized = joined.normalize('NFC');
+  const folded = foldVietnamese(normalized);
 
+  const hasVatToken = VAT_TOKEN_RE.test(normalized);
   const hasPricing = PRICING_RE.test(folded);
-  const hasSales = SALES_LEAD_RE.test(folded);
-  const hasComplaint = COMPLAINT_ACCENTED_RE.test(joined) || COMPLAINT_FOLDED_RE.test(folded);
-  const hasSupport = SUPPORT_RE.test(folded);
+  const hasSales = SALES_LEAD_ACCENTED_RE.test(normalized) || SALES_LEAD_FOLDED_RE.test(folded);
+  const hasPastPurchase =
+    PAST_PURCHASE_ACCENTED_RE.test(normalized) || PAST_PURCHASE_FOLDED_RE.test(folded);
+  const hasActiveSales =
+    ACTIVE_SALES_ACCENTED_RE.test(normalized) || ACTIVE_SALES_FOLDED_RE.test(folded);
+  const hasComplaint =
+    COMPLAINT_ACCENTED_RE.test(normalized) || COMPLAINT_FOLDED_RE.test(folded);
+  const hasSupport = SUPPORT_FOLDED_RE.test(folded) || hasVatToken;
   const hasUrgent = URGENT_RE.test(folded);
+  const isPastPurchaseOnly = hasPastPurchase && !hasActiveSales;
+  const isSalesLead = hasSales && !isPastPurchaseOnly && (!hasSupport || hasActiveSales);
 
   let intent: LeadTriageIntent = 'other';
   if (hasComplaint) {
     intent = 'complaint';
   } else if (hasPricing) {
     intent = 'pricing_quote';
-  } else if (hasSales || input.conversationKind === 'lead') {
+  } else if (isSalesLead || (input.conversationKind === 'lead' && !hasSupport && !isPastPurchaseOnly)) {
     intent = 'sales_lead';
   } else if (hasSupport || input.hasMatchedHelpArticle) {
     intent = 'support';
@@ -189,7 +214,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   else if (intent === 'complaint') score = 60;
   else if (intent === 'support') score = 38;
 
-  if (hasPricing && hasSales) score += 10;
+  if (hasPricing && isSalesLead) score += 10;
   if (hasUrgent) score += 8;
   if (input.hasLinkedParty) score += 5;
   if (input.conversationKind === 'lead' || input.channelProvider === 'landing_page') score += 8;
@@ -214,7 +239,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   if (hasUrgent) pushTag('urgent');
   if (WARRANTY_RETURN_RE.test(folded)) pushTag('warranty-return');
   if (SHIPPING_RE.test(folded)) pushTag('shipping-question');
-  if (PAYMENT_RE.test(folded)) pushTag('payment-invoice');
+  if (PAYMENT_RE.test(folded) || hasVatToken) pushTag('payment-invoice');
   if (BOOKING_RE.test(folded)) pushTag('booking-inquiry');
   if (ORDER_ISSUE_RE.test(folded)) pushTag('order-issue');
   if (input.hasMatchedHelpArticle) pushTag('help-center-match');

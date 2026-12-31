@@ -270,6 +270,215 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(other.score).toBeLessThan(40);
   });
 
+  it('does not score invoice requests, rain, or post-purchase support as hot leads (#13723)', () => {
+    const base = {
+      channelProvider: 'zalo_oa',
+      conversationKind: 'direct',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+    };
+
+    const viNonLeads = [
+      {
+        message: 'Shop xuất hóa đơn giúp mình',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Gửi giúp mình hóa đơn VAT điện tử',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Shop có xuất VAT không?',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Hôm nay trời mưa to quá',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Trời mưa nên shop giao hàng lúc mấy giờ?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Mùa hè năm nay nóng quá',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Các bé múa rất đẹp',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Mình mua rồi, hướng dẫn cách dùng với',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Minh mua roi, huong dan cach dung voi',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Em đã mua bên shop rồi, nhờ shop tư vấn cách dùng giúp',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Mình đặt hàng hôm qua rồi, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Mình mua rồi, cảm ơn shop nhé',
+        intent: 'other' as const,
+        tag: null,
+      },
+    ];
+
+    for (const c of viNonLeads) {
+      const res = computeDeterministicLeadTriage({
+        ...base,
+        language: 'vi',
+        inboundMessages: [c.message],
+      });
+      expect(res.intent, c.message).toBe(c.intent);
+      expect(res.tier, c.message).not.toBe('hot');
+      expect(res.score, c.message).toBeLessThan(70);
+      if (c.tag) expect(res.tags, c.message).toContain(c.tag);
+    }
+
+    const vatMaterial = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Shop có bán vật tư không?'],
+    });
+    expect(vatMaterial.intent).toBe('other');
+    expect(vatMaterial.tags).not.toContain('payment-invoice');
+
+    const enNonLeads = [
+      {
+        message: 'Please send me an invoice for my order',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Can you issue a VAT invoice for my purchase?',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Can I get a receipt for last order?',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'I already bought this, how do I use it?',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'I just ordered yesterday, where is my delivery?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'I need support for order #12345',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'I already bought this, thanks!',
+        intent: 'other' as const,
+        tag: null,
+      },
+    ];
+
+    for (const c of enNonLeads) {
+      const res = computeDeterministicLeadTriage({
+        ...base,
+        language: 'en',
+        inboundMessages: [c.message],
+      });
+      expect(res.intent, c.message).toBe(c.intent);
+      expect(res.tier, c.message).not.toBe('hot');
+      expect(res.score, c.message).toBeLessThan(70);
+      if (c.tag) expect(res.tags, c.message).toContain(c.tag);
+    }
+
+    const leadFormSupport = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Shop xuất hóa đơn giúp mình'],
+    });
+    expect(leadFormSupport.intent).toBe('support');
+    expect(leadFormSupport.tier).not.toBe('hot');
+
+    const leadFormPastPurchase = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Mình mua rồi, hướng dẫn cách dùng với'],
+    });
+    expect(leadFormPastPurchase.intent).toBe('support');
+    expect(leadFormPastPurchase.tier).not.toBe('hot');
+  });
+
+  it('keeps real Vietnamese and English quote and order messages as hot leads (#13723)', () => {
+    const base = {
+      channelProvider: 'zalo_oa',
+      conversationKind: 'direct',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+    };
+
+    const hotCases = [
+      { language: 'vi' as const, message: 'Shop báo giá giúp mình 30 bộ nhé', intent: 'pricing_quote' as const },
+      { language: 'vi' as const, message: 'Báo giá đã gồm VAT chưa?', intent: 'pricing_quote' as const },
+      { language: 'vi' as const, message: 'Mình muốn mua 2 bộ, có giao hàng tận nơi không?', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình muốn mua cái này, xuất hóa đơn VAT được không?', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình mua rồi, giờ muốn mua thêm 5 bộ nữa, giao hàng nhanh nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình đặt hàng hôm nay nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Minh muon mua 5 hop', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mua 2 cái', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'Can I get a quote for 50 units?', intent: 'pricing_quote' as const },
+      { language: 'en' as const, message: 'What is the price including VAT?', intent: 'pricing_quote' as const },
+      { language: 'en' as const, message: 'I want to buy 10 units, what is the warranty policy?', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: "I'd like to order 5 seats for our team", intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'I already bought this and want to buy more for my team', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'Please order 10 boxes for next week', intent: 'sales_lead' as const },
+    ];
+
+    for (const c of hotCases) {
+      const res = computeDeterministicLeadTriage({
+        ...base,
+        language: c.language,
+        inboundMessages: [c.message],
+      });
+      expect(res.intent, c.message).toBe(c.intent);
+      expect(res.tier, c.message).toBe('hot');
+      expect(res.score, c.message).toBeGreaterThanOrEqual(70);
+    }
+
+    const pastPurchaseQuote = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình đã mua rồi, báo giá gói nâng cấp giúp mình'],
+    });
+    expect(pastPurchaseQuote.intent).toBe('pricing_quote');
+    expect(pastPurchaseQuote.score).toBe(78);
+  });
+
   it('fences customer text in lead triage prompt and filters tags strictly to the closed allowlist', () => {
     const input = {
       language: 'vi' as const,
