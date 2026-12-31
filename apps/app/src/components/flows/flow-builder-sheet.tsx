@@ -10,7 +10,10 @@ import {
   FLOW_AUTO_RUN_ACTIONS,
   FLOW_EVENT_TRIGGER_EVENTS,
   FLOW_LIMITS,
+  FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
+  getDefaultFlowTriggerConfig,
+  validateFlowTriggerConfig,
   zBuiltinProjectTemplateKey,
   type FlowAiUnavailableMode,
   type FlowAllowedAction,
@@ -19,7 +22,9 @@ import {
   type FlowConditions,
   type FlowCreateInput,
   type FlowDryRunResult,
+  type FlowScheduleTriggerEvent,
   type FlowStep,
+  type FlowTriggerConfigFieldSpec,
   type FlowTriggerEvent,
   type FlowTriggerType,
   type FlowUpdateInput,
@@ -55,6 +60,7 @@ export interface BuilderInitialState {
   readonly templateKey: string | null;
   readonly triggerType: FlowTriggerType;
   readonly triggerEvent: FlowTriggerEvent;
+  readonly triggerConfig: Record<string, unknown>;
   readonly conditions: {
     combinator: 'and' | 'or';
     rules: FlowConditionLeaf[];
@@ -72,6 +78,7 @@ export function buildEmptyInitialState(): BuilderInitialState {
     templateKey: null,
     triggerType: 'event',
     triggerEvent: 'crm.deal.won',
+    triggerConfig: {},
     conditions: { combinator: 'and', rules: [], nestedGroups: [] },
     steps: [
       {
@@ -97,6 +104,7 @@ export function buildInitialStateFromFlow(flow: FlowView): BuilderInitialState {
     templateKey: flow.templateKey,
     triggerType: flow.triggerType,
     triggerEvent,
+    triggerConfig: { ...flow.triggerConfig },
     conditions: extractFlatConditionRules(flow.conditions),
     steps:
       flow.steps.length > 0
@@ -104,6 +112,304 @@ export function buildInitialStateFromFlow(flow: FlowView): BuilderInitialState {
         : buildEmptyInitialState().steps,
     legalEntityId: flow.legalEntityId,
   };
+}
+
+export function canonicalizeTriggerConfig(cfg: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(cfg).sort()) {
+    const val = cfg[key];
+    if (val !== undefined) out[key] = val;
+  }
+  return out;
+}
+
+const CRON_WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0] as const;
+
+const LINKED_THRESHOLD_CONDITION: Readonly<
+  Partial<
+    Record<
+      FlowScheduleTriggerEvent,
+      { configKey: string; field: string; op: FlowConditionOp; defaultValue: number }
+    >
+  >
+> = {
+  'finance.invoice.overdue': {
+    configKey: 'minOverdueDays',
+    field: 'invoice.overdueDays',
+    op: 'gte',
+    defaultValue: 7,
+  },
+  'crm.deal.stale': {
+    configKey: 'minStaleDays',
+    field: 'deal.staleDays',
+    op: 'gte',
+    defaultValue: 14,
+  },
+  'hr.probation.ending_soon': {
+    configKey: 'horizonDays',
+    field: 'probation.daysLeft',
+    op: 'lte',
+    defaultValue: 60,
+  },
+  'hr.contract.expiring_soon': {
+    configKey: 'horizonDays',
+    field: 'contract.daysLeft',
+    op: 'lte',
+    defaultValue: 30,
+  },
+};
+
+function formatHourOption(hour: number): string {
+  return `${String(hour).padStart(2, '0')}:00`;
+}
+
+export function TriggerConfigFields({
+  triggerEvent,
+  triggerConfig,
+  onChange,
+}: {
+  triggerEvent: FlowTriggerEvent;
+  triggerConfig: Readonly<Record<string, unknown>>;
+  onChange: (next: Record<string, unknown>, changedField?: { key: string; prev: unknown; next: unknown }) => void;
+}) {
+  const t = useTranslations('aiFlowsPage');
+  if (!(FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent)) {
+    return null;
+  }
+
+  if (triggerEvent === 'schedule.cron') {
+    const hasDayOfMonth = typeof triggerConfig.dayOfMonth === 'number';
+    const hasWeekday = typeof triggerConfig.weekday === 'number';
+    const frequency: 'daily' | 'weekly' | 'monthly' = hasDayOfMonth
+      ? 'monthly'
+      : hasWeekday
+        ? 'weekly'
+        : 'daily';
+    const hourValue = typeof triggerConfig.hour === 'number' ? String(triggerConfig.hour) : '';
+    const weekdayValue = typeof triggerConfig.weekday === 'number' ? String(triggerConfig.weekday) : '1';
+    const dayOfMonthValue =
+      typeof triggerConfig.dayOfMonth === 'number' ? String(triggerConfig.dayOfMonth) : '1';
+    const showShortMonthHint =
+      frequency === 'monthly' &&
+      typeof triggerConfig.dayOfMonth === 'number' &&
+      triggerConfig.dayOfMonth >= 29;
+
+    const handleFrequencyChange = (nextFreq: 'daily' | 'weekly' | 'monthly') => {
+      const next: Record<string, unknown> = {};
+      if (triggerConfig.hour !== undefined) next.hour = triggerConfig.hour;
+      if (nextFreq === 'weekly') {
+        next.weekday = typeof triggerConfig.weekday === 'number' ? triggerConfig.weekday : 1;
+      } else if (nextFreq === 'monthly') {
+        next.dayOfMonth = typeof triggerConfig.dayOfMonth === 'number' ? triggerConfig.dayOfMonth : 1;
+      }
+      onChange(next);
+    };
+
+    const handleHourChange = (raw: string) => {
+      const next: Record<string, unknown> = { ...triggerConfig };
+      if (raw === '') {
+        delete next.hour;
+      } else {
+        next.hour = Number(raw);
+      }
+      onChange(next);
+    };
+
+    return (
+      <div className="space-y-2" data-testid="builder-cron-config">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Field id="flow-cron-frequency" label={t('builder.scheduleConfig.cronFrequencyLabel')}>
+            {(ctrl) => (
+              <NativeSelect
+                {...ctrl}
+                className="w-full max-md:min-h-11"
+                data-testid="builder-cron-frequency"
+                value={frequency}
+                onChange={(e) =>
+                  handleFrequencyChange(e.target.value as 'daily' | 'weekly' | 'monthly')
+                }
+              >
+                <NativeSelectOption value="daily">
+                  {t('builder.scheduleConfig.cronFrequencyDaily')}
+                </NativeSelectOption>
+                <NativeSelectOption value="weekly">
+                  {t('builder.scheduleConfig.cronFrequencyWeekly')}
+                </NativeSelectOption>
+                <NativeSelectOption value="monthly">
+                  {t('builder.scheduleConfig.cronFrequencyMonthly')}
+                </NativeSelectOption>
+              </NativeSelect>
+            )}
+          </Field>
+          <Field id="flow-cron-hour" label={t('builder.scheduleConfig.cronHourLabel')}>
+            {(ctrl) => (
+              <NativeSelect
+                {...ctrl}
+                className="w-full max-md:min-h-11"
+                data-testid="builder-cron-hour"
+                value={hourValue}
+                onChange={(e) => handleHourChange(e.target.value)}
+              >
+                <NativeSelectOption value="">
+                  {t('builder.scheduleConfig.cronHourPlaceholder')}
+                </NativeSelectOption>
+                {Array.from({ length: 24 }, (_, h) => (
+                  <NativeSelectOption key={h} value={String(h)}>
+                    {formatHourOption(h)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+          {frequency === 'weekly' && (
+            <Field id="flow-cron-weekday" label={t('builder.scheduleConfig.cronWeekdayLabel')}>
+              {(ctrl) => (
+                <NativeSelect
+                  {...ctrl}
+                  className="w-full max-md:min-h-11"
+                  data-testid="builder-cron-weekday"
+                  value={weekdayValue}
+                  onChange={(e) =>
+                    onChange({
+                      ...(triggerConfig.hour !== undefined ? { hour: triggerConfig.hour } : {}),
+                      weekday: Number(e.target.value),
+                    })
+                  }
+                >
+                  {CRON_WEEKDAY_ORDER.map((day) => (
+                    <NativeSelectOption key={day} value={String(day)}>
+                      {t(`builder.scheduleConfig.weekdays.${day}` as never)}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+          )}
+          {frequency === 'monthly' && (
+            <Field id="flow-cron-day" label={t('builder.scheduleConfig.cronDayOfMonthLabel')}>
+              {(ctrl) => (
+                <NativeSelect
+                  {...ctrl}
+                  className="w-full max-md:min-h-11"
+                  data-testid="builder-cron-day"
+                  value={dayOfMonthValue}
+                  onChange={(e) =>
+                    onChange({
+                      ...(triggerConfig.hour !== undefined ? { hour: triggerConfig.hour } : {}),
+                      dayOfMonth: Number(e.target.value),
+                    })
+                  }
+                >
+                  {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
+                    <NativeSelectOption key={day} value={String(day)}>
+                      {day}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+          )}
+        </div>
+        {showShortMonthHint && (
+          <p className="text-xs text-muted-foreground" data-testid="builder-cron-short-month-hint">
+            {t('builder.scheduleConfig.cronShortMonthHint')}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  const specs: readonly FlowTriggerConfigFieldSpec[] =
+    FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS[
+      triggerEvent as Exclude<FlowScheduleTriggerEvent, 'schedule.cron'>
+    ];
+  if (specs.length === 0) return null;
+
+  return (
+    <div className="grid gap-3 sm:grid-cols-2" data-testid="builder-schedule-threshold-config">
+      {specs.map((spec) => {
+        const hasOwn = Object.prototype.hasOwnProperty.call(triggerConfig, spec.key);
+        const rawValue = hasOwn ? triggerConfig[spec.key] : spec.defaultValue;
+        const label = t(`builder.scheduleConfig.fields.${spec.key}` as never);
+        const fieldId = `flow-trigger-cfg-${spec.key}`;
+
+        if (spec.kind === 'integer') {
+          const displayValue = rawValue === undefined ? '' : String(rawValue);
+          return (
+            <Field
+              key={spec.key}
+              id={fieldId}
+              label={label}
+              hint={t('builder.scheduleConfig.dayRangeHint', { min: spec.min, max: spec.max })}
+            >
+              {(ctrl) => (
+                <Input
+                  {...ctrl}
+                  type="number"
+                  step={1}
+                  min={spec.min}
+                  max={spec.max}
+                  className="w-full max-md:min-h-11"
+                  data-testid={`builder-trigger-config-${spec.key}`}
+                  value={displayValue}
+                  placeholder={String(spec.defaultValue)}
+                  onChange={(e) => {
+                    const trimmed = e.target.value.trim();
+                    const nextVal: unknown =
+                      trimmed === ''
+                        ? undefined
+                        : /^-?\d+$/.test(trimmed)
+                          ? Number(trimmed)
+                          : trimmed;
+                    onChange(
+                      { ...triggerConfig, [spec.key]: nextVal },
+                      { key: spec.key, prev: rawValue, next: nextVal },
+                    );
+                  }}
+                />
+              )}
+            </Field>
+          );
+        }
+
+        const selectValue = typeof rawValue === 'string' ? rawValue : (spec.defaultValue ?? '');
+        return (
+          <Field key={spec.key} id={fieldId} label={label}>
+            {(ctrl) => (
+              <NativeSelect
+                {...ctrl}
+                className="w-full max-md:min-h-11"
+                data-testid={`builder-trigger-config-${spec.key}`}
+                value={selectValue}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  const nextVal: unknown = val === '' && spec.optional ? undefined : val;
+                  const next: Record<string, unknown> = { ...triggerConfig };
+                  if (nextVal === undefined) {
+                    delete next[spec.key];
+                  } else {
+                    next[spec.key] = nextVal;
+                  }
+                  onChange(next, { key: spec.key, prev: rawValue, next: nextVal });
+                }}
+              >
+                {spec.optional && (
+                  <NativeSelectOption value="">
+                    {t(`builder.scheduleConfig.${spec.key}Options.all` as never)}
+                  </NativeSelectOption>
+                )}
+                {spec.values.map((val) => (
+                  <NativeSelectOption key={val} value={val}>
+                    {t(`builder.scheduleConfig.${spec.key}Options.${val}` as never)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            )}
+          </Field>
+        );
+      })}
+    </div>
+  );
 }
 
 interface ConditionDraft {
@@ -1222,6 +1528,9 @@ export function FlowBuilderSheet({
   const [description, setDescription] = useState(initial.description);
   const [triggerType, setTriggerType] = useState<FlowTriggerType>(initial.triggerType);
   const [triggerEvent, setTriggerEvent] = useState<FlowTriggerEvent>(initial.triggerEvent);
+  const [triggerConfig, setTriggerConfig] = useState<Record<string, unknown>>(() => ({
+    ...initial.triggerConfig,
+  }));
   const [combinator, setCombinator] = useState<'and' | 'or'>(initial.conditions.combinator);
   const [conditionDrafts, setConditionDrafts] = useState<ConditionDraft[]>(() =>
     toConditionDrafts(initial.conditions.rules),
@@ -1237,6 +1546,16 @@ export function FlowBuilderSheet({
   const [dryRunError, setDryRunError] = useState<unknown>(null);
   const [dryRunResult, setDryRunResult] = useState<FlowDryRunResult | null>(null);
   const dryRunSeqRef = useRef(0);
+  const lastSyncedThresholdRef = useRef<number | null>(null);
+
+  function getInitialSyncedThreshold(ev: FlowTriggerEvent, cfg: Readonly<Record<string, unknown>>): number | null {
+    const linked = (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(ev)
+      ? LINKED_THRESHOLD_CONDITION[ev as FlowScheduleTriggerEvent]
+      : undefined;
+    if (!linked) return null;
+    const raw = cfg[linked.configKey];
+    return typeof raw === 'number' && Number.isInteger(raw) ? raw : linked.defaultValue;
+  }
 
   const messengerOn = activeModuleSet.has('messenger');
   const projectsOn = activeModuleSet.has('projects');
@@ -1374,6 +1693,8 @@ export function FlowBuilderSheet({
     setDescription(initial.description);
     setTriggerType(initial.triggerType);
     setTriggerEvent(initial.triggerEvent);
+    setTriggerConfig({ ...initial.triggerConfig });
+    lastSyncedThresholdRef.current = getInitialSyncedThreshold(initial.triggerEvent, initial.triggerConfig);
     setCombinator(initial.conditions.combinator);
     setConditionDrafts(toConditionDrafts(initial.conditions.rules));
     setNestedGroups(initial.conditions.nestedGroups);
@@ -1393,16 +1714,56 @@ export function FlowBuilderSheet({
     setTriggerType(nextType);
     const nextEvent: FlowTriggerEvent =
       nextType === 'schedule' ? FLOW_SCHEDULE_TRIGGER_EVENTS[0] : FLOW_EVENT_TRIGGER_EVENTS[0];
+    const nextCfg = getDefaultFlowTriggerConfig(nextEvent);
     setTriggerEvent(nextEvent);
+    setTriggerConfig(nextCfg);
+    lastSyncedThresholdRef.current = getInitialSyncedThreshold(nextEvent, nextCfg);
     setConditionDrafts([]);
     setNestedGroups([]);
     invalidateDryRun();
   }
 
   function handleTriggerEventChange(nextEvent: FlowTriggerEvent) {
+    const nextCfg = getDefaultFlowTriggerConfig(nextEvent);
     setTriggerEvent(nextEvent);
+    setTriggerConfig(nextCfg);
+    lastSyncedThresholdRef.current = getInitialSyncedThreshold(nextEvent, nextCfg);
     setConditionDrafts([]);
     setNestedGroups([]);
+    invalidateDryRun();
+  }
+
+  function handleTriggerConfigChange(
+    nextConfig: Record<string, unknown>,
+    changedField?: { key: string; prev: unknown; next: unknown },
+  ) {
+    setTriggerConfig(nextConfig);
+    setValidationError(null);
+    const linked = (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent)
+      ? LINKED_THRESHOLD_CONDITION[triggerEvent as FlowScheduleTriggerEvent]
+      : undefined;
+    if (
+      linked &&
+      changedField &&
+      changedField.key === linked.configKey &&
+      typeof changedField.next === 'number' &&
+      Number.isInteger(changedField.next) &&
+      validateFlowTriggerConfig(triggerEvent, nextConfig) === null
+    ) {
+      const prevThreshold =
+        lastSyncedThresholdRef.current ??
+        (typeof changedField.prev === 'number' ? changedField.prev : linked.defaultValue);
+      const prevStr = String(prevThreshold);
+      const nextStr = String(changedField.next);
+      lastSyncedThresholdRef.current = changedField.next;
+      setConditionDrafts((prevRows) =>
+        prevRows.map((row) =>
+          row.field === linked.field && row.op === linked.op && row.valueText.trim() === prevStr
+            ? { ...row, valueText: nextStr }
+            : row,
+        ),
+      );
+    }
     invalidateDryRun();
   }
 
@@ -1544,6 +1905,12 @@ export function FlowBuilderSheet({
       setValidationError(t('builder.errors.stepsRequired'));
       return;
     }
+    const nextTriggerConfig = canonicalizeTriggerConfig(triggerConfig);
+    const triggerConfigError = validateFlowTriggerConfig(triggerEvent, nextTriggerConfig);
+    if (triggerConfigError) {
+      setValidationError(triggerConfigError);
+      return;
+    }
     const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts, nestedGroups);
     if (!parsedConds.ok) {
       setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
@@ -1577,11 +1944,18 @@ export function FlowBuilderSheet({
         ],
       };
       const initialDesc = initial.description.trim().length > 0 ? initial.description.trim() : null;
+      const initialTriggerConfig = canonicalizeTriggerConfig(initial.triggerConfig);
       const patch: FlowUpdateInput = { flowId: initial.flowId };
       if (trimmedName !== initial.name.trim()) patch.name = trimmedName;
       if (nextDesc !== initialDesc) patch.description = nextDesc;
       if (triggerType !== initial.triggerType) patch.triggerType = triggerType;
       if (triggerEvent !== initial.triggerEvent) patch.triggerEvent = triggerEvent;
+      if (
+        triggerEvent !== initial.triggerEvent ||
+        JSON.stringify(nextTriggerConfig) !== JSON.stringify(initialTriggerConfig)
+      ) {
+        patch.triggerConfig = nextTriggerConfig;
+      }
       if (JSON.stringify(parsedConds.conditions) !== JSON.stringify(initialConds)) {
         patch.conditions = parsedConds.conditions;
       }
@@ -1599,6 +1973,7 @@ export function FlowBuilderSheet({
         ...(initial.templateKey ? { templateKey: initial.templateKey } : {}),
         triggerType,
         triggerEvent,
+        ...(Object.keys(nextTriggerConfig).length > 0 ? { triggerConfig: nextTriggerConfig } : {}),
         conditions: parsedConds.conditions,
         steps: normalizedSteps,
         ...(nextEntity !== null ? { legalEntityId: nextEntity } : {}),
@@ -1712,6 +2087,13 @@ export function FlowBuilderSheet({
                 )}
               </Field>
             </div>
+            {triggerType === 'schedule' && (
+              <TriggerConfigFields
+                triggerEvent={triggerEvent}
+                triggerConfig={triggerConfig}
+                onChange={handleTriggerConfigChange}
+              />
+            )}
             {initial.mode === 'create' && (
               <p className="text-xs text-muted-foreground">{t('builder.scheduleFromTemplateHint')}</p>
             )}
