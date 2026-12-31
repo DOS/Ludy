@@ -3881,6 +3881,21 @@ roll_api_rolling() {
   local rolling_url="http://127.0.0.1:$((10#$rolling_port))"
   local primary_url="http://127.0.0.1:$((10#$primary_port))"
 
+  # Helper invoked when primary `api` fails /readyz while standby is healthy: Caddy probes /healthz with
+  # `lb_policy first`, so stop the unready-but-listening primary so Caddy actually routes to the healthy standby.
+  _keep_standby_serving_primary_failed() {
+    local msg="$1"
+    if smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
+      dc stop api >/dev/null 2>&1 || true
+      err "$msg; stopped unready primary api and left healthy standby api-rolling running so live traffic keeps serving"
+    else
+      err "$msg; standby api-rolling is also unready (left both untouched for operator inspection)"
+    fi
+    ROLLING_STANDBY_SERVING=1
+    ROLLING_API_STARTED=0
+    ROLLING_PRIMARY_TOUCHED=0
+  }
+
   if ! smoke_body "$primary_url/readyz" '"ready":true' 2>/dev/null && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
     reuse_standby=1
     log "zero-downtime API reload: primary $primary_url is unready while standby $rolling_url is ready; preserving standby and recreating primary first"
@@ -3910,20 +3925,14 @@ roll_api_rolling() {
   log "recreating primary api on $primary_url while api-rolling serves live traffic"
   ROLLING_PRIMARY_TOUCHED=1
   if ! dc up --detach --no-build --force-recreate --no-deps api; then
-    err 'failed to recreate primary api; leaving healthy standby api-rolling running so live traffic keeps serving'
-    ROLLING_STANDBY_SERVING=1
-    ROLLING_API_STARTED=0
-    ROLLING_PRIMARY_TOUCHED=0
+    _keep_standby_serving_primary_failed 'failed to recreate primary api'
     return 1
   fi
   if is_stale_ownership_service api; then
     clear_stale_ownership_service api
   fi
   if ! wait_ready "$primary_url"; then
-    err 'primary api did not become ready; leaving healthy standby api-rolling running so live traffic keeps serving'
-    ROLLING_STANDBY_SERVING=1
-    ROLLING_API_STARTED=0
-    ROLLING_PRIMARY_TOUCHED=0
+    _keep_standby_serving_primary_failed 'primary api did not become ready'
     return 1
   fi
   ROLLING_PRIMARY_TOUCHED=0
@@ -3937,12 +3946,13 @@ roll_api_rolling() {
 }
 
 roll_api() {
+  local direction="${1:-forward}"
   if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
     log 'rolling primary api while existing standby api-rolling continues serving live traffic'
     up api || return 1
     # Always verify direct loopback primary /readyz (never SMOKE_URL / Caddy), settle, and stop the standby BEFORE
     # roll_worker runs on rollback, so an older worker never causes worker_build 503 on the newer standby.
-    local rec_primary_port='' rec_primary_url='' settle=''
+    local rec_primary_port='' rec_primary_url='' rec_rolling_port='' rec_rolling_url='' settle=''
     rec_primary_port="$(primary_api_port)"
     if ! valid_port "$rec_primary_port"; then
       err 'cannot determine primary API port; leaving healthy standby api-rolling running'
@@ -3950,7 +3960,14 @@ roll_api() {
     fi
     rec_primary_url="http://127.0.0.1:$((10#$rec_primary_port))"
     if ! wait_ready "$rec_primary_url"; then
-      err 'recovered primary api did not become ready on loopback; leaving healthy standby api-rolling running'
+      rec_rolling_port="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+      rec_rolling_url="http://127.0.0.1:$((10#$rec_rolling_port))"
+      if valid_port "$rec_rolling_port" && smoke_body "$rec_rolling_url/readyz" '"ready":true' 2>/dev/null; then
+        dc stop api >/dev/null 2>&1 || true
+        err 'recovered primary api did not become ready on loopback; stopped unready primary api and left healthy standby api-rolling running'
+      else
+        err 'recovered primary api did not become ready on loopback; leaving healthy standby api-rolling running'
+      fi
       return 1
     fi
     settle="$(setting_value_nonempty LUDY_CADDY_HEALTH_SETTLE "$CADDY_HEALTH_SETTLE_DEFAULT")"
@@ -3962,9 +3979,28 @@ roll_api() {
     return 0
   fi
   if zero_downtime_enabled; then
-    if has_rolling_service; then
-      roll_api_rolling
+    local z_upstream='' z_primary='' z_rolling=''
+    z_upstream="$(setting_value LUDY_UPSTREAM '')"
+    z_primary="$(primary_api_port)"
+    z_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    if ! valid_port "$z_primary" || ! valid_port "$z_rolling" || ((10#$z_primary == 10#$z_rolling)) ||
+      ! zero_downtime_upstream_includes_port "$z_upstream" "$z_primary" ||
+      ! zero_downtime_upstream_includes_port "$z_upstream" "$z_rolling"; then
+      log 'zero-downtime requested, but LUDY_UPSTREAM does not list both primary and standby ports; falling back to standard api restart (brief downtime)'
+      up api
       return $?
+    fi
+    if has_rolling_service; then
+      if roll_api_rolling; then
+        return 0
+      fi
+      if [ "$direction" = back ] && [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
+        log 'standby rolling rollback failed before primary was touched; falling back to standard api restart (brief downtime) so rollback completes'
+        stop_api_rolling || true
+        up api
+        return $?
+      fi
+      return 1
     fi
     log 'zero-downtime requested, but active compose files do not define api-rolling; falling back to standard api restart'
   fi
@@ -4009,12 +4045,12 @@ roll_services() {
     remove_orphan_service "$other_all_in_one" || return 1
     if [ "$direction" = back ]; then
       log 'rolling the API (toward an older build: the API before the worker)'
-      roll_api || return 1
+      roll_api back || return 1
       roll_worker || return 1
     else
       roll_worker || return 1
       log 'rolling the API'
-      roll_api || return 1
+      roll_api forward || return 1
     fi
     if [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ] && { ! zero_downtime_enabled || ! has_rolling_service; }; then
       remove_orphan_service api-rolling || return 1
@@ -6843,6 +6879,17 @@ do_reload_api() {
     die "$EXIT_FAILED" "cannot inspect existing containers for project '${reload_proj:-ludy}' before running reload-api"
   fi
   verify_rolling_parity "$reload_cfg" "$LUDY_IMAGE" "${reload_proj:-ludy}" || die "$EXIT_USAGE" 'api and api-rolling image/mount/env parity check failed (see above)'
+  local reload_primary='' reload_rolling='' reload_upstream=''
+  reload_primary="$(primary_api_port)"
+  reload_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+  valid_port "$reload_primary" || die "$EXIT_USAGE" 'PORT must be a port between 1 and 65535'
+  valid_port "$reload_rolling" || die "$EXIT_USAGE" 'API_ROLLING_PORT must be a port between 1 and 65535'
+  ((10#$reload_primary != 10#$reload_rolling)) || die "$EXIT_USAGE" 'API_ROLLING_PORT must differ from primary API PORT'
+  reload_upstream="$(setting_value LUDY_UPSTREAM '')"
+  if ! zero_downtime_upstream_includes_port "$reload_upstream" "$reload_primary" ||
+    ! zero_downtime_upstream_includes_port "$reload_upstream" "$reload_rolling"; then
+    die "$EXIT_USAGE" "reload-api requires LUDY_UPSTREAM to list both 127.0.0.1:$((10#$reload_primary)) and 127.0.0.1:$((10#$reload_rolling)) (update .env and recreate Caddy first)"
+  fi
   if ! roll_api_rolling "$LUDY_IMAGE" "$reload_cfg" "${reload_proj:-ludy}"; then
     record 'reload-api failed'
     if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
