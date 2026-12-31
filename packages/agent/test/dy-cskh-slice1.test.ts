@@ -440,6 +440,41 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: 'payment-invoice' as const,
       },
       {
+        message: 'Hướng dẫn cách dùng máy mua hôm qua',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Hôm qua mình mua thêm 2 cái, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Xuất hóa đơn mua phần mềm giúp mình',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Hóa đơn VAT ghi sai giá rồi shop ơi',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Shop xuất hóa đơn VAT chưa? Ghi đúng giá nhé',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Mình đã order 2 cái hôm qua, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Mình order rồi, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
         message: 'Mình đặt hàng hôm qua rồi, khi nào giao hàng?',
         intent: 'support' as const,
         tag: 'shipping-question' as const,
@@ -751,6 +786,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       },
       {
         message: 'I already paid. When will the order be ready?',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: "What's the status of our order?",
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Has our order shipped?',
         intent: 'other' as const,
         tag: null,
       },
