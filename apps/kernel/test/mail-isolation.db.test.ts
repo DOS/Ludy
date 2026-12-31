@@ -1054,6 +1054,64 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect((await list(peer.id, { folder: 'all_mail', search: 'nhap rieng' })).items).toEqual([]);
   });
 
+  it('ignores words and senders that appear only in a deleted email of an inbox thread during all_mail search (#13972)', async () => {
+    const owner = await newUser('owner-allmail-deleted-word');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'All Mail Deleted Word Org');
+    const mailbox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const mail = (key: string, folder: string, fromAddress: string, bodyText: string) => ({
+      providerMessageId: key,
+      providerThreadId: 'mixed-thread',
+      providerFolderIds: [folder],
+      direction: 'inbound',
+      fromAddress,
+      fromName: null,
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Trao đổi hợp đồng',
+      bodyText,
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 2, 8)).toISOString(),
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: mailbox.id,
+        folders: [
+          { providerFolderId: 'X-inbox', name: 'X inbox', kind: 'inbox', sortOrder: 200 },
+          { providerFolderId: 'X-trash', name: 'X trash', kind: 'trash', sortOrder: 201 },
+        ],
+        messages: [
+          mail('live-msg', 'X-inbox', 'an@minhphat.test', 'Nội dung còn trong hộp thư'),
+          mail('gone-msg', 'X-trash', 'rac@deleted.test', 'Từ khóa bí mật đã xóa'),
+        ],
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+
+    const list = (input: Record<string, unknown>) =>
+      api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id, ...input }, { actor: asUser(owner.id), orgId });
+
+    // Searching whole mailbox excludes the trashed message's text and sender.
+    expect((await list({ folder: 'all_mail', search: 'bi mat da xoa' })).items).toEqual([]);
+    expect((await list({ folder: 'all_mail', sender: 'rac@deleted.test' })).items).toEqual([]);
+    // Live message in the same thread still matches, and Trash search still finds the deleted message.
+    const liveHit = await list({ folder: 'all_mail', search: 'con trong hop thu' });
+    expect(liveHit.items.map((item) => item.providerThreadId)).toEqual(['mixed-thread']);
+    expect((await list({ folder: 'trash', search: 'bi mat da xoa' })).items.map((item) => item.providerThreadId)).toEqual(['mixed-thread']);
+
+    // Restoring the conversation removes the Trash placement so the restored message is searchable again.
+    await api.execute('mail.thread.move', { threadId: liveHit.items[0]!.id, targetFolderKind: 'inbox' }, { actor: asUser(owner.id), orgId });
+    expect((await list({ folder: 'all_mail', search: 'bi mat da xoa' })).items.map((item) => item.providerThreadId)).toEqual(['mixed-thread']);
+  });
+
   it('pages the attachment finder by email date and leaves out Spam and Trash (#14012)', async () => {
     const owner = await newUser('owner-finder');
     const peer = await newUser('peer-finder');

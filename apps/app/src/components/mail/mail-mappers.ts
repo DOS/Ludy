@@ -1103,6 +1103,87 @@ export function planMailboxSwitchDraftTransition(input: {
 }
 
 /**
+ * Updates a thread's cached `folderIds` after `mail.thread.move` without waiting for a full list refetch (#13972).
+ * Matches the server rule: primary placements (inbox/archive/spam/trash/custom) are replaced by the target folder,
+ * while `sent` and `drafts` placements stay intact.
+ */
+export function reconcileMovedThreadFolderIds(
+  currentFolderIds: readonly string[] | undefined,
+  folders: readonly Pick<MailFolderView, 'id' | 'kind'>[],
+  targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash',
+): string[] | undefined {
+  if (!currentFolderIds) return undefined;
+  const kindById = new Map(folders.map((f) => [f.id, f.kind]));
+  const kept = currentFolderIds.filter((id) => {
+    const kind = kindById.get(id);
+    return kind === 'sent' || kind === 'drafts';
+  });
+  const targetFolder = folders.find((f) => f.kind === targetFolderKind);
+  if (targetFolder && !kept.includes(targetFolder.id)) {
+    kept.push(targetFolder.id);
+  }
+  return kept;
+}
+
+/**
+ * Reconciles client-held rows (`extraThreads` / `keptThreads`) after `mail.thread.move` (#13972).
+ * In whole-mailbox results, archiving or restoring keeps the row on screen with updated metadata and folder badges;
+ * moving it out of the active view (or to Spam/Trash) removes it.
+ */
+export function reconcileMovedHeldThreads(input: {
+  threads: readonly ContractMailThreadSummaryView[];
+  movedById: ReadonlyMap<string, ContractMailThreadSummaryView>;
+  folders: readonly Pick<MailFolderView, 'id' | 'kind'>[];
+  targetFolderKind: 'inbox' | 'archive' | 'spam' | 'trash';
+  staysInView: boolean;
+}): ContractMailThreadSummaryView[] {
+  const { threads, movedById, folders, targetFolderKind, staysInView } = input;
+  if (movedById.size === 0) return [...threads];
+  if (!staysInView) return threads.filter((item) => !movedById.has(item.id));
+  return threads.map((item) => {
+    const updated = movedById.get(item.id);
+    if (!updated) return item;
+    const nextFolderIds = reconcileMovedThreadFolderIds(item.folderIds, folders, targetFolderKind);
+    return {
+      ...item,
+      ...updated,
+      ...(nextFolderIds !== undefined ? { folderIds: nextFolderIds } : {}),
+    };
+  });
+}
+
+/**
+ * Reconciles client-held rows (`extraThreads` / `keptThreads`) after `mail.draft.discard` (#13972).
+ * When whole-mailbox results are open, a non-empty thread stays on screen even if the underlying folder is Drafts;
+ * its Drafts folder badge is removed once no visible draft remains.
+ */
+export function reconcileDiscardedDraftHeldThreads(input: {
+  threads: readonly ContractMailThreadSummaryView[];
+  result: { threadId: string; threadEmptied: boolean; stillInDrafts: boolean };
+  folders: readonly Pick<MailFolderView, 'id' | 'kind'>[];
+  searchesMailbox: boolean;
+  activeFolderKind: MailFolderKind | undefined;
+}): ContractMailThreadSummaryView[] {
+  const { threads, result, folders, searchesMailbox, activeFolderKind } = input;
+  const draftsFolderOpen = !searchesMailbox && activeFolderKind === 'drafts';
+  if (result.threadEmptied || (draftsFolderOpen && !result.stillInDrafts)) {
+    return threads.filter((item) => item.id !== result.threadId);
+  }
+  if (searchesMailbox && !result.stillInDrafts) {
+    const draftFolderIds = new Set(folders.filter((f) => f.kind === 'drafts').map((f) => f.id));
+    if (draftFolderIds.size === 0) return [...threads];
+    return threads.map((item) => {
+      if (item.id !== result.threadId || !item.folderIds) return item;
+      return {
+        ...item,
+        folderIds: item.folderIds.filter((fid) => !draftFolderIds.has(fid)),
+      };
+    });
+  }
+  return [...threads];
+}
+
+/**
  * Returns the thread id to release from `heldUnreadIds` when browser Back/Forward returns to a
  * thread the user previously marked unread, without clearing it on app-driven closes or mobile close-to-list.
  */

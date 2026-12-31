@@ -786,6 +786,24 @@ const placementVisible = sql<boolean>`(
   )
 )`;
 
+/**
+ * For a query that names ludy_mail.message "m": this email alone was put in Spam or Trash while its conversation stays
+ * elsewhere. mail.thread.move changes the placement only, not m.folder_id, so a restored email needs the placement too.
+ */
+const emailInSpamOrTrash = sql<boolean>`EXISTS (
+  SELECT 1
+  FROM ludy_mail.thread_folder own
+  JOIN ludy_mail.folder own_folder
+    ON own_folder.org_id = own.org_id
+   AND own_folder.mailbox_id = own.mailbox_id
+   AND own_folder.id = own.folder_id
+  WHERE own.org_id = m.org_id
+    AND own.mailbox_id = m.mailbox_id
+    AND own.thread_id = m.thread_id
+    AND own.folder_id = m.folder_id
+    AND own_folder.kind IN ('spam', 'trash')
+)`;
+
 export const mailFolderList = defineQuery({
   name: 'mail.folder.list',
   input: zMailFolderListInput,
@@ -974,10 +992,13 @@ export const mailThreadList = defineQuery({
       );
     }
 
+    const isAllMail = !input.folderId && input.folder === 'all_mail';
+
     const sender = input.sender?.trim();
     if (sender && sender.length > 0) {
       // Sender filtering runs strictly through RLS-protected ludy_mail.message on from_address/from_name
       // so To/Cc/subject/body matches and other users' author_only drafts are never returned (#13864).
+      // In whole-mailbox search, an individual email moved to Spam or Trash at the provider must not match (#13972).
       const escapedSender = sender.replace(/[%_\\]/g, '\\$&');
       const senderPattern = `%${escapedSender}%`;
       const looksLikeAddressOrDomain = !/\s/.test(sender) && /[@.]/.test(sender);
@@ -989,6 +1010,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
+          ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
           AND (
             m.from_address ILIKE ${senderPattern} ESCAPE '\\'
             OR m.from_name ILIKE ${senderPattern} ESCAPE '\\'
@@ -1010,12 +1032,14 @@ export const mailThreadList = defineQuery({
     const search = input.search?.trim();
     if (search && search.length > 0) {
       // Search runs through RLS-protected ludy_mail.message so other users' author_only drafts are never matched.
+      // In whole-mailbox search, an individual email moved to Spam or Trash at the provider must not match (#13972).
       q = q.where(sql<boolean>`EXISTS (
         SELECT 1 FROM ludy_mail.message m
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
           AND m.search_tsv @@ ${mailSearchQuery(search)}
+          ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
       )`);
     }
 
@@ -1434,24 +1458,6 @@ const threadsInSpamOrTrash = (orgId: string, mailboxId: string): RawBuilder<unkn
         AND kept.thread_id = tf.thread_id
         AND kept_folder.kind NOT IN ('spam', 'trash', 'sent', 'drafts')
     )
-)`;
-
-/**
- * For a query that names ludy_mail.message "m": this email alone was put in Spam or Trash while its conversation stays
- * elsewhere. mail.thread.move changes the placement only, not m.folder_id, so a restored email needs the placement too.
- */
-const emailInSpamOrTrash = sql<boolean>`EXISTS (
-  SELECT 1
-  FROM ludy_mail.thread_folder own
-  JOIN ludy_mail.folder own_folder
-    ON own_folder.org_id = own.org_id
-   AND own_folder.mailbox_id = own.mailbox_id
-   AND own_folder.id = own.folder_id
-  WHERE own.org_id = m.org_id
-    AND own.mailbox_id = m.mailbox_id
-    AND own.thread_id = m.thread_id
-    AND own.folder_id = m.folder_id
-    AND own_folder.kind IN ('spam', 'trash')
 )`;
 
 /** The date the finder shows on a file, in milliseconds as the cursor holds it. */
