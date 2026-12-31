@@ -30,6 +30,7 @@ export interface DesktopNotificationOptions {
 }
 
 export interface LudyWorkspaceBridge {
+  readonly oauthRedirectUri?: string;
   readonly setBadgeCount: (count: number) => void;
   readonly showNotification: (title: string, options?: DesktopNotificationOptions) => void;
   readonly onNavigateRoute: (callback: (route: string) => void) => () => void;

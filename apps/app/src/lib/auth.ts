@@ -4,7 +4,16 @@ import { apiUrl, serverOrigin } from './api-base.ts';
 import { ClientError } from './errors.ts';
 import { withInviteToken } from './invite.ts';
 import { HOSTED_STORAGE_KEY, completeHostedLogin, readHostedCallback, type HostedCallback, type HostedFailure, type HostedLoginConfig } from './hosted-login.ts';
-import { OAUTH_STORAGE_KEY, completeOauthLogin, oauthRefreshFetch, readOauthCallback, startOauthLogin, type OauthCallback, type OauthSignInConfig } from './oauth-login.ts';
+import {
+  OAUTH_STORAGE_KEY,
+  completeOauthLogin,
+  detectDesktopOauthRedirectUri,
+  oauthRefreshFetch,
+  readOauthCallback,
+  startOauthLogin,
+  type OauthCallback,
+  type OauthSignInConfig,
+} from './oauth-login.ts';
 import { isInPersonCeremonyIsolated, isSignCeremonyPathname, subscribeToCeremonyIsolation } from './sign-hash.ts';
 import { readMigratedItem, type StorageLike } from './storage-migrate.ts';
 
@@ -284,6 +293,7 @@ export async function redirectOauthMfa(returnPath?: string): Promise<void> {
     returnPath: next,
     storage: window.sessionStorage,
     prompt: 'login',
+    desktopRedirectUri: detectDesktopOauthRedirectUri(),
   });
   window.location.assign(url);
 }
@@ -569,7 +579,13 @@ export async function redeemOauth(callback: OauthCallback): Promise<HostedFailur
     discardHostedLogin();
     return 'missing';
   }
-  const result = await completeOauthLogin(callback, { config: oauthConfig, origin: window.location.origin, storage: window.sessionStorage, fetchFn: (input, init) => fetch(input, init) });
+  const result = await completeOauthLogin(callback, {
+    config: oauthConfig,
+    origin: window.location.origin,
+    storage: window.sessionStorage,
+    fetchFn: (input, init) => fetch(input, init),
+    desktopRedirectUri: detectDesktopOauthRedirectUri(),
+  });
   if (!result.ok) return result.reason;
   try {
     const { error } = await auth().setSession({ access_token: result.accessToken, refresh_token: result.refreshToken });

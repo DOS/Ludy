@@ -21,6 +21,7 @@ import {
   clearOauthLoginAttempt,
   clearOauthMfaAttempt,
   clearOauthSignedOut,
+  detectDesktopOauthRedirectUri,
   isPostLogoutRedirectPending,
   maybeRedirectOauthLoginBeforeLoad,
 } from './lib/oauth-login.ts';
@@ -478,6 +479,7 @@ const loginRoute = createRoute({
       },
       returnPath: '/',
       assign: (url) => window.location.assign(url),
+      desktopRedirectUri: detectDesktopOauthRedirectUri(),
       onFailure: () => setCallbackNotice({ error: true, code: 'oauth_login_failed' }),
     });
   },

@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { pkceChallenge } from '../src/lib/hosted-login.ts';
 import {
+  DESKTOP_OAUTH_REDIRECT_URI,
   OAUTH_CALLBACK_PATH,
   OAUTH_MAX_AGE_MS,
   OAUTH_SCOPE,
@@ -13,6 +14,7 @@ import {
   jwtClaims,
   oauthRefreshFetch,
   readOauthCallback,
+  resolveOauthRedirectUri,
   resolvePostLogoutUrl,
   startOauthLogin,
   type OauthSignInConfig,
@@ -271,6 +273,71 @@ describe('the whole sign-in against a fake OAuth 2.1 server', () => {
     expect(readOauthCallback({ pathname: OAUTH_CALLBACK_PATH, search: '?error=access_denied' })).toEqual({ code: null, state: null, denied: true });
     expect(readOauthCallback({ pathname: '/hosted-login/callback', search: '?code=abc' })).toBeNull();
     expect(readOauthCallback({ pathname: '/', search: '?code=abc&state=def' })).toBeNull();
+  });
+
+  it('uses DESKTOP_OAUTH_REDIRECT_URI only on exact constant match for start and complete (#14141)', async () => {
+    expect(resolveOauthRedirectUri(ORIGIN, DESKTOP_OAUTH_REDIRECT_URI)).toBe(DESKTOP_OAUTH_REDIRECT_URI);
+    expect(resolveOauthRedirectUri(ORIGIN, null)).toBe(`${ORIGIN}${OAUTH_CALLBACK_PATH}`);
+    expect(resolveOauthRedirectUri(ORIGIN, 'evil://oauth-login/callback')).toBe(`${ORIGIN}${OAUTH_CALLBACK_PATH}`);
+    expect(resolveOauthRedirectUri(ORIGIN, 'https://evil.example/oauth-login/callback')).toBe(`${ORIGIN}${OAUTH_CALLBACK_PATH}`);
+
+    const server = fakeServer();
+    const storage = memory();
+    const address = await startOauthLogin(CONFIG, {
+      origin: ORIGIN,
+      returnPath: '/acme/inbox',
+      storage,
+      desktopRedirectUri: DESKTOP_OAUTH_REDIRECT_URI,
+    });
+    const parsed = new URL(address);
+    expect(parsed.searchParams.get('redirect_uri')).toBe(DESKTOP_OAUTH_REDIRECT_URI);
+
+    const back = server.authorize(address, DESKTOP_OAUTH_REDIRECT_URI);
+    expect(back).not.toBeNull();
+    const cbUrl = new URL(back!);
+    const callback = readOauthCallback({ pathname: OAUTH_CALLBACK_PATH, search: cbUrl.search })!;
+    const okResult = await completeOauthLogin(callback, {
+      config: CONFIG,
+      origin: ORIGIN,
+      storage,
+      fetchFn: server.fetch,
+      desktopRedirectUri: DESKTOP_OAUTH_REDIRECT_URI,
+    });
+    expect(okResult).toMatchObject({ ok: true, returnPath: '/acme/inbox' });
+    expect(server.requests[0]?.body.get('redirect_uri')).toBe(DESKTOP_OAUTH_REDIRECT_URI);
+
+    // Completing a Desktop flow without DESKTOP_OAUTH_REDIRECT_URI (or vice versa) fails closed with redirect mismatch
+    const storage2 = memory();
+    const address2 = await startOauthLogin(CONFIG, {
+      origin: ORIGIN,
+      returnPath: '/',
+      storage: storage2,
+      desktopRedirectUri: DESKTOP_OAUTH_REDIRECT_URI,
+    });
+    const back2 = server.authorize(address2, DESKTOP_OAUTH_REDIRECT_URI)!;
+    const cb2 = readOauthCallback({ pathname: OAUTH_CALLBACK_PATH, search: new URL(back2).search })!;
+    server.requests.length = 0;
+    expect(
+      await completeOauthLogin(cb2, {
+        config: CONFIG,
+        origin: ORIGIN,
+        storage: storage2,
+        fetchFn: server.fetch,
+      }),
+    ).toEqual({ ok: false, reason: 'redirect' });
+    expect(server.requests).toHaveLength(0);
+
+    // Arbitrary custom scheme passed to startOauthLogin is ignored and falls back to web origin callback
+    const storage3 = memory();
+    const address3 = new URL(
+      await startOauthLogin(CONFIG, {
+        origin: ORIGIN,
+        returnPath: '/',
+        storage: storage3,
+        desktopRedirectUri: 'evil.app://oauth-login/callback',
+      }),
+    );
+    expect(address3.searchParams.get('redirect_uri')).toBe(`${ORIGIN}${OAUTH_CALLBACK_PATH}`);
   });
 });
 
