@@ -68,6 +68,7 @@ import {
   SearchIcon,
   SettingsIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
   SparklesIcon,
   SunIcon,
   TargetIcon,
@@ -80,6 +81,7 @@ import {
   UsersIcon,
   UsersRoundIcon,
   XIcon,
+  KeyboardIcon,
 } from "lucide-react"
 
 // The app shell's icons (DESIGN.md §3.7): 16px, stroke 1.5, currentColor, decorative (the label beside it is the text).
@@ -173,6 +175,8 @@ const ICONS = {
   settingsNotifications: BellDotIcon,
   settingsSecurity: LockIcon,
   settingsData: DatabaseIcon,
+  settingsGeneral: SlidersHorizontalIcon,
+  settingsAbout: KeyboardIcon,
 } as const
 
 type NavIconName = keyof typeof ICONS

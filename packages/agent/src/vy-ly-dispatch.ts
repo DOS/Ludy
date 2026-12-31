@@ -775,9 +775,9 @@ export async function orchestrateVyToLyDispatch(
         dispatched: false,
         ai: 'off',
         actionHintVi:
-          'Ứng dụng Kế toán hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.',
+          'Ứng dụng Kế toán hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Ứng dụng & AI -> Ứng dụng -> Quản lý ứng dụng.',
         actionHintEn:
-          'The Accounting app is currently disabled for this organization. An admin can re-enable it in Settings -> Apps.',
+          'The Accounting app is currently disabled for this organization. An admin can re-enable it in Apps & AI -> Apps -> Manage apps.',
         readResults: [],
       };
     }

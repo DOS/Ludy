@@ -50,8 +50,10 @@ import {
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { PlatformRecordings } from '../components/meeting-recordings.tsx';
 import { ConsentPolicyCard, useConsentPolicy } from '../components/consent-policy.tsx';
+import { GlossaryCard } from '../components/glossary-card.tsx';
 import { MinutesEsignCard } from '../components/minutes-esign.tsx';
 import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
+import { MinutesTemplatesCard } from '../components/minutes-templates.tsx';
 import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
@@ -1034,7 +1036,29 @@ export function MeetingsPage() {
   const revealedAskRef = useRef(false);
   const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => {
+    try {
+      return new URLSearchParams(initialLocation.search).get('settings') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const handleSettingsOpenChange = (nextOpen: boolean) => {
+    setSettingsOpen(nextOpen);
+    if (!nextOpen && typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('settings') === '1') {
+          params.delete('settings');
+          const nextSearch = params.toString();
+          const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+          window.history.replaceState(window.history.state, '', nextUrl);
+        }
+      } catch {
+        // Ignore history errors in isolated environments.
+      }
+    }
+  };
   const [hubDialogMode, setHubDialogMode] = useState<HubDialogMode>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
@@ -1128,6 +1152,13 @@ export function MeetingsPage() {
               };
               setFilter(nextUrlState.filter);
               setSort(nextUrlState.sort);
+              try {
+                if (new URLSearchParams(toLocation.searchStr).get('settings') === '1') {
+                  setSettingsOpen(true);
+                }
+              } catch {
+                // Ignore malformed search strings.
+              }
             }
             if (parseMeetingsTool(toLocation.searchStr) === 'ask' && (hrefChanged || !askDeepLinkActiveRef.current)) {
               activateAskDeepLink();
@@ -1158,6 +1189,11 @@ export function MeetingsPage() {
       askDeepLinkActiveRef.current = isAsk;
       setAskDeepLinkActive(isAsk);
       if (isAsk) setAskDeepLinkSeq((n) => n + 1);
+      try {
+        setSettingsOpen(new URLSearchParams(nextSearch).get('settings') === '1');
+      } catch {
+        // Ignore malformed search strings.
+      }
     };
     if (hasWindowPop) window.addEventListener('popstate', onPopState);
     return () => {
@@ -2420,7 +2456,7 @@ export function MeetingsPage() {
       </Tabs>
 
       {/* Settings Drawer */}
-      <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
+      <Sheet open={settingsOpen} onOpenChange={handleSettingsOpenChange}>
         <SheetContent closeLabel={t('settingsDrawer.close')} data-testid="meetings-settings-sheet" className="sm:max-w-lg">
           <SheetHeader>
             <SheetTitle>{t('settingsDrawer.title')}</SheetTitle>
@@ -2432,6 +2468,12 @@ export function MeetingsPage() {
                 <SummaryMailSetting />
                 <RetentionSettingsCard />
                 <ConsentPolicyCard />
+                {orgQuery.data?.slug === slug && (orgQuery.data.role === 'owner' || orgQuery.data.role === 'admin') && (
+                  <>
+                    <MinutesTemplatesCard key={`minutes-templates:${slug}`} />
+                    <GlossaryCard key={`glossary:${slug}`} />
+                  </>
+                )}
                 <MinutesEsignCard />
                 <MinutesLinkSwitchCard slug={slug} />
                 <HrMinutesAttachSwitchCard />

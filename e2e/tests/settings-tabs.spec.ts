@@ -6,7 +6,18 @@ import { expect, test } from '@playwright/test';
 import { openSettingsSection, openSettingsTab, SETTINGS_TAB } from '../lib/settings.ts';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
 
-const TAB_PATHS = { org: '', members: '/members', apps: '/apps', sales: '/sales', accounting: '/accounting', connections: '/connections', security: '/security', data: '/data' } as const;
+const TAB_PATHS = {
+  general: '/general',
+  notifications: '/notifications',
+  security: '/security',
+  about: '/about',
+  org: '',
+  members: '/members',
+  sales: '/sales',
+  accounting: '/accounting',
+  connections: '/connections',
+  data: '/data',
+} as const;
 
 test('every sub-page of Settings sits in the left sidebar, has its own address, and stays under 1200 px at 1440', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -84,10 +95,16 @@ test('the old addresses of the merged pages land on their card, with the section
   await expect(page.getByTestId('quote-settings')).toBeVisible();
 
   await page.goto(`/${slug}/settings/notifications?todayMail=off`);
-  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/security\\?todayMail=off#notification-settings$`));
-  // The section the address names opens instead of the first one, which stays closed.
-  await expect(page.getByTestId('settings-section-notifications')).toHaveAttribute('data-open', '');
-  await expect(page.getByTestId('settings-section-security')).not.toHaveAttribute('data-open', '');
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/notifications\\?todayMail=off$`));
+  await expect(page.getByTestId('notification-preferences')).toBeVisible();
+
+  await page.goto(`/${slug}/settings/security?todayMail=off#daily-brief-mail`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/settings/notifications\\?todayMail=off#daily-brief-mail$`));
+  await expect(page.getByTestId('notification-preferences')).toBeVisible();
+
+  await page.goto(`/${slug}/settings/apps`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/apps\\?manage=1$`));
+  await expect(page.getByTestId('apps-hub-manage-drawer')).toBeVisible();
 });
 
 test('a section of a merged page opens and closes from the keyboard, and keeps the focus on its summary', async ({ page }) => {

@@ -2,7 +2,7 @@
 // Categorized Workplace app launcher (#13302, docs/plan/navigation-shell-v2.md §5):
 // reads already-loaded org/role-filtered apps and badges with zero extra network calls,
 // supports Vietnamese diacritic-insensitive & English search, personal AppRail pin/unpin,
-// and an admin-only link to /$slug/settings/apps.
+// and an admin-only link to /$slug/apps?manage=1.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import { NavIcon } from '@ludy/ui/components/nav-icon';
@@ -226,7 +226,7 @@ export function WorkplaceLauncher({
     if (onOpenManageOrgApps) {
       onOpenManageOrgApps();
     } else {
-      onLaunchApp('/$slug/settings/apps' as NavItem['to']);
+      onLaunchApp('/$slug/apps?manage=1' as NavItem['to']);
     }
   };
 
@@ -433,7 +433,7 @@ export function WorkplaceLauncher({
 
   const renderAdminFooterLink = canManageOrgApps ? (
     <a
-      href={`/${encodedSlug}/settings/apps`}
+      href={`/${encodedSlug}/apps?manage=1`}
       data-testid="workplace-manage-apps-link"
       onClick={(event) => {
         if (
