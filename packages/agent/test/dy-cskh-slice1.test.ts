@@ -1200,6 +1200,8 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
 
     for (const msg of [
       'Can you provide a VAT invoice if I order?',
+      'Can you provide a VAT invoice for our company if we order?',
+      'Can you give me a VAT invoice if I order?',
       'Do you issue VAT invoices?',
       'Can you provide a VAT invoice?',
     ]) {
@@ -1228,8 +1230,12 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       'Please send me the invoice for order #123',
       'Can you issue a VAT invoice for my purchase?',
       'Can you provide a VAT invoice for my order?',
+      'I paid for the chairs. Can you issue a VAT invoice?',
+      'I bought a chair last week. Can you provide a VAT invoice?',
+      'We received our chairs today, can you issue an invoice?',
       'Please send me the invoice for order #123. Can you provide a VAT invoice if I order?',
       'Do you issue VAT invoices? Also please send me the invoice.',
+      'Can you provide a VAT invoice? Xuất VAT giúp mình',
     ]) {
       const res = computeDeterministicLeadTriage({
         language: 'en',
@@ -1243,6 +1249,18 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       expect(res.tier, msg).not.toBe('hot');
       expect(res.tags, msg).toContain('payment-invoice');
     }
+
+    const twoMsgPaidThenInvoice = computeDeterministicLeadTriage({
+      language: 'en',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['I paid for the chairs.', 'Can you issue a VAT invoice?'],
+    });
+    expect(twoMsgPaidThenInvoice.intent).toBe('support');
+    expect(twoMsgPaidThenInvoice.tier).not.toBe('hot');
+    expect(twoMsgPaidThenInvoice.tags).toContain('payment-invoice');
 
     const leadFormPassivePurchased = computeDeterministicLeadTriage({
       language: 'en',

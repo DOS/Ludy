@@ -222,10 +222,21 @@ const INVOICE_MACHINE_BEFORE_NFC_RE = /(?:^|[^\p{L}])máy(?=$|[^\p{L}])/iu;
 const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat hoa don\b/i;
 const VAT_CAPABILITY_QUESTION_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:có|co)\s+(?:xuất|xuat)\s+vat(?=$|[^\p{L}])/iu;
-// Match narrow English pre-purchase invoice capability questions ("Can you provide a VAT invoice if I order?",
-// "Do you issue VAT invoices?") without suppressing post-purchase requests ("for my purchase/order").
-const EN_INVOICE_CAPABILITY_QUESTION_FOLDED_RE =
-  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?!\s+(?:for|to|of|from)\b)(?:\s+(?:if|when|before)\s+(?:i|we)\s+(?:order|buy|purchase|place\s+(?:an|my|our)\s+order|subscribe)\b|\s*\?|\s*$)/i;
+// Match narrow English pre-purchase invoice capability questions without suppressing
+// post-purchase requests ("for my purchase/order" or after a completed transaction).
+const EN_INVOICE_CAPABILITY_CONDITIONAL_RE =
+  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply|give|send|get)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?:\s+for\s+(?:my|our|a|the)\s+(?:company|business))?\s+(?:if|when|before)\s+(?:i|we)\s+(?:order|buy|purchase|place\s+(?:an|my|our)\s+order|subscribe)\b/i;
+const EN_INVOICE_CAPABILITY_BARE_RE =
+  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?!\s+(?:for|to|of|from)\b)(?:\s*\?|\s*$)/i;
+const EN_COMPLETED_TXN_FOLDED_RE =
+  /(?<!\bif )\b(?:i|we)(?:'ve| have)? (?:just |already )?(?:paid|bought|purchased|ordered|received)\b/i;
+
+function hasEnInvoiceCapability(fc: string, allowBare: boolean): boolean {
+  return (
+    EN_INVOICE_CAPABILITY_CONDITIONAL_RE.test(fc) ||
+    (allowBare && EN_INVOICE_CAPABILITY_BARE_RE.test(fc))
+  );
+}
 
 const EN_INVOICE_PRODUCT_AFTER_RE =
   /^\s+(?:printer|printers|scanner|scanners|software|app|apps|system|systems|platform|tool|tools|module|solution|solutions|template|templates|generator|maker|reader|management)\b/i;
@@ -294,6 +305,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
     }
   }
 
+  const allowBareEnInvoiceCap = !hasPastPurchase && !EN_COMPLETED_TXN_FOLDED_RE.test(folded);
   let hasActiveSales = false;
   let hasRepeatIntent = false;
   let hasNewOrderAfterPastPurchase = false;
@@ -313,13 +325,15 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nm) &&
       !QTY_NEED_RE.test(nm) &&
       !(
-        EN_INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
+        hasEnInvoiceCapability(fm, allowBareEnInvoiceCap) &&
         !clauses.some((nc) => {
           const fc = foldVietnamese(nc);
           return (
-            INVOICE_REQUEST_FOLDED_RE.test(fc) &&
+            (INVOICE_REQUEST_FOLDED_RE.test(fc) || VAT_REQUEST_ACCENTED_RE.test(nc)) &&
             !isInvoiceProductLead(nc, fc) &&
-            !EN_INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fc)
+            !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fc) &&
+            !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nc) &&
+            !hasEnInvoiceCapability(fc, allowBareEnInvoiceCap)
           );
         })
       );
@@ -374,7 +388,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       const cPostPurchaseHowTo =
         hasPastPurchase &&
         /\btu van(?: giup \w+| \w+)? cach(?! (?:mua|dat hang)\b)/i.test(fc);
-      const cEnInvoiceCap = EN_INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fc);
+      const cEnInvoiceCap = hasEnInvoiceCapability(fc, allowBareEnInvoiceCap);
       const cInvoiceReq =
         (INVOICE_REQUEST_FOLDED_RE.test(fc) || VAT_REQUEST_ACCENTED_RE.test(nc)) &&
         !isInvoiceProductLead(nc, fc) &&
