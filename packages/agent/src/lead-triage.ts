@@ -174,7 +174,7 @@ const ACTIVE_SALES_FOLDED_RE =
 const DIRECT_QTY_BUY_RE = /(?:^|[^\p{L}])(?<!(?:đã|da|mới|moi|vừa|vua)\s+)mua\s+\d+(?!\d)/iu;
 const QTY_NEED_RE = /(?:^|[^\p{L}])(?:cần|can|muốn|muon|lấy|lay)\s+\d+(?!\d)/iu;
 const AFTER_SALES_STATUS_FOLDED_RE =
-  /\b(bao hanh|doi tra|warranty|return|arrive|tracking|shipping status|van don|giao chua|khi nao giao)\b/i;
+  /\b(bao hanh|doi tra|warranty|return|arriv(?:e|ed)|ship(?:ped)?|deliver(?:ed)?|tracking|shipping status|van don|giao chua|khi nao giao)\b/i;
 const EN_IMPERATIVE_QTY_ORDER_RE =
   /\b(?:please |pls )?order \d+ (?:units?|boxes?|items?|sets?|seats?|licenses?|packs?|pairs?|pcs|pieces?|bags?|bottles?|cans?|kits?|copies|plans?|accounts?|users?|months?|years?)\b/i;
 // Accented Vietnamese complaint check avoids conflating "lời" ("trả lời") with "lỗi" (defect).
@@ -184,11 +184,13 @@ const COMPLAINT_FOLDED_RE =
   /\b(khieu nai|bi loi|hang loi|san pham loi|loi ky thuat|loi nha san xuat|hong|be vo|giao nham|giao thieu|cham tre|hoan tien|that vong|te qua|complaint|broken|damaged|refund|wrong item|late delivery|scam|lua dao)\b/i;
 // Usage/account help suppresses sales_lead unless explicit active/repeat buying intent is present.
 const USAGE_ACCOUNT_SUPPORT_FOLDED_RE =
-  /\b(cach dung|kich hoat|dang nhap|mat khau|activate|set ?up (?:my |the |this |our )?(?:account|device|app|password|login))\b/i;
-// Explicit invoice/receipt requests veto generic lead-form submissions without blocking software/hardware product leads.
+  /\b(cach (?:su )?dung|huong dan su dung|kich hoat|dang nhap|mat khau|activate|set ?up (?:my |the |this |our )?(?:account|device|app|password|login))\b/i;
+// Explicit invoice/receipt requests veto generic lead-form submissions without blocking software/hardware product leads
+// or pre-sale capability questions ("có xuất hóa đơn VAT không?").
 const INVOICE_REQUEST_FOLDED_RE =
   /\b((?:xuat|gui|lay|xin|cap|in) (?:giup |ho |cho )?(?:minh |em |toi |anh |chi )?(?:hoa don|vat)|(?:send|issue|provide|get|give|need) (?:me |us )?(?:an |the |a )?(?:vat )?(?:invoice|receipt))\b/i;
 const INVOICE_PRODUCT_FOLDED_RE = /\b(phan mem|may in|may pos|giai phap|he thong)\b/i;
+const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat (?:hoa don|vat)\b/i;
 // General support, logistics, warranty, payment, and invoice words coexist with a sales match when there is no past-purchase signal.
 const GENERAL_SUPPORT_FOLDED_RE =
   /\b(doi tra|bao hanh|huong dan|ho tro|giao hang|van chuyen|thanh toan|hoa don|invoice|receipt|return|warranty|shipping|delivery|payment|support|help|how to|how do i|how can i|policy)\b/i;
@@ -208,7 +210,7 @@ const CLAUSE_SPLIT_RE = /[,;!?\n]+|\.(?!\s*\d)/;
 export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTriageComputed {
   const normalizedMessages = input.inboundMessages
     .slice(-LEAD_TRIAGE_MESSAGES_MAX)
-    .map((m) => m.replace(/\s+/g, ' ').trim().normalize('NFC'))
+    .map((m) => m.normalize('NFC').replace(/[^\S\r\n]+/g, ' ').replace(/\s*[\r\n]+\s*/g, '\n').trim())
     .filter(Boolean);
   const foldedMessages = normalizedMessages.map(foldVietnamese);
   const normalized = normalizedMessages.join('\n');
@@ -216,7 +218,9 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
 
   const hasVatToken = VAT_TOKEN_RE.test(normalized);
   const hasPriceWithVat = normalizedMessages.some(
-    (m) => PRICE_WORD_RE.test(m) && VAT_TOKEN_RE.test(m),
+    (m, i) =>
+      (PRICE_WORD_RE.test(m) || /\bgia\b.*\b(?:gom|bao gom|co|chua)\b/i.test(foldedMessages[i]!)) &&
+      VAT_TOKEN_RE.test(m),
   );
   const hasPricing = PRICING_RE.test(folded) || hasPriceWithVat;
   const hasSales = SALES_LEAD_ACCENTED_RE.test(normalized) || SALES_LEAD_FOLDED_RE.test(folded);
@@ -268,6 +272,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
     (fm, i) =>
       INVOICE_REQUEST_FOLDED_RE.test(fm) &&
       !INVOICE_PRODUCT_FOLDED_RE.test(fm) &&
+      !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
       !QTY_NEED_RE.test(normalizedMessages[i]!),
   );
   const hasLeadBlockingSupport = hasUsageAccountSupport || hasInvoiceRequest;
