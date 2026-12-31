@@ -710,7 +710,7 @@ acquire_lock() {
 release_lock() { if [ "$LOCK_HELD" = 1 ]; then rm -rf "$(state_dir)/lock"; fi; }
 
 # The registry login's throwaway Docker config (pull_images), standby api-rolling state, and pre-activate host snapshot; removed on every exit.
-PULL_CONFIG='' APP_BUILD_WORK='' PRE_ACTIVATE_SNAP='' PRE_ACTIVATE_ACTIVE=0 PRE_ACTIVATE_RESTORE_REL='' PRE_ACTIVATE_KEEP_SNAP=0 ROLLING_API_STARTED=0 ROLLING_PRIMARY_TOUCHED=0 ROLLING_STANDBY_SERVING=0
+PULL_CONFIG='' APP_BUILD_WORK='' PRE_ACTIVATE_SNAP='' PRE_ACTIVATE_ACTIVE=0 PRE_ACTIVATE_RESTORE_REL='' PRE_ACTIVATE_KEEP_SNAP=0 ROLLING_API_STARTED=0 ROLLING_PRIMARY_TOUCHED=0 ROLLING_STANDBY_SERVING=0 ROLLING_RECOVERY=0
 clear_pre_activate_snap() {
   PRE_ACTIVATE_ACTIVE=0
   PRE_ACTIVATE_KEEP_SNAP=0
@@ -3994,8 +3994,19 @@ roll_api() {
       if roll_api_rolling; then
         return 0
       fi
-      if [ "$direction" = back ] && [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
-        log 'standby rolling rollback failed before primary was touched; falling back to standard api restart (brief downtime) so rollback completes'
+      if [ "${ROLLING_RECOVERY:-0}" = 1 ] && [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
+        local fb_primary='' fb_rolling=''
+        fb_primary="$(primary_api_port)"
+        fb_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+        if valid_port "$fb_primary" && valid_port "$fb_rolling" &&
+          ! smoke_body "http://127.0.0.1:$((10#$fb_primary))/readyz" '"ready":true' 2>/dev/null &&
+          smoke_body "http://127.0.0.1:$((10#$fb_rolling))/readyz" '"ready":true' 2>/dev/null; then
+          log 'recovery fallback: primary is unready while standby is ready; keeping standby running until recovered primary passes loopback /readyz'
+          ROLLING_STANDBY_SERVING=1
+          roll_api "$direction"
+          return $?
+        fi
+        log 'standby rolling failed during recovery before primary was touched; falling back to standard api restart (brief downtime) so recovery completes'
         stop_api_rolling || true
         up api
         return $?
@@ -6049,11 +6060,14 @@ recover() {
     clear_pre_activate_snap
   fi
 
+  ROLLING_RECOVERY=1
   if roll_services "$(direction_to "$target" "$failed")"; then
+    ROLLING_RECOVERY=0
     if [ -n "$COMPOSE_PROJECT_OVERRIDE" ]; then write_state project "$COMPOSE_PROJECT_OVERRIDE"; fi
     record "$what failed, rolled back to $target"
     die "$EXIT_FAILED" "$what failed; rolled back to $target, which serves again"
   fi
+  ROLLING_RECOVERY=0
   record "$what failed, rollback to $target FAILED"
   die "$EXIT_ROLLBACK_FAILED" "$what failed and the rollback to $target failed too: the instance needs an operator"
 }

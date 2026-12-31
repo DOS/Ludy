@@ -4719,6 +4719,20 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(dcCalls).toContain('compose up --detach --no-build --no-deps --wait --wait-timeout 600 api');
       expect(dcCalls).toContain('compose up --detach --no-build --no-deps worker');
 
+      // Voluntary rollback where standby fails parity triggers recover() in the forward direction, which falls back to up api.
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_ZERO_DOWNTIME=1\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
+      expect(deploy('v1.2.0', 'c', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' }).status).toBe(0);
+      writeFileSync(log, '');
+      const rbFail = run(['rollback'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_ROLLING_FILES_VOL_OVERRIDE: 'wrong_files',
+      });
+      expect(rbFail.status, rbFail.out).toBe(1);
+      expect(rbFail.out).toContain('falling back to standard api restart');
+      expect(rbFail.out).toContain('rolled back to');
+
       // reload-api refuses when LUDY_UPSTREAM does not list both ports.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nLUDY_UPSTREAM="127.0.0.1:8080"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
       writeFileSync(log, '');
