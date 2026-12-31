@@ -114,11 +114,12 @@ import {
   setDesktopBadgeCount,
 } from '../lib/desktop-bridge.ts';
 import {
+  createAppBadgeCoordinator,
   createBackgroundBrowserNotifier,
   createTabTitleBadgeController,
   createTabVisibilityTracker,
   isBrowserNotificationsEnabled,
-  syncNavigatorAppBadge,
+  type AppBadgeCoordinator,
   type BackgroundBrowserNotifier,
   type TabTitleBadgeController,
 } from '../lib/browser-notifications.ts';
@@ -336,26 +337,30 @@ export function OrgLayout() {
       : initialLiveSettled;
   useEffect(() => {
     let active = true;
+    let queryId = 0;
     pushSubscribedRef.current = { slug, subscribed: false };
     const refreshPushState = () => {
+      const currentQueryId = ++queryId;
       if (!orgMatchesSlug || !activeUserId) {
         if (active) pushSubscribedRef.current = { slug, subscribed: false };
         return;
       }
       void currentEndpoint()
         .then(async (endpoint) => {
-          if (!active) return;
+          if (!active || currentQueryId !== queryId) return;
           if (!endpoint) {
             pushSubscribedRef.current = { slug, subscribed: false };
             return;
           }
           const status = await client.notifications.push.status({ endpoint });
-          if (active) {
+          if (active && currentQueryId === queryId) {
             pushSubscribedRef.current = { slug, subscribed: Boolean(status?.subscribed) };
           }
         })
         .catch(() => {
-          if (active) pushSubscribedRef.current = { slug, subscribed: false };
+          if (active && currentQueryId === queryId) {
+            pushSubscribedRef.current = { slug, subscribed: false };
+          }
         });
     };
     refreshPushState();
@@ -394,14 +399,18 @@ export function OrgLayout() {
   useEffect(() => {
     tabTitleBadgeRef.current?.update(combinedUnread);
   }, [combinedUnread, slug]);
+  const appBadgeRef = useRef<AppBadgeCoordinator | null>(null);
   useEffect(() => {
-    syncNavigatorAppBadge(combinedUnread, isLudyDesktop());
-  }, [combinedUnread, slug, activeUserId]);
-  useEffect(() => {
+    const coordinator = createAppBadgeCoordinator({ isDesktop: isLudyDesktop });
+    appBadgeRef.current = coordinator;
     return () => {
-      syncNavigatorAppBadge(0, isLudyDesktop());
+      coordinator.dispose();
+      appBadgeRef.current = null;
     };
   }, []);
+  useEffect(() => {
+    appBadgeRef.current?.update(combinedUnread, activeUserId);
+  }, [combinedUnread, slug, activeUserId]);
   const tabVisibilityRef = useRef<ReturnType<typeof createTabVisibilityTracker> | null>(null);
   useEffect(() => {
     const tracker = createTabVisibilityTracker();
