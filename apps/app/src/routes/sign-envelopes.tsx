@@ -3389,6 +3389,7 @@ export function SignEnvelopesPage() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['sign', 'folders'] }),
       queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+      queryClient.invalidateQueries({ queryKey: ['sign', 'envelope'] }),
     ]);
   };
 
@@ -4229,7 +4230,7 @@ export function SignEnvelopesPage() {
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
-        queryClient.invalidateQueries({ queryKey: ['sign', 'envelope', slug, res.envelopeId] }),
+        queryClient.invalidateQueries({ queryKey: ['sign', 'envelope'] }),
         queryClient.invalidateQueries({ queryKey: ['sign', 'renewals', slug] }),
       ]);
     },
@@ -6518,7 +6519,10 @@ export function SignEnvelopesPage() {
             envelopes={kioskQueueState.envelopes}
             skipSetup={kioskQueueState.skipSetup}
             onQueueChanged={async () => {
-              await queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] });
+              await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['sign', 'envelopes'] }),
+                queryClient.invalidateQueries({ queryKey: ['sign', 'envelope'] }),
+              ]);
             }}
           />
         </Suspense>

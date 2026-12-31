@@ -516,6 +516,52 @@ describe('prefetchSignEnvelope (#14137)', () => {
     expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
   });
 
+  it('invalidating sign envelope prefix after warm forces refetch on detail mount', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = signEnvelopeGetQueryKey(UUID_A);
+    const queryFn = vi
+      .fn()
+      .mockResolvedValueOnce({ envelope: { id: UUID_A, status: 'draft' } })
+      .mockResolvedValueOnce({ envelope: { id: UUID_A, status: 'voided' } });
+
+    await prefetchSignEnvelope(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        getQueryOptions: (id) => ({ queryKey: signEnvelopeGetQueryKey(id), queryFn }),
+      },
+      UUID_A,
+    );
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryData(key)).toEqual({ envelope: { id: UUID_A, status: 'draft' } });
+
+    // Matches list-side invalidation after void/star/move/in-person/kiosk updates.
+    await qc.invalidateQueries({ queryKey: ['sign', 'envelope'] });
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+    const observer = new QueryObserver(qc, { queryKey: key, queryFn, staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await vi.waitFor(() => {
+      expect(queryFn).toHaveBeenCalledTimes(2);
+    });
+    expect(qc.getQueryData(key)).toEqual({ envelope: { id: UUID_A, status: 'voided' } });
+    unsubscribe();
+  });
+
+  it('wires list-side void, in-person, and kiosk invalidations to the sign envelope prefix', () => {
+    const listSource = readFileSync(
+      new URL('../src/routes/sign-envelopes.tsx', import.meta.url),
+      'utf8',
+    );
+    const refreshMatch = listSource.match(/const refreshFoldersAndEnvelopes[\s\S]*?};/);
+    expect(refreshMatch?.[0]).toContain("queryKey: ['sign', 'envelope']");
+    const queueMatch = listSource.match(/onQueueChanged=\{async \(\) => \{[\s\S]*?\}\}/);
+    expect(queueMatch?.[0]).toContain("queryKey: ['sign', 'envelope']");
+    expect(listSource).not.toContain("queryKey: ['sign', 'envelope', slug, res.envelopeId]");
+  });
+
   it('skips error entries until staleTime elapses and swallows errors without retrying', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: 2, retryDelay: 0 } } });
