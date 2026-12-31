@@ -340,6 +340,26 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: 'support' as const,
       },
       {
+        message: 'Em đã mua rồi, tư vấn cách lắp đặt giúp em',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Xuất hóa đơn cho đơn đặt hàng này giúp mình',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Shop xuất hóa đơn VAT giúp mình, mình đánh giá 5 sao rồi',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Xuất VAT cho gia đình mình chưa?',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
         message: 'Mình đặt hàng hôm qua rồi, khi nào giao hàng?',
         intent: 'support' as const,
         tag: 'shipping-question' as const,
@@ -616,6 +636,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: null,
       },
       {
+        message: 'Please send me the invoice for this order',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'I just ordered yesterday. Can I change the delivery address for the order?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
         message: 'I already bought this, thanks!',
         intent: 'other' as const,
         tag: null,
@@ -743,6 +773,17 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     });
     expect(leadFormCrmSetup.intent).toBe('sales_lead');
     expect(leadFormCrmSetup.tier).toBe('hot');
+
+    const leadFormBizRegistered = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Công ty mình đã đăng ký kinh doanh, cần phần mềm kế toán'],
+    });
+    expect(leadFormBizRegistered.intent).toBe('sales_lead');
+    expect(leadFormBizRegistered.tier).toBe('hot');
 
     const leadFormInvoicePrinter = computeDeterministicLeadTriage({
       language: 'vi',
@@ -887,6 +928,7 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Gia nay da gom VAT chua?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Mình đã mua tháng trước\nMua 5 cái nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã mua tháng trước\nTư vấn giúp mình mẫu mới', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình đã mua tháng trước, đặt hàng 5 bộ ship về Hà Nội nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Lần trước mua 2 cái, giờ mua 5 cái', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Khách mới mua lần đầu có ưu đãi không?', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình muốn đặt thêm 5 bộ', intent: 'sales_lead' as const },
