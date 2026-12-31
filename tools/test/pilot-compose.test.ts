@@ -469,7 +469,7 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
 });
 
 describe('zero-downtime Caddyfile and deploy.sh static checks (#14109)', () => {
-  it('configures active /readyz health checks and failover in Caddyfile while keeping admin off, no compression, and no unhealthy_status', () => {
+  it('configures active /readyz health checks and failover in Caddyfile while keeping admin off, no compression, and no passive eviction', () => {
     const caddyfile = readFileSync(join(repo, 'tools/deploy/caddy/Caddyfile'), 'utf8');
     const activeLines = caddyfile.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n');
     expect(activeLines).toContain('admin off');
@@ -479,10 +479,10 @@ describe('zero-downtime Caddyfile and deploy.sh static checks (#14109)', () => {
     expect(activeLines).toContain('health_interval 2s');
     expect(activeLines).toContain('health_timeout 2s');
     expect(activeLines).toContain('health_fails 3');
-    expect(activeLines).toContain('lb_try_duration 10s');
+    expect(activeLines).toContain('lb_try_duration 15s');
     expect(activeLines).toContain('lb_try_interval 250ms');
-    expect(activeLines).toContain('fail_duration 5s');
-    // Isolated per-request app 503 responses must never drop the sole steady-state upstream.
+    // Passive health checks must stay off so an isolated error or 503 never drops the sole steady-state upstream.
+    expect(activeLines).not.toMatch(/^\s*fail_duration\b/m);
     expect(activeLines).not.toMatch(/^\s*unhealthy_status\b/m);
     // Unbuffered SSE: no encode directive outside comments.
     expect(activeLines).not.toMatch(/^\s*encode\b/m);

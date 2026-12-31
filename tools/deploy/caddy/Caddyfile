@@ -8,9 +8,10 @@
 # - No response compression: the app's event stream (text/event-stream) must reach the browser unbuffered, and the
 #   kernel already sets the security headers (HSTS among them).
 # - Zero-downtime rolling reloads (#14109): LUDY_UPSTREAM accepts space-separated loopback upstreams (for example
-#   "127.0.0.1:8080 127.0.0.1:8081"). Active /readyz health checks and passive dial-failure retries route traffic
-#   seamlessly across primary api and the temporary api-rolling standby slot without 502 responses. unhealthy_status
-#   is intentionally omitted so an isolated per-request app 503 never drops the sole steady-state upstream.
+#   "127.0.0.1:8080 127.0.0.1:8081"). Active /readyz health checks and dial-failure retries route traffic seamlessly
+#   across primary api and the temporary api-rolling standby slot without the full startup outage. Passive health
+#   checks (fail_duration / unhealthy_status) are intentionally omitted so an isolated per-request error or 503 never
+#   drops the sole steady-state upstream.
 {
 	# On the host's network the admin API (localhost:2019) would be open to every local process; a changed Caddyfile
 	# takes effect with `docker compose up -d --force-recreate caddy` instead.
@@ -24,8 +25,7 @@
 		health_interval 2s
 		health_timeout 2s
 		health_fails 3
-		lb_try_duration 10s
+		lb_try_duration 15s
 		lb_try_interval 250ms
-		fail_duration 5s
 	}
 }

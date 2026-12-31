@@ -4023,9 +4023,20 @@ roll_services() {
     err 'cannot find the API port'
     return 1
   }
-  wait_ready "$url" || return 1
   if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
-    local settle=''
+    # Always probe direct loopback primary (never SMOKE_URL / Caddy) before stopping the healthy standby,
+    # otherwise Caddy could answer /readyz from the standby and hide a permanently unready primary.
+    local rec_primary_port='' rec_primary_url='' settle=''
+    rec_primary_port="$(primary_api_port)"
+    if ! valid_port "$rec_primary_port"; then
+      err 'cannot determine primary API port; leaving healthy standby api-rolling running'
+      return 1
+    fi
+    rec_primary_url="http://127.0.0.1:$((10#$rec_primary_port))"
+    if ! wait_ready "$rec_primary_url"; then
+      err 'recovered primary api did not become ready on loopback; leaving healthy standby api-rolling running'
+      return 1
+    fi
     settle="$(setting_value_nonempty LUDY_CADDY_HEALTH_SETTLE "$CADDY_HEALTH_SETTLE_DEFAULT")"
     if [[ "$settle" =~ ^[0-9]+$ ]] && ((10#$settle > 0)); then
       log "waiting $((10#$settle))s for Caddy to re-promote recovered primary api before stopping standby"
@@ -4033,6 +4044,7 @@ roll_services() {
     fi
     stop_api_rolling || return 1
   fi
+  wait_ready "$url" || return 1
   if has_service prober; then up prober || return 1; fi
   log "smoke test on $url"
   smoke "$url" '' "$ACTIVE_BUILD"

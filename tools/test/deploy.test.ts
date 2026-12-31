@@ -4675,6 +4675,22 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       const rc = rawCalls();
       expect(rc).toContain('docker stop --time 30 cid-rolling');
       expect(rc).toContain('docker rm cid-rolling');
+
+      // Recovery with LUDY_SMOKE_URL set still probes direct loopback primary before stopping healthy standby.
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nLUDY_ZERO_DOWNTIME=1\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      rmSync(`${log}.api_failed`, { force: true });
+      const smokeMask = deploy('v1.3.0', 'd', {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_UP_API_FAIL: 'once',
+        STUB_PRIMARY_READYZ_FAIL: '1',
+        LUDY_SMOKE_URL: 'https://caddy.example.test',
+        LUDY_READY_TIMEOUT: '0',
+      });
+      expect(smokeMask.status, smokeMask.out).toBe(3);
+      expect(smokeMask.out).toContain('leaving healthy standby api-rolling running');
+      expect(rawCalls().some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
     });
   });
 });
