@@ -9,6 +9,8 @@ export const BACKGROUND_NOTIFICATION_COOLDOWN_MS = 15_000;
 export const BROWSER_NOTIFICATIONS_PREF_KEY = 'ludy.browser_notifications.enabled';
 export const TAB_VISIBILITY_CHANNEL = 'ludy-tab-visibility';
 export const APP_BADGE_CHANNEL = 'ludy-app-badge';
+export const APP_BADGE_ZERO_CLEAR_GRACE_MS = 500;
+export const SW_NOTIFICATION_CLICK_MESSAGE = 'ludy-notification-click';
 
 const TAB_VISIBILITY_HEARTBEAT_MS = 30_000;
 const TAB_VISIBILITY_TTL_MS = 90_000;
@@ -496,6 +498,14 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
   let myScopeKey = '';
   let hasPositiveLocalBadge = false;
   let disposed = false;
+  let pendingZeroClearTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearPendingZeroTimer = (): void => {
+    if (pendingZeroClearTimer !== null) {
+      clearTimeout(pendingZeroClearTimer);
+      pendingZeroClearTimer = null;
+    }
+  };
 
   const fallbackController = (): AppBadgeCoordinator => ({
     update: (count: number, scopeKey = '') => {
@@ -570,15 +580,35 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
           count,
           at: msg.at ?? nowFn(),
         });
+        const incomingScope = msg.scopeKey ?? '';
+        if (!myScopeKey || !incomingScope || incomingScope === myScopeKey) {
+          clearPendingZeroTimer();
+        }
       } else {
-        siblingUnread.delete(msg.tabId);
+        const removed = siblingUnread.delete(msg.tabId);
+        if (removed && !isDesktopFn()) {
+          if (myCount > 0) {
+            syncNavigatorAppBadge(myCount, false, nav);
+          } else if (!hasOtherUnreadTab(myScopeKey)) {
+            clearPendingZeroTimer();
+            syncNavigatorAppBadge(0, false, nav);
+          }
+        }
       }
     } else if (msg.type === 'query') {
       if (myCount > 0) {
         post({ type: 'state', tabId, scopeKey: myScopeKey, count: myCount, at: nowFn() });
       }
     } else {
-      siblingUnread.delete(msg.tabId);
+      const removed = siblingUnread.delete(msg.tabId);
+      if (removed && !isDesktopFn()) {
+        if (myCount > 0) {
+          syncNavigatorAppBadge(myCount, false, nav);
+        } else if (!hasOtherUnreadTab(myScopeKey)) {
+          clearPendingZeroTimer();
+          syncNavigatorAppBadge(0, false, nav);
+        }
+      }
     }
   };
 
@@ -616,24 +646,41 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
       const hadPositive = hasPositiveLocalBadge;
       myCount = normalized;
       myScopeKey = scopeKey;
-      if (isDesktopFn()) return;
+      if (isDesktopFn()) {
+        clearPendingZeroTimer();
+        return;
+      }
       if (normalized > 0) {
         hasPositiveLocalBadge = true;
+        clearPendingZeroTimer();
         post({ type: 'state', tabId, scopeKey: myScopeKey, count: normalized, at: nowFn() });
         syncNavigatorAppBadge(normalized, false, nav);
       } else {
         hasPositiveLocalBadge = false;
         post({ type: 'remove', tabId });
-        // Only clear when transitioning down from a local positive badge so a newly opened tab
-        // cannot wipe another tab's badge before async BroadcastChannel replies arrive.
-        if (hadPositive && !hasOtherUnreadTab(myScopeKey)) {
-          syncNavigatorAppBadge(0, false, nav);
+        if (hadPositive) {
+          clearPendingZeroTimer();
+          if (!hasOtherUnreadTab(myScopeKey)) {
+            syncNavigatorAppBadge(0, false, nav);
+          }
+        } else if (pendingZeroClearTimer === null) {
+          // Defer the initial zero clear briefly after query so a newly opened tab cannot wipe
+          // another tab's badge before async BroadcastChannel replies arrive, while still clearing
+          // stale badges left over from an earlier closed session.
+          pendingZeroClearTimer = setTimeout(() => {
+            pendingZeroClearTimer = null;
+            if (disposed || myCount > 0 || isDesktopFn()) return;
+            if (!hasOtherUnreadTab(myScopeKey)) {
+              syncNavigatorAppBadge(0, false, nav);
+            }
+          }, APP_BADGE_ZERO_CLEAR_GRACE_MS);
         }
       }
     },
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      clearPendingZeroTimer();
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
@@ -673,10 +720,13 @@ export interface BrowserNotificationConstructor {
 export interface ServiceWorkerRegistrationLike {
   readonly active?: unknown;
   readonly showNotification?: (title: string, options?: NotificationOptions) => Promise<void> | void;
+  readonly getNotifications?: (filter?: { tag?: string }) => Promise<ReadonlyArray<{ close?: () => void }>>;
 }
 
 export interface ServiceWorkerContainerLike {
   readonly getRegistration?: (scope?: string) => Promise<ServiceWorkerRegistrationLike | undefined>;
+  readonly addEventListener?: (type: 'message', listener: (event: MessageEvent) => void) => void;
+  readonly removeEventListener?: (type: 'message', listener: (event: MessageEvent) => void) => void;
 }
 
 export interface BackgroundBrowserNotifierOptions {
@@ -780,6 +830,29 @@ export function createBackgroundBrowserNotifier(
   let latestSwTarget: { orgSlug: string; locale: string } | null = null;
   let disposed = false;
   let activeNotification: BrowserNotificationInstance | null = null;
+  let activeSwNotification: { reg: ServiceWorkerRegistrationLike; tag: string } | null = null;
+
+  const closeSwNotificationsByTag = (reg: ServiceWorkerRegistrationLike, tag: string): void => {
+    if (typeof reg.getNotifications !== 'function') return;
+    try {
+      const pending = reg.getNotifications({ tag });
+      if (pending && typeof pending.then === 'function') {
+        void pending
+          .then((list) => {
+            for (const note of list) {
+              try {
+                note.close?.();
+              } catch {
+                // Ignore individual notification close errors.
+              }
+            }
+          })
+          .catch(() => undefined);
+      }
+    } catch {
+      // Ignore getNotifications failures.
+    }
+  };
 
   const syncBaselineToObserved = (): void => {
     baselineWorkCount = lastObservedWorkCount;
@@ -813,18 +886,24 @@ export function createBackgroundBrowserNotifier(
   const detachActiveNotification = (shouldClose: boolean): void => {
     const note = activeNotification;
     activeNotification = null;
-    if (!note) return;
-    try {
-      note.onclick = null;
-    } catch {
-      // Ignore read-only handler failures.
-    }
-    if (shouldClose) {
+    if (note) {
       try {
-        note.close?.();
+        note.onclick = null;
       } catch {
-        // Ignore notification close failures.
+        // Ignore read-only handler failures.
       }
+      if (shouldClose) {
+        try {
+          note.close?.();
+        } catch {
+          // Ignore notification close failures.
+        }
+      }
+    }
+    const swNote = activeSwNotification;
+    activeSwNotification = null;
+    if (shouldClose && swNote) {
+      closeSwNotificationsByTag(swNote.reg, swNote.tag);
     }
   };
 
@@ -965,17 +1044,23 @@ export function createBackgroundBrowserNotifier(
           return;
         }
         if (reg && reg.active && typeof reg.showNotification === 'function') {
+          const tag = `ludy-unread-${target.orgSlug}`;
           try {
             await reg.showNotification(GENERIC_NOTIFICATION_TITLE, {
               body: genericNotificationBody(target.locale),
-              tag: `ludy-unread-${target.orgSlug}`,
+              tag,
               icon: '/assets/icon-192.png',
               renotify: true,
               data: { path: latestRoute },
             } as NotificationOptions);
-            if (seq !== swDispatchSeq || disposed) return;
+            if (seq !== swDispatchSeq || disposed) {
+              // Scope changed or notifier disposed while showNotification was resolving: close the stale alert.
+              closeSwNotificationsByTag(reg, tag);
+              return;
+            }
             clearPendingTimer();
             detachActiveNotification(true);
+            activeSwNotification = { reg, tag };
             syncBaselineToObserved();
             lastNotifiedAt = nowFn();
             return;
@@ -1025,6 +1110,37 @@ export function createBackgroundBrowserNotifier(
       }
     }
   };
+
+  const onSwMessage = (event: MessageEvent): void => {
+    if (disposed || isDesktopFn()) return;
+    const data = event.data as Record<string, unknown> | null;
+    if (!data || typeof data !== 'object' || data.type !== SW_NOTIFICATION_CLICK_MESSAGE) return;
+    const path = data.path;
+    if (typeof path !== 'string' || !isSafeWorkspaceRoute(path)) return;
+    try {
+      focusWindow();
+    } catch {
+      // Ignore focus failures.
+    }
+    try {
+      options.onNavigate(path);
+    } catch {
+      // Ignore navigation errors from service worker notification clicks.
+    }
+  };
+
+  const swMessageContainer = getServiceWorkerContainer();
+  const listenSwMessages =
+    swMessageContainer !== undefined &&
+    typeof swMessageContainer.addEventListener === 'function' &&
+    typeof swMessageContainer.removeEventListener === 'function';
+  if (listenSwMessages && swMessageContainer?.addEventListener) {
+    try {
+      swMessageContainer.addEventListener('message', onSwMessage);
+    } catch {
+      // Ignore unsupported serviceWorker message listener errors.
+    }
+  }
 
   const listenVisibility =
     !options.getVisibilityState &&
@@ -1130,6 +1246,13 @@ export function createBackgroundBrowserNotifier(
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      if (listenSwMessages && swMessageContainer?.removeEventListener) {
+        try {
+          swMessageContainer.removeEventListener('message', onSwMessage);
+        } catch {
+          // Ignore teardown errors.
+        }
+      }
       if (listenVisibility && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }

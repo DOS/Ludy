@@ -182,6 +182,41 @@ describe('the service worker', () => {
     expect(w.opened).toEqual([]);
   });
 
+  it('focuses and messages an existing workspace tab before falling back to openWindow (#14120)', async () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const opened: string[] = [];
+    const posted: unknown[] = [];
+    let focused = 0;
+    const existingClient = {
+      url: 'https://ludy.example/acme/overview',
+      focus: async () => {
+        focused += 1;
+      },
+      postMessage: (msg: unknown) => posted.push(msg),
+    };
+    const self = {
+      location: { origin: 'https://ludy.example' },
+      addEventListener: (type: string, fn: (event: unknown) => void) => listeners.set(type, fn),
+      skipWaiting: () => undefined,
+      clients: {
+        claim: async () => undefined,
+        openWindow: async (url: string) => (opened.push(url), null),
+        matchAll: async () => [existingClient],
+      },
+      registration: { showNotification: async () => undefined },
+    };
+    runInNewContext(SW_SOURCE, { self, URL });
+    let wait: Promise<unknown> = Promise.resolve();
+    listeners.get('notificationclick')?.({
+      notification: { data: { path: '/acme/notifications' }, close: () => undefined },
+      waitUntil: (p: Promise<unknown>) => (wait = p),
+    });
+    await wait;
+    expect(focused).toBe(1);
+    expect(posted).toEqual([{ type: 'ludy-notification-click', path: '/acme/notifications' }]);
+    expect(opened).toEqual([]);
+  });
+
   it('opens nothing for a meetings link that is not a notification path (#3736)', async () => {
     const w = loadWorker();
     for (const url of ['/meetings/x', '/acme/meetings?x=1', '/acme/meetings/x', '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b#x', '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b/edit', 'https://evil.example/acme/meetings']) {

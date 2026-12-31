@@ -37,11 +37,38 @@ self.addEventListener('push', (event) => {
   );
 });
 
+const AUTH_PATH = /^\/(?:login|signup|reset-password|forgot-password|verify-email)(?:\/|$)/;
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const path = safePath(event.notification.data && event.notification.data.path);
   if (!path) return;
   const url = new URL(path, self.location.origin);
   if (url.origin !== self.location.origin) return;
-  event.waitUntil(self.clients.openWindow(url.href));
+  event.waitUntil(
+    (async () => {
+      if (typeof self.clients.matchAll === 'function') {
+        try {
+          const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+          const target = clients.find((client) => {
+            if (!client || typeof client.url !== 'string') return false;
+            try {
+              const clientUrl = new URL(client.url);
+              return clientUrl.origin === self.location.origin && !AUTH_PATH.test(clientUrl.pathname);
+            } catch {
+              return false;
+            }
+          });
+          if (target && typeof target.focus === 'function' && typeof target.postMessage === 'function') {
+            await target.focus();
+            target.postMessage({ type: 'ludy-notification-click', path });
+            return;
+          }
+        } catch {
+          // Fall back to opening a new window if focusing an existing client fails.
+        }
+      }
+      await self.clients.openWindow(url.href);
+    })(),
+  );
 });
