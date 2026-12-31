@@ -196,6 +196,7 @@ export async function sweepAutomationFlowSchedules(
       // Track total active + newly enqueued runs for this org across all its due flows in this tick.
       let orgUsedSlots = 0;
       let orgEnqueuedThisTick = 0;
+      let orgCapacitySaturated = false;
       const cronFlowIdsToStamp: string[] = [];
       const otherFlowIdsToStamp: string[] = [];
       let earliestSweptAt: string | null = null;
@@ -212,7 +213,11 @@ export async function sweepAutomationFlowSchedules(
             0,
             FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgUsedSlots,
           );
-          if (remainingOrgCapacity === 0) break;
+          if (remainingOrgCapacity === 0) {
+            // Leave unevaluated sibling flows ahead next tick by rotating already-evaluated flows.
+            orgCapacitySaturated = true;
+            break;
+          }
           flowsChecked += 1;
           try {
             // Read-only pre-check: empty ticks write zero audit_event rows (#14101).
@@ -224,6 +229,12 @@ export async function sweepAutomationFlowSchedules(
             if (typeof res.orgActive === 'number') {
               // Reconcile DB active runs + already-enqueued jobs from earlier flows in this sweep.
               orgUsedSlots = Math.max(orgUsedSlots, res.orgActive + orgEnqueuedThisTick);
+              if (
+                !res.shouldStampSwept &&
+                res.orgActive >= FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG
+              ) {
+                orgCapacitySaturated = true;
+              }
             }
             if (res.shouldStampSwept) {
               recordSweptAt(res.evaluatedAt);
@@ -287,17 +298,17 @@ export async function sweepAutomationFlowSchedules(
         }
       } finally {
         const sweptAt = earliestSweptAt ?? new Date().toISOString();
+        const mustStampOther = needsRotation || budgetExceeded || orgCapacitySaturated;
         if (cronFlowIdsToStamp.length > 0) {
-          const batch =
-            needsRotation || budgetExceeded
-              ? [...cronFlowIdsToStamp, ...otherFlowIdsToStamp]
-              : cronFlowIdsToStamp;
+          const batch = mustStampOther
+            ? [...cronFlowIdsToStamp, ...otherFlowIdsToStamp]
+            : cronFlowIdsToStamp;
           await markFlowsSwept(bucket.orgId, batch, sweptAt);
-          if (!needsRotation && !budgetExceeded && otherFlowIdsToStamp.length > 0) {
+          if (!mustStampOther && otherFlowIdsToStamp.length > 0) {
             deferredRotationStamps.push({ orgId: bucket.orgId, flowIds: otherFlowIdsToStamp, sweptAt });
           }
         } else if (otherFlowIdsToStamp.length > 0) {
-          if (needsRotation || budgetExceeded) {
+          if (mustStampOther) {
             await markFlowsSwept(bucket.orgId, otherFlowIdsToStamp, sweptAt);
           } else {
             deferredRotationStamps.push({ orgId: bucket.orgId, flowIds: otherFlowIdsToStamp, sweptAt });

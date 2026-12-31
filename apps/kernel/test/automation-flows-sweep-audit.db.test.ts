@@ -374,5 +374,97 @@ suite('Ludy Flows schedule sweep audit reduction (#14101)', () => {
       return rows;
     });
     expect(stampedAfterCap.every((r) => r.last_swept_at === null)).toBe(true);
+
+    // 5. Same-org fair rotation when one flow fills the remaining org concurrency slots under default
+    //    maxFlows (needsRotation === false): the checked flow must rotate behind the starved sibling.
+    //    Seed a fresh overdue payable on entity2 (entity1 already has its bucket dispatched above),
+    //    keep MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - 1 active runs so flow1 takes the single free slot,
+    //    and ensure flow1 is ordered before flow2 initially.
+    await seedPayableInvoice(entity1, addCalendarDays(todayIso, -45), '15000000');
+    await seedPayableInvoice(entity2, addCalendarDays(todayIso, -10), '9000000');
+    const [orderedFirst, orderedSecond] = [flow1.id, flow2.id].sort();
+    await admin(async (c) => {
+      await c.query(
+        `DELETE FROM ludy_kernel.automation_flow_run
+         WHERE org_id = $1 AND idempotency_key LIKE 'cap-test:%'`,
+        [orgId],
+      );
+      await c.query(
+        `UPDATE ludy_kernel.automation_flow
+         SET last_swept_at = CASE WHEN id = $2::uuid THEN pg_catalog.now() - interval '2 hours' ELSE pg_catalog.now() - interval '1 hour' END
+         WHERE org_id = $1 AND id = ANY($3::uuid[])`,
+        [orgId, orderedFirst, [flow1.id, flow2.id]],
+      );
+      // Leave exactly 1 free slot so orderedFirst consumes it and orderedSecond hits remainingOrgCapacity === 0.
+      for (let i = 0; i < FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - 1; i += 1) {
+        const ev = randomUUID();
+        await c.query(
+          `INSERT INTO ludy_kernel.automation_flow_run (
+             org_id, id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+             idempotency_key, causation_root_event_id, recursion_depth, acting_user_id,
+             status, lease_expires_at, started_at, updated_at
+           ) VALUES (
+             $1, $2, $3, 1, $4, 'finance.payable.overdue',
+             $5, $4, 0, $6,
+             'running', pg_catalog.now() + interval '10 minutes', pg_catalog.now(), pg_catalog.now()
+           )`,
+          [orgId, randomUUID(), flow1.id, ev, `rot-cap-test:${i}:${randomUUID()}`, owner],
+        );
+      }
+    });
+
+    const t4 = await dbNowIso();
+    const rotCapEnqueued: AutomationFlowRunJob[] = [];
+    const rotCapSweep = await sweepAutomationFlowSchedules(
+      {
+        workerDb,
+        runtime: worker,
+        enqueueRun: async (job) => {
+          rotCapEnqueued.push(job);
+        },
+      },
+      { maxFlows: 100, concurrency: 2, timeBudgetMs: 10_000 },
+    );
+    expect(rotCapSweep.flowsChecked).toBe(1);
+    expect(rotCapSweep.candidatesEnqueued).toBe(1);
+    expect(rotCapEnqueued[0]?.flowId).toBe(orderedFirst);
+
+    const rotCapAudit = await auditCommandsSince(t4);
+    expect(rotCapAudit.filter((c) => c === 'kernel.flow.mark_swept')).toHaveLength(1);
+
+    const sweptAfterRotCap = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string; last_swept_at: Date }>(
+        `SELECT id, last_swept_at
+         FROM ludy_kernel.automation_flow
+         WHERE org_id = $1 AND id = ANY($2::uuid[])`,
+        [orgId, [flow1.id, flow2.id]],
+      );
+      return new Map(rows.map((r) => [r.id, r.last_swept_at.getTime()]));
+    });
+    expect(sweptAfterRotCap.get(orderedFirst!)!).toBeGreaterThan(
+      sweptAfterRotCap.get(orderedSecond!)!,
+    );
+
+    // Once active slots free up, the previously starved sibling runs first on the next sweep.
+    await admin(async (c) => {
+      await c.query(
+        `DELETE FROM ludy_kernel.automation_flow_run
+         WHERE org_id = $1 AND idempotency_key LIKE 'rot-cap-test:%'`,
+        [orgId],
+      );
+    });
+    const nextEnqueued: AutomationFlowRunJob[] = [];
+    const followUpSweep = await sweepAutomationFlowSchedules(
+      {
+        workerDb,
+        runtime: worker,
+        enqueueRun: async (job) => {
+          nextEnqueued.push(job);
+        },
+      },
+      { maxFlows: 100, concurrency: 2, timeBudgetMs: 10_000 },
+    );
+    expect(followUpSweep.candidatesEnqueued).toBe(2);
+    expect(nextEnqueued[0]?.flowId).toBe(orderedSecond);
   });
 });
