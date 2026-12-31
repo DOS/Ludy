@@ -23,6 +23,7 @@ import {
   threadMatchesQuickFilter,
   type MailForwardLanguage,
 } from './mail-mappers.ts';
+import { buildReplyQuote, hasReplyQuote } from './mail-reply-quote.ts';
 import { MailThreadList, type MailThreadListLabels } from './mail-thread-list.tsx';
 import type { MailThreadPrintLabels } from './mail-thread-print-dialog.tsx';
 import { MailThreadReader, type MailThreadReaderLabels } from './mail-thread-reader.tsx';
@@ -237,6 +238,9 @@ function buildReplyDraft(
     }
   }
 
+  // A reply that failed or still waits to go out is not quoted: the last email both sides have is.
+  const quoteSource = mode === 'forward' ? null : latestForwardableMessage(thread);
+
   const content =
     mode === 'forward' && latestMessage
       ? buildForwardContent(latestMessage, forwardLanguage)
@@ -252,6 +256,7 @@ function buildReplyDraft(
     bcc: [],
     subject: normalizedSubject,
     ...content,
+    quotedText: quoteSource ? buildReplyQuote(quoteSource, forwardLanguage) : null,
     signatureId: defaultSignatureId,
     draftVersion: 1,
     draftContentHash: '',
@@ -708,6 +713,7 @@ export function MailWorkspace({
           bcc: proposal.bcc !== undefined ? proposal.bcc : base.bcc,
           subject: proposal.subject || base.subject,
           bodyText: proposal.bodyText,
+          quotedText: proposal.mode === 'new' || hasReplyQuote(proposal.bodyText) ? null : base.quotedText,
           attachments: proposal.attachments !== undefined ? proposal.attachments : base.attachments,
           signatureId: null,
           draftVersion: proposal.draftVersion,

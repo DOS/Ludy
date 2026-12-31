@@ -853,6 +853,72 @@ describe('Ludy Mail Slice 3a mounted DOM behavior', () => {
     expect(openNew).not.toContain('data-testid="mail-reopen-failed-msg-failed"');
   });
 
+  it('shows the quoted original in a reply, leaves it out on request, and folds it in the reader (#14065)', async () => {
+    const onSendEmail = vi.fn();
+    const props: MailWorkspaceProps = {
+      mailboxes: SAMPLE_MAILBOXES,
+      folders: SAMPLE_FOLDERS,
+      threads: SAMPLE_THREADS,
+      selectedThreadId: 'th-1',
+      // A failed answer is the newest message: the last email received is quoted, not that one.
+      activeThreadDetail: {
+        ...SAMPLE_THREAD_DETAIL,
+        messages: [
+          ...SAMPLE_THREAD_DETAIL.messages,
+          { ...SAMPLE_MESSAGE_HTML, id: 'msg-failed', direction: 'outbound', status: 'failed', bodyText: 'Chưa gửi được' },
+        ],
+      },
+      initialMobilePane: 'reader',
+      onSendEmail,
+    };
+    const find = (testId: string) => container.querySelector(`[data-testid="${testId}"]`);
+    const { container } = await mountNode(<MailWorkspace {...props} />);
+    await act(async () => {
+      clickNode(find('mail-reader-reply-btn')!);
+    });
+    // The text box stays empty; the original sits below it, folded.
+    expect((find('mail-composer-body-input') as unknown as { value: string }).value).toBe('');
+    expect(find('mail-composer-quote-preview')).toBeNull();
+    await act(async () => {
+      clickNode(find('mail-composer-quote-show-btn')!);
+    });
+    expect(find('mail-composer-quote-preview')!.textContent).toContain('> Chào anh An, em gửi hóa đơn XML đính kèm.');
+    await act(async () => {
+      clickNode(find('mail-composer-send-btn')!);
+    });
+    expect(onSendEmail).toHaveBeenLastCalledWith(
+      expect.objectContaining({ bodyText: '', quotedText: expect.stringContaining('Trần Bình <khach@partner.example> đã viết:') }),
+    );
+
+    const omitted = renderToStaticMarkup(
+      <MailComposer initialDraft={{ ...SAMPLE_DRAFT, quotedText: 'Vào ... đã viết:\n> gốc', quoteOmitted: true }} onSend={vi.fn()} />,
+    );
+    expect(omitted).toContain('data-testid="mail-composer-quote-toggle"');
+    expect(omitted).not.toContain('data-testid="mail-composer-quote-show-btn"');
+    expect(renderToStaticMarkup(<MailComposer initialDraft={SAMPLE_DRAFT} onSend={vi.fn()} />)).not.toContain(
+      'data-testid="mail-composer-quote"',
+    );
+
+    await domHarness.teardownScopedDom();
+    const { container: frame } = await mountNode(
+      <MailMessageFrame
+        message={{
+          ...SAMPLE_MESSAGE_HTML,
+          htmlPreviewUrl: null,
+          htmlPreviewWithImagesUrl: null,
+          bodyText: 'Em đồng ý.\n\nVào 28/12/2026, An <an@company.test> đã viết:\n> Báo giá cũ',
+        }}
+      />,
+    );
+    const plain = frame.querySelector('[data-testid="mail-message-plaintext"]')!;
+    expect(plain.textContent).toContain('Em đồng ý.');
+    expect(plain.textContent).not.toContain('Báo giá cũ');
+    await act(async () => {
+      clickNode(frame.querySelector('[data-testid="mail-message-quote-btn-msg-1"]')!);
+    });
+    expect(plain.textContent).toContain('> Báo giá cũ');
+  });
+
   it('asks to discard a saved draft or the open composer, and offers neither to a viewer (#13741)', async () => {
     const onDiscardDraft = vi.fn();
     const onDiscardComposer = vi.fn();

@@ -17,6 +17,7 @@ import {
 import { Alert, AlertDescription, AlertTitle } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
+import { Checkbox } from '@ludy/ui/components/checkbox';
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
@@ -86,6 +87,10 @@ export interface MailComposerLabels {
   linkErrorControlChars: string;
   linkErrorInvalidScheme: string;
   linkErrorInvalidUrl: string;
+  quoteToggle: string;
+  quoteShow: string;
+  quoteHide: string;
+  quoteRegion: string;
   dropzoneTitle: string;
   dropzoneHint: string;
 }
@@ -110,6 +115,10 @@ const DEFAULT_COMPOSER_LABELS: MailComposerLabels = {
   linkErrorControlChars: 'Đường dẫn chứa ký tự điều khiển hoặc khoảng trắng không hợp lệ.',
   linkErrorInvalidScheme: 'Chỉ hỗ trợ liên kết https:, http: hoặc mailto:.',
   linkErrorInvalidUrl: 'Đường dẫn URL không hợp lệ.',
+  quoteToggle: 'Kèm nội dung thư gốc',
+  quoteShow: 'Xem nội dung thư gốc',
+  quoteHide: 'Ẩn nội dung thư gốc',
+  quoteRegion: 'Nội dung thư gốc sẽ gửi kèm',
   dropzoneTitle: 'Thả tệp vào đây để đính kèm',
   dropzoneHint: 'Tối đa 25 MB tệp cho mỗi email.',
 };
@@ -411,6 +420,8 @@ export function MailComposer({
   const [bodyText, setBodyText] = useState(initialDraft.bodyText);
   const [removedAttachmentIds, setRemovedAttachmentIds] = useState<string[]>([]);
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
+  const [quoteOmitted, setQuoteOmitted] = useState(Boolean(initialDraft.quoteOmitted));
+  const [quoteOpen, setQuoteOpen] = useState(false);
   const [visibility, setVisibility] = useState(initialDraft.visibility);
   const [visibilitySaveInFlight, setVisibilitySaveInFlight] = useState(false);
   const [unconfirmedToggle, setUnconfirmedToggle] = useState<{
@@ -459,6 +470,8 @@ export function MailComposer({
   const subjectId = useId();
   const bodyId = useId();
   const signatureSelectId = useId();
+  const quoteToggleId = useId();
+  const quotePreviewId = useId();
   const linkUrlId = useId();
   const linkLabelId = useId();
   const linkErrorId = useId();
@@ -693,6 +706,7 @@ export function MailComposer({
     initialDraft.authorUserId === undefined ||
     (currentUserId !== null && initialDraft.authorUserId === currentUserId);
   const totalRecipients = toList.length + ccList.length + bccList.length;
+  const quotedText = initialDraft.quotedText ?? null;
   const activeSignature = signatures.find((sig) => sig.id === signatureId) ?? null;
   const lastNotifiedFieldsRef = useRef<string>(
     JSON.stringify([
@@ -703,6 +717,7 @@ export function MailComposer({
       initialDraft.bodyText,
       initialDraft.signatureId ?? '',
       initialDraft.visibility,
+      Boolean(initialDraft.quoteOmitted),
     ]),
   );
 
@@ -718,6 +733,8 @@ export function MailComposer({
     bodyText,
     attachments,
     signatureId: signatureId || null,
+    quotedText,
+    quoteOmitted,
     draftVersion: initialDraft.draftVersion,
     draftContentHash: initialDraft.draftContentHash,
     visibility,
@@ -729,7 +746,7 @@ export function MailComposer({
   });
 
   useEffect(() => {
-    const serialized = JSON.stringify([toList, ccList, bccList, subject, bodyText, signatureId, visibility]);
+    const serialized = JSON.stringify([toList, ccList, bccList, subject, bodyText, signatureId, visibility, quoteOmitted]);
     if (serialized === lastNotifiedFieldsRef.current) return;
     lastNotifiedFieldsRef.current = serialized;
     onDraftChange?.({
@@ -744,6 +761,8 @@ export function MailComposer({
       bodyText,
       attachments,
       signatureId: signatureId || null,
+      quotedText,
+      quoteOmitted,
       draftVersion: initialDraft.draftVersion,
       draftContentHash: initialDraft.draftContentHash,
       visibility,
@@ -753,7 +772,7 @@ export function MailComposer({
       cautionNote: initialDraft.cautionNote,
       resetNonce: initialDraft.resetNonce,
     });
-  }, [toList, ccList, bccList, subject, bodyText, signatureId, visibility]);
+  }, [toList, ccList, bccList, subject, bodyText, signatureId, visibility, quoteOmitted]);
 
   const commitRecipientField = (
     field: RecipientFieldKey,
@@ -842,6 +861,7 @@ export function MailComposer({
       bodyText,
       attachments,
       signatureId: signatureId || null,
+      quotedText: quoteOmitted ? null : quotedText,
       expectedDraftVersion: initialDraft.draftVersion,
       expectedContentHash: initialDraft.draftContentHash,
     });
@@ -962,6 +982,7 @@ export function MailComposer({
                     bodyText,
                     signatureId,
                     next,
+                    quoteOmitted,
                   ]);
                   // Saved at once: closing the composer drops a pending autosave.
                   onSaveDraft({ ...currentDraftState(), visibility: next });
@@ -1386,6 +1407,54 @@ export function MailComposer({
               data-testid="mail-composer-signature-preview"
             >
               {activeSignature.markdown}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {quotedText && (
+        <div
+          className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/30 p-2.5"
+          data-testid="mail-composer-quote"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 max-md:min-h-11">
+              <Checkbox
+                id={quoteToggleId}
+                checked={!quoteOmitted}
+                disabled={readOnly || sending}
+                onCheckedChange={(checked) => setQuoteOmitted(checked !== true)}
+                data-testid="mail-composer-quote-toggle"
+              />
+              <label htmlFor={quoteToggleId} className="text-xs font-medium text-muted-foreground">
+                {l.quoteToggle}
+              </label>
+            </div>
+            {!quoteOmitted && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-expanded={quoteOpen}
+                aria-controls={quoteOpen ? quotePreviewId : undefined}
+                onClick={() => setQuoteOpen((open) => !open)}
+                data-testid="mail-composer-quote-show-btn"
+                className="max-md:min-h-11"
+              >
+                {quoteOpen ? l.quoteHide : l.quoteShow}
+              </Button>
+            )}
+          </div>
+          {!quoteOmitted && quoteOpen && (
+            <pre
+              id={quotePreviewId}
+              role="region"
+              aria-label={l.quoteRegion}
+              tabIndex={0}
+              className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words border-t border-border pt-2 font-sans text-xs text-muted-foreground"
+              data-testid="mail-composer-quote-preview"
+            >
+              {quotedText}
             </pre>
           )}
         </div>

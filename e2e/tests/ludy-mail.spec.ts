@@ -188,6 +188,9 @@ test('Ludy Mail 3-pane flow: Sandbox connect, sandboxed HTML preview, remote-ima
   await expect(page.getByTestId('mail-composer-ai-draft-btn')).toHaveCount(0);
   await expect(page.getByTestId('mail-composer-signature-preview')).toContainText('Phòng Kinh doanh 0900 000 000');
   await page.getByTestId('mail-composer-body-input').fill('Cảm ơn đối tác, bên mình đã nhận được báo giá và hóa đơn mẫu.');
+  await expect(page.getByTestId('mail-composer-quote-toggle')).toBeChecked();
+  await page.getByTestId('mail-composer-quote-show-btn').click();
+  await expect(page.getByTestId('mail-composer-quote-preview')).toContainText('> ');
   await page.getByTestId('mail-composer-send-btn').click();
 
   await expect(page.getByTestId('mail-send-confirm-dialog')).toBeVisible();
