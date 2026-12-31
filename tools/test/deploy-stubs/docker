@@ -437,6 +437,7 @@ fi
 
 # Skip the global options deploy.sh passes before the subcommand.
 files=()
+profiles=()
 envfile=''
 proj_override=''
 proj_dir=''
@@ -444,6 +445,10 @@ while (($# > 0)); do
   case "$1" in
     -p | --project-name)
       proj_override="$2"
+      shift 2
+      ;;
+    --profile)
+      profiles+=("$2")
       shift 2
       ;;
     --env-file)
@@ -464,7 +469,11 @@ done
 sub="$1"
 shift
 args="$*"
-printf 'compose %s %s\n' "$sub" "$args" >>"$STUB_LOG"
+if ((${#profiles[@]} > 0)); then
+  printf 'compose --profile %s %s %s\n' "${profiles[*]}" "$sub" "$args" >>"$STUB_LOG"
+else
+  printf 'compose %s %s\n' "$sub" "$args" >>"$STUB_LOG"
+fi
 if [ "${STUB_LOG_PROJECT:-}" = 1 ]; then
   printf 'project %s %s\n' "${proj_override:-}" "$sub" >>"$STUB_LOG.project"
 fi
@@ -668,6 +677,11 @@ case "$sub" in
     if [ "${1:-}" = --quiet ] && [ -n "${STUB_CONFIG_FAIL_IF_ENV_HAS:-}" ] && grep -q -F -- "$STUB_CONFIG_FAIL_IF_ENV_HAS" "$envfile"; then exit 1; fi
     if [ "${1:-}" = --services ]; then
       for s in ${STUB_SERVICES:-db migrate auth auth-grants ludy-extract mailpit ludy}; do echo "$s"; done
+      for _prof in "${profiles[@]+"${profiles[@]}"}"; do
+        if [ "$_prof" = rolling ]; then
+          for s in ${STUB_ROLLING_SERVICES:-}; do echo "$s"; done
+        fi
+      done
     elif [ -z "${1:-}" ]; then
       if [ -n "${STUB_PREV_CONFIG_FAIL:-}" ]; then exit 1; fi
       if [ -n "${STUB_PREV_CONFIG_REQUIRE_ENV:-}" ] && [ -f "$STUB_DEPLOY_DIR/docker-compose.override.yml" ] && grep -q "${STUB_PREV_IMAGE_MATCH:-__none__}" "$STUB_DEPLOY_DIR/docker-compose.override.yml"; then

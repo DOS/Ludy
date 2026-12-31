@@ -238,6 +238,33 @@ The first deploy creates `releases/`, `.deploy/` and the active compose files. A
 
 A deployment without docker compose (Kubernetes, systemd) runs the same two roles from the one image (`api` and `worker` as the container command) and gives the worker, and only the worker, `WORKER_DATABASE_URL`, `EXTRACT_URL` and the archive settings. It names the roles in `LUDY_ROLES=api,worker` so `pilot:check` can tell.
 
+### Zero-downtime rolling reload of `api` (#14109)
+
+In the pilot layout, recreating `api` directly drops requests while the new container starts and warms up (~40s of `502`). With the opt-in standby slot (`api-rolling` under `profiles: ['rolling']` in `tools/deploy/compose.pilot.yml`) and active health checks in `tools/deploy/caddy/Caddyfile`, steady-state memory stays at one API container while deploys and `.env`-only reloads swap cleanly with zero `502` responses.
+
+1. **Caddy upstream config:** update the host's `Caddyfile` to match `tools/deploy/caddy/Caddyfile` (active `/readyz` checks every `2s`, `lb_policy first`, `lb_try_duration 10s`, `lb_try_interval 250ms`, `fail_duration 5s`, `unhealthy_status 502 503`, keeping `admin off` and no compression for unbuffered SSE) and restart Caddy (`docker compose restart caddy`).
+2. **Host `.env`:** set both loopback upstreams and opt in to rolling reloads:
+
+   ```env
+   LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"
+   LUDY_ZERO_DOWNTIME=1
+   ```
+
+   Optional knobs: `API_ROLLING_PORT` (default `8081`, must differ from `PORT`) and `LUDY_CADDY_HEALTH_SETTLE` (default `4` seconds after `/readyz` answers `200` so Caddy promotes the upstream before the peer container is recreated or stopped). Setting `LUDY_ZERO_DOWNTIME=0` explicitly opts out for an emergency direct restart even when `LUDY_UPSTREAM` lists the standby port.
+3. **Deploys and rollbacks:** when `LUDY_ZERO_DOWNTIME=1` (or `LUDY_UPSTREAM` includes `API_ROLLING_PORT`), `deploy.sh` pins `api-rolling` symmetrically with `api` and rolls `api` via the standby sequence while keeping `worker`-first order for forward deploys (`api`-first for rollbacks):
+   1. Start `api-rolling` (`--profile rolling up --detach --no-build --force-recreate --no-deps api-rolling`).
+   2. Wait for direct loopback `http://127.0.0.1:${API_ROLLING_PORT:-8081}/readyz` to return `200` (`"ready":true`), then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
+   3. Recreate primary `api` (`up --detach --no-build --force-recreate --no-deps api`) while `api-rolling` serves live traffic.
+   4. Wait for direct loopback `http://127.0.0.1:${PORT:-8080}/readyz` to return `200`, then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
+   5. Gracefully stop and remove `api-rolling` (`--profile rolling rm --stop --force api-rolling`, honoring `stop_grace_period: 20s`). Failures or signals clean up `api-rolling` automatically so no orphan standby container stays running.
+4. **`.env`-only reload without a new release:** after updating `.env` on the host, run:
+
+   ```bash
+   bash /opt/ludy/.deploy/deploy.sh reload-api --dir /opt/ludy
+   ```
+
+   This executes the exact same standby sequence against the current pinned release image and runs the loopback smoke check on `api` (it does not restart `worker`; recreate `worker` separately if worker settings changed).
+
 The nightly backup and a restore name `ludy` by default; on this layout set `BACKUP_FILES_SERVICE=worker`, `BACKUP_NODE_SERVICE=worker` and `RESTORE_FILES_SERVICE=worker` ([backup-and-restore.md](backup-and-restore.md), "Set up").
 
 CI boots this layout on every pull request (`ci.yml`, job "Split api and worker on S3", step "Boot the pilot layout"; `tools/e2e/pilot-stack.mjs`): `docker-compose.yml` and `compose.pilot.yml` laid out as on a host, `api` and `worker` apart, the API without the worker login or the sandbox, finance only, and an uploaded e-invoice read by the worker through the shared `files` volume. `tools/test/pilot-compose.test.ts` checks the resolved configuration; the boot checks that it runs.
