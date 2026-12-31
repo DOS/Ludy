@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // A bank statement as .xlsx, an old .xls (#13830) or CSV (#2142): the account number above the lines and the lines under the header, read in
 // the sandbox like the tax portal's list. The columns are found by the header detection the browser import uses
-// (@ludy/l10n-vn, bank-statement-sheet.ts), so a file reads the same way in both. What it returns is cells of text; the
+// (@ludy/l10n-vn, bank-statement-sheet.ts), so an .xlsx or UTF-8 file reads the same way in both (the browser takes no old .xls). What it returns is cells of text; the
 // finance module judges them (dates, amounts, duplicates) exactly as it does a browser import's.
 //
 // A file that is no statement (another kind of workbook, a ZIP of documents, text without a date and an amount column)

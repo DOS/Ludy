@@ -35,6 +35,11 @@ describe('a binary .xls workbook', () => {
     expect(sheet.rows[1]?.cells.get(5)?.pad).toBe(10);
   });
 
+  it('reads a formula that was never calculated as no value, not as 0', () => {
+    const sheet = readFirstSheet(buildXls([['x', { neverRun: 0 }, { neverRun: 1500 }, { formula: 0 }]]));
+    expect(values(sheet)).toEqual([[1, [0, 'text', 'x'], [2, 'number', '1500'], [3, 'number', '0']]]);
+  });
+
   it('reads several packed numbers in one record, a whole double among them', () => {
     // MULRK: row 0, columns 1 to 3: the integer 5, 12.34 as hundredths, and 1.5 as the high half of a double.
     const packed = Buffer.alloc(24);
@@ -210,7 +215,7 @@ describe('an HTML page named .xls', () => {
     for (const [exact, shown] of [['123456789', '0123456789'], ['46266', '2026.09.01'], ['46266', '09.2026'], ['46266', '1 9 2026'], ['46266', '9.2026']] as const) {
       expect(read(exact, shown), shown).toEqual({ kind: 'text', value: shown });
     }
-    for (const [exact, shown] of [['102010001234', '1.02E+11'], ['1234.567', '1.234,57'], ['-1500000', '(1,500,000)'], ['0.105', '10,5%'], ['1500000', '1.500.000 VND'], ['0.5', '0,5']] as const) {
+    for (const [exact, shown] of [['102010001234', '1.02E+11'], ['1234.567', '1.234,57'], ['-1500000', '(1,500,000)'], ['0.105', '10,5%'], ['1500000', '1.500.000 VND'], ['0.5', '0,5'], ['1500000', '1,500'], ['1234567', '1.2']] as const) {
       expect(read(exact, shown), shown).toEqual({ kind: 'number', value: exact });
     }
   });
@@ -220,6 +225,16 @@ describe('an HTML page named .xls', () => {
       bytesOf(`<table><tr><td>Ngày</td><td ${span}>Nội dung</td><td>Ghi nợ</td><td>Ghi có</td><td>Số dư</td></tr><tr><td>01/09/2026</td><td>Tra tien dien</td><td>&nbsp</td><td>&nbsp1500000</td><td>&nbsp</td><td>9150000</td></tr></table>`),
     );
     expect(statement.rows[0]).toMatchObject({ moneyIn: null, moneyOut: { value: '1500000' }, balance: { value: '9150000' } });
+  });
+
+  it('never joins two numbers of a cell into one, and leaves out what the page hides', () => {
+    const read = (cell: string) => readFirstSheet(bytesOf(`<table><tr><td>${cell}</td></tr></table>`)).rows[0]?.cells.get(0)?.value;
+    expect(read('500000<br>9500000')).toBe('500000 / 9500000');
+    expect(read('<div>500,000</div> <div>-1</div>')).toBe('500,000 / -1');
+    expect(read('01/09/2026<br>10:15:00')).toBe('01/09/2026 10:15:00');
+    expect(read('Tra tien<br>dien 9')).toBe('Tra tien dien 9');
+    expect(read('<span style="display:none">1500000</span>1500000')).toBe('1500000');
+    for (const cell of ['<span style="display: none">1', '<span style="display:none"><span>1</span>2</span>3']) expect(() => read(cell), cell).toThrow(XlsxError);
   });
 
   it('goes on with the row a table in a cell is in, and with the cells that span rows', () => {

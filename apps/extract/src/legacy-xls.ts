@@ -515,6 +515,11 @@ function readBiffRows(book: BiffBook, target: { name: string; at: number }, limi
         break;
       case REC.formula: {
         if (view.getUint16(12, true) !== 0xffff) {
+          // A 0 with "calculate on load" set is the placeholder of a program that never ran the formula: no amount, not 0.
+          if (view.getFloat64(6, true) === 0 && view.getUint16(14, true) & 2) {
+            formula = null;
+            break;
+          }
           put(numberCell(book, view.getUint16(4, true), new Decimal(view.getFloat64(6, true))));
           break;
         }
@@ -742,20 +747,35 @@ function htmlAttributes(raw: string): Map<string, string> {
 }
 
 // Whether the text a cell shows is this exact number, rounded and written with separators, a sign, a percent or the
-// currency. A date next to its serial is not, nor is a code whose leading zeros the number has lost.
+// currency, in units, thousands or millions (Excel's "#,##0,"). A date next to its serial is not, nor is a code whose leading zeros the number has lost.
 const EXACT_NUMBER = /^-?\d{1,30}(\.\d{1,30})?([eE][-+]?\d{1,3})?$/;
 function showsNumber(shown: string, exact: string): boolean {
   if (/^-?\d(?:[.,]\d{1,20})?E[-+]?\d{1,3}$/i.test(shown)) return true;
   const plain = shown.replace(/\s|VND|VNĐ|đ|₫|[()+%-]/gi, '');
   if (plain.length > 60 || !/^\d[\d.,]*$/.test(plain) || /^0\d/.test(plain)) return false;
   const value = new Decimal(exact).abs().times(shown.includes('%') ? 100 : 1);
-  if (value.toDecimalPlaces(0).eq(plain.replace(/[.,]/g, ''))) return true;
+  const whole = plain.replace(/[.,]/g, '');
   const separator = Math.max(plain.lastIndexOf('.'), plain.lastIndexOf(','));
   const decimals = plain.slice(separator + 1);
-  return separator > 0 && decimals !== '' && value.toDecimalPlaces(decimals.length).eq(`${plain.slice(0, separator).replace(/[.,]/g, '')}.${decimals}`);
+  const fraction = separator > 0 && decimals !== '' ? `${plain.slice(0, separator).replace(/[.,]/g, '')}.${decimals}` : null;
+  return [1, 1_000, 1_000_000].some((unit) => {
+    const scaled = value.div(unit);
+    return scaled.toDecimalPlaces(0).eq(whole) || (fraction !== null && scaled.toDecimalPlaces(decimals.length).eq(fraction));
+  });
 }
 
+// Where a cell's text breaks into a new line. The amount readers drop white space, so two numbers on two lines would read
+// as one: they are kept apart by a slash, which no amount has. A date and its time on two lines stay one text.
+const BREAK = '\ue000';
+const cellText = (text: string): string =>
+  text
+    .replace(/[\s\ue000]+/g, (gap) => (gap.includes(BREAK) ? BREAK : ' '))
+    .replace(/([\d)%đ₫])\ue000(?=[-+(]?\d)(?!\d{1,2}:\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})/g, '$1 / ')
+    .replaceAll(BREAK, ' ');
+
 const SKIPPED = new Set(['script', 'style', 'title', 'xml', 'template', 'noscript']);
+const VOID = new Set(['br', 'img', 'input', 'hr', 'wbr', 'col']);
+const HIDDEN = /display\s{0,5}:\s{0,5}none/i;
 const BLOCKS = new Set(['p', 'div', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'caption', 'body', 'center']);
 
 // The page as one sheet, the way Excel opens it: the rows of every table one under the other, and a line of text outside
@@ -777,7 +797,7 @@ function readHtmlSheet(html: string, limits: XlsxLimits): Sheet {
   const endText = () => {
     const raw = text;
     text = '';
-    const value = collapse(htmlText(raw), limits.maxCellChars);
+    const value = collapse(cellText(htmlText(raw)), limits.maxCellChars);
     if (cell) {
       const exact = cell.attrs.get('x:num');
       // Excel's own pages keep the exact number next to the rounded one shown; a date keeps its serial there and is read as shown.
@@ -870,8 +890,19 @@ function readHtmlSheet(html: string, limits: XlsxLimits): Sheet {
       for (let i = column; i < Math.min(column + width, limits.maxColumns); i += 1) freeFrom[i] = tableRow + height;
       table.column += width;
     } else if (BLOCKS.has(name)) {
-      if (cell) text += ' ';
+      if (cell) text += BREAK;
       else endText();
+    }
+    // Text the page hides in a cell (a sort key next to the amount shown) is no part of its value.
+    if (cell && !closing && name !== 'td' && name !== 'th' && !VOID.has(name) && HIDDEN.test(htmlAttributes(html.slice(nameEnd, end)).get('style') ?? '')) {
+      // The name goes into a pattern below: letters and digits only.
+      if (!/^[a-z][a-z0-9]*$/.test(name)) throw new XlsxError('Tệp Excel bị hỏng (ô có nội dung không đọc được)');
+      const close = new RegExp(`</${name}\\s*>`, 'gi');
+      close.lastIndex = p;
+      const found = close.exec(html);
+      // One that never ends, or holds cells or an element of its own name, cannot be told from the text that shows.
+      if (!found || new RegExp(`<(?:/?t[drh]|/?table|${name})[\\s>/]`, 'i').test(html.slice(p, found.index))) throw new XlsxError('Tệp Excel bị hỏng (ô có nội dung không đọc được)');
+      p = close.lastIndex;
     }
   }
   if (more) endText();

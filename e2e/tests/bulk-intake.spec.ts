@@ -38,7 +38,7 @@ test('upload a ZIP of e-invoices with loose files and follow each file to its pr
     await expect(panel.getByTestId('intake-summary')).toHaveText('Đã nhận 6 tệp', { timeout: 120_000 });
     await expect(panel.getByText('4 đề xuất · 0 trùng · 2 lỗi')).toBeVisible();
     await expect(panel.getByText('ZIP: 4 tệp')).toBeVisible();
-    await expect(panel.getByText('Không mở ZIP nằm trong ZIP; hãy tải riêng tệp đó')).toBeVisible();
+    await expect(panel.getByText('Không mở được tệp nén bên trong ZIP này (nén nhiều lớp, quá lớn, bị hỏng hoặc không phải ZIP); hãy tải riêng tệp đó')).toBeVisible();
     await expect(panel.getByText('Không phải tệp XML, PDF, JPG, PNG hoặc WEBP')).toBeVisible();
     await expect(panel.locator('[data-testid=intake-item][data-state=proposed]')).toHaveCount(4);
     // Each says its proposal waits for a person (#2009), not only that it has one.

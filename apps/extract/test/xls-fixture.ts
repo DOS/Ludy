@@ -13,6 +13,8 @@ export type XlsCell =
   // Text kept in the cell itself, not in the shared table.
   | { label: string }
   | { formula: string | number }
+  // A formula the writing program never calculated, with the placeholder it left.
+  | { neverRun: number }
   | { bool: boolean }
   | { error: number }
   | null;
@@ -93,6 +95,10 @@ function cellRecords(cell: XlsCell, row: number, column: number, shared: (text: 
   if ('bool' in cell) return [record(0x0205, at(STYLE.general), Buffer.from([cell.bool ? 1 : 0, 0]))];
   if ('error' in cell) return [record(0x0205, at(STYLE.general), Buffer.from([cell.error, 1]))];
   const tail = Buffer.alloc(8);
+  if ('neverRun' in cell) {
+    tail.writeUInt16LE(2, 0);
+    return [record(0x0006, at(STYLE.general), f64(cell.neverRun), tail)];
+  }
   if (typeof cell.formula === 'number') return [record(0x0006, at(STYLE.general), f64(cell.formula), tail)];
   return [record(0x0006, at(STYLE.general), Buffer.from([0, 0, 0, 0, 0, 0, 0xff, 0xff]), tail), record(0x0207, longString(cell.formula))];
 }

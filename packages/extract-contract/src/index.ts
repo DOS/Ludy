@@ -9,9 +9,9 @@ import { z } from 'zod';
 // portal_invoice_list: the purchase-invoice list exported from the tax authority's e-invoice portal as .xlsx (#465);
 // the rows come back read and normalized, and the worker checks them again before they are stored.
 // feed: a blog's RSS or Atom feed (#708); its newest items come back read and capped.
-// bank_statement: a bank's statement as .xlsx or CSV (#2142), forwarded by email or dropped in the Inbox; the account
+// bank_statement: a bank's statement as .xlsx, an old .xls (#13830) or CSV (#2142), forwarded by email or dropped in the Inbox; the account
 // number above the lines and the lines come back read, cells as text, and the worker checks them again.
-// marketplace_orders: a Shopee, TikTok Shop or Lazada order report as .xlsx or CSV (#2515); only an allow-list of columns comes back (order, line, dates, status, SKU, product, quantity,
+// marketplace_orders: a Shopee, TikTok Shop or Lazada order report as .xlsx, an old .xls or CSV (#2515); only an allow-list of columns comes back (order, line, dates, status, SKU, product, quantity,
 // amounts): the buyer's columns are never read, so they never leave the sandbox.
 // docx_text: text from a .docx Word document attached to a note (#3561) or inbox message (#9833).
 // xlsx_text: plain-text sheet summary from an .xlsx workbook attached to an inbox message (#9833).
