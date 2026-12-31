@@ -399,6 +399,31 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         intent: 'other' as const,
         tag: null,
       },
+      {
+        message: 'Mình đã đặt hàng ngày hôm qua, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Đã đặt hàng ngày 12/3',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Mình đặt hàng rồi ạ, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Mình mua rồi ạ, hướng dẫn giúp mình',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Mình đã mua thêm 2 cái, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
     ];
 
     for (const c of viNonLeads) {
@@ -420,6 +445,15 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     });
     expect(vatMaterial.intent).toBe('other');
     expect(vatMaterial.tags).not.toContain('payment-invoice');
+
+    const multiMessagePastPurchase = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình mua rồi', 'Khi nào giao hàng?'],
+    });
+    expect(multiMessagePastPurchase.intent).toBe('support');
+    expect(multiMessagePastPurchase.tier).not.toBe('hot');
+    expect(multiMessagePastPurchase.score).toBeLessThan(70);
 
     const enNonLeads = [
       {
@@ -570,6 +604,7 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Lần trước mua 2 cái, giờ mua 5 cái nữa', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mua 2 cái rồi giao hàng về Hà Nội nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình muốn đặt 5 bộ', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mua 2 tài khoản, kích hoạt giúp mình', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'Can I get a quote for 50 units?', intent: 'pricing_quote' as const },
       { language: 'en' as const, message: 'What is the price including VAT?', intent: 'pricing_quote' as const },
       { language: 'en' as const, message: 'I want to buy 10 units, what is the warranty policy?', intent: 'sales_lead' as const },
@@ -578,6 +613,8 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'en' as const, message: 'I already bought one, can I order 5 more?', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'I want to reorder 10 boxes', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'Can you take my order for 10 boxes?', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'Can we set up a demo?', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: "I'd like to set up a demo", intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'I want to place my order for 10 units', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'Please order 10 boxes for next week', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'Can you help me order 5 units?', intent: 'sales_lead' as const },
