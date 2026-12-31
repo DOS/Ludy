@@ -222,7 +222,25 @@ function resolveRelativeMonth(monthNum: number, explicitYear: number | null, tod
   return formatYm(year, monthNum);
 }
 
-function extractMonthFromText(normalizedText: string, originalSanitized: string, todayIso: string): string | null {
+const EN_MONTH_RE_EN =
+  /(?<![\p{L}\p{N}\p{M}_])(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EN_MONTH_RE_VI =
+  /(?<![\p{L}\p{N}\p{M}_])(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|oct|nov|dec)(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EXPLICIT_SEP_PREP_RE =
+  /(?<![\p{L}\p{N}\p{M}_])(?:in|for|of)\s+sep(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EXPLICIT_SEP_YEAR_RE =
+  /(?<![\p{L}\p{N}\p{M}_])sep\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_])/iu;
+const EXPLICIT_MAY_PREP_RE =
+  /(?<![\p{L}\p{N}\p{M}_])(?:in|for|of)\s+may(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EXPLICIT_MAY_YEAR_RE =
+  /(?<![\p{L}\p{N}\p{M}_])may\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_])/iu;
+
+function extractMonthFromText(
+  normalizedText: string,
+  originalSanitized: string,
+  todayIso: string,
+  language: HrVyOpsPlanFacts['language'],
+): string | null {
   const curYm = todayIso.slice(0, 7);
   if (/(?:\bthang\s+truoc\b|\blast\s+month\b)/.test(normalizedText)) {
     return shiftMonth(curYm, -1);
@@ -238,25 +256,26 @@ function extractMonthFromText(normalizedText: string, originalSanitized: string,
   if (viMonth) {
     return resolveRelativeMonth(Number(viMonth[1]), viMonth[2] ? Number(viMonth[2]) : null, todayIso);
   }
-  // Match English months on the accented source text (excluding ambiguous "may") so Vietnamese words
-  // such as "sếp" never collapse to "sep" (September).
+  // Match English months on the accented source text (excluding ambiguous "may", and excluding bare
+  // "sep" when language is Vietnamese so accented "sếp" and unaccented "sep" never match September
+  // unless paired with an explicit English preposition or year).
   const accentedText = originalSanitized.normalize('NFC');
-  const enMonth = accentedText.match(
-    /(?<![\p{L}\p{N}\p{M}])(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?![\p{L}\p{N}\p{M}])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}]))?/iu,
-  );
+  const enMonth = accentedText.match(language === 'en' ? EN_MONTH_RE_EN : EN_MONTH_RE_VI);
   if (enMonth) {
     const mNum = EN_MONTH_NAMES[enMonth[1]!.toLowerCase()];
     if (mNum !== undefined) {
       return resolveRelativeMonth(mNum, enMonth[2] ? Number(enMonth[2]) : null, todayIso);
     }
   }
+  const explicitSep =
+    accentedText.match(EXPLICIT_SEP_PREP_RE) ??
+    accentedText.match(EXPLICIT_SEP_YEAR_RE);
+  if (explicitSep) {
+    return resolveRelativeMonth(9, explicitSep[1] ? Number(explicitSep[1]) : null, todayIso);
+  }
   const explicitMay =
-    accentedText.match(
-      /(?<![\p{L}\p{N}\p{M}])(?:in|for|of)\s+may(?![\p{L}\p{N}\p{M}])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}]))?/iu,
-    ) ??
-    accentedText.match(
-      /(?<![\p{L}\p{N}\p{M}])may\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}])/iu,
-    );
+    accentedText.match(EXPLICIT_MAY_PREP_RE) ??
+    accentedText.match(EXPLICIT_MAY_YEAR_RE);
   if (explicitMay) {
     return resolveRelativeMonth(5, explicitMay[1] ? Number(explicitMay[1]) : null, todayIso);
   }
@@ -272,7 +291,11 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
-function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals {
+function extractSignals(
+  rawTaskText: string,
+  todayIso: string,
+  language: HrVyOpsPlanFacts['language'],
+): ExtractedSignals {
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
@@ -296,7 +319,7 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
 
   return {
     matchedTopics,
-    month: extractMonthFromText(text, sanitized, todayIso),
+    month: extractMonthFromText(text, sanitized, todayIso, language),
     horizonDays: extractHorizonDays(text),
     journeyFilter,
   };
@@ -357,7 +380,7 @@ function isUnsafeRationale(
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
 ): HrVyOpsPlanResponse['plan'] {
-  const signals = extractSignals(facts.taskText, facts.todayIso);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
   const isEn = facts.language === 'en';
 
   if (signals.matchedTopics.length === 0) {
@@ -454,7 +477,7 @@ export function deterministicHrVyOpsPlanFallback(
  */
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
-  const signals = extractSignals(facts.taskText, facts.todayIso);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
 
   const system = [
     'You are Vy (gm), the sole conversational coordinator for an SME business.',
@@ -548,7 +571,7 @@ export async function planHrVyOpsDispatch(
   }
 
   // If deterministic extraction found zero or conflicting topics, avoid sending ambiguous free text to AI.
-  const signals = extractSignals(facts.taskText, facts.todayIso);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
   if (signals.matchedTopics.length !== 1) {
     return {
       ai: 'off',
