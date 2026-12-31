@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Notes hover-intent note prefetch and idle warming (#14125).
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NOTES_IDLE_WARM_FALLBACK_MS,
@@ -283,7 +283,7 @@ describe('prefetchNote (#14125)', () => {
       expect.objectContaining({
         queryKey: noteQueryKey('note-1'),
         staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
-        retry: false,
+        retry: expect.any(Function),
       }),
     );
     expect(qc.getQueryData(noteQueryKey('note-1'))).toEqual(payload);
@@ -302,6 +302,92 @@ describe('prefetchNote (#14125)', () => {
 
     expect(spy).toHaveBeenCalledTimes(1);
     expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips invalidated entries within staleTime only when ignoreInvalidatedWithinStaleTime is true', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient();
+    const queryFn = vi.fn().mockResolvedValue({ id: 'note-inv-idle', body: 'cached' });
+    let nowMs = 1_000_000;
+
+    await prefetchNote(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        now: () => nowMs,
+        getQueryOptions: (id) => ({ queryKey: noteQueryKey(id), queryFn }),
+      },
+      'note-inv-idle',
+    );
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    await qc.invalidateQueries({ queryKey: noteQueryKey('note-inv-idle'), exact: true });
+    const state = qc.getQueryState(noteQueryKey('note-inv-idle'));
+    nowMs = (state?.dataUpdatedAt ?? 0) + 1_000;
+
+    await prefetchNote(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        now: () => nowMs,
+        ignoreInvalidatedWithinStaleTime: true,
+        getQueryOptions: (id) => ({ queryKey: noteQueryKey(id), queryFn }),
+      },
+      'note-inv-idle',
+    );
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    await prefetchNote(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        now: () => nowMs,
+        getQueryOptions: (id) => ({ queryKey: noteQueryKey(id), queryFn }),
+      },
+      'note-inv-idle',
+    );
+    expect(queryFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries once when an observer joins an in-flight prefetch before a transient failure', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+    });
+    const key = noteQueryKey('note-join');
+    let rejectFirst!: (err: Error) => void;
+    const queryFn = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ id: string }>((_resolve, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockResolvedValueOnce({ id: 'note-join' });
+
+    const prefetchDone = prefetchNote(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        getQueryOptions: (id) => ({ queryKey: noteQueryKey(id), queryFn }),
+      },
+      'note-join',
+    );
+
+    await Promise.resolve();
+    const observer = new QueryObserver(qc, { queryKey: key, queryFn });
+    const unsubscribe = observer.subscribe(() => undefined);
+    rejectFirst(new Error('transient blip'));
+    await prefetchDone;
+    unsubscribe();
+
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryData(key)).toEqual({ id: 'note-join' });
   });
 
   it('skips when the query is already fetching', async () => {

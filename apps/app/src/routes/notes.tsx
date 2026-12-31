@@ -3654,24 +3654,33 @@ export function NotesPage() {
   const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
   const listResetKey = `${view}|${search.q ?? ''}|${search.notebook ?? ''}|${search.stack ?? ''}|${bucket ?? ''}|${sopFilter ?? ''}|${tag ?? ''}`;
 
-  const triggerNotePrefetch = useCallback((noteId: string, expectedOrg: string, expectedEpoch: number) => {
-    if (!expectedOrg || activePageSlugRef.current !== expectedOrg) return Promise.resolve();
-    if (getCacheEpoch(queryClient) !== expectedEpoch) return Promise.resolve();
-    return prefetchNote(
-      {
-        queryClient,
-        orgSlug: expectedOrg,
-        getCurrentOrg: () => {
-          if (getCacheEpoch(queryClient) !== expectedEpoch) return null;
-          const live = readLiveOrgSlug();
-          return live === undefined ? activePageSlugRef.current : live;
+  const triggerNotePrefetch = useCallback(
+    (
+      noteId: string,
+      expectedOrg: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      if (!expectedOrg || activePageSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (getCacheEpoch(queryClient) !== expectedEpoch) return Promise.resolve();
+      return prefetchNote(
+        {
+          queryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => {
+            if (getCacheEpoch(queryClient) !== expectedEpoch) return null;
+            const live = readLiveOrgSlug();
+            return live === undefined ? activePageSlugRef.current : live;
+          },
+          getQueryOptions: (id) => orpc.notes.get.queryOptions({ input: { noteId: id } }),
+          getEpoch: () => getCacheEpoch(queryClient),
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
         },
-        getQueryOptions: (id) => orpc.notes.get.queryOptions({ input: { noteId: id } }),
-        getEpoch: () => getCacheEpoch(queryClient),
-      },
-      noteId,
-    );
-  }, []);
+        noteId,
+      );
+    },
+    [],
+  );
 
   useEffect(() => {
     const scheduler = createHoverPrefetchScheduler((noteId) => {
@@ -3756,7 +3765,11 @@ export function NotesPage() {
       },
       onWarm: (targetId) => {
         if (targetId === activeNoteIdRef.current) return;
-        return triggerNotePrefetch(targetId, originSlug, originEpoch);
+        // Skip invalidated-but-recently-fetched notes during idle warming so autosaving
+        // the active note (which invalidates `orpc.notes.key()`) does not re-fetch unrelated bodies.
+        return triggerNotePrefetch(targetId, originSlug, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        });
       },
     });
     return () => handle.cancel();

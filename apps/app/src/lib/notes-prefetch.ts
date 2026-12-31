@@ -74,6 +74,7 @@ export interface PrefetchNoteDeps<
   staleTime?: number | undefined;
   now?: (() => number) | undefined;
   getEpoch?: (() => number) | undefined;
+  ignoreInvalidatedWithinStaleTime?: boolean | undefined;
 }
 
 function defaultIsVisible(): boolean {
@@ -124,7 +125,7 @@ export async function prefetchNote<
   if (state?.fetchStatus === 'fetching') return;
   if (
     state?.status === 'success' &&
-    !state.isInvalidated &&
+    (!state.isInvalidated || deps.ignoreInvalidatedWithinStaleTime === true) &&
     state.data !== undefined &&
     nowMs - state.dataUpdatedAt < staleTime
   ) {
@@ -166,10 +167,30 @@ export async function prefetchNote<
       : undefined;
 
   try {
+    const defaultRetry =
+      typeof deps.queryClient.getDefaultOptions === 'function'
+        ? deps.queryClient.getDefaultOptions().queries?.retry
+        : undefined;
+    const baseRetry = options.retry ?? defaultRetry;
+    // Skip retries while opportunistic (0 observers), but honor the client/query retry policy
+    // if a user opens the note and joins this in-flight fetch before it fails.
+    const retry = (failureCount: number, error: TError): boolean => {
+      const current =
+        cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
+      if (!current || typeof current.getObserversCount !== 'function' || current.getObserversCount() === 0) {
+        return false;
+      }
+      if (baseRetry === false) return false;
+      if (typeof baseRetry === 'function') {
+        return Boolean((baseRetry as (count: number, err: unknown) => boolean)(failureCount, error));
+      }
+      if (typeof baseRetry === 'number') return failureCount < baseRetry;
+      return failureCount < 3;
+    };
     const prefetchPromise = prefetchOrgQuery(deps.queryClient, orgSlug, {
       ...options,
       staleTime,
-      retry: false,
+      retry,
     });
     // In query-core, Query.invalidate() is a no-op when state.isInvalidated is already true.
     // Clear the flag immediately once our fetch starts so any mid-flight invalidation still dispatches.
