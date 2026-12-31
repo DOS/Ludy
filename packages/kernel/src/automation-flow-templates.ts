@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (30 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (31 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1440,6 +1440,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
       {
         id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'original_invoice_mismatch_recovery',
+    titleVi: 'Hóa đơn gốc XML lệch/chưa xác minh -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Flagged original XML invoice -> Summary & recovery review task',
+    descriptionVi:
+      'Khi hóa đơn gốc XML về sau có số liệu khác chứng từ đã ghi sổ hoặc chữ ký số chưa xác minh/không có, tự động tạo việc rà soát nội bộ (R1) kèm tóm tắt trạng thái (có mẫu dự phòng khi tắt AI) và gửi thông báo chỉ kèm liên kết mở thẳng đề xuất trong Hộp duyệt để xử lý. Không đưa nội dung XML thô hay số tiền vào công việc chung, không tự động sửa sổ hay đảo bút toán.',
+    descriptionEn:
+      'When a later-arriving original XML e-invoice differs from the posted document or has an unverified/missing digital signature, automatically create an R1 internal review task with an optional status summary (deterministic fallback when AI is off) and send a link-only notice opening the Inbox proposal remedy view. Excludes raw XML text and amounts from org-visible tasks; zero automatic ledger edits or reversals.',
+    category: 'finance_ar',
+    triggerType: 'event',
+    triggerEvent: 'kernel.proposal.original_flagged',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_original_flag',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng hóa đơn gốc XML cần kiểm tra chỉ dựa trên cờ chênh lệch số liệu và trạng thái chữ ký số. Tuyệt đối không nêu nội dung XML thô, số tiền, mã số thuế hay tự động đảo bút toán.',
+        },
+      },
+      {
+        id: 'create_remedy_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Kiểm tra hóa đơn gốc XML cần xử lý',
+          description:
+            '{{steps.summarize_original_flag.summary}}\nĐề xuất trong Hộp duyệt: {{trigger.original.proposalId}}\nMở đề xuất này trong Hộp duyệt (mục Xử lý hóa đơn gốc) để kiểm tra chênh lệch và chọn hướng xử lý (R3 cần người phê duyệt). Hệ thống không tự động sửa sổ hay đảo bút toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_reviewers',
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {

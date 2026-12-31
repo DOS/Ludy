@@ -342,6 +342,20 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
       { key: 'party.kind', kind: 'string' },
     ],
   },
+  'kernel.proposal.original_flagged': {
+    event: 'kernel.proposal.original_flagged',
+    triggerType: 'event',
+    module: 'finance',
+    confidential: false,
+    fields: [
+      { key: 'original.proposalId', kind: 'string' },
+      { key: 'original.fileId', kind: 'string' },
+      { key: 'original.legalEntityId', kind: 'string' },
+      { key: 'original.differs', kind: 'boolean' },
+      { key: 'original.signature', kind: 'string' },
+      { key: 'original.needsReview', kind: 'boolean' },
+    ],
+  },
   'social.variant.outperforming': {
     event: 'social.variant.outperforming',
     triggerType: 'event',
@@ -828,6 +842,7 @@ export const DRY_RUN_SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set([
   'finance.voucher.recorded',
   'finance.bank.imported',
   'finance.portal_list.recorded',
+  'kernel.proposal.original_flagged',
   'finance.month_end.approaching',
   'finance.tax_deadline.approaching',
   'projects.task.created',

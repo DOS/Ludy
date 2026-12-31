@@ -980,6 +980,28 @@ function flowPayableOverdueFallbackSummary(
   return `Cảnh báo công nợ phải trả TK 331 quá hạn (${bucketText}, tính đến ${asOfDate}): ${bucketDocumentCount} hóa đơn của ${bucketSupplierCount} nhà cung cấp (tối đa ${maxDaysOverdue} ngày, hạn cũ nhất ${oldestDueDate}). Tổng toàn bộ quá hạn: ${totalOverdueDocumentCount} hóa đơn của ${totalOverdueSupplierCount} nhà cung cấp (${totalOverdueAmount} ${currency}).${estNote}${truncNote} Không tự động chi tiền.`;
 }
 
+function flowOriginalFlaggedFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const differs = triggerMap.get('original.differs') === true;
+  const rawSig = triggerMap.get('original.signature');
+  if (language === 'en') {
+    const sigText =
+      rawSig === 'verified' ? 'verified' : rawSig === 'unverified' ? 'unverified' : 'missing';
+    const diffText = differs
+      ? 'figures differ from the posted document'
+      : 'figures match the posted document';
+    return `Original XML invoice flagged for review (${diffText}; digital signature: ${sigText}). Open the Inbox proposal to inspect and choose a remedy if needed. The ledger was not changed automatically.`;
+  }
+  const sigText =
+    rawSig === 'verified' ? 'hợp lệ' : rawSig === 'unverified' ? 'chưa xác minh được' : 'không có';
+  const diffText = differs
+    ? 'số liệu khác chứng từ đã ghi sổ'
+    : 'số liệu khớp chứng từ đã ghi sổ';
+  return `Hóa đơn gốc XML cần kiểm tra (${diffText}; chữ ký số: ${sigText}). Mở đề xuất trong Hộp duyệt để xem đối chiếu và chọn hướng xử lý nếu cần. Sổ sách không tự động thay đổi.`;
+}
+
 async function fetchPayableOverdueCandidateForDispatch(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'command' | 'run' | 'now'>,
   ref: NormalizedTriggerRef,
@@ -3892,6 +3914,63 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: list.legal_entity_id, confidential: false };
     }
 
+    case 'kernel.proposal.original_flagged': {
+      const proposalId = ref.ids.proposalId ?? ref.recordId;
+      const fileId = ref.ids.fileId;
+      if (!proposalId || !fileId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const proposal = await trx
+        .selectFrom('ludy_kernel.proposal')
+        .select(['id', 'status', 'legal_entity_id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', proposalId)
+        .executeTakeFirst();
+      if (!proposal || proposal.status !== 'executed') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Scope strictly to proposal.legal_entity_id (matching packages/kernel/src/notifications.ts:449).
+      if (!entityAllowed(proposal.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Read closed status flags only (never raw XML result JSON, filename, checks, or amounts).
+      const extraction = await trx
+        .selectFrom('ludy_kernel.extraction')
+        .select([
+          'id',
+          'original_differs',
+          sql<string | null>`result -> 'signature' ->> 'status'`.as('signature_status'),
+        ])
+        .where('org_id', '=', orgId)
+        .where('file_id', '=', fileId)
+        .where('original_of_proposal_id', '=', proposalId)
+        .where('status', '=', 'done')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(1)
+        .executeTakeFirst();
+      if (!extraction) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const differs = extraction.original_differs === true;
+      const sigStatus = extraction.signature_status;
+      // Refuse unflagged attachments (defense-in-depth against forged events).
+      if (!differs && sigStatus === 'verified') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const signature =
+        sigStatus === 'verified'
+          ? 'verified'
+          : sigStatus === 'unverified'
+            ? 'unverified'
+            : 'none';
+      values['original.proposalId'] = proposal.id;
+      values['original.fileId'] = fileId;
+      values['original.legalEntityId'] = proposal.legal_entity_id;
+      values['original.differs'] = differs;
+      values['original.signature'] = signature;
+      values['original.needsReview'] = true;
+      return { ok: true, values, recordEntityId: proposal.legal_entity_id, confidential: false };
+    }
+
     case 'finance.invoice.overdue': {
       const invoiceId = ref.ids.invoiceId ?? ref.recordId;
       if (!invoiceId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -6573,6 +6652,9 @@ export const flowDispatch = defineCommand({
           const isPayableOverdueReview =
             input.triggerEventType === 'finance.payable.overdue' &&
             step.actionType === 'ai.summarize';
+          const isOriginalFlagged =
+            input.triggerEventType === 'kernel.proposal.original_flagged' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallback =
             typeof step.config.fallbackText === 'string' && step.config.fallbackText.trim().length > 0
@@ -6588,9 +6670,11 @@ export const flowDispatch = defineCommand({
                   ? flowTaxDeadlineFallbackSummary(triggerMap, fallbackLang)
                   : isPayableOverdueReview
                     ? flowPayableOverdueFallbackSummary(triggerMap, fallbackLang)
-                    : 'Ludy Flow deterministic fallback';
+                    : isOriginalFlagged
+                      ? flowOriginalFlaggedFallbackSummary(triggerMap, fallbackLang)
+                      : 'Ludy Flow deterministic fallback';
           const fallbackTainted =
-            isBudgetAlert || isMonthEndKickoff || isTaxDeadlineCheck || isPayableOverdueReview
+            isBudgetAlert || isMonthEndKickoff || isTaxDeadlineCheck || isPayableOverdueReview || isOriginalFlagged
               ? Boolean(customFallback?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -7045,10 +7129,16 @@ export const flowDispatch = defineCommand({
             break;
           }
           const tainted = title.tainted || (desc?.tainted ?? false) || taintedStepIds.size > 0;
-          const sourceRefObj =
+          let sourceRefObj =
             step.config.sourceRef && typeof step.config.sourceRef === 'object' && !Array.isArray(step.config.sourceRef)
               ? (step.config.sourceRef as Record<string, unknown>)
               : null;
+          if (!sourceRefObj && input.triggerEventType === 'kernel.proposal.original_flagged') {
+            const proposalId = triggerMap.get('original.proposalId');
+            if (isUuid(proposalId)) {
+              sourceRefObj = { type: 'kernel.proposal', id: proposalId };
+            }
+          }
           const res = await runStepSafe(() =>
             ctx.tryRun<Record<string, unknown>>(
               'kernel.flow.create_task',
@@ -7335,6 +7425,18 @@ export const flowDispatch = defineCommand({
               ? step.config.kind
               : 'kernel.flow_notice';
           const detail: Record<string, string> = { flowId: flow.id, runId };
+          let subject: { type: string; id: string } = { type: 'kernel.automation_flow', id: flow.id };
+          if (input.triggerEventType === 'kernel.proposal.original_flagged') {
+            const proposalId = triggerMap.get('original.proposalId');
+            if (isUuid(proposalId)) {
+              subject = { type: 'kernel.proposal', id: proposalId };
+            }
+            detail.trigger = 'kernel.proposal.original_flagged';
+            detail.differs = triggerMap.get('original.differs') === true ? 'true' : 'false';
+            const rawSig = triggerMap.get('original.signature');
+            detail.signature =
+              rawSig === 'verified' ? 'verified' : rawSig === 'unverified' ? 'unverified' : 'none';
+          }
           if (input.triggerEventType === 'finance.expense_budget.threshold_crossed') {
             const cat = triggerMap.get('budget.category');
             const status = triggerMap.get('budget.status');
@@ -7378,7 +7480,7 @@ export const flowDispatch = defineCommand({
             kind,
             users: rawUsers,
             key: stepIdempotencyKey,
-            subject: { type: 'kernel.automation_flow', id: flow.id },
+            subject,
             legalEntityId: flow.legal_entity_id ?? hydrated.recordEntityId,
             detail,
           });
@@ -8026,6 +8128,66 @@ async function loadDryRunSamples(
             rowCount,
             skippedCount,
             needsReview,
+          },
+        };
+      });
+    }
+
+    case 'kernel.proposal.original_flagged': {
+      // Bound dry-run scan to the last 90 days and select closed status flags only (zero XML prose, filenames, or amounts).
+      const lookbackSince = new Date(Date.now() - 90 * 86_400_000);
+      let q = ctx.trx
+        .selectFrom('ludy_kernel.extraction as x')
+        .innerJoin('ludy_kernel.proposal as p', (join) =>
+          join.onRef('p.org_id', '=', 'x.org_id').onRef('p.id', '=', 'x.original_of_proposal_id'),
+        )
+        .select([
+          'x.file_id',
+          'p.id as proposal_id',
+          'p.legal_entity_id',
+          'x.original_differs',
+          sql<string | null>`x.result -> 'signature' ->> 'status'`.as('signature_status'),
+        ])
+        .where('x.org_id', '=', ctx.orgId)
+        .where('x.original_of_proposal_id', 'is not', null)
+        .where('x.status', '=', 'done')
+        .where('x.created_at', '>=', lookbackSince)
+        .where('p.status', '=', 'executed')
+        .where((eb) =>
+          eb.or([
+            eb('x.original_differs', '=', true),
+            eb(sql<string>`COALESCE(x.result -> 'signature' ->> 'status', '')`, '!=', 'verified'),
+          ]),
+        );
+      if (effectiveEntityIds !== null) q = q.where('p.legal_entity_id', 'in', [...effectiveEntityIds]);
+      const rows = await q
+        .orderBy('x.created_at', 'desc')
+        .orderBy('x.id', 'desc')
+        .limit(limit)
+        .execute();
+      return rows.map((r) => {
+        const differs = r.original_differs === true;
+        const signature =
+          r.signature_status === 'verified'
+            ? 'verified'
+            : r.signature_status === 'unverified'
+              ? 'unverified'
+              : 'none';
+        return {
+          recordId: r.proposal_id,
+          values: {
+            'original.proposalId': r.proposal_id,
+            'original.fileId': r.file_id,
+            'original.legalEntityId': r.legal_entity_id,
+            'original.differs': differs,
+            'original.signature': signature,
+            'original.needsReview': true,
+          },
+          summary: {
+            proposalId: r.proposal_id,
+            fileId: r.file_id,
+            differs,
+            signature,
           },
         };
       });
@@ -9392,6 +9554,17 @@ async function collectTriggerAiContext(
       if (!k.startsWith('portalList.')) delete facts[k];
     }
     sourceText = `Human-assisted GDT portal invoice list recorded (period ${String(hydratedValues['portalList.period'] ?? '')}, direction ${String(hydratedValues['portalList.direction'] ?? 'purchase')}, status ${String(hydratedValues['portalList.status'] ?? 'done')}): ${String(hydratedValues['portalList.rowCount'] ?? 0)} rows, ${String(hydratedValues['portalList.skippedCount'] ?? 0)} skipped, ${String(hydratedValues['portalList.ownSalesCount'] ?? 0)} own sales, ${String(hydratedValues['portalList.otherBuyerCount'] ?? 0)} other buyer (hasFailed=${String(hydratedValues['portalList.hasFailed'] === true)}, needsReview=${String(hydratedValues['portalList.needsReview'] === true)}). Zero tax codes or credentials provided. Human reconciles in Ludy Finance.`;
+  } else if (triggerEvent === 'kernel.proposal.original_flagged') {
+    // Strictly closed boolean/enum flags only (zero raw XML prose, filenames, amounts, tax codes, or UUIDs sent to LLM).
+    for (const k of Object.keys(facts)) {
+      if (k !== 'original.differs' && k !== 'original.signature' && k !== 'original.needsReview') {
+        delete facts[k];
+      }
+    }
+    const rawSig = hydratedValues['original.signature'];
+    const sig = rawSig === 'verified' ? 'verified' : rawSig === 'unverified' ? 'unverified' : 'none';
+    const differs = hydratedValues['original.differs'] === true;
+    sourceText = `Later-arriving original XML e-invoice flagged for human review (differsFromPosted=${String(differs)}, signature=${sig}). Zero raw XML text, filenames, or amounts provided. Human inspects the Inbox proposal and decides whether to reverse and re-read; ledger is untouched.`;
   } else if (triggerEvent === 'hr.probation.ending_soon') {
     // Strictly non-PII lifecycle summary context (zero names, salary, CCCD, BHXH, or bank accounts).
     sourceText = `Probation review due in ${String(hydratedValues['probation.daysLeft'] ?? 0)} days (bucket ${String(hydratedValues['probation.daysLeftBucket'] ?? 'd60')}, due date ${String(hydratedValues['probation.dueDate'] ?? '')}). Human decides in Ludy HR.`;
@@ -9814,9 +9987,12 @@ export const flowAiPreflight = defineCommand({
             ? resolvedFallback.value
             : triggerEvent === 'finance.payable.overdue'
               ? flowPayableOverdueFallbackSummary(snapshot.trigger, language)
-              : undefined;
+              : triggerEvent === 'kernel.proposal.original_flagged'
+                ? flowOriginalFlaggedFallbackSummary(snapshot.trigger, language)
+                : undefined;
         fallbackTainted =
-          triggerEvent === 'finance.payable.overdue'
+          triggerEvent === 'finance.payable.overdue' ||
+          triggerEvent === 'kernel.proposal.original_flagged'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
