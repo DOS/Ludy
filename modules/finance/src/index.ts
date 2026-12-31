@@ -190,7 +190,10 @@ export { compactTaxDeadlineRunKey } from './tax-deadline-flow.ts';
 import { payableOverdueFlowCommands, payableOverdueFlowQueries } from './payable-overdue-flow.ts';
 export type { FlowOverduePayableCandidate } from './payable-overdue-flow.ts';
 export { compactPayableOverdueRunKey } from './payable-overdue-flow.ts';
-import { bankBalanceMismatchFlowCommands } from './bank-balance-mismatch-flow.ts';
+import {
+  bankBalanceMismatchFlowCommands,
+  bankBalanceMismatchFlowQueries,
+} from './bank-balance-mismatch-flow.ts';
 export type { FlowBankBalanceMismatchCandidate } from './bank-balance-mismatch-flow.ts';
 export { compactBankBalanceMismatchRunKey } from './bank-balance-mismatch-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
@@ -1013,6 +1016,7 @@ export const financeQueries: FinanceQueryList = [
   ...recurringExpenseQueries,
   ...taxDeadlineFlowQueries,
   ...payableOverdueFlowQueries,
+  ...bankBalanceMismatchFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,

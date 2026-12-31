@@ -14,7 +14,7 @@ import {
   bankBalanceDriftBucket,
   type BankBalanceDriftBucketKey,
 } from '@ludy/kernel';
-import { defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { bankBalanceChecks } from './bank-balance-check.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -65,23 +65,25 @@ export function compactBankBalanceMismatchRunKey(
   return `${compactEntity}:${accountHash}:${statementDate}:${driftBucket}`;
 }
 
-export const financeFlowBankBalanceMismatchCandidatesCommand = defineCommand({
-  name: 'finance.flow.bank_balance_mismatch_candidates',
-  input: z.strictObject({
-    legalEntityId: zId.nullable().optional(),
-    legalEntityIds: z.array(zId).max(500).optional(),
-    asOfDate: z.string().regex(DATE_ISO_RE).optional(),
-    limit: z.number().int().min(1).max(50).default(25),
-    excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
-    filterAccountCode: z.string().min(1).max(64).optional(),
-    filterStatementDate: z.string().regex(DATE_ISO_RE).optional(),
-    filterDriftBucket: z.enum(BANK_BALANCE_DRIFT_BUCKET_KEYS).nullable().optional(),
-  }),
-  risk: 'R0',
-  sideEffect: 'none',
-  access: 'system',
-  handler: async (ctx, input): Promise<FlowBankBalanceMismatchCandidate[]> => {
-    const { rows: appRows } = await sql<{ enabled: boolean }>`
+const flowBankBalanceMismatchCandidatesInput = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  legalEntityIds: z.array(zId).max(500).optional(),
+  asOfDate: z.string().regex(DATE_ISO_RE).optional(),
+  limit: z.number().int().min(1).max(50).default(25),
+  excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
+  filterAccountCode: z.string().min(1).max(64).optional(),
+  filterStatementDate: z.string().regex(DATE_ISO_RE).optional(),
+  filterDriftBucket: z.enum(BANK_BALANCE_DRIFT_BUCKET_KEYS).nullable().optional(),
+});
+
+async function findFlowBankBalanceMismatchCandidates(
+  ctx: QueryContext,
+  input: z.infer<typeof flowBankBalanceMismatchCandidatesInput>,
+): Promise<FlowBankBalanceMismatchCandidate[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện việc này');
+  }
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
       SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
     if (appRows[0]?.enabled !== true) {
       return [];
@@ -187,7 +189,25 @@ export const financeFlowBankBalanceMismatchCandidatesCommand = defineCommand({
     }
 
     return results;
-  },
+}
+
+export const financeFlowBankBalanceMismatchCandidatesCommand = defineCommand({
+  name: 'finance.flow.bank_balance_mismatch_candidates',
+  input: flowBankBalanceMismatchCandidatesInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: findFlowBankBalanceMismatchCandidates,
+});
+
+// Read-only system query counterpart to finance.flow.bank_balance_mismatch_candidates so scheduled sweeps
+// and dispatch hydration never write nested R0 audit_event rows (#14101).
+export const financeFlowBankBalanceMismatchCandidatesQuery = defineQuery({
+  name: 'finance.flow.bank_balance_mismatch_candidates_eval',
+  input: flowBankBalanceMismatchCandidatesInput,
+  access: 'system',
+  handler: findFlowBankBalanceMismatchCandidates,
 });
 
 export const bankBalanceMismatchFlowCommands = [financeFlowBankBalanceMismatchCandidatesCommand];
+export const bankBalanceMismatchFlowQueries = [financeFlowBankBalanceMismatchCandidatesQuery];

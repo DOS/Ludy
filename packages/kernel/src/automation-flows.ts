@@ -1131,7 +1131,7 @@ function flowBankBalanceMismatchFallbackSummary(
 }
 
 async function fetchBankBalanceMismatchCandidateForDispatch(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'command' | 'run' | 'now'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query' | 'now'>,
   ref: NormalizedTriggerRef,
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
@@ -1141,7 +1141,7 @@ async function fetchBankBalanceMismatchCandidateForDispatch(
   if (appRows[0]?.enabled !== true) {
     return 'module_disabled';
   }
-  if (!ctx.command('finance.flow.bank_balance_mismatch_candidates')) {
+  if (!ctx.installed('finance')) {
     return 'module_disabled';
   }
   const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
@@ -1164,8 +1164,8 @@ async function fetchBankBalanceMismatchCandidateForDispatch(
     rawBucket !== null && (BANK_BALANCE_DRIFT_BUCKET_KEYS as readonly string[]).includes(rawBucket)
       ? (rawBucket as BankBalanceDriftBucketKey)
       : null;
-  const rows = await ctx.run<FlowBankBalanceMismatchCandidateShape[]>(
-    'finance.flow.bank_balance_mismatch_candidates',
+  const lookup = await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
+    'finance.flow.bank_balance_mismatch_candidates_eval',
     {
       legalEntityId,
       asOfDate: vietnamDateIso(ctx.now),
@@ -1175,6 +1175,10 @@ async function fetchBankBalanceMismatchCandidateForDispatch(
       ...(driftBucket ? { filterDriftBucket: driftBucket } : {}),
     },
   );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const rows = lookup.value;
   if (rows.length === 0) return null;
   return (
     rows.find(
@@ -11468,7 +11472,7 @@ async function evaluateFlowScheduleCandidates(
       }
 
       case 'finance.bank.balance_mismatch': {
-        if (!ctx.command('finance.flow.bank_balance_mismatch_candidates')) break;
+        if (!ctx.installed('finance')) break;
         const { rows: appRows } = await sql<{ enabled: boolean }>`
           SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
         if (appRows[0]?.enabled !== true) {
@@ -11513,19 +11517,21 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const mismatches = await ctx.run<FlowBankBalanceMismatchCandidateShape[]>(
-          'finance.flow.bank_balance_mismatch_candidates',
+        const lookup = await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
+          'finance.flow.bank_balance_mismatch_candidates_eval',
           {
             ...(flow.legal_entity_id !== null
               ? { legalEntityId: flow.legal_entity_id }
               : targetEntityIds
                 ? { legalEntityIds: targetEntityIds }
                 : {}),
-            asOfDate: vietnamDateIso(ctx.now),
+            asOfDate: vietnamDateIso(now),
             limit: Math.min(50, effectiveLimit * 5),
             excludeRunKeys,
           },
         );
+        if (lookup.status !== 'ok') break;
+        const mismatches = lookup.value;
         for (const row of mismatches) {
           if (candidates.length >= effectiveLimit) break;
           if (!row.hasData || !row.runKey) {
