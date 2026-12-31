@@ -687,6 +687,7 @@ describe('createBackgroundBrowserNotifier', () => {
         }),
       ).toBe(false);
       currentTime += 3_000;
+      vi.advanceTimersByTime(3_000);
       expect(
         notifier.update({
           scopeKey: 'acme|u1|social',
