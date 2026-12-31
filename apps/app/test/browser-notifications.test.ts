@@ -1618,13 +1618,13 @@ describe('createBackgroundBrowserNotifier', () => {
 
   it('closes active SW notification on reset/dispose, keeps repeated same-tag SW alerts open, and acks SW click messages', async () => {
     let currentTime = 1_000;
-    const shownByTag = new Map<string, Array<{ close: ReturnType<typeof vi.fn> }>>();
+    const shownByTag = new Map<string, Array<{ close: ReturnType<typeof vi.fn<() => void>> }>>();
     const getNotifications = vi.fn(async (filter?: { tag?: string }) =>
       filter?.tag ? (shownByTag.get(filter.tag) ?? []) : [],
     );
     const showNotification = vi.fn(async (_title: string, options?: NotificationOptions) => {
       const tag = options?.tag ?? '';
-      const list = [{ close: vi.fn() }];
+      const list = [{ close: vi.fn<() => void>() }];
       shownByTag.set(tag, list);
     });
     const swListeners = new Set<(event: MessageEvent) => void>();
