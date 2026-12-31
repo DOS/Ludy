@@ -41,7 +41,7 @@ import { useSuppressVyDock } from '../lib/vy-floating-dock.ts';
 import { withSearch } from '../lib/search.ts';
 import { useStreamLive } from '../lib/stream-hook.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
-import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, rollbackOptimisticConversationAssignee, rollbackOptimisticConversationStatus, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
+import { ConversationListItem, ConversationThread, applyOptimisticConversationAssignee, applyOptimisticConversationStatus, conversationDetailQueryOptions, LoadOlderConversations, OfflineVerifyNotice, POLL_MS, rollbackOptimisticConversationAssignee, rollbackOptimisticConversationStatus, SearchOlderMessages, STATUSES, useConversationPages, useOlderSearch, useMe, useSocialConversationPrefetch, useVerifyOnUnpause, verifySharedRefetch, type Member } from './conversation-inbox.tsx';
 import { activeOrg, activeOrgEpoch, isSameOrgEpoch } from './conversation-drafts.tsx';
 import { useHotLeads } from './conversation-dy-cskh.tsx';
 import { useIntentSuggestions } from './conversation-intent.tsx';
@@ -956,6 +956,14 @@ export function InboxScreen({
   const listPausedOrHidden = covered || hideList || list.verifying;
   // The thread shown: wait until Inbox activates (drawer closed) even when ?c=...&settings=true is deep-linked directly, so thread detail and tasks do not fetch behind the drawer.
   const openId = activated ? (search.c ?? (showListContent ? items[0]?.id : undefined) ?? null) : null;
+  const socialPrefetch = useSocialConversationPrefetch({
+    items,
+    openId,
+    listReady,
+    pageVisible,
+    active: !covered,
+    resetKey: `${status}|${search.kind ?? ''}|${search.channel ?? ''}|${search.assignee ?? ''}|${search.intent ?? ''}|${search.order ?? ''}|${search.q ?? ''}|${search.post ?? ''}`,
+  });
   // From xl the list and the conversation sit side by side; below it one shows at a time (the screen renders one layout, not both with one hidden, so
   // the thread behind the list is not mounted and does not mark itself read): the list, or the conversation after a tap or a link that names one.
   const [reading, setReading] = useState(search.c !== undefined);
@@ -1909,6 +1917,8 @@ export function InboxScreen({
                           openReading(c.id);
                           onSearch({ ...search, c: c.id });
                         }}
+                        onPrefetchIntent={() => socialPrefetch.schedulePrefetch(c.id)}
+                        onCancelPrefetchIntent={() => socialPrefetch.cancelPrefetch(c.id)}
                         suggested={suggested.get(c.id) ?? null}
                         hotLead={hotLeads.get(c.id) ?? null}
                       />
@@ -1999,6 +2009,7 @@ export function InboxScreen({
                   onGone={leave}
                   onErased={leaveAfterErase}
                   onOpenConversation={(id) => onSearch({ ...search, c: id })}
+                  onDetailSettled={socialPrefetch.onDetailSettled}
                 />
               </div>
               {(!split || crmDrawerOpen) && (

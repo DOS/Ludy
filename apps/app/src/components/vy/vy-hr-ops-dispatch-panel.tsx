@@ -11,6 +11,7 @@ import {
   type HrVyOpsBhxhGlReconcilePack,
   type HrVyOpsDispatchKind,
   type HrVyOpsDispatchResult,
+  type HrVyOpsPayrollVarianceReviewPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -34,6 +35,7 @@ const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
   onboarding_offboarding_gaps_pack: '/$slug/hr/employees',
   attendance_approval_triage_pack: '/$slug/hr/attendance',
   bhxh_gl_reconcile_pack: '/$slug/hr/payroll',
+  payroll_variance_review_pack: '/$slug/hr/payroll',
 };
 
 function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
@@ -113,6 +115,122 @@ function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
           missing: String(pack.tk1ts.missingInsuranceCount),
         })}
       </Badge>
+    </div>
+  );
+}
+
+function formatSignedDecimal(raw: string): string {
+  if (/^-?0(?:\.0+)?$/.test(raw)) return raw.replace(/^-/, '');
+  return raw.startsWith('-') ? raw : `+${raw}`;
+}
+
+function PayrollVarianceBadges({ pack }: { pack: HrVyOpsPayrollVarianceReviewPack }) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  return (
+    <div
+      role="group"
+      aria-label={t('payrollVariance.badgesLabel')}
+      data-testid="vy-hr-ops-variance-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      {!pack.hasRun ? (
+        <Badge variant="secondary">{t('payrollVariance.noRun')}</Badge>
+      ) : (
+        <>
+          <Badge variant="outline" className="tabular-nums">
+            {t('payrollVariance.headcountBadge', {
+              current: String(pack.headcount.current),
+              baseline: String(pack.headcount.baseline),
+            })}
+          </Badge>
+          {pack.headcount.current === 0 ? (
+            <Badge variant="secondary">{t('payrollVariance.noLinesYet')}</Badge>
+          ) : !pack.hasBaseline ? (
+            <Badge variant="secondary">{t('payrollVariance.noBaseline')}</Badge>
+          ) : pack.totalsSuppressed || pack.totals.net.deltaAmount === null ? (
+            <Badge variant="warning">{t('payrollVariance.totalsSuppressed')}</Badge>
+          ) : (
+            <Badge variant="outline" className="tabular-nums">
+              {t('payrollVariance.netDeltaBadge', {
+                delta: formatSignedDecimal(pack.totals.net.deltaAmount),
+                pct: pack.totals.net.deltaPercent !== null ? ` (${formatSignedDecimal(pack.totals.net.deltaPercent)}%)` : '',
+              })}
+            </Badge>
+          )}
+          <Badge
+            variant={pack.headcount.flaggedCount > 0 ? 'warning' : 'outline'}
+            className="tabular-nums"
+          >
+            {t('payrollVariance.flaggedBadge', {
+              count: String(pack.headcount.flaggedCount),
+            })}
+          </Badge>
+          {pack.hasBaseline && pack.suppressedDepartmentCount > 0 ? (
+            <Badge variant="secondary" className="tabular-nums">
+              {t('payrollVariance.suppressedDeptsBadge', {
+                count: String(pack.suppressedDepartmentCount),
+              })}
+            </Badge>
+          ) : null}
+          {pack.hasBaseline
+            ? pack.departments.slice(0, 6).map((dept) => (
+                <Badge
+                  key={dept.alias}
+                  variant={dept.suppressed ? 'secondary' : 'outline'}
+                  className="tabular-nums"
+                >
+                  {dept.suppressed || dept.deltaNet === null
+                    ? t('payrollVariance.deptSuppressed', { alias: dept.alias })
+                    : t('payrollVariance.deptDelta', {
+                        alias: dept.alias,
+                        delta: formatSignedDecimal(dept.deltaNet),
+                        pct: dept.deltaPercent !== null ? ` (${formatSignedDecimal(dept.deltaPercent)}%)` : '',
+                      })}
+                </Badge>
+              ))
+            : null}
+          {pack.hasBaseline && pack.departments.length > 6 ? (
+            <Badge variant="outline" className="tabular-nums">
+              +{String(pack.departments.length - 6)}
+            </Badge>
+          ) : null}
+          {[...pack.reasonCounts]
+            .sort((a, b) => {
+              const rank = (r: string) =>
+                r === 'refused_line' ? 0 : r === 'net_jump_over_20pct' ? 1 : 2;
+              return rank(a.reason) - rank(b.reason);
+            })
+            .map((item) => (
+              <Badge
+                key={item.reason}
+                variant={
+                  item.reason === 'refused_line'
+                    ? 'destructive'
+                    : item.reason === 'net_jump_over_20pct'
+                      ? 'warning'
+                      : 'outline'
+                }
+                className="tabular-nums"
+              >
+                {t(`payrollVariance.reasons.${item.reason}`)}: {String(item.count)}
+              </Badge>
+            ))}
+          {pack.movers.slice(0, 12).map((mover) => (
+            <Badge key={mover.alias} variant="outline" className="tabular-nums">
+              {mover.alias}
+              {mover.departmentAlias ? ` (${mover.departmentAlias})` : ''}
+              {mover.reasons.length > 0
+                ? `: ${mover.reasons.map((r) => t(`payrollVariance.reasons.${r}`)).join(', ')}`
+                : ''}
+            </Badge>
+          ))}
+          {pack.totalMoverCount > 12 ? (
+            <Badge variant="outline" className="tabular-nums">
+              +{String(pack.totalMoverCount - 12)}
+            </Badge>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }
@@ -352,6 +470,10 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.pack.kind === 'bhxh_gl_reconcile_pack' ? (
                 <BhxhGlBadges pack={lastResult.pack} />
+              ) : null}
+
+              {lastResult.pack.kind === 'payroll_variance_review_pack' ? (
+                <PayrollVarianceBadges pack={lastResult.pack} />
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (

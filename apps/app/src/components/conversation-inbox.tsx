@@ -4,7 +4,7 @@
 // hide a comment, note). Social passes the comment kind (the comment inbox, and the threads under one post); Service will
 // pass the direct kind. What a viewer may read is the database's decision, not this screen's: a thread the reader may not
 // read is simply not in the list. A reply carries the last message its sender saw, so a newer one asks them to read it first.
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { useInfiniteQuery, useMutation, useQueries, useQuery, type QueryKey } from '@tanstack/react-query';
 import { MoreHorizontalIcon } from './sign/sign-icons.tsx';
 import { useLocale, useTranslations } from 'use-intl';
@@ -24,6 +24,15 @@ import { Empty, ErrorText, Spinner } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { splitQuoted } from '../lib/email-text.ts';
 import { channelsOfPosts, INBOX_PAGE_SIZE, inboxListInput, mergeConversationPages, nextConversationCursor } from '../lib/conversation-inbox.ts';
+import {
+  SOCIAL_IDLE_WARM_FALLBACK_MS,
+  SOCIAL_IDLE_WARM_TIMEOUT_MS,
+  createHoverPrefetchScheduler,
+  prefetchSocialConversation,
+  selectIdleWarmConversationIds,
+  type HoverPrefetchScheduler,
+} from '../lib/conversation-prefetch.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
 import {
   COMPOSING_EXPIRY_REFRESH_MS,
   conversationPollInterval,
@@ -1982,6 +1991,173 @@ export function LoadOlderConversations({ hasMore, loading, onLoad, failed }: { h
   );
 }
 
+export function useSocialConversationPrefetch({
+  items,
+  openId,
+  listReady,
+  pageVisible,
+  active = true,
+  resetKey,
+}: {
+  items: readonly ConversationSummary[];
+  openId: string | null;
+  listReady: boolean;
+  pageVisible: boolean;
+  active?: boolean;
+  resetKey: string;
+}) {
+  const currentOrgSlug = activeOrg();
+  const currentOrgEpoch = activeOrgEpoch();
+  const openIdRef = useRef<string | null>(openId);
+  openIdRef.current = openId;
+  const activeRef = useRef<boolean>(active);
+  activeRef.current = active;
+  const pendingIntentRef = useRef<{ id: string; org: string | null; epoch: number } | null>(null);
+  const [activeSettledState, setActiveSettledState] = useState<{
+    id: string;
+    org: string | null;
+    epoch: number;
+  } | null>(null);
+  const schedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const onDetailSettled = useCallback((id: string) => {
+    const org = activeOrg();
+    const epoch = activeOrgEpoch();
+    setActiveSettledState((prev) =>
+      prev && prev.id === id && prev.org === org && prev.epoch === epoch ? prev : { id, org, epoch },
+    );
+  }, []);
+
+  const prefetchConversation = useCallback(
+    (conversationId: string, expectedOrg: string | null, expectedEpoch: number) => {
+      if (!expectedOrg || !isSameOrgEpoch(expectedOrg, expectedEpoch)) return Promise.resolve();
+      return prefetchSocialConversation(
+        {
+          queryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => (activeOrgEpoch() === expectedEpoch ? activeOrg() : null),
+          getQueryOptions: (id) => orpc.conversations.get.queryOptions({ input: { conversationId: id } }),
+          getEpoch: activeOrgEpoch,
+        },
+        conversationId,
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((conversationId) => {
+      const pending = pendingIntentRef.current;
+      pendingIntentRef.current = null;
+      if (!activeRef.current || conversationId === openIdRef.current) return;
+      if (!pending || pending.id !== conversationId) return;
+      void prefetchConversation(conversationId, pending.org, pending.epoch);
+    });
+    schedulerRef.current = scheduler;
+    return () => {
+      pendingIntentRef.current = null;
+      scheduler.dispose();
+      if (schedulerRef.current === scheduler) {
+        schedulerRef.current = null;
+      }
+    };
+  }, [prefetchConversation]);
+
+  const schedulePrefetch = useCallback((conversationId: string) => {
+    if (!activeRef.current || conversationId === openIdRef.current) return;
+    pendingIntentRef.current = {
+      id: conversationId,
+      org: activeOrg(),
+      epoch: activeOrgEpoch(),
+    };
+    schedulerRef.current?.schedule(conversationId);
+  }, []);
+
+  const cancelPrefetch = useCallback((conversationId?: string) => {
+    if (conversationId === undefined || pendingIntentRef.current?.id === conversationId) {
+      pendingIntentRef.current = null;
+    }
+    schedulerRef.current?.cancel(conversationId);
+  }, []);
+
+  useEffect(() => {
+    pendingIntentRef.current = null;
+    schedulerRef.current?.cancel();
+  }, [openId, active, resetKey, currentOrgSlug, currentOrgEpoch]);
+
+  const idleWarmIds = useMemo(
+    () => selectIdleWarmConversationIds(items, openId),
+    [items, openId],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+  const activeSettled =
+    openId !== null &&
+    activeSettledState !== null &&
+    activeSettledState.id === openId &&
+    activeSettledState.org === currentOrgSlug &&
+    activeSettledState.epoch === currentOrgEpoch;
+
+  useEffect(() => {
+    if (!active || !listReady || !activeSettled || !openId || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = currentOrgSlug;
+    const originEpoch = currentOrgEpoch;
+    if (!originSlug || !isSameOrgEpoch(originSlug, originEpoch)) return;
+
+    type IdleCallbackWindow = Omit<Window, 'requestIdleCallback' | 'cancelIdleCallback'> & {
+      requestIdleCallback?: ((callback: () => void, options?: { timeout: number }) => number) | undefined;
+      cancelIdleCallback?: ((handle: number) => void) | undefined;
+    };
+
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const idleWin = window as IdleCallbackWindow;
+
+    const runIdleWarm = async () => {
+      for (const targetId of targets) {
+        if (cancelled || !activeRef.current) return;
+        if (targetId === openIdRef.current) continue;
+        if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+        if (!isSameOrgEpoch(originSlug, originEpoch)) return;
+        await prefetchConversation(targetId, originSlug, originEpoch);
+      }
+    };
+
+    if (typeof idleWin.requestIdleCallback === 'function') {
+      idleHandle = idleWin.requestIdleCallback(
+        () => {
+          idleHandle = null;
+          void runIdleWarm();
+        },
+        { timeout: SOCIAL_IDLE_WARM_TIMEOUT_MS },
+      );
+    } else {
+      timeoutHandle = setTimeout(() => {
+        timeoutHandle = null;
+        void runIdleWarm();
+      }, SOCIAL_IDLE_WARM_FALLBACK_MS);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== null && typeof idleWin.cancelIdleCallback === 'function') {
+        idleWin.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+    };
+  }, [active, listReady, activeSettled, openId, pageVisible, resetKey, currentOrgSlug, currentOrgEpoch, idleWarmKey, prefetchConversation]);
+
+  return { schedulePrefetch, cancelPrefetch, onDetailSettled };
+}
+
 export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKind; posts?: readonly PostRef[] | undefined; empty?: string | undefined }) {
   const t = useTranslations('conversations');
   const [status, setStatus] = useState<ConversationStatus>('new');
@@ -2011,6 +2187,13 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
   const listRef = useRef<HTMLElement>(null);
   const threadSectionRef = useRef<HTMLElement>(null);
   const requestStatusTabFocus = usePendingStatusTabFocus(listRef, status, true);
+  const socialPrefetch = useSocialConversationPrefetch({
+    items,
+    openId,
+    listReady: list.loaded,
+    pageVisible,
+    resetKey: `${status}|${channel}`,
+  });
   // The first thread of a tab is opened for good: answering it moves it to another tab, and it stays on screen.
   useEffect(() => {
     if (selected === null && items[0]) setSelected(items[0].id);
@@ -2070,13 +2253,21 @@ export function ConversationInbox({ kind, posts, empty }: { kind: ConversationKi
         {list.loaded && items.length === 0 && <Empty title={empty ?? t(`empty.${status}`)} />}
         <ul className="divide-y divide-border rounded-md border border-border">
           {items.map((c) => (
-            <ConversationListItem key={c.id} conversation={c} open={c.id === openId} onOpen={() => setSelected(c.id)} hotLead={hotLeads.get(c.id) ?? null} />
+            <ConversationListItem
+              key={c.id}
+              conversation={c}
+              open={c.id === openId}
+              onOpen={() => setSelected(c.id)}
+              onPrefetchIntent={() => socialPrefetch.schedulePrefetch(c.id)}
+              onCancelPrefetchIntent={() => socialPrefetch.cancelPrefetch(c.id)}
+              hotLead={hotLeads.get(c.id) ?? null}
+            />
           ))}
         </ul>
         <LoadOlderConversations hasMore={list.hasMore} loading={list.loadingMore} failed={list.loadFailed} onLoad={list.loadMore} />
       </section>
       <section ref={threadSectionRef} aria-label={t('threadLabel')} className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-card">
-        {openId ? <ConversationThread key={openId} conversationId={openId} onGone={handleGone} onErased={handleErased} onOpenConversation={(id) => setSelected(id)} showErase /> : <Empty title={t('pick')} />}
+        {openId ? <ConversationThread key={openId} conversationId={openId} onGone={handleGone} onErased={handleErased} onOpenConversation={(id) => setSelected(id)} onDetailSettled={socialPrefetch.onDetailSettled} showErase /> : <Empty title={t('pick')} />}
       </section>
     </div>
   );
@@ -2146,6 +2337,8 @@ export function ConversationListItem({
   conversation: c,
   open,
   onOpen,
+  onPrefetchIntent,
+  onCancelPrefetchIntent,
   suggested = null,
   hotLead = null,
   overdueReplyMinutes = null,
@@ -2158,6 +2351,8 @@ export function ConversationListItem({
   conversation: ConversationSummary;
   open: boolean;
   onOpen: () => void;
+  onPrefetchIntent?: (() => void) | undefined;
+  onCancelPrefetchIntent?: (() => void) | undefined;
   suggested?: ConversationIntent | null;
   hotLead?: DyHotLead | null;
   overdueReplyMinutes?: number | null;
@@ -2204,7 +2399,22 @@ export function ConversationListItem({
           'flex min-w-0 flex-1 items-start gap-2.5 rounded-xl py-2.5 text-left text-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none',
           selectable ? 'pr-2.5 pl-1' : 'px-2.5',
         )}
-        onClick={onOpen}
+        onPointerEnter={() => {
+          if (!open) onPrefetchIntent?.();
+        }}
+        onPointerLeave={() => {
+          onCancelPrefetchIntent?.();
+        }}
+        onFocus={() => {
+          if (!open) onPrefetchIntent?.();
+        }}
+        onBlur={() => {
+          onCancelPrefetchIntent?.();
+        }}
+        onClick={() => {
+          onCancelPrefetchIntent?.();
+          onOpen();
+        }}
       >
         <ConversationAvatar name={name} avatarUrl={c.contact.avatarDataUrl} provider={c.channel.provider} size="md" className="mt-0.5" />
         <span className="min-w-0 flex-1 space-y-0.5">
@@ -2440,6 +2650,7 @@ export function ConversationThread({
   onGone,
   onErased,
   onOpenConversation,
+  onDetailSettled,
   headerActions,
   composerSignal,
   showErase = false,
@@ -2450,6 +2661,7 @@ export function ConversationThread({
   onGone: () => void;
   onErased?: () => void;
   onOpenConversation?: ((id: string) => void) | undefined;
+  onDetailSettled?: ((id: string) => void) | undefined;
   headerActions?: ReactNode;
   composerSignal?: { conversationId?: string | undefined; mode: 'note' | 'reply'; seq: number } | null | undefined;
   showErase?: boolean;
@@ -2649,6 +2861,14 @@ export function ConversationThread({
   }, [threadVisible, unread, seen]); // eslint-disable-line react-hooks/exhaustive-deps
   const effectiveError = detail.error ?? (data ? null : currentDenied);
   const accessDenied = isConversationAccessDenied(effectiveError);
+  const onDetailSettledRef = useRef(onDetailSettled);
+  onDetailSettledRef.current = onDetailSettled;
+  const activeDetailSettled = active && !detail.isPending && !verifyingAccess && data !== undefined;
+  useEffect(() => {
+    if (activeDetailSettled) {
+      onDetailSettledRef.current?.(conversationId);
+    }
+  }, [activeDetailSettled, conversationId]);
   useEffect(() => {
     // A thread the reader may no longer read is removed from their screen and cache in two commits:
     // commit 1 pins `denied` across siblings so every observer passes `enabled: false`; commit 2 purges the cache
