@@ -2,6 +2,7 @@
 // Responsive Day / Week / Month grid and mobile 375px Day/Agenda view for Unified Calendar Slice 1 (#13243).
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -124,6 +125,7 @@ export function CalendarGrid({
   const t = useTranslations('calendarScreen');
   const locale = useLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickyHeaderRef = useRef<HTMLDivElement>(null);
   const dayColumnsRef = useRef<HTMLDivElement>(null);
 
   // Pointer drag reschedule and bottom-edge duration resize state (#13875).
@@ -640,6 +642,7 @@ export function CalendarGrid({
   const nowMinute = nowParts.hour * 60 + nowParts.minute;
 
   // Auto-scroll time grid to working hours start (or 08:00) on mount / view change.
+  // Subtract 12px so the -top-2 (-8px) hour label (e.g. 07:00) clears the sticky header cleanly.
   useEffect(() => {
     if (view === 'month') return;
     const el = scrollRef.current;
@@ -649,8 +652,30 @@ export function CalendarGrid({
       workingHours.windows.length > 0 ? 24 * 60 : 8 * 60,
     );
     const targetHour = Math.max(0, Math.floor(earliestWindow / 60) - 1);
-    el.scrollTop = targetHour * HOUR_HEIGHT_PX;
+    el.scrollTop = Math.max(0, targetHour * HOUR_HEIGHT_PX - 12);
   }, [view, workingHours.windows]);
+
+  // Keep keyboard-focused events clear of the sticky header inside scrollRef (WCAG 2.4.11).
+  useLayoutEffect(() => {
+    if (view === 'month') return;
+    const scrollEl = scrollRef.current;
+    const headerEl = stickyHeaderRef.current;
+    if (!scrollEl || !headerEl) return;
+    const measure = () => {
+      const rect =
+        typeof headerEl.getBoundingClientRect === 'function'
+          ? headerEl.getBoundingClientRect()
+          : { height: headerEl.offsetHeight ?? 0 };
+      scrollEl.style.setProperty('scroll-padding-top', `${Math.ceil(rect.height)}px`);
+    };
+    measure();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    observer?.observe(headerEl);
+    return () => {
+      observer?.disconnect();
+      scrollEl.style.removeProperty('scroll-padding-top');
+    };
+  }, [view]);
 
   const holidaysByDay = useMemo(() => {
     const map = new Map<string, CalendarHolidayItem[]>();
@@ -1114,7 +1139,7 @@ export function CalendarGrid({
   const hasAnyAllDayRow = days.some(
     (d) => (allDayByDay.get(d)?.length ?? 0) > 0 || (holidaysByDay.get(d)?.length ?? 0) > 0,
   );
-  const gutterGridClass = activeSecondaryTz ? 'grid-cols-[128px_1fr]' : 'grid-cols-[56px_1fr]';
+  const gutterGridClass = activeSecondaryTz ? 'grid-cols-[136px_1fr]' : 'grid-cols-[72px_1fr]';
 
   return (
     <>
@@ -1123,143 +1148,153 @@ export function CalendarGrid({
         className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex"
         data-testid={view === 'week' ? 'calendar-week-grid' : 'calendar-day-grid'}
       >
-        {/* Sticky column headers */}
-        <div className={cn('grid shrink-0 border-b border-border bg-background', gutterGridClass)}>
-          {activeSecondaryTz && tzHeaderMeta ? (
-            <div className="grid grid-cols-[72px_56px] border-r border-border/60">
-              <div
-                className="flex items-end justify-end border-r border-border/40 px-1 pb-1.5 text-xs font-medium text-muted-foreground tabular-nums"
-                aria-label={
-                  tzHeaderMeta.dstRange
-                    ? `${t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })}. ${t('secondaryTz.dstChangeAria', { range: tzHeaderMeta.dstRange, anchorDate: anchorYmd })}`
-                    : t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })
-                }
-                data-dst-varies={tzHeaderMeta.dstRange ? 'true' : undefined}
-                data-testid="calendar-secondary-tz-header"
-              >
-                <span className="truncate">{tzHeaderMeta.secondaryShort}</span>
-              </div>
-              <div
-                className="flex items-end justify-end px-1 pb-1.5 text-xs font-medium text-muted-foreground tabular-nums"
-                aria-label={t('secondaryTz.primaryAria', { zone: tzHeaderMeta.primaryFull })}
-              >
-                <span className="truncate">{tzHeaderMeta.primaryShort}</span>
-              </div>
-            </div>
-          ) : (
-            <div className="border-r border-border/60" />
-          )}
-          <div
-            className="grid"
-            style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
-          >
-            {days.map((ymd) => {
-              const parts = parseYmd(ymd);
-              const weekdayIdx = isoWeekdayOfYmd(ymd) - 1;
-              const isToday = ymd === todayYmd;
-              const dayHolidays = holidaysByDay.get(ymd) ?? [];
-              return (
-                <div
-                  key={ymd}
-                  className="flex flex-col items-center justify-center gap-0.5 border-r border-border/60 px-1 py-2 last:border-r-0"
-                >
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {t(`weekdayShort.${WEEKDAY_KEYS[weekdayIdx] ?? 'mon'}`)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => onSelectDay(ymd)}
-                    className={cn(
-                      'inline-flex size-7 items-center justify-center rounded-full text-sm font-semibold tabular-nums transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring',
-                      isToday && 'bg-primary text-primary-foreground hover:bg-primary/90',
-                    )}
-                  >
-                    {parts?.day ?? ''}
-                  </button>
-                  {dayHolidays[0] && (
-                    <span
-                      className={cn(
-                        'max-w-full truncate rounded px-1.5 py-0.5 text-xs font-medium',
-                        dayHolidays[0].kind === 'compensatory_workday'
-                          ? 'bg-primary/10 text-primary'
-                          : 'bg-muted text-muted-foreground',
-                      )}
-                    >
-                      {dayHolidays[0].name}
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* All-day strip (bounded height + independent scroll so timed grid below is never crushed) */}
-        {hasAnyAllDayRow && (
-          <div
-            className={cn('grid max-h-28 shrink-0 overflow-y-auto border-b border-border bg-muted/15', gutterGridClass)}
-            data-testid="calendar-all-day-strip"
-          >
-            <div className="flex items-center justify-end border-r border-border/60 pr-2 text-xs font-medium text-muted-foreground">
-              {t('allDayLabel')}
-            </div>
-            <div
-              className="grid"
-              style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
-            >
-              {days.map((ymd) => {
-                const dayAllDay = allDayByDay.get(ymd) ?? [];
-                return (
-                  <div
-                    key={ymd}
-                    className="flex flex-col gap-1 border-r border-border/60 p-1 last:border-r-0"
-                  >
-                    {dayAllDay.map((item) => {
-                      const visual = CALENDAR_LAYER_VISUALS[item.layer];
-                      const tentative = isTentativeOrPending(item);
-                      const declined = item.rsvpStatus === 'declined';
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => onSelectItem(item)}
-                          data-testid={`calendar-allday-item-${item.id}`}
-                          data-rsvp={item.rsvpStatus ?? 'none'}
-                          className={cn(
-                            'flex w-full items-center gap-1 truncate rounded border border-l-[3px] px-1.5 py-0.5 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-                            visual.cardBg,
-                            visual.accentBorder,
-                            tentative && 'border-dashed',
-                            declined && 'border-dashed opacity-60',
-                          )}
-                        >
-                          <span className={cn('truncate', declined && 'line-through')}>
-                            {displayTitle(item)}
-                          </span>
-                          {(tentative || declined) && item.rsvpStatus && (
-                            <span className="shrink-0 text-xs opacity-80">
-                              ({t(`rsvp.${item.rsvpStatus}`)})
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Scrollable 24-hour time grid */}
+        {/* Scrollable 24-hour time grid (sticky header + all-day strip share the same scroll content width) */}
         <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
           <div
-            className={cn('grid', gutterGridClass)}
+            ref={stickyHeaderRef}
+            className="sticky top-0 z-20 shrink-0 bg-background"
+            data-testid="calendar-sticky-header"
+          >
+            {/* Sticky column headers */}
+            <div className={cn('grid border-b border-border bg-background', gutterGridClass)}>
+              {activeSecondaryTz && tzHeaderMeta ? (
+                <div className="grid grid-cols-[72px_64px] border-r border-border/60">
+                  <div
+                    className="flex items-end justify-end border-r border-border/40 px-1 pb-1.5 text-xs font-medium text-muted-foreground tabular-nums"
+                    aria-label={
+                      tzHeaderMeta.dstRange
+                        ? `${t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })}. ${t('secondaryTz.dstChangeAria', { range: tzHeaderMeta.dstRange, anchorDate: anchorYmd })}`
+                        : t('secondaryTz.columnAria', { zone: tzHeaderMeta.secondaryFull })
+                    }
+                    data-dst-varies={tzHeaderMeta.dstRange ? 'true' : undefined}
+                    data-testid="calendar-secondary-tz-header"
+                  >
+                    <span className="truncate">{tzHeaderMeta.secondaryShort}</span>
+                  </div>
+                  <div
+                    className="flex items-end justify-end px-1 pb-1.5 text-xs font-medium text-muted-foreground tabular-nums"
+                    aria-label={t('secondaryTz.primaryAria', { zone: tzHeaderMeta.primaryFull })}
+                  >
+                    <span className="truncate">{tzHeaderMeta.primaryShort}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="border-r border-border/60" />
+              )}
+              <div
+                className="grid"
+                style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
+              >
+                {days.map((ymd) => {
+                  const parts = parseYmd(ymd);
+                  const weekdayIdx = isoWeekdayOfYmd(ymd) - 1;
+                  const isToday = ymd === todayYmd;
+                  const dayHolidays = holidaysByDay.get(ymd) ?? [];
+                  return (
+                    <div
+                      key={ymd}
+                      className="flex flex-col items-center justify-center gap-0.5 border-r border-border/60 px-1 py-2 last:border-r-0"
+                    >
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t(`weekdayShort.${WEEKDAY_KEYS[weekdayIdx] ?? 'mon'}`)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onSelectDay(ymd)}
+                        className={cn(
+                          'inline-flex size-7 items-center justify-center rounded-full text-sm font-semibold tabular-nums transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring',
+                          isToday && 'bg-primary text-primary-foreground hover:bg-primary/90',
+                        )}
+                      >
+                        {parts?.day ?? ''}
+                      </button>
+                      {dayHolidays[0] && (
+                        <span
+                          className={cn(
+                            'max-w-full truncate rounded px-1.5 py-0.5 text-xs font-medium',
+                            dayHolidays[0].kind === 'compensatory_workday'
+                              ? 'bg-primary/10 text-primary'
+                              : 'bg-muted text-muted-foreground',
+                          )}
+                        >
+                          {dayHolidays[0].name}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* All-day strip (bounded height + independent scroll so timed grid below is never crushed) */}
+            {hasAnyAllDayRow && (
+              <div
+                className={cn(
+                  'grid max-h-28 overflow-y-auto border-b border-border bg-muted/15 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+                  gutterGridClass,
+                )}
+                data-testid="calendar-all-day-strip"
+              >
+                <div className="flex items-center justify-end whitespace-nowrap border-r border-border/60 px-2 text-xs font-medium text-muted-foreground">
+                  {t('allDayLabel')}
+                </div>
+                <div
+                  className="grid"
+                  style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0, 1fr))` }}
+                >
+                  {days.map((ymd) => {
+                    const dayAllDay = allDayByDay.get(ymd) ?? [];
+                    return (
+                      <div
+                        key={ymd}
+                        className="flex flex-col gap-1 border-r border-border/60 p-1 last:border-r-0"
+                      >
+                        {dayAllDay.map((item) => {
+                          const visual = CALENDAR_LAYER_VISUALS[item.layer];
+                          const tentative = isTentativeOrPending(item);
+                          const declined = item.rsvpStatus === 'declined';
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => onSelectItem(item)}
+                              data-testid={`calendar-allday-item-${item.id}`}
+                              data-rsvp={item.rsvpStatus ?? 'none'}
+                              className={cn(
+                                'flex w-full items-center gap-1 truncate rounded border border-l-[3px] px-1.5 py-0.5 text-left text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                                visual.cardBg,
+                                visual.accentBorder,
+                                tentative && 'border-dashed',
+                                declined && 'border-dashed opacity-60',
+                              )}
+                            >
+                              <span className={cn('truncate', declined && 'line-through')}>
+                                {displayTitle(item)}
+                              </span>
+                              {(tentative || declined) && item.rsvpStatus && (
+                                <span className="shrink-0 text-xs opacity-80">
+                                  ({t(`rsvp.${item.rsvpStatus}`)})
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Isolate timed grid stacking context at z-0 so event/now-line/drag layers stay below sticky z-20 header */}
+          <div
+            className={cn('relative z-0 grid', gutterGridClass)}
             style={{ height: `${24 * HOUR_HEIGHT_PX}px` }}
           >
             {/* Hour gutter (optional secondary world-clock column beside primary gutter) */}
             {activeSecondaryTz ? (
-              <div className="grid grid-cols-[72px_56px] border-r border-border/60">
+              <div className="grid grid-cols-[72px_64px] border-r border-border/60">
                 <div
                   className="relative border-r border-border/40 bg-muted/15"
                   data-testid="calendar-secondary-tz-gutter"
