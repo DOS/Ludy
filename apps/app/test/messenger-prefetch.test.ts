@@ -271,6 +271,34 @@ describe('prefetchMessengerChannel (#14116)', () => {
     );
   });
 
+  it('skips stale multi-page caches so cached pages are preserved without entering error state', async () => {
+    stubBrowserEnv({ hasWindow: true, saveData: false });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = messengerMessageListQueryKey('ch-multi');
+    const twoPages = {
+      pages: [
+        { items: [], nextCursor: 'cursor-1', hasMore: true },
+        { items: [], nextCursor: null, hasMore: false },
+      ],
+      pageParams: [undefined, 'cursor-1'],
+    };
+    qc.setQueryData(key, twoPages);
+    await qc.invalidateQueries({ queryKey: key });
+
+    const spy = vi.spyOn(qc, 'prefetchInfiniteQuery');
+    const fetchPage = vi.fn().mockResolvedValue(EMPTY_PAGE);
+
+    await prefetchMessengerChannel(
+      { queryClient: qc, orgSlug: 'acme', currentOrg: 'acme', fetchPage },
+      'ch-multi',
+    );
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(fetchPage).not.toHaveBeenCalled();
+    expect(qc.getQueryData(key)).toEqual(twoPages);
+    expect(qc.getQueryState(key)?.status).not.toBe('error');
+  });
+
   it('silently swallows fetchPage and prefetchInfiniteQuery rejections without retrying', async () => {
     stubBrowserEnv({ hasWindow: true, saveData: false });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } });

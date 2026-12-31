@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hover/focus-intent and idle top-channel prefetch helpers for Ludy Messenger (#14116).
 // Strictly limited to read-only messageList page-1 prefetches with Save-Data and org guards.
-import type { QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 import type { MessengerMessageListResult } from '@ludy/kernel-contract';
 import {
   ROUTE_PREFETCH_DELAY_MS,
@@ -110,12 +110,19 @@ export async function prefetchMessengerChannel(
   const checkSaveData = deps.isSaveData ?? isSaveDataEnabled;
   if (checkSaveData()) return;
 
+  const queryKey = messengerMessageListQueryKey(channelId);
+  const existing =
+    deps.queryClient.getQueryData<InfiniteData<MessengerMessageListResult>>(queryKey);
+  // Skip stale multi-page caches: prefetchInfiniteQuery has no getNextPageParam/pageParam
+  // forwarding, so refetching >1 cached page would throw TypeError and set status='error'.
+  if ((existing?.pages?.length ?? 0) > 1) return;
+
   try {
     const existingStaleTime =
       typeof deps.staleTime === 'number' && Number.isFinite(deps.staleTime) ? deps.staleTime : 0;
     const staleTime = Math.max(existingStaleTime, ROUTE_PREFETCH_MIN_STALE_TIME_MS);
     await deps.queryClient.prefetchInfiniteQuery({
-      queryKey: messengerMessageListQueryKey(channelId),
+      queryKey,
       initialPageParam: undefined as string | undefined,
       queryFn: () => deps.fetchPage(channelId),
       staleTime,

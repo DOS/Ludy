@@ -1022,12 +1022,31 @@ export function MessengerPage() {
     }
   }, []);
 
+  const staleUnreadRefreshRef = useRef<{ key: string; beforeUpdatedAt: number } | null>(null);
   // Snapshot unread cursor BEFORE readMark clears activeChannel.unreadCount to 0.
-  // When reopening a cached channel with unread messages, wait for the background refetch to finish first.
+  // When reopening a cached channel with unread messages, invalidate if lastMessageAt is newer than the cache and wait for refetch.
   useEffect(() => {
     if (!activeChannel || messagesQuery.isPending || messagesQuery.isError) return;
     if (unreadSnapshot.channelId === activeChannel.id && unreadSnapshot.captured) return;
-    if (activeChannel.unreadCount > 0 && messagesQuery.isFetching && !messagesQuery.isFetchingNextPage) return;
+    if (activeChannel.unreadCount > 0) {
+      if (messagesQuery.isFetching && !messagesQuery.isFetchingNextPage) return;
+      const lastMessageMs = activeChannel.lastMessageAt ? Date.parse(activeChannel.lastMessageAt) : Number.NaN;
+      const refreshKey = `${slug}:${activeChannel.id}:${activeChannel.lastMessageAt ?? ''}`;
+      if (Number.isFinite(lastMessageMs) && lastMessageMs > messagesQuery.dataUpdatedAt) {
+        if (staleUnreadRefreshRef.current?.key !== refreshKey) {
+          staleUnreadRefreshRef.current = { key: refreshKey, beforeUpdatedAt: messagesQuery.dataUpdatedAt };
+          void activeQueryClient.invalidateQueries({ queryKey: messagesQueryKey });
+          return;
+        }
+        if (
+          messagesQuery.dataUpdatedAt === staleUnreadRefreshRef.current.beforeUpdatedAt &&
+          !messagesQuery.isRefetchError &&
+          messagesQuery.fetchStatus !== 'paused'
+        ) {
+          return;
+        }
+      }
+    }
     setUnreadSnapshot({
       channelId: activeChannel.id,
       captured: true,
@@ -1035,11 +1054,17 @@ export function MessengerPage() {
       lastReadAt: activeChannel.lastReadAt,
     });
   }, [
+    slug,
+    activeQueryClient,
     activeChannel,
+    messagesQueryKey,
     messagesQuery.isPending,
     messagesQuery.isError,
     messagesQuery.isFetching,
     messagesQuery.isFetchingNextPage,
+    messagesQuery.dataUpdatedAt,
+    messagesQuery.isRefetchError,
+    messagesQuery.fetchStatus,
     unreadSnapshot.channelId,
     unreadSnapshot.captured,
   ]);
