@@ -627,9 +627,13 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
   };
 
   const onPageShow = (event: PageTransitionEvent): void => {
-    if (disposed || !event.persisted || myCount <= 0 || isDesktopFn()) return;
-    post({ type: 'state', tabId, scopeKey: myScopeKey, count: myCount, at: nowFn() });
-    syncNavigatorAppBadge(myCount, false, nav);
+    if (disposed || !event.persisted || isDesktopFn()) return;
+    siblingUnread.clear();
+    post({ type: 'query', tabId });
+    if (myCount > 0) {
+      post({ type: 'state', tabId, scopeKey: myScopeKey, count: myCount, at: nowFn() });
+      syncNavigatorAppBadge(myCount, false, nav);
+    }
   };
 
   try {
@@ -651,8 +655,12 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
 
   post({ type: 'query', tabId });
   heartbeatTimer = setInterval(() => {
+    if (disposed || isDesktopFn()) return;
     if (myCount > 0) {
       post({ type: 'state', tabId, scopeKey: myScopeKey, count: myCount, at: nowFn() });
+    } else if (siblingUnread.size > 0 && !hasOtherUnreadTab(myScopeKey)) {
+      clearPendingZeroTimer();
+      syncNavigatorAppBadge(0, false, nav);
     }
   }, TAB_VISIBILITY_HEARTBEAT_MS);
 
@@ -753,7 +761,8 @@ function verifySwNotificationsCapability(activeWorker: unknown): Promise<boolean
   const cached = swCapabilityCache.get(activeWorker);
   if (cached === true) return Promise.resolve(true);
   const worker = activeWorker as ServiceWorkerActiveLike;
-  if (typeof worker.postMessage !== 'function' || typeof MessageChannel !== 'function') {
+  const postMessage = worker.postMessage;
+  if (typeof postMessage !== 'function' || typeof MessageChannel !== 'function') {
     return Promise.resolve(false);
   }
   return new Promise<boolean>((resolve) => {
@@ -783,7 +792,7 @@ function verifySwNotificationsCapability(activeWorker: unknown): Promise<boolean
       finish(ok);
     };
     try {
-      worker.postMessage({ type: SW_CAPABILITY_PING_MESSAGE }, [channel.port2]);
+      postMessage.call(worker, { type: SW_CAPABILITY_PING_MESSAGE }, [channel.port2]);
     } catch {
       finish(false);
     }

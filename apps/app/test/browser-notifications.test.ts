@@ -924,13 +924,54 @@ describe('createAppBadgeCoordinator', () => {
       for (const cb of winListeners.get('pageshow') ?? []) {
         cb({ persisted: true });
       }
-      expect(posted).toEqual([{ type: 'state', tabId: 'win-bfcache', scopeKey: 'user-1', count: 3, at: 5_000 }]);
+      expect(posted).toEqual([
+        { type: 'query', tabId: 'win-bfcache' },
+        { type: 'state', tabId: 'win-bfcache', scopeKey: 'user-1', count: 3, at: 5_000 },
+      ]);
       expect(setAppBadge).toHaveBeenCalledWith(3);
 
       coordinator.dispose();
       expect(winListeners.get('pageshow')?.size ?? 0).toBe(0);
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('prunes expired sibling unread state on heartbeat when local count is 0 and clears orphaned badge', () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000;
+      const captured: Array<(event: MessageEvent) => void> = [];
+      const clearAppBadge = vi.fn(() => Promise.resolve());
+      const coordinator = createAppBadgeCoordinator({
+        tabId: 'win-survivor',
+        isDesktop: () => false,
+        nav: { clearAppBadge },
+        createChannel: () => ({
+          postMessage: vi.fn(),
+          addEventListener: (_type, cb) => {
+            captured.push(cb);
+          },
+          removeEventListener: vi.fn(),
+          close: vi.fn(),
+        }),
+        now: () => now,
+      });
+
+      coordinator.update(0, 'user-1');
+      for (const cb of captured) {
+        cb({ data: { type: 'state', tabId: 'crashed-tab', scopeKey: 'user-1', count: 4, at: now } } as MessageEvent);
+      }
+      vi.advanceTimersByTime(500);
+      expect(clearAppBadge).not.toHaveBeenCalled();
+
+      // Advance past the 90s TTL and let the heartbeat prune the dead sibling.
+      now += 95_000;
+      vi.advanceTimersByTime(30_000);
+      expect(clearAppBadge).toHaveBeenCalledTimes(1);
+      coordinator.dispose();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
