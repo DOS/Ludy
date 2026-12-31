@@ -102,7 +102,7 @@ describe('ServerUnreachable (#14108)', () => {
     expect(container.querySelector('h1')?.textContent).toBe(heading);
     const button = container.querySelector('button');
     expect(button?.textContent).toBe(retry);
-    expect(button?.getAttribute('class')).toContain('min-h-11');
+    expect(button?.getAttribute('class')?.split(' ')).toContain('min-h-11');
     expect(container.querySelector('[role="status"]')?.textContent).toBe(status);
   });
 
