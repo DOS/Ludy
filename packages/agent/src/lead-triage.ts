@@ -229,7 +229,7 @@ const EN_INVOICE_CAPABILITY_CONDITIONAL_RE =
 const EN_INVOICE_CAPABILITY_BARE_RE =
   /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?!\s+(?:for|to|of|from)\b)(?:\s*\?|\s*$)/i;
 const EN_COMPLETED_TXN_FOLDED_RE =
-  /(?<!\bif )\b(?:i|we)(?:'ve| have)? (?:just |already )?(?:paid|bought|purchased|ordered|received)\b/i;
+  /(?<!\bif )\b(?:i|we)(?:['’]ve| have)? (?:just |already |recently )?(?:paid|bought|purchased|ordered|received)\b/i;
 
 function hasEnInvoiceCapability(fc: string, allowBare: boolean): boolean {
   return (
@@ -436,7 +436,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
             !cAfterSalesStatus &&
             !cExistingOrderNoun &&
             !cPostPurchaseHowTo &&
-            !(hasPastPurchase && cEnInvoiceCap));
+            !(hasInvoiceRequest && hasPastPurchase && cEnInvoiceCap));
         if (isQualifyingSalesClause) {
           if (hasPastPurchase && clauseIdx > lastPastPurchaseIdx) {
             hasNewOrderAfterPastPurchase = true;

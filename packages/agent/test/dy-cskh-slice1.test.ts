@@ -1202,6 +1202,7 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       'Can you provide a VAT invoice if I order?',
       'Can you provide a VAT invoice for our company if we order?',
       'Can you give me a VAT invoice if I order?',
+      'I bought from you last month. Can you issue VAT invoices if we order a new batch?',
       'Do you issue VAT invoices?',
       'Can you provide a VAT invoice?',
     ]) {
@@ -1231,6 +1232,8 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       'Can you issue a VAT invoice for my purchase?',
       'Can you provide a VAT invoice for my order?',
       'I paid for the chairs. Can you issue a VAT invoice?',
+      'I’ve paid for the chairs. Can you issue a VAT invoice?',
+      'I recently bought a chair. Can you provide a VAT invoice?',
       'I bought a chair last week. Can you provide a VAT invoice?',
       'We received our chairs today, can you issue an invoice?',
       'Please send me the invoice for order #123. Can you provide a VAT invoice if I order?',
