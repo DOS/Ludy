@@ -37,7 +37,44 @@ self.addEventListener('push', (event) => {
   );
 });
 
-const AUTH_PATH = /^\/(?:login|signup|reset-password|forgot-password|verify-email)(?:\/|$)/;
+const NON_ORG_TOP_PATH = /^\/(?:login|signup|reset-password|forgot-password|verify-email|onboarding|mfa|clients|oauth|kiosk|api|assets|-)(?:\/|$)/;
+const ORG_PREFIX_RE = /^(?:\/o)?\/([a-z0-9][a-z0-9-]{0,62})(?:\/|$)/;
+const SW_CLICK_ACK_TIMEOUT_MS = 250;
+
+const clientOrgSlug = (clientUrl) => {
+  try {
+    const parsed = new URL(clientUrl);
+    if (parsed.origin !== self.location.origin || NON_ORG_TOP_PATH.test(parsed.pathname)) return null;
+    const match = ORG_PREFIX_RE.exec(parsed.pathname);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+};
+
+const notifyClientWithAck = (client, path) =>
+  new Promise((resolve) => {
+    const channel = new self.MessageChannel();
+    let done = false;
+    const finish = (acked) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        channel.port1.close();
+      } catch {
+        // Ignore port close errors.
+      }
+      resolve(acked);
+    };
+    const timer = setTimeout(() => finish(false), SW_CLICK_ACK_TIMEOUT_MS);
+    channel.port1.onmessage = () => finish(true);
+    try {
+      client.postMessage({ type: 'ludy-notification-click', path }, [channel.port2]);
+    } catch {
+      finish(false);
+    }
+  });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
@@ -45,24 +82,30 @@ self.addEventListener('notificationclick', (event) => {
   if (!path) return;
   const url = new URL(path, self.location.origin);
   if (url.origin !== self.location.origin) return;
+  const targetOrg = clientOrgSlug(url.href);
   event.waitUntil(
     (async () => {
-      if (typeof self.clients.matchAll === 'function') {
+      if (
+        typeof self.clients.matchAll === 'function' &&
+        typeof self.MessageChannel === 'function' &&
+        typeof setTimeout === 'function'
+      ) {
         try {
           const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-          const target = clients.find((client) => {
-            if (!client || typeof client.url !== 'string') return false;
-            try {
-              const clientUrl = new URL(client.url);
-              return clientUrl.origin === self.location.origin && !AUTH_PATH.test(clientUrl.pathname);
-            } catch {
-              return false;
+          const candidates = clients
+            .map((client) => ({ client, org: client && typeof client.url === 'string' ? clientOrgSlug(client.url) : null }))
+            .filter((entry) => entry.org !== null && typeof entry.client.focus === 'function' && typeof entry.client.postMessage === 'function');
+          candidates.sort((a, b) => Number(b.org === targetOrg) - Number(a.org === targetOrg));
+          for (const entry of candidates) {
+            const acked = await notifyClientWithAck(entry.client, path);
+            if (acked) {
+              try {
+                await entry.client.focus();
+              } catch {
+                // Navigation was already acknowledged by the client.
+              }
+              return;
             }
-          });
-          if (target && typeof target.focus === 'function' && typeof target.postMessage === 'function') {
-            await target.focus();
-            target.postMessage({ type: 'ludy-notification-click', path });
-            return;
           }
         } catch {
           // Fall back to opening a new window if focusing an existing client fails.

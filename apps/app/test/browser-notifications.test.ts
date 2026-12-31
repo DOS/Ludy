@@ -1427,10 +1427,17 @@ describe('createBackgroundBrowserNotifier', () => {
     expect(created).toHaveLength(0);
   });
 
-  it('closes active SW notification on reset/dispose and routes SW click messages to onNavigate', async () => {
-    const closeSw = vi.fn();
-    const getNotifications = vi.fn(async () => [{ close: closeSw }]);
-    const showNotification = vi.fn(() => Promise.resolve());
+  it('closes active SW notification on reset/dispose, keeps repeated same-tag SW alerts open, and acks SW click messages', async () => {
+    let currentTime = 1_000;
+    const shownByTag = new Map<string, Array<{ close: ReturnType<typeof vi.fn> }>>();
+    const getNotifications = vi.fn(async (filter?: { tag?: string }) =>
+      filter?.tag ? (shownByTag.get(filter.tag) ?? []) : [],
+    );
+    const showNotification = vi.fn(async (_title: string, options?: NotificationOptions) => {
+      const tag = options?.tag ?? '';
+      const list = [{ close: vi.fn() }];
+      shownByTag.set(tag, list);
+    });
     const swListeners = new Set<(event: MessageEvent) => void>();
     const swContainer: ServiceWorkerContainerLike = {
       getRegistration: vi.fn(async () => ({ active: {}, showNotification, getNotifications })),
@@ -1453,7 +1460,7 @@ describe('createBackgroundBrowserNotifier', () => {
       getServiceWorkerContainer: () => swContainer,
       focusWindow,
       onNavigate,
-      now: () => 1_000,
+      now: () => currentTime,
     });
 
     notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
@@ -1461,16 +1468,29 @@ describe('createBackgroundBrowserNotifier', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(showNotification).toHaveBeenCalledTimes(1);
 
+    // Second alert past cooldown reuses the same tag and must NOT close itself.
+    currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS;
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 3, locale: 'en', settled: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(showNotification).toHaveBeenCalledTimes(2);
+    const secondAlert = shownByTag.get('ludy-unread-acme')![0]!;
+    expect(secondAlert.close).not.toHaveBeenCalled();
+
+    const ackPost = vi.fn();
     for (const cb of swListeners) {
-      cb({ data: { type: SW_NOTIFICATION_CLICK_MESSAGE, path: '/acme/notifications' } } as MessageEvent);
+      cb({
+        data: { type: SW_NOTIFICATION_CLICK_MESSAGE, path: '/acme/notifications' },
+        ports: [{ postMessage: ackPost }],
+      } as unknown as MessageEvent);
     }
+    expect(ackPost).toHaveBeenCalledWith({ ack: true });
     expect(focusWindow).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith('/acme/notifications');
 
     notifier.reset();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(getNotifications).toHaveBeenCalledWith({ tag: 'ludy-unread-acme' });
-    expect(closeSw).toHaveBeenCalledTimes(1);
+    expect(secondAlert.close).toHaveBeenCalledTimes(1);
 
     notifier.dispose();
     expect(swListeners.size).toBe(0);

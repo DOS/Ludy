@@ -1059,6 +1059,13 @@ export function createBackgroundBrowserNotifier(
               return;
             }
             clearPendingTimer();
+            const prevSw = activeSwNotification;
+            activeSwNotification = null;
+            // Only close the previous SW alert if it used a different tag; reusing the same tag
+            // already replaces it in place, and getNotifications({ tag }) would close the new alert.
+            if (prevSw && prevSw.tag !== tag) {
+              closeSwNotificationsByTag(prevSw.reg, prevSw.tag);
+            }
             detachActiveNotification(true);
             activeSwNotification = { reg, tag };
             syncBaselineToObserved();
@@ -1117,6 +1124,11 @@ export function createBackgroundBrowserNotifier(
     if (!data || typeof data !== 'object' || data.type !== SW_NOTIFICATION_CLICK_MESSAGE) return;
     const path = data.path;
     if (typeof path !== 'string' || !isSafeWorkspaceRoute(path)) return;
+    try {
+      event.ports?.[0]?.postMessage({ ack: true });
+    } catch {
+      // Ignore acknowledgement port errors.
+    }
     try {
       focusWindow();
     } catch {
