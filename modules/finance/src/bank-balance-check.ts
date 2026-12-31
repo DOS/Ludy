@@ -149,10 +149,11 @@ export async function bankBalanceChecks(
   ctx: QueryContext,
   legalEntityId: string,
   month: string,
-  options: { bankAccount?: string; diagnose?: boolean } = {},
+  options: { bankAccount?: string; asOfDate?: string; diagnose?: boolean } = {},
 ): Promise<BankAccountBalanceCheck[]> {
   const bounds = monthBounds(month);
-  const { bankAccount: bankAccountCode, diagnose = true } = options;
+  const { bankAccount: bankAccountCode, asOfDate, diagnose = true } = options;
+  const cutoffDate = asOfDate !== undefined && asOfDate < bounds.last ? asOfDate : bounds.last;
   const { rows: lastLines } = await sql<{
     bank_account: string;
     as_of_date: string;
@@ -165,7 +166,7 @@ export async function bankBalanceChecks(
     FROM ludy_finance.bank_line l
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${legalEntityId}::uuid
-      AND l.value_date <= ${bounds.last}::date
+      AND l.value_date <= ${cutoffDate}::date
       AND l.running_balance IS NOT NULL
       ${bankAccountCode !== undefined ? sql`AND l.bank_account = ${bankAccountCode}` : sql``}
     ORDER BY l.bank_account, l.value_date DESC, l.import_id DESC, l.position DESC, l.id DESC`.execute(ctx.trx);

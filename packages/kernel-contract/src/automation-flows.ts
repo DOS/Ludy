@@ -85,6 +85,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'sign.installment.due',
   'finance.invoice.overdue',
   'finance.payable.overdue',
+  'finance.bank.balance_mismatch',
   'finance.expense_budget.threshold_crossed',
   'finance.recurring_expense.due',
   'finance.month_end.approaching',
@@ -407,6 +408,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
   'sign.installment.due': [{ kind: 'integer', key: 'withinDays', min: 0, max: 30, defaultValue: 7 }],
   'finance.invoice.overdue': [{ kind: 'integer', key: 'minOverdueDays', min: 1, max: 365, defaultValue: 7 }],
   'finance.payable.overdue': [{ kind: 'integer', key: 'minOverdueDays', min: 1, max: 365, defaultValue: 1 }],
+  'finance.bank.balance_mismatch': [],
   'finance.expense_budget.threshold_crossed': [
     { kind: 'enum', key: 'minThreshold', values: ['warning', 'over'], defaultValue: 'warning' },
   ],

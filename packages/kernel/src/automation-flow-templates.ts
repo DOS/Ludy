@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (32 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (33 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1557,6 +1557,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
       {
         id: 'notify_reviewers',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'bank_balance_mismatch_review',
+    titleVi: 'Lệch số dư sao kê ngân hàng 112 -> Tóm tắt & tạo việc đối soát',
+    titleEn: 'Bank statement balance (112) mismatch -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện tài khoản ngân hàng 112 có số dư lũy kế trên sao kê nhập vào bị lệch so với sổ cái, bỏ qua tài khoản chưa có cột số dư lũy kế. Hệ thống tóm tắt nguyên nhân gợi ý và chỉ số chẩn đoán (có mẫu dự phòng khi tắt AI, không gửi mã tài khoản phụ hay số dư thô cho AI), tạo đầu việc đối soát R1 trước khi khóa sổ cuối tháng và gửi thông báo chỉ kèm liên kết. Không tự động điều chỉnh sổ hay ghi sổ.',
+    descriptionEn:
+      'Automatically detects 112 bank accounts whose imported statement running balance drifts from the cumulative ledger balance, skipping accounts without running_balance. Summarizes likely cause and diagnostic counts (deterministic fallback when AI is off, excluding account codes and raw balances from AI facts), creates an R1 month-end reconciliation review task, and sends a link-only notice. Zero automatic ledger edits or postings.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.bank.balance_mismatch',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_bank_mismatch',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình trạng lệch số dư sao kê ngân hàng dựa trên mức lệch và chỉ số chẩn đoán. Tuyệt đối không nêu mã tài khoản ngân hàng, số tài khoản, số dư thô hay số tiền.',
+        },
+      },
+      {
+        id: 'create_bank_mismatch_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Đối soát lệch số dư TK {{trigger.bankMismatch.accountCode}} ({{trigger.bankMismatch.driftBucketLabel}})',
+          description:
+            '{{steps.summarize_bank_mismatch.summary}}\nMở Ludy Tài chính (Đối soát ngân hàng) để kiểm tra sao kê ngày {{trigger.bankMismatch.statementDate}}, nguyên nhân gợi ý ({{trigger.bankMismatch.likelyCauseLabel}}) và chứng từ gốc trước khi khóa sổ. Hệ thống không tự động tạo bút toán điều chỉnh hay ghi sổ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
         kind: 'action',
         actionType: 'kernel.notification.dispatch',
         config: {
