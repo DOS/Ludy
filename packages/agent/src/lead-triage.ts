@@ -145,16 +145,19 @@ const SALES_LEAD_ACCENTED_RE = /(?:^|[^\p{L}])mua(?=$|[^\p{L}])/iu;
 const SALES_LEAD_FOLDED_RE =
   /\b(dat hang|chot don|tu van|dang ky|book|lich hen|demo|trial|dung thu|order|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
 // Post-purchase wording signals an existing customer rather than a new buying lead.
+// Vietnamese phrases match on NFC text (plus only unambiguous unaccented forms) so
+// "đúng rồi" ("that's right"), "đã nhắn" ("already messaged"), and "mưa rồi" ("it rained") never collide.
 const PAST_PURCHASE_ACCENTED_RE =
-  /(?:^|[^\p{L}])(?:đã\s+(?:mua|đặt|nhận|thanh\s+toán|chốt\s+đơn)|mới\s+(?:mua|đặt|nhận)|(?:mua|đặt(?:\s+hàng)?|nhận\s+hàng|dùng|thanh\s+toán)\s+rồi|(?:mua|đặt(?:\s+hàng)?)\s+(?:hôm\s+(?:qua|trước)|tuần\s+(?:trước|rồi)|tháng\s+(?:trước|rồi)|lần\s+trước|xong)|đơn\s+(?:đã\s+đặt|của\s+(?:mình|em|tôi|anh|chị)))(?=$|[^\p{L}])/iu;
+  /(?:^|[^\p{L}])(?:đã\s+(?:mua|đặt|nhận|thanh\s+toán|chốt\s+đơn|đăng\s+ký)|mới\s+(?:mua|đặt|nhận)|(?:mua|đặt(?:\s+hàng)?|nhận\s+hàng|dùng|thanh\s+toán|đăng\s+ký)\s+rồi|(?:mua|đặt(?:\s+hàng)?)\s+(?:hôm\s+(?:qua|trước)|tuần\s+(?:trước|rồi)|tháng\s+(?:trước|rồi)|lần\s+trước|xong)|đơn\s+(?:đã\s+đặt|của\s+(?:mình|em|tôi|anh|chị))|da\s+(?:mua|dat(?:\s+hang)?|thanh\s+toan|chot\s+don|dang\s+ky)|moi\s+(?:mua|dat)|(?:mua|dat(?:\s+hang)?|nhan\s+hang|thanh\s+toan|dang\s+ky)\s+roi)(?=$|[^\p{L}])/iu;
 const PAST_PURCHASE_FOLDED_RE =
-  /\b(da (?:mua|dat|nhan|thanh toan|chot don)|moi (?:mua|dat|nhan)|(?:mua|dat(?: hang)?|nhan hang|dung|thanh toan) roi|(?:mua|dat(?: hang)?) (?:hom (?:qua|truoc)|tuan (?:truoc|roi)|thang (?:truoc|roi)|lan truoc|xong)|don (?:da dat|cua (?:minh|em|toi|anh|chi))|already (?:bought|purchased|ordered|paid)|just (?:bought|purchased|ordered)|(?:bought|purchased|ordered) (?:it|this|that|from|yesterday|last|earlier|already)|placed an order (?:yesterday|last|earlier|already)|my (?:order|purchase)|existing order|previous order|past order|last order|for order|with order|about order|order #?\d+)\b/i;
+  /\b(already (?:bought|purchased|ordered|paid|registered|subscribed|booked|signed up)|just (?:bought|purchased|ordered)|(?:bought|purchased|ordered) (?:it|this|that|from|yesterday|last|earlier|already)|placed an order (?:yesterday|last|earlier|already)|my (?:order|purchase)|existing order|previous order|past order|last order|for order|with order|about order|order (?:#\d+|(?:no\.?|number|id) ?#?\d+))\b/i;
 // Explicit active or repeat buying intent still counts as sales_lead alongside shipping/payment/policy questions.
-// Match "mua" on NFC text so "mưa" (rain) never flips a past purchase back into an active lead.
+// Match "mua" and Vietnamese imperative orders on NFC text so "mưa" (rain) never flips a past purchase into a lead,
+// and exclude bare "dang ky"/"demo"/"trial"/"book" so existing-customer messages stay out of active intent.
 const ACTIVE_SALES_ACCENTED_RE =
-  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt)|(?:đặt|dat)\s+mua|mua\s+(?:thêm|them|nữa|nua|lại|lai|ngay|luôn|luon)|đặt\s+(?:thêm|nữa|lại|ngay|luôn))(?=$|[^\p{L}])/iu;
+  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt|đăng\s+ký|book|đặt\s+lịch|demo|trial|dùng\s+thử)|(?:đặt|dat)\s+mua|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi)\s+(?:mua|đặt|dat)|mua\s+(?:thêm|them|nữa|nua|lại|lai|ngay|luôn|luon)|đặt\s+(?:thêm|nữa|lại|ngay|luôn)|(?<!(?:đã|da|mới|moi)\s+)(?:mua|đặt(?:\s+hàng)?|dat(?:\s+hang)?)\s+\d+(?!\s*(?:\p{L}+\s+){0,2}(?:rồi|roi)(?=$|[^\p{L}])))(?=$|[^\p{L}])/iu;
 const ACTIVE_SALES_FOLDED_RE =
-  /\b((?:muon|can|dinh|tinh|sap) dat|dat (?:them|nua|lai|ngay|luon)|dat hang (?:ngay|luon)|chot don|dang ky|book|lich hen|demo|trial|dung thu|hop tac|so luong lon|nhap hang|(?:want|would like|i'd like|id like|looking|need|ready) to (?:buy|order|purchase|book|subscribe)|place an order|(?:buy|order|purchase) (?:more|another|again)|reorder)\b/i;
+  /\b((?:muon|can|dinh|tinh|sap|xin) (?:dat|dang ky|book|dat lich|demo|trial|dung thu)|dat (?:them|nua|lai|ngay|luon)|dat hang (?:ngay|luon)|chot don|hop tac|so luong lon|nhap hang|(?:want|would like|i'd like|id like|looking|need|ready) to (?:buy|order|purchase|book|subscribe|register|sign up|try|schedule a demo)|(?:help|let) me (?:buy|order|purchase)|place an order|(?:buy|purchase) \d+|order \d+ (?:units?|boxes?|items?|sets?|seats?|licenses?|packs?|pairs?|pcs|pieces?|bags?|bottles?|cans?|kits?|copies|plans?|accounts?|users?|months?|years?)|(?:buy|order|purchase) (?:more|another|again)|reorder)\b/i;
 // Accented Vietnamese complaint check avoids conflating "lời" ("trả lời") with "lỗi" (defect).
 const COMPLAINT_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:lỗi|khiếu\s+nại|hỏng|bể\s+vỡ|giao\s+nhầm|giao\s+thiếu|chậm\s+trễ|hoàn\s+tiền|thất\s+vọng|tệ\s+quá|lừa\s+đảo)(?=$|[^\p{L}])/iu;

@@ -339,6 +339,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         intent: 'other' as const,
         tag: null,
       },
+      {
+        message: 'Mình đã đăng ký rồi mà không đăng nhập được',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Mình mua 2 cái rồi, hướng dẫn cách dùng với',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
     ];
 
     for (const c of viNonLeads) {
@@ -389,6 +399,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       },
       {
         message: 'I need support for order #12345',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'Can you help me with order number 12345?',
+        intent: 'support' as const,
+        tag: 'support' as const,
+      },
+      {
+        message: 'I already subscribed, how do I get support?',
         intent: 'support' as const,
         tag: 'support' as const,
       },
@@ -451,12 +471,17 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Mình đặt hàng hôm nay nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Minh muon mua 5 hop', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mua 2 cái', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mua 2 cái, giao hàng tận nơi nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Cho mình đặt hàng 2 bộ, thanh toán COD', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Đúng rồi, cho mình mua 2 cái', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình đã nhắn shop hôm qua, tư vấn giúp mình', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'Can I get a quote for 50 units?', intent: 'pricing_quote' as const },
       { language: 'en' as const, message: 'What is the price including VAT?', intent: 'pricing_quote' as const },
       { language: 'en' as const, message: 'I want to buy 10 units, what is the warranty policy?', intent: 'sales_lead' as const },
       { language: 'en' as const, message: "I'd like to order 5 seats for our team", intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'I already bought this and want to buy more for my team', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'Please order 10 boxes for next week', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'Can you help me order 5 units?', intent: 'sales_lead' as const },
     ];
 
     for (const c of hotCases) {
