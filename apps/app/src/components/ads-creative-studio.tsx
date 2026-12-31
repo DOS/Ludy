@@ -236,14 +236,19 @@ function CreativeAssetCard({
 
   // The logo goes on a copy, which joins the gallery as a draft; this picture stays as it is (#14089).
   const logoCopy = useRef<LogoCopy | null>(null);
+  const logoAttempt = useRef<KeyHolder | null>(null);
   const addLogo = useMutation({
     mutationFn: async (mark: WatermarkSettings) => {
       const copy = await storeLogoCopy(asset, mark, logoCopy.current);
       logoCopy.current = copy;
-      return client.ads.saveCreativeAsset({ ...logoCopyInput(asset, copy.fileId), idempotencyKey: copy.key });
+      const input = logoCopyInput(asset, copy.fileId);
+      const key = keyFor(logoAttempt.current, JSON.stringify(input));
+      logoAttempt.current = key;
+      return client.ads.saveCreativeAsset({ ...input, idempotencyKey: key.key });
     },
     onSuccess: async () => {
       logoCopy.current = null;
+      logoAttempt.current = null;
       void queryClient.invalidateQueries({ queryKey: orpc.ads.creativeMediaLibrary.key() });
       void queryClient.invalidateQueries({ queryKey: ['social-library'] });
       await refreshCreatives();
@@ -355,7 +360,8 @@ function CreativeAssetCard({
             {t('creative.archiveButton')}
           </ConfirmDialog>
         </div>
-        {(approve.error || archive.error || addLogo.error) && <ErrorText>{errorMessage(approve.error ?? archive.error ?? addLogo.error)}</ErrorText>}
+        {(approve.error || archive.error) && <ErrorText>{errorMessage(approve.error ?? archive.error)}</ErrorText>}
+        {addLogo.error && <ErrorText>{errorMessage(addLogo.error)}</ErrorText>}
       </div>
     </Card>
   );
@@ -383,8 +389,8 @@ function BrandColorNote() {
   );
 }
 
-// Where the logo on a picture comes from (#14089): the one saved for Social posts. `logo` is undefined while it loads or when it cannot be read (a
-// server or an org without Social), and then the studio says nothing about logos.
+// Where the logo on a picture comes from (#14089): the one saved for Social posts. `logo` is undefined while it loads, when it cannot be read (a
+// server or an org without Social) and for a member limited to some channels, and then the studio says nothing about logos.
 function LogoNote({ logo }: { logo: WatermarkSettings | null | undefined }) {
   const t = useTranslations('ads');
   if (logo === undefined) return null;
@@ -438,7 +444,10 @@ export function AdsCreativeStudio({
     ...orpc.ads.creativeAssets.queryOptions({ input: { includeArchived: false, limit: 24 } }),
     refetchInterval: () => (pollingCreative(requests.data) ? REQUEST_POLL_MS : false),
   });
-  const logo = useQuery({ ...orpc.social.watermark.get.queryOptions({ input: {} }), retry: false }).data;
+  const savedLogo = useQuery({ ...orpc.social.watermark.get.queryOptions({ input: {} }), retry: false }).data;
+  // The server keeps a member limited to some channels (#1081) from adding pictures of their own, a copy with the logo included.
+  const channelAccess = useQuery({ ...orpc.social.channelAccess.mine.queryOptions({ input: {} }), staleTime: 60_000, retry: false });
+  const logo = channelAccess.data?.limited === false ? savedLogo : undefined;
   const mediaLibrary = useQuery({
     ...orpc.ads.creativeMediaLibrary.queryOptions({ input: { limit: 24 } }),
     enabled: tab === 'library',

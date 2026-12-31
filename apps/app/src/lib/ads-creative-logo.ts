@@ -3,12 +3,12 @@
 // the browser on a copy: no AI call, and the picture itself is never changed.
 import type { AdsCreativeAssetView, AdsCreativeSaveInput } from '@ludy/kernel-contract';
 import { fetchFile, uploadFiles } from './api.ts';
-import type { KeyHolder } from './ads.ts';
 import { ClientError } from './errors.ts';
 import { drawWatermark, watermarkName, type WatermarkSettings } from './social-watermark.ts';
 
-/** A copy already uploaded, kept so that a retry after a failed save sends neither the picture nor a second asset again. `key` is the save's idempotency key. */
-export interface LogoCopy extends KeyHolder {
+/** A copy already uploaded, kept so that a retry after a failed save does not send the picture again. */
+export interface LogoCopy {
+  signature: string;
   fileId: string;
 }
 
@@ -32,7 +32,7 @@ export async function storeLogoCopy(
   const file = new File([drawn.blob], watermarkName(asset.filename, drawn.type), { type: drawn.type });
   const stored = (await uploadFiles([file], 'social')).files[0];
   if (!stored) throw notDrawn();
-  return { signature, key: crypto.randomUUID(), fileId: stored.fileId };
+  return { signature, fileId: stored.fileId };
 }
 
 /** The copy as a new picture: same texts, frame and description, and a draft again, since nobody has approved it with the logo on. */

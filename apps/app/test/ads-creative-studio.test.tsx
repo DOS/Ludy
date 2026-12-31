@@ -175,6 +175,9 @@ describe('AdsCreativeStudio', () => {
     const seed = (data: unknown) => (client.current.setQueryData as (k: unknown, d: unknown) => void)(key, data);
     const studio = <AdsCreativeStudio account={account} aiOn={false} onAttachToDraft={() => undefined} />;
     client.current.setQueryData(assetsKey, sampleAssets);
+    const accessKey = orpc.social.channelAccess.mine.queryOptions({ input: {} }).queryKey;
+    const seedAccess = (data: unknown) => (client.current.setQueryData as (k: unknown, d: unknown) => void)(accessKey, data);
+    seedAccess({ limited: false, connectionIds: [] });
 
     client.current.removeQueries({ queryKey: key });
     const unread = render(studio);
@@ -192,9 +195,17 @@ describe('AdsCreativeStudio', () => {
     expect(ready).toContain('Đóng logo');
     expect(render(studio, 'en')).toContain('Add logo');
 
+    // A member limited to some channels cannot add a picture, so nothing is offered.
+    seedAccess({ limited: true, connectionIds: ['c1'] });
+    const limited = render(studio);
+    expect(limited).not.toContain('creative-logo-button');
+    expect(limited).not.toContain('creative-logo-note');
+    seedAccess({ limited: false, connectionIds: [] });
+
     client.current.setQueryData(assetsKey, [{ ...sampleAssets[0]!, origin: 'upload' as const }]);
     expect(render(studio)).not.toContain('creative-logo-button');
     client.current.removeQueries({ queryKey: key });
+    client.current.removeQueries({ queryKey: accessKey });
   });
 
   it('seeds a campaign draft form from a creative asset and preserves per-variant creativeAssetId/mediaFileId round-trip', () => {

@@ -121,7 +121,7 @@ describe('Add logo on a Creative Studio picture (#14089)', () => {
 
   beforeEach(() => {
     state.queryClient.clear();
-    state.data = { 'ads.creativeAssets': [picture], 'ads.creativeRequests': [], 'social.watermark.get': logo };
+    state.data = { 'ads.creativeAssets': [picture], 'ads.creativeRequests': [], 'social.watermark.get': logo, 'social.channelAccess.mine': { limited: false, connectionIds: [] } };
     state.fetched = [];
     state.uploads = [];
     state.saves = [];
