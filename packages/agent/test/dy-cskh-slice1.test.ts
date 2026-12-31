@@ -1200,14 +1200,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
 
     for (const msg of [
       'Can you provide a VAT invoice if I order?',
+      'Can you provide a VAT invoice if I place the order?',
+      'Can you provide a VAT invoice if we decide to order?',
       'Can you provide a VAT invoice for our company if we order?',
       'Can you give me a VAT invoice if I order?',
       'I bought from you last month. Can you issue VAT invoices if we order a new batch?',
       'Do you issue VAT invoices?',
-      'Can you provide a VAT invoice?',
-      'Can you provide a VAT invoice, please?',
-      'Can you provide a VAT invoice please?',
-      'Can you provide a VAT invoice\nThanks',
+      'Do you provide a VAT invoice?',
+      'Do you provide a VAT invoice, please?',
+      'Do you provide a VAT invoice please?',
+      'Do you provide a VAT invoice\nThanks',
     ]) {
       const res = computeDeterministicLeadTriage({
         language: 'en',
@@ -1237,6 +1239,10 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       'I paid for the chairs. Can you issue a VAT invoice?',
       'Just paid for the chairs. Can you issue a VAT invoice?',
       'My payment went through. Can you issue a VAT invoice?',
+      'The payment has been made. Can you issue a VAT invoice?',
+      'Paid yesterday. Can you issue a VAT invoice?',
+      'I transferred the money. Can you issue a VAT invoice?',
+      'The chairs arrived yesterday. Can you issue a VAT invoice?',
       'I’ve paid for the chairs. Can you issue a VAT invoice?',
       'I recently bought a chair. Can you provide a VAT invoice?',
       'I bought a chair last week. Can you provide a VAT invoice?',
