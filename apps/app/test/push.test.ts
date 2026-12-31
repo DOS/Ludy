@@ -129,12 +129,22 @@ function loadWorker() {
 describe('the service worker', () => {
   const POST = '/acme/social/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b';
 
-  it('handles push and notification clicks only: no fetch handler, no imported script', () => {
+  it('handles push, notification clicks, and capability ping only: no fetch handler, no imported script', () => {
     const w = loadWorker();
-    expect([...w.listeners.keys()].sort()).toEqual(['activate', 'install', 'notificationclick', 'push']);
+    expect([...w.listeners.keys()].sort()).toEqual(['activate', 'install', 'message', 'notificationclick', 'push']);
     // The code, without its comments (which name what it does not do).
     const code = SW_SOURCE.replace(/^\s*\/\/.*$/gm, '');
     expect(code).not.toMatch(/importScripts|addEventListener\(\s*['"]fetch|caches\b|\bfetch\s*\(|\beval\b|new Function/);
+  });
+
+  it('answers the notifications capability handshake message (#14120)', () => {
+    const w = loadWorker();
+    const replies: unknown[] = [];
+    w.listeners.get('message')?.({
+      data: { type: 'ludy-sw-capabilities' },
+      ports: [{ postMessage: (msg: unknown) => replies.push(msg) }],
+    });
+    expect(replies).toEqual([{ version: 2, notifications: true }]);
   });
 
   it('shows the push and opens a Ludy path of its own origin', async () => {
@@ -229,7 +239,7 @@ describe('the service worker', () => {
     expect(await runClick([publicClient])).toEqual(['https://ludy.example/acme/notifications']);
     expect(publicFocused).toBe(0);
 
-    // Public-page client ahead of workspace client: skips public, focuses and acks workspace.
+    // Public-page client ahead of workspace client: skips public, probes and clicks only workspace.
     const posted: unknown[] = [];
     let wsFocused = 0;
     const wsClient = {
@@ -245,7 +255,10 @@ describe('the service worker', () => {
     expect(await runClick([publicClient, wsClient])).toEqual([]);
     expect(publicFocused).toBe(0);
     expect(wsFocused).toBe(1);
-    expect(posted).toEqual([{ type: 'ludy-notification-click', path: '/acme/notifications' }]);
+    expect(posted).toEqual([
+      { type: 'ludy-notification-ping', path: '/acme/notifications' },
+      { type: 'ludy-notification-click', path: '/acme/notifications' },
+    ]);
 
     // Workspace client that never acknowledges: falls back to openWindow.
     let silentFocused = 0;

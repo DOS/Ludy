@@ -5,7 +5,9 @@ import {
   APP_BADGE_ZERO_CLEAR_GRACE_MS,
   BACKGROUND_NOTIFICATION_COOLDOWN_MS,
   BROWSER_NOTIFICATIONS_PREF_KEY,
+  SW_CAPABILITY_PING_MESSAGE,
   SW_NOTIFICATION_CLICK_MESSAGE,
+  SW_NOTIFICATION_PING_MESSAGE,
   createAppBadgeCoordinator,
   createBackgroundBrowserNotifier,
   createTabTitleBadgeController,
@@ -834,6 +836,53 @@ describe('createAppBadgeCoordinator', () => {
       vi.useRealTimers();
     }
   });
+
+  it('re-announces and restores the app badge on bfcache pageshow', () => {
+    const winListeners = new Map<string, Set<(event: unknown) => void>>();
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, cb: (event: unknown) => void) => {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (event: unknown) => void) => {
+        winListeners.get(type)?.delete(cb);
+      },
+    });
+    try {
+      const posted: unknown[] = [];
+      const setAppBadge = vi.fn(() => Promise.resolve());
+      const coordinator = createAppBadgeCoordinator({
+        tabId: 'win-bfcache',
+        isDesktop: () => false,
+        nav: { setAppBadge },
+        createChannel: () => ({
+          postMessage: (msg) => posted.push(msg),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          close: vi.fn(),
+        }),
+        now: () => 5_000,
+      });
+      coordinator.update(3, 'user-1');
+      posted.length = 0;
+      setAppBadge.mockClear();
+
+      for (const cb of winListeners.get('pageshow') ?? []) {
+        cb({ persisted: true });
+      }
+      expect(posted).toEqual([{ type: 'state', tabId: 'win-bfcache', scopeKey: 'user-1', count: 3, at: 5_000 }]);
+      expect(setAppBadge).toHaveBeenCalledWith(3);
+
+      coordinator.dispose();
+      expect(winListeners.get('pageshow')?.size ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('createBackgroundBrowserNotifier', () => {
@@ -1334,7 +1383,15 @@ describe('createBackgroundBrowserNotifier', () => {
 
   it('prefers active /assets/ ServiceWorkerRegistration.showNotification before falling back to new Notification', async () => {
     const showNotification = vi.fn(() => Promise.resolve());
-    const getRegistration = vi.fn(async () => ({ active: {}, showNotification }));
+    const activeWorker = {
+      postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+        if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+          const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+          port?.postMessage?.({ version: 2, notifications: true });
+        }
+      },
+    };
+    const getRegistration = vi.fn(async () => ({ active: activeWorker, showNotification }));
     const swContainer: ServiceWorkerContainerLike = { getRegistration };
     const { Api, created } = createFakeNotificationApi('granted');
 
@@ -1350,11 +1407,10 @@ describe('createBackgroundBrowserNotifier', () => {
 
     notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
     expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'vi', settled: true })).toBe(false);
-    await Promise.resolve();
-    await Promise.resolve();
-
+    await vi.waitFor(() => {
+      expect(showNotification).toHaveBeenCalledTimes(1);
+    });
     expect(getRegistration).toHaveBeenCalledWith('/assets/');
-    expect(showNotification).toHaveBeenCalledTimes(1);
     expect(showNotification).toHaveBeenCalledWith('Ludy', {
       body: 'Bạn có thông báo mới trong Ludy',
       tag: 'ludy-unread-acme',
@@ -1366,10 +1422,51 @@ describe('createBackgroundBrowserNotifier', () => {
     notifier.dispose();
   });
 
+  it('calls reg.update and falls back to new Notification when active SW fails capability handshake', async () => {
+    vi.useFakeTimers();
+    try {
+      const showNotification = vi.fn(() => Promise.resolve());
+      const update = vi.fn(() => Promise.resolve());
+      const oldWorker = { postMessage: vi.fn() };
+      const { Api, created } = createFakeNotificationApi('granted');
+
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => Api,
+        getServiceWorkerContainer: () => ({
+          getRegistration: async () => ({ active: oldWorker, showNotification, update }),
+        }),
+        onNavigate: vi.fn(),
+        now: () => 1_000,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'en', settled: true });
+      await vi.advanceTimersByTimeAsync(250);
+
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(showNotification).not.toHaveBeenCalled();
+      expect(created).toHaveLength(1);
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('falls back to new Notification when SW registration is missing or showNotification rejects', async () => {
     const { Api, created } = createFakeNotificationApi('granted');
     const failingShow = vi.fn(() => Promise.reject(new Error('show failed')));
-    const getRegistration = vi.fn(async () => ({ active: {}, showNotification: failingShow }));
+    const capableWorker = {
+      postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+        if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+          const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+          port?.postMessage?.({ version: 2, notifications: true });
+        }
+      },
+    };
+    const getRegistration = vi.fn(async () => ({ active: capableWorker, showNotification: failingShow }));
 
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
@@ -1383,10 +1480,11 @@ describe('createBackgroundBrowserNotifier', () => {
 
     notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
     notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'en', settled: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await vi.waitFor(() => {
+      expect(created).toHaveLength(1);
+    });
 
     expect(failingShow).toHaveBeenCalledTimes(1);
-    expect(created).toHaveLength(1);
     expect(created[0]?.options).toEqual({
       body: 'You have new notifications waiting in Ludy',
       tag: 'ludy-unread-acme',
@@ -1439,8 +1537,16 @@ describe('createBackgroundBrowserNotifier', () => {
       shownByTag.set(tag, list);
     });
     const swListeners = new Set<(event: MessageEvent) => void>();
+    const capableWorker = {
+      postMessage: (msg: { type?: string }, transfer?: Transferable[]) => {
+        if (msg.type === SW_CAPABILITY_PING_MESSAGE) {
+          const port = transfer?.[0] as { postMessage?: (data: unknown) => void } | undefined;
+          port?.postMessage?.({ version: 2, notifications: true });
+        }
+      },
+    };
     const swContainer: ServiceWorkerContainerLike = {
-      getRegistration: vi.fn(async () => ({ active: {}, showNotification, getNotifications })),
+      getRegistration: vi.fn(async () => ({ active: capableWorker, showNotification, getNotifications })),
       addEventListener: (_type, cb) => {
         swListeners.add(cb);
       },
@@ -1465,25 +1571,35 @@ describe('createBackgroundBrowserNotifier', () => {
 
     notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
     notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'en', settled: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(showNotification).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(showNotification).toHaveBeenCalledTimes(1);
+    });
 
     // Second alert past cooldown reuses the same tag and must NOT close itself.
     currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS;
     notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 3, locale: 'en', settled: true });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(showNotification).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => {
+      expect(showNotification).toHaveBeenCalledTimes(2);
+    });
     const secondAlert = shownByTag.get('ludy-unread-acme')![0]!;
     expect(secondAlert.close).not.toHaveBeenCalled();
 
-    const ackPost = vi.fn();
+    const pingAck = vi.fn();
+    for (const cb of swListeners) {
+      cb({
+        data: { type: SW_NOTIFICATION_PING_MESSAGE, path: '/acme/notifications' },
+        ports: [{ postMessage: pingAck }],
+      } as unknown as MessageEvent);
+    }
+    expect(pingAck).toHaveBeenCalledWith({ ack: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+
     for (const cb of swListeners) {
       cb({
         data: { type: SW_NOTIFICATION_CLICK_MESSAGE, path: '/acme/notifications' },
-        ports: [{ postMessage: ackPost }],
+        ports: [],
       } as unknown as MessageEvent);
     }
-    expect(ackPost).toHaveBeenCalledWith({ ack: true });
     expect(focusWindow).toHaveBeenCalledTimes(1);
     expect(onNavigate).toHaveBeenCalledWith('/acme/notifications');
 

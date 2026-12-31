@@ -37,9 +37,21 @@ self.addEventListener('push', (event) => {
   );
 });
 
+const SW_CAPABILITY_PING = 'ludy-sw-capabilities';
+const SW_CAPABILITY_VERSION = 2;
+const SW_NOTIFICATION_PING = 'ludy-notification-ping';
+const SW_NOTIFICATION_CLICK = 'ludy-notification-click';
 const NON_ORG_TOP_PATH = /^\/(?:login|signup|reset-password|forgot-password|verify-email|onboarding|mfa|clients|oauth|kiosk|api|assets|-)(?:\/|$)/;
 const ORG_PREFIX_RE = /^(?:\/o)?\/([a-z0-9][a-z0-9-]{0,62})(?:\/|$)/;
 const SW_CLICK_ACK_TIMEOUT_MS = 250;
+
+self.addEventListener('message', (event) => {
+  const data = event.data;
+  if (!data || typeof data !== 'object' || data.type !== SW_CAPABILITY_PING) return;
+  const port = event.ports && event.ports[0];
+  if (!port || typeof port.postMessage !== 'function') return;
+  port.postMessage({ version: SW_CAPABILITY_VERSION, notifications: true });
+});
 
 const clientOrgSlug = (clientUrl) => {
   try {
@@ -52,27 +64,62 @@ const clientOrgSlug = (clientUrl) => {
   }
 };
 
-const notifyClientWithAck = (client, path) =>
+const pickAcknowledgingClient = (candidates, targetOrg, path) =>
   new Promise((resolve) => {
-    const channel = new self.MessageChannel();
+    if (candidates.length === 0) {
+      resolve(null);
+      return;
+    }
     let done = false;
-    const finish = (acked) => {
+    let remainingSameOrg = candidates.filter((entry) => entry.org === targetOrg).length;
+    let remainingTotal = candidates.length;
+    let fallbackClient = null;
+    const openPorts = [];
+
+    const finish = (chosen) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try {
-        channel.port1.close();
-      } catch {
-        // Ignore port close errors.
+      for (const port of openPorts) {
+        try {
+          port.close();
+        } catch {
+          // Ignore port close errors.
+        }
       }
-      resolve(acked);
+      resolve(chosen);
     };
-    const timer = setTimeout(() => finish(false), SW_CLICK_ACK_TIMEOUT_MS);
-    channel.port1.onmessage = () => finish(true);
-    try {
-      client.postMessage({ type: 'ludy-notification-click', path }, [channel.port2]);
-    } catch {
-      finish(false);
+
+    const timer = setTimeout(() => finish(fallbackClient), SW_CLICK_ACK_TIMEOUT_MS);
+
+    for (const entry of candidates) {
+      const isSameOrg = entry.org === targetOrg;
+      let settled = false;
+      const settle = (acked) => {
+        if (settled || done) return;
+        settled = true;
+        remainingTotal -= 1;
+        if (isSameOrg) remainingSameOrg -= 1;
+        if (acked) {
+          if (isSameOrg) {
+            finish(entry.client);
+            return;
+          }
+          fallbackClient ??= entry.client;
+        }
+        if (remainingTotal === 0 || (remainingSameOrg === 0 && fallbackClient !== null)) {
+          finish(fallbackClient);
+        }
+      };
+
+      const channel = new self.MessageChannel();
+      openPorts.push(channel.port1);
+      channel.port1.onmessage = () => settle(true);
+      try {
+        entry.client.postMessage({ type: SW_NOTIFICATION_PING, path }, [channel.port2]);
+      } catch {
+        settle(false);
+      }
     }
   });
 
@@ -95,17 +142,15 @@ self.addEventListener('notificationclick', (event) => {
           const candidates = clients
             .map((client) => ({ client, org: client && typeof client.url === 'string' ? clientOrgSlug(client.url) : null }))
             .filter((entry) => entry.org !== null && typeof entry.client.focus === 'function' && typeof entry.client.postMessage === 'function');
-          candidates.sort((a, b) => Number(b.org === targetOrg) - Number(a.org === targetOrg));
-          for (const entry of candidates) {
-            const acked = await notifyClientWithAck(entry.client, path);
-            if (acked) {
-              try {
-                await entry.client.focus();
-              } catch {
-                // Navigation was already acknowledged by the client.
-              }
-              return;
+          const chosen = await pickAcknowledgingClient(candidates, targetOrg, path);
+          if (chosen) {
+            chosen.postMessage({ type: SW_NOTIFICATION_CLICK, path });
+            try {
+              await chosen.focus();
+            } catch {
+              // Navigation was already dispatched to the acknowledged client.
             }
+            return;
           }
         } catch {
           // Fall back to opening a new window if focusing an existing client fails.

@@ -10,7 +10,11 @@ export const BROWSER_NOTIFICATIONS_PREF_KEY = 'ludy.browser_notifications.enable
 export const TAB_VISIBILITY_CHANNEL = 'ludy-tab-visibility';
 export const APP_BADGE_CHANNEL = 'ludy-app-badge';
 export const APP_BADGE_ZERO_CLEAR_GRACE_MS = 500;
+export const SW_CAPABILITY_PING_MESSAGE = 'ludy-sw-capabilities';
+export const SW_NOTIFICATION_PING_MESSAGE = 'ludy-notification-ping';
 export const SW_NOTIFICATION_CLICK_MESSAGE = 'ludy-notification-click';
+const SW_CAPABILITY_TIMEOUT_MS = 200;
+const SW_CAPABILITY_MIN_VERSION = 2;
 
 const TAB_VISIBILITY_HEARTBEAT_MS = 30_000;
 const TAB_VISIBILITY_TTL_MS = 90_000;
@@ -435,6 +439,7 @@ export function createTabVisibilityTracker(options?: {
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('pagehide', onPageHide);
+        window.removeEventListener('pageshow', onPageShow);
       }
       post({ type: 'hidden', tabId });
       try {
@@ -616,6 +621,12 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
     post({ type: 'remove', tabId });
   };
 
+  const onPageShow = (event: PageTransitionEvent): void => {
+    if (disposed || !event.persisted || myCount <= 0 || isDesktopFn()) return;
+    post({ type: 'state', tabId, scopeKey: myScopeKey, count: myCount, at: nowFn() });
+    syncNavigatorAppBadge(myCount, false, nav);
+  };
+
   try {
     channel.addEventListener('message', onMessage);
   } catch {
@@ -630,6 +641,7 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
   }
 
   post({ type: 'query', tabId });
@@ -687,6 +699,7 @@ export function createAppBadgeCoordinator(options?: AppBadgeCoordinatorOptions):
       }
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('pagehide', onPageHide);
+        window.removeEventListener('pageshow', onPageShow);
       }
       post({ type: 'remove', tabId });
       try {
@@ -717,10 +730,59 @@ export interface BrowserNotificationConstructor {
   new (title: string, options?: NotificationOptions): BrowserNotificationInstance;
 }
 
+export interface ServiceWorkerActiveLike {
+  readonly postMessage?: (message: unknown, transfer?: Transferable[]) => void;
+}
+
 export interface ServiceWorkerRegistrationLike {
-  readonly active?: unknown;
+  readonly active?: ServiceWorkerActiveLike | unknown;
   readonly showNotification?: (title: string, options?: NotificationOptions) => Promise<void> | void;
   readonly getNotifications?: (filter?: { tag?: string }) => Promise<ReadonlyArray<{ close?: () => void }>>;
+  readonly update?: () => Promise<void> | void;
+}
+
+const swCapabilityCache = new WeakMap<object, boolean>();
+
+function verifySwNotificationsCapability(activeWorker: unknown): Promise<boolean> {
+  if (!activeWorker || typeof activeWorker !== 'object') return Promise.resolve(false);
+  const cached = swCapabilityCache.get(activeWorker);
+  if (cached === true) return Promise.resolve(true);
+  const worker = activeWorker as ServiceWorkerActiveLike;
+  if (typeof worker.postMessage !== 'function' || typeof MessageChannel !== 'function') {
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>((resolve) => {
+    const channel = new MessageChannel();
+    let done = false;
+    const finish = (supported: boolean): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        channel.port1.close();
+      } catch {
+        // Ignore port close errors.
+      }
+      if (supported) swCapabilityCache.set(activeWorker, true);
+      resolve(supported);
+    };
+    const timer = setTimeout(() => finish(false), SW_CAPABILITY_TIMEOUT_MS);
+    channel.port1.onmessage = (event: MessageEvent) => {
+      const data = event.data as Record<string, unknown> | null;
+      const ok =
+        Boolean(data) &&
+        typeof data === 'object' &&
+        data?.notifications === true &&
+        typeof data.version === 'number' &&
+        data.version >= SW_CAPABILITY_MIN_VERSION;
+      finish(ok);
+    };
+    try {
+      worker.postMessage({ type: SW_CAPABILITY_PING_MESSAGE }, [channel.port2]);
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 export interface ServiceWorkerContainerLike {
@@ -1044,14 +1106,47 @@ export function createBackgroundBrowserNotifier(
           return;
         }
         if (reg && reg.active && typeof reg.showNotification === 'function') {
-          const tag = `ludy-unread-${target.orgSlug}`;
+          const supportsClick = await verifySwNotificationsCapability(reg.active);
+          if (seq !== swDispatchSeq || disposed || !hasBaseline) return;
+          if (isSuppressedByGuards() || !hasPendingBucketIncrease()) {
+            syncBaselineToObserved();
+            clearPendingTimer();
+            return;
+          }
+          if (!supportsClick) {
+            if (typeof reg.update === 'function') {
+              try {
+                void Promise.resolve(reg.update()).catch(() => undefined);
+              } catch {
+                // Ignore update failures; fall back to constructor now.
+              }
+            }
+            fallbackFromAsync();
+            return;
+          }
+          const postPingApi = getNotificationApi();
+          if (!postPingApi || postPingApi.permission !== 'granted') {
+            syncBaselineToObserved();
+            clearPendingTimer();
+            return;
+          }
+          const latestTarget = latestSwTarget ?? target;
+          const postPingSocialOnly =
+            lastObservedSocialCount > baselineSocialCount && lastObservedWorkCount <= baselineWorkCount;
+          const postPingRoute = notificationsRouteForOrg(latestTarget.orgSlug, postPingSocialOnly);
+          if (!postPingRoute) {
+            syncBaselineToObserved();
+            clearPendingTimer();
+            return;
+          }
+          const tag = `ludy-unread-${latestTarget.orgSlug}`;
           try {
             await reg.showNotification(GENERIC_NOTIFICATION_TITLE, {
-              body: genericNotificationBody(target.locale),
+              body: genericNotificationBody(latestTarget.locale),
               tag,
               icon: '/assets/icon-192.png',
               renotify: true,
-              data: { path: latestRoute },
+              data: { path: postPingRoute },
             } as NotificationOptions);
             if (seq !== swDispatchSeq || disposed) {
               // Scope changed or notifier disposed while showNotification was resolving: close the stale alert.
@@ -1121,9 +1216,18 @@ export function createBackgroundBrowserNotifier(
   const onSwMessage = (event: MessageEvent): void => {
     if (disposed || isDesktopFn()) return;
     const data = event.data as Record<string, unknown> | null;
-    if (!data || typeof data !== 'object' || data.type !== SW_NOTIFICATION_CLICK_MESSAGE) return;
+    if (!data || typeof data !== 'object') return;
     const path = data.path;
     if (typeof path !== 'string' || !isSafeWorkspaceRoute(path)) return;
+    if (data.type === SW_NOTIFICATION_PING_MESSAGE) {
+      try {
+        event.ports?.[0]?.postMessage({ ack: true });
+      } catch {
+        // Ignore acknowledgement port errors.
+      }
+      return;
+    }
+    if (data.type !== SW_NOTIFICATION_CLICK_MESSAGE) return;
     try {
       event.ports?.[0]?.postMessage({ ack: true });
     } catch {
