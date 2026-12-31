@@ -15,6 +15,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import type { AdsAutoboostDueRule, AdsAutoboostRule, AdsAutoboostRuleView, AdsAutoboostRun } from '@ludy/kernel-contract';
 import { mintContextToken, Runtime } from '@ludy/kernel-runtime';
+import { money } from '@ludy/l10n-vn';
 import { addDays, adsCommands, adsQueries, autoboostRuleHash, todayIn } from '@ludy/mod-ads';
 import { enqueueAdsAutoboostOrgs } from '../src/ads-autoboost.ts';
 import { jobKey } from '../src/job-keys.ts';
@@ -118,6 +119,15 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
   const launchesOf = (o: Org) => rows<{ id: string; state: string; amount: string; daily_budget: string; start_on: string; end_on: string; proposal_id: string; autoboost_rule_id: string | null; stop_reason: string | null }>(
     "SELECT id, state, amount::text, daily_budget::text, start_on::text, end_on::text, proposal_id, autoboost_rule_id, stop_reason FROM ludy_ads.ad_launch WHERE org_id = $1 ORDER BY id", [o.orgId]);
   const tomorrow = () => addDays(todayIn('Asia/Ho_Chi_Minh', new Date()), 1);
+  // What the stored flights commit in the current month, the only one the state reports: less than a whole flight, or nothing, at a month's end.
+  const committedNow = (launches: Array<{ daily_budget: string; start_on: string; end_on: string }>) => {
+    const month = todayIn('Asia/Ho_Chi_Minh', new Date()).slice(0, 7);
+    return launches.reduce((total, l) => {
+      let sum = total;
+      for (let day = l.start_on; day <= l.end_on; day = addDays(day, 1)) if (day.startsWith(month)) sum = sum.plus(l.daily_budget);
+      return sum;
+    }, money('0'));
+  };
 
   beforeAll(async () => {
     const root = new pg.Client({ connectionString: ADMIN });
@@ -215,8 +225,8 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     // The state says what the rule holds: a launch of three days, the days of this month counted in this month.
     const [view] = await stateOf(o, o.owner);
     expect(view?.posts).toEqual([expect.objectContaining({ postId: post, outcome: 'launched', amount: '300000' })]);
-    expect(Number(view?.committedThisMonth)).toBeGreaterThan(0);
-    expect(Number(view?.committedThisMonth) + Number(view?.roomThisMonth)).toBe(1_000_000);
+    const held = committedNow(await launchesOf(o));
+    expect(view).toMatchObject({ committedThisMonth: held.toFixed(), roomThisMonth: money('1000000').minus(held).toFixed() });
   });
 
   it('holds the monthly cap at the cap and not one unit above: two one-day boosts fill a cap of two, the third waits for a person with its draft saved and nothing queued', async () => {
@@ -235,7 +245,8 @@ suite('the automated Boost within a monthly cap on PostgreSQL (ads W6, #6511)', 
     const [row] = await rows<{ outcome: string; launch_id: string | null }>('SELECT outcome, launch_id FROM ludy_ads.ad_autoboost_post WHERE org_id = $1 AND post_id = $2', [o.orgId, c]);
     expect(row).toEqual({ outcome: 'needs_approval', launch_id: null });
     const [view] = await stateOf(o, o.owner);
-    expect(view).toMatchObject({ committedThisMonth: '200000', roomThisMonth: '0' });
+    const held = committedNow(await launchesOf(o));
+    expect(view).toMatchObject({ committedThisMonth: held.toFixed(), roomThisMonth: money('200000').minus(held).toFixed() });
     // The waiting draft is a draft like any other: a person submits it for approval the normal way.
     const submitted = await rt.execute<{ proposalId: string }>('kernel.proposal.request', { command: 'ads.campaign.launch', input: { draftId: (await rows<{ id: string }>('SELECT id FROM ludy_ads.ad_campaign_draft WHERE org_id = $1 AND source_post_id = $2', [o.orgId, c]))[0]?.id } }, { actor: asMfa(o.owner), orgId: o.orgId });
     expect(submitted.proposalId).toBeTruthy();
