@@ -262,6 +262,15 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
       deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương với sếp Sep 2026' }),
     ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-09' });
     expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương Sep-2026' }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-09' });
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương Sep/2026' }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-09' });
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương Sep, 2026' }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-09' });
+    expect(
       deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương for sep' }),
     ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-09' });
     expect(

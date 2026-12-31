@@ -229,7 +229,7 @@ const EN_MONTH_RE_VI =
 const EXPLICIT_SEP_PREP_RE =
   /(?<![\p{L}\p{N}\p{M}_])(?:in|for|of)\s+sep(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
 const EXPLICIT_SEP_YEAR_RE =
-  /(?<![\p{L}\p{N}\p{M}_])sep\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_])/iu;
+  /(?<![\p{L}\p{N}\p{M}_])sep(?:\s*[-/,.]\s*|\s+)((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_])/iu;
 const EXPLICIT_MAY_PREP_RE =
   /(?<![\p{L}\p{N}\p{M}_])(?:in|for|of)\s+may(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
 const EXPLICIT_MAY_YEAR_RE =
