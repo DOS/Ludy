@@ -3,6 +3,8 @@
 import {
   GITHUB_REPOS_PER_PROJECT_MAX,
   GITHUB_TASK_PREFIX_PATTERN,
+  isOrgGitAccount,
+  type GitAccountView,
   type GitProvider,
   type GithubAvailableRepo,
   type GithubProviderId,
@@ -26,11 +28,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@ludy/ui/components/dialog';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { Input } from '@ludy/ui/components/input';
 import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Tabs, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldHintId } from './ui.tsx';
+import { ProjectGitAccountPicker } from './project-git-account-picker.tsx';
 import { gitProviderDisplayName } from './project-task-github-links.tsx';
 import { errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
 import { rememberGithubOAuthAttempt } from '../lib/oauth.ts';
@@ -185,6 +189,16 @@ export function ProjectGithubSettingsDialog({
   });
 
   const binding = bindingQuery.data?.binding ?? null;
+  const needsAccount = Boolean(bindingQuery.data) && (binding === null || binding.connectionStatus !== 'active');
+
+  // The org's shared accounts (#14106): a project picks one instead of pasting a token again.
+  const accountsQuery = useQuery({
+    ...orpc.projects.github.accounts.queryOptions({ input: {} }),
+    enabled: open && needsAccount,
+  });
+  // This project's own token form: open by itself only when the org has no shared account to pick.
+  const [ownFormChoice, setOwnFormChoice] = useState<boolean | null>(null);
+  const orgAccounts = (accountsQuery.data?.accounts ?? []).filter((a) => a.orgWide && a.status === 'active');
 
   useEffect(() => {
     if (!open) return;
@@ -311,6 +325,16 @@ export function ProjectGithubSettingsDialog({
     }),
   );
 
+  const loadAccountRepos = useMutation(
+    orpc.projects.github.accountRepos.mutationOptions({
+      onSuccess: (res) => {
+        const sorted = sortAvailableGithubRepos(res.repos);
+        setAvailableRepos(sorted);
+        setSelectedRepoId(sorted[0] ? repoExternalKey(sorted[0]) : '');
+      },
+    }),
+  );
+
   const saveBinding = useMutation(
     orpc.projects.github.bindingSave.mutationOptions({
       onSuccess: (res) => {
@@ -331,6 +355,35 @@ export function ProjectGithubSettingsDialog({
       onSuccess: () => invalidateAll(),
     }),
   );
+
+  const handleUseAccount = async (account: GitAccountView, repo: GithubAvailableRepo) => {
+    const normalizedPrefix = normalizeTaskKeyPrefixDraft(taskKeyPrefix);
+    if (normalizedPrefix && !GITHUB_TASK_PREFIX_PATTERN.test(normalizedPrefix)) {
+      setPrefixError(t('taskPrefixInvalid'));
+      return;
+    }
+    setPrefixError(null);
+    try {
+      await saveBinding.mutateAsync({
+        projectId: project.id,
+        channelConnectionId: account.id,
+        githubEnabled: true,
+        ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+        idempotencyKey: crypto.randomUUID(),
+      });
+      await bindRepo.mutateAsync({
+        projectId: project.id,
+        ...(account.gitProvider === 'github' ? { githubRepoId: repo.githubRepoId } : {}),
+        externalRepoId: repoExternalKey(repo),
+        repoFullName: repo.repoFullName,
+        defaultBranch: repo.defaultBranch,
+        webhookConfigured: true,
+        idempotencyKey: crypto.randomUUID(),
+      });
+    } catch {
+      // Shown from the mutation's own error; a repository that failed to bind can be picked again below.
+    }
+  };
 
   const handleStartAppOAuth = (e: FormEvent) => {
     e.preventDefault();
@@ -489,6 +542,10 @@ export function ProjectGithubSettingsDialog({
   const brokerConfigured = bindingQuery.data?.brokerConfigured ?? true;
   const appConfigured = bindingQuery.data?.appConfigured ?? false;
   const tokenProviderConnected = binding ? isTokenBasedProvider(binding.provider) : false;
+  // A shared token account is managed in Settings -> Integrations: rotating its webhook here would cut off other projects.
+  const sharedTokenAccount = binding !== null && tokenProviderConnected && isOrgGitAccount(binding.externalAccountId);
+  const ownFormOpen = ownFormChoice ?? (!accountsQuery.isPending && orgAccounts.length === 0);
+  const integrationsHref = `/${orgSlug ?? getCurrentOrg() ?? ''}/settings/integrations`;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -540,7 +597,7 @@ export function ProjectGithubSettingsDialog({
                       </Badge>
                     )}
                   </div>
-                  {tokenProviderConnected && (
+                  {tokenProviderConnected && !sharedTokenAccount && (
                     <Button
                       type="button"
                       size="sm"
@@ -562,6 +619,17 @@ export function ProjectGithubSettingsDialog({
                 </div>
                 {binding.pausedReason && (
                   <p className="text-xs font-medium text-destructive">{t('pausedWarning', { reason: binding.pausedReason })}</p>
+                )}
+                {sharedTokenAccount && (
+                  <p className="text-xs text-muted-foreground">
+                    {t('sharedAccountHint')}{' '}
+                    <a
+                      href={integrationsHref}
+                      className="inline-flex min-h-11 items-center font-medium text-primary underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-0"
+                    >
+                      {t('openIntegrations')}
+                    </a>
+                  </p>
                 )}
                 {rotateHook.error && <ErrorText>{errorMessage(rotateHook.error)}</ErrorText>}
               </div>
@@ -603,8 +671,27 @@ export function ProjectGithubSettingsDialog({
               </div>
             )}
 
+            {needsAccount && brokerConfigured && (
+              <ProjectGitAccountPicker
+                accounts={orgAccounts}
+                loading={accountsQuery.isPending}
+                loadError={accountsQuery.error}
+                integrationsHref={integrationsHref}
+                prefixSection={!binding && ownFormOpen ? null : taskKeyPrefixSection}
+                pending={saveBinding.isPending || bindRepo.isPending}
+                error={saveBinding.error}
+                onConnect={(account, repo) => void handleUseAccount(account, repo)}
+              />
+            )}
+
             {!binding && brokerConfigured && (
-              <div className="space-y-4 rounded-lg border border-border p-3">
+              <DisclosureCard
+                title={t('ownConnectionTitle')}
+                summary={t('ownConnectionHint')}
+                open={ownFormOpen}
+                onOpenChange={setOwnFormChoice}
+              >
+              <div className="space-y-4">
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-medium text-foreground">{t('connectHeading')}</h3>
@@ -852,6 +939,7 @@ export function ProjectGithubSettingsDialog({
                   </form>
                 )}
               </div>
+              </DisclosureCard>
             )}
 
             {binding && (
@@ -1046,6 +1134,20 @@ export function ProjectGithubSettingsDialog({
                       </h3>
                       <p className="text-xs text-muted-foreground">{t('reposHint', { max: GITHUB_REPOS_PER_PROJECT_MAX })}</p>
                     </div>
+                    {sharedTokenAccount && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadAccountRepos.isPending}
+                        loading={loadAccountRepos.isPending}
+                        onClick={() => loadAccountRepos.mutate({ connectionId: binding.channelConnectionId })}
+                        className="min-h-11 sm:min-h-9"
+                        data-testid="git-load-account-repos-btn"
+                      >
+                        {t('loadReposBtn')}
+                      </Button>
+                    )}
                     {binding.provider === 'github_app' && (
                       <Button
                         type="button"
@@ -1105,7 +1207,7 @@ export function ProjectGithubSettingsDialog({
                     </ul>
                   )}
 
-                  {tokenProviderConnected && pickableRepos.length === 0 && !repoLimitReached && (
+                  {tokenProviderConnected && !sharedTokenAccount && pickableRepos.length === 0 && !repoLimitReached && (
                     <div className="flex flex-col gap-2 pt-1 sm:flex-row">
                       <Input
                         id={patRefreshInputId}
@@ -1133,6 +1235,7 @@ export function ProjectGithubSettingsDialog({
                     </div>
                   )}
 
+                  {loadAccountRepos.error && <ErrorText>{errorMessage(loadAccountRepos.error)}</ErrorText>}
                   {loadRepos.error && <ErrorText>{errorMessage(loadRepos.error)}</ErrorText>}
                   {repoLimitReached && (
                     <p className="text-xs text-muted-foreground">

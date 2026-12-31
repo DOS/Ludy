@@ -31,7 +31,8 @@ export interface OAuthAttemptDetails {
 
 export interface GithubOAuthAttempt {
   slug: string;
-  projectId: string;
+  // Null when the account is connected for the whole org from Settings -> Integrations (#14106).
+  projectId: string | null;
   taskKeyPrefix: string | null;
   backfillTaskNumbers: boolean;
 }
@@ -41,6 +42,7 @@ interface Pending {
   at: number;
   origin?: OAuthAttemptOrigin;
   projectId?: string;
+  orgAccount?: boolean;
   taskKeyPrefix?: string | null;
   backfillTaskNumbers?: boolean;
 }
@@ -66,7 +68,7 @@ export function rememberGithubOAuthAttempt(state: string, details: GithubOAuthAt
       LEGACY_PREFIX + state,
       JSON.stringify({
         slug: details.slug,
-        projectId: details.projectId,
+        ...(details.projectId === null ? { orgAccount: true } : { projectId: details.projectId }),
         taskKeyPrefix: details.taskKeyPrefix,
         backfillTaskNumbers: details.backfillTaskNumbers,
         at: Date.now(),
@@ -109,9 +111,10 @@ export function takeGithubOAuthAttempt(state: string): GithubOAuthAttempt | null
     const raw = takeMigratedItem(sessionStorage, PREFIX + state, LEGACY_PREFIX + state);
     if (!raw) return null;
     const pending = JSON.parse(raw) as Partial<Pending>;
+    const projectId = typeof pending.projectId === 'string' ? pending.projectId : null;
     if (
       typeof pending.slug !== 'string' ||
-      typeof pending.projectId !== 'string' ||
+      (projectId === null && pending.orgAccount !== true) ||
       typeof pending.at !== 'number' ||
       Date.now() - pending.at > MAX_AGE_MS
     ) {
@@ -119,7 +122,7 @@ export function takeGithubOAuthAttempt(state: string): GithubOAuthAttempt | null
     }
     return {
       slug: pending.slug,
-      projectId: pending.projectId,
+      projectId,
       taskKeyPrefix: typeof pending.taskKeyPrefix === 'string' ? pending.taskKeyPrefix : null,
       backfillTaskNumbers: pending.backfillTaskNumbers === true,
     };

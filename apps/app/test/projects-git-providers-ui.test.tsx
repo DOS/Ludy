@@ -10,7 +10,9 @@ import { IntlProvider } from 'use-intl';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   parseGitItemUrl,
+  type GitAccountsListResult,
   type GitProvider,
+  type GithubAvailableRepo,
   type GithubBindingGetResult,
   type GithubIssueMatchRpcResult,
   type GithubPrSummaryRpcResult,
@@ -83,6 +85,8 @@ const testState = vi.hoisted(() => ({
     binding: null,
   } as GithubBindingGetResult,
   bindingError: null as unknown,
+  accountsData: undefined as GitAccountsListResult | undefined,
+  accountRepos: [] as GithubAvailableRepo[],
   syncLogData: {
     entries: [],
   } as GithubSyncLogQueryResult,
@@ -152,6 +156,12 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
       if (keyStr.includes('bindingGet')) {
         return { data: testState.bindingError ? undefined : testState.bindingData, isPending: false, error: testState.bindingError };
       }
+      if (keyStr.includes('accountRepos')) {
+        return { data: { repos: testState.accountRepos }, isPending: false, error: null };
+      }
+      if (keyStr.includes('"accounts"')) {
+        return { data: testState.accountsData, isPending: false, error: null };
+      }
       if (keyStr.includes('syncLog')) {
         return { data: testState.syncLogData, isPending: false, error: null };
       }
@@ -179,6 +189,8 @@ const {
   providerBadgeMessageKey,
   webhookOnceAlertKey,
 } = await import('../src/components/project-github-settings.tsx');
+
+const { GitAccountsDialog } = await import('../src/components/git-accounts-dialog.tsx');
 
 const {
   ProjectTaskGithubLinks,
@@ -232,6 +244,8 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
       binding: null,
     };
     testState.bindingError = null;
+    testState.accountsData = undefined;
+    testState.accountRepos = [];
     testState.syncLogData = { entries: [] };
     testState.linksData = { githubEnabled: true, taskKey: 'CORE-18', links: [] };
     testState.prSummaryData = undefined;
@@ -327,6 +341,51 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
     expect(htmlBitbucket).toContain('data-testid="bitbucket-token-input"');
     expect(htmlBitbucket).toContain('data-testid="bitbucket-secret-input"');
     expect(htmlBitbucket).toContain('data-testid="bitbucket-connect-submit"');
+  });
+
+  it('offers the org accounts first, links to Integrations when there is none, and never asks for a token again (#14106)', () => {
+    const none = renderSettings('vi');
+    expect(none).toContain('data-testid="git-open-integrations-link"');
+    expect(none).toContain('href="/acme/settings/integrations"');
+    expect(none).not.toContain('data-testid="git-account-connect-btn"');
+
+    const account = {
+      id: '00000000-0000-4000-8000-0000000000a1',
+      provider: 'gitlab_pat' as const,
+      gitProvider: 'gitlab' as const,
+      displayName: '@linh.dev',
+      status: 'active',
+      orgWide: true,
+      projectCount: 1,
+      connectedAt: '2027-02-01T00:00:00Z',
+    };
+    testState.accountsData = {
+      brokerConfigured: true,
+      appConfigured: false,
+      appSlug: null,
+      accounts: [account, { ...account, id: '00000000-0000-4000-8000-0000000000a2', displayName: 'Private to one project', orgWide: false }],
+    };
+    testState.accountRepos = [
+      { provider: 'gitlab', githubRepoId: '9001', externalRepoId: '9001', repoFullName: 'acme/platform/api', defaultBranch: 'main', privateRepo: true },
+    ];
+    const picker = renderSettings('vi');
+    expect(picker).toContain('GitLab: @linh.dev');
+    expect(picker).toContain('acme/platform/api');
+    expect(picker).toContain('data-testid="git-account-connect-btn"');
+    expect(picker).not.toContain('Private to one project');
+    expect(picker).not.toContain('type="password"');
+
+    const hub = renderToStaticMarkup(
+      <QueryClientProvider client={testState.client}>
+        <IntlProvider locale="vi" timeZone="Asia/Ho_Chi_Minh" messages={catalog('vi')}>
+          <GitAccountsDialog provider="gitlab" orgSlug="acme" onClose={() => undefined} />
+        </IntlProvider>
+      </QueryClientProvider>,
+    );
+    expect(hub.split('data-testid="git-account-row"')).toHaveLength(3);
+    expect(hub).toContain('data-testid="git-account-token-input"');
+    expect(hub).not.toContain('data-testid="git-account-connect-app"');
+    expect(hub).not.toContain('data-testid="git-account-workspace-input"');
   });
 
   it('renders connected GitLab subgroup repos, Bitbucket bindings, rotate hook button, and error/broker states', () => {

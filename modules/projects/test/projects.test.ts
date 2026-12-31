@@ -815,6 +815,8 @@ describe('@ludy/mod-projects (#2591)', () => {
       'projects.expense.list',
       'projects.expense.live_finance_status',
       'projects.expense.passthrough_handoff',
+      'projects.github.account_source',
+      'projects.github.accounts',
       'projects.github.ai_issue_match_source',
       'projects.github.ai_pr_summary_source',
       'projects.github.binding.get',

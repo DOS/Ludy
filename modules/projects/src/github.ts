@@ -3,13 +3,18 @@
 import { sql } from 'kysely';
 import type { BoardTaskStatus } from '@ludy/kernel-contract';
 import {
+  GITHUB_PROVIDERS,
   GITHUB_REPOS_PER_PROJECT_MAX,
   auditValue,
+  decodeGitRepoScopes,
   formatProjectTaskKey,
   gitProviderFromConnectionProvider,
   isGithubProviderId,
+  isOrgGitAccount,
   isValidGitDetailsUrl,
   tableWrite,
+  zGitAccountSourceInput,
+  zGitAccountsListInput,
   zGithubApplyInboundEventInput,
   zGithubBindingGetInput,
   zGithubBindingSaveInput,
@@ -31,6 +36,8 @@ import {
   zGithubTaskLinkAddInput,
   zGithubTaskLinkRemoveInput,
   zGithubTaskLinksQueryInput,
+  type GitAccountSource,
+  type GitAccountsListResult,
   type GitProvider,
   type GithubApplyInboundEventInput,
   type GithubApplyInboundEventResult,
@@ -338,6 +345,85 @@ export const projectGithubBindingGet = defineQuery({
       appConfigured: githubAppInfo.configured,
       appSlug: githubAppInfo.slug,
       binding,
+    };
+  },
+});
+
+// The org's Git accounts for Settings -> Integrations and the project picker (#14106). Owners and admins only, like connecting one.
+export const projectGithubAccounts = defineQuery({
+  name: 'projects.github.accounts',
+  input: zGitAccountsListInput,
+  access: ADMINS,
+  handler: async (ctx): Promise<GitAccountsListResult> => {
+    userOf(ctx.actor);
+    const rows = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'display_name', 'status', 'connected_at'])
+      .where('org_id', '=', ctx.orgId)
+      .where('provider', 'in', [...GITHUB_PROVIDERS])
+      .where('status', '<>', 'revoked')
+      .orderBy('connected_at', 'asc')
+      .orderBy('id', 'asc')
+      .limit(200)
+      .execute();
+    // Counted under the caller's row-level security: a private project the caller cannot open is not counted.
+    const counts =
+      rows.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_projects.github_project_binding')
+            .select((eb) => ['channel_connection_id', eb.fn.countAll<string>().as('n')])
+            .where('org_id', '=', ctx.orgId)
+            .where('channel_connection_id', 'in', rows.map((r) => r.id))
+            .groupBy('channel_connection_id')
+            .execute();
+    const countOf = new Map(counts.map((c) => [c.channel_connection_id, Number(c.n)]));
+    return {
+      brokerConfigured: githubBrokerAvailable,
+      appConfigured: githubAppInfo.configured,
+      appSlug: githubAppInfo.slug,
+      accounts: rows.flatMap((row) =>
+        isGithubProviderId(row.provider)
+          ? [
+              {
+                id: row.id,
+                provider: row.provider,
+                gitProvider: gitProviderFromConnectionProvider(row.provider),
+                displayName: row.display_name,
+                status: row.status,
+                orgWide: isOrgGitAccount(row.external_account_id),
+                projectCount: countOf.get(row.id) ?? 0,
+                connectedAt: new Date(row.connected_at).toISOString(),
+              },
+            ]
+          : [],
+      ),
+    };
+  },
+});
+
+// One active organization account, for the API's own use (listing its repositories, rotating its webhook address).
+export const projectGithubAccountSource = defineQuery({
+  name: 'projects.github.account_source',
+  input: zGitAccountSourceInput,
+  access: ADMINS,
+  handler: async (ctx, input): Promise<GitAccountSource> => {
+    userOf(ctx.actor);
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.channel_connection')
+      .select(['id', 'provider', 'external_account_id', 'scopes'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.connectionId)
+      .where('status', '=', 'active')
+      .executeTakeFirst();
+    if (!row || !isGithubProviderId(row.provider) || !isOrgGitAccount(row.external_account_id)) {
+      throw new DomainError('GITHUB_CONNECTION_NOT_FOUND', 404, 'Không tìm thấy tài khoản Git đang hoạt động của tổ chức');
+    }
+    return {
+      connectionId: row.id,
+      provider: row.provider,
+      externalAccountId: row.external_account_id,
+      repos: row.provider === 'github_app' ? [] : decodeGitRepoScopes(gitProviderFromConnectionProvider(row.provider), row.scopes),
     };
   },
 });
@@ -2445,6 +2531,8 @@ export const projectGithubCommands = [
 ];
 
 export const projectGithubQueries = [
+  projectGithubAccounts,
+  projectGithubAccountSource,
   projectGithubBindingGet,
   projectGithubHookStatus,
   projectGithubLinkPrepare,

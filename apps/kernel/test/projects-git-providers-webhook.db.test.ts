@@ -1084,4 +1084,85 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
       ]),
     ).resolves.toBeDefined();
   });
+
+  it('shares one org GitLab account across projects without pasting its token again, for admins of that org only (#14106)', async () => {
+    const newProject = async (name: string): Promise<string> => {
+      const res = await rpc(app, 'projects/create', ownerA, { name, idempotencyKey: randomUUID() }, orgASlug);
+      expect(res.status).toBe(200);
+      return (res.body as { projectId: string }).projectId;
+    };
+    const connect = {
+      provider: 'gitlab',
+      accessToken: 'test-gitlab-token-0123456789',
+      webhookSecret: GITLAB_SECRET,
+    };
+    const denied = await rpc(app, 'projects/github/accountConnect', memberA, { ...connect, idempotencyKey: randomUUID() }, orgASlug);
+    expect(denied.status).toBe(403);
+    expect((await rpc(app, 'projects/github/accounts', memberA, {}, orgASlug)).status).toBe(403);
+
+    const connected = await rpc(app, 'projects/github/accountConnect', ownerA, { ...connect, idempotencyKey: randomUUID() }, orgASlug);
+    expect(connected.status).toBe(200);
+    const { connectionId, webhookUrl, repoCount } = connected.body as { connectionId: string; webhookUrl: string | null; repoCount: number };
+    expect(webhookUrl).toContain('/api/projects/gitlab/webhook/');
+    expect(repoCount).toBe(1);
+
+    // Connecting again keeps the same account and its working webhook address.
+    const again = await rpc(app, 'projects/github/accountConnect', ownerA, { ...connect, idempotencyKey: randomUUID() }, orgASlug);
+    expect(again.body).toMatchObject({ connectionId, webhookUrl: null });
+
+    const repos = await rpc(app, 'projects/github/accountRepos', ownerA, { connectionId }, orgASlug);
+    expect(repos.status).toBe(200);
+    expect(repos.body).toEqual({
+      repos: [
+        { provider: 'gitlab', githubRepoId: '9001', externalRepoId: '9001', repoFullName: 'acme/platform/api', defaultBranch: 'main', privateRepo: true },
+      ],
+    });
+    expect((await rpc(app, 'projects/github/accountRepos', memberA, { connectionId }, orgASlug)).status).toBe(403);
+    expect((await rpc(app, 'projects/github/accountRepos', ownerB, { connectionId }, orgBSlug)).status).toBe(404);
+    expect((await rpc(app, 'projects/github/accountRotateHook', ownerB, { connectionId }, orgBSlug)).status).toBe(404);
+    expect((await rpc(app, 'projects/github/accounts', ownerB, {}, orgBSlug)).body).toMatchObject({ accounts: [] });
+
+    const first = await newProject('Shared Git One');
+    const second = await newProject('Shared Git Two');
+    for (const projectId of [first, second]) {
+      const saved = await rpc(
+        app,
+        'projects/github/bindingSave',
+        ownerA,
+        { projectId, channelConnectionId: connectionId, githubEnabled: true, idempotencyKey: randomUUID() },
+        orgASlug,
+      );
+      expect(saved.status).toBe(200);
+      const bound = await rpc(
+        app,
+        'projects/github/repoBind',
+        ownerA,
+        { projectId, externalRepoId: '9001', repoFullName: 'acme/platform/api', defaultBranch: 'main', idempotencyKey: randomUUID() },
+        orgASlug,
+      );
+      expect(bound.status).toBe(200);
+    }
+
+    const sharedAccount = async () => {
+      const res = await rpc(app, 'projects/github/accounts', ownerA, {}, orgASlug);
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain(connect.accessToken);
+      return (res.body as { accounts: Array<{ id: string }> }).accounts.find((a) => a.id === connectionId);
+    };
+    expect(await sharedAccount()).toMatchObject({ orgWide: true, status: 'active', projectCount: 2, gitProvider: 'gitlab' });
+
+    // One project moving to its own token never closes the account the other project still uses.
+    const own = await rpc(app, 'projects/github/connectGitlab', ownerA, { ...connect, provider: undefined, projectId: first, idempotencyKey: randomUUID() }, orgASlug);
+    expect(own.status).toBe(200);
+    expect(await sharedAccount()).toMatchObject({ status: 'active', projectCount: 1 });
+
+    const rotated = await rpc(app, 'projects/github/accountRotateHook', ownerA, { connectionId }, orgASlug);
+    expect(rotated.status).toBe(200);
+    expect((rotated.body as { webhookUrl: string }).webhookUrl).toContain('/api/projects/gitlab/webhook/');
+
+    const closed = await rpc(app, 'channels/disconnect', ownerA, { connectionId, idempotencyKey: randomUUID() }, orgASlug);
+    expect(closed.status).toBe(200);
+    expect(await sharedAccount()).toBeUndefined();
+    expect((await rpc(app, 'projects/github/accountRepos', ownerA, { connectionId }, orgASlug)).status).toBe(404);
+  });
 });

@@ -32,13 +32,13 @@ type GithubPendingCallback = GithubOAuthAttempt & { installationId?: string };
 type Callback =
   | { kind: 'finish'; slug: string; state: string; code: string; origin?: OAuthAttemptOrigin; github?: GithubPendingCallback }
   | { kind: 'recover'; state: string; code: string }
-  | { kind: 'cancelled'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string }
-  | { kind: 'oauth_error'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string; callbackError: OAuthCallbackError }
+  | { kind: 'cancelled'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string; orgAccount?: boolean }
+  | { kind: 'oauth_error'; slug: string | null; origin?: OAuthAttemptOrigin; projectId?: string; orgAccount?: boolean; callbackError: OAuthCallbackError }
   | { kind: 'lost' };
 type FinishCallback = Extract<Callback, { kind: 'finish' }>;
 type RecoverCallback = Extract<Callback, { kind: 'recover' }>;
 
-type FinishResult = { kind: 'github'; displayName: string; projectId: string } | { kind: 'outcome'; outcome: OAuthOutcome };
+type FinishResult = { kind: 'github'; displayName: string; projectId: string | null } | { kind: 'outcome'; outcome: OAuthOutcome };
 
 // Read once per page load: the address bar is cleaned right after, so a reload never replays the code.
 export function readCallback(provider: string): Callback {
@@ -54,13 +54,13 @@ export function readCallback(provider: string): Callback {
   if (provider === 'github_app') {
     const github = state ? takeGithubOAuthAttempt(state) : null;
     if (params.get('setup_action') === 'request') {
-      return { kind: 'cancelled', slug: github?.slug ?? null, ...(github ? { projectId: github.projectId } : {}) };
+      return { kind: 'cancelled', slug: github?.slug ?? null, ...(github?.projectId ? { projectId: github.projectId } : {}), ...(github && github.projectId === null ? { orgAccount: true } : {}) };
     }
     if (callbackError) {
       if (isOAuthUserCancellation(params, callbackError)) {
-        return { kind: 'cancelled', slug: github?.slug ?? null, ...(github ? { projectId: github.projectId } : {}) };
+        return { kind: 'cancelled', slug: github?.slug ?? null, ...(github?.projectId ? { projectId: github.projectId } : {}), ...(github && github.projectId === null ? { orgAccount: true } : {}) };
       }
-      return { kind: 'oauth_error', slug: github?.slug ?? null, ...(github ? { projectId: github.projectId } : {}), callbackError };
+      return { kind: 'oauth_error', slug: github?.slug ?? null, ...(github?.projectId ? { projectId: github.projectId } : {}), ...(github && github.projectId === null ? { orgAccount: true } : {}), callbackError };
     }
     if (!github || !code) return { kind: 'lost' };
     const rawInstallationId = params.get('installation_id')?.trim();
@@ -128,7 +128,16 @@ export function OAuthCallbackPage() {
   const finish = useMutation({
     mutationFn: async (c: FinishCallback): Promise<FinishResult> => {
       setCurrentOrg(c.slug);
-      if (isGithub && c.github) {
+      if (isGithub && c.github && c.github.projectId === null) {
+        const res = await client.projects.github.accountConnectApp({
+          state: c.state,
+          code: c.code,
+          ...(c.github.installationId ? { installationId: c.github.installationId } : {}),
+          idempotencyKey: crypto.randomUUID(),
+        });
+        return { kind: 'github', displayName: res.displayName, projectId: null };
+      }
+      if (isGithub && c.github?.projectId) {
         const res = await client.projects.github.connectApp({
           projectId: c.github.projectId,
           state: c.state,
@@ -153,6 +162,11 @@ export function OAuthCallbackPage() {
     onSuccess: (result, c) => {
       if (result.kind === 'github') {
         void queryClient.invalidateQueries();
+        if (result.projectId === null) {
+          toast(tg('oauthAccountConnected', { name: result.displayName }));
+          void navigate({ to: '/$slug/settings/integrations', params: { slug: c.slug }, replace: true });
+          return;
+        }
         toast(tg('oauthConnected', { name: result.displayName }));
         void navigate({ to: '/$slug/projects/$id', params: { slug: c.slug, id: result.projectId }, replace: true });
         return;
@@ -209,6 +223,10 @@ export function OAuthCallbackPage() {
       : callback?.kind === 'cancelled' || callback?.kind === 'oauth_error'
         ? callback.projectId
         : undefined;
+  const orgAccount =
+    callback?.kind === 'finish'
+      ? callback.github?.projectId === null
+      : (callback?.kind === 'cancelled' || callback?.kind === 'oauth_error') && callback.orgAccount === true;
   // What stays on this page: an attempt this browser does not know, a cancelled or failed callback without its org, and GitHub's refusals.
   const lost = callback?.kind === 'lost';
   const cancelled = callback?.kind === 'cancelled' && (isGithub || callback.slug === null);
@@ -220,6 +238,10 @@ export function OAuthCallbackPage() {
     isGithub && slug && projectId ? (
       <Link to="/$slug/projects/$id" params={{ slug, id: projectId }} className={backLinkClass}>
         {tg('backToProject')}
+      </Link>
+    ) : isGithub && slug && orgAccount ? (
+      <Link to="/$slug/settings/integrations" params={{ slug }} className={backLinkClass}>
+        {tg('backToIntegrations')}
       </Link>
     ) : isGithub && slug ? (
       <Link to="/$slug/projects" params={{ slug }} className={backLinkClass}>

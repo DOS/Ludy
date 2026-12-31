@@ -633,6 +633,128 @@ export const zGithubListAvailableReposRpcResult = z.object({
   repos: z.array(zGithubAvailableRepo),
 });
 
+// Organization-level Git accounts (#14106): one GitHub App installation, or one GitHub, GitLab or Bitbucket token, connected in
+// Settings -> Integrations and shared by every project of the org.
+// A connection made from a project's own form carries `<account>:<projectId>` as its external account id and belongs to that
+// project alone; an organization account carries the bare account, workspace or installation id, which never holds a colon.
+export const isOrgGitAccount = (externalAccountId: string | null): boolean =>
+  externalAccountId !== null && externalAccountId.length > 0 && !externalAccountId.includes(':');
+
+export const isProjectOwnedGitAccount = (externalAccountId: string | null, projectId: string): boolean =>
+  externalAccountId !== null && externalAccountId.toLowerCase().endsWith(`:${projectId.toLowerCase()}`);
+
+export const zGitAccountsListInput = z.strictObject({});
+
+export const zGitAccountView = z.object({
+  id: zId,
+  provider: z.enum(GITHUB_PROVIDERS),
+  gitProvider: zGitProvider,
+  displayName: z.string(),
+  status: z.string(),
+  // False for a connection made from one project's own form: listed so it can be seen and closed, never offered to other projects.
+  orgWide: z.boolean(),
+  projectCount: z.number().int().nonnegative(),
+  connectedAt: z.string(),
+});
+export type GitAccountView = z.infer<typeof zGitAccountView>;
+
+export const zGitAccountsListResult = z.object({
+  brokerConfigured: z.boolean(),
+  appConfigured: z.boolean(),
+  appSlug: z.string().nullable(),
+  accounts: z.array(zGitAccountView),
+});
+export type GitAccountsListResult = z.infer<typeof zGitAccountsListResult>;
+
+export const zGitAccountSourceInput = z.strictObject({ connectionId: zId });
+
+// Server-side only: what the API needs to list an account's repositories. Never holds a token.
+export interface GitAccountSource {
+  readonly connectionId: string;
+  readonly provider: GithubProviderId;
+  readonly externalAccountId: string;
+  readonly repos: readonly GithubAvailableRepo[];
+}
+
+export const zGitAccountConnectRpcInput = z
+  .strictObject({
+    provider: zGitProvider,
+    accessToken: z.string().trim().min(10).max(500),
+    webhookSecret: z.string().trim().min(8).max(500),
+    workspace: z.string().trim().regex(/^[A-Za-z0-9_.-]{1,100}$/).optional(),
+    displayName: z.string().trim().min(1).max(200).optional(),
+    idempotencyKey: zId,
+  })
+  .refine((v) => (v.provider === 'bitbucket') === (v.workspace !== undefined), {
+    path: ['workspace'],
+    message: 'workspace is required for bitbucket and only allowed there',
+  });
+export type GitAccountConnectRpcInput = z.infer<typeof zGitAccountConnectRpcInput>;
+
+export const zGitAccountConnectRpcResult = z.object({
+  connectionId: zId,
+  // Shown once. Null when the account was already connected and its webhook address keeps working.
+  webhookUrl: z.string().nullable(),
+  repoCount: z.number().int().nonnegative(),
+});
+export type GitAccountConnectRpcResult = z.infer<typeof zGitAccountConnectRpcResult>;
+
+export const zGitAccountRotateHookRpcInput = z.strictObject({ connectionId: zId });
+export const zGitAccountRotateHookRpcResult = z.object({ webhookUrl: z.string() });
+
+export const zGitAccountAppOAuthStartRpcInput = z.strictObject({});
+
+export const zGitAccountConnectAppRpcInput = z.strictObject({
+  state: z.string().trim().min(16).max(200),
+  code: z.string().trim().min(1).max(512),
+  installationId: z.string().regex(/^[1-9][0-9]{0,19}$/).optional(),
+  idempotencyKey: zId,
+});
+export const zGitAccountConnectAppRpcResult = z.object({
+  connectionId: zId,
+  displayName: z.string(),
+});
+
+export const zGitAccountReposRpcInput = z.strictObject({ connectionId: zId });
+
+// The repositories a token reaches are its real scope, so they are kept as the connection's `scopes`: one compact JSON tuple
+// [id, full name, default branch, private] each, names only. The API can seal a token but never open one (ADR-0025), and this
+// is what lets a project pick a repository later without the token being pasted again.
+const GIT_REPO_SCOPE_MAX_LENGTH = 200;
+const GIT_REPO_SCOPES_MAX = 100;
+
+export function encodeGitRepoScopes(
+  repos: ReadonlyArray<Pick<GithubAvailableRepo, 'repoFullName' | 'defaultBranch' | 'privateRepo'> & { readonly id: string }>,
+): string[] {
+  return repos
+    .map((r) => JSON.stringify([r.id, r.repoFullName, r.defaultBranch, r.privateRepo ? 1 : 0]))
+    .filter((scope) => scope.length <= GIT_REPO_SCOPE_MAX_LENGTH)
+    .slice(0, GIT_REPO_SCOPES_MAX);
+}
+
+export function decodeGitRepoScopes(provider: GitProvider, scopes: readonly string[]): GithubAvailableRepo[] {
+  const repos: GithubAvailableRepo[] = [];
+  for (const scope of scopes) {
+    let tuple: unknown;
+    try {
+      tuple = JSON.parse(scope);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(tuple)) continue;
+    const parsed = zGithubAvailableRepo.safeParse({
+      provider,
+      githubRepoId: tuple[0],
+      externalRepoId: tuple[0],
+      repoFullName: tuple[1],
+      defaultBranch: tuple[2],
+      privateRepo: tuple[3] === 1,
+    });
+    if (parsed.success) repos.push(parsed.data);
+  }
+  return repos;
+}
+
 export const zGithubTaskLinkAddRpcInput = z.strictObject({
   projectId: zId,
   taskId: zId,

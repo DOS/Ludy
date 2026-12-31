@@ -4426,14 +4426,14 @@ export function ProjectDetailView({
                   <NavIcon name="settings" />
                   <span>{t('detail.settingsTeam')}</span>
                 </DropdownMenuItem>
-                {githubEnabled && canConfigureGithub && (
+                {canConfigureGithub && (
                   <DropdownMenuItem
                     onClick={() => setGithubOpen(true)}
                     data-testid="project-github-menu-item"
                     className="max-md:min-h-11"
                   >
                     <ProjectIcon name="link" />
-                    <span>{t('github.detailActivePill')}</span>
+                    <span>{t('github.settingsTitle')}</span>
                   </DropdownMenuItem>
                 )}
                 <DropdownMenuSeparator />

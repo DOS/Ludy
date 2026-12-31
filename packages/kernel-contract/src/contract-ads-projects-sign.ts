@@ -1123,6 +1123,16 @@ import {
   zGithubTaskLinkRemoveInput,
   zGithubTaskLinksQueryInput,
   zGithubTaskLinksQueryResult,
+  zGitAccountAppOAuthStartRpcInput,
+  zGitAccountConnectAppRpcInput,
+  zGitAccountConnectAppRpcResult,
+  zGitAccountConnectRpcInput,
+  zGitAccountConnectRpcResult,
+  zGitAccountReposRpcInput,
+  zGitAccountRotateHookRpcInput,
+  zGitAccountRotateHookRpcResult,
+  zGitAccountsListInput,
+  zGitAccountsListResult,
 } from './projects-github.ts';
 import {
   ADS_AUTOPILOT_POLICY_STATUSES,
@@ -2391,6 +2401,12 @@ export const projectsContract = {
     connectApp: oc.input(zGithubConnectAppRpcInput).output(zGithubConnectAppRpcResult),
     rotatePatHook: oc.input(zGithubRotatePatHookRpcInput).output(zGithubRotatePatHookRpcResult),
     listAvailableRepos: oc.input(zGithubListAvailableReposRpcInput).output(zGithubListAvailableReposRpcResult),
+    accounts: oc.input(zGitAccountsListInput).output(zGitAccountsListResult),
+    accountConnect: oc.input(zGitAccountConnectRpcInput).output(zGitAccountConnectRpcResult),
+    accountRotateHook: oc.input(zGitAccountRotateHookRpcInput).output(zGitAccountRotateHookRpcResult),
+    accountAppOAuthStart: oc.input(zGitAccountAppOAuthStartRpcInput).output(zGithubAppOAuthStartRpcResult),
+    accountConnectApp: oc.input(zGitAccountConnectAppRpcInput).output(zGitAccountConnectAppRpcResult),
+    accountRepos: oc.input(zGitAccountReposRpcInput).output(zGithubListAvailableReposRpcResult),
     repoBind: oc
       .input(zGithubRepoBindInput.extend({ idempotencyKey: zId }))
       .output(z.strictObject({ binding: zGithubProjectBindingView })),
