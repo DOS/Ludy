@@ -43,6 +43,7 @@ export function selectIdleWarmEnvelopeIds(
   const seen = new Set<string>();
 
   for (const item of items) {
+    if (!item) continue;
     const id = normalizeSignEnvelopeId(item.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);

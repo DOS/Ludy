@@ -3753,7 +3753,12 @@ export function SignEnvelopesPage() {
   });
   const gmName = COWORKER_ROSTER.gm;
   const visibleEnvelopes = useMemo<readonly SignEnvelopeSummary[]>(
-    () => (isRenewalsTab ? (renewalsQuery.data?.items ?? []).map((entry) => entry.envelope) : displayedEnvelopes),
+    () =>
+      isRenewalsTab
+        ? (renewalsQuery.data?.items ?? [])
+            .map((entry) => entry.envelope)
+            .filter((env): env is SignEnvelopeSummary => Boolean(env))
+        : displayedEnvelopes,
     [isRenewalsTab, renewalsQuery.data?.items, displayedEnvelopes],
   );
   const activeQueryClient = useQueryClient();

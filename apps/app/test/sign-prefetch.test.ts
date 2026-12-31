@@ -545,8 +545,8 @@ describe('prefetchSignEnvelope (#14137)', () => {
     const unsubscribe = observer.subscribe(() => undefined);
     await vi.waitFor(() => {
       expect(queryFn).toHaveBeenCalledTimes(2);
+      expect(qc.getQueryData(key)).toEqual({ envelope: { id: UUID_A, status: 'voided' } });
     });
-    expect(qc.getQueryData(key)).toEqual({ envelope: { id: UUID_A, status: 'voided' } });
     unsubscribe();
   });
 
