@@ -172,7 +172,7 @@ const PAST_PURCHASE_FOLDED_RE =
 // "ngày" (date), completed orders ("đã đặt mua thêm", "đặt hàng luôn rồi", "vừa đặt"), "đặt lịch" / "đặt lại lịch",
 // "đặt câu hỏi" / "đặt bàn" / "đặt vấn đề", "đặt lại mật khẩu", and "đăng ký bảo hành".
 const ACTIVE_SALES_ACCENTED_RE =
-  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt(?!\s+(?:(?:lịch|lich|bàn|ban|câu\s+hỏi|cau\s+hoi|vấn\s+đề|van\s+de)|(?:lại|lai)\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}]))|đăng\s+ký(?!\s+(?:bảo\s+hành|bao\s+hanh)(?=$|[^\p{L}]))|book|demo|trial|dùng\s+thử)|(?:muốn|muon|cần|can|nhờ|nho)\s+(?:tư\s+vấn|tu\s+van)(?!\s+(?:cách|cach|bảo\s+hành|bao\s+hanh|đổi\s+trả|doi\s+tra|hướng\s+dẫn|huong\s+dan)(?=$|[^\p{L}]))|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi)\s+(?:mua|(?:đặt|dat)(?!\s+(?:(?:lịch|lich|bàn|ban|câu\s+hỏi|cau\s+hoi|vấn\s+đề|van\s+de)|(?:lại|lai)\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}])))|(?:giờ|gio|bây\s+giờ|bay\s+gio|hiện\s+tại|hien\s+tai|lần\s+này|lan\s+nay)\s+(?:\p{L}+\s+){0,2}(?:mua|đặt|dat|lấy|lay)\s+\d+(?!\d)|(?:hướng\s+dẫn|huong\s+dan|cách|cach)\s+(?:\p{L}+\s+){0,2}(?:mua|đặt\s+hàng|dat\s+hang)|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)\s+mua(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:chốt|chot)\s+(?:đơn|don)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+(?:đặt\s+|dat\s+)?)(?:mua|đặt(?:\s+hàng)?|dat(?:\s+hang)?)\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:thêm|them|nữa|nua)(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)(?:\s+(?:hàng|hang))?\s+(?:ngay(?!\s+(?:hôm\s+qua|hom\s+qua|\d))|luôn|luon)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+(?:đặt\s+|dat\s+)?)mua\s+(?:lại|lai|ngay(?!\s+(?:hôm\s+qua|hom\s+qua|\d))|luôn|luon)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)đặt\s+lại(?!\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau)(?=$|[^\p{L}]))(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}])))(?=$|[^\p{L}])/iu;
+  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt(?!\s+(?:(?:lịch|lich|bàn|ban|câu\s+hỏi|cau\s+hoi|vấn\s+đề|van\s+de)|(?:lại|lai)\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}]))|đăng\s+ký(?!\s+(?:bảo\s+hành|bao\s+hanh)(?=$|[^\p{L}]))|book|demo|trial|dùng\s+thử)|(?:muốn|muon|cần|can|nhờ|nho)\s+(?:tư\s+vấn|tu\s+van)(?!\s+(?:cách|cach|bảo\s+hành|bao\s+hanh|đổi\s+trả|doi\s+tra|hướng\s+dẫn|huong\s+dan)(?=$|[^\p{L}]))|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi)\s+(?:mua|(?:đặt|dat)(?!\s+(?:(?:lịch|lich|bàn|ban|câu\s+hỏi|cau\s+hoi|vấn\s+đề|van\s+de)|(?:lại|lai)\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}])))|(?:giờ|gio|bây\s+giờ|bay\s+gio|hôm\s+nay|hom\s+nay|nay|hiện\s+tại|hien\s+tai|lần\s+này|lan\s+nay)\s+(?:\p{L}+\s+){0,2}(?:mua|đặt|dat|lấy|lay)\s+\d+(?!\d)|(?:hướng\s+dẫn|huong\s+dan|cách|cach)\s+(?:\p{L}+\s+){0,2}(?:mua|đặt\s+hàng|dat\s+hang)|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)\s+mua(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:chốt|chot)\s+(?:đơn|don)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+(?:đặt\s+|dat\s+)?)(?:mua|đặt(?:\s+hàng)?|dat(?:\s+hang)?)\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:thêm|them|nữa|nua)(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)(?:\s+(?:hàng|hang))?\s+(?:ngay(?!\s+(?:hôm\s+qua|hom\s+qua|\d))|luôn|luon)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+(?:đặt\s+|dat\s+)?)mua\s+(?:lại|lai|ngay(?!\s+(?:hôm\s+qua|hom\s+qua|\d))|luôn|luon)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)đặt\s+lại(?!\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau)(?=$|[^\p{L}]))(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}])))(?=$|[^\p{L}])/iu;
 const ACTIVE_SALES_FOLDED_RE =
   /\b((?:muon|can|dinh|tinh|sap|xin) (?:dat(?! (?:lich|ban|cau hoi|van de|lai (?:lich|mat khau))\b)|dang ky(?! bao hanh\b)|book|demo|trial|dung thu)|dat (?:them|nua|lai(?! (?:lich|mat khau)\b))(?! (?:[a-z0-9]+ ){0,2}(?:roi|xong)\b)|hop tac|so luong lon|nhap hang|(?:want|would like|i'd like|id like|looking|need|ready) to (?:buy|order|purchase|book|subscribe|register(?! (?:my |for |a |the )?warranty\b)|sign up|try|schedule a demo)|(?:how to|how do i|how can i|help me|let me) (?:buy|order|purchase|subscribe|book|sign up)|(?:place|make|submit|take) (?:an|my|our|the|a new) (?:order|purchase)|(?:buy|order|purchase) (?:\d+ )?(?:more|another|again)|reorder)\b/i;
 // Direct quantity buy ("Mua 2 tài khoản, kích hoạt giúp mình") or order ("đặt hàng 5 bộ") overrides usage/status veto when not part of a past purchase.
@@ -188,6 +188,9 @@ const EN_ORDER_COMPLETED_FOLDED_RE =
   /\b(?:just (?:bought|purchased|ordered|paid)|already (?:bought|purchased|ordered|paid)|placed (?:my |the |an )?order)\b/i;
 const HISTORICAL_TIME_REF_FOLDED_RE =
   /\b(lan truoc|thang truoc|tuan truoc|last (?:month|week|time|year)|previously)\b/i;
+const REPEAT_INTENT_FOLDED_RE = /\b(them|nua|lai|more|another|again|reorder)\b/i;
+const AFTER_PAST_CONSULT_RE =
+  /(?:tháng\s+trước|thang\s+truoc|tuần\s+trước|tuan\s+truoc|năm\s+ngoái|nam\s+ngoai|lần\s+trước|lan\s+truoc|hôm\s+qua|hom\s+qua)\s+(?:tư\s+vấn|tu\s+van)(?!\s+(?:cách|cach|bảo\s+hành|bao\s+hanh|đổi\s+trả|doi\s+tra))/iu;
 const OTHER_VENDOR_FOLDED_RE =
   /\b(ben khac|cho khac|other vendor|another vendor|competitor|nha cung cap khac)\b/i;
 const AFTER_SALES_STATUS_FOLDED_RE =
@@ -202,12 +205,16 @@ const COMPLAINT_FOLDED_RE =
 // Usage/account help suppresses sales_lead unless explicit active/repeat buying intent is present.
 const USAGE_ACCOUNT_SUPPORT_FOLDED_RE =
   /\b(cach (?:su )?dung|cach lap dat|cach cai dat|cach bao quan|huong dan su dung|kich hoat|dang nhap|mat khau|activate|set ?up (?:my |the |this |our )?(?:account|device|app|password|login))\b/i;
-// Explicit invoice/receipt requests veto generic lead-form submissions without blocking software/hardware product leads
-// or pre-sale capability questions ("có xuất hóa đơn VAT không?").
+// Explicit invoice/receipt requests veto generic lead-form submissions without blocking software/hardware product leads,
+// Vietnamese "vật" ("vật tư", "vật liệu", "vật phẩm"), or pre-sale capability questions ("có xuất hóa đơn VAT không?").
 const INVOICE_REQUEST_FOLDED_RE =
-  /\b((?:xuat|gui|lay|xin|cap|in|can)(?: lai)? (?:giup |ho |cho )?(?:minh |em |toi |anh |chi )?(?:lai )?(?:hoa don|vat)|hoa don (?:mua|dat) hang|(?:send|issue|provide|get|give|need) (?:me |us )?(?:an |the |a )?(?:vat )?(?:invoice|receipt))\b/i;
+  /\b((?:xuat|gui|lay|xin|cap|in|can)(?: lai)? (?:giup |ho |cho )?(?:minh |em |toi |anh |chi )?(?:lai )?hoa don|hoa don (?:mua|dat) hang|(?:send|issue|provide|get|give|need) (?:me |us )?(?:an |the |a )?(?:vat )?(?:invoice|receipt))\b/i;
+const VAT_REQUEST_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:xuất|xuat|gửi|gui|lấy|lay|xin|cấp|cap|in|cần|can)(?:\s+(?:lại|lai))?(?:\s+(?:giúp|giup|hộ|ho|cho))?(?:\s+(?:mình|minh|em|tôi|toi|anh|chị|chi))?(?:\s+(?:lại|lai))?\s+vat(?=$|[^\p{L}])(?!\s+(?:tu|lieu|pham|dung|tư|liệu|phẩm|dụng)\b)/iu;
 const INVOICE_PRODUCT_FOLDED_RE = /\b(phan mem|may in|may pos|giai phap|he thong)\b/i;
-const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat (?:hoa don|vat)\b/i;
+const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat hoa don\b/i;
+const VAT_CAPABILITY_QUESTION_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:có|co)\s+(?:xuất|xuat)\s+vat(?=$|[^\p{L}])/iu;
 // General support, logistics, warranty, payment, and invoice words coexist with a sales match when there is no past-purchase signal.
 const GENERAL_SUPPORT_FOLDED_RE =
   /\b(doi tra|bao hanh|huong dan|ho tro|giao hang|van chuyen|thanh toan|hoa don|invoice|receipt|return|warranty|shipping|delivery|payment|support|help|how to|how do i|how can i|policy)\b/i;
@@ -238,6 +245,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   const hasSales = SALES_LEAD_ACCENTED_RE.test(normalized) || SALES_LEAD_FOLDED_RE.test(folded);
   let hasPastPurchase = false;
   let hasActiveSales = false;
+  let hasRepeatIntent = false;
   let lastPastPurchaseIdx = -1;
   let hasNewOrderAfterPastPurchase = false;
   let hasQualifyingSalesBeforePast = false;
@@ -267,34 +275,39 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
         !HISTORICAL_TIME_REF_FOLDED_RE.test(fc) &&
         (ORDER_COMPLETED_ACCENTED_RE.test(nc) || EN_ORDER_COMPLETED_FOLDED_RE.test(fc));
       const cActive = ACTIVE_SALES_ACCENTED_RE.test(nc) || ACTIVE_SALES_FOLDED_RE.test(fc);
+      const cRepeat = REPEAT_INTENT_FOLDED_RE.test(fc);
+      const cAfterPastConsult = cPast && AFTER_PAST_CONSULT_RE.test(nc);
       const cSales = SALES_LEAD_ACCENTED_RE.test(nc) || SALES_LEAD_FOLDED_RE.test(fc);
       const cUsage = USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fc);
       const cAfterSalesStatus = AFTER_SALES_STATUS_FOLDED_RE.test(fc);
       const cInvoiceReq =
-        INVOICE_REQUEST_FOLDED_RE.test(fc) &&
+        (INVOICE_REQUEST_FOLDED_RE.test(fc) || VAT_REQUEST_ACCENTED_RE.test(nc)) &&
         !INVOICE_PRODUCT_FOLDED_RE.test(fc) &&
         !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fc) &&
+        !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nc) &&
         !QTY_NEED_RE.test(nc);
       const cNewQty = DIRECT_QTY_BUY_RE.test(nc) || EN_IMPERATIVE_QTY_ORDER_RE.test(fc);
       const cPresentItem = PRESENT_ITEM_ORDER_RE.test(nc);
       if (cPast) {
         hasPastPurchase = true;
         lastPastPurchaseIdx = clauseIdx;
-        if (cCompleted && !msgHasActive) {
-          // Only a later message's completed-order clause supersedes earlier pre-purchase interest.
-          hasActiveSales = cActive;
-          hasNewOrderAfterPastPurchase = false;
-          hasQualifyingSalesBeforePast = false;
-          hasSalesLeadMessage = cActive;
-        } else if (cActive) {
+        if (cActive || cAfterPastConsult) {
           msgHasActive = true;
           hasActiveSales = true;
+          if (cRepeat) hasRepeatIntent = true;
           hasSalesLeadMessage = true;
+        } else if (cCompleted && !msgHasActive && !(hasRepeatIntent && !cRepeat)) {
+          // Only a later message's non-repeat completed-order clause supersedes earlier non-repeat interest.
+          hasActiveSales = false;
+          hasNewOrderAfterPastPurchase = false;
+          hasQualifyingSalesBeforePast = false;
+          hasSalesLeadMessage = false;
         }
       } else {
         if (cActive) {
           msgHasActive = true;
           hasActiveSales = true;
+          if (cRepeat) hasRepeatIntent = true;
         }
         if (cSales && (cActive || cNewQty || cPresentItem || (!cInvoiceReq && !cUsage))) {
           hasSalesLeadMessage = true;
@@ -315,9 +328,10 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   const hasUsageAccountSupport = USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(folded);
   const hasInvoiceRequest = foldedMessages.some(
     (fm, i) =>
-      INVOICE_REQUEST_FOLDED_RE.test(fm) &&
+      (INVOICE_REQUEST_FOLDED_RE.test(fm) || VAT_REQUEST_ACCENTED_RE.test(normalizedMessages[i]!)) &&
       !INVOICE_PRODUCT_FOLDED_RE.test(fm) &&
       !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
+      !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(normalizedMessages[i]!) &&
       !QTY_NEED_RE.test(normalizedMessages[i]!),
   );
   const hasLeadBlockingSupport = hasUsageAccountSupport || hasInvoiceRequest;
@@ -340,7 +354,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   } else if (
     isSalesLead ||
     (input.conversationKind === 'lead' &&
-      (!isPastPurchaseOnly || isOtherVendorContext) &&
+      (!isPastPurchaseOnly || isOtherVendorContext || !hasSupport) &&
       (!hasLeadBlockingSupport || hasActiveSales))
   ) {
     intent = 'sales_lead';

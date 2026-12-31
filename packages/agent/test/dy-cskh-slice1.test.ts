@@ -905,6 +905,58 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(leadFormOtherVendor.intent).toBe('sales_lead');
     expect(leadFormOtherVendor.tier).toBe('hot');
 
+    const leadFormVatMaterial = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Công ty cần vật tư xây dựng'],
+    });
+    expect(leadFormVatMaterial.intent).toBe('sales_lead');
+    expect(leadFormVatMaterial.tier).toBe('hot');
+
+    const leadFormVatPrint = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Cần in vật phẩm quảng cáo'],
+    });
+    expect(leadFormVatPrint.intent).toBe('sales_lead');
+    expect(leadFormVatPrint.tier).toBe('hot');
+
+    const leadFormBoughtOffice = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Công ty mới mua văn phòng, cần thiết kế nội thất'],
+    });
+    expect(leadFormBoughtOffice.intent).toBe('sales_lead');
+    expect(leadFormBoughtOffice.tier).toBe('hot');
+
+    const leadFormBoughtServer = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Công ty đã mua máy chủ, cần triển khai CRM'],
+    });
+    expect(leadFormBoughtServer.intent).toBe('sales_lead');
+    expect(leadFormBoughtServer.tier).toBe('hot');
+
+    const multiMessageRepeatBuy = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình muốn mua thêm 5 bộ', 'Mình đã mua 1 bộ rồi'],
+    });
+    expect(multiMessageRepeatBuy.intent).toBe('sales_lead');
+    expect(multiMessageRepeatBuy.tier).toBe('hot');
+
     const leadFormInvoicePrinter = computeDeterministicLeadTriage({
       language: 'vi',
       channelProvider: 'landing_page',
@@ -1057,6 +1109,9 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Tư vấn giúp mình mẫu mới, mình đã mua tháng trước', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình mua cái này nhớ xuất hóa đơn nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình muốn mua thêm 5 bộ, mình đã mua 1 bộ rồi', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Shop tư vấn giúp mình cần vật liệu xây dựng', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình đã mua tháng trước tư vấn giúp mình mẫu mới', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình đã mua tháng trước nay đặt 5 bộ nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá, có VAT không?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá 50 ghế, đã gồm VAT chưa?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Em mới mua nhà cần tư vấn nội thất', intent: 'sales_lead' as const },
