@@ -736,13 +736,6 @@ export async function loadWorkspaceOauthCallback(
     await ensureWorkspaceWindow(config);
     const win = getWorkspaceWindow();
     if (!win || workspaceWindowOrigin !== parsedConfig.origin) return false;
-    try {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-    } catch {
-      // Ignore focus errors if the window is closing during callback delivery.
-    }
     await win.loadURL(target.href);
     return true;
   } catch {

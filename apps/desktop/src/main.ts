@@ -133,7 +133,8 @@ app.on('open-url', (event, rawUrl) => {
   if (!rawUrl.toLowerCase().startsWith(`${DESKTOP_OAUTH_SCHEME}:`)) return;
   if (activeHandleOauthDeepLink) {
     activeHandleOauthDeepLink(rawUrl);
-  } else {
+  } else if (pendingOauthDeepLink === null && extractDesktopOauthUrlFromArgv([rawUrl]) !== null) {
+    // Only keep the first valid callback deep link so a malformed URL cannot overwrite it.
     pendingOauthDeepLink = rawUrl;
   }
 });
@@ -1928,8 +1929,9 @@ async function main(): Promise<void> {
   const handleOauthDeepLink = (rawUrl: string): void => {
     const callbackUrl = parseDesktopOauthCallbackUrl(rawUrl, config.ludyUrl);
     if (!callbackUrl) return;
-    void loadWorkspaceOauthCallback(config, callbackUrl).catch((error: unknown) => {
-      log(`oauth deep link callback failed: ${error instanceof Error ? error.message : String(error)}`);
+    void loadWorkspaceOauthCallback(config, callbackUrl).catch(() => {
+      // Log a fixed message so a future loadURL error can never print a callback URL or code.
+      log('oauth deep link callback failed');
     });
   };
 
@@ -2013,8 +2015,9 @@ async function main(): Promise<void> {
     if (queuedDeepLink) {
       const callbackUrl = parseDesktopOauthCallbackUrl(queuedDeepLink, config.ludyUrl);
       if (callbackUrl) {
-        void loadWorkspaceOauthCallback(config, callbackUrl).catch((error: unknown) => {
-          log(`oauth cold-launch callback failed: ${error instanceof Error ? error.message : String(error)}`);
+        void loadWorkspaceOauthCallback(config, callbackUrl).catch(() => {
+          // Log a fixed message so a future loadURL error can never print a callback URL or code.
+          log('oauth cold-launch callback failed');
         });
       } else {
         void ensureWorkspaceWindow(config);

@@ -501,10 +501,6 @@ interface Pending {
 
 export type OauthResult = { ok: true; accessToken: string; refreshToken: string; returnPath: string } | { ok: false; reason: HostedFailure };
 
-export function oauthRedirectUri(origin: string, desktopRedirectUri?: string | null | undefined): string {
-  return resolveOauthRedirectUri(origin, desktopRedirectUri);
-}
-
 // Starts a sign-in: keeps what the callback needs, and returns the address of the provider's authorize endpoint.
 export async function startOauthLogin(
   config: OauthSignInConfig,
