@@ -63675,6 +63675,7 @@ export const en = {
       SIGN_SCHEDULE_UNSUPPORTED_SOURCE: 'This kind of envelope cannot be scheduled. Send it now instead.',
       SIGN_SEND_REJECTED: 'The scheduled send was refused, so the envelope was not sent. Open it and send again.',
       GITHUB_APP_NOT_CONFIGURED: 'GitHub App integration is not configured on this server. Use the Fine-grained PAT option instead.',
+      GITHUB_ACCOUNT_SHARED: 'This Git account is shared by the whole organization. Issue a new webhook URL in the Integrations Hub.',
       GITHUB_BAD_REQUEST: 'The request sent to GitHub was rejected as invalid.',
       GITHUB_BINDING_NOT_FOUND: 'GitHub integration settings were not found for this project.',
       GITHUB_CONNECTION_NOT_FOUND: 'Active GitHub connection was not found.',

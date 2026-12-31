@@ -21017,9 +21017,24 @@ export function createRpcHandler(
       github: {
         bindingGet: os.projects.github.bindingGet.handler(projectsQuery('projects.github.binding.get')),
         bindingSave: os.projects.github.bindingSave.handler(({ context, input }) =>
-          inProjects(context, (orgId, actor) => {
+          inProjects(context, async (orgId, actor) => {
             const { idempotencyKey, ...rest } = input;
-            return runtime.execute('projects.github.binding.save', rest, { actor, orgId, idempotencyKey });
+            const previous = await runtime.query<GithubBindingGetResult>(
+              'projects.github.binding.get',
+              { projectId: input.projectId },
+              { actor, orgId },
+            );
+            const saved = await runtime.execute<GithubBindingSaveResult>('projects.github.binding.save', rest, { actor, orgId, idempotencyKey });
+            // The project's own connection serves nothing once the project moved to another account, so its token is dropped (#14106).
+            const old = previous.binding;
+            if (
+              old &&
+              isProjectOwnedGitAccount(old.externalAccountId, input.projectId) &&
+              old.channelConnectionId !== saved.binding.channelConnectionId
+            ) {
+              await runtime.execute('kernel.channel.disconnect', { connectionId: old.channelConnectionId }, { actor, orgId }).catch(() => {});
+            }
+            return saved;
           }),
         ),
         connectPat: os.projects.github.connectPat.handler(({ context, input }) =>

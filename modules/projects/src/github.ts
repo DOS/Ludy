@@ -680,13 +680,15 @@ export const projectGithubBindingSave = defineCommand({
     }
 
     // Repositories of another provider cannot sync through the new account and would only use up the limit.
-    if (existing && existing.provider !== gitProvider) {
-      await ctx.trx
+    let removedRepos = 0;
+    if (existing) {
+      const removed = await ctx.trx
         .deleteFrom('ludy_projects.github_project_repo')
         .where('org_id', '=', ctx.orgId)
         .where('project_id', '=', project.id)
         .where('provider', '<>', gitProvider)
-        .execute();
+        .executeTakeFirst();
+      removedRepos = Number(removed.numDeletedRows);
     }
     if (input.repo) {
       const row = await ctx.trx
@@ -737,6 +739,10 @@ export const projectGithubBindingSave = defineCommand({
       githubEnabled: binding.githubEnabled,
       taskKeyPrefix: binding.taskKeyPrefix,
       backfilledCount,
+      channelConnectionId: conn.id,
+      provider: gitProvider,
+      removedRepos,
+      ...(input.repo ? { externalRepoId: input.repo.externalRepoId } : {}),
     });
     if (input.repo) await ctx.emit('projects.github.repo_bound', { projectId: project.id });
     await ctx.emit('projects.github.binding_saved', { projectId: project.id, githubEnabled: binding.githubEnabled });

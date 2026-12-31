@@ -63708,6 +63708,7 @@ export const vi = {
       SIGN_SCHEDULE_UNSUPPORTED_SOURCE: 'Loại hồ sơ ký này không hẹn giờ gửi được. Hãy gửi ngay.',
       SIGN_SEND_REJECTED: 'Lần gửi đã hẹn giờ bị từ chối nên hồ sơ chưa được gửi. Hãy mở hồ sơ và gửi lại.',
       GITHUB_APP_NOT_CONFIGURED: 'Máy chủ chưa cấu hình tích hợp GitHub App. Hãy chuyển sang dùng Token PAT giới hạn quyền.',
+      GITHUB_ACCOUNT_SHARED: 'Tài khoản Git này dùng chung cho cả tổ chức. Hãy cấp lại URL webhook trong Trung tâm tích hợp.',
       GITHUB_BAD_REQUEST: 'Yêu cầu gửi tới GitHub không hợp lệ.',
       GITHUB_BINDING_NOT_FOUND: 'Không tìm thấy cấu hình GitHub cho dự án này.',
       GITHUB_CONNECTION_NOT_FOUND: 'Không tìm thấy kết nối GitHub đang hoạt động.',

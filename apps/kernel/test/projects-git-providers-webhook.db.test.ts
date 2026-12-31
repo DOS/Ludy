@@ -1180,5 +1180,31 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
     expect(closed.status).toBe(200);
     expect(await sharedAccount()).toBeUndefined();
     expect((await rpc(app, 'projects/github/accountRepos', ownerA, { connectionId }, orgASlug)).status).toBe(404);
+
+    // The project left without an account picks one of another provider: the old provider's repository goes in the same save.
+    const bitbucket = await rpc(
+      app,
+      'projects/github/accountConnect',
+      ownerA,
+      { ...connect, provider: 'bitbucket', workspace: 'acme-team' },
+      orgASlug,
+    );
+    expect(bitbucket.status).toBe(200);
+    const moved = await rpc(
+      app,
+      'projects/github/bindingSave',
+      ownerA,
+      {
+        projectId: second,
+        channelConnectionId: (bitbucket.body as { connectionId: string }).connectionId,
+        githubEnabled: true,
+        repo: { externalRepoId: '{bb-uuid-1111}', repoFullName: 'acme-team/core-app', defaultBranch: 'main' },
+        idempotencyKey: randomUUID(),
+      },
+      orgASlug,
+    );
+    expect(moved.status).toBe(200);
+    const movedRepos = (moved.body as unknown as GithubBindingSaveResult).binding.repos;
+    expect(movedRepos.map((r) => [r.provider, r.externalRepoId])).toEqual([['bitbucket', '{bb-uuid-1111}']]);
   });
 });
