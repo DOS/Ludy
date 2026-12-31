@@ -1905,8 +1905,11 @@ export function FlowBuilderSheet({
       : '';
     switch (issue.code) {
       case 'cron_unknown_key':
+        return t('builder.errors.triggerConfig.cron_unknown_key', {
+          key: issue.key ?? '',
+        });
       case 'schedule_unknown_key':
-        return t(`builder.errors.triggerConfig.${issue.code}` as never, {
+        return t('builder.errors.triggerConfig.schedule_unknown_key', {
           key: issue.key ?? '',
         });
       case 'schedule_integer_range':
@@ -1920,8 +1923,14 @@ export function FlowBuilderSheet({
           field: fieldLabel,
           values: issue.values ?? '',
         });
-      default:
-        return t(`builder.errors.triggerConfig.${issue.code}` as never);
+      case 'cron_hour_required':
+        return t('builder.errors.triggerConfig.cron_hour_required');
+      case 'cron_mutually_exclusive':
+        return t('builder.errors.triggerConfig.cron_mutually_exclusive');
+      case 'cron_weekday_range':
+        return t('builder.errors.triggerConfig.cron_weekday_range');
+      case 'cron_day_of_month_range':
+        return t('builder.errors.triggerConfig.cron_day_of_month_range');
     }
   }
 
