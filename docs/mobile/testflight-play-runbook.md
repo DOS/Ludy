@@ -88,7 +88,9 @@ gh workflow run mobile-play-internal-submit.yml --ref main \
   -f release_name="0.1.0 internal"
 ```
 
-The workflow downloads and verifies the `.aab` (`BundleConfig.pb` and `<manifest package="vn.ludy.app">`) before requesting a short-lived WIF access token (`create_credentials_file: false`), and removes temporary files when the job finishes.
+The workflow isolates `eas-cli` in a `fetch-aab` job without `id-token: write`, verifies the build (`app.id`, `buildProfile: production`, `distribution: STORE`) and `.aab` (`BundleConfig.pb` and `<manifest package="vn.ludy.app">`), hands the artifact to a separate `submit` job with a SHA-256 digest check, requests a short-lived WIF access token (`create_credentials_file: false`), and removes temporary files when each job finishes.
+
+**Version code prerequisite before every subsequent build:** `apps/mobile/eas.json` sets `appVersionSource: "local"` and `autoIncrement: false`, and `apps/mobile/app.config.ts` does not yet set `android.versionCode` (so Expo defaults to `1`). Before building a follow-up `.aab` to upload after the first manual Console upload, increment `android.versionCode` (strictly greater than the highest uploaded `versionCode` in Google Play Console) and verify it in the built manifest or Play Console before running the workflow; Google Play rejects duplicate version codes.
 
 ## 5. Acceptance on real phones
 

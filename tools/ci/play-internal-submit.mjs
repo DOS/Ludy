@@ -159,7 +159,7 @@ export function redactUrl(url) {
 }
 
 /**
- * Validate JSON output from `eas build:view <id> --json --non-interactive`.
+ * Validate JSON output from `eas build:view <id> --json`.
  * @param {unknown} metadata
  * @param {{ expectedBuildId: string; expectedProjectId?: string | undefined }} opts
  * @returns {{ buildId: string; artifactUrl: URL; appVersion?: string | undefined }}
@@ -188,17 +188,21 @@ export function validateEasBuildMetadata(metadata, opts) {
     throw new Error(`EAS build status must be FINISHED (received "${status || 'unknown'}")`);
   }
 
-  const projectObj = typeof rec['project'] === 'object' && rec['project'] !== null ? /** @type {Record<string, unknown>} */ (rec['project']) : undefined;
-  const rawProjectId =
-    typeof projectObj?.['id'] === 'string'
-      ? projectObj['id'].trim().toLowerCase()
-      : typeof rec['appId'] === 'string'
-        ? rec['appId'].trim().toLowerCase()
-        : undefined;
+  const appObj = typeof rec['app'] === 'object' && rec['app'] !== null ? /** @type {Record<string, unknown>} */ (rec['app']) : undefined;
+  const rawProjectId = typeof appObj?.['id'] === 'string' ? appObj['id'].trim().toLowerCase() : undefined;
   if (expectedProjectId !== undefined) {
     if (!rawProjectId || !UUID_RE.test(rawProjectId) || rawProjectId !== expectedProjectId) {
-      throw new Error('EAS build project id does not match EXPO_PUBLIC_EAS_PROJECT_ID');
+      throw new Error('EAS build app.id does not match EXPO_PUBLIC_EAS_PROJECT_ID');
     }
+  }
+
+  const buildProfile = typeof rec['buildProfile'] === 'string' ? rec['buildProfile'].trim() : '';
+  if (buildProfile !== 'production') {
+    throw new Error(`EAS build buildProfile must be production (received "${buildProfile || 'unknown'}")`);
+  }
+  const distribution = typeof rec['distribution'] === 'string' ? rec['distribution'].trim().toUpperCase() : '';
+  if (distribution !== 'STORE') {
+    throw new Error(`EAS build distribution must be STORE (received "${distribution || 'unknown'}")`);
   }
 
   const artifacts = typeof rec['artifacts'] === 'object' && rec['artifacts'] !== null ? /** @type {Record<string, unknown>} */ (rec['artifacts']) : undefined;
@@ -426,6 +430,10 @@ function extractZipEntry(buf, entry, maxUncompressed) {
   if (lfh < 0 || lfh + 30 > buf.length || buf.readUInt32LE(lfh) !== 0x04034b50) {
     throw new Error(`AAB local file header invalid for ${entry.name}`);
   }
+  const localMethod = buf.readUInt16LE(lfh + 8);
+  if (localMethod !== entry.method) {
+    throw new Error(`AAB local file header compression method mismatch for ${entry.name}`);
+  }
   const nameLen = buf.readUInt16LE(lfh + 26);
   const extraLen = buf.readUInt16LE(lfh + 28);
   const nameEnd = lfh + 30 + nameLen;
@@ -446,13 +454,17 @@ function extractZipEntry(buf, entry, maxUncompressed) {
   }
   const raw = buf.subarray(dataStart, dataEnd);
   if (entry.method === 0) {
-    if (raw.length > maxUncompressed) {
-      throw new Error(`AAB entry ${entry.name} exceeds max allowed size`);
+    if (raw.length > maxUncompressed || raw.length !== entry.uncompressedSize) {
+      throw new Error(`AAB entry ${entry.name} size mismatch or exceeds max allowed size`);
     }
     return raw;
   }
   if (entry.method === 8) {
-    return inflateRawSync(raw, { maxOutputLength: maxUncompressed });
+    const inflated = inflateRawSync(raw, { maxOutputLength: maxUncompressed });
+    if (inflated.length !== entry.uncompressedSize) {
+      throw new Error(`AAB entry ${entry.name} inflated size mismatch`);
+    }
+    return inflated;
   }
   throw new Error(`AAB entry ${entry.name} uses unsupported compression method ${entry.method}`);
 }
@@ -497,7 +509,8 @@ export function verifyAabBuffer(buf, opts = {}) {
     throw new Error('AAB central directory bounds are invalid');
   }
 
-  let hasBundleConfig = false;
+  /** @type {{ method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number; name: string } | null} */
+  let bundleConfigEntry = null;
   /** @type {{ method: number; compressedSize: number; uncompressedSize: number; localHeaderOffset: number; name: string } | null} */
   let manifestEntry = null;
   let pos = cdOffset;
@@ -520,8 +533,8 @@ export function verifyAabBuffer(buf, opts = {}) {
     }
     const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
     if (name === 'BundleConfig.pb') {
-      if (hasBundleConfig) throw new Error('AAB contains duplicate BundleConfig.pb entries');
-      hasBundleConfig = true;
+      if (bundleConfigEntry !== null) throw new Error('AAB contains duplicate BundleConfig.pb entries');
+      bundleConfigEntry = { method, compressedSize, uncompressedSize, localHeaderOffset, name };
     } else if (name === 'base/manifest/AndroidManifest.xml') {
       if (manifestEntry !== null) {
         throw new Error('AAB contains duplicate base/manifest/AndroidManifest.xml entries');
@@ -535,8 +548,16 @@ export function verifyAabBuffer(buf, opts = {}) {
   if (seen !== totalEntries) {
     throw new Error('AAB central directory entry count mismatch');
   }
-  if (!hasBundleConfig) {
+  if (!bundleConfigEntry) {
     throw new Error('AAB is missing BundleConfig.pb');
+  }
+  const bcLfh = bundleConfigEntry.localHeaderOffset;
+  if (bcLfh < 0 || bcLfh + 30 > buf.length || buf.readUInt32LE(bcLfh) !== 0x04034b50) {
+    throw new Error('AAB local file header invalid for BundleConfig.pb');
+  }
+  const bcNameLen = buf.readUInt16LE(bcLfh + 26);
+  if (bcLfh + 30 + bcNameLen > buf.length || buf.subarray(bcLfh + 30, bcLfh + 30 + bcNameLen).toString('utf8') !== 'BundleConfig.pb') {
+    throw new Error('AAB local file header name mismatch for BundleConfig.pb');
   }
   if (!manifestEntry) {
     throw new Error('AAB is missing base/manifest/AndroidManifest.xml');
@@ -563,16 +584,18 @@ export async function downloadAndVerifyAab(initialUrl, outPath, opts = {}) {
   const maxBytes = opts.maxBytes ?? MAX_AAB_BYTES;
   let currentUrl = validateArtifactUrl(typeof initialUrl === 'string' ? initialUrl : initialUrl.toString());
 
+  const downloadSignal = AbortSignal.timeout(UPLOAD_TIMEOUT_MS);
   /** @type {Response | undefined} */
   let response;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     response = await fetchFn(currentUrl.toString(), {
       method: 'GET',
       redirect: 'manual',
-      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
+      signal: downloadSignal,
     });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location');
+      await response.body?.cancel().catch(() => {});
       if (!location) {
         throw new Error(`artifact redirect (${response.status}) missing Location header`);
       }
@@ -586,10 +609,12 @@ export async function downloadAndVerifyAab(initialUrl, outPath, opts = {}) {
   }
 
   if (!response || !response.ok) {
+    await response?.body?.cancel().catch(() => {});
     throw new Error(`artifact download failed with HTTP ${response?.status ?? 'unknown'}`);
   }
   const declaredLen = response.headers.get('content-length');
   if (declaredLen !== null && /^\d+$/.test(declaredLen) && Number(declaredLen) > maxBytes) {
+    await response.body?.cancel().catch(() => {});
     throw new Error(`artifact content-length (${declaredLen}) exceeds max allowed size (${maxBytes})`);
   }
 
@@ -771,7 +796,7 @@ export async function submitAabToPlayInternal(opts) {
         'Content-Type': uploadPlan.uploadBundle.contentType,
         'Content-Length': String(opts.aabBuffer.byteLength),
       },
-      body: new Uint8Array(opts.aabBuffer),
+      body: new Uint8Array(opts.aabBuffer.buffer, opts.aabBuffer.byteOffset, opts.aabBuffer.byteLength),
       signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     });
     if (!uploadRes.ok) {
@@ -935,13 +960,18 @@ async function main() {
 
   /** @type {{ sizeBytes: number; packageName: string; hasBundleConfig: true } | undefined} */
   let aabInfo;
+  /** @type {Buffer | undefined} */
+  let aabBuffer;
   if (args.aabPath) {
     const stats = statSync(args.aabPath);
     if (!stats.isFile()) {
       throw new Error('--aab path must be a regular file');
     }
-    const buf = readFileSync(args.aabPath);
-    aabInfo = verifyAabBuffer(buf, { expectedPackage: EXPECTED_PACKAGE_NAME });
+    if (stats.size < MIN_AAB_BYTES || stats.size > MAX_AAB_BYTES) {
+      throw new Error(`--aab file size must be between ${MIN_AAB_BYTES} and ${MAX_AAB_BYTES} bytes`);
+    }
+    aabBuffer = readFileSync(args.aabPath);
+    aabInfo = verifyAabBuffer(aabBuffer, { expectedPackage: EXPECTED_PACKAGE_NAME });
   }
 
   if (args.dryRun) {
@@ -960,10 +990,9 @@ async function main() {
     return;
   }
 
-  if (!args.aabPath) {
+  if (!aabBuffer) {
     throw new Error('--aab is required when not running with --dry-run');
   }
-  const aabBuffer = readFileSync(args.aabPath);
   const accessToken = process.env['GOOGLE_OAUTH_ACCESS_TOKEN'] ?? '';
   const result = await submitAabToPlayInternal({
     aabBuffer,

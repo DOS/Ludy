@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Focused unit tests for keyless Google Play Internal Testing submit script and workflow (#14151).
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   EXPECTED_PACKAGE_NAME,
   buildPlayRequests,
+  downloadAndVerifyAab,
   isAllowedArtifactHost,
   parseAabManifestPackage,
   parseArgs,
@@ -152,12 +155,14 @@ describe('play-internal-submit validation guards (#14151)', () => {
     expect(() => validateArtifactUrl('https://attacker.example/app.aab')).toThrow(/allowlist/);
   });
 
-  it('validates EAS build metadata id, platform, status, project id, and artifact host', () => {
+  it('validates EAS build metadata id, app.id, platform, status, buildProfile, distribution, and artifact host', () => {
     const valid = {
       id: VALID_BUILD_ID,
       platform: 'ANDROID',
       status: 'FINISHED',
-      project: { id: VALID_PROJECT_ID },
+      buildProfile: 'production',
+      distribution: 'STORE',
+      app: { id: VALID_PROJECT_ID },
       artifacts: { buildUrl: 'https://storage.googleapis.com/eas-bucket/ludy.aab' },
       appVersion: '0.1.0',
     };
@@ -179,10 +184,22 @@ describe('play-internal-submit validation guards (#14151)', () => {
     ).toThrow(/FINISHED/);
     expect(() =>
       validateEasBuildMetadata(
-        { ...valid, project: { id: VALID_BUILD_ID } },
+        { ...valid, app: { id: VALID_BUILD_ID } },
         { expectedBuildId: VALID_BUILD_ID, expectedProjectId: VALID_PROJECT_ID },
       ),
-    ).toThrow(/project id/);
+    ).toThrow(/app\.id/);
+    expect(() =>
+      validateEasBuildMetadata(
+        { ...valid, project: { id: VALID_PROJECT_ID }, app: undefined },
+        { expectedBuildId: VALID_BUILD_ID, expectedProjectId: VALID_PROJECT_ID },
+      ),
+    ).toThrow(/app\.id/);
+    expect(() =>
+      validateEasBuildMetadata({ ...valid, buildProfile: 'preview' }, { expectedBuildId: VALID_BUILD_ID }),
+    ).toThrow(/production/);
+    expect(() =>
+      validateEasBuildMetadata({ ...valid, distribution: 'INTERNAL' }, { expectedBuildId: VALID_BUILD_ID }),
+    ).toThrow(/STORE/);
     expect(() =>
       validateEasBuildMetadata(
         { ...valid, artifacts: { buildUrl: 'https://evil.example/ludy.aab' } },
@@ -330,28 +347,123 @@ describe('play-internal-submit AAB verification and request construction', () =>
     });
   });
 
-  it('locks .github/workflows/mobile-play-internal-submit.yml to keyless WIF, main-only, internal-only, and SHA-pinned actions', () => {
+  it('downloads via allowlisted redirects, redacts query strings, blocks SSRF redirects, and cleans up on size overflow', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ludy-play-aab-'));
+    const outPath = join(dir, 'app.aab');
+    try {
+      const aab = buildZip([
+        { name: 'BundleConfig.pb', data: Buffer.from('cfg', 'utf8'), method: 0 },
+        { name: 'base/manifest/AndroidManifest.xml', data: buildProtoManifest(EXPECTED_PACKAGE_NAME), method: 8 },
+      ]);
+
+      let call = 0;
+      const redirectOkFetch = (async () => {
+        call += 1;
+        if (call === 1) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://storage.googleapis.com/eas-artifacts/app.aab?X-Goog-Signature=secret' },
+          });
+        }
+        return new Response(new Uint8Array(aab.buffer, aab.byteOffset, aab.byteLength), {
+          status: 200,
+          headers: { 'content-length': String(aab.length) },
+        });
+      }) as typeof fetch;
+
+      const downloaded = await downloadAndVerifyAab('https://api.expo.dev/v2/artifacts/1', outPath, {
+        fetchImpl: redirectOkFetch,
+        minBytes: 32,
+      });
+      expect(downloaded.packageName).toBe(EXPECTED_PACKAGE_NAME);
+      expect(downloaded.finalUrlRedacted).toBe('https://storage.googleapis.com/eas-artifacts/app.aab');
+
+      const ssrfRedirectFetch = (async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+        })) as typeof fetch;
+      await expect(
+        downloadAndVerifyAab('https://api.expo.dev/v2/artifacts/2', outPath, {
+          fetchImpl: ssrfRedirectFetch,
+          minBytes: 32,
+        }),
+      ).rejects.toThrow(/https:/);
+
+      const loopRedirectFetch = (async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://expo.dev/loop' },
+        })) as typeof fetch;
+      await expect(
+        downloadAndVerifyAab('https://expo.dev/start', outPath, {
+          fetchImpl: loopRedirectFetch,
+          minBytes: 32,
+        }),
+      ).rejects.toThrow(/3 redirects/);
+
+      const overflowPath = join(dir, 'overflow.aab');
+      const overflowFetch = (async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(64));
+              controller.enqueue(new Uint8Array(64));
+              controller.close();
+            },
+          }),
+          { status: 200 },
+        )) as typeof fetch;
+      await expect(
+        downloadAndVerifyAab('https://storage.googleapis.com/eas-artifacts/big.aab', overflowPath, {
+          fetchImpl: overflowFetch,
+          maxBytes: 100,
+          minBytes: 32,
+        }),
+      ).rejects.toThrow(/max allowed size/);
+      expect(existsSync(overflowPath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates eas-cli from id-token: write and locks mobile-play-internal-submit.yml to keyless WIF, main-only, internal-only, and SHA-pinned actions', () => {
     const workflow = readFileSync(`${ROOT}.github/workflows/mobile-play-internal-submit.yml`, 'utf8').replaceAll('\r\n', '\n');
     expect(workflow).toMatch(/^on:\n {2}workflow_dispatch:\n/m);
     expect(workflow).not.toMatch(/^\s*(?:push|pull_request|pull_request_target|schedule)\s*:/m);
     expect(workflow).toContain("REF\" != 'refs/heads/main'");
     expect(workflow).toContain('environment: mobile-release');
-    expect(workflow).toContain('id-token: write');
     expect(workflow).toContain('secrets.GCP_WORKLOAD_IDENTITY_PROVIDER');
     expect(workflow).toContain('secrets.GCP_PLAY_SERVICE_ACCOUNT');
     expect(workflow).toContain('create_credentials_file: false');
     expect(workflow).toContain('--track internal');
+    expect(workflow).not.toContain('--non-interactive');
     expect(workflow).not.toContain('service_account_key');
 
+    // `fetch-aab` runs eas-cli without OIDC permissions; `submit` runs with id-token: write and zero npm/eas-cli.
+    const fetchStart = workflow.indexOf('\n  fetch-aab:\n');
+    const submitStart = workflow.indexOf('\n  submit:\n');
+    expect(fetchStart).toBeGreaterThan(-1);
+    expect(submitStart).toBeGreaterThan(fetchStart);
+    const fetchJob = workflow.slice(fetchStart, submitStart);
+    const submitJob = workflow.slice(submitStart);
+    expect(fetchJob).not.toContain('id-token: write');
+    expect(fetchJob).toContain('working-directory: apps/mobile');
+    expect(fetchJob).toContain('EXPO_PUBLIC_EAS_PROJECT_ID');
+    expect(submitJob).toContain('id-token: write');
+    expect(submitJob).toContain("inputs.dry_run != true");
+    expect(submitJob).not.toMatch(/\b(?:npx|npm|pnpm|eas-cli)\b/);
+    expect(submitJob).toContain('sha256sum');
+
     const uses = [...workflow.matchAll(/^\s*-?\s*uses:\s*([^\s#]+)/gm)].map((m) => m[1]);
-    expect(uses.length).toBeGreaterThanOrEqual(4);
+    expect(uses.length).toBeGreaterThanOrEqual(8);
     for (const ref of uses) {
       expect(ref, `action must be pinned to 40-char SHA: ${ref}`).toMatch(/@[0-9a-f]{40}$/);
     }
 
     const checkoutMatches = workflow.match(/actions\/checkout@/g) ?? [];
     const persistFalseMatches = workflow.match(/persist-credentials:\s*false/g) ?? [];
-    expect(checkoutMatches.length).toBe(2);
+    expect(checkoutMatches.length).toBe(3);
     expect(persistFalseMatches.length).toBe(checkoutMatches.length);
 
     // Ensure no `${{ ... }}` expression is interpolated directly inside any `run:` block.
