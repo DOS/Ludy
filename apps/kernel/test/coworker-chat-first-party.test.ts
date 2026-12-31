@@ -305,9 +305,9 @@ describe('first-party Vy live org context builder & scrubber (#13553)', () => {
     // Built-in Finance setup guidance using real Ludy screen/menu names.
     expect(block).toContain('Never claim Ludy lacks setup documentation for its own built-in apps');
     expect(block).toContain('owner/admin access is required');
-    expect(block).toContain('Apps & AI > Apps');
-    expect(block).toContain('Settings > Apps');
-    expect(block).toContain('Settings > Accounting and tax');
+    expect(block).toContain('Apps & AI > Apps > Manage');
+    expect(block).not.toContain('Settings > Apps');
+    expect(block).toContain('Settings > Accounting & tax');
     expect(block).toContain('Settings > Connections');
     expect(block).toContain('Finance > Bank');
     expect(block).toContain('Finance > More > Ledgers > Journal tab > More > Import opening balances');

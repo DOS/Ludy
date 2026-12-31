@@ -298,7 +298,7 @@ export function SettingsOrgPage() {
         <>
           <Card padding="md" className="block min-w-0 p-5">
             <div className="flex items-center gap-1.5">
-              <h2 className="text-sm font-semibold text-foreground">{t('org')}</h2>
+              <h2 className="text-sm font-semibold text-foreground">{t('orgInfoLabel')}</h2>
               <InfoTip label={t('orgInfoLabel')}>
                 <p>{t('orgInfoHint')}</p>
               </InfoTip>
@@ -363,9 +363,9 @@ export function SettingsOrgPage() {
                     {t('inboundDropped', { count: org.inboundDroppedCount ?? 0 })}
                   </dd>
                 )}
-                {org.role === 'owner' && org.inboundAddress && <RotateInboundAddress />}
               </div>
             </dl>
+            {org.role === 'owner' && org.inboundAddress && <RotateInboundAddress />}
           </Card>
           {/* Vietnam tax registry lookup and Vietnam tax profile (MST, VAT filing period, VN tax calendar) are shown only for Vietnam pack orgs (#11155). */}
           {org.localizationPack !== 'global' && (
