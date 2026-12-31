@@ -14,7 +14,7 @@ import {
   type HrOvertimeAnnualCapHours,
   type HrOvertimeCapBucket,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import type { DecimalValue } from '@ludy/l10n-vn';
 import { evaluateLaborCodeArt107Caps, normalizeAnnualCapHours } from './overtime-caps.ts';
 
@@ -111,62 +111,77 @@ export function aggregateOvertimeCapWarnings(
   };
 }
 
+async function findFlowOvertimeCapWarnings(
+  ctx: QueryContext,
+  input: unknown,
+): Promise<HrFlowOvertimeCapWarning[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Only the system actor may read overtime cap flow warnings',
+    );
+  }
+  const parsed = zHrFlowOvertimeCapWarningsInput.parse(input);
+  const asOfDate = parsed.asOfDate ?? vietnamToday();
+  const { rows } = await sql<OvertimeCapSnapshotRow>`
+    SELECT
+      legal_entity_id,
+      period_month,
+      annual_cap_hours,
+      near_monthly_count,
+      over_monthly_count,
+      near_annual_count,
+      over_annual_count,
+      over_daily_12h_count,
+      bucket
+    FROM ludy_hr.flow_overtime_cap_snapshot(
+      ${asOfDate}::date,
+      ${parsed.legalEntityId ?? null}::uuid
+    )
+  `.execute(ctx.trx);
+
+  const out: HrFlowOvertimeCapWarning[] = [];
+  for (const row of rows) {
+    const counts: OvertimeCapAggregateCounts = {
+      nearMonthlyCount: Math.max(0, Number(row.near_monthly_count)),
+      overMonthlyCount: Math.max(0, Number(row.over_monthly_count)),
+      nearAnnualCount: Math.max(0, Number(row.near_annual_count)),
+      overAnnualCount: Math.max(0, Number(row.over_annual_count)),
+      overDaily12hCount: Math.max(0, Number(row.over_daily_12h_count)),
+    };
+    const bucket = overtimeCapBucketOf(counts);
+    if (!bucket) continue;
+    out.push(
+      zHrFlowOvertimeCapWarning.parse({
+        legalEntityId: row.legal_entity_id,
+        periodMonth: row.period_month,
+        annualCapHours: normalizeAnnualCapHours(Number(row.annual_cap_hours)),
+        ...counts,
+        bucket,
+      }),
+    );
+  }
+  return out;
+}
+
 export const flowOvertimeCapWarnings = defineCommand({
   name: 'hr.flow.overtime_cap_warnings',
   input: zHrFlowOvertimeCapWarningsInput,
   risk: 'R0',
   sideEffect: 'none',
   access: 'system',
-  handler: async (ctx, input): Promise<HrFlowOvertimeCapWarning[]> => {
-    if (ctx.actor.type !== 'system') {
-      throw new DomainError(
-        'FORBIDDEN',
-        403,
-        'Only the system actor may read overtime cap flow warnings',
-      );
-    }
-    const parsed = zHrFlowOvertimeCapWarningsInput.parse(input);
-    const asOfDate = parsed.asOfDate ?? vietnamToday();
-    const { rows } = await sql<OvertimeCapSnapshotRow>`
-      SELECT
-        legal_entity_id,
-        period_month,
-        annual_cap_hours,
-        near_monthly_count,
-        over_monthly_count,
-        near_annual_count,
-        over_annual_count,
-        over_daily_12h_count,
-        bucket
-      FROM ludy_hr.flow_overtime_cap_snapshot(
-        ${asOfDate}::date,
-        ${parsed.legalEntityId ?? null}::uuid
-      )
-    `.execute(ctx.trx);
+  handler: findFlowOvertimeCapWarnings,
+});
 
-    const out: HrFlowOvertimeCapWarning[] = [];
-    for (const row of rows) {
-      const counts: OvertimeCapAggregateCounts = {
-        nearMonthlyCount: Math.max(0, Number(row.near_monthly_count)),
-        overMonthlyCount: Math.max(0, Number(row.over_monthly_count)),
-        nearAnnualCount: Math.max(0, Number(row.near_annual_count)),
-        overAnnualCount: Math.max(0, Number(row.over_annual_count)),
-        overDaily12hCount: Math.max(0, Number(row.over_daily_12h_count)),
-      };
-      const bucket = overtimeCapBucketOf(counts);
-      if (!bucket) continue;
-      out.push(
-        zHrFlowOvertimeCapWarning.parse({
-          legalEntityId: row.legal_entity_id,
-          periodMonth: row.period_month,
-          annualCapHours: normalizeAnnualCapHours(Number(row.annual_cap_hours)),
-          ...counts,
-          bucket,
-        }),
-      );
-    }
-    return out;
-  },
+// Read-only system query counterpart to hr.flow.overtime_cap_warnings so scheduled sweeps
+// never write nested R0 audit_event rows (#14101, #14104).
+export const flowOvertimeCapWarningsQuery = defineQuery({
+  name: 'hr.flow.overtime_cap_warnings_eval',
+  input: zHrFlowOvertimeCapWarningsInput,
+  access: 'system',
+  handler: findFlowOvertimeCapWarnings,
 });
 
 export const hrOvertimeCapFlowCommands = [flowOvertimeCapWarnings];
+export const hrOvertimeCapFlowQueries = [flowOvertimeCapWarningsQuery];

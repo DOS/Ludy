@@ -12391,7 +12391,7 @@ async function evaluateFlowScheduleCandidates(
       }
 
       case 'hr.overtime.cap_warning': {
-        if (!ctx.command('hr.flow.overtime_cap_warnings')) break;
+        if (!ctx.installed('hr')) break;
         const { rows: appRows } = await sql<{ enabled: boolean }>`
           SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
         if (appRows[0]?.enabled !== true) break;
@@ -12412,12 +12412,15 @@ async function evaluateFlowScheduleCandidates(
         if (flow.legal_entity_id === null && !actorCtx.wholeOrg && actorCtx.legalEntityIds.length === 0) {
           break;
         }
-        const warningRows: HrFlowOvertimeCapWarning[] = await ctx.run<
-          HrFlowOvertimeCapWarning[]
-        >('hr.flow.overtime_cap_warnings', {
-          asOfDate: clock.date,
-          legalEntityId: flow.legal_entity_id,
-        });
+        const warningLookup = await ctx.query<HrFlowOvertimeCapWarning[]>(
+          'hr.flow.overtime_cap_warnings_eval',
+          {
+            asOfDate: clock.date,
+            legalEntityId: flow.legal_entity_id,
+          },
+        );
+        if (warningLookup.status !== 'ok') break;
+        const warningRows: HrFlowOvertimeCapWarning[] = warningLookup.value;
         if (warningRows.length === 0) break;
 
         const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();

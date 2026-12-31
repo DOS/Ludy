@@ -426,6 +426,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
     { kind: 'integer', key: 'minDaysOverdue', min: 1, max: 89, defaultValue: 1 },
     { kind: 'enum', key: 'journeyKind', values: ['onboarding', 'exit'], optional: true },
   ],
+  'hr.overtime.cap_warning': [],
 };
 
 export function daysInCalendarMonth(year: number, month: number): number {
