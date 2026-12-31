@@ -189,7 +189,7 @@ export interface TabVisibilityTracker {
 }
 
 interface TabVisibilityMessage {
-  readonly type: 'visible' | 'hidden';
+  readonly type: 'visible' | 'hidden' | 'query';
   readonly tabId: string;
   readonly at?: number;
 }
@@ -198,7 +198,7 @@ function isTabVisibilityMessage(value: unknown): value is TabVisibilityMessage {
   if (value === null || typeof value !== 'object') return false;
   const candidate = value as Record<string, unknown>;
   return (
-    (candidate.type === 'visible' || candidate.type === 'hidden') &&
+    (candidate.type === 'visible' || candidate.type === 'hidden' || candidate.type === 'query') &&
     typeof candidate.tabId === 'string' &&
     candidate.tabId.length > 0 &&
     (candidate.at === undefined || (typeof candidate.at === 'number' && Number.isFinite(candidate.at)))
@@ -264,6 +264,10 @@ export function createTabVisibilityTracker(options?: {
     if (msg.tabId === tabId) return;
     if (msg.type === 'visible') {
       visibleTabs.set(msg.tabId, msg.at ?? nowFn());
+    } else if (msg.type === 'query') {
+      if (getVisibilityState() === 'visible') {
+        post({ type: 'visible', tabId, at: nowFn() });
+      }
     } else {
       visibleTabs.delete(msg.tabId);
     }
@@ -291,6 +295,9 @@ export function createTabVisibilityTracker(options?: {
   }
 
   announceState();
+  if (getVisibilityState() !== 'visible') {
+    post({ type: 'query', tabId });
+  }
   heartbeatTimer = setInterval(() => {
     if (getVisibilityState() === 'visible') {
       post({ type: 'visible', tabId, at: nowFn() });
@@ -502,10 +509,12 @@ export function createBackgroundBrowserNotifier(
 
     let note: BrowserNotificationInstance;
     try {
-      note = new NotificationApi(GENERIC_NOTIFICATION_TITLE, {
+      const notificationOptions = {
         body: genericNotificationBody(locale),
         tag: `ludy-unread-${orgSlug}`,
-      });
+        renotify: true,
+      } as NotificationOptions;
+      note = new NotificationApi(GENERIC_NOTIFICATION_TITLE, notificationOptions);
     } catch {
       syncBaselineToObserved();
       clearPendingTimer();
@@ -619,17 +628,21 @@ export function createBackgroundBrowserNotifier(
         return false;
       }
 
-      const workIncreasedFromObserved = workCount > lastObservedWorkCount;
-      const socialIncreasedFromObserved = socialCount > lastObservedSocialCount;
-      const decreasedWithoutNewBucket =
-        (workCount < lastObservedWorkCount || socialCount < lastObservedSocialCount) &&
-        !workIncreasedFromObserved &&
-        !socialIncreasedFromObserved;
+      const workDecreasedFromObserved = workCount < lastObservedWorkCount;
+      const socialDecreasedFromObserved = socialCount < lastObservedSocialCount;
 
       lastObservedWorkCount = workCount;
       lastObservedSocialCount = socialCount;
 
-      if (!hasPendingBucketIncrease() || decreasedWithoutNewBucket) {
+      // Lower only the bucket that decreased so reading one bucket never cancels a pending alert for the other.
+      if (workDecreasedFromObserved) {
+        baselineWorkCount = workCount;
+      }
+      if (socialDecreasedFromObserved) {
+        baselineSocialCount = socialCount;
+      }
+
+      if (!hasPendingBucketIncrease()) {
         syncBaselineToObserved();
         clearPendingTimer();
         return false;

@@ -362,17 +362,30 @@ describe('syncNavigatorAppBadge', () => {
 });
 
 describe('createTabVisibilityTracker', () => {
-  it('detects visible sibling tabs and expires stale heartbeats', () => {
+  it('detects visible sibling tabs in both creation orders and expires stale heartbeats', () => {
     vi.useFakeTimers();
     try {
       let now = 1_000;
       const bus = createFakeChannelBus();
-      const hiddenTracker = createTabVisibilityTracker({
-        tabId: 'tab-hidden',
+
+      // Hidden tab created after visible tab immediately learns via query reply.
+      const firstVisible = createTabVisibilityTracker({
+        tabId: 'tab-visible-first',
+        getVisibilityState: () => 'visible',
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+      const lateHidden = createTabVisibilityTracker({
+        tabId: 'tab-hidden-late',
         getVisibilityState: () => 'hidden',
         createChannel: bus.createChannel,
         now: () => now,
       });
+      expect(lateHidden.hasOtherVisibleTab()).toBe(true);
+      firstVisible.dispose();
+      expect(lateHidden.hasOtherVisibleTab()).toBe(false);
+
+      // Hidden tab created before visible tab hears the announcement.
       const visibleTracker = createTabVisibilityTracker({
         tabId: 'tab-visible',
         getVisibilityState: () => 'visible',
@@ -380,16 +393,15 @@ describe('createTabVisibilityTracker', () => {
         now: () => now,
       });
 
-      expect(hiddenTracker.hasOtherVisibleTab()).toBe(true);
+      expect(lateHidden.hasOtherVisibleTab()).toBe(true);
       expect(visibleTracker.hasOtherVisibleTab()).toBe(false);
 
       // Stale tab visibility expires after TTL if no heartbeat arrives.
       now += 95_000;
-      expect(hiddenTracker.hasOtherVisibleTab()).toBe(false);
+      expect(lateHidden.hasOtherVisibleTab()).toBe(false);
 
-      // Dispose clears listeners and announces hidden.
       visibleTracker.dispose();
-      hiddenTracker.dispose();
+      lateHidden.dispose();
     } finally {
       vi.useRealTimers();
     }
@@ -504,6 +516,7 @@ describe('createBackgroundBrowserNotifier', () => {
       expect(created[0]?.options).toEqual({
         body: 'Bạn có thông báo mới trong Ludy',
         tag: 'ludy-unread-acme',
+        renotify: true,
       });
 
       // Within 15s cooldown: suppressed now, trailing timer fires automatically without another update() call.
@@ -518,8 +531,9 @@ describe('createBackgroundBrowserNotifier', () => {
       expect(created[1]?.options).toEqual({
         body: 'You have new notifications waiting in Ludy',
         tag: 'ludy-unread-acme',
+        renotify: true,
       });
-      expect(Object.keys(created[1]?.options ?? {}).sort()).toEqual(['body', 'tag']);
+      expect(Object.keys(created[1]?.options ?? {}).sort()).toEqual(['body', 'renotify', 'tag']);
 
       notifier.dispose();
     } finally {
@@ -603,6 +617,82 @@ describe('createBackgroundBrowserNotifier', () => {
     expect(created).toHaveLength(1);
     created[0]!.instance.onclick?.();
     expect(onNavigate).toHaveBeenCalledWith('/acme/notifications');
+  });
+
+  it('keeps pending alert for one bucket when the other bucket decreases during cooldown', () => {
+    vi.useFakeTimers();
+    try {
+      let currentTime = 10_000;
+      const onNavigate = vi.fn();
+      const { Api, created } = createFakeNotificationApi('granted');
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isEnabled: () => true,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => Api,
+        onNavigate,
+        now: () => currentTime,
+      });
+
+      notifier.update({
+        scopeKey: 'acme|u1|social',
+        orgSlug: 'acme',
+        count: 4,
+        workCount: 1,
+        socialCount: 3,
+        locale: 'en',
+        settled: true,
+      });
+      expect(
+        notifier.update({
+          scopeKey: 'acme|u1|social',
+          orgSlug: 'acme',
+          count: 5,
+          workCount: 2,
+          socialCount: 3,
+          locale: 'en',
+          settled: true,
+        }),
+      ).toBe(true);
+      expect(created).toHaveLength(1);
+
+      // During cooldown: work rises 2 -> 3 (arms trailing timer), then social drops 3 -> 2 on phone.
+      currentTime += 5_000;
+      expect(
+        notifier.update({
+          scopeKey: 'acme|u1|social',
+          orgSlug: 'acme',
+          count: 6,
+          workCount: 3,
+          socialCount: 3,
+          locale: 'en',
+          settled: true,
+        }),
+      ).toBe(false);
+      currentTime += 3_000;
+      expect(
+        notifier.update({
+          scopeKey: 'acme|u1|social',
+          orgSlug: 'acme',
+          count: 5,
+          workCount: 3,
+          socialCount: 2,
+          locale: 'en',
+          settled: true,
+        }),
+      ).toBe(false);
+
+      // Trailing timer still fires for the new work notification.
+      currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS - 8_000;
+      vi.advanceTimersByTime(BACKGROUND_NOTIFICATION_COOLDOWN_MS - 8_000);
+      expect(created).toHaveLength(2);
+      created[1]!.instance.onclick?.();
+      expect(onNavigate).toHaveBeenCalledWith('/acme/notifications');
+
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('skips in-page notifications when Web Push is subscribed and cancels pending timer on reset/dispose/visibility', () => {
