@@ -234,7 +234,25 @@ function resolveRelativeMonth(monthNum: number, explicitYear: number | null, tod
   return formatYm(year, monthNum);
 }
 
-function extractMonthFromText(normalizedText: string, originalSanitized: string, todayIso: string): string | null {
+const EN_MONTH_RE_EN =
+  /(?<![\p{L}\p{N}\p{M}_])(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EN_MONTH_RE_VI =
+  /(?<![\p{L}\p{N}\p{M}_])(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|oct|nov|dec)(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EXPLICIT_SEP_PREP_RE =
+  /(?<![\p{L}\p{N}\p{M}_])(?:in|for|of)\s+sep(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EXPLICIT_SEP_YEAR_RE =
+  /(?<![\p{L}\p{N}\p{M}_])sep(?:\s*[-/,.]\s*|\s+)((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_])/iu;
+const EXPLICIT_MAY_PREP_RE =
+  /(?<![\p{L}\p{N}\p{M}_])(?:in|for|of)\s+may(?![\p{L}\p{N}\p{M}_])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_]))?/iu;
+const EXPLICIT_MAY_YEAR_RE =
+  /(?<![\p{L}\p{N}\p{M}_])may\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}_])/iu;
+
+function extractMonthFromText(
+  normalizedText: string,
+  originalSanitized: string,
+  todayIso: string,
+  language: HrVyOpsPlanFacts['language'],
+): string | null {
   const curYm = todayIso.slice(0, 7);
   if (/(?:\bthang\s+truoc\b|\blast\s+month\b)/.test(normalizedText)) {
     return shiftMonth(curYm, -1);
@@ -250,19 +268,26 @@ function extractMonthFromText(normalizedText: string, originalSanitized: string,
   if (viMonth) {
     return resolveRelativeMonth(Number(viMonth[1]), viMonth[2] ? Number(viMonth[2]) : null, todayIso);
   }
-  // Match English months excluding ambiguous "may" unless explicit month context is present on the accented source text.
-  const enMonth = normalizedText.match(
-    /\b(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+((?:19|20)\d{2}))?/,
-  );
+  // Match English months on the accented source text (excluding ambiguous "may", and excluding bare
+  // "sep" when language is Vietnamese so accented "sếp" and unaccented "sep" never match September
+  // unless paired with an explicit English preposition or year).
+  const accentedText = originalSanitized.normalize('NFC');
+  const enMonth = accentedText.match(language === 'en' ? EN_MONTH_RE_EN : EN_MONTH_RE_VI);
   if (enMonth) {
-    const mNum = EN_MONTH_NAMES[enMonth[1]!];
+    const mNum = EN_MONTH_NAMES[enMonth[1]!.toLowerCase()];
     if (mNum !== undefined) {
       return resolveRelativeMonth(mNum, enMonth[2] ? Number(enMonth[2]) : null, todayIso);
     }
   }
+  const explicitSep =
+    accentedText.match(EXPLICIT_SEP_PREP_RE) ??
+    accentedText.match(EXPLICIT_SEP_YEAR_RE);
+  if (explicitSep) {
+    return resolveRelativeMonth(9, explicitSep[1] ? Number(explicitSep[1]) : null, todayIso);
+  }
   const explicitMay =
-    originalSanitized.match(/\b(?:in|for|of)\s+may\b(?:\s+((?:19|20)\d{2}))?/i) ??
-    originalSanitized.match(/\bmay\s+((?:19|20)\d{2})\b/i);
+    accentedText.match(EXPLICIT_MAY_PREP_RE) ??
+    accentedText.match(EXPLICIT_MAY_YEAR_RE);
   if (explicitMay) {
     return resolveRelativeMonth(5, explicitMay[1] ? Number(explicitMay[1]) : null, todayIso);
   }
@@ -274,6 +299,7 @@ function extractLatestMonthFromText(
   originalSanitized: string,
   todayIso: string,
   allowBareMayNearConnector = false,
+  language: HrVyOpsPlanFacts['language'] = 'vi',
 ): string | null {
   const curYm = todayIso.slice(0, 7);
   const found = new Set<string>();
@@ -292,18 +318,24 @@ function extractLatestMonthFromText(
   for (const m of normalizedText.matchAll(/\bthang\s*(1[0-2]|0?[1-9])(?:\s*(?:\/|-|nam)\s*((?:19|20)\d{2}))?(?![\p{L}\p{N}])/gu)) {
     found.add(resolveRelativeMonth(Number(m[1]), m[2] ? Number(m[2]) : null, todayIso));
   }
-  for (const m of normalizedText.matchAll(
-    /\b(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+((?:19|20)\d{2}))?/g,
-  )) {
-    const mNum = EN_MONTH_NAMES[m[1]!];
+  const accentedText = originalSanitized.normalize('NFC');
+  const enMonthGlobal = new RegExp((language === 'en' ? EN_MONTH_RE_EN : EN_MONTH_RE_VI).source, 'giu');
+  for (const m of accentedText.matchAll(enMonthGlobal)) {
+    const mNum = EN_MONTH_NAMES[m[1]!.toLowerCase()];
     if (mNum !== undefined) {
       found.add(resolveRelativeMonth(mNum, m[2] ? Number(m[2]) : null, todayIso));
     }
   }
-  for (const m of originalSanitized.matchAll(/\b(?:in|for|of)\s+may\b(?:\s+((?:19|20)\d{2}))?/gi)) {
+  for (const m of accentedText.matchAll(new RegExp(EXPLICIT_SEP_PREP_RE.source, 'giu'))) {
+    found.add(resolveRelativeMonth(9, m[1] ? Number(m[1]) : null, todayIso));
+  }
+  for (const m of accentedText.matchAll(new RegExp(EXPLICIT_SEP_YEAR_RE.source, 'giu'))) {
+    found.add(resolveRelativeMonth(9, m[1] ? Number(m[1]) : null, todayIso));
+  }
+  for (const m of accentedText.matchAll(new RegExp(EXPLICIT_MAY_PREP_RE.source, 'giu'))) {
     found.add(resolveRelativeMonth(5, m[1] ? Number(m[1]) : null, todayIso));
   }
-  for (const m of originalSanitized.matchAll(/\bmay\s+((?:19|20)\d{2})\b/gi)) {
+  for (const m of accentedText.matchAll(new RegExp(EXPLICIT_MAY_YEAR_RE.source, 'giu'))) {
     found.add(resolveRelativeMonth(5, m[1] ? Number(m[1]) : null, todayIso));
   }
   if (allowBareMayNearConnector) {
@@ -326,7 +358,11 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
-function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals {
+function extractSignals(
+  rawTaskText: string,
+  todayIso: string,
+  language: HrVyOpsPlanFacts['language'],
+): ExtractedSignals {
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
@@ -370,7 +406,7 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
     // AND the comparison clause names an explicit month (not a relative month like "last month",
     // which resolves against today rather than the target month). Also keep stripped when the
     // target specifies a 4-digit year and the comparison clause omits a year (e.g. "Jan 2026 vs Dec").
-    const stripped = extractLatestMonthFromText(monthNormText, monthOrigText, todayIso, true);
+    const stripped = extractLatestMonthFromText(monthNormText, monthOrigText, todayIso, true, language);
     const clauses = text.match(VARIANCE_COMPARISON_CLAUSE_RE) ?? [];
     const hasRelativeComparison = clauses.some((c) => RELATIVE_MONTH_RE.test(c));
     const targetHasExplicitYear = /\b(?:19|20)\d{2}\b/.test(monthNormText);
@@ -385,7 +421,7 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
       extractedMonth = stripped;
     } else if (!targetHasExplicitYear && !comparisonMissingYear && clauseYearMatch) {
       const clauseText = clauses.join(' ');
-      const clauseYm = extractLatestMonthFromText(clauseText, clauseText, todayIso, true);
+      const clauseYm = extractLatestMonthFromText(clauseText, clauseText, todayIso, true, language);
       if (!clauseYm) {
         extractedMonth = stripped;
       } else if (targetHasRelative) {
@@ -415,10 +451,10 @@ function extractSignals(rawTaskText: string, todayIso: string): ExtractedSignals
         extractedMonth = bestTarget >= clauseYm ? bestTarget : clauseYm;
       }
     } else {
-      extractedMonth = extractLatestMonthFromText(text, sanitized, todayIso, true);
+      extractedMonth = extractLatestMonthFromText(text, sanitized, todayIso, true, language);
     }
   } else {
-    extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso);
+    extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
   }
 
   return {
@@ -484,7 +520,7 @@ function isUnsafeRationale(
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
 ): HrVyOpsPlanResponse['plan'] {
-  const signals = extractSignals(facts.taskText, facts.todayIso);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
   const isEn = facts.language === 'en';
 
   if (signals.matchedTopics.length === 0) {
@@ -594,7 +630,7 @@ export function deterministicHrVyOpsPlanFallback(
  */
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
-  const signals = extractSignals(facts.taskText, facts.todayIso);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
 
   const system = [
     'You are Vy (gm), the sole conversational coordinator for an SME business.',
@@ -688,7 +724,7 @@ export async function planHrVyOpsDispatch(
   }
 
   // If deterministic extraction found zero or conflicting topics, avoid sending ambiguous free text to AI.
-  const signals = extractSignals(facts.taskText, facts.todayIso);
+  const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
   if (signals.matchedTopics.length !== 1) {
     return {
       ai: 'off',
