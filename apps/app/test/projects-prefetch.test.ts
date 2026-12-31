@@ -81,7 +81,7 @@ describe('defaultProjectBoardInput (#14127)', () => {
       positionId: '',
       includeCancelled: false,
       cycleFilter: { mode: 'all' },
-      filters: { all: [] },
+      filters: { v: 1, all: [] },
       sort: null,
     });
 

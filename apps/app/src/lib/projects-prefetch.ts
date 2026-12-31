@@ -176,6 +176,7 @@ export async function prefetchProject<
         return false;
       }
       if (baseRetry === false) return false;
+      if (baseRetry === true) return true;
       if (typeof baseRetry === 'function') {
         return Boolean((baseRetry as (count: number, err: unknown) => boolean)(failureCount, error));
       }
