@@ -80,6 +80,7 @@ import { deviceNameFor } from './connect-url.ts';
 import { loadUpdateConfig, parseLudyUrl } from './config.ts';
 import { trayIconPng } from './icons.ts';
 import { buildPrepMeetingUrl, createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
+import { DESKTOP_OAUTH_SCHEME, extractDesktopOauthUrlFromArgv, parseDesktopOauthCallbackUrl } from './oauth-callback.ts';
 import {
   createDesktopPrefsController,
   createPrefsStore,
@@ -106,6 +107,7 @@ import {
   ensureWorkspaceWindow,
   getWorkspaceOrgSlug,
   getWorkspaceWindow,
+  loadWorkspaceOauthCallback,
   navigateWorkspaceRoute,
   pushWorkspaceNotetakerState,
   setupWorkspaceHandlers,
@@ -120,6 +122,22 @@ const log = createLogger((line) => console.log(`[ludy-desktop] ${line}`));
 protocol.registerSchemesAsPrivileged([
   { scheme: 'ludy-desktop', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
+
+let pendingOauthDeepLink: string | null = null;
+let activeHandleOauthDeepLink: ((rawUrl: string) => void) | null = null;
+
+// Buffer macOS open-url events that arrive before app.whenReady() and config load complete (#14141).
+app.on('open-url', (event, rawUrl) => {
+  event.preventDefault();
+  if (typeof rawUrl !== 'string' || rawUrl.length === 0 || rawUrl.length > 2048) return;
+  if (!rawUrl.toLowerCase().startsWith(`${DESKTOP_OAUTH_SCHEME}:`)) return;
+  if (activeHandleOauthDeepLink) {
+    activeHandleOauthDeepLink(rawUrl);
+  } else if (pendingOauthDeepLink === null && extractDesktopOauthUrlFromArgv([rawUrl]) !== null) {
+    // Only keep the first valid callback deep link so a malformed URL cannot overwrite it.
+    pendingOauthDeepLink = rawUrl;
+  }
+});
 
 // The user data folder is fixed (%APPDATA%\\ludy-desktop on Windows), not derived from the product name, so the docs can name it.
 // LUDY_DESKTOP_USER_DATA is a throwaway profile for the CI smoke run and for tests: it never reads or writes a member's real one.
@@ -1908,13 +1926,34 @@ async function main(): Promise<void> {
 
   activeMeetingDetector.start();
 
+  const handleOauthDeepLink = (rawUrl: string): void => {
+    const callbackUrl = parseDesktopOauthCallbackUrl(rawUrl, config.ludyUrl);
+    if (!callbackUrl) return;
+    void loadWorkspaceOauthCallback(config, callbackUrl).catch(() => {
+      // Log a fixed message so a future loadURL error can never print a callback URL or code.
+      log('oauth deep link callback failed');
+    });
+  };
+
+  if (interactiveLaunch) {
+    if (typeof app.setAsDefaultProtocolClient === 'function') {
+      app.setAsDefaultProtocolClient(DESKTOP_OAUTH_SCHEME);
+    }
+    activeHandleOauthDeepLink = handleOauthDeepLink;
+  }
+
   tray.on('click', () => tray.popUpContextMenu());
   app.on('activate', () => {
     if (interactiveLaunch) void showPrimaryWindow();
   });
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv) => {
     secondInstances += 1;
     smoke?.report();
+    const oauthUrl = Array.isArray(argv) ? extractDesktopOauthUrlFromArgv(argv) : null;
+    if (oauthUrl && interactiveLaunch) {
+      handleOauthDeepLink(oauthUrl);
+      return;
+    }
     if (interactiveLaunch) void showPrimaryWindow();
     else tray.popUpContextMenu();
   });
@@ -1969,9 +2008,23 @@ async function main(): Promise<void> {
   } else {
     void sweeper.run();
   }
-  // Show the Workspace control window on normal interactive startup
+  // Show the Workspace control window on normal interactive startup, then deliver any queued OAuth callback.
   if (interactiveLaunch) {
-    void ensureWorkspaceWindow(config);
+    const queuedDeepLink = pendingOauthDeepLink ?? extractDesktopOauthUrlFromArgv(process.argv);
+    pendingOauthDeepLink = null;
+    if (queuedDeepLink) {
+      const callbackUrl = parseDesktopOauthCallbackUrl(queuedDeepLink, config.ludyUrl);
+      if (callbackUrl) {
+        void loadWorkspaceOauthCallback(config, callbackUrl).catch(() => {
+          // Log a fixed message so a future loadURL error can never print a callback URL or code.
+          log('oauth cold-launch callback failed');
+        });
+      } else {
+        void ensureWorkspaceWindow(config);
+      }
+    } else {
+      void ensureWorkspaceWindow(config);
+    }
   }
 }
 

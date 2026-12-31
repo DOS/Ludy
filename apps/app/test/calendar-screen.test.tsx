@@ -2357,4 +2357,142 @@ describe('CalendarPage mounted DOM (#13243)', () => {
     expect(steady.getAttribute('data-dst-varies')).toBeNull();
     expect(steady.getAttribute('aria-label')).not.toContain('->');
   });
+
+  it('keeps sticky header, all-day strip, and day columns in one scroll container with 72px/136px gutters and 07:00 top clearance (#14093)', async () => {
+    const weekDays = [
+      '2026-06-08',
+      '2026-06-09',
+      '2026-06-10',
+      '2026-06-11',
+      '2026-06-12',
+      '2026-06-13',
+      '2026-06-14',
+    ];
+    const allDayItems: CalendarGridItem[] = [
+      makeItem({
+        id: 'ev:allday-align',
+        source: 'calendar_event',
+        layer: 'my_calendar',
+        title: 'Họp tổng kết',
+        startsAt: '2026-06-10T00:00:00.000Z',
+        endsAt: '2026-06-11T00:00:00.000Z',
+        allDay: true,
+        rsvpStatus: undefined,
+      }),
+    ];
+
+    const renderGrid = async (opts: {
+      view: 'day' | 'week';
+      locale: 'vi' | 'en';
+      secondaryTimeZone?: string | null;
+      workingHours?: typeof DEFAULT_WORKING_HOURS;
+    }) => {
+      await act(async () => {
+        setActiveLocale(opts.locale);
+        root!.render(
+          <I18nProvider>
+            <TooltipProvider>
+              <CalendarGrid
+                view={opts.view}
+                anchorYmd="2026-06-10"
+                todayYmd="2026-06-10"
+                days={opts.view === 'day' ? ['2026-06-10'] : weekDays}
+                timeZone="Asia/Ho_Chi_Minh"
+                secondaryTimeZone={opts.secondaryTimeZone ?? null}
+                workingHours={opts.workingHours ?? DEFAULT_WORKING_HOURS}
+                holidays={[]}
+                items={allDayItems}
+                onSelectItem={() => undefined}
+                onSelectDay={() => undefined}
+              />
+            </TooltipProvider>
+          </I18nProvider>,
+        );
+        await new Promise((r) => setTimeout(r, 15));
+      });
+    };
+
+    // Single timezone (Vietnamese "Cả ngày", week view)
+    await renderGrid({ view: 'week', locale: 'vi' });
+    const stickyHeader = container.querySelector('[data-testid="calendar-sticky-header"]') as FakeDomNode | null;
+    const allDayStrip = container.querySelector('[data-testid="calendar-all-day-strip"]') as FakeDomNode | null;
+    const dayCols = container.querySelector('[data-testid="calendar-day-columns"]') as FakeDomNode | null;
+    expect(stickyHeader).not.toBeNull();
+    expect(allDayStrip).not.toBeNull();
+    expect(dayCols).not.toBeNull();
+
+    // Header + all-day strip stay sticky inside the exact same scroll container as day columns
+    const stickyClasses = stickyHeader!.getAttribute('class') ?? '';
+    expect(stickyClasses).toContain('sticky');
+    expect(stickyClasses).toContain('top-0');
+    expect(stickyClasses).toContain('z-20');
+    expect(stickyClasses).toContain('bg-background');
+    expect(allDayStrip!.parentElement).toBe(stickyHeader);
+
+    const timeGridWrapper = dayCols!.parentElement;
+    const scrollContainer = stickyHeader!.parentElement;
+    expect(scrollContainer).not.toBeNull();
+    expect(timeGridWrapper?.parentElement).toBe(scrollContainer);
+    expect(scrollContainer!.getAttribute('class') ?? '').toContain('overflow-y-auto');
+
+    // Timed grid isolates its z-index layer at z-0 below the z-20 sticky header
+    const timeGridClasses = timeGridWrapper!.getAttribute('class') ?? '';
+    expect(timeGridClasses).toContain('relative');
+    expect(timeGridClasses).toContain('z-0');
+
+    // Header row, all-day strip, and timed grid share 72px single-timezone gutter
+    const headerRow = stickyHeader!.children[0] ?? null;
+    expect(headerRow?.getAttribute('class') ?? '').toContain('grid-cols-[72px_1fr]');
+    expect(allDayStrip!.getAttribute('class') ?? '').toContain('grid-cols-[72px_1fr]');
+    expect(timeGridClasses).toContain('grid-cols-[72px_1fr]');
+    expect(allDayStrip!.getAttribute('class') ?? '').toContain('max-h-28');
+    expect(allDayStrip!.getAttribute('class') ?? '').toContain('overflow-y-auto');
+    expect(allDayStrip!.getAttribute('class') ?? '').toContain('[scrollbar-width:none]');
+    expect(allDayStrip!.getAttribute('class') ?? '').toContain('[&::-webkit-scrollbar]:hidden');
+    expect(scrollContainer!.style.getPropertyValue('scroll-padding-top')).toMatch(/^\d+px$/);
+
+    // "Cả ngày" stays on one line inside the widened gutter
+    const allDayLabelCell = allDayStrip!.children[0] ?? null;
+    expect(allDayLabelCell?.textContent).toBe('Cả ngày');
+    expect(allDayLabelCell?.getAttribute('class') ?? '').toContain('whitespace-nowrap');
+    expect(allDayLabelCell?.getAttribute('class') ?? '').toContain('px-2');
+
+    // Initial scroll gives 12px clearance above 07:00 line (4px above the -top-2 / -8px hour label)
+    expect(scrollContainer!.scrollTop).toBe(7 * 48 - 12);
+    expect(7 * 48 - scrollContainer!.scrollTop).toBeGreaterThanOrEqual(8);
+
+    // Day view keeps the same sticky scroll container and top clearance
+    await renderGrid({ view: 'day', locale: 'en' });
+    const daySticky = container.querySelector('[data-testid="calendar-sticky-header"]') as FakeDomNode | null;
+    const dayAllDay = container.querySelector('[data-testid="calendar-all-day-strip"]') as FakeDomNode | null;
+    const dayViewCols = container.querySelector('[data-testid="calendar-day-columns"]') as FakeDomNode | null;
+    expect(dayAllDay?.parentElement).toBe(daySticky);
+    expect(dayViewCols?.parentElement?.parentElement).toBe(daySticky?.parentElement);
+    expect(dayAllDay?.children[0]?.textContent).toBe('All day');
+    expect(dayAllDay?.children[0]?.getAttribute('class') ?? '').toContain('whitespace-nowrap');
+    expect(daySticky?.parentElement?.scrollTop).toBe(7 * 48 - 12);
+
+    // Secondary timezone widens outer gutter to 136px (72px + 64px) and clamps early-hour scroll to 0
+    await renderGrid({
+      view: 'week',
+      locale: 'en',
+      secondaryTimeZone: 'Asia/Kolkata',
+      workingHours: {
+        timeZone: 'Asia/Ho_Chi_Minh',
+        windows: [{ weekday: 1, start: 60, end: 540 }],
+      },
+    });
+    const secSticky = container.querySelector('[data-testid="calendar-sticky-header"]') as FakeDomNode | null;
+    const secAllDay = container.querySelector('[data-testid="calendar-all-day-strip"]') as FakeDomNode | null;
+    const secDayCols = container.querySelector('[data-testid="calendar-day-columns"]') as FakeDomNode | null;
+    const secHeader = container.querySelector('[data-testid="calendar-secondary-tz-header"]') as FakeDomNode | null;
+    const secGutter = container.querySelector('[data-testid="calendar-secondary-tz-gutter"]') as FakeDomNode | null;
+
+    expect(secSticky?.children[0]?.getAttribute('class') ?? '').toContain('grid-cols-[136px_1fr]');
+    expect(secAllDay?.getAttribute('class') ?? '').toContain('grid-cols-[136px_1fr]');
+    expect(secDayCols?.parentElement?.getAttribute('class') ?? '').toContain('grid-cols-[136px_1fr]');
+    expect(secHeader?.parentElement?.getAttribute('class') ?? '').toContain('grid-cols-[72px_64px]');
+    expect(secGutter?.parentElement?.getAttribute('class') ?? '').toContain('grid-cols-[72px_64px]');
+    expect(secSticky?.parentElement?.scrollTop).toBe(0);
+  });
 });

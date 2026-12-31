@@ -133,6 +133,7 @@ describe('workspace-preload.cjs', () => {
     expect(loaded.exposedName).toBe('ludyWorkspace');
     expect(Object.keys(loaded.api).sort()).toEqual([
       'getNotetakerState',
+      'oauthRedirectUri',
       'onNavigateRoute',
       'onNotetakerState',
       'openQuickAdd',
@@ -145,6 +146,9 @@ describe('workspace-preload.cjs', () => {
       'showNotification',
       'stopRecording',
     ]);
+    expect((loaded.api as unknown as Record<string, unknown>).oauthRedirectUri).toBe(
+      'vn.ludy.desktop://oauth-login/callback',
+    );
     expect(Object.isFrozen(loaded.api)).toBe(true);
 
     expect(() => {

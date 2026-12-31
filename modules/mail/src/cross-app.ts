@@ -124,18 +124,9 @@ async function requireTargetAppEnabled(
   }
 }
 
-async function loadThreadDeepLink(
-  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
-  mailboxId: string,
-  threadId: string,
-): Promise<string> {
-  const tenant = await ctx.trx
-    .selectFrom('ludy_kernel.tenant')
-    .select('slug')
-    .where('org_id', '=', ctx.orgId)
-    .executeTakeFirst();
-  const slug = tenant?.slug?.trim();
-  return slug ? `/${slug}/mail?mailbox=${mailboxId}&thread=${threadId}` : `/mail?mailbox=${mailboxId}&thread=${threadId}`;
+// Org-slug-independent path so saved cross-app references keep working after an org rename (#14031).
+function threadDeepLink(mailboxId: string, threadId: string): string {
+  return `/mail?mailbox=${mailboxId}&thread=${threadId}`;
 }
 
 function cleanSingleLine(raw: string, maxLen: number): string {
@@ -564,7 +555,7 @@ export const mailCrossAppForwardToChat = defineCommand({
       .limit(1)
       .executeTakeFirst();
 
-    const deepLink = await loadThreadDeepLink(ctx, thread.mailbox_id, thread.id);
+    const deepLink = threadDeepLink(thread.mailbox_id, thread.id);
     const subjectLine = cleanSingleLine(latest?.subject || thread.subject || '(Không có tiêu đề)', 200);
     const senderLabel = latest
       ? latest.from_name
@@ -648,7 +639,7 @@ export const mailCrossAppCreateTask = defineCommand({
 
     await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
 
-    const deepLink = await loadThreadDeepLink(ctx, thread.mailbox_id, thread.id);
+    const deepLink = threadDeepLink(thread.mailbox_id, thread.id);
     const title = cleanSingleLine(input.title || thread.subject || 'Việc từ email', 300) || 'Việc từ email';
     const descParts: string[] = [];
     const cleanDesc = input.description ? stripControlChars(input.description, 8000) : '';
@@ -775,7 +766,7 @@ export const mailCrossAppLinkCrm = defineCommand({
 
     let activityId: string | null = null;
     if (input.logActivity && !alreadyLinked) {
-      const deepLink = await loadThreadDeepLink(ctx, thread.mailbox_id, thread.id);
+      const deepLink = threadDeepLink(thread.mailbox_id, thread.id);
       const subjectLabel = cleanSingleLine(thread.subject || 'Chuỗi email', 140) || 'Chuỗi email';
       const summaryParts = [
         ...(thread.snippet.trim() ? [cleanSingleLine(thread.snippet, 400)] : []),

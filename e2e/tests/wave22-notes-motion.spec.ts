@@ -242,33 +242,47 @@ test('Wave 22 Slice 4 (#9219): caret popovers, smooth transitions, zero-skeleton
   });
 
   await test.step('Step 4: Zero-skeleton note switching via summary placeholderData', async () => {
-    // Reload on Note Alpha so Note Beta detail cache is unpopulated, while list has Note Beta's summary.
-    await page.goto(`/${slug}/notes?list=mine&note=${noteAId}`);
-    await page.waitForLoadState('networkidle');
-
-    const betaGateState = createGate();
-    let interceptedBeta = false;
-    await page.route('**/api/rpc/notes/get**', async (route) => {
-      const postData = route.request().postData() ?? '';
-      if (!interceptedBeta && postData.includes(noteBId)) {
-        interceptedBeta = true;
-        await betaGateState.promise;
+    // Force Save-Data for this reload so idle warming (#14125) keeps Note Beta cold
+    // until clicked, allowing this step to verify the summary placeholderData loading state.
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem('__w22_force_save_data') === '1') {
+        Object.defineProperty(navigator, 'connection', {
+          value: { saveData: true },
+          configurable: true,
+        });
       }
-      await route.continue();
     });
+    await page.evaluate(() => sessionStorage.setItem('__w22_force_save_data', '1'));
+    try {
+      await page.goto(`/${slug}/notes?list=mine&note=${noteAId}`);
+      await page.waitForLoadState('networkidle');
 
-    await page.getByTestId('note-row').filter({ hasText: noteBTitle }).click();
-    await expect.poll(() => interceptedBeta).toBe(true);
+      const betaGateState = createGate();
+      let interceptedBeta = false;
+      await page.route('**/api/rpc/notes/get**', async (route) => {
+        const postData = route.request().postData() ?? '';
+        if (!interceptedBeta && postData.includes(noteBId)) {
+          interceptedBeta = true;
+          await betaGateState.promise;
+        }
+        await route.continue();
+      });
 
-    const editorPane = page.getByTestId('notes-editor-pane');
-    await expect(editorPane.locator('[data-slot="skeleton"]')).toHaveCount(0);
-    await expect(editorPane.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue(noteBTitle);
-    await expect(page.getByTestId('note-body-loading')).toBeVisible();
+      await page.getByTestId('note-row').filter({ hasText: noteBTitle }).click();
+      await expect.poll(() => interceptedBeta).toBe(true);
 
-    betaGateState.release();
-    await expect(page.getByTestId('note-body-loading')).toBeHidden({ timeout: 10_000 });
-    await expect(editorPane.getByRole('textbox', { name: 'Nội dung' })).toHaveValue('Nội dung chi tiết của Beta.');
-    await page.unroute('**/api/rpc/notes/get**');
+      const editorPane = page.getByTestId('notes-editor-pane');
+      await expect(editorPane.locator('[data-slot="skeleton"]')).toHaveCount(0);
+      await expect(editorPane.getByRole('textbox', { name: 'Tiêu đề' })).toHaveValue(noteBTitle);
+      await expect(page.getByTestId('note-body-loading')).toBeVisible();
+
+      betaGateState.release();
+      await expect(page.getByTestId('note-body-loading')).toBeHidden({ timeout: 10_000 });
+      await expect(editorPane.getByRole('textbox', { name: 'Nội dung' })).toHaveValue('Nội dung chi tiết của Beta.');
+    } finally {
+      await page.unroute('**/api/rpc/notes/get**');
+      await page.evaluate(() => sessionStorage.removeItem('__w22_force_save_data'));
+    }
   });
 
   await test.step('Step 5: 0ms optimistic NoteTaskEmbedCard Popover status picker and rollback on failure', async () => {

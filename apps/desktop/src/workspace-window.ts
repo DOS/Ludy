@@ -717,6 +717,32 @@ export function getWorkspaceWindow(): BrowserWindow | null {
   return workspaceWindow && !workspaceWindow.isDestroyed() ? workspaceWindow : null;
 }
 
+const WORKSPACE_OAUTH_CALLBACK_PATH = '/oauth-login/callback';
+
+export async function loadWorkspaceOauthCallback(
+  config: DesktopConfig,
+  callbackUrl: string,
+): Promise<boolean> {
+  try {
+    const parsedConfig = parseWorkspaceUrl(config?.ludyUrl);
+    if (!parsedConfig) return false;
+    const target = parseNavigationUrl(callbackUrl);
+    if (!target) return false;
+    if (target.origin !== parsedConfig.origin) return false;
+    if (target.pathname !== WORKSPACE_OAUTH_CALLBACK_PATH) return false;
+    if (target.username !== '' || target.password !== '') return false;
+    if (!isExpectedUiOrigin(target.href, parsedConfig.origin)) return false;
+
+    await ensureWorkspaceWindow(config);
+    const win = getWorkspaceWindow();
+    if (!win || workspaceWindowOrigin !== parsedConfig.origin) return false;
+    await win.loadURL(target.href);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface WorkspaceSender {
   readonly origin: string;
   readonly window: BrowserWindow;

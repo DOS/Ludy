@@ -294,6 +294,13 @@ export function useNotificationLine(wantsTrackerWords = false, wantsMembers = fa
       case 'kernel.mcp_engage_reads':
         return t(n.detail.grants === 'member' ? 'text.mcp_engage_reads_member' : n.detail.grants === 'both' ? 'text.mcp_engage_reads_both' : 'text.mcp_engage_reads');
       case 'kernel.flow_notice': {
+        if (n.detail.trigger === 'kernel.proposal.original_flagged') {
+          return t(
+            n.detail.differs === 'true'
+              ? 'text.flow_notice_original_flagged_differs'
+              : 'text.flow_notice_original_flagged_unverified',
+          );
+        }
         const cat = n.detail.category;
         const month = n.detail.month;
         const status = n.detail.status;

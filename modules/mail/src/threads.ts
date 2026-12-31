@@ -243,6 +243,91 @@ async function threadSummary(
   return toThreadSummaryView(row, (await threadLabelNames(ctx, [row])).get(row.id) ?? []);
 }
 
+/**
+ * Rebuilds list metadata (subject, snippet, hasAttachments) for scrubbed shared-mailbox draft-only
+ * threads strictly from RLS-visible drafts so each author sees their own private draft metadata
+ * while colleagues see zero leaked text or attachment indicators (#14074).
+ */
+async function rebuildScrubbedDraftMetadata(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  pageRows: readonly { id: string; mailbox_id: string; message_count: number; private_draft_author_user_id: string | null }[],
+  items: MailThreadSummaryView[],
+): Promise<MailThreadSummaryView[]> {
+  const scrubbedRows = pageRows.filter((row) => row.message_count === 0 && row.private_draft_author_user_id === null);
+  if (scrubbedRows.length === 0) return items;
+
+  const scrubbedIds = scrubbedRows.map((row) => row.id);
+  const scrubbedMailboxIds = [...new Set(scrubbedRows.map((row) => row.mailbox_id))];
+
+  const [latestResult, attRows] = await Promise.all([
+    sql<{ thread_id: string; subject: string; body_prefix: string }>`
+      SELECT DISTINCT ON (m.thread_id)
+        m.thread_id,
+        m.subject,
+        pg_catalog.left(m.body_text, 400) AS body_prefix
+      FROM ludy_mail.message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.mailbox_id = ANY(${scrubbedMailboxIds}::uuid[])
+        AND m.thread_id = ANY(${scrubbedIds}::uuid[])
+        AND m.status = 'draft'
+      ORDER BY m.thread_id, COALESCE(m.sent_at, m.created_at) DESC, m.id DESC`.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_mail.message_attachment as a')
+      .innerJoin('ludy_mail.message as m', (join) =>
+        join
+          .onRef('m.org_id', '=', 'a.org_id')
+          .onRef('m.mailbox_id', '=', 'a.mailbox_id')
+          .onRef('m.id', '=', 'a.message_id'),
+      )
+      .select('m.thread_id')
+      .where('m.org_id', '=', ctx.orgId)
+      .where('m.mailbox_id', 'in', scrubbedMailboxIds)
+      .where('m.thread_id', 'in', scrubbedIds)
+      .where('m.status', '=', 'draft')
+      .where(listedAsFile)
+      .groupBy('m.thread_id')
+      .execute(),
+  ]);
+
+  if (latestResult.rows.length === 0) return items;
+
+  const latestByThread = new Map(latestResult.rows.map((row) => [row.thread_id, row]));
+  const attThreadIds = new Set(attRows.map((row) => row.thread_id));
+  const missingSubjectIds = latestResult.rows
+    .filter((row) => row.subject === '')
+    .map((row) => row.thread_id);
+
+  const fallbackSubjectByThread = new Map<string, string>();
+  if (missingSubjectIds.length > 0) {
+    const fallbackResult = await sql<{ thread_id: string; subject: string }>`
+      SELECT DISTINCT ON (m.thread_id)
+        m.thread_id,
+        m.subject
+      FROM ludy_mail.message m
+      WHERE m.org_id = ${ctx.orgId}::uuid
+        AND m.mailbox_id = ANY(${scrubbedMailboxIds}::uuid[])
+        AND m.thread_id = ANY(${missingSubjectIds}::uuid[])
+        AND m.status = 'draft'
+        AND m.subject <> ''
+      ORDER BY m.thread_id, COALESCE(m.sent_at, m.created_at) ASC, m.id ASC`.execute(ctx.trx);
+    for (const row of fallbackResult.rows) {
+      fallbackSubjectByThread.set(row.thread_id, row.subject);
+    }
+  }
+
+  return items.map((item) => {
+    const latest = latestByThread.get(item.id);
+    if (!latest) return item;
+    const subject = (latest.subject || fallbackSubjectByThread.get(item.id) || '').slice(0, 1000);
+    return {
+      ...item,
+      subject,
+      snippet: makeSnippet(latest.body_prefix),
+      hasAttachments: attThreadIds.has(item.id),
+    };
+  });
+}
+
 const INLINE_PICTURE_TYPES: ReadonlySet<string> = new Set(MAIL_INLINE_PICTURE_TYPES);
 // The same rule in SQL, for a query that names ludy_mail.message_attachment "a".
 const listedAsFile = sql<boolean>`NOT (a.is_inline AND a.content_id IS NOT NULL AND pg_catalog.lower(a.content_type) IN (${sql.join([...MAIL_INLINE_PICTURE_TYPES])}))`;
@@ -395,7 +480,7 @@ export async function scrubSharedDraftOnlyThread(
     .updateTable('ludy_mail.thread')
     .set(
       keepDraftsFolderId
-        ? { ...baseFields, is_flagged: false, is_important: false, labels: [] }
+        ? { ...baseFields, is_flagged: false, is_important: false, is_important_cleared_at: null, labels: [] }
         : baseFields,
     )
     .where('org_id', '=', ctx.orgId)
@@ -865,7 +950,28 @@ export const mailThreadList = defineQuery({
       )`);
     }
     if (input.attachmentsOnly) {
-      q = q.where('t.has_attachments', '=', true);
+      q = q.where((eb) =>
+        eb.or([
+          eb('t.has_attachments', '=', true),
+          sql<boolean>`(
+            t.message_count = 0
+            AND t.private_draft_author_user_id IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM ludy_mail.message_attachment a
+              JOIN ludy_mail.message m
+                ON m.org_id = a.org_id
+               AND m.mailbox_id = a.mailbox_id
+               AND m.id = a.message_id
+              WHERE m.org_id = t.org_id
+                AND m.mailbox_id = t.mailbox_id
+                AND m.thread_id = t.id
+                AND m.status = 'draft'
+                AND ${listedAsFile}
+            )
+          )`,
+        ]),
+      );
     }
 
     const sender = input.sender?.trim();
@@ -930,6 +1036,7 @@ export const mailThreadList = defineQuery({
     const pageRows = hasMore ? rows.slice(0, limit) : rows;
     const labelNames = await threadLabelNames(ctx, pageRows);
     let items = pageRows.map((row) => toThreadSummaryView(row, labelNames.get(row.id) ?? []));
+    items = await rebuildScrubbedDraftMetadata(ctx, pageRows, items);
     if (input.folder === 'all_mail' && !input.folderId && items.length > 0) {
       const placements = await ctx.trx
         .selectFrom('ludy_mail.thread_folder as tf')
@@ -1178,7 +1285,11 @@ export const mailThreadSetImportant = defineCommand({
 
     const updated = await ctx.trx
       .updateTable('ludy_mail.thread')
-      .set({ is_important: input.important, updated_at: ctx.now })
+      .set({
+        is_important: input.important,
+        is_important_cleared_at: input.important ? null : ctx.now,
+        updated_at: ctx.now,
+      })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', thread.id)
       .returningAll()

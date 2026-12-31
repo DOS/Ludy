@@ -450,6 +450,16 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     );
     expect(standaloneTask.projectId).toBeNull();
     expect(standaloneTask.link.targetKind).toBe('task');
+    // Saved cross-app references must stay org-slug-independent so org renames do not break links (#14031).
+    const taskRow = await withAdmin(async (c) =>
+      (
+        await c.query<{ description: string }>(
+          `SELECT description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+          [orgId, standaloneTask.taskId],
+        )
+      ).rows[0],
+    );
+    expect(taskRow?.description).toContain(`Nguồn email: /mail?mailbox=${standaloneTask.link.mailboxId}&thread=${inboxThreadId}`);
 
     const party = await api.execute<{ partyId: string }>(
       'kernel.party.create',
@@ -463,6 +473,15 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     );
     expect(link1.alreadyLinked).toBe(false);
     expect(link1.activityId).not.toBeNull();
+    const activityRow = await withAdmin(async (c) =>
+      (
+        await c.query<{ summary: string }>(
+          `SELECT summary FROM ludy_crm.activity_log WHERE org_id = $1 AND id = $2`,
+          [orgId, link1.activityId],
+        )
+      ).rows[0],
+    );
+    expect(activityRow?.summary).toContain(`Liên kết từ Ludy Mail: /mail?mailbox=${link1.link.mailboxId}&thread=${inboxThreadId}`);
     const link2 = await api.execute<MailCrossAppLinkCrmResult>(
       'mail.cross_app.link_crm',
       { threadId: inboxThreadId, targetKind: 'crm_party', targetId: party.partyId, logActivity: true },
@@ -931,6 +950,15 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
 
     expect(fwdPublic.link.channelId).toBe(supportPublic.id);
     expect(fwdPublic.link.parentMessageId).toBeNull();
+    const chatRow = await withAdmin(async (c) =>
+      (
+        await c.query<{ body: string }>(
+          `SELECT body FROM ludy_messenger.message WHERE org_id = $1 AND id = $2`,
+          [orgId, fwdPublic.messageId],
+        )
+      ).rows[0],
+    );
+    expect(chatRow?.body).toContain(`Mở chuỗi email: /mail?mailbox=${fwdPublic.link.mailboxId}&thread=${threadId}`);
     expect(fwdReply.link.channelId).toBe(supportPublic.id);
     expect(fwdReply.link.parentMessageId).toBe(publicRoot.message.id);
     expect(fwdPrivate.link.channelId).toBe(execPrivate.id);

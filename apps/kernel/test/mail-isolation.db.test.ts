@@ -594,12 +594,55 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     // Taking a shared draft back in a draft-only thread keeps it visible to a colleague with their own private draft,
     // without leaking the taken-back draft's text (#13989).
-    const narrowed = await save(owner.id, shared.id, { subject: 'Nháp chung', draftVisibility: 'shared' });
-    const inside = await save(sender.id, shared.id, { threadId: narrowed.threadId, subject: 'Góp ý' });
-    const madePrivate = await save(owner.id, shared.id, { messageId: narrowed.message.id, subject: 'Nháp chung bí mật', draftVisibility: 'author_only' });
+    const narrowed = await save(owner.id, shared.id, { subject: 'Nháp chung', bodyText: 'Nội dung chung ban đầu', draftVisibility: 'shared' });
+    const inside = await save(sender.id, shared.id, { threadId: narrowed.threadId, subject: 'Góp ý', bodyText: 'Góp ý của đồng nghiệp' });
+    const madePrivate = await save(owner.id, shared.id, {
+      messageId: narrowed.message.id,
+      subject: 'Nháp chung bí mật',
+      bodyText: 'Nội dung bí mật riêng',
+      draftVisibility: 'author_only',
+    });
+    const privateSha = sha256Hex(Buffer.from('private-draft-file'));
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_mail.message_attachment (org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline)
+         VALUES ($1, $2, $3, 'mat.pdf', 'application/pdf', 128, $4, $5, false)`,
+        [orgId, shared.id, madePrivate.message.id, privateSha, mailKey(orgId, privateSha)],
+      ),
+    );
     expect(await draftsOf(sender.id, shared.id)).toContain(narrowed.threadId);
     expect(await draftsOf(owner.id, shared.id)).toContain(narrowed.threadId);
     expect(await draftsOf(reader.id, shared.id)).not.toContain(narrowed.threadId);
+    // mail.thread.list rebuilds subject/snippet/hasAttachments strictly from each viewer's visible drafts (#14074).
+    const draftsFolderId = (await api.query<MailFolderView[]>('mail.folder.list', { mailboxId: shared.id }, { actor: asUser(owner.id), orgId })).find(
+      (f) => f.kind === 'drafts',
+    )!.id;
+    const ownerDraftRow = (
+      await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, folderId: draftsFolderId }, { actor: asUser(owner.id), orgId })
+    ).items.find((item) => item.id === narrowed.threadId)!;
+    expect(ownerDraftRow).toMatchObject({ subject: 'Nháp chung bí mật', snippet: 'Nội dung bí mật riêng', hasAttachments: true });
+    const ownerAttDrafts = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folderId: draftsFolderId, attachmentsOnly: true },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(ownerAttDrafts.items.map((item) => item.id)).toContain(narrowed.threadId);
+    const senderDraftRow = (
+      await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: shared.id, folderId: draftsFolderId }, { actor: asUser(sender.id), orgId })
+    ).items.find((item) => item.id === narrowed.threadId)!;
+    expect(senderDraftRow).toMatchObject({ subject: 'Góp ý', snippet: 'Góp ý của đồng nghiệp', hasAttachments: false });
+    const senderAttDrafts = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folderId: draftsFolderId, attachmentsOnly: true },
+      { actor: asUser(sender.id), orgId },
+    );
+    expect(senderAttDrafts.items.map((item) => item.id)).not.toContain(narrowed.threadId);
+    const readerAttDrafts = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: shared.id, folderId: draftsFolderId, attachmentsOnly: true },
+      { actor: asUser(reader.id), orgId },
+    );
+    expect(readerAttDrafts.items.map((item) => item.id)).not.toContain(narrowed.threadId);
     const hiddenView = await api.query<MailThreadDetailView>('mail.thread.get', { threadId: narrowed.threadId }, { actor: asUser(sender.id), orgId });
     expect(hiddenView.thread).toMatchObject({ subject: '', snippet: '' });
     expect(hiddenView.messages.map((m) => m.id)).toEqual([inside.message.id]);
@@ -1246,7 +1289,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     for (const [user, role] of [[sender, 'sender'], [reader, 'viewer']] as const) {
       await api.execute('mail.mailbox.member_set', { mailboxId: mailbox.id, userId: user.id, role }, { actor: asUser(owner.id), orgId });
     }
-    const sync = (key: string, threadKey: string, isImportant: boolean, direction = 'inbound') =>
+    const sync = (key: string, threadKey: string, isImportant: boolean, direction = 'inbound', rfcMessageId?: string) =>
       worker.execute(
         'mail.sync.apply',
         {
@@ -1262,6 +1305,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
               toAddresses: [{ email: 'sales@example.com', name: null }],
               subject: threadKey,
               isImportant,
+              ...(rfcMessageId ? { rfcMessageId } : {}),
               sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
             },
           ],
@@ -1286,7 +1330,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await sync('p-1', 'plain', false);
     await sync('s-1', 'sent', true, 'outbound');
     expect(await important()).toEqual([]);
-    await sync('g-1', 'gmail', true);
+    await sync('g-1', 'gmail', true, 'inbound', '<g-1@example.test>');
     expect(await important()).toEqual(['gmail']);
 
     const all = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id }, { actor: asUser(owner.id), orgId });
@@ -1294,12 +1338,45 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     // A person takes the mark off; the same email synced again leaves it off, a new one sets it.
     expect((await mark(sender.id, idOf('gmail'), false)).isImportant).toBe(false);
-    await sync('g-1', 'gmail', true);
+    // In-flight or retried AI triage must not restore a manually cleared is_important flag (#14074).
+    await withAdmin((c) =>
+      c.query(`UPDATE ludy_mail.mailbox_account SET auto_ai_triage_enabled = true WHERE org_id = $1 AND id = $2`, [orgId, mailbox.id]),
+    );
+    const triageUrgent = (threadId: string) =>
+      worker.execute(
+        'mail.ai.triage_apply',
+        {
+          mailboxId: mailbox.id,
+          threadId,
+          priority: 'urgent',
+          category: 'customer',
+          intent: 'quote_request',
+          reason: 'Urgent customer request',
+          actionItems: [],
+          invoiceAttachmentNames: [],
+          mode: 'deterministic',
+        },
+        { actor: { type: 'system', component: 'mail.ai' }, orgId },
+      );
+    await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual([]);
-    await sync('g-2', 'gmail', true);
+    await sync('g-1', 'gmail', true, 'inbound', '<g-1@example.test>');
+    expect(await important()).toEqual([]);
+    // A moved copy with a new providerMessageId but the same rfcMessageId (e.g. Outlook folder move) also keeps the clear (#14074).
+    await sync('g-1-moved', 'gmail', true, 'inbound', '<g-1@example.test>');
+    expect(await important()).toEqual([]);
+    await triageUrgent(idOf('gmail'));
+    expect(await important()).toEqual([]);
+    await sync('g-2', 'gmail', true, 'inbound', '<g-2@example.test>');
     expect(await important()).toEqual(['gmail']);
-    // A later email that is not important does not take it off.
-    await sync('g-3', 'gmail', false);
+    // A later email that is not important does not take it off, and a new inbound email resets a prior clear so AI urgent works again (#14074).
+    await sync('g-3', 'gmail', false, 'inbound', '<g-3@example.test>');
+    expect(await important()).toEqual(['gmail']);
+    await mark(owner.id, idOf('gmail'), false);
+    await triageUrgent(idOf('gmail'));
+    expect(await important()).toEqual([]);
+    await sync('g-4', 'gmail', false, 'inbound', '<g-4@example.test>');
+    await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual(['gmail']);
     await mark(owner.id, idOf('gmail'), false);
 

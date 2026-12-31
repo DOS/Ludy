@@ -4,22 +4,25 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 5 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, and day buckets. Zero salaries, zero CCCDs, zero employee names,
-//   zero raw employee UUIDs, zero insurance_number_sealed values, zero hr_contract text, zero sensitive
-//   journey items (`is_sensitive = true`), and zero undisclosed exit journey items
-//   (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
-// - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, and `computeBhxhFundReconcile`
-//   directly (never calls sensitive queries via ctx.query; zero cross-module SQL) and runs aggregate-only
-//   SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB), and attendance
-//   approval triage (`erased_at IS NULL` across all 7 tables).
+// - All 6 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas (with headcount = 1 suppression), and day buckets.
+//   Zero salaries (individual or single-person), zero CCCDs, zero employee names, zero raw employee UUIDs,
+//   zero insurance_number_sealed values, zero hr_contract text, zero sensitive journey items (`is_sensitive = true`),
+//   and zero undisclosed exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
+// - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, `computeBhxhFundReconcile`, and
+//   `computePayrollVarianceCore` directly (never calls sensitive queries via ctx.query; zero cross-module SQL)
+//   and runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
+//   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
 // - Optional `stageTasks: true` creates ONLY a generic, zero-count, zero-PII admin-only reminder via
 //   `ctx.run('kernel.task.create', ...)` so org-visible tasks never leak HR counts to members/viewers.
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
 import { sql } from 'kysely';
 import {
+  HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
+  HR_PAYROLL_VARIANCE_REASONS,
   HR_VY_OPS_ALERTS_MAX,
   HR_VY_OPS_DISPATCH_KINDS,
+  HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX,
   vietnamToday,
   zHrVyOpsDispatchInput,
   zHrVyOpsDispatchResult,
@@ -30,6 +33,7 @@ import {
   type HrPayrollBhxhReconcileResult,
   type HrPayrollGlReconcileResult,
   type HrPayrollGuidedStateResult,
+  type HrPayrollVarianceReason,
   type HrVyOpsAlertKind,
   type HrVyOpsAttendanceTriagePack,
   type HrVyOpsBhxhGlReconcilePack,
@@ -41,9 +45,14 @@ import {
   type HrVyOpsLifecycleAlertItem,
   type HrVyOpsPackPayload,
   type HrVyOpsPayrollClosePack,
+  type HrVyOpsPayrollVarianceReviewPack,
   type HrVyOpsProbationContractPack,
   type HrVyOpsReadinessInput,
   type HrVyOpsReadinessResult,
+  type HrVyOpsVarianceDepartment,
+  type HrVyOpsVarianceMetric,
+  type HrVyOpsVarianceMover,
+  type HrVyOpsVarianceReasonCount,
 } from '@ludy/kernel-contract';
 import {
   addCalendarDaysIso,
@@ -65,14 +74,16 @@ import {
 } from '@ludy/kernel-runtime';
 import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
+import { resolveScopedEntity } from './executive-dashboard.ts';
 import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
+import { computePayrollVarianceCore, type PayrollVarianceCoreResult } from './payroll-variance.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 5 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu tổng hợp 334/338x/3335/141 và C12); không gửi lương, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.';
+  'Vy sẵn sàng tổng hợp 6 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu tổng hợp 334/338x/3335/141, C12 và biến động lương); không gửi lương cá nhân, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 5 PDPL-safe HR operations packs (including aggregate 334/338x/3335/141 and C12 reconcile); zero salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.';
+  'Vy is ready to prepare 6 PDPL-safe HR operations packs (including aggregate 334/338x/3335/141, C12 reconcile, and payroll variance); zero individual salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -1083,6 +1094,352 @@ function buildBhxhGlReconcilePack(
   };
 }
 
+function buildEmptyPayrollVarianceReviewPack(month: string): HrVyOpsPayrollVarianceReviewPack {
+  const emptyMetric: HrVyOpsVarianceMetric = {
+    current: null,
+    baseline: null,
+    deltaAmount: null,
+    deltaPercent: null,
+  };
+  return {
+    kind: 'payroll_variance_review_pack',
+    month,
+    hasRun: false,
+    runStatus: null,
+    hasBaseline: false,
+    baselineMonth: null,
+    baselineStatus: null,
+    totalsSuppressed: false,
+    totals: {
+      gross: emptyMetric,
+      net: emptyMetric,
+      employerCost: emptyMetric,
+      employeeInsurance: emptyMetric,
+      pit: emptyMetric,
+    },
+    headcount: {
+      current: 0,
+      baseline: 0,
+      joiners: 0,
+      leavers: 0,
+      unchanged: 0,
+      flaggedCount: 0,
+    },
+    departments: [],
+    suppressedDepartmentCount: 0,
+    reasonCounts: [],
+    movers: [],
+    suppressedMoverCount: 0,
+    totalMoverCount: 0,
+    truncated: false,
+  };
+}
+
+function buildPayrollVarianceReviewPack(
+  month: string,
+  core: PayrollVarianceCoreResult,
+): HrVyOpsPayrollVarianceReviewPack {
+  // PDPL de-identification:
+  // - When there is no baseline run, do NOT treat full current net pay as variance:
+  //   null out baseline/deltaAmount/deltaPercent/dept deltas and list only flagged rows with reasons.
+  // - Suppress a department's deltaNet/deltaPercent and omit its individual movers whenever:
+  //   (a) headcountCurrent === 1 or headcountBaseline === 1, OR
+  //   (b) core.baselineRun !== null and the department has exactly 1 mover (prevents 3->2 leaver,
+  //       2->3 joiner, refused-line, or single-change leaks via dept.deltaNet).
+  // - Null out mover.deltaPercent whenever a department has <= 2 movers (prevents solving a 2x2
+  //   linear system from dept.deltaNet, dept.deltaPercent, and mover.deltaPercent).
+  // - Suppress org-level totals whenever current or baseline org headcount is 1, OR when
+  //   complementary suppression applies (exactly 1 suppressed department fits inside the response cap).
+  // - Place suppressed departments after unsuppressed departments before aliasing to avoid leaking
+  //   rank order by |deltaNet|.
+  // - Omit all individual salary/amount fields, raw employee UUIDs, department UUIDs, run UUIDs,
+  //   employee names, and department names. Emit only D1..Dn / E1..En aliases and closed enums.
+  const hasBaseline = core.baselineRun !== null;
+  // A freshly opened draft run with zero pay/adjustment lines would otherwise flag every
+  // baseline employee as a leaver (-100% net delta). Preserve real run & baseline metadata
+  // with empty deltas, departments, and movers.
+  if (core.headcount.current === 0) {
+    return {
+      ...buildEmptyPayrollVarianceReviewPack(month),
+      hasRun: true,
+      runStatus: core.targetRun.status,
+      hasBaseline,
+      baselineMonth: core.baselineRun?.month ?? null,
+      baselineStatus: core.baselineRun?.status ?? null,
+      headcount: {
+        current: 0,
+        baseline: core.headcount.baseline,
+        joiners: 0,
+        leavers: 0,
+        unchanged: 0,
+        flaggedCount: 0,
+      },
+    };
+  }
+  const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const hasAnyMoneyDelta = (row: PayrollVarianceCoreResult['allRows'][number]): boolean =>
+    !money(row.deltaNet).isZero() ||
+    !money(row.deltaGross).isZero() ||
+    !money(row.deltaEmployerCost).isZero() ||
+    !money(row.componentDeltas.pitAndInsurance).isZero();
+
+  const reasonMap = new Map<HrPayrollVarianceReason, number>();
+  const nonZeroNetDeltaCountByDeptKey = new Map<string, number>();
+  const nonZeroCurrNetCountByDeptKey = new Map<string, number>();
+  const nonZeroBaseNetCountByDeptKey = new Map<string, number>();
+  const rowMoverFlags = core.allRows.map((row) => {
+    for (const reason of row.reasons) {
+      reasonMap.set(reason, (reasonMap.get(reason) ?? 0) + 1);
+    }
+    const deltaNetMoney = money(row.deltaNet);
+    const hasCurrNet = !money(row.currentNet).isZero();
+    const hasBaseNet = hasBaseline && !money(row.baselineNet).isZero();
+    const hasNetDelta = hasBaseline && !deltaNetMoney.isZero();
+    const hasMoneyDelta = hasBaseline && hasAnyMoneyDelta(row);
+    const isMover = hasBaseline
+      ? row.reasons.length > 0 || hasNetDelta || hasMoneyDelta
+      : row.reasons.length > 0;
+    const deptKey = row.departmentId ?? '__unassigned__';
+    if (hasCurrNet) {
+      nonZeroCurrNetCountByDeptKey.set(deptKey, (nonZeroCurrNetCountByDeptKey.get(deptKey) ?? 0) + 1);
+    }
+    if (hasBaseNet) {
+      nonZeroBaseNetCountByDeptKey.set(deptKey, (nonZeroBaseNetCountByDeptKey.get(deptKey) ?? 0) + 1);
+    }
+    if (hasNetDelta) {
+      nonZeroNetDeltaCountByDeptKey.set(deptKey, (nonZeroNetDeltaCountByDeptKey.get(deptKey) ?? 0) + 1);
+    }
+    return { row, deltaNetMoney, hasCurrNet, hasBaseNet, hasNetDelta, hasMoneyDelta, isMover, deptKey };
+  });
+
+  const isDeptSuppressed = (d: PayrollVarianceCoreResult['departments'][number]): boolean => {
+    if (d.headcountCurrent === 1 || d.headcountBaseline === 1) return true;
+    const key = d.departmentId ?? '__unassigned__';
+    // Count employees with non-zero currentNet/baselineNet/deltaNet so refused lines (present with
+    // net 0) or employer-cost-only/zero-delta changes cannot unmask a single employee's net salary.
+    if ((nonZeroCurrNetCountByDeptKey.get(key) ?? 0) === 1) return true;
+    if (!hasBaseline) return false;
+    return (
+      (nonZeroBaseNetCountByDeptKey.get(key) ?? 0) === 1 ||
+      (nonZeroNetDeltaCountByDeptKey.get(key) ?? 0) === 1
+    );
+  };
+
+  const orderedDepartments = [...core.departments].sort((a, b) => {
+    const aSup = isDeptSuppressed(a);
+    const bSup = isDeptSuppressed(b);
+    if (aSup !== bSup) return aSup ? 1 : -1;
+    if (!aSup && hasBaseline) {
+      const absCmp = money(b.deltaNet).abs().comparedTo(money(a.deltaNet).abs());
+      if (absCmp !== 0) return absCmp;
+    } else {
+      if (b.headcountCurrent !== a.headcountCurrent) return b.headcountCurrent - a.headcountCurrent;
+      if (b.headcountBaseline !== a.headcountBaseline) return b.headcountBaseline - a.headcountBaseline;
+      if (a.departmentId === null && b.departmentId !== null) return 1;
+      if (a.departmentId !== null && b.departmentId === null) return -1;
+    }
+    return compareStrings(a.departmentId ?? '', b.departmentId ?? '');
+  });
+
+  const deptAliasByKey = new Map<string, string>();
+  const deptSuppressedByKey = new Map<string, boolean>();
+  let suppressedDepartmentCount = 0;
+  const allDepartments: HrVyOpsVarianceDepartment[] = orderedDepartments.map((d, idx) => {
+    const key = d.departmentId ?? '__unassigned__';
+    const alias = `D${idx + 1}`;
+    const suppressed = isDeptSuppressed(d);
+    if (idx < HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX) {
+      deptAliasByKey.set(key, alias);
+    }
+    deptSuppressedByKey.set(key, suppressed);
+    if (suppressed) suppressedDepartmentCount += 1;
+    return {
+      alias,
+      isUnassigned: d.departmentId === null,
+      headcountCurrent: d.headcountCurrent,
+      headcountBaseline: d.headcountBaseline,
+      suppressed,
+      deltaNet: !hasBaseline || suppressed ? null : d.deltaNet,
+      deltaPercent: !hasBaseline || suppressed ? null : d.deltaPercent,
+    };
+  });
+  const departments = allDepartments.slice(0, HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX);
+
+  let suppressedChangedEmployeeCount = 0;
+  let suppressedNetChangedEmployeeCount = 0;
+  let suppressedCurrNetCount = 0;
+  let suppressedBaseNetCount = 0;
+  for (const { hasCurrNet, hasBaseNet, hasNetDelta, hasMoneyDelta, deptKey } of rowMoverFlags) {
+    if (deptSuppressedByKey.get(deptKey) === true) {
+      if (hasMoneyDelta) suppressedChangedEmployeeCount += 1;
+      if (hasNetDelta) suppressedNetChangedEmployeeCount += 1;
+      if (hasCurrNet) suppressedCurrNetCount += 1;
+      if (hasBaseNet) suppressedBaseNetCount += 1;
+    }
+  }
+
+  const totalsSuppressed =
+    core.headcount.current === 1 ||
+    (hasBaseline && core.headcount.baseline === 1) ||
+    (hasBaseline && suppressedDepartmentCount === 1) ||
+    (hasBaseline && suppressedChangedEmployeeCount === 1);
+  const suppressedMetric: HrVyOpsVarianceMetric = {
+    current: null,
+    baseline: null,
+    deltaAmount: null,
+    deltaPercent: null,
+  };
+  const mapMetricWithContributors = (
+    m: HrVyOpsVarianceMetric,
+    getCurr: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
+    getBase: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
+    getDelta: (r: PayrollVarianceCoreResult['allRows'][number]) => string,
+    forceSuppress = false,
+  ): HrVyOpsVarianceMetric => {
+    if (totalsSuppressed || forceSuppress) return suppressedMetric;
+    let currCount = 0;
+    let baseCount = 0;
+    let deltaCount = 0;
+    for (const r of core.allRows) {
+      if (!money(getCurr(r)).isZero()) currCount += 1;
+      if (hasBaseline && !money(getBase(r)).isZero()) baseCount += 1;
+      if (hasBaseline && !money(getDelta(r)).isZero()) deltaCount += 1;
+    }
+    const hideCurr = currCount === 1;
+    const hideBase = hasBaseline && baseCount === 1;
+    const hideDelta = hasBaseline && deltaCount === 1;
+    if (!hasBaseline) {
+      return {
+        current: hideCurr ? null : m.current,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      };
+    }
+    // Suppress all four fields together so current - baseline, baseline + deltaAmount,
+    // or current - deltaAmount cannot derive a single-contributor figure.
+    if (hideCurr || hideBase || hideDelta) {
+      return suppressedMetric;
+    }
+    return {
+      current: m.current,
+      baseline: m.baseline,
+      deltaAmount: m.deltaAmount,
+      deltaPercent: m.deltaPercent,
+    };
+  };
+
+  const eligibleMovers: Array<{
+    deptKey: string;
+    departmentAlias: string | null;
+    absDeltaNet: ReturnType<typeof money>;
+    deltaPercent: string | null;
+    reasons: HrPayrollVarianceReason[];
+    employeeId: string;
+  }> = [];
+  let suppressedMoverCount = 0;
+
+  for (const { row, deltaNetMoney, isMover, deptKey } of rowMoverFlags) {
+    if (!isMover) continue;
+    if (deptSuppressedByKey.get(deptKey) === true) {
+      suppressedMoverCount += 1;
+      continue;
+    }
+
+    eligibleMovers.push({
+      deptKey,
+      departmentAlias: deptAliasByKey.get(deptKey) ?? null,
+      absDeltaNet: hasBaseline ? deltaNetMoney.abs() : money(0),
+      deltaPercent: hasBaseline ? row.deltaPercent : null,
+      reasons: [...row.reasons],
+      employeeId: row.employeeId,
+    });
+  }
+
+  eligibleMovers.sort((a, b) => {
+    const absCmp = b.absDeltaNet.comparedTo(a.absDeltaNet);
+    if (absCmp !== 0) return absCmp;
+    const deptCmp = compareStrings(a.departmentAlias ?? '', b.departmentAlias ?? '');
+    if (deptCmp !== 0) return deptCmp;
+    return compareStrings(a.employeeId, b.employeeId);
+  });
+
+  const totalMoverCount = eligibleMovers.length;
+  const truncated =
+    allDepartments.length > HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX ||
+    totalMoverCount > HR_PAYROLL_VARIANCE_AI_MOVERS_MAX;
+  const movers: HrVyOpsVarianceMover[] = eligibleMovers
+    .slice(0, HR_PAYROLL_VARIANCE_AI_MOVERS_MAX)
+    .map((m, idx) => ({
+      alias: `E${idx + 1}`,
+      departmentAlias: m.departmentAlias,
+      // Always suppress mover deltaPercent whenever department deltaNet is exposed so equal-percent
+      // multi-mover subsets cannot solve for individual baseline/current net salaries.
+      deltaPercent: null,
+      reasons: m.reasons,
+    }));
+
+  const reasonCounts: HrVyOpsVarianceReasonCount[] = [];
+  for (const reason of HR_PAYROLL_VARIANCE_REASONS) {
+    const count = reasonMap.get(reason) ?? 0;
+    if (count > 0) reasonCounts.push({ reason, count });
+  }
+
+  return {
+    kind: 'payroll_variance_review_pack',
+    month,
+    hasRun: true,
+    runStatus: core.targetRun.status,
+    hasBaseline,
+    baselineMonth: core.baselineRun?.month ?? null,
+    baselineStatus: core.baselineRun?.status ?? null,
+    totalsSuppressed,
+    totals: {
+      gross: mapMetricWithContributors(
+        core.totals.gross,
+        (r) => r.currentGross,
+        (r) => r.baselineGross,
+        (r) => r.deltaGross,
+      ),
+      net: mapMetricWithContributors(
+        core.totals.net,
+        (r) => r.currentNet,
+        (r) => r.baselineNet,
+        (r) => r.deltaNet,
+        hasBaseline &&
+          (suppressedNetChangedEmployeeCount === 1 ||
+            suppressedCurrNetCount === 1 ||
+            suppressedBaseNetCount === 1),
+      ),
+      employerCost: mapMetricWithContributors(
+        core.totals.employerCost,
+        (r) => r.currentEmployerCost,
+        (r) => r.baselineEmployerCost,
+        (r) => r.deltaEmployerCost,
+      ),
+      // Omitted because HrPayrollVarianceRow does not expose per-employee insurance/PIT
+      // contributor counts; keeping them null prevents single-taxpayer/insured disclosure.
+      employeeInsurance: suppressedMetric,
+      pit: suppressedMetric,
+    },
+    headcount: {
+      current: core.headcount.current,
+      baseline: core.headcount.baseline,
+      joiners: core.headcount.joiners,
+      leavers: core.headcount.leavers,
+      unchanged: core.headcount.unchanged,
+      flaggedCount: core.headcount.flaggedCount,
+    },
+    departments,
+    suppressedDepartmentCount,
+    reasonCounts,
+    movers,
+    suppressedMoverCount,
+    totalMoverCount,
+    truncated,
+  };
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -1228,6 +1585,21 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
       }
       return tasks;
     }
+    case 'payroll_variance_review_pack': {
+      if (!pack.hasRun || pack.headcount.flaggedCount === 0) return [];
+      const hasHigh = pack.reasonCounts.some(
+        (r) => (r.reason === 'refused_line' || r.reason === 'net_jump_over_20pct') && r.count > 0,
+      );
+      return [
+        {
+          key: 'payroll.variance_review',
+          titleVi: `Rà soát biến động lương tháng ${pack.month} (${pack.headcount.flaggedCount} mục gắn cờ ẩn danh)`,
+          titleEn: `Review payroll variance for ${pack.month} (${pack.headcount.flaggedCount} anonymized flags)`,
+          priority: hasHigh ? 'high' : 'medium',
+          count: pack.headcount.flaggedCount,
+        },
+      ];
+    }
   }
 }
 
@@ -1288,6 +1660,37 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       return {
         summaryVi: `Đối chiếu sổ cái & BHXH ${pack.month}: GL ${glMismatch} lệch/${glUnposted} chưa hạch toán, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status})${fundSummaryVi}, ${c12Vi}, D02-LT ${pack.movements.d02Total}, TK1-TS thiếu ${pack.tk1ts.missingInsuranceCount}.`,
         summaryEn: `GL & BHXH reconcile ${pack.month}: GL ${glMismatch} mismatch/${glUnposted} unposted, 05/KK-TNCN vs 3335 (${pack.pitTieOut.status})${fundSummaryEn}, ${c12En}, D02-LT ${pack.movements.d02Total}, TK1-TS missing ${pack.tk1ts.missingInsuranceCount}.`,
+      };
+    }
+    case 'payroll_variance_review_pack': {
+      if (!pack.hasRun) {
+        return {
+          summaryVi: `Biến động lương ${pack.month}: chưa có bảng lương cho tháng này.`,
+          summaryEn: `Payroll variance ${pack.month}: no payroll run for this month.`,
+        };
+      }
+      if (pack.headcount.current === 0) {
+        return {
+          summaryVi: `Biến động lương ${pack.month}: bảng lương chưa có dòng nhân sự nào.`,
+          summaryEn: `Payroll variance ${pack.month}: payroll run has no employee lines yet.`,
+        };
+      }
+      if (!pack.hasBaseline) {
+        return {
+          summaryVi: `Biến động lương ${pack.month}: chưa có kỳ trước để so sánh (${pack.headcount.current} nhân sự, ${pack.headcount.flaggedCount} mục gắn cờ ẩn danh).`,
+          summaryEn: `Payroll variance ${pack.month}: no baseline period to compare (${pack.headcount.current} headcount, ${pack.headcount.flaggedCount} anonymized flags).`,
+        };
+      }
+      if (pack.totalsSuppressed || pack.totals.net.deltaAmount === null) {
+        return {
+          summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: ẩn tổng tiền để bảo vệ dữ liệu cá nhân (PDPL) (${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedMoverCount} biến động bị ẩn).`,
+          summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: totals suppressed for PDPL protection (${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedMoverCount} movers suppressed).`,
+        };
+      }
+      const pctSuffix = pack.totals.net.deltaPercent !== null ? ` (${pack.totals.net.deltaPercent}%)` : '';
+      return {
+        summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: chênh lệch thực lĩnh ${pack.totals.net.deltaAmount}${pctSuffix}, ${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL).`,
+        summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: net delta ${pack.totals.net.deltaAmount}${pctSuffix}, ${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL).`,
       };
     }
   }
@@ -1369,6 +1772,28 @@ export const hrVyOpsDispatch = defineCommand({
         });
         effectiveLegalEntityId = gl.legalEntityId;
         pack = buildBhxhGlReconcilePack(gl, bhxh);
+        break;
+      }
+      case 'payroll_variance_review_pack': {
+        const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
+        effectiveLegalEntityId = entity.id;
+        const runRow = await ctx.trx
+          .selectFrom('ludy_hr.payroll_run')
+          .select(['id'])
+          .where('org_id', '=', ctx.orgId)
+          .where('legal_entity_id', '=', entity.id)
+          .where('month', '=', month)
+          .executeTakeFirst();
+        if (!runRow) {
+          pack = buildEmptyPayrollVarianceReviewPack(month);
+        } else {
+          // Call deterministic core helper directly with includeNames: false (zero employee/dept names fetched).
+          const core = await computePayrollVarianceCore(ctx, {
+            runId: runRow.id,
+            includeNames: false,
+          });
+          pack = buildPayrollVarianceReviewPack(month, core);
+        }
         break;
       }
     }

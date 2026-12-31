@@ -463,4 +463,584 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(stagedTask)).not.toContain(sealedInsValue);
     expect(JSON.stringify(stagedTask)).not.toContain(privateNameWithIns);
   });
+
+  it('returns PDPL-safe payroll_variance_review_pack deltas with single-person dept suppression (#14062)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-var',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-var',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const ownerB = await upsertIdentity(db, {
+      issuer: 'hr-vy-var',
+      subject: `owner-b-${randomUUID()}`,
+      email: `owner-b-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Variance Org A');
+    const { orgId: orgB } = await createOrg(rt, asUser(ownerB), 'Vy Variance Org B');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const entityB = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgB],
+      )
+    ).rows[0]!.id;
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`,
+      [orgId, member],
+    );
+
+    const deptMultiId = randomUUID();
+    const deptSingleId = randomUUID();
+    const deptLeaverId = randomUUID();
+    const deptMultiName = 'Secret Engineering 14062';
+    const deptSingleName = 'Solo Executive 14062';
+    const deptLeaverName = 'Operations Leaver 14062';
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'ENG', 'production', $5),
+         ($1, $6, $3, $7, 'EXEC', 'admin', $5),
+         ($1, $8, $3, $9, 'OPS', 'admin', $5)`,
+      [
+        orgId,
+        deptMultiId, entityId, deptMultiName, owner,
+        deptSingleId, deptSingleName,
+        deptLeaverId, deptLeaverName,
+      ],
+    );
+
+    const empM1 = randomUUID();
+    const empM2 = randomUUID();
+    const empSolo = randomUUID();
+    const empL1 = randomUUID();
+    const empL2 = randomUUID();
+    const empL3 = randomUUID();
+    const nameM1 = 'Nguyen Van Multi One 14062';
+    const nameM2 = 'Tran Thi Multi Two 14062';
+    const nameSolo = 'Pham Solo Secret 14062';
+    const nameL3 = 'Le Van Leaver 14062';
+    const sealedSolo = ['ludy', 's1', empSolo, 'c2VjcmV0X2NjY2RfMTQwNjI'].join(':');
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, insurance_number_sealed, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, 'active', NULL, NULL, $6),
+         ($1, $7, $3, $4, $8, 'active', NULL, NULL, $6),
+         ($1, $9, $3, $10, $11, 'active', NULL, $12, $6),
+         ($1, $13, $3, $14, 'Ops Keep 1', 'active', NULL, NULL, $6),
+         ($1, $15, $3, $14, 'Ops Keep 2', 'active', NULL, NULL, $6),
+         ($1, $16, $3, $14, $17, 'ended', '2026-10-31'::date, NULL, $6)`,
+      [
+        orgId, empM1, entityId, deptMultiId, nameM1, owner,
+        empM2, nameM2,
+        empSolo, deptSingleId, nameSolo, sealedSolo,
+        empL1, deptLeaverId,
+        empL2,
+        empL3, nameL3,
+      ],
+    );
+
+    const termM1 = randomUUID();
+    const termM2 = randomUUID();
+    const termSolo = randomUUID();
+    const termL1 = randomUUID();
+    const termL2 = randomUUID();
+    const termL3 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 15000000, $5),
+         ($1, $8, $3, $9, '2026-01-01'::date, 'indefinite', 'I', 70000000, $5),
+         ($1, $10, $3, $11, '2026-01-01'::date, 'indefinite', 'I', 12000000, $5),
+         ($1, $12, $3, $13, '2026-01-01'::date, 'indefinite', 'I', 12000000, $5),
+         ($1, $14, $3, $15, '2026-01-01'::date, 'indefinite', 'I', 31000000, $5)`,
+      [
+        orgId, termM1, entityId, empM1, owner,
+        termM2, empM2,
+        termSolo, empSolo,
+        termL1, empL1,
+        termL2, empL2,
+        termL3, empL3,
+      ],
+    );
+
+    const prevMonth = '2026-10';
+    const currMonth = '2026-11';
+    const emptyMonth = '2026-08';
+    const prevRunId = randomUUID();
+    const currRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES
+         ($1, $2, $3, $4, 'draft', 22),
+         ($1, $5, $3, $6, 'draft', 22)`,
+      [orgId, prevRunId, entityId, prevMonth, currRunId, currMonth],
+    );
+
+    // Baseline month (2026-10):
+    // - Dept Multi (2->2, 2 movers): empM1 net 17000000, empM2 net 13000000 -> total 30000000
+    // - Dept Single (1->1, 1 mover): empSolo net 64000000
+    // - Dept Leaver (3->2, 1 leaver): empL1 10000000, empL2 10000000, empL3 28000000 -> total 48000000
+    // Current month (2026-11):
+    // - Dept Multi: empM1 net 22000000 (+5000000, net_jump_over_20pct), empM2 net 14000000 (+1000000) -> delta +6000000
+    //   (exposed; mover deltaPercent nulled because moverCount === 2 <= 2 prevents 2x2 salary solving!)
+    // - Dept Single: empSolo net 78000000 (+14000000 -> MUST be suppressed)
+    // - Dept Leaver: empL1 10000000, empL2 10000000 (unchanged), empL3 left (-28000000 -> sole mover MUST be suppressed!)
+    // Total net delta = +6000000 + 14000000 - 28000000 = -8000000
+    // Because 2 departments are suppressed, totals - D1 cannot recover either D2 or D3!
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
+          gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 'pay', 'calculated', 20000000, 2100000, 4300000, 400000, 17900000, 900000, 17000000, 24700000),
+         ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $10, $3, $4, $11, $12, 'pay', 'calculated', 70000000, 2100000, 4300000, 400000, 67900000, 3900000, 64000000, 74700000),
+         ($1, $13, $3, $4, $14, $15, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $16, $3, $4, $17, $18, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $19, $3, $4, $20, $21, 'pay', 'calculated', 31000000, 2100000, 4300000, 400000, 28900000, 900000, 28000000, 35700000),
+         ($1, $22, $3, $23, $5, $6, 'pay', 'calculated', 25000000, 2100000, 4300000, 400000, 22900000, 900000, 22000000, 29700000),
+         ($1, $24, $3, $23, $8, $9, 'pay', 'calculated', 16000000, 1575000, 3225000, 300000, 14425000, 425000, 14000000, 19525000),
+         ($1, $25, $3, $23, $11, $12, 'pay', 'calculated', 85000000, 2100000, 4300000, 400000, 82900000, 4900000, 78000000, 89700000),
+         ($1, $26, $3, $23, $14, $15, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $27, $3, $23, $17, $18, 'pay', 'calculated', 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000)`,
+      [
+        orgId,
+        randomUUID(), entityId, prevRunId, empM1, termM1,
+        randomUUID(), empM2, termM2,
+        randomUUID(), empSolo, termSolo,
+        randomUUID(), empL1, termL1,
+        randomUUID(), empL2, termL2,
+        randomUUID(), empL3, termL3,
+        randomUUID(), currRunId,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+        randomUUID(),
+      ],
+    );
+    // Freeze baseline run AFTER inserting lines (frozen_row trigger rejects inserts into approved runs).
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, prevRunId, owner],
+    );
+
+    // Non-admin member -> 403 FORBIDDEN; cross-org entity -> 404 HR_LEGAL_ENTITY_NOT_FOUND.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'payroll_variance_review_pack', month: currMonth },
+        { actor: asUser(member), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'payroll_variance_review_pack', month: currMonth, legalEntityId: entityB },
+        { actor: asUser(owner), orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'HR_LEGAL_ENTITY_NOT_FOUND', status: 404 });
+
+    // Month without run degrades cleanly with hasRun: false and zero staged tasks.
+    const emptyRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: emptyMonth, stageTasks: true },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-empty-${randomUUID().slice(0, 10)}` },
+    );
+    expect(emptyRes.pack.kind).toBe('payroll_variance_review_pack');
+    if (emptyRes.pack.kind === 'payroll_variance_review_pack') {
+      expect(emptyRes.pack.hasRun).toBe(false);
+    }
+    expect(emptyRes.stagedTaskIds).toHaveLength(0);
+
+    // First payroll run with no baseline reports zero fabricated variance deltas or movers.
+    const baselineOnlyRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: prevMonth },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-base-${randomUUID().slice(0, 10)}` },
+    );
+    expect(baselineOnlyRes.pack.kind).toBe('payroll_variance_review_pack');
+    if (baselineOnlyRes.pack.kind === 'payroll_variance_review_pack') {
+      expect(baselineOnlyRes.pack.hasRun).toBe(true);
+      expect(baselineOnlyRes.pack.hasBaseline).toBe(false);
+      expect(baselineOnlyRes.pack.totals.net.deltaAmount).toBeNull();
+      expect(baselineOnlyRes.pack.departments.every((d) => d.deltaNet === null)).toBe(true);
+      expect(baselineOnlyRes.pack.movers).toEqual([]);
+      expect(baselineOnlyRes.pack.suppressedMoverCount).toBe(0);
+    }
+
+    // Month with run returns accurate decimal-string deltas, suppresses solo dept & 3->2 sole-leaver dept,
+    // nulls mover deltaPercent for moverCount <= 2, and leaks zero PII.
+    const result = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: currMonth, stageTasks: true },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-run-${randomUUID().slice(0, 10)}` },
+    );
+
+    expect(result.kind).toBe('payroll_variance_review_pack');
+    expect(result.requiresHumanApproval).toBe(true);
+    expect(result.autoApproved).toBe(0);
+    expect(result.autoTerminated).toBe(0);
+    expect(result.outboundSendsCreated).toBe(0);
+    expect(result.stagedTaskIds).toHaveLength(1);
+
+    if (result.pack.kind === 'payroll_variance_review_pack') {
+      expect(result.pack.hasRun).toBe(true);
+      expect(result.pack.hasBaseline).toBe(true);
+      expect(result.pack.baselineMonth).toBe(prevMonth);
+      expect(result.pack.totalsSuppressed).toBe(false);
+      // Total net delta = +6000000 + 14000000 - 28000000 = -8000000
+      expect(result.pack.totals.net.deltaAmount).toBe('-8000000');
+      expect(result.pack.totals.employeeInsurance).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+      expect(result.pack.totals.pit).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+      expect(result.pack.headcount).toMatchObject({ current: 5, baseline: 6, joiners: 0, leavers: 1, unchanged: 2 });
+      // Both Dept Single (1->1) and Dept Leaver (3->2, sole mover) are suppressed.
+      expect(result.pack.suppressedDepartmentCount).toBe(2);
+      expect(result.pack.suppressedMoverCount).toBe(2);
+
+      const multiDept = result.pack.departments.find((d) => !d.suppressed)!;
+      const suppressedDepts = result.pack.departments.filter((d) => d.suppressed);
+      expect(multiDept.alias).toBe('D1');
+      expect(multiDept.headcountCurrent).toBe(2);
+      expect(multiDept.deltaNet).toBe('6000000');
+      expect(suppressedDepts).toHaveLength(2);
+      expect(suppressedDepts.every((d) => d.deltaNet === null && d.deltaPercent === null)).toBe(true);
+
+      // Movers contain ONLY the 2 Dept Multi movers (E1, E2) with no salary fields and deltaPercent: null.
+      expect(result.pack.movers).toHaveLength(2);
+      expect(result.pack.movers.map((m) => m.alias)).toEqual(['E1', 'E2']);
+      expect(result.pack.movers.every((m) => m.departmentAlias === multiDept.alias)).toBe(true);
+      expect(result.pack.movers.every((m) => m.deltaPercent === null)).toBe(true);
+      expect(result.pack.movers[0]!.reasons).toContain('net_jump_over_20pct');
+      for (const m of result.pack.movers) {
+        expect(Object.keys(m).sort()).toEqual([
+          'alias',
+          'deltaPercent',
+          'departmentAlias',
+          'reasons',
+        ]);
+      }
+    }
+
+    const serialized = JSON.stringify(result);
+    for (const secret of [
+      deptMultiName,
+      deptSingleName,
+      deptLeaverName,
+      nameM1,
+      nameM2,
+      nameSolo,
+      nameL3,
+      sealedSolo,
+      empM1,
+      empM2,
+      empSolo,
+      empL1,
+      empL2,
+      empL3,
+      deptMultiId,
+      deptSingleId,
+      deptLeaverId,
+      prevRunId,
+      currRunId,
+      '64000000',
+      '78000000',
+      '14000000',
+      '70000000',
+      '85000000',
+      '28000000',
+      '31000000',
+      '22000000',
+      '17000000',
+    ]) {
+      expect(serialized, `leaked secret ${secret}`).not.toContain(secret);
+    }
+
+    // Staged task remains generic zero-count admin-only reminder.
+    const stagedTask = (
+      await adminPool.query<{ title: string; description: string | null }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, result.stagedTaskIds[0]!],
+      )
+    ).rows[0]!;
+    expect(stagedTask.title).not.toMatch(/\d/);
+    expect(stagedTask.description ?? '').not.toMatch(/\d/);
+
+    // Verify payroll run remains draft (zero posting or approval side effects).
+    const runStatus = (
+      await adminPool.query<{ status: string }>(
+        `SELECT status FROM ludy_hr.payroll_run WHERE org_id = $1 AND id = $2`,
+        [orgId, currRunId],
+      )
+    ).rows[0]!.status;
+    expect(runStatus).toBe('draft');
+  });
+
+  it('suppresses totals when only one suppressed employee changed and ignores zero-delta probation_end (#14062)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-var-edge',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Variance Edge Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const deptSoloId = randomUUID();
+    const deptProbJoinId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Unchanged Solo 14062', 'SOLO', 'admin', $4),
+         ($1, $5, $3, 'Joiner And Probation 14062', 'JPROB', 'production', $4)`,
+      [orgId, deptSoloId, entityId, owner, deptProbJoinId],
+    );
+
+    const empSolo = randomUUID();
+    const empProb = randomUUID();
+    const empKeep = randomUUID();
+    const empJoin = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Solo Flat', 'active', NULL, $5),
+         ($1, $6, $3, $7, 'Probation Flat', 'active', NULL, $5),
+         ($1, $8, $3, $7, 'Keep Flat', 'active', NULL, $5),
+         ($1, $9, $3, $7, 'New Joiner Secret', 'active', NULL, $5)`,
+      [orgId, empSolo, entityId, deptSoloId, owner, empProb, deptProbJoinId, empKeep, empJoin],
+    );
+
+    const termSolo = randomUUID();
+    const termProb = randomUUID();
+    const termKeep = randomUUID();
+    const termJoin = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, probation_end_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, NULL, $5),
+         ($1, $6, $3, $7, '2026-09-15'::date, 'fixed_term', 'I', 15000000, '2026-11-15'::date, $5),
+         ($1, $8, $3, $9, '2026-01-01'::date, 'indefinite', 'I', 15000000, NULL, $5),
+         ($1, $10, $3, $11, '2026-11-01'::date, 'indefinite', 'I', 33000000, NULL, $5)`,
+      [orgId, termSolo, entityId, empSolo, owner, termProb, empProb, termKeep, empKeep, termJoin, empJoin],
+    );
+
+    const prevRunId = randomUUID();
+    const currRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES
+         ($1, $2, $3, '2026-10', 'draft', 22),
+         ($1, $4, $3, '2026-11', 'draft', 22)`,
+      [orgId, prevRunId, entityId, currRunId],
+    );
+
+    // Dept Solo (1->1): flat 17000000 -> 0 money delta (still suppressed for headcount = 1).
+    // Dept Joiner+Probation (2->3): empProb has probation_end reason in 2026-11 with ZERO money delta,
+    // empKeep has an employer-cost-only change (+500000 employer_insurance, ZERO net delta),
+    // empJoin is the ONLY employee with non-zero net delta (30000000).
+    // Both departments are suppressed (count = 2), deptProbJoin MUST stay suppressed because
+    // nonZeroNetDeltaCount === 1, and totals.net.deltaAmount MUST be null (single net contributor)!
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
+          gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 'pay', 'calculated', 20000000, 2100000, 4300000, 400000, 17900000, 900000, 17000000, 24700000),
+         ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $10, $3, $4, $11, $12, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $13, $3, $14, $5, $6, 'pay', 'calculated', 20000000, 2100000, 4300000, 400000, 17900000, 900000, 17000000, 24700000),
+         ($1, $15, $3, $14, $8, $9, 'pay', 'calculated', 15000000, 1575000, 3225000, 300000, 13425000, 425000, 13000000, 18525000),
+         ($1, $16, $3, $14, $11, $12, 'pay', 'calculated', 15000000, 1575000, 3725000, 300000, 13425000, 425000, 13000000, 19025000),
+         ($1, $17, $3, $14, $18, $19, 'pay', 'calculated', 33000000, 2100000, 4300000, 400000, 30900000, 900000, 30000000, 37700000)`,
+      [
+        orgId,
+        randomUUID(), entityId, prevRunId, empSolo, termSolo,
+        randomUUID(), empProb, termProb,
+        randomUUID(), empKeep, termKeep,
+        randomUUID(), currRunId,
+        randomUUID(),
+        randomUUID(),
+        randomUUID(), empJoin, termJoin,
+      ],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_run
+       SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+       WHERE org_id = $1 AND id = $2`,
+      [orgId, prevRunId, owner],
+    );
+
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: '2026-11' },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-edge-${randomUUID().slice(0, 10)}` },
+    );
+
+    expect(res.pack.kind).toBe('payroll_variance_review_pack');
+    if (res.pack.kind === 'payroll_variance_review_pack') {
+      expect(res.pack.suppressedDepartmentCount).toBe(2);
+      expect(res.pack.departments.every((d) => d.suppressed && d.deltaNet === null)).toBe(true);
+      expect(res.pack.totalsSuppressed).toBe(false);
+      // Net and gross each have only 1 changing contributor (empJoin), so all four fields are nulled
+      // (preventing current - baseline reconstruction).
+      expect(res.pack.totals.net).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+      expect(res.pack.totals.gross).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+      // Employer cost has 2 changing contributors (empKeep +500000, empJoin +37700000).
+      expect(res.pack.totals.employerCost.deltaAmount).toBe('38200000');
+      expect(res.pack.movers).toEqual([]);
+    }
+    expect(res.summaryVi).toContain('PDPL');
+    expect(res.summaryVi).not.toContain('quy mô 1 nhân sự');
+    expect(res.summaryEn).toContain('PDPL');
+    expect(res.summaryEn).not.toContain('single-headcount');
+    expect(JSON.stringify(res)).not.toContain('30000000');
+    expect(JSON.stringify(res)).not.toContain('33000000');
+    expect(JSON.stringify(res)).not.toContain('37700000');
+  });
+
+  it('suppresses a 2->2 department when one employee has a refused baseline line (#14062)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-var-refused',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Variance Refused Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+
+    const deptId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Refused Baseline Dept 14062', 'REF', 'admin', $4)`,
+      [orgId, deptId, entityId, owner],
+    );
+
+    const empA = randomUUID();
+    const empB = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Refused Baseline Emp', 'active', NULL, $5),
+         ($1, $6, $3, $4, 'Paid Both Emp', 'active', NULL, $5)`,
+      [orgId, empA, entityId, deptId, owner, empB],
+    );
+
+    const termA = randomUUID();
+    const termB = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 12000000, $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 23000000, $5)`,
+      [orgId, termA, entityId, empA, owner, termB, empB],
+    );
+
+    const prevRunId = randomUUID();
+    const currRunId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days)
+       VALUES
+         ($1, $2, $3, '2026-10', 'draft', 22),
+         ($1, $4, $3, '2026-11', 'draft', 22)`,
+      [orgId, prevRunId, entityId, currRunId],
+    );
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_line
+         (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status, refusal,
+          gross, employee_insurance, employer_insurance, union_fee, taxable_income, pit, net, employer_cost)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 'pay', 'refused', 'missing rate', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL),
+         ($1, $7, $3, $4, $8, $9, 'pay', 'calculated', NULL, 23000000, 2100000, 4300000, 400000, 20900000, 900000, 20000000, 27700000),
+         ($1, $10, $3, $11, $5, $6, 'pay', 'calculated', NULL, 12000000, 1260000, 2580000, 240000, 10740000, 740000, 10000000, 14820000),
+         ($1, $12, $3, $11, $8, $9, 'pay', 'calculated', NULL, 25000000, 2100000, 4300000, 400000, 22900000, 900000, 22000000, 29700000)`,
+      [
+        orgId,
+        randomUUID(), entityId, prevRunId, empA, termA,
+        randomUUID(), empB, termB,
+        randomUUID(), currRunId,
+        randomUUID(),
+      ],
+    );
+
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_variance_review_pack', month: '2026-11' },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-var-ref-${randomUUID().slice(0, 10)}` },
+    );
+
+    expect(res.pack.kind).toBe('payroll_variance_review_pack');
+    if (res.pack.kind === 'payroll_variance_review_pack') {
+      expect(res.pack.departments).toHaveLength(1);
+      expect(res.pack.departments[0]).toMatchObject({
+        suppressed: true,
+        deltaNet: null,
+        deltaPercent: null,
+      });
+      expect(res.pack.totalsSuppressed).toBe(true);
+      expect(res.pack.totals.net).toEqual({
+        current: null,
+        baseline: null,
+        deltaAmount: null,
+        deltaPercent: null,
+      });
+    }
+    expect(JSON.stringify(res)).not.toContain('20000000');
+    expect(JSON.stringify(res)).not.toContain('22000000');
+  });
 });

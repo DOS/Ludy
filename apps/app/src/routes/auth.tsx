@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert } from '@ludy/ui/components/alert';
 import { Button } from '@ludy/ui/components/button';
@@ -13,10 +13,12 @@ import { screenFailure, screenFailureText, thrownFailure, type ScreenFailure } f
 import { offeredProviders, providerLabel } from '../lib/auth-providers.ts';
 import { startHostedLogin } from '../lib/hosted-login.ts';
 import {
+  OAUTH_REDIRECT_SETTLE_MS,
   clearOauthAccountNotAllowed,
   clearOauthLoginAttempt,
   clearOauthMfaAttempt,
   clearOauthSignedOut,
+  detectDesktopOauthRedirectUri,
   hasOauthAccountNotAllowedHold,
   markOauthLoginAttempt,
   startOauthLogin,
@@ -42,6 +44,7 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const oauthResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState<ScreenFailure | null>(null);
   const [notice, setNotice] = useState<SentNotice | null>(null);
   // The outcome of an email link the app was opened with, if any (see settleCallback). Kept as a code and worded at
@@ -57,11 +60,21 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
   useEffect(() => {
     const restored = (event: PageTransitionEvent) => {
       if (event.persisted) {
+        if (oauthResetTimerRef.current !== null) {
+          clearTimeout(oauthResetTimerRef.current);
+          oauthResetTimerRef.current = null;
+        }
         setBusy(false);
       }
     };
     window.addEventListener('pageshow', restored);
-    return () => window.removeEventListener('pageshow', restored);
+    return () => {
+      window.removeEventListener('pageshow', restored);
+      if (oauthResetTimerRef.current !== null) {
+        clearTimeout(oauthResetTimerRef.current);
+        oauthResetTimerRef.current = null;
+      }
+    };
   }, []);
   // Checked by the form itself, so each error sits under its field (#1515); the server checks again.
   const fields = useFieldErrors<'email' | 'password'>((field) => {
@@ -144,8 +157,27 @@ export function AuthPage({ initialMode }: { initialMode?: Mode } = {}) {
       clearOauthSignedOut();
       clearOauthMfaAttempt();
       markOauthLoginAttempt();
-      window.location.assign(await startOauthLogin(oauthOnly, { origin: window.location.origin, returnPath: '/', storage: window.sessionStorage }));
+      const desktopRedirectUri = detectDesktopOauthRedirectUri();
+      window.location.assign(
+        await startOauthLogin(oauthOnly, {
+          origin: window.location.origin,
+          returnPath: '/',
+          storage: window.sessionStorage,
+          desktopRedirectUri,
+        }),
+      );
+      if (desktopRedirectUri !== null) {
+        if (oauthResetTimerRef.current !== null) clearTimeout(oauthResetTimerRef.current);
+        oauthResetTimerRef.current = setTimeout(() => {
+          oauthResetTimerRef.current = null;
+          setBusy(false);
+        }, OAUTH_REDIRECT_SETTLE_MS);
+      }
     } catch {
+      if (oauthResetTimerRef.current !== null) {
+        clearTimeout(oauthResetTimerRef.current);
+        oauthResetTimerRef.current = null;
+      }
       clearOauthLoginAttempt();
       setCallback({ error: true, code: 'oauth_login_failed' });
       setBusy(false);

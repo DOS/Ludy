@@ -3313,7 +3313,7 @@ export function ProjectCommsWorkspace({
                       <div className="flex items-start gap-2.5">
                         <div
                           aria-hidden="true"
-                          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary"
+                          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-link"
                         >
                           {memberInitials(authorName)}
                         </div>

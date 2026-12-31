@@ -135,49 +135,314 @@ function foldVietnamese(raw: string): string {
 const cleanSingleLine = (value: string, max: number): string =>
   value.replace(/\s+/g, ' ').trim().slice(0, max);
 
+// Match unaccented "vat" (tax) and accented "giá" (price) on NFC text so Vietnamese "vật" ("vật tư") does not match,
+// "đánh giá" ("review") never triggers pricing, and direct questions like "Giá này đã gồm VAT chưa?" remain pricing_quote.
+const VAT_TOKEN_RE = /(?:^|[^\p{L}])vat(?=$|[^\p{L}])/iu;
+const PRICE_WORD_RE =
+  /(?:^|[^\p{L}])(?<!(?:đánh|danh)\s+)giá(?!\s+trị(?=$|[^\p{L}]))(?=$|[^\p{L}])/iu;
+const FOLDED_PRICE_VAT_CLAUSE_RE =
+  /(?<!(?:tham|quoc|danh)\s+)\bgia\b(?!\s+(?:dinh|tri)\b).{0,80}\b(?:gom|bao gom|co|chua)\b/i;
+const HAS_VI_DIACRITIC_RE =
+  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/iu;
+
 const PRICING_RE =
-  /\b(bao gia|gia bao nhieu|gia sao|bang gia|chi phi|pricing|price|quote|quotation|cost|discount|chiet khau|combo|goi dich vu|vat|hoa don)\b/i;
-const SALES_LEAD_RE =
-  /\b(mua|dat hang|chot don|tu van|dang ky|book|lich hen|demo|trial|dung thu|order|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
+  /\b(bao gia|gia bao nhieu|gia sao|bang gia|chi phi|pricing|price|quote|quotation|cost|discount|chiet khau|combo|goi dich vu)\b/i;
+// Match "mua" (buy) on NFC text so Vietnamese "mưa" (rain), "mùa" (season) or "múa" (dance) never folds to "mua".
+// Also recognize quantity-qualified "muốn/cần/cho mình đặt <n>" and active "đặt thêm/lại/luôn" without matching "muốn đặt bàn" or "đặt lại lịch/mật khẩu".
+const SALES_LEAD_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:mua(?=$|[^\p{L}])|(?:muốn|muon|cần|can|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi))\s+(?:đặt|dat)\s+\d+(?!\d)|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)\s+(?:thêm|them|lại(?!\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau)(?=$|[^\p{L}]))|luôn|luon)(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}])))/iu;
+const SALES_LEAD_FOLDED_RE =
+  /\b((?<!don )dat hang|chot don|tu van|dang ky(?! bao hanh\b)|book|lich hen|demo|trial|dung thu|order|reorder|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
+// Post-purchase wording signals an existing customer rather than a new buying lead.
+// Vietnamese phrases match per clause on NFC text (plus only unambiguous unaccented forms) so
+// "đúng rồi" ("that's right"), "đã nhắn" ("already messaged"), and "mưa rồi" ("it rained") never collide,
+// and phrases never bleed across messages (e.g. ["Cho mình xem mẫu mới", "Mua 2 cái nhé"]).
+// Receiving verbs require a goods/order object; "đã đăng ký tư vấn" / "already booked a demo" stay active leads;
+// "rồi mới mua/đặt" means "only then buy"; "khách mới mua lần đầu" is a new buyer; clause-ending "rồi" marks completion.
+const ROI_END =
+  '(?:\\s+(?:ạ|a|nhé|nhe|nha|shop\\s+ơi|shop\\s+oi|shop|ad))?(?=$|[,.;:!?]|\\s+(?:mà|ma|nhưng|nhung|khi\\s+nào|khi\\s+nao|bao\\s+giờ|bao\\s+gio|chưa|chua|sao|hướng\\s+dẫn|huong\\s+dan)(?=$|[^\\p{L}]))';
+const PAST_PURCHASE_ACCENTED_RE = new RegExp(
+  `(?:^|[^\\p{L}])(?:(?:đã|vừa|vua)\\s+(?:mua|order|đặt(?!\\s+(?:lịch\\s+hẹn|lich\\s+hen|lịch\\s+tư\\s+vấn|lich\\s+tu\\s+van|lịch\\s+demo|lich\\s+demo|demo|tư\\s+vấn|tu\\s+van|dùng\\s+thử|dung\\s+thu))|dat(?!\\s+(?:lich\\s+hen|lich\\s+tu\\s+van|lich\\s+demo|demo|tu\\s+van|dung\\s+thu))|nhận\\s+(?:được\\s+)?(?:hàng|đơn|sản\\s+phẩm|kiện|gói)|thanh\\s+toán|thanh\\s+toan|chốt\\s+đơn|chot\\s+don|đăng\\s+ký(?!\\s+(?:tư\\s+vấn|tu\\s+van|demo|dùng\\s+thử|dung\\s+thu|lịch\\s+hẹn|lich\\s+hen|lịch\\s+tư\\s+vấn|lich\\s+tu\\s+van|kinh\\s+doanh|doanh\\s+nghiệp|doanh\\s+nghiep|thuế|thue|nhãn\\s+hiệu|nhan\\s+hieu)))|(?<!(?:rồi|roi|xong|thì|thi|trước|truoc|sau|đó|do|khách|khach|người|nguoi)\\s+)mới\\s+(?:mua|order|đặt|nhận\\s+(?:được\\s+)?(?:hàng|đơn|sản\\s+phẩm|kiện|gói))|(?:mua|order|đặt(?:\\s+hàng|\\s+mua)?|chốt\\s+đơn|nhận\\s+(?:được\\s+)?(?:hàng|đơn|sản\\s+phẩm)|dùng|thanh\\s+toán|đăng\\s+ký)\\s+(?:rồi|roi)${ROI_END}|(?:mua|order|đặt(?:\\s+hàng)?|dat(?:\\s+hang)?)\\s+\\d+\\s+(?:phút|phut|giờ|gio|ngày|ngay|tuần|tuan|tháng|thang|năm|nam)\\s+(?:trước|truoc|nay|chưa|chua)|(?:hôm\\s+(?:qua|trước)|hom\\s+(?:qua|truoc)|tuần\\s+(?:trước|rồi)|tuan\\s+(?:truoc|roi)|tháng\\s+(?:trước|rồi)|thang\\s+(?:truoc|roi)|lần\\s+trước|lan\\s+truoc)\\s+(?:(?:(?!(?:hỏi|hoi|chưa|chua|định|dinh|muốn|muon|tính|tinh|cần|can)(?=$|[^\\p{L}]))(?:\\p{L}+|\\d+))\\s+){0,2}(?:mua|order|đặt(?:\\s+hàng|\\s+mua)?)|(?:mua|order|đặt(?:\\s+hàng|\\s+mua)?)\\s+(?:(?:thêm|them)\\s+)?(?:\\d+\\s+)?(?:\\p{L}+\\s+){0,2}(?<!(?:như|nhu|giống|giong)\\s+)(?:hôm\\s+(?:qua|trước)|hom\\s+(?:qua|truoc)|tuần\\s+(?:trước|rồi)|tuan\\s+(?:truoc|roi)|tháng\\s+(?:trước|rồi)|thang\\s+(?:truoc|roi)|lần\\s+trước|lan\\s+truoc|xong|(?:rồi|roi)${ROI_END})|đơn\\s+(?:đặt\\s+hàng\\s+(?:này|nay|đó|do|của|cua|(?:số\\s+|#)?\\d+)|đã\\s+đặt|của\\s+(?:mình|em|tôi|anh|chị))|don\\s+dat\\s+hang\\s+(?:nay|do|cua|(?:so\\s+|#)?\\d+)|da\\s+(?:mua|order|dat(?!\\s+(?:lich\\s+hen|lich\\s+tu\\s+van|lich\\s+demo|demo|tu\\s+van|dung\\s+thu))|thanh\\s+toan|chot\\s+don|dang\\s+ky(?!\\s+(?:tu\\s+van|demo|dung\\s+thu|lich\\s+hen|lich\\s+tu\\s+van|kinh\\s+doanh|doanh\\s+nghiep|thue|nhan\\s+hieu)))|(?<!(?:roi|xong|thi|truoc|sau|do|khach|nguoi)\\s+)moi\\s+(?:mua|order|dat)|(?:mua|order|dat(?:\\s+hang|\\s+mua)?|chot\\s+don|nhan\\s+(?:duoc\\s+)?(?:hang|don|san\\s+pham)|thanh\\s+toan|dang\\s+ky)\\s+roi${ROI_END})(?=$|[^\\p{L}])`,
+  'iu',
+);
+const PAST_PURCHASE_FOLDED_RE =
+  /\b(already (?:bought|purchased|ordered|paid|registered(?! (?:for )?(?:a |the )?(?:demo|trial|consultation|call)\b)|subscribed|booked(?! (?:a |the )?(?:demo|trial|consultation|call)\b)|signed up(?! (?:for )?(?:a |the )?(?:demo|trial|consultation|call)\b))|just (?:bought|purchased|ordered)|(?<!\bbe )(?:bought|purchased|ordered) (?:it|this|that|from|yesterday|last|earlier|already)|placed an order (?:yesterday|last|earlier|already)|(?:status of|invoice for|track|where is) (?:my |our |the )?purchase order\b|(?:where is|track|cancel|change|check|update|modify|edit) (?:my |our |the |this |that )?order\b|(?:the|this|that) order (?:arrive|ship|be delivered)\b|order \d+ (?:has|hasn't|hasnt|is|isn't|isnt|was|wasn't|wasnt|not|didn't|didnt|shipped|arrived|delivered|delayed)\b|(?:status of|has|is) order \d+|(?:my|our) (?:order|purchase(?! order\b))|existing order|previous order|past order|last order|(?:for|with|about) (?:(?:this|the|that) order\b|order (?:#|no\.?|number|id|\d+))|order (?:#\d+|(?:no\.?|number|id) ?#?\d+))\b/i;
+// Explicit active or repeat buying intent still counts as sales_lead even alongside usage/account or past-purchase words.
+// Match "mua", "chốt đơn", "đặt mua", "đặt ngay", "đặt luôn", and "đặt lại" on NFC text to guard against "mưa" (rain),
+// "ngày" (date), completed orders ("đã đặt mua thêm", "đặt hàng luôn rồi", "vừa đặt"), "đặt lịch" / "đặt lại lịch",
+// "đặt câu hỏi" / "đặt bàn" / "đặt vấn đề", "đặt lại mật khẩu", and "đăng ký bảo hành".
+const ACTIVE_SALES_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt(?!\s+(?:(?:lịch|lich|bàn|ban|câu\s+hỏi|cau\s+hoi|vấn\s+đề|van\s+de)|(?:lại|lai)\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}]))|đăng\s+ký(?!\s+(?:bảo\s+hành|bao\s+hanh)(?=$|[^\p{L}]))|book|demo|trial|dùng\s+thử)|(?:muốn|muon|cần|can|nhờ|nho)\s+(?:tư\s+vấn|tu\s+van)(?!\s+(?:cách|cach|bảo\s+hành|bao\s+hanh|đổi\s+trả|doi\s+tra|hướng\s+dẫn|huong\s+dan)(?=$|[^\p{L}]))|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi)\s+(?:mua|(?:đặt|dat)(?!\s+(?:(?:lịch|lich|bàn|ban|câu\s+hỏi|cau\s+hoi|vấn\s+đề|van\s+de)|(?:lại|lai)\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}])))|(?:giờ|gio|bây\s+giờ|bay\s+gio|hôm\s+nay|hom\s+nay|nay|hiện\s+tại|hien\s+tai|lần\s+này|lan\s+nay)\s+(?:\p{L}+\s+){0,2}(?:mua|đặt|dat|lấy|lay)\s+\d+(?!\d)|(?:hướng\s+dẫn|huong\s+dan|cách|cach)\s+(?:(?:mình|minh|em|tôi|toi|anh|chị|chi|giúp|giup|cách|cach|để|de)\s+){0,2}(?:mua|đặt\s+hàng|dat\s+hang)|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)\s+mua(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:chốt|chot)\s+(?:đơn|don)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+(?:đặt\s+|dat\s+)?)(?:mua|đặt(?:\s+hàng)?|dat(?:\s+hang)?)\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:thêm|them|nữa|nua)(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)(?:\s+(?:hàng|hang))?\s+(?:ngay(?!\s+(?:hôm\s+qua|hom\s+qua|\d))|luôn|luon)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+(?:đặt\s+|dat\s+)?)mua\s+(?:lại|lai|ngay(?!\s+(?:hôm\s+qua|hom\s+qua|\d))|luôn|luon)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)đặt\s+lại(?!\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau)(?=$|[^\p{L}]))(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}])))(?=$|[^\p{L}])/iu;
+const ACTIVE_SALES_FOLDED_RE =
+  /\b((?:muon|can|dinh|tinh|sap|xin) (?:dat(?! (?:lich|ban|cau hoi|van de|lai (?:lich|mat khau))\b)|dang ky(?! bao hanh\b)|book|demo|trial|dung thu)|(?<!\b(?:da|vua|moi) )dat (?:them|nua|lai(?! (?:lich|mat khau)\b))(?! (?:[a-z0-9]+ ){0,2}(?:roi|xong)\b)|hop tac|so luong lon|nhap hang|(?:here is|attached is|sending|submit) (?:my|our|the|a) purchase order|purchase order for \d+|(?:want|would like|i'd like|id like|looking|need|ready) to (?:buy|order|purchase|book|subscribe|register(?! (?:my |for |a |the )?warranty\b)|sign up|try|schedule a demo)|(?:how to|how do i|how can i|help me|let me) (?:buy|order|purchase|subscribe|book|sign up)|(?:place|make|submit|take) (?:an|my|our|the|a new) (?:order|purchase)|(?:buy|order|purchase) (?:\d+ )?(?:more|another|again)|reorder)\b/i;
+// Direct quantity buy ("Mua 2 tài khoản, kích hoạt giúp mình") or order ("đặt hàng 5 bộ") overrides usage/status veto when not part of a past purchase.
+const DIRECT_QTY_BUY_RE =
+  /(?:^|[^\p{L}])(?<!(?:đã|da|mới|moi|vừa|vua|đơn|don)\s+)(?:mua|đặt(?:\s+(?:hàng|mua))?|dat(?:\s+(?:hang|mua))?)\s+\d+(?!\d)(?!\s*(?:phút|phut|giờ|gio|ngày|ngay|tuần|tuan|tháng|thang|năm|nam)(?=$|[^\p{L}]))(?!\s*(?:\p{L}+\s+){0,2}(?:rồi|roi)(?=$|[^\p{L}]))/iu;
+const PRESENT_ITEM_ORDER_RE =
+  /(?:^|[^\p{L}])(?<!(?:cho|của|cua)\s+(?:đơn|don)\s+)(?:mua|đặt|dat)\s+(?:cái|cai|mẫu|mau|bộ|bo|gói|goi|sản\s+phẩm|san\s+pham)\s+(?:này|nay)(?=$|[^\p{L}])/iu;
+const QTY_NEED_RE = /(?:^|[^\p{L}])(?:cần|can|muốn|muon|lấy|lay)\s+\d+(?!\d)/iu;
+// Explicit order-completion wording clears earlier pre-purchase interest; historical references ("lần trước", "my order") do not.
+const ORDER_COMPLETED_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:(?:mua|order|đặt(?:\s+hàng|\s+mua)?|chốt\s+đơn|thanh\s+toán)\s+(?:rồi|roi)|(?:đã|vừa|vua|da)\s+(?:mua|order|đặt|dat|chốt\s+đơn|chot\s+don|thanh\s+toán|thanh\s+toan))(?=$|[^\p{L}])/iu;
+const EN_ORDER_COMPLETED_FOLDED_RE =
+  /\b(?:just (?:bought|purchased|ordered|paid)|already (?:bought|purchased|ordered|paid)|placed (?:my |the |an )?order)\b/i;
+const HISTORICAL_TIME_REF_FOLDED_RE =
+  /\b(lan truoc|thang truoc|tuan truoc|last (?:month|week|time|year)|previously)\b/i;
+const REPEAT_INTENT_RE =
+  /(?:^|[^\p{L}])(?:thêm|nữa|lại|mua\s+them|dat(?:\s+hang)?\s+them|more|another|again|reorder)(?=$|[^\p{L}])/iu;
+const PRICE_QUESTION_CUE_RE =
+  /(?:xin\s+giá|xin\s+gia|gồm|gom|bao\s+gồm|bao\s+gom|chưa|chua|bao\s+nhiêu|bao\s+nhieu|có\s+vat|co\s+vat)/iu;
+const AFTER_PAST_CONSULT_RE =
+  /(?:tháng\s+trước|thang\s+truoc|tuần\s+trước|tuan\s+truoc|năm\s+ngoái|nam\s+ngoai|lần\s+trước|lan\s+truoc|hôm\s+qua|hom\s+qua)\s+(?:tư\s+vấn|tu\s+van)(?!\s+(?:cách|cach|bảo\s+hành|bao\s+hanh|đổi\s+trả|doi\s+tra))/iu;
+const OTHER_VENDOR_FOLDED_RE =
+  /\b(ben khac|cho khac|other vendor|another vendor|competitor|nha cung cap khac)\b/i;
+const THIRD_PARTY_PAST_FOLDED_RE =
+  /\b(ban minh|ban em|ban toi|nguoi quen|my friend|my colleague|a friend|someone else)\b/i;
+const AFTER_SALES_STATUS_FOLDED_RE =
+  /\b(bao hanh|doi tra|warranty|return|arriv(?:e|ed)|ship(?:ped)?|deliver(?:ed)?|tracking|shipping status|van don|giao chua|khi nao giao)\b/i;
+const EN_IMPERATIVE_QTY_ORDER_RE =
+  /\b(?:please |pls )?order \d+ (?:units?|boxes?|items?|sets?|seats?|licenses?|packs?|pairs?|pcs|pieces?|bags?|bottles?|cans?|kits?|copies|plans?|accounts?|users?|months?|years?)\b/i;
 // Accented Vietnamese complaint check avoids conflating "lời" ("trả lời") with "lỗi" (defect).
 const COMPLAINT_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:lỗi|khiếu\s+nại|hỏng|bể\s+vỡ|giao\s+nhầm|giao\s+thiếu|chậm\s+trễ|hoàn\s+tiền|thất\s+vọng|tệ\s+quá|lừa\s+đảo)(?=$|[^\p{L}])/iu;
 const COMPLAINT_FOLDED_RE =
   /\b(khieu nai|bi loi|hang loi|san pham loi|loi ky thuat|loi nha san xuat|hong|be vo|giao nham|giao thieu|cham tre|hoan tien|that vong|te qua|complaint|broken|damaged|refund|wrong item|late delivery|scam|lua dao)\b/i;
-const SUPPORT_RE =
-  /\b(doi tra|bao hanh|giao hang|van chuyen|thanh toan|huong dan|cach dung|ho tro|kich hoat|dang nhap|mat khau|return|warranty|shipping|delivery|payment|support|help|how to|policy)\b/i;
+// Usage/account help suppresses sales_lead unless explicit active/repeat buying intent is present.
+const USAGE_ACCOUNT_SUPPORT_FOLDED_RE =
+  /\b(cach (?:su )?dung|cach lap dat|cach cai dat|cach bao quan|huong dan su dung|kich hoat|dang nhap|mat khau|activate|set ?up (?:my |the |this |our )?(?:account|device|app|password|login))\b/i;
+// Explicit invoice/receipt requests veto generic lead-form submissions without blocking software/hardware product leads,
+// Vietnamese "vật" ("vật tư", "vật liệu", "vật phẩm"), or pre-sale capability questions ("có xuất hóa đơn VAT không?").
+const INVOICE_REQUEST_FOLDED_RE =
+  /\b((?:xuat|gui|lay|xin|cap|in|can)(?: lai)? (?:giup |ho |cho )?(?:minh |em |toi |anh |chi )?(?:lai )?hoa don|hoa don (?:mua|dat) hang|(?:send|issue|provide|get|give|need) (?:me |us )?(?:an |the |a )?(?:vat )?(?:invoice|receipt))\b/i;
+const VAT_REQUEST_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:xuất|xuat|gửi|gui|lấy|lay|xin|cấp|cap|in|cần|can)(?:\s+(?:lại|lai))?(?:\s+(?:giúp|giup|hộ|ho|cho))?(?:\s+(?:mình|minh|em|tôi|toi|anh|chị|chi))?(?:\s+(?:lại|lai))?\s+vat(?=$|[^\p{L}])(?!\s+(?:tu|lieu|pham|dung|tư|liệu|phẩm|dụng)\b)/iu;
+const INVOICE_PRODUCT_FOLDED_RE = /\b(phan mem|may in|may pos|giai phap|he thong)\b/i;
+const INVOICE_PRODUCT_BEFORE_FOLDED_RE = /\b(phan mem|may in|may pos|giai phap|he thong)\b/i;
+const INVOICE_MACHINE_BEFORE_NFC_RE = /(?:^|[^\p{L}])máy(?=$|[^\p{L}])/iu;
+const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat hoa don\b/i;
+const VAT_CAPABILITY_QUESTION_ACCENTED_RE =
+  /(?:^|[^\p{L}])(?:có|co)\s+(?:xuất|xuat)\s+vat(?=$|[^\p{L}])/iu;
+
+const EN_INVOICE_PRODUCT_AFTER_RE =
+  /^\s+(?:printer|printers|scanner|scanners|software|app|apps|system|systems|platform|tool|tools|module|solution|solutions|template|templates|generator|maker|reader|management)\b/i;
+
+function isInvoiceProductLead(nc: string, fc: string): boolean {
+  const reqMatch = INVOICE_REQUEST_FOLDED_RE.exec(fc);
+  if (!reqMatch) return false;
+  return (
+    INVOICE_PRODUCT_BEFORE_FOLDED_RE.test(fc.slice(0, reqMatch.index)) ||
+    INVOICE_MACHINE_BEFORE_NFC_RE.test(nc.slice(0, reqMatch.index)) ||
+    EN_INVOICE_PRODUCT_AFTER_RE.test(fc.slice(reqMatch.index + reqMatch[0].length))
+  );
+}
+// General support, logistics, warranty, payment, and invoice words coexist with a sales match when there is no past-purchase signal.
+const GENERAL_SUPPORT_FOLDED_RE =
+  /\b(doi tra|bao hanh|huong dan|ho tro|giao hang|van chuyen|thanh toan|hoa don|invoice|receipt|return|warranty|shipping|delivery|payment|support|help|how to|how do i|how can i|policy)\b/i;
 const URGENT_RE =
   /\b(gap|ngay hom nay|hoa toc|khan cap|asap|urgent|today|right now|ngay bay gio)\b/i;
 const ORDER_ISSUE_RE = /\b(ma don|don hang|van don|order|tracking|ship)\b/i;
 const WARRANTY_RETURN_RE = /\b(doi tra|bao hanh|hoan tien|return|exchange|warranty|refund)\b/i;
 const SHIPPING_RE = /\b(giao hang|van chuyen|phi ship|shipping|delivery)\b/i;
-const PAYMENT_RE = /\b(thanh toan|chuyen khoan|vietqr|cod|hoa don|vat|payment|invoice)\b/i;
+const PAYMENT_RE = /\b(thanh toan|chuyen khoan|vietqr|cod|hoa don|payment|invoice|receipt)\b/i;
 const BOOKING_RE = /\b(dat lich|lich hen|booking|appointment|demo|tu van)\b/i;
+const CLAUSE_SPLIT_RE = /[,;!?\n]+|\.(?!\s*\d)/;
 
 /**
  * Pure deterministic Vietnamese/English lead intent classifier & fit scorer (0-100).
  * Runs with zero AI calls and provides both the AI-off mode and safe scoring guardrails.
  */
 export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTriageComputed {
-  const joined = input.inboundMessages
+  const normalizedMessages = input.inboundMessages
     .slice(-LEAD_TRIAGE_MESSAGES_MAX)
-    .map((m) => m.trim())
-    .filter(Boolean)
-    .join(' ');
-  const folded = foldVietnamese(joined);
+    .map((m) => m.normalize('NFC').replace(/[^\S\r\n]+/g, ' ').replace(/\s*[\r\n]+\s*/g, '\n').trim())
+    .filter(Boolean);
+  const foldedMessages = normalizedMessages.map(foldVietnamese);
+  const normalized = normalizedMessages.join('\n');
+  const folded = foldedMessages.join('\n');
 
-  const hasPricing = PRICING_RE.test(folded);
-  const hasSales = SALES_LEAD_RE.test(folded);
-  const hasComplaint = COMPLAINT_ACCENTED_RE.test(joined) || COMPLAINT_FOLDED_RE.test(folded);
-  const hasSupport = SUPPORT_RE.test(folded);
+  const hasVatToken = VAT_TOKEN_RE.test(normalized);
+  let hasPriceWithVat = false;
+  const hasSales = SALES_LEAD_ACCENTED_RE.test(normalized) || SALES_LEAD_FOLDED_RE.test(folded);
+
+  // First pass: identify all past-purchase clauses so earlier clauses in the same message/thread
+  // (e.g. "Check the order, I already bought it last month" or "Tư vấn giúp em cách vệ sinh máy, em mua tháng trước")
+  // know a past purchase exists without order-of-clause bias.
+  let hasPastPurchase = false;
+  let lastPastPurchaseIdx = -1;
+  const isPastClause: boolean[] = [];
+  const clausesPerMessage: string[][] = [];
+  let clauseIdx = 0;
+  for (let i = 0; i < normalizedMessages.length; i += 1) {
+    const clauses = normalizedMessages[i]!
+      .split(CLAUSE_SPLIT_RE)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    clausesPerMessage.push(clauses);
+    for (const nc of clauses) {
+      const fc = foldVietnamese(nc);
+      const cPast = PAST_PURCHASE_ACCENTED_RE.test(nc) || PAST_PURCHASE_FOLDED_RE.test(fc);
+      isPastClause.push(cPast);
+      if (cPast) {
+        hasPastPurchase = true;
+        lastPastPurchaseIdx = clauseIdx;
+      }
+      clauseIdx += 1;
+    }
+  }
+
+  let hasActiveSales = false;
+  let hasRepeatIntent = false;
+  let hasNewOrderAfterPastPurchase = false;
+  let hasQualifyingSalesBeforePast = false;
+  let hasSalesLeadMessage = false;
+  let hasInvoiceRequest = false;
+  let hasLeadUsageSupport = false;
+  clauseIdx = 0;
+  for (let i = 0; i < normalizedMessages.length; i += 1) {
+    const nm = normalizedMessages[i]!;
+    const fm = foldedMessages[i]!;
+    const msgIsInvoiceReq =
+      (INVOICE_REQUEST_FOLDED_RE.test(fm) || VAT_REQUEST_ACCENTED_RE.test(nm)) &&
+      !isInvoiceProductLead(nm, fm) &&
+      !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
+      !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nm) &&
+      !QTY_NEED_RE.test(nm);
+    if (msgIsInvoiceReq) hasInvoiceRequest = true;
+    if (USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fm) && !INVOICE_PRODUCT_FOLDED_RE.test(fm)) {
+      hasLeadUsageSupport = true;
+    }
+    const msgMentionsInvoice = /\bhoa don\b/i.test(fm) || msgIsInvoiceReq;
+    if (!msgMentionsInvoice && PRICE_WORD_RE.test(nm) && VAT_TOKEN_RE.test(nm)) {
+      hasPriceWithVat = true;
+    }
+    const clauses = clausesPerMessage[i]!;
+    let msgHasActive = false;
+    for (const nc of clauses) {
+      const fc = foldVietnamese(nc);
+      if (msgMentionsInvoice && PRICE_WORD_RE.test(nc) && PRICE_QUESTION_CUE_RE.test(nc) && VAT_TOKEN_RE.test(nm)) {
+        hasPriceWithVat = true;
+      }
+      if (
+        !HAS_VI_DIACRITIC_RE.test(nc) &&
+        VAT_TOKEN_RE.test(nc) &&
+        FOLDED_PRICE_VAT_CLAUSE_RE.test(fc) &&
+        (!msgMentionsInvoice || PRICE_QUESTION_CUE_RE.test(nc))
+      ) {
+        hasPriceWithVat = true;
+      }
+      const cPast = isPastClause[clauseIdx]!;
+      const cCompleted =
+        !HISTORICAL_TIME_REF_FOLDED_RE.test(fc) &&
+        (ORDER_COMPLETED_ACCENTED_RE.test(nc) || EN_ORDER_COMPLETED_FOLDED_RE.test(fc));
+      const cEarlierBoughtDesc =
+        /(?:^|[^\p{L}])(?:đã|da|vừa|vua)\s+mua\b/iu.test(nc) &&
+        !/\b(?:khi\s+nao|bao\s+gio|giao\s+hang|shipping|delivery|ship)\b/i.test(fc);
+      const cRawActive = ACTIVE_SALES_ACCENTED_RE.test(nc) || ACTIVE_SALES_FOLDED_RE.test(fc);
+      const cPastTimeBeforeVerb =
+        /\b(?:hom qua|hom truoc|tuan truoc|thang truoc|lan truoc)\b.{0,24}\b(?:mua|dat|order)\b/i.test(
+          fc,
+        );
+      const cPastTimeGovernsRepeat =
+        cPast &&
+        (cPastTimeBeforeVerb || cCompleted) &&
+        !/(?:^|[^\p{L}])(?:muốn|muon|cần|can|cho\s+(?:mình|minh|em|tôi|toi)|giờ|gio|bây\s+giờ|bay\s+gio|nay|hôm\s+nay|hom\s+nay|lần\s+này|lan\s+nay|want(?:s)?\s+to|would\s+like\s+to|i'd\s+like\s+to|id\s+like\s+to|need(?:s)?\s+to|looking\s+to|ready\s+to|now|today|this\s+time)(?=$|[^\p{L}])/iu.test(
+          nc,
+        );
+      const cActive = cRawActive && !cPastTimeGovernsRepeat;
+      const cRepeat = REPEAT_INTENT_RE.test(nc);
+      const cAfterPastConsult = cPast && AFTER_PAST_CONSULT_RE.test(nc);
+      const cSales = SALES_LEAD_ACCENTED_RE.test(nc) || SALES_LEAD_FOLDED_RE.test(fc);
+      const cUsage =
+        USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fc) && !INVOICE_PRODUCT_FOLDED_RE.test(fc);
+      const cAfterSalesStatus = AFTER_SALES_STATUS_FOLDED_RE.test(fc);
+      const cExistingOrderNoun = hasPastPurchase && /\b(?:the|this|that) order\b/i.test(fc);
+      const cPostPurchaseHowTo =
+        hasPastPurchase &&
+        /\btu van(?: giup \w+| \w+)? cach(?! (?:mua|dat hang)\b)/i.test(fc);
+      const cInvoiceReq =
+        (INVOICE_REQUEST_FOLDED_RE.test(fc) || VAT_REQUEST_ACCENTED_RE.test(nc)) &&
+        !isInvoiceProductLead(nc, fc) &&
+        !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fc) &&
+        !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nc) &&
+        !QTY_NEED_RE.test(nc);
+      const cNewQty = DIRECT_QTY_BUY_RE.test(nc) || EN_IMPERATIVE_QTY_ORDER_RE.test(fc);
+      const cPresentItem = PRESENT_ITEM_ORDER_RE.test(nc);
+      const cThirdPartyPast = THIRD_PARTY_PAST_FOLDED_RE.test(fc);
+      if (cPast) {
+        if (cActive || cAfterPastConsult) {
+          msgHasActive = true;
+          hasActiveSales = true;
+          if (cRepeat) hasRepeatIntent = true;
+          hasSalesLeadMessage = true;
+        } else if (
+          cCompleted &&
+          !cThirdPartyPast &&
+          !msgHasActive &&
+          !(hasRepeatIntent && cEarlierBoughtDesc)
+        ) {
+          // A bare order completion supersedes earlier pre-purchase interest (including repeat orders).
+          hasActiveSales = false;
+          hasRepeatIntent = false;
+          hasNewOrderAfterPastPurchase = false;
+          hasQualifyingSalesBeforePast = false;
+          hasSalesLeadMessage = false;
+        }
+      } else {
+        if (cActive) {
+          msgHasActive = true;
+          hasActiveSales = true;
+          if (cRepeat) hasRepeatIntent = true;
+        }
+        if (cSales && (cActive || cNewQty || cPresentItem || (!cInvoiceReq && !cUsage))) {
+          hasSalesLeadMessage = true;
+        }
+        const isQualifyingSalesClause =
+          cActive ||
+          cNewQty ||
+          (cSales &&
+            !cInvoiceReq &&
+            !cUsage &&
+            !cAfterSalesStatus &&
+            !cExistingOrderNoun &&
+            !cPostPurchaseHowTo);
+        if (isQualifyingSalesClause) {
+          if (hasPastPurchase && clauseIdx > lastPastPurchaseIdx) {
+            hasNewOrderAfterPastPurchase = true;
+          } else {
+            hasQualifyingSalesBeforePast = true;
+          }
+        }
+      }
+      clauseIdx += 1;
+    }
+  }
+  const hasPricing = PRICING_RE.test(folded) || hasPriceWithVat;
+  const hasComplaint =
+    COMPLAINT_ACCENTED_RE.test(normalized) || COMPLAINT_FOLDED_RE.test(folded);
+  const hasUsageAccountSupport = USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(folded);
+  const hasLeadBlockingSupport = hasLeadUsageSupport || hasInvoiceRequest;
+  const hasSupport =
+    hasUsageAccountSupport || GENERAL_SUPPORT_FOLDED_RE.test(folded) || hasVatToken;
   const hasUrgent = URGENT_RE.test(folded);
+  const isOtherVendorContext = OTHER_VENDOR_FOLDED_RE.test(folded);
+  const isPastPurchaseOnly =
+    hasPastPurchase &&
+    !hasActiveSales &&
+    !hasNewOrderAfterPastPurchase &&
+    !hasQualifyingSalesBeforePast;
+  const isSalesLead = hasSales && !isPastPurchaseOnly && hasSalesLeadMessage;
 
   let intent: LeadTriageIntent = 'other';
   if (hasComplaint) {
     intent = 'complaint';
   } else if (hasPricing) {
     intent = 'pricing_quote';
-  } else if (hasSales || input.conversationKind === 'lead') {
+  } else if (
+    isSalesLead ||
+    (input.conversationKind === 'lead' &&
+      (!isPastPurchaseOnly || isOtherVendorContext || !hasSupport) &&
+      (!hasLeadBlockingSupport || hasActiveSales))
+  ) {
     intent = 'sales_lead';
   } else if (hasSupport || input.hasMatchedHelpArticle) {
     intent = 'support';
@@ -189,7 +454,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   else if (intent === 'complaint') score = 60;
   else if (intent === 'support') score = 38;
 
-  if (hasPricing && hasSales) score += 10;
+  if (hasPricing && isSalesLead) score += 10;
   if (hasUrgent) score += 8;
   if (input.hasLinkedParty) score += 5;
   if (input.conversationKind === 'lead' || input.channelProvider === 'landing_page') score += 8;
@@ -214,7 +479,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   if (hasUrgent) pushTag('urgent');
   if (WARRANTY_RETURN_RE.test(folded)) pushTag('warranty-return');
   if (SHIPPING_RE.test(folded)) pushTag('shipping-question');
-  if (PAYMENT_RE.test(folded)) pushTag('payment-invoice');
+  if (PAYMENT_RE.test(folded) || hasVatToken) pushTag('payment-invoice');
   if (BOOKING_RE.test(folded)) pushTag('booking-inquiry');
   if (ORDER_ISSUE_RE.test(folded)) pushTag('order-issue');
   if (input.hasMatchedHelpArticle) pushTag('help-center-match');

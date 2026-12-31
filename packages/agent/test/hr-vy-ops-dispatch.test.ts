@@ -201,6 +201,301 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         FACTS,
       ),
     ).toMatchObject({ kind: 'ok' });
+
+    // Wave 43-3: payroll_variance_review_pack routing and non-regression.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra biến động bảng lương tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương tháng 11 với tháng 10',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương tháng này so với tháng trước',
+        todayIso: '2026-11-20',
+        defaultMonth: '2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance for 2026-11 vs last month',
+        language: 'en',
+        todayIso: '2026-11-20',
+        defaultMonth: '2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance vs last month',
+        language: 'en',
+        todayIso: '2026-11-20',
+        defaultMonth: '2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương tháng 2026-11 so với tháng 2026-10',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương đối với tháng 10',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương tháng 10 và tháng 11',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương tháng 10 với tháng 11',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance October vs November',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương tháng 9 so với tháng trước',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-09' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance for 2026-10 vs last month',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh lương tháng trước với tháng này',
+        todayIso: '2026-11-20',
+        defaultMonth: '2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Compare payroll last month vs this month',
+        language: 'en',
+        todayIso: '2026-11-20',
+        defaultMonth: '2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance April vs May',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Compare payroll with last month',
+        language: 'en',
+        todayIso: '2026-11-20',
+        defaultMonth: '2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Compare payroll for October with last month',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương với sổ cái TK 334 tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance May vs April',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance May vs last month',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance January 2026 vs December',
+        language: 'en',
+        todayIso: '2026-12-31',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-01' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance June 2025 vs May 2025',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2025-06' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance April 2025 vs May 2025',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2025-05' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance October vs November 2025',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2025-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'So sánh bảng lương tháng 10 với tháng 11/2025',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2025-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương tháng này so với tháng 10/2026',
+        todayIso: '2026-11-20',
+        defaultMonth: '2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát biến động lương tháng 1 so với tháng 12/2025',
+        todayIso: '2026-01-20',
+        defaultMonth: '2026-01',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-01' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance December vs January 2026',
+        language: 'en',
+        todayIso: '2026-06-15',
+        defaultMonth: '2026-06',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-01' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Month-over-month variance for 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payroll variance review for November',
+        language: 'en',
+        todayIso: '2026-12-15',
+        defaultMonth: '2026-12',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Compare payroll month over month 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-11' });
+    // Dual-intent prompts stay ambiguous.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương và rà soát biến động lương tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu BHXH C12 và biến động lương tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    const varianceFallback = deterministicHrVyOpsPlanFallback({
+      ...FACTS,
+      taskText: 'Rà soát biến động lương tháng 2026-10',
+    });
+    expect(
+      validateHrVyOpsDispatchPlanOutput(
+        {
+          kind: varianceFallback.kind,
+          month: varianceFallback.month,
+          horizonDays: varianceFallback.horizonDays,
+          journeyFilter: varianceFallback.journeyFilter,
+          rationale: varianceFallback.rationale,
+        },
+        FACTS,
+      ),
+    ).toMatchObject({ kind: 'ok' });
   });
 
   it('extracts Vietnamese and English relative/named months relative to todayIso', () => {
@@ -279,6 +574,12 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(
       deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương sep_2026' }).month,
     ).toBe('2026-12');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Sếp muốn rà soát biến động lương' }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'sep muon ra soat bien dong luong' }),
+    ).toMatchObject({ kind: 'payroll_variance_review_pack', month: '2026-12' });
   });
 
   it('refuses model attempts to override deterministic pack or period', async () => {
