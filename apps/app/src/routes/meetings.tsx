@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useRouter } from '@tanstack/react-router';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import {
   MEETING_AUDIO_RETENTION_CHOICES,
@@ -122,9 +122,22 @@ import {
   type MeetingsTab,
 } from '../lib/meetings-list.ts';
 import '../styles/meetings-ux.css';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isImeComposing } from '../lib/ime.ts';
 import { vietnamDayForMs } from '../lib/meeting-prep-copy.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultMeetingGetInput,
+  normalizeMeetingId,
+  prefetchMeeting,
+  scheduleIdleMeetingWarm,
+  selectIdleWarmMeetingIds,
+  type HoverPrefetchScheduler,
+} from '../lib/meetings-prefetch.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
 import { toast } from '../lib/toast.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { startSafeViewTransition } from '../lib/view-transition.ts';
 
 const STATUS_VARIANTS: Record<string, 'success' | 'secondary' | 'outline' | 'destructive'> = {
@@ -1397,10 +1410,194 @@ export function MeetingsPage() {
     () => filterMeetingsBySmartChip(baseFilteredMeetings, activeChip, { currentUserId }),
     [baseFilteredMeetings, activeChip, currentUserId],
   );
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const orgMatchesSlug = Boolean(slug && orgQuery.data?.slug === slug);
+  const orgMatchesSlugRef = useRef(orgMatchesSlug);
+  orgMatchesSlugRef.current = orgMatchesSlug;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const visibleMeetingIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of filteredMeetings) {
+      const normalized = normalizeMeetingId(item.id);
+      if (normalized) ids.add(normalized);
+    }
+    return ids;
+  }, [filteredMeetings]);
+  const visibleMeetingIdsRef = useRef<ReadonlySet<string>>(visibleMeetingIds);
+  visibleMeetingIdsRef.current = visibleMeetingIds;
+  const pendingPrefetchRef = useRef<{ id: string; org: string; epoch: number } | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const triggerMeetingPrefetch = useCallback(
+    (
+      meetingId: string,
+      expectedOrg: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      const normalizedId = normalizeMeetingId(meetingId);
+      if (!normalizedId) return Promise.resolve();
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (!orgMatchesSlugRef.current) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      return prefetchMeeting(
+        {
+          queryClient: activeQueryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => {
+            if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+            return captureCurrentOrg();
+          },
+          getQueryOptions: (id) =>
+            orpc.meetings.get.queryOptions({ input: defaultMeetingGetInput(id) }),
+          getEpoch: () => getCacheEpoch(activeQueryClient),
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+        },
+        normalizedId,
+      );
+    },
+    [activeQueryClient],
+  );
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((meetingId) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (activeTabRef.current !== 'recorded') return;
+      if (!pending || pending.id !== meetingId) return;
+      void triggerMeetingPrefetch(meetingId, pending.org, pending.epoch);
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerMeetingPrefetch]);
+
+  useEffect(() => {
+    if (activeTab !== 'recorded') {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    }
+    return () => {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    };
+  }, [activeTab, slug, cacheEpoch]);
+
+  const scheduleMeetingPrefetch = useCallback(
+    (meetingId: string) => {
+      if (activeTabRef.current !== 'recorded' || !orgMatchesSlugRef.current) return;
+      const normalizedId = normalizeMeetingId(meetingId);
+      if (!normalizedId || !visibleMeetingIdsRef.current.has(normalizedId)) return;
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        id: normalizedId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(normalizedId);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelMeetingPrefetch = useCallback((meetingId?: string) => {
+    const normalizedId = meetingId !== undefined ? normalizeMeetingId(meetingId) : undefined;
+    if (meetingId !== undefined && !normalizedId) return;
+    if (normalizedId === undefined || pendingPrefetchRef.current?.id === normalizedId) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(normalizedId ?? undefined);
+  }, []);
+
+  const activeListQueryReady = entityFilterOn
+    ? !entityMeetingsQuery.isPending &&
+      !entityMeetingsQuery.isFetching &&
+      !entityMeetingsQuery.isPlaceholderData &&
+      !entityMeetingsQuery.error &&
+      Array.isArray(entityMeetingsQuery.data)
+    : !meetingsQuery.isPending &&
+      !meetingsQuery.isFetching &&
+      !meetingsQuery.isPlaceholderData &&
+      !meetingsQuery.error &&
+      Array.isArray(meetingsQuery.data);
+  const listReadyForWarm =
+    meetingsOn &&
+    activeTab === 'recorded' &&
+    orgMatchesSlug &&
+    activeListQueryReady;
   const groupedMeetings = useMemo(
     () => groupMeetingsForHub(filteredMeetings, groupBy),
     [filteredMeetings, groupBy],
   );
+  const visibleOrderedMeetings = useMemo(
+    () =>
+      groupBy === 'none'
+        ? filteredMeetings
+        : groupedMeetings.flatMap((group) => (group.key === 'all' ? [] : group.items)),
+    [groupBy, filteredMeetings, groupedMeetings],
+  );
+  const idleWarmIds = useMemo(
+    () => (meetingsOn && activeTab === 'recorded' ? selectIdleWarmMeetingIds(visibleOrderedMeetings) : []),
+    [meetingsOn, activeTab, visibleOrderedMeetings],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+  const warmFilterKey = JSON.stringify({
+    slug,
+    sort,
+    activeChip,
+    groupBy,
+    filter,
+  });
+
+  // Idle-warm `meetings.get` for up to 2 visible meetings using the exact query options
+  // read by `meeting-detail.tsx`, skipping hidden tabs, Save-Data, and empty lists.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleMeetingWarm({
+      ids: targets,
+      isCancelled: () => {
+        if (activeTabRef.current !== 'recorded') return true;
+        if (activeSlugRef.current !== originSlug) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) =>
+        triggerMeetingPrefetch(targetId, originSlug, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        }),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+    triggerMeetingPrefetch,
+  ]);
   const filteredReelSelection = useMemo(
     () => buildFilteredReelSelection(filteredMeetings),
     [filteredMeetings],
@@ -2254,13 +2451,48 @@ export function MeetingsPage() {
                     m.hasTranscript ? t('badgeTranscript') : null,
                   ].filter((item): item is string => item !== null);
                   return (
-                    <TableRow key={m.id} data-testid="meeting-row" className={index >= 8 ? 'meetings-list-row' : undefined}>
+                    <TableRow
+                      key={m.id}
+                      data-testid="meeting-row"
+                      className={index >= 8 ? 'meetings-list-row' : undefined}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === 'touch') return;
+                        scheduleMeetingPrefetch(m.id);
+                      }}
+                      onPointerLeave={() => cancelMeetingPrefetch(m.id)}
+                      onFocus={(e) => {
+                        if (
+                          typeof Node !== 'undefined' &&
+                          e.relatedTarget instanceof Node &&
+                          typeof e.currentTarget.contains === 'function' &&
+                          e.currentTarget.contains(e.relatedTarget)
+                        ) {
+                          return;
+                        }
+                        const targetEl =
+                          typeof Element !== 'undefined' && e.target instanceof Element ? e.target : null;
+                        if (targetEl?.closest?.('[data-slot="popover-content"]')) return;
+                        scheduleMeetingPrefetch(m.id);
+                      }}
+                      onBlur={(e) => {
+                        if (
+                          typeof Node !== 'undefined' &&
+                          e.relatedTarget instanceof Node &&
+                          typeof e.currentTarget.contains === 'function' &&
+                          e.currentTarget.contains(e.relatedTarget)
+                        ) {
+                          return;
+                        }
+                        cancelMeetingPrefetch(m.id);
+                      }}
+                    >
                       <TableCell data-label={t('table.colMeeting')}>
                         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                           <Link
                             data-meeting-row-link
                             to="/$slug/meetings/$id"
                             params={{ slug, id: m.id }}
+                            onClickCapture={() => cancelMeetingPrefetch(m.id)}
                             className="inline-flex min-w-0 max-w-full max-md:min-h-11 items-center rounded-sm font-semibold text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                           >
                             <span className="min-w-0 break-words">{m.title}</span>
