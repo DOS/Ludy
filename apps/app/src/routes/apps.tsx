@@ -130,7 +130,7 @@ export function resolveAppSetupTarget(appId: AppId, activeModules: readonly stri
 }
 
 function hasManageQueryParam(searchStr?: string): boolean {
-  const raw = searchStr ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const raw = searchStr ?? (typeof window !== 'undefined' && window.location ? window.location.search : '');
   if (!raw) return false;
   try {
     return new URLSearchParams(raw).get('manage') === '1';
@@ -197,7 +197,7 @@ export function AppsPage() {
           })
         : undefined;
     const hasWindowPop = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
-    const onPopState = () => setManageOpen(hasManageQueryParam(window.location.search));
+    const onPopState = () => setManageOpen(hasManageQueryParam(window.location ? window.location.search : ''));
     if (hasWindowPop) window.addEventListener('popstate', onPopState);
     return () => {
       unsubRouter?.();
@@ -208,7 +208,7 @@ export function AppsPage() {
   const handleManageOpenChange = (nextOpen: boolean) => {
     setManageOpen(nextOpen);
     if (!nextOpen) {
-      const currentSearch = router?.state.location.searchStr ?? (typeof window !== 'undefined' ? window.location.search : '');
+      const currentSearch = router?.state.location.searchStr ?? (typeof window !== 'undefined' && window.location ? window.location.search : '');
       if (hasManageQueryParam(currentSearch)) {
         try {
           void navigate({ to: '/$slug/apps', params: { slug }, search: {}, replace: true });
