@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import { MORNING_KIND, SUMMARY_READY_KIND, WEEKLY_KIND } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { DisclosureCard } from '@ludy/ui/components/disclosure-card';
 import { InfoTip } from '../../components/info-tip.tsx';
 import { ErrorText } from '../../components/ui.tsx';
 import { Anchor } from './frame.tsx';
@@ -28,6 +29,7 @@ const refresh = () =>
 
 export function NotificationPreferences() {
   const t = useTranslations('notifications');
+  const tNav = useTranslations('nav');
   useModulesVersion(); // the apps of the org can change while this screen is open
   const kinds = notificationKinds(installedModules());
   const list = useQuery(orpc.notifications.list.queryOptions({ input: {} }));
@@ -39,22 +41,22 @@ export function NotificationPreferences() {
   return (
     <>
       <Anchor id={SETTINGS_CARD.notifications}>
-        <Card className="block space-y-4 p-5" data-testid="notification-preferences">
+        <Card className="block space-y-3 p-4" data-testid="notification-preferences">
           <div className="flex items-center gap-1.5">
             <h2 className="text-sm font-semibold text-foreground">{t('prefsTitle')}</h2>
             <InfoTip label={t('prefsTitle')}>
               <p>{t('settingsHint')}</p>
             </InfoTip>
           </div>
-          <fieldset className="space-y-2" disabled={!list.data}>
-            <legend className="mb-2 text-sm text-muted-foreground">{t('settings')}</legend>
-            <div className="grid gap-2 sm:grid-cols-2">
+          <fieldset className="space-y-1.5" disabled={!list.data}>
+            <legend className="mb-1.5 text-xs font-medium text-muted-foreground">{t('settings')}</legend>
+            <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
               {kinds.map((kind) => {
                 const on = mute.isPending && mute.variables?.kind === kind ? !mute.variables.muted : !muted.includes(kind);
                 return (
-                  <label key={kind} className="flex min-h-11 items-center gap-2 text-sm text-muted-foreground md:min-h-0">
+                  <label key={kind} className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground md:min-h-7">
                     <Checkbox checked={on} disabled={mute.isPending} onCheckedChange={(checked) => mute.mutate({ kind, muted: checked !== true })} />
-                    {t(`kinds.${kindKey(kind)}`)}
+                    <span className="min-w-0 leading-snug">{t(`kinds.${kindKey(kind)}`)}</span>
                   </label>
                 );
               })}
@@ -69,12 +71,22 @@ export function NotificationPreferences() {
       <Anchor id={SETTINGS_CARD.todayMail}>
         <TodayMailSetting />
       </Anchor>
-      {/* The opt-in morning notice of the day's meetings (#3955): the member's own, with the meetings app. */}
+      {/* The opt-in morning notice of the day's meetings (#3955): kept open above the fold for direct access and meetings-a11y checks. */}
       {meetingsInstalled() && <MorningNoticeSetting muted={muted.includes(MORNING_KIND)} />}
-      {/* Per-recorder opt-in to auto-email post-meeting summaries to active internal org attendees (#13619): defaults OFF. */}
-      {meetingsInstalled() && <SummaryMailSetting muted={muted.includes(SUMMARY_READY_KIND)} />}
-      {/* The opt-in weekly notice of the week's meetings (#4967): the member's own, with the meetings app. */}
-      {meetingsInstalled() && <WeeklyNoticeSetting muted={muted.includes(WEEKLY_KIND)} />}
+      {/* Secondary meeting email digests folded with keepMounted so the Notifications tab stays comfortably under 1200 px at 1440x900 (#14097). */}
+      {meetingsInstalled() && (
+        <DisclosureCard
+          title={tNav('apps.meetings')}
+          defaultOpen={false}
+          keepMounted
+          data-testid="notification-meetings-emails-section"
+        >
+          <div className="grid grid-cols-1 gap-4">
+            <SummaryMailSetting muted={muted.includes(SUMMARY_READY_KIND)} />
+            <WeeklyNoticeSetting muted={muted.includes(WEEKLY_KIND)} />
+          </div>
+        </DisclosureCard>
+      )}
     </>
   );
 }

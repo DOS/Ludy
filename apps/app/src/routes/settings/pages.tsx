@@ -296,14 +296,14 @@ export function SettingsOrgPage() {
     <SettingsFrame>
       {({ org, canManage, modules }) => (
         <>
-          <Card padding="md" className="block min-w-0 p-5">
+          <Card padding="md" className="block min-w-0 p-4">
             <div className="flex items-center gap-1.5">
               <h2 className="text-sm font-semibold text-foreground">{t('orgInfoLabel')}</h2>
               <InfoTip label={t('orgInfoLabel')}>
                 <p>{t('orgInfoHint')}</p>
               </InfoTip>
             </div>
-            <dl className="mt-4 divide-y divide-border/70 text-sm *:min-w-0 *:py-3 first:*:pt-0 last:*:pb-0">
+            <dl className="mt-3 divide-y divide-border/70 text-sm *:min-w-0 *:py-2.5 first:*:pt-0 last:*:pb-0">
               <div>
                 <dt className="text-subtle-foreground">{t('name')}</dt>
                 <dd className="mt-0.5 break-words font-medium text-foreground">{org.name}</dd>
@@ -374,14 +374,14 @@ export function SettingsOrgPage() {
           {/* What the tax office knows of the org: its tax code, VAT filing period and tax calendar, one value then "Sửa" each (ST-6). */}
           {modules.includes('finance') && org.localizationPack !== 'global' && (
           <Anchor id={SETTINGS_CARD.taxProfile}>
-            <Card padding="md" className="block min-w-0 p-5">
+            <Card padding="md" className="block min-w-0 p-4">
               <div className="flex items-center gap-1.5">
                 <h2 className="text-sm font-semibold text-foreground">{t('taxProfile')}</h2>
                 <InfoTip label={t('taxProfileInfoLabel')}>
                   <p>{t('taxProfileInfoHint')}</p>
                 </InfoTip>
               </div>
-              <dl className="mt-4 divide-y divide-border/70 text-sm *:min-w-0 *:py-3 first:*:pt-0 last:*:pb-0">
+              <dl className="mt-3 divide-y divide-border/70 text-sm *:min-w-0 *:py-2.5 first:*:pt-0 last:*:pb-0">
                 <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
                 <VatFilingPeriodField key={`vat-filing-period:${org.slug}:${org.vatFilingPeriod ?? ''}`} period={org.vatFilingPeriod ?? null} canManage={canManage} />
                 <TaxCalendarField key={`tax-calendar:${org.slug}`} canManage={canManage} />
@@ -832,7 +832,7 @@ export function SettingsAboutPage() {
               </div>
             </Card>
             <Card padding="md" className="block min-w-0 p-5" data-testid="settings-about-card">
-              <h2 className="text-sm font-semibold text-foreground">{t('aboutTitle', { brand: brandName() })}</h2>
+              <h2 className="text-sm font-semibold text-foreground">{t('aboutTitle')}</h2>
               <dl className="mt-4 divide-y divide-border/70 text-sm">
                 <div className="flex items-center justify-between gap-4 py-2.5 first:pt-0">
                   <dt className="text-subtle-foreground">{t('productLabel')}</dt>

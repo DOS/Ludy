@@ -88,6 +88,7 @@ async function prepare(page: Page, tag: string): Promise<Screen[]> {
     await page.goto(`/${slug}/meetings?settings=1`);
     const card = page.getByTestId('minutes-templates-card');
     await expect(card).toBeVisible();
+    await waitForMotionSettled(page);
     await card.getByRole('button', { name: 'Thêm mẫu' }).click();
     // Opening the form moves the focus into it (WCAG 2.4.3).
     await expect(card.getByLabel('Tên mẫu')).toBeFocused();

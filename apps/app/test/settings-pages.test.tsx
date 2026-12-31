@@ -383,7 +383,7 @@ describe('one column and one pattern for the fields (ST-6, ST-8)', () => {
     expect(localHtml).not.toContain('org-slug-synced-hint');
 
     const localAdmin = render('SettingsOrgPage', 'admin', 'vi', false);
-    expect(localAdmin).toContain('<dd class="break-all font-mono text-foreground">acme</dd>');
+    expect(localAdmin).toContain('<dd class="mt-0.5 break-all font-mono text-foreground">acme</dd>');
     expect(localAdmin).not.toContain('data-testid="org-slug-edit"');
 
     const syncedVi = render('SettingsOrgPage', 'owner', 'vi', true);
