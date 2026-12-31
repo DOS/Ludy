@@ -1198,6 +1198,52 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(leadFormInvoiceCapability.intent).toBe('sales_lead');
     expect(leadFormInvoiceCapability.tier).toBe('hot');
 
+    for (const msg of [
+      'Can you provide a VAT invoice if I order?',
+      'Do you issue VAT invoices?',
+      'Can you provide a VAT invoice?',
+    ]) {
+      const res = computeDeterministicLeadTriage({
+        language: 'en',
+        channelProvider: 'landing_page',
+        conversationKind: 'lead',
+        hasLinkedParty: false,
+        hasMatchedHelpArticle: false,
+        inboundMessages: [msg],
+      });
+      expect(res.intent, msg).toBe('sales_lead');
+      expect(res.tier, msg).toBe('hot');
+      expect(res.score, msg).toBeGreaterThanOrEqual(70);
+    }
+
+    const directEnVatCapabilityIfOrder = computeDeterministicLeadTriage({
+      ...base,
+      language: 'en',
+      inboundMessages: ['Can you provide a VAT invoice if I order?'],
+    });
+    expect(directEnVatCapabilityIfOrder.intent).toBe('sales_lead');
+    expect(directEnVatCapabilityIfOrder.tier).toBe('hot');
+
+    for (const msg of [
+      'Please send me the invoice for order #123',
+      'Can you issue a VAT invoice for my purchase?',
+      'Can you provide a VAT invoice for my order?',
+      'Please send me the invoice for order #123. Can you provide a VAT invoice if I order?',
+      'Do you issue VAT invoices? Also please send me the invoice.',
+    ]) {
+      const res = computeDeterministicLeadTriage({
+        language: 'en',
+        channelProvider: 'landing_page',
+        conversationKind: 'lead',
+        hasLinkedParty: false,
+        hasMatchedHelpArticle: false,
+        inboundMessages: [msg],
+      });
+      expect(res.intent, msg).toBe('support');
+      expect(res.tier, msg).not.toBe('hot');
+      expect(res.tags, msg).toContain('payment-invoice');
+    }
+
     const leadFormPassivePurchased = computeDeterministicLeadTriage({
       language: 'en',
       channelProvider: 'landing_page',
