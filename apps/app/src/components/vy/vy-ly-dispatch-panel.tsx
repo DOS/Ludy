@@ -127,9 +127,10 @@ export function VyLyDispatchPanel({
       onSuccess: (res) => {
         setOutcome(res);
         setValidationError(null);
-        if (res.status === 'empty') {
+        if (res.status === 'empty' || (res.dispatched && res.result.failedCount > 0)) {
           setIntentKey(createIdempotencyKey());
-        } else if (res.status === 'prepared') {
+        }
+        if (res.status === 'prepared') {
           void qc.invalidateQueries({ queryKey: orpc.vy.outputs.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.vy.activity.list.key() });
           void qc.invalidateQueries({ queryKey: orpc.inbox.list.key() });
@@ -630,7 +631,7 @@ export function VyLyDispatchPanel({
 
           {outcome ? (
             <div
-              role="status"
+              role={outcome.dispatched && outcome.result.failedCount > 0 ? 'alert' : 'status'}
               data-testid="vy-ly-dispatch-outcome"
               className="min-w-0 space-y-2 rounded-md border border-border/70 bg-background p-2.5 text-xs"
             >
@@ -721,7 +722,6 @@ export function VyLyDispatchPanel({
                     <p className="break-words text-muted-foreground">{outcome.rationale}</p>
                     {failedOnly ? (
                       <p
-                        role="alert"
                         data-testid="vy-ly-dispatch-failed-note"
                         className="break-words text-destructive"
                       >
@@ -741,7 +741,6 @@ export function VyLyDispatchPanel({
                         </p>
                         {failedCount > 0 ? (
                           <p
-                            role="alert"
                             data-testid="vy-ly-dispatch-failed-note"
                             className="break-words text-destructive"
                           >

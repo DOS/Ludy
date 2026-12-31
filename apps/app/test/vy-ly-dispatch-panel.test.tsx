@@ -310,7 +310,8 @@ describe('VyLyDispatchPanel batch failures and review badges (#14077)', () => {
     );
     const outcome = container.querySelector('[data-testid="vy-ly-dispatch-outcome"]')!;
     const failedNote = container.querySelector('[data-testid="vy-ly-dispatch-failed-note"]')!;
-    expect(failedNote.getAttribute('role')).toBe('alert');
+    expect(outcome.getAttribute('role')).toBe('alert');
+    expect(failedNote.getAttribute('role')).toBeNull();
     expect(failedNote.textContent).toContain('3');
     expect(container.querySelector('[data-testid="vy-ly-dispatch-empty-note"]')).toBeNull();
     expect(outcome.textContent).toContain('Lỗi tạo lô');
@@ -319,7 +320,7 @@ describe('VyLyDispatchPanel batch failures and review badges (#14077)', () => {
     expect(container.querySelector('[data-testid="vy-ly-dispatch-ai-review-badge"]')).toBeNull();
   });
 
-  it('shows partial failure count and AI review badge when AI-planned batch has failures', async () => {
+  it('shows partial failure count, AI review badge, and rotates idempotencyKey for retry', async () => {
     const container = await submitWithOutcome(
       'en',
       makeDispatchOutcome(
@@ -328,11 +329,30 @@ describe('VyLyDispatchPanel batch failures and review badges (#14077)', () => {
         { itemCount: 2, failedCount: 1, totalAmount: '5000000' },
       ),
     );
+    const outcome = container.querySelector('[data-testid="vy-ly-dispatch-outcome"]')!;
     const failedNote = container.querySelector('[data-testid="vy-ly-dispatch-failed-note"]')!;
-    expect(failedNote.getAttribute('role')).toBe('alert');
-    expect(failedNote.textContent).toContain('1');
+    expect(outcome.getAttribute('role')).toBe('alert');
+    expect(failedNote.getAttribute('role')).toBeNull();
+    expect(failedNote.textContent).toContain('1 item failed');
     expect(container.querySelector('[data-testid="vy-ly-dispatch-ai-review-badge"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-ly-dispatch-deterministic-review-badge"]')).toBeNull();
+
+    // Retrying immediately after a partial failure must use a fresh idempotencyKey so Runtime.execute re-runs.
+    const firstKey = (apiState.dispatchHandler.mock.calls[0]?.[0] as { idempotencyKey?: string } | undefined)
+      ?.idempotencyKey;
+    apiState.dispatchHandler.mockResolvedValueOnce(
+      makeDispatchOutcome('prepared', { ai: 'used', tainted: true }, { itemCount: 1, failedCount: 0 }),
+    );
+    const form = container.querySelector('[data-testid="vy-ly-dispatch-form"]')!;
+    await act(async () => {
+      form.dispatchEvent({ type: 'submit', bubbles: true, cancelable: true });
+    });
+    await flush();
+    const secondKey = (apiState.dispatchHandler.mock.calls[1]?.[0] as { idempotencyKey?: string } | undefined)
+      ?.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
   });
 
   it('treats tainted outcome with AI note as AI-generated review even when planner ai is off', async () => {
@@ -356,6 +376,7 @@ describe('VyLyDispatchPanel batch failures and review badges (#14077)', () => {
     );
     expect(container.querySelector('[data-testid="vy-ly-dispatch-empty-note"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-ly-dispatch-failed-note"]')).toBeNull();
+    expect(container.querySelector('[data-testid="vy-ly-dispatch-outcome"]')!.getAttribute('role')).toBe('status');
     expect(container.querySelector('[data-testid="vy-ly-dispatch-outcome"]')!.textContent).toContain('No data');
   });
 });

@@ -3741,6 +3741,7 @@ async function hydrateTriggerSnapshot(
       values['installment.bucket'] = bucket;
       values['envelope.id'] = row.envelope_id;
       values['envelope.sourceKind'] = row.source_kind;
+      values['envelope.status'] = row.envelope_status;
       values['envelope.confidential'] = false;
       return {
         ok: true,
@@ -8484,6 +8485,7 @@ async function loadDryRunSamples(
         due_date_iso: string;
         days_until_due: number;
         source_kind: string;
+        envelope_status: string;
       }>`
         SELECT
           ei.id,
@@ -8493,7 +8495,8 @@ async function loadDryRunSamples(
           ei.currency,
           pg_catalog.to_char(ei.due_date, 'YYYY-MM-DD') AS due_date_iso,
           (ei.due_date - (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_until_due,
-          e.source_kind
+          e.source_kind,
+          e.status AS envelope_status
         FROM ludy_sign.envelope_installment ei
         JOIN ludy_sign.envelope e
           ON e.org_id = ei.org_id AND e.id = ei.envelope_id
@@ -8526,6 +8529,7 @@ async function loadDryRunSamples(
             'installment.bucket': bucket,
             'envelope.id': r.envelope_id,
             'envelope.sourceKind': r.source_kind,
+            'envelope.status': r.envelope_status,
             'envelope.confidential': false,
           },
           summary: {
@@ -9665,6 +9669,10 @@ async function collectTriggerAiContext(
   ) {
     // Strictly sanitized non-confidential installment metadata only (zero counterparty name, email, or memo token).
     const sourceKind = String(hydratedValues['envelope.sourceKind'] ?? 'standalone');
+    const envelopeStatus =
+      typeof hydratedValues['envelope.status'] === 'string'
+        ? hydratedValues['envelope.status'].trim().toLowerCase()
+        : '';
     const seq = hydratedValues['installment.seq'];
     const amount = String(hydratedValues['installment.amount'] ?? '0');
     const currency = String(hydratedValues['installment.currency'] ?? 'VND');
@@ -9672,6 +9680,9 @@ async function collectTriggerAiContext(
     const bucket = String(hydratedValues['installment.bucket'] ?? 'd7');
     const overdueDays = hydratedValues['installment.overdueDays'];
     facts['envelope.sourceKind'] = sourceKind;
+    if (envelopeStatus) {
+      facts['envelope.status'] = envelopeStatus;
+    }
     facts['installment.bucket'] = bucket;
     facts['installment.amount'] = amount;
     facts['installment.currency'] = currency;
@@ -9682,7 +9693,8 @@ async function collectTriggerAiContext(
     if (typeof overdueDays === 'number' && Number.isFinite(overdueDays)) {
       facts['installment.overdueDays'] = overdueDays;
     }
-    sourceText = `Signed contract installment #${String(seq ?? 1)} due (${sourceKind}, bucket ${bucket}, amount ${amount} ${currency}, due ${dueDate}, overdue ${String(overdueDays ?? 0)} days).`;
+    const contractLabel = envelopeStatus === 'completed' ? 'Signed contract' : 'Contract';
+    sourceText = `${contractLabel} installment #${String(seq ?? 1)} due (${sourceKind}, bucket ${bucket}, amount ${amount} ${currency}, due ${dueDate}, overdue ${String(overdueDays ?? 0)} days).`;
   }
 
   return { sourceText, facts, sourceMessageSeq };
