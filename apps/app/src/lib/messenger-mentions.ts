@@ -767,12 +767,45 @@ export function isFourEyesOrNotEligibleError(error: unknown): boolean {
   return code === 'FOUR_EYES_REQUIRED' || code === 'NOT_ELIGIBLE';
 }
 
+const EDGE_PUNCTUATION_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+
+function stripParenthesizedSegments(input: string): string {
+  let out = '';
+  let depth = 0;
+  for (const ch of input) {
+    if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')' && depth > 0) {
+      depth -= 1;
+      if (depth === 0) out += ' ';
+    } else if (depth === 0) {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function extractInitialTokens(input: string): string[] {
+  return input
+    .trim()
+    .split(/\s+/)
+    .map((part) => part.replace(EDGE_PUNCTUATION_RE, ''))
+    .filter(Boolean);
+}
+
 /** Returns 1-2 uppercase initials for a human teammate avatar badge. */
 export function humanInitials(displayName: string): string {
-  const parts = displayName.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return '?';
-  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
-  return `${parts[0]![0] ?? ''}${parts[parts.length - 1]![0] ?? ''}`.toUpperCase();
+  const trimmed = displayName.trim();
+  if (trimmed.length === 0) return '?';
+  const strippedTokens = extractInitialTokens(stripParenthesizedSegments(trimmed));
+  const tokens = strippedTokens.length > 0 ? strippedTokens : extractInitialTokens(trimmed);
+  if (tokens.length === 0) return '?';
+  if (tokens.length === 1) {
+    return Array.from(tokens[0]!).slice(0, 2).join('').toUpperCase();
+  }
+  const first = Array.from(tokens[0]!)[0] ?? '';
+  const last = Array.from(tokens[tokens.length - 1]!)[0] ?? '';
+  return `${first}${last}`.toUpperCase();
 }
 
 /** Returns a concise 1-2 char initial for an AI coworker avatar badge. */

@@ -19,6 +19,7 @@ import {
   detectCoworkerMentionsClient,
   detectUnhiredCoworkerNotice,
   findActiveMentionQuery,
+  humanInitials,
   insertMentionToken,
   isFourEyesOrNotEligibleError,
   mergeMentionCandidates,
@@ -379,6 +380,22 @@ describe('messenger-mentions pure helpers (#13436)', () => {
     expect(isFourEyesOrNotEligibleError({ code: 'FOUR_EYES_REQUIRED' })).toBe(true);
     expect(isFourEyesOrNotEligibleError({ data: { code: 'NOT_ELIGIBLE' } })).toBe(true);
     expect(isFourEyesOrNotEligibleError({ code: 'STEP_UP_REQUIRED' })).toBe(false);
+  });
+
+  it('computes humanInitials ignoring parenthesized suffixes and edge punctuation (#14099)', () => {
+    expect(humanInitials('Anh Le (JOY)')).toBe('AL');
+    expect(humanInitials('(JOY)')).toBe('JO');
+    expect(humanInitials('Nguyễn Văn An')).toBe('NA');
+    expect(humanInitials('Ludy')).toBe('LU');
+    expect(humanInitials('  (Admin)  ')).toBe('AD');
+    expect(humanInitials('')).toBe('?');
+    expect(humanInitials('   ')).toBe('?');
+    expect(humanInitials('()')).toBe('?');
+    expect(humanInitials('(JOY) Anh Le')).toBe('AL');
+    expect(humanInitials('Anh (Team Lead) Le')).toBe('AL');
+    expect(humanInitials('Anh - Le')).toBe('AL');
+    expect(humanInitials('Anh(JOY)Le')).toBe('AL');
+    expect(humanInitials('(John Doe)')).toBe('JD');
   });
 });
 
