@@ -59,7 +59,7 @@ function oklch(hex: string): [number, number, number] {
 
 // Every file that draws the whole mark, and the two favicons that draw the keys alone (a tab is 16 px, too small for letters).
 const DRAWS_THE_MARK = [
-  'apps/app/src/components/ui.tsx',
+  'apps/app/src/components/logo.tsx',
   'apps/web/src/components/landing/ui.tsx',
   `${BRAND}/ludy-mark.svg`,
   `${BRAND}/ludy-mark-dark.svg`,
@@ -125,7 +125,7 @@ describe('the Ludy logo (#2200, #2293)', () => {
       jsx('fill-none stroke-brand-ink', PATH.lud, 7),
       jsx('fill-none stroke-brand-spark-ink', PATH.y, 7),
     ];
-    for (const file of ['apps/app/src/components/ui.tsx', 'apps/web/src/components/landing/ui.tsx']) {
+    for (const file of ['apps/app/src/components/logo.tsx', 'apps/web/src/components/landing/ui.tsx']) {
       const text = read(file);
       for (const element of elements) expect(text, file).toContain(element);
     }
