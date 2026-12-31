@@ -41,20 +41,20 @@ export function NotificationPreferences() {
   return (
     <>
       <Anchor id={SETTINGS_CARD.notifications}>
-        <Card className="block space-y-3 p-4" data-testid="notification-preferences">
+        <Card className="block space-y-2 p-3.5" data-testid="notification-preferences">
           <div className="flex items-center gap-1.5">
             <h2 className="text-sm font-semibold text-foreground">{t('prefsTitle')}</h2>
             <InfoTip label={t('prefsTitle')}>
               <p>{t('settingsHint')}</p>
             </InfoTip>
           </div>
-          <fieldset className="space-y-1.5" disabled={!list.data}>
-            <legend className="mb-1.5 text-xs font-medium text-muted-foreground">{t('settings')}</legend>
-            <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
+          <fieldset className="space-y-1" disabled={!list.data}>
+            <legend className="mb-1 text-xs font-medium text-muted-foreground">{t('settings')}</legend>
+            <div className="grid grid-cols-1 gap-x-3 gap-y-0.5 sm:grid-cols-2 lg:grid-cols-3">
               {kinds.map((kind) => {
                 const on = mute.isPending && mute.variables?.kind === kind ? !mute.variables.muted : !muted.includes(kind);
                 return (
-                  <label key={kind} className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground md:min-h-7">
+                  <label key={kind} className="flex min-h-11 items-center gap-2 text-xs text-muted-foreground md:min-h-6">
                     <Checkbox checked={on} disabled={mute.isPending} onCheckedChange={(checked) => mute.mutate({ kind, muted: checked !== true })} />
                     <span className="min-w-0 leading-snug">{t(`kinds.${kindKey(kind)}`)}</span>
                   </label>
