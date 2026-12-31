@@ -780,6 +780,21 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
     });
     expect(onSaveDraft).toHaveBeenCalledTimes(2);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
+    // Until the server confirms the revert (new draftVersion), keep badge unconfirmed even when
+    // local visibility matches the stale confirmedVisibility (#14074).
+    expect(badge()).toBe('Chưa lưu quyền xem');
+
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={{ ...SAMPLE_DRAFT, draftVersion: 1, visibility: 'author_only', confirmedVisibility: 'author_only' }}
+          shareable
+          saving={false}
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+        />,
+      );
+    });
     expect(badge()).toBe('Nháp riêng tư');
   });
 

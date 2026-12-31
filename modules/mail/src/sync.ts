@@ -361,7 +361,6 @@ export const mailSyncApply = defineCommand({
         if (sentHere) threadRow = { id: sentHere.thread_id };
       }
 
-      const isExistingThread = Boolean(threadRow);
       if (!threadRow) {
         const refCandidates = [
           ...(msg.inReplyTo ? [msg.inReplyTo] : []),
@@ -641,6 +640,7 @@ export const mailSyncApply = defineCommand({
         .updateTable('ludy_mail.thread')
         .set({ is_important: true, is_important_cleared_at: null, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
         .where('id', 'in', [...threadsToMarkImportant])
         .execute();
     }
@@ -650,6 +650,7 @@ export const mailSyncApply = defineCommand({
         .updateTable('ludy_mail.thread')
         .set({ is_important_cleared_at: null, updated_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
         .where('id', 'in', resetClearIds)
         .where('is_important_cleared_at', 'is not', null)
         .execute();
