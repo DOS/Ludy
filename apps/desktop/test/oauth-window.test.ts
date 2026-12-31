@@ -390,15 +390,18 @@ describe('Dedicated OAuth window (#14141)', () => {
       __resetOauthWindowStateForTest();
       let canceled = false;
       let reads = 0;
-      const bigStream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          reads += 1;
-          controller.enqueue(new Uint8Array(40_000).fill(0x61));
+      const bigStream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            reads += 1;
+            controller.enqueue(new Uint8Array(40_000).fill(0x61));
+          },
+          cancel() {
+            canceled = true;
+          },
         },
-        cancel() {
-          canceled = true;
-        },
-      });
+        { highWaterMark: 0 },
+      );
       const streamRes = new Response(bigStream, {
         status: 200,
         headers: { 'content-type': 'application/json' },
