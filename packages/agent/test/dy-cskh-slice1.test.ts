@@ -360,6 +360,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: 'payment-invoice' as const,
       },
       {
+        message: 'Xuất hóa đơn cho đơn mình mua hôm nay giúp mình',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Gửi hóa đơn đặt hàng giúp mình',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
         message: 'Mình đặt hàng hôm qua rồi, khi nào giao hàng?',
         intent: 'support' as const,
         tag: 'shipping-question' as const,
@@ -785,6 +795,17 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(leadFormBizRegistered.intent).toBe('sales_lead');
     expect(leadFormBizRegistered.tier).toBe('hot');
 
+    const leadFormOtherVendor = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Công ty đã mua phần mềm của bên khác, cần tìm giải pháp mới'],
+    });
+    expect(leadFormOtherVendor.intent).toBe('sales_lead');
+    expect(leadFormOtherVendor.tier).toBe('hot');
+
     const leadFormInvoicePrinter = computeDeterministicLeadTriage({
       language: 'vi',
       channelProvider: 'landing_page',
@@ -929,6 +950,13 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Mình đã mua tháng trước\nMua 5 cái nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã mua tháng trước\nTư vấn giúp mình mẫu mới', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã mua tháng trước, đặt hàng 5 bộ ship về Hà Nội nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Cho mình mua thêm 2 cái, lần trước mình mua dùng thích lắm', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Cho mình xin giá, có VAT không?', intent: 'pricing_quote' as const },
+      { language: 'vi' as const, message: 'Cho mình xin giá 50 ghế, đã gồm VAT chưa?', intent: 'pricing_quote' as const },
+      { language: 'vi' as const, message: 'Em mới mua nhà cần tư vấn nội thất', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình đã mua tháng trước giờ cần tư vấn mẫu mới', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'I want to order 10 more boxes, I already bought one last month', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'I want to order 5 units. Please ship my order to Hanoi', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Lần trước mua 2 cái, giờ mua 5 cái', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Khách mới mua lần đầu có ưu đãi không?', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình muốn đặt thêm 5 bộ', intent: 'sales_lead' as const },
