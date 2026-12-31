@@ -29,7 +29,7 @@ import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting 
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
-import { clientForOrg, orpc } from '../lib/api.ts';
+import { client, clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import {
@@ -113,6 +113,16 @@ import {
   onDesktopNavigateRoute,
   setDesktopBadgeCount,
 } from '../lib/desktop-bridge.ts';
+import {
+  createBackgroundBrowserNotifier,
+  createTabTitleBadgeController,
+  createTabVisibilityTracker,
+  isBrowserNotificationsEnabled,
+  syncNavigatorAppBadge,
+  type BackgroundBrowserNotifier,
+  type TabTitleBadgeController,
+} from '../lib/browser-notifications.ts';
+import { currentEndpoint } from '../lib/push.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
 
@@ -298,6 +308,160 @@ export function OrgLayout() {
   const tmw = useTranslations('myWork');
   const f = useFormat();
   const { locale, setLocale } = useLocaleSetting();
+  const workUnreadCount = orgMatchesSlug ? (desktopBadgeCount ?? 0) : 0;
+  const socialUnreadCount = orgMatchesSlug && socialOn ? (notifications.data?.unread ?? 0) : 0;
+  const combinedUnread = workUnreadCount + socialUnreadCount;
+  const activeUserId = me.data?.userId ?? '';
+  const unreadScopeKey = slug && activeUserId ? `${slug}|${activeUserId}|${socialOn ? 'social' : 'core'}` : '';
+  const workHasLiveData = work.isSuccess && !work.isStale && !work.isFetching;
+  const socialHasLiveData =
+    !socialOn || (notifications.isSuccess && !notifications.isStale && !notifications.isFetching);
+  const initialLiveSettled =
+    orgMatchesSlug && Boolean(activeUserId) && workHasLiveData && socialHasLiveData;
+  const tabTitleBadgeRef = useRef<TabTitleBadgeController | null>(null);
+  const browserNotifierRef = useRef<BackgroundBrowserNotifier | null>(null);
+  const liveBaselineScopeRef = useRef<string | null>(null);
+  const pushSubscribedRef = useRef<{ slug: string; subscribed: boolean }>({ slug: '', subscribed: false });
+  const workRefetchRef = useRef(work.refetch);
+  const notificationsRefetchRef = useRef(notifications.refetch);
+  workRefetchRef.current = work.refetch;
+  notificationsRefetchRef.current = notifications.refetch;
+  const settledForUpdate =
+    liveBaselineScopeRef.current === unreadScopeKey && unreadScopeKey !== ''
+      ? orgMatchesSlug &&
+        Boolean(activeUserId) &&
+        work.isSuccess &&
+        !work.isFetching &&
+        (!socialOn || (notifications.isSuccess && !notifications.isFetching))
+      : initialLiveSettled;
+  useEffect(() => {
+    let active = true;
+    pushSubscribedRef.current = { slug, subscribed: false };
+    const refreshPushState = () => {
+      if (!orgMatchesSlug || !activeUserId) {
+        if (active) pushSubscribedRef.current = { slug, subscribed: false };
+        return;
+      }
+      void currentEndpoint()
+        .then(async (endpoint) => {
+          if (!active) return;
+          if (!endpoint) {
+            pushSubscribedRef.current = { slug, subscribed: false };
+            return;
+          }
+          const status = await client.notifications.push.status({ endpoint });
+          if (active) {
+            pushSubscribedRef.current = { slug, subscribed: Boolean(status?.subscribed) };
+          }
+        })
+        .catch(() => {
+          if (active) pushSubscribedRef.current = { slug, subscribed: false };
+        });
+    };
+    refreshPushState();
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        refreshPushState();
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      active = false;
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [slug, activeUserId, orgMatchesSlug]);
+  useEffect(() => {
+    if (live) return;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
+      void workRefetchRef.current();
+      if (socialOn) void notificationsRefetchRef.current();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [live, socialOn]);
+  useEffect(() => {
+    const controller = createTabTitleBadgeController();
+    tabTitleBadgeRef.current = controller;
+    return () => {
+      controller.dispose();
+      tabTitleBadgeRef.current = null;
+    };
+  }, [slug]);
+  useEffect(() => {
+    tabTitleBadgeRef.current?.update(combinedUnread);
+  }, [combinedUnread, slug]);
+  useEffect(() => {
+    syncNavigatorAppBadge(combinedUnread, isLudyDesktop());
+  }, [combinedUnread, slug, activeUserId]);
+  useEffect(() => {
+    return () => {
+      syncNavigatorAppBadge(0, isLudyDesktop());
+    };
+  }, []);
+  const tabVisibilityRef = useRef<ReturnType<typeof createTabVisibilityTracker> | null>(null);
+  useEffect(() => {
+    const tracker = createTabVisibilityTracker();
+    tabVisibilityRef.current = tracker;
+    return () => {
+      tracker.dispose();
+      tabVisibilityRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: isLudyDesktop,
+      isEnabled: isBrowserNotificationsEnabled,
+      isPushSubscribed: () =>
+        pushSubscribedRef.current.slug === slug && pushSubscribedRef.current.subscribed,
+      hasOtherVisibleTab: () => tabVisibilityRef.current?.hasOtherVisibleTab() ?? false,
+      onNavigate: (route) => {
+        if (!isSafeWorkspaceRoute(route)) return;
+        try {
+          void navigate({ href: route });
+        } catch {
+          // Ignore invalid SPA navigation targets from browser notifications.
+        }
+      },
+    });
+    browserNotifierRef.current = notifier;
+    return () => {
+      liveBaselineScopeRef.current = null;
+      notifier.dispose();
+      browserNotifierRef.current = null;
+    };
+  }, [navigate, slug]);
+  useEffect(() => {
+    if (!unreadScopeKey) {
+      liveBaselineScopeRef.current = null;
+      browserNotifierRef.current?.reset();
+      return;
+    }
+    if (liveBaselineScopeRef.current !== unreadScopeKey && initialLiveSettled) {
+      liveBaselineScopeRef.current = unreadScopeKey;
+    }
+    browserNotifierRef.current?.update({
+      scopeKey: unreadScopeKey,
+      orgSlug: slug,
+      count: combinedUnread,
+      workCount: workUnreadCount,
+      socialCount: socialUnreadCount,
+      locale,
+      settled: settledForUpdate,
+    });
+  }, [
+    unreadScopeKey,
+    slug,
+    combinedUnread,
+    workUnreadCount,
+    socialUnreadCount,
+    locale,
+    settledForUpdate,
+    initialLiveSettled,
+  ]);
   const [theme, setTheme] = useThemeSetting();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);

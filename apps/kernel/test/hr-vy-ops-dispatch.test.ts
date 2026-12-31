@@ -395,4 +395,86 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('forwards payroll_variance_review_pack month and idempotencyKey from free-text dispatch', async () => {
+    const emptyMetric = { current: null, baseline: null, deltaAmount: null, deltaPercent: null };
+    const varianceResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'payroll_variance_review_pack',
+      pack: {
+        kind: 'payroll_variance_review_pack',
+        month: '2026-11',
+        hasRun: true,
+        runStatus: 'draft',
+        hasBaseline: true,
+        baselineMonth: '2026-10',
+        baselineStatus: 'approved',
+        totalsSuppressed: false,
+        totals: {
+          gross: { current: '30000000', baseline: '25000000', deltaAmount: '5000000', deltaPercent: '20.0' },
+          net: { current: '26000000', baseline: '22000000', deltaAmount: '4000000', deltaPercent: '18.2' },
+          employerCost: { current: '36000000', baseline: '30000000', deltaAmount: '6000000', deltaPercent: '20.0' },
+          employeeInsurance: emptyMetric,
+          pit: emptyMetric,
+        },
+        headcount: { current: 2, baseline: 2, joiners: 0, leavers: 0, unchanged: 1, flaggedCount: 1 },
+        departments: [
+          {
+            alias: 'D1',
+            isUnassigned: false,
+            headcountCurrent: 2,
+            headcountBaseline: 2,
+            suppressed: false,
+            deltaNet: '4000000',
+            deltaPercent: '18.2',
+          },
+        ],
+        suppressedDepartmentCount: 0,
+        reasonCounts: [{ reason: 'bonus_or_retro', count: 1 }],
+        movers: [{ alias: 'E1', departmentAlias: 'D1', deltaPercent: '35.0', reasons: ['bonus_or_retro'] }],
+        suppressedMoverCount: 0,
+        totalMoverCount: 1,
+        truncated: false,
+      },
+      summaryVi: 'Biến động lương 2026-11',
+      summaryEn: 'Payroll variance 2026-11',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [...readinessOk.supportedPacks, 'payroll_variance_review_pack' as const],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => varianceResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-var-2026-11';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'rà soát biến động lương tháng 2026-11',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('payroll_variance_review_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'payroll_variance_review_pack',
+        month: '2026-11',
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });
