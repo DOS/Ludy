@@ -3,7 +3,7 @@
 // pilot layout runs api and worker apart, drops the worker's database login from the API, and keeps the all-in-one
 // service behind a profile. docker-compose.yml alone must stay what `docker compose up` runs on a laptop.
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -465,6 +465,61 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     const customPort = config(files, { API_ROLLING_PORT: '18081' }, ['rolling'])['api-rolling'];
     const customPorts = customPort?.ports as Array<{ published?: string | number }> | undefined;
     expect(String(customPorts?.[0]?.published)).toBe('18081');
+  });
+
+  it('keeps GITHUB_APP_* empty by default and forwards all seven variables to ludy, pilot api and pilot worker (#14105)', () => {
+    const envStrings = (svc: Service | undefined): Record<string, string> =>
+      Object.fromEntries(Object.entries(svc?.environment ?? {}).filter((e): e is [string, string] => typeof e[1] === 'string'));
+    const keys = [
+      'GITHUB_APP_ID',
+      'GITHUB_APP_SLUG',
+      'GITHUB_APP_CLIENT_ID',
+      'GITHUB_APP_CLIENT_SECRET',
+      'GITHUB_APP_PRIVATE_KEY',
+      'GITHUB_APP_WEBHOOK_SECRET',
+      'GITHUB_APP_WEBHOOK_SECRET_PREVIOUS',
+    ] as const;
+
+    const soloDefault = config(['docker-compose.yml'])['ludy'];
+    const pilotDefault = config(['docker-compose.yml', 'compose.pilot.yml']);
+    for (const k of keys) {
+      expect(soloDefault?.environment?.[k], `ludy ${k}`).toBe('');
+      expect(pilotDefault['api']?.environment?.[k], `api ${k}`).toBe('');
+      expect(pilotDefault['worker']?.environment?.[k], `worker ${k}`).toBe('');
+    }
+    const soloDefaultLoaded = loadConfig(envStrings(soloDefault));
+    for (const k of keys) expect(soloDefaultLoaded[k], `loaded default ${k}`).toBeUndefined();
+
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const githubEnv = {
+      GITHUB_APP_ID: '123456',
+      GITHUB_APP_SLUG: 'ludy-example-app',
+      GITHUB_APP_CLIENT_ID: 'Iv1.testclientid',
+      GITHUB_APP_CLIENT_SECRET: randomBytes(24).toString('hex'),
+      GITHUB_APP_PRIVATE_KEY: pem.replace(/\n/g, '\\n'),
+      GITHUB_APP_WEBHOOK_SECRET: randomBytes(24).toString('hex'),
+      GITHUB_APP_WEBHOOK_SECRET_PREVIOUS: randomBytes(24).toString('hex'),
+    };
+    const soloConfigured = config(['docker-compose.yml'], githubEnv)['ludy'];
+    const pilotConfigured = config(['docker-compose.yml', 'compose.pilot.yml'], githubEnv);
+    for (const k of keys) {
+      expect(soloConfigured?.environment?.[k], `configured ludy ${k}`).toBe(githubEnv[k]);
+      expect(pilotConfigured['api']?.environment?.[k], `configured api ${k}`).toBe(githubEnv[k]);
+      expect(pilotConfigured['worker']?.environment?.[k], `configured worker ${k}`).toBe(githubEnv[k]);
+    }
+    const random = () => randomBytes(32).toString('base64');
+    const apiLoaded = loadConfig({ ...envStrings(pilotConfigured['api']), AUTH_JWT_SECRET: random(), LUDY_CONTEXT_TOKEN_KEY: random() });
+    const workerLoaded = loadConfig({ ...envStrings(pilotConfigured['worker']), AUTH_JWT_SECRET: random(), LUDY_CONTEXT_TOKEN_KEY: random() });
+    for (const loaded of [apiLoaded, workerLoaded]) {
+      expect(loaded.GITHUB_APP_ID).toBe(githubEnv.GITHUB_APP_ID);
+      expect(loaded.GITHUB_APP_SLUG).toBe(githubEnv.GITHUB_APP_SLUG);
+      expect(loaded.GITHUB_APP_CLIENT_ID).toBe(githubEnv.GITHUB_APP_CLIENT_ID);
+      expect(loaded.GITHUB_APP_CLIENT_SECRET).toBe(githubEnv.GITHUB_APP_CLIENT_SECRET);
+      expect(loaded.GITHUB_APP_PRIVATE_KEY).toBe(pem);
+      expect(loaded.GITHUB_APP_WEBHOOK_SECRET).toBe(githubEnv.GITHUB_APP_WEBHOOK_SECRET);
+      expect(loaded.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS).toBe(githubEnv.GITHUB_APP_WEBHOOK_SECRET_PREVIOUS);
+    }
   });
 });
 
