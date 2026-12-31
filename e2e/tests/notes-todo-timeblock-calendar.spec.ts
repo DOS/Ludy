@@ -6,6 +6,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { sql } from '../lib/db.ts';
 import { createOrg, newEmail, signInNewUser } from '../lib/session.ts';
+import { quickAddTodoAndWaitForSave } from '../lib/todo-quick-add.ts';
 
 test.use({ timezoneId: 'Asia/Ho_Chi_Minh' });
 
@@ -51,15 +52,10 @@ test('to-do timeblocking, My Work Calendar Day/Week view, and mobile WCAG checks
   await page.goto(myWorkPath);
   await expect(page.getByRole('heading', { name: 'Việc của tôi', level: 1 })).toBeVisible();
 
-  // 1. Add two to-dos without AI.
+  // 1. Add two to-dos without AI and wait for persistence before timeblocking or querying Postgres.
   const quickAdd = page.getByRole('textbox', { name: 'Thêm việc, Enter để lưu' });
-  await quickAdd.fill('Lập báo cáo dòng tiền');
-  await quickAdd.press('Enter');
-  await expect(page.getByTestId('todo-row').filter({ hasText: 'Lập báo cáo dòng tiền' })).toBeVisible();
-
-  await quickAdd.fill('Gửi đối soát khách B');
-  await quickAdd.press('Enter');
-  await expect(page.getByTestId('todo-row').filter({ hasText: 'Gửi đối soát khách B' })).toBeVisible();
+  await quickAddTodoAndWaitForSave(page, quickAdd, 'Lập báo cáo dòng tiền');
+  await quickAddTodoAndWaitForSave(page, quickAdd, 'Gửi đối soát khách B');
 
   // 2. Timeblock the first to-do with 60m preset from My Work row dialog.
   const firstRow = page.getByTestId('todo-row').filter({ hasText: 'Lập báo cáo dòng tiền' });

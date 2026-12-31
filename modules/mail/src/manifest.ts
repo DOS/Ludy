@@ -183,6 +183,7 @@ export const mailManifest = defineModule({
           'unread_count',
           'is_flagged',
           'is_important',
+          'is_important_cleared_at',
           'has_attachments',
           'has_invoice_candidate',
           'labels',

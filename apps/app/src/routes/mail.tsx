@@ -433,6 +433,22 @@ export function MailPage() {
     staleTime: 60_000,
   });
 
+  const wasSettingsOpenRef = useRef(false);
+  useEffect(() => {
+    const justOpened = settingsOpen && !wasSettingsOpenRef.current;
+    wasSettingsOpenRef.current = settingsOpen;
+    if (!justOpened || providerStatusQuery.isFetching) return;
+    if (!providerStatusQuery.data || providerStatusQuery.isError) {
+      void providerStatusQuery.refetch();
+    }
+  }, [
+    settingsOpen,
+    providerStatusQuery.data,
+    providerStatusQuery.isError,
+    providerStatusQuery.isFetching,
+    providerStatusQuery.refetch,
+  ]);
+
   const mailboxesQuery = useQuery({
     ...orpc.mail.mailboxList.queryOptions({ input: { includeDisconnected: false } }),
     staleTime: 10_000,
@@ -4174,6 +4190,11 @@ export function MailPage() {
         slug={slug}
         mailboxes={rawMailboxes}
         providerStatus={providerStatusQuery.data ?? null}
+        providerStatusLoading={
+          providerStatusQuery.isPending || (providerStatusQuery.isFetching && !providerStatusQuery.data)
+        }
+        providerStatusError={providerStatusQuery.isError}
+        onRetryProviderStatus={() => void providerStatusQuery.refetch()}
         orgMembers={orgQuery.data?.members ?? []}
         canManageShared={canManageShared}
         canConnect={canConnect}
