@@ -458,7 +458,9 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(standbyPorts?.[0]?.host_ip).toBe('127.0.0.1');
     expect(String(standbyPorts?.[0]?.published)).toBe('8081');
     expect(standbyPorts?.[0]?.target).toBe(8080);
-    expect(standby?.networks).toEqual({ default: null, media: null });
+    expect(Object.keys(standby?.networks ?? {}).sort()).toEqual(['default', 'media']);
+    const standbyDefaultNet = standby?.networks?.['default'] as { aliases?: string[] } | null | undefined;
+    expect(standbyDefaultNet?.aliases).toBeUndefined();
 
     const customPort = config(files, { API_ROLLING_PORT: '18081' }, ['rolling'])['api-rolling'];
     const customPorts = customPort?.ports as Array<{ published?: string | number }> | undefined;
@@ -467,32 +469,45 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
 });
 
 describe('zero-downtime Caddyfile and deploy.sh static checks (#14109)', () => {
-  it('configures active /readyz health checks and failover in Caddyfile while keeping admin off and no compression', () => {
+  it('configures active /readyz health checks and failover in Caddyfile while keeping admin off, no compression, and no unhealthy_status', () => {
     const caddyfile = readFileSync(join(repo, 'tools/deploy/caddy/Caddyfile'), 'utf8');
-    expect(caddyfile).toContain('admin off');
-    expect(caddyfile).toContain('reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080}');
-    expect(caddyfile).toContain('lb_policy first');
-    expect(caddyfile).toContain('health_uri /readyz');
-    expect(caddyfile).toContain('health_interval 2s');
-    expect(caddyfile).toContain('health_timeout 2s');
-    expect(caddyfile).toContain('lb_try_duration 10s');
-    expect(caddyfile).toContain('lb_try_interval 250ms');
-    expect(caddyfile).toContain('fail_duration 5s');
-    expect(caddyfile).toContain('unhealthy_status 502 503');
-    // Unbuffered SSE: no encode directive outside comments.
     const activeLines = caddyfile.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n');
+    expect(activeLines).toContain('admin off');
+    expect(activeLines).toContain('reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080}');
+    expect(activeLines).toContain('lb_policy first');
+    expect(activeLines).toContain('health_uri /readyz');
+    expect(activeLines).toContain('health_interval 2s');
+    expect(activeLines).toContain('health_timeout 2s');
+    expect(activeLines).toContain('lb_try_duration 10s');
+    expect(activeLines).toContain('lb_try_interval 250ms');
+    expect(activeLines).toContain('fail_duration 5s');
+    // Isolated per-request app 503 responses must never drop the sole steady-state upstream.
+    expect(activeLines).not.toMatch(/^\s*unhealthy_status\b/m);
+    // Unbuffered SSE: no encode directive outside comments.
     expect(activeLines).not.toMatch(/^\s*encode\b/m);
   });
 
-  it('passes bash -n on deploy.sh and keeps api-rolling pinned, excluded from infra_services, and cleaned up', () => {
+  it('keeps cutover-ludy.sh accepting the bundled Caddyfile template', () => {
+    const cutover = join(repo, 'tools/deploy/cutover-ludy.sh');
+    const caddyfile = join(repo, 'tools/deploy/caddy/Caddyfile');
+    const res = spawnSync(
+      'bash',
+      ['-c', 'eval "$(sed -n \'/^check_caddyfile_safe()/,/^}/p\' "$1")"; err() { printf "%s\\n" "$*" >&2; }; check_caddyfile_safe "$2"', '_', cutover, caddyfile],
+      { encoding: 'utf8' },
+    );
+    expect(res.status, res.stderr).toBe(0);
+  });
+
+  it('passes bash -n on deploy.sh and keeps api-rolling conditionally pinned, excluded from infra_services, and cleaned up', () => {
     const deployPath = join(repo, 'tools/deploy/deploy.sh');
     const syntax = spawnSync('bash', ['-n', deployPath], { encoding: 'utf8' });
     expect(syntax.status, syntax.stderr).toBe(0);
     const script = readFileSync(deployPath, 'utf8');
     expect(script).toContain('reload-api) do_reload_api');
-    expect(script).toContain('api-rolling: { image:');
+    expect(script).toContain('compose_file_has_service "$pilot_file" api-rolling');
     expect(script).toContain('(api|api-rolling|worker): \\{ image:');
     expect(script).toContain('api | api-rolling | worker | prober');
     expect(script).toContain('remove_orphan_service api-rolling');
+    expect(script).toContain('setting_value_nonempty LUDY_CADDY_HEALTH_SETTLE');
   });
 });

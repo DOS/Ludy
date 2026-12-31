@@ -83,9 +83,10 @@ ENV_FILE="${LUDY_ENV_FILE:-}"
 WAIT_TIMEOUT="${LUDY_WAIT_TIMEOUT:-600}"
 READY_TIMEOUT="${LUDY_READY_TIMEOUT:-300}"
 WORKER_SETTLE="${LUDY_WORKER_SETTLE:-15}"
-# Seconds to wait after /readyz turns 200 during zero-downtime API reloads so Caddy's active health check (2s interval)
-# promotes the upstream before the peer container is recreated or stopped (#14109).
-CADDY_HEALTH_SETTLE="${LUDY_CADDY_HEALTH_SETTLE:-4}"
+# Seconds to wait after /readyz turns 200 during zero-downtime API reloads so Caddy's fail_duration (5s) and active
+# health check (2s interval) both clear before the peer container is recreated or stopped (#14109). Read from shell or
+# ENV_FILE via setting_value_nonempty inside roll_api_rolling().
+CADDY_HEALTH_SETTLE_DEFAULT=7
 # Release directories kept on the host (the current and previous ones are never removed).
 KEEP_RELEASES="${LUDY_KEEP_RELEASES:-5}"
 # Dated copies of the env file kept next to it (the newest, and the one a rollback needs).
@@ -709,7 +710,7 @@ acquire_lock() {
 release_lock() { if [ "$LOCK_HELD" = 1 ]; then rm -rf "$(state_dir)/lock"; fi; }
 
 # The registry login's throwaway Docker config (pull_images), standby api-rolling state, and pre-activate host snapshot; removed on every exit.
-PULL_CONFIG='' APP_BUILD_WORK='' PRE_ACTIVATE_SNAP='' PRE_ACTIVATE_ACTIVE=0 PRE_ACTIVATE_RESTORE_REL='' PRE_ACTIVATE_KEEP_SNAP=0 ROLLING_API_STARTED=0
+PULL_CONFIG='' APP_BUILD_WORK='' PRE_ACTIVATE_SNAP='' PRE_ACTIVATE_ACTIVE=0 PRE_ACTIVATE_RESTORE_REL='' PRE_ACTIVATE_KEEP_SNAP=0 ROLLING_API_STARTED=0 ROLLING_PRIMARY_TOUCHED=0 ROLLING_STANDBY_SERVING=0
 clear_pre_activate_snap() {
   PRE_ACTIVATE_ACTIVE=0
   PRE_ACTIVATE_KEEP_SNAP=0
@@ -722,7 +723,11 @@ clear_pre_activate_snap() {
 
 cleanup() {
   if [ "${ROLLING_API_STARTED:-0}" = 1 ]; then
-    stop_api_rolling || true
+    if [ "${ROLLING_PRIMARY_TOUCHED:-0}" = 1 ]; then
+      err 'leaving standby api-rolling running because primary api recreate is in progress or unready'
+    else
+      stop_api_rolling || true
+    fi
   fi
   if [ -n "$PULL_CONFIG" ]; then rm -rf "$PULL_CONFIG"; fi
   if [ -n "${APP_BUILD_WORK:-}" ]; then rm -rf "$APP_BUILD_WORK"; fi
@@ -1401,13 +1406,17 @@ resolve_wal_compose_file() {
   resolve_compose_overlay compose.wal.yml fallback
 }
 
-# In the pilot layout, the same image pins for `api`, `api-rolling` and `worker`, so a plain `docker compose` in the
-# stack directory (tools/backup/restore.sh, a manual `up`, or `--profile rolling`) runs the release's digest, not
-# ludy:local. Only in that layout: an `api` service defined by a pin alone would run the all-in-one role with no
-# settings, and `has_service` would roll it.
+# In the pilot layout, the same image pins for `api` and `worker` (and `api-rolling` only when the target
+# compose.pilot.yml defines it), so a plain `docker compose` in the stack directory runs the release's digest, not
+# ludy:local. Emitting an `api-rolling` pin for a legacy compose.pilot.yml would synthesize a bare unprofiled service.
 pilot_pins() {
+  local img="$1" pilot_file="${2:-}"
   pilot_layout || return 0
-  printf "  api: { image: '%s', build: !reset null }\n  api-rolling: { image: '%s', build: !reset null }\n  worker: { image: '%s', build: !reset null }\n" "$1" "$1" "$1"
+  printf "  api: { image: '%s', build: !reset null }\n" "$img"
+  if [ -n "$pilot_file" ] && [ -f "$pilot_file" ] && compose_file_has_service "$pilot_file" api-rolling; then
+    printf "  api-rolling: { image: '%s', build: !reset null }\n" "$img"
+  fi
+  printf "  worker: { image: '%s', build: !reset null }\n" "$img"
 }
 
 # Whether the host's compose.pilot.yml is, byte for byte, the copy of a release staged on this host (an earlier deploy put it there).
@@ -1445,7 +1454,15 @@ activate() {
   else
     mv -f "$DEPLOY_DIR/docker-compose.override.yml.pins" "$DEPLOY_DIR/docker-compose.override.yml.tmp"
   fi
-  pilot_pins "$LUDY_IMAGE" >>"$DEPLOY_DIR/docker-compose.override.yml.tmp"
+  local target_pilot=''
+  if pilot_layout; then
+    if [ -f "$rel/compose.pilot.yml" ]; then
+      target_pilot="$rel/compose.pilot.yml"
+    elif [ -f "$DEPLOY_DIR/compose.pilot.yml" ]; then
+      target_pilot="$DEPLOY_DIR/compose.pilot.yml"
+    fi
+  fi
+  pilot_pins "$LUDY_IMAGE" "$target_pilot" >>"$DEPLOY_DIR/docker-compose.override.yml.tmp"
   # The pilot file ships with the release. A release staged before that (a rollback to it) keeps the host's copy.
   if pilot_layout; then
     if [ -f "$rel/compose.pilot.yml" ]; then
@@ -3656,9 +3673,20 @@ setting_value() {
   printf '%s' "$default"
 }
 
+# Same as setting_value, but treats empty strings as unset (matching Compose `${VAR:-default}` semantics).
+setting_value_nonempty() {
+  local val=''
+  val="$(setting_value "$1" '')"
+  if [ -n "$val" ]; then printf '%s' "$val"; else printf '%s' "${2:-}"; fi
+}
+
 zero_downtime_upstream_includes_port() {
   local upstream="$1" port="$2" tok=''
-  for tok in $upstream; do
+  local -a toks=()
+  [[ "$port" =~ ^[0-9]+$ ]] || return 1
+  port=$((10#$port))
+  read -ra toks <<<"$upstream"
+  for tok in "${toks[@]+"${toks[@]}"}"; do
     tok="${tok#http://}"
     case "$tok" in
       "127.0.0.1:$port" | "localhost:$port" | "[::1]:$port") return 0 ;;
@@ -3668,25 +3696,35 @@ zero_downtime_upstream_includes_port() {
 }
 
 zero_downtime_enabled() {
-  local flag='' upstream='' rolling_port=''
+  local flag='' upstream='' rolling_port='' primary_port=''
   flag="$(setting_value LUDY_ZERO_DOWNTIME '')"
   case "${flag,,}" in
     1 | true | yes | on) return 0 ;;
     0 | false | no | off) return 1 ;;
   esac
-  rolling_port="$(setting_value API_ROLLING_PORT 8081)"
+  rolling_port="$(setting_value_nonempty API_ROLLING_PORT 8081)"
   valid_port "$rolling_port" || return 1
+  primary_port="$(primary_api_port)"
+  valid_port "$primary_port" || return 1
+  ((10#$rolling_port != 10#$primary_port)) || return 1
   upstream="$(setting_value LUDY_UPSTREAM '')"
-  [ -n "$upstream" ] && zero_downtime_upstream_includes_port "$upstream" "$rolling_port"
+  [ -n "$upstream" ] &&
+    zero_downtime_upstream_includes_port "$upstream" "$primary_port" &&
+    zero_downtime_upstream_includes_port "$upstream" "$rolling_port"
 }
 
 has_rolling_service() {
+  local pilot_file=''
+  pilot_file="$(resolve_compose_overlay compose.pilot.yml fallback 2>/dev/null || true)"
+  if [ -n "$pilot_file" ] && [ -f "$pilot_file" ]; then
+    compose_file_has_service "$pilot_file" api-rolling || return 1
+  fi
   dc_rolling config --services 2>/dev/null | grep -qx api-rolling
 }
 
 primary_api_port() {
   local p='' mapped=''
-  p="$(setting_value PORT '')"
+  p="$(setting_value_nonempty PORT '')"
   if [ -n "$p" ]; then
     printf '%s' "$p"
     return 0
@@ -3703,6 +3741,8 @@ primary_api_port() {
 
 stop_api_rolling() {
   ROLLING_API_STARTED=0
+  ROLLING_PRIMARY_TOUCHED=0
+  ROLLING_STANDBY_SERVING=0
   log 'stopping and removing standby api-rolling'
   if ! dc_rolling rm --stop --force api-rolling; then
     err 'could not stop or remove standby api-rolling (check docker compose --profile rolling ps)'
@@ -3710,35 +3750,72 @@ stop_api_rolling() {
   fi
 }
 
+# Verifies api and api-rolling resolve to the same pinned image and identical /data/files and /data/keys mounts
+# before routing live traffic to api-rolling (Compose resolves `extends` before merging compose.host.yml overrides).
+verify_rolling_parity() {
+  local cfg="$1" expected_image="${2:-}" proj="${3:-ludy}"
+  local api_img='' roll_img='' target='' api_m='' roll_m=''
+  api_img="$(compose_service_image "$cfg" api 2>/dev/null || true)"
+  roll_img="$(compose_service_image "$cfg" api-rolling 2>/dev/null || true)"
+  if [ -z "$api_img" ] || [ -z "$roll_img" ]; then
+    err 'cannot determine resolved image for api and api-rolling'
+    return 1
+  fi
+  if [ "$api_img" != "$roll_img" ]; then
+    err "image mismatch between api ($api_img) and api-rolling ($roll_img)"
+    return 1
+  fi
+  if [ -n "$expected_image" ] && [ "$api_img" != "$expected_image" ]; then
+    err "active api/api-rolling image ($api_img) does not match pinned release image ($expected_image)"
+    return 1
+  fi
+  for target in /data/files /data/keys; do
+    api_m="$(compose_target_mount "$cfg" "$proj" "$target" api)"
+    roll_m="$(compose_target_mount "$cfg" "$proj" "$target" api-rolling)"
+    if [ -z "$api_m" ] || [ -z "$roll_m" ] || [ "$api_m" != "$roll_m" ]; then
+      err "mount mismatch on $target between api and api-rolling (mirror compose.host.yml overrides onto api-rolling)"
+      return 1
+    fi
+  done
+}
+
 # Replaces primary `api` without downtime by bringing up standby `api-rolling`, waiting for its /readyz and Caddy's
 # active health check settle, recreating `api`, waiting for primary /readyz and settle, then stopping `api-rolling`.
 # Probes loopback ports directly (never SMOKE_URL) so Caddy failover cannot mask an unready primary container.
+# Once primary recreate starts, a healthy standby is intentionally left running on failure or signal so traffic keeps serving.
 roll_api_rolling() {
-  local rolling_port='' primary_port='' settle="$CADDY_HEALTH_SETTLE"
-  rolling_port="$(setting_value API_ROLLING_PORT 8081)"
+  local rolling_port='' primary_port='' settle='' upstream=''
+  rolling_port="$(setting_value_nonempty API_ROLLING_PORT 8081)"
   valid_port "$rolling_port" || {
-    err "API_ROLLING_PORT must be a port between 1 and 65535: '$rolling_port'"
+    err 'API_ROLLING_PORT must be a port between 1 and 65535'
     return 1
   }
   primary_port="$(primary_api_port)"
   valid_port "$primary_port" || {
-    err "PORT must be a port between 1 and 65535: '$primary_port'"
+    err 'PORT must be a port between 1 and 65535'
     return 1
   }
   if ((10#$rolling_port == 10#$primary_port)); then
-    err "API_ROLLING_PORT ($rolling_port) must differ from primary API PORT ($primary_port)"
+    err "API_ROLLING_PORT ($((10#$rolling_port))) must differ from primary API PORT ($((10#$primary_port)))"
     return 1
   fi
+  settle="$(setting_value_nonempty LUDY_CADDY_HEALTH_SETTLE "$CADDY_HEALTH_SETTLE_DEFAULT")"
   [[ "$settle" =~ ^[0-9]+$ ]] || {
-    err "LUDY_CADDY_HEALTH_SETTLE must be a non-negative integer: '$settle'"
+    err 'LUDY_CADDY_HEALTH_SETTLE must be a non-negative integer'
     return 1
   }
   settle=$((10#$settle))
+  upstream="$(setting_value LUDY_UPSTREAM '')"
+  if ! zero_downtime_upstream_includes_port "$upstream" "$rolling_port"; then
+    log "WARNING: LUDY_UPSTREAM does not list standby 127.0.0.1:$((10#$rolling_port)); Caddy will only route to primary until updated and recreated"
+  fi
   local rolling_url="http://127.0.0.1:$((10#$rolling_port))"
   local primary_url="http://127.0.0.1:$((10#$primary_port))"
 
   log "zero-downtime API reload: starting standby api-rolling on $rolling_url"
   ROLLING_API_STARTED=1
+  ROLLING_PRIMARY_TOUCHED=0
+  ROLLING_STANDBY_SERVING=0
   if ! dc_rolling up --detach --no-build --force-recreate --no-deps api-rolling; then
     err 'failed to start standby api-rolling'
     stop_api_rolling || true
@@ -3755,19 +3832,25 @@ roll_api_rolling() {
   fi
 
   log "recreating primary api on $primary_url while api-rolling serves live traffic"
+  ROLLING_PRIMARY_TOUCHED=1
   if ! dc up --detach --no-build --force-recreate --no-deps api; then
-    err 'failed to recreate primary api'
-    stop_api_rolling || true
+    err 'failed to recreate primary api; leaving healthy standby api-rolling running so live traffic keeps serving'
+    ROLLING_STANDBY_SERVING=1
+    ROLLING_API_STARTED=0
+    ROLLING_PRIMARY_TOUCHED=0
     return 1
   fi
   if is_stale_ownership_service api; then
     clear_stale_ownership_service api
   fi
   if ! wait_ready "$primary_url"; then
-    err 'primary api did not become ready'
-    stop_api_rolling || true
+    err 'primary api did not become ready; leaving healthy standby api-rolling running so live traffic keeps serving'
+    ROLLING_STANDBY_SERVING=1
+    ROLLING_API_STARTED=0
+    ROLLING_PRIMARY_TOUCHED=0
     return 1
   fi
+  ROLLING_PRIMARY_TOUCHED=0
   if ((settle > 0)); then
     log "waiting ${settle}s for Caddy active health checks to re-promote primary api"
     sleep "$settle"
@@ -3778,6 +3861,11 @@ roll_api_rolling() {
 }
 
 roll_api() {
+  if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
+    log 'rolling primary api while existing standby api-rolling continues serving live traffic'
+    up api
+    return $?
+  fi
   if zero_downtime_enabled; then
     if has_rolling_service; then
       roll_api_rolling
@@ -3833,6 +3921,9 @@ roll_services() {
       log 'rolling the API'
       roll_api || return 1
     fi
+    if [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ] && ! zero_downtime_enabled; then
+      remove_orphan_service api-rolling || return 1
+    fi
   else
     # Going back from the pilot split layout to one container (#2162): `api`, `api-rolling` and `worker` leave
     # COMPOSE_FILE with compose.pilot.yml, so remove any leftover split containers by their Compose project/service
@@ -3854,6 +3945,15 @@ roll_services() {
     return 1
   }
   wait_ready "$url" || return 1
+  if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
+    local settle=''
+    settle="$(setting_value_nonempty LUDY_CADDY_HEALTH_SETTLE "$CADDY_HEALTH_SETTLE_DEFAULT")"
+    if [[ "$settle" =~ ^[0-9]+$ ]] && ((10#$settle > 0)); then
+      log "waiting $((10#$settle))s for Caddy to re-promote recovered primary api before stopping standby"
+      sleep "$((10#$settle))"
+    fi
+    stop_api_rolling || return 1
+  fi
   if has_service prober; then up prober || return 1; fi
   log "smoke test on $url"
   smoke "$url" '' "$ACTIVE_BUILD"
@@ -6623,24 +6723,42 @@ do_reload_api() {
   preflight
   acquire_lock
   guard_run 'reload-api'
-  COMPOSE_PROJECT_OVERRIDE="$(read_state project)"
+  local current='' rel='' primary_port='' url='' reload_proj='' reload_cfg='' own_rc=0
+  current="$(read_state current)"
+  [ -n "$current" ] || die "$EXIT_USAGE" 'no active release recorded; deploy a release before running reload-api'
+  rel="$DEPLOY_DIR/releases/$current"
+  [ -f "$rel/release.env" ] || die "$EXIT_USAGE" "active release metadata missing ($rel/release.env); deploy a release first"
+  LUDY_IMAGE="$(release_field "$current" IMAGE)"
+  LUDY_EXTRACT_IMAGE="$(release_field "$current" EXTRACT_IMAGE)"
+  LUDY_MEDIA_IMAGE="$(release_field "$current" MEDIA_IMAGE)"
+  export LUDY_IMAGE LUDY_EXTRACT_IMAGE LUDY_MEDIA_IMAGE
+  ACTIVE_BUILD="$(release_field "$current" BUILD)"
+  reload_proj="$(read_state project)"
+  if [ -z "$reload_proj" ]; then
+    reload_proj="$(detect_prev_project 2>/dev/null || true)"
+  fi
+  if [ -n "$reload_proj" ]; then COMPOSE_PROJECT_OVERRIDE="$reload_proj"; fi
   load_services || die "$EXIT_FAILED" 'cannot load compose services'
   has_service api || die "$EXIT_USAGE" 'reload-api requires the split pilot layout with an api service (compose.pilot.yml)'
   has_rolling_service || die "$EXIT_USAGE" 'reload-api requires api-rolling in the active compose files (update compose.pilot.yml first)'
-  local current='' rel='' primary_port='' url=''
-  current="$(read_state current)"
-  if [ -n "$current" ]; then
-    rel="$DEPLOY_DIR/releases/$current"
-    if [ -f "$rel/release.env" ]; then
-      LUDY_IMAGE="$(release_field "$current" IMAGE)"
-      LUDY_EXTRACT_IMAGE="$(release_field "$current" EXTRACT_IMAGE)"
-      LUDY_MEDIA_IMAGE="$(release_field "$current" MEDIA_IMAGE)"
-      export LUDY_IMAGE LUDY_EXTRACT_IMAGE LUDY_MEDIA_IMAGE
-      ACTIVE_BUILD="$(release_field "$current" BUILD)"
-    fi
+  if ! reload_cfg="$(dc_rolling config 2>/dev/null)"; then
+    die "$EXIT_FAILED" 'cannot resolve compose configuration for api and api-rolling'
   fi
+  if [ -z "$reload_proj" ]; then
+    reload_proj="$(compose_project_from_yaml "$reload_cfg" 2>/dev/null || true)"
+  fi
+  check_project_ownership "${reload_proj:-ludy}" || own_rc=$?
+  if ((own_rc == 1)); then
+    die "$EXIT_USAGE" "cannot run reload-api safely: Compose project '${reload_proj:-ludy}' is already owned by another installation at $PROJECT_CONFLICT_WDIR (container $PROJECT_CONFLICT_CID)"
+  elif ((own_rc != 0)); then
+    die "$EXIT_FAILED" "cannot inspect existing containers for project '${reload_proj:-ludy}' before running reload-api"
+  fi
+  verify_rolling_parity "$reload_cfg" "$LUDY_IMAGE" "${reload_proj:-ludy}" || die "$EXIT_USAGE" 'api and api-rolling image/mount parity check failed (see above)'
   if ! roll_api_rolling; then
     record 'reload-api failed'
+    if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
+      die "$EXIT_FAILED" 'zero-downtime api reload failed on primary api; standby api-rolling was left running to keep serving traffic'
+    fi
     die "$EXIT_FAILED" 'zero-downtime api reload failed'
   fi
   primary_port="$(primary_api_port)"

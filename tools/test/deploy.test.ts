@@ -124,11 +124,13 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
   const PILOT_ENV = 'POSTGRES_PASSWORD=x\nCOMPOSE_FILE=docker-compose.yml:compose.pilot.yml:docker-compose.override.yml:compose.host.yml\n';
   const NOT_PILOT_ENV = 'POSTGRES_PASSWORD=x\nCOMPOSE_FILE=docker-compose.yml:docker-compose.override.yml:compose.host.yml\n';
   const filesOf = () => readFileSync(`${log}.files`, 'utf8').split('\n').filter(Boolean);
-  const pins = (c: string) => [
+  const pins = (c: string) => [`api: { image: '${image(c)}', build: !reset null }`, `worker: { image: '${image(c)}', build: !reset null }`];
+  const rollingPins = (c: string) => [
     `api: { image: '${image(c)}', build: !reset null }`,
     `api-rolling: { image: '${image(c)}', build: !reset null }`,
     `worker: { image: '${image(c)}', build: !reset null }`,
   ];
+  const PILOT_WITH_ROLLING = 'services:\n  api:\n    command: [api]\n  api-rolling:\n    profiles: [rolling]\n  worker:\n    command: [worker]\n';
 
   it('uses the release\'s compose.pilot.yml only when COMPOSE_FILE lists it: after the release file, before the pins, host file last', () => {
     writeFileSync(`${dir}/compose.host.yml`, 'services: {}\n');
@@ -4499,13 +4501,15 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
 
   // #14109: zero-downtime rolling reload for api via Caddy health-checked api-rolling standby slot.
   describe('zero-downtime api rolling reload (#14109)', () => {
-    it('rolls worker -> api-rolling -> api -> rm api-rolling when LUDY_ZERO_DOWNTIME=1', () => {
+    const rawCalls = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+
+    it('rolls worker -> api-rolling -> api -> rm api-rolling when LUDY_ZERO_DOWNTIME=1 and pins api-rolling', () => {
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}LUDY_ZERO_DOWNTIME=1\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
-      writeFileSync(`${root}/compose.pilot.yml`, '# pilot\nservices: {}\n');
+      writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
       const res = deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
       expect(res.status, res.out).toBe(0);
-      for (const pin of pins('a')) expect(running()).toContain(pin);
-      const c = calls();
+      for (const pin of rollingPins('a')) expect(running()).toContain(pin);
+      const c = rawCalls();
       const workerIdx = indexOf(c, 'compose up --detach --no-build --no-deps worker');
       const standbyUpIdx = indexOf(c, 'compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling');
       const standbyReadyIdx = indexOf(c, 'curl http://127.0.0.1:8081/readyz');
@@ -4520,37 +4524,66 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(standbyRmIdx).toBeGreaterThan(primaryReadyIdx);
     });
 
-    it('enables rolling reload when LUDY_UPSTREAM lists the standby port and honors explicit LUDY_ZERO_DOWNTIME=0', () => {
-      writeFileSync(`${dir}/.env`, `${PILOT_ENV}LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
-      writeFileSync(`${root}/compose.pilot.yml`, '# pilot\nservices: {}\n');
-      const on = deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
-      expect(on.status, on.out).toBe(0);
-      expect(calls().some((l) => l.includes('compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling'))).toBe(true);
+    it('enables rolling reload only when LUDY_UPSTREAM lists both distinct ports, and honors explicit LUDY_ZERO_DOWNTIME=0', () => {
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
+      const single = deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
+      expect(single.status, single.out).toBe(0);
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
 
       writeFileSync(log, '');
-      const off = deploy('v1.1.0', 'b', {
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      const on = deploy('v1.1.0', 'b', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
+      expect(on.status, on.out).toBe(0);
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling'))).toBe(true);
+
+      writeFileSync(log, '');
+      const off = deploy('v1.2.0', 'c', {
         STUB_SERVICES: SPLIT,
         STUB_ROLLING_SERVICES: 'api-rolling',
         LUDY_ZERO_DOWNTIME: '0',
       });
       expect(off.status, off.out).toBe(0);
-      expect(calls().some((l) => l.includes('api-rolling'))).toBe(false);
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
     });
 
-    it('falls back cleanly to standard api restart when compose files do not define api-rolling', () => {
+    it('omits api-rolling pin and falls back cleanly on legacy compose.pilot.yml without api-rolling', () => {
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}LUDY_ZERO_DOWNTIME=1\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
-      writeFileSync(`${root}/compose.pilot.yml`, '# legacy pilot without api-rolling\nservices: {}\n');
+      writeFileSync(`${root}/compose.pilot.yml`, '# legacy pilot without api-rolling\nservices:\n  api:\n    command: [api]\n  worker:\n    command: [worker]\n');
       const res = deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT });
       expect(res.status, res.out).toBe(0);
+      expect(running()).not.toContain('api-rolling: {');
       expect(res.out).toContain('do not define api-rolling; falling back');
       expect(calls()).toContain('compose up --detach --no-build --no-deps --wait --wait-timeout 600 api');
     });
 
-    it('supports reload-api for .env-only reloads and cleans up api-rolling on readiness failure', () => {
-      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
-      writeFileSync(`${root}/compose.pilot.yml`, '# pilot\nservices: {}\n');
+    it('supports reload-api with parity checks, cleans up unready standby, and preserves healthy standby if primary fails', () => {
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
       expect(deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' }).status).toBe(0);
 
+      // Mismatched image or /data/files mount between api and api-rolling is refused before starting standby.
+      writeFileSync(log, '');
+      const badImg = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_ROLLING_IMAGE_OVERRIDE: 'ludy:local',
+      });
+      expect(badImg.status, badImg.out).toBe(2);
+      expect(badImg.out).toContain('image mismatch');
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
+
+      writeFileSync(log, '');
+      const badMount = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_ROLLING_FILES_VOL_OVERRIDE: 'other_files',
+      });
+      expect(badMount.status, badMount.out).toBe(2);
+      expect(badMount.out).toContain('mount mismatch on /data/files');
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
+
+      // Happy path: api-rolling -> api -> rm api-rolling, worker untouched.
       writeFileSync(log, '');
       const reloaded = run(['reload-api'], { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
       expect(reloaded.status, reloaded.out).toBe(0);
@@ -4565,16 +4598,27 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
 
       // Standby fails /readyz -> api-rolling is cleaned up and primary api is never recreated.
       writeFileSync(log, '');
-      const failed = run(['reload-api'], {
+      const failedStandby = run(['reload-api'], {
         STUB_SERVICES: SPLIT,
         STUB_ROLLING_SERVICES: 'api-rolling',
         STUB_READYZ_FAIL: '1',
         LUDY_READY_TIMEOUT: '0',
       });
-      expect(failed.status, failed.out).toBe(1);
+      expect(failedStandby.status, failedStandby.out).toBe(1);
       const fc = calls();
       expect(fc.some((l) => l.includes('force-recreate --no-deps api') && !l.includes('api-rolling'))).toBe(false);
       expect(fc).toContain('compose --profile rolling rm --stop --force api-rolling');
+
+      // Primary fails to recreate after standby is healthy -> healthy standby stays running.
+      writeFileSync(log, '');
+      const failedPrimary = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_UP_API_FAIL: '1',
+      });
+      expect(failedPrimary.status, failedPrimary.out).toBe(1);
+      expect(failedPrimary.out).toContain('leaving healthy standby api-rolling running');
+      expect(calls().some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
     });
   });
 });

@@ -242,28 +242,33 @@ A deployment without docker compose (Kubernetes, systemd) runs the same two role
 
 In the pilot layout, recreating `api` directly drops requests while the new container starts and warms up (~40s of `502`). With the opt-in standby slot (`api-rolling` under `profiles: ['rolling']` in `tools/deploy/compose.pilot.yml`) and active health checks in `tools/deploy/caddy/Caddyfile`, steady-state memory stays at one API container while deploys and `.env`-only reloads swap cleanly with zero `502` responses.
 
-1. **Caddy upstream config:** update the host's `Caddyfile` to match `tools/deploy/caddy/Caddyfile` (active `/readyz` checks every `2s`, `lb_policy first`, `lb_try_duration 10s`, `lb_try_interval 250ms`, `fail_duration 5s`, `unhealthy_status 502 503`, keeping `admin off` and no compression for unbuffered SSE) and restart Caddy (`docker compose restart caddy`).
-2. **Host `.env`:** set both loopback upstreams and opt in to rolling reloads:
+1. **Host `.env` first:** set both loopback upstreams and opt in to rolling reloads before recreating Caddy:
 
    ```env
    LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"
    LUDY_ZERO_DOWNTIME=1
    ```
 
-   Optional knobs: `API_ROLLING_PORT` (default `8081`, must differ from `PORT`) and `LUDY_CADDY_HEALTH_SETTLE` (default `4` seconds after `/readyz` answers `200` so Caddy promotes the upstream before the peer container is recreated or stopped). Setting `LUDY_ZERO_DOWNTIME=0` explicitly opts out for an emergency direct restart even when `LUDY_UPSTREAM` lists the standby port.
-3. **Deploys and rollbacks:** when `LUDY_ZERO_DOWNTIME=1` (or `LUDY_UPSTREAM` includes `API_ROLLING_PORT`), `deploy.sh` pins `api-rolling` symmetrically with `api` and rolls `api` via the standby sequence while keeping `worker`-first order for forward deploys (`api`-first for rollbacks):
+   Optional knobs: `API_ROLLING_PORT` (default `8081`, must differ from `PORT`) and `LUDY_CADDY_HEALTH_SETTLE` (default `7` seconds after `/readyz` answers `200`, covering Caddy's `fail_duration 5s` + `health_interval 2s` before the peer container is recreated or stopped). Setting `LUDY_ZERO_DOWNTIME=0` explicitly opts out for an emergency direct restart even when `LUDY_UPSTREAM` lists both ports.
+2. **Caddy upstream config:** update the host's `Caddyfile` to match `tools/deploy/caddy/Caddyfile` (active `/readyz` checks every `2s`, `lb_policy first`, `lb_try_duration 10s`, `lb_try_interval 250ms`, `fail_duration 5s`, keeping `admin off` and no compression for unbuffered SSE; `unhealthy_status` is intentionally omitted so an isolated per-request app `503` never drops the sole steady-state upstream). Then **recreate** Caddy (`docker compose up -d --force-recreate caddy`, not `restart`, which does not reload `.env` changes) and verify Caddy's environment includes both upstreams (`docker compose exec caddy printenv LUDY_UPSTREAM`) before the first rolling reload.
+3. **Deploys and rollbacks:** when `LUDY_ZERO_DOWNTIME=1` (or `LUDY_UPSTREAM` includes both `PORT` and `API_ROLLING_PORT`), `deploy.sh` pins `api-rolling` only when the target `compose.pilot.yml` defines it (preserving clean rollback to older releases) and rolls `api` via the standby sequence while keeping `worker`-first order for forward deploys (`api`-first for rollbacks):
    1. Start `api-rolling` (`--profile rolling up --detach --no-build --force-recreate --no-deps api-rolling`).
    2. Wait for direct loopback `http://127.0.0.1:${API_ROLLING_PORT:-8081}/readyz` to return `200` (`"ready":true`), then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
    3. Recreate primary `api` (`up --detach --no-build --force-recreate --no-deps api`) while `api-rolling` serves live traffic.
    4. Wait for direct loopback `http://127.0.0.1:${PORT:-8080}/readyz` to return `200`, then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
-   5. Gracefully stop and remove `api-rolling` (`--profile rolling rm --stop --force api-rolling`, honoring `stop_grace_period: 20s`). Failures or signals clean up `api-rolling` automatically so no orphan standby container stays running.
+   5. Gracefully stop and remove `api-rolling` (`--profile rolling rm --stop --force api-rolling`, honoring `stop_grace_period: 20s`). Failures before primary recreate (or signals before primary is touched) clean up `api-rolling` automatically; if primary recreate fails or does not become ready, the healthy standby `api-rolling` is intentionally left running so live traffic keeps serving.
 4. **`.env`-only reload without a new release:** after updating `.env` on the host, run:
 
    ```bash
    bash /opt/ludy/.deploy/deploy.sh reload-api --dir /opt/ludy
    ```
 
-   This executes the exact same standby sequence against the current pinned release image and runs the loopback smoke check on `api` (it does not restart `worker`; recreate `worker` separately if worker settings changed).
+   This verifies Compose project ownership, pinned image parity, and `/data/files` + `/data/keys` mount parity between `api` and `api-rolling` (Compose resolves `extends` before merging `compose.host.yml`, so any `api` volume override in `compose.host.yml` must also be applied to `api-rolling`), runs the standby sequence against the current pinned release image, and runs the loopback smoke check on `api` (it does not restart `worker`; recreate `worker` separately if worker settings changed).
+5. **Operational notes:**
+   - During the brief swap window, two API containers run at once (plan temporary headroom for ~2x API RAM).
+   - Because `api-rolling` inherits `restart: unless-stopped`, a host reboot or `SIGKILL` mid-reload leaves it running until cleaned up on the next deploy or via `docker compose --profile rolling rm --stop --force api-rolling`.
+   - In steady state with `LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"`, Caddy logs failed active health checks against the stopped `8081` standby every `2s`; this is expected.
+   - Releases that upgrade the `pg-boss` schema version are not zero-downtime because `/readyz` checks the exact `pg-boss` schema version.
 
 The nightly backup and a restore name `ludy` by default; on this layout set `BACKUP_FILES_SERVICE=worker`, `BACKUP_NODE_SERVICE=worker` and `RESTORE_FILES_SERVICE=worker` ([backup-and-restore.md](backup-and-restore.md), "Set up").
 
