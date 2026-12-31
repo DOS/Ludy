@@ -1808,7 +1808,7 @@ const settingsAppsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'settings/apps',
   beforeLoad: ({ params }) => {
-    throw redirect({ to: '/$slug/apps', params: { slug: (params as { slug: string }).slug }, search: { manage: '1' as const }, replace: true });
+    throw redirect({ to: '/$slug/apps', params: { slug: (params as { slug: string }).slug }, search: { manage: 1 }, replace: true });
   },
 });
 const settingsSalesRoute = createRoute({ getParentRoute: () => orgRoute, path: 'settings/sales', component: SettingsSalesPage });
@@ -1879,7 +1879,7 @@ const notificationsRoute = createRoute({
 const appsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'apps',
-  validateSearch: (search: Record<string, unknown>): { manage?: '1' } => (search.manage === '1' || search.manage === 1 ? { manage: '1' } : {}),
+  validateSearch: (search: Record<string, unknown>): { manage?: 1 } => (search.manage === '1' || search.manage === 1 ? { manage: 1 } : {}),
   component: AppsPage,
 });
 // kernel.chart.get reads the full org chart and member profiles, so AgentsPage fetches it on open rather than hover (#7905).
@@ -2180,10 +2180,10 @@ const myWorkRoute = createRoute({
 const meetingsRoute = createRoute({
   getParentRoute: () => orgRoute,
   path: 'meetings',
-  validateSearch: (search: Record<string, unknown>): { meetingsTab?: 'recorded' | 'today' | 'upcoming' | 'decisions'; tool?: 'digest' | 'ask'; settings?: '1' } => ({
+  validateSearch: (search: Record<string, unknown>): { meetingsTab?: 'recorded' | 'today' | 'upcoming' | 'decisions'; tool?: 'digest' | 'ask'; settings?: 1 } => ({
     ...(search.meetingsTab === 'recorded' || search.meetingsTab === 'today' || search.meetingsTab === 'upcoming' || search.meetingsTab === 'decisions' ? { meetingsTab: search.meetingsTab } : {}),
     ...(search.tool === 'digest' || search.tool === 'ask' ? { tool: search.tool } : {}),
-    ...(search.settings === '1' || search.settings === 1 ? { settings: '1' } : {}),
+    ...(search.settings === '1' || search.settings === 1 ? { settings: 1 } : {}),
   }),
   loader: ({ params }) => {
     prefetchActiveOrg(params.slug, orpc.meetings.list.queryOptions({ input: { limit: 200 } }));

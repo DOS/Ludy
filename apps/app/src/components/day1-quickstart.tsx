@@ -63,6 +63,7 @@ export function Day1QuickStart({
                 <Link
                   to={step.to}
                   params={{ slug }}
+                  {...(step.search ? { search: step.search } : {})}
                   {...(step.hash ? { hash: step.hash } : {})}
                   className={cn(buttonVariants({ variant: index === 0 ? 'default' : 'outline', size: 'sm' }), 'w-full sm:w-auto', PHONE_TARGET)}
                 >

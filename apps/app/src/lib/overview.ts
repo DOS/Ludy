@@ -113,6 +113,7 @@ export interface QuickStartStep {
   readonly to: QuickStartTarget;
   // A section of the target page (the tax profile in Settings).
   readonly hash?: string;
+  readonly search?: { readonly manage: 1 };
   readonly icon: NavIconName;
 }
 
@@ -156,7 +157,7 @@ export function quickStartSteps({
   else add({ id: 'createTask', to: '/$slug/tasks', icon: 'tasks' });
 
   // Step 2: Organization & app/team setup for owners and admins.
-  if (canManage) add({ id: 'configureApps', to: '/$slug/apps', icon: 'settingsApps' });
+  if (canManage) add({ id: 'configureApps', to: '/$slug/apps', search: { manage: 1 }, icon: 'settingsApps' });
 
   // Step 3 (and fallback fills): First collaboration or secondary enabled app workflow.
   if (has('notes')) add({ id: 'createNote', to: '/$slug/notes', icon: 'notes' });

@@ -92,7 +92,7 @@ export type AppSetupTarget =
     }
   | {
       readonly to: '/$slug/meetings';
-      readonly search: { readonly settings: '1' };
+      readonly search: { readonly settings: 1 };
     }
   | {
       readonly to:
@@ -116,7 +116,7 @@ export function resolveAppSetupTarget(appId: AppId, activeModules: readonly stri
       return { to: '/$slug/sign/settings' };
     case 'meetings':
       return activeModules.includes('meetings')
-        ? { to: '/$slug/meetings', search: { settings: '1' } }
+        ? { to: '/$slug/meetings', search: { settings: 1 } }
         : null;
     case 'mail':
     case 'work':
@@ -677,12 +677,12 @@ export function AppsPage() {
                                 </span>
                                 {(singleStatus === 'off' || (singleRow === null && !isAppActive && !allSubNotInPlan)) && (
                                   <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
-                                    {t('statusOff')}
+                                    {tOrgApps('status.off')}
                                   </Badge>
                                 )}
                                 {(singleStatus === 'notInPlan' || allSubNotInPlan) && (
                                   <Badge variant="outline" data-testid={`apps-hub-status-${entry.appId}`}>
-                                    {t('statusNotInPlan')}
+                                    {tOrgApps('status.notInPlan')}
                                   </Badge>
                                 )}
                               </div>
@@ -772,10 +772,10 @@ export function AppsPage() {
                         {entry.multiModuleRows.length > 0 && (
                           <div
                             data-testid={`apps-hub-submodules-${entry.appId}`}
-                            className="ml-10 overflow-hidden rounded-lg border border-border/70 bg-muted/30"
+                            className="ml-10 border-t border-border/60 pt-1"
                           >
                             <p className="sr-only">{t('subModulesLabel', { name: entry.label })}</p>
-                            <ul className="divide-y divide-border/60">
+                            <ul className="divide-y divide-border/50">
                               {entry.multiModuleRows.map((row) => {
                                 const modLabel = nameOfModule(row.id);
                                 const modStatus = !row.entitled
@@ -787,7 +787,7 @@ export function AppsPage() {
                                   <li
                                     key={row.id}
                                     data-testid={`org-app-${row.id}`}
-                                    className="flex min-h-11 items-center justify-between gap-2 px-3 py-1.5 text-xs md:min-h-8"
+                                    className="flex min-h-11 items-center justify-between gap-2 py-1.5 text-xs md:min-h-8"
                                   >
                                     <span className="min-w-0 truncate text-muted-foreground">{modLabel}</span>
                                     <div

@@ -30,16 +30,20 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
   const checked = set.isPending && set.variables ? set.variables.enabled : (current.data?.enabled ?? false);
   return (
     <Card className="block min-w-0 p-5" data-testid="tax-lookup-switch-card">
-      <div className="flex items-center justify-between gap-3 text-sm">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <h2 className="text-sm font-semibold text-foreground">
-            <label htmlFor={id} className="cursor-pointer">{t('label')}</label>
-          </h2>
-          <InfoPopover label={t('infoLabel')} side="top" align="start">
-            <p className="font-medium text-foreground">{t('title')}</p>
-            <p className="mt-1">{t('hint')}</p>
-            <p className="mt-1">{t('disclosure')}</p>
-          </InfoPopover>
+      <div className="flex items-start justify-between gap-3 text-sm">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-sm font-semibold text-foreground">
+              <label htmlFor={id} className="cursor-pointer">{t('label')}</label>
+            </h2>
+            <InfoPopover label={t('infoLabel')} side="top" align="start">
+              <p className="font-medium text-foreground">{t('title')}</p>
+              <p className="mt-1">{t('disclosure')}</p>
+            </InfoPopover>
+          </div>
+          <p className="mt-1 break-words text-xs text-subtle-foreground" id={`${id}-disclosure`}>
+            {t('hint')}
+          </p>
         </div>
         <Switch
           id={id}
@@ -47,6 +51,7 @@ export function TaxLookupSwitchCard({ canManage }: { canManage: boolean }) {
           // Not disabled while saving, so keyboard focus stays on it; a second change waits for the first.
           disabled={current.data === undefined}
           aria-label={t('label')}
+          aria-describedby={`${id}-disclosure`}
           aria-busy={set.isPending || undefined}
           onCheckedChange={(next) => {
             if (!set.isPending) set.mutate({ enabled: next });

@@ -2451,7 +2451,7 @@ export function MeetingsPage() {
                 <SummaryMailSetting />
                 <RetentionSettingsCard />
                 <ConsentPolicyCard />
-                {(orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin') && (
+                {orgQuery.data?.slug === slug && (orgQuery.data.role === 'owner' || orgQuery.data.role === 'admin') && (
                   <>
                     <MinutesTemplatesCard key={`minutes-templates:${slug}`} />
                     <GlossaryCard key={`glossary:${slug}`} />

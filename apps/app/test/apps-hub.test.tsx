@@ -614,7 +614,7 @@ describe('AppsPage (WeCom compact 4-column launcher + Manage drawer, #13777)', (
     expect(resolveAppSetupTarget('marketing', ['kernel', 'ads'])).toBeNull();
     expect(resolveAppSetupTarget('hr', ['kernel', 'hr'])).toEqual({ to: '/$slug/hr/employees', search: { tab: 'settings' } });
     expect(resolveAppSetupTarget('sign', ['kernel', 'sign'])).toEqual({ to: '/$slug/sign/settings' });
-    expect(resolveAppSetupTarget('meetings', ['kernel', 'meetings'])).toEqual({ to: '/$slug/meetings', search: { settings: '1' } });
+    expect(resolveAppSetupTarget('meetings', ['kernel', 'meetings'])).toEqual({ to: '/$slug/meetings', search: { settings: 1 } });
     expect(resolveAppSetupTarget('work', ['kernel', 'projects'])).toBeNull();
     expect(resolveAppSetupTarget('notes', ['kernel', 'notes'])).toBeNull();
     expect(resolveAppSetupTarget('calendar', ['kernel'])).toBeNull();

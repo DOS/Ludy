@@ -78,15 +78,15 @@ import { TaxLookupSwitchCard } from './tax-lookup-switch-card.tsx';
 
 const THEME_PREVIEW_STYLE: Record<ThemeSetting, { shell: string; bar: string; line: string; accent: string }> = {
   light: {
-    shell: 'bg-background border-border',
-    bar: 'bg-muted',
-    line: 'bg-muted-foreground/25',
+    shell: 'bg-background dark:bg-foreground border-border',
+    bar: 'bg-muted dark:bg-foreground/90',
+    line: 'bg-muted-foreground/25 dark:bg-background/30',
     accent: 'bg-primary',
   },
   dark: {
-    shell: 'bg-foreground border-border',
-    bar: 'bg-foreground/85',
-    line: 'bg-background/30',
+    shell: 'bg-foreground dark:bg-background border-border',
+    bar: 'bg-foreground/85 dark:bg-card',
+    line: 'bg-background/30 dark:bg-muted-foreground/30',
     accent: 'bg-primary',
   },
   system: {
@@ -103,15 +103,15 @@ function ThemePreviewGraphic({ setting }: { setting: ThemeSetting }) {
     return (
       <div aria-hidden="true" className="relative h-14 w-full overflow-hidden rounded-lg border border-border">
         <div className="grid h-full grid-cols-2">
-          <div className="flex flex-col gap-1.5 bg-background p-2">
+          <div className="flex flex-col gap-1.5 bg-background p-2 dark:bg-foreground">
             <div className="h-1.5 w-8 rounded-full bg-primary" />
-            <div className="h-1.5 w-full rounded-full bg-muted-foreground/25" />
-            <div className="h-1.5 w-3/4 rounded-full bg-muted-foreground/20" />
+            <div className="h-1.5 w-full rounded-full bg-muted-foreground/25 dark:bg-background/30" />
+            <div className="h-1.5 w-3/4 rounded-full bg-muted-foreground/20 dark:bg-background/20" />
           </div>
-          <div className="flex flex-col gap-1.5 bg-foreground p-2">
+          <div className="flex flex-col gap-1.5 bg-foreground p-2 dark:bg-background">
             <div className="h-1.5 w-8 rounded-full bg-primary" />
-            <div className="h-1.5 w-full rounded-full bg-background/30" />
-            <div className="h-1.5 w-3/4 rounded-full bg-background/20" />
+            <div className="h-1.5 w-full rounded-full bg-background/30 dark:bg-muted-foreground/30" />
+            <div className="h-1.5 w-3/4 rounded-full bg-background/20 dark:bg-muted-foreground/20" />
           </div>
         </div>
       </div>
@@ -777,8 +777,8 @@ export function SettingsAboutPage() {
   ];
   return (
     <SettingsFrame>
-      {({ modules }) => {
-        const shortcutRows = shortcuts(modules.includes('notes'));
+      {({ org, modules }) => {
+        const shortcutRows = shortcuts(modules.includes('notes') && org.role !== 'viewer');
         return (
           <>
             <Card padding="md" className="block min-w-0 p-5" data-testid="settings-shortcuts-card">
