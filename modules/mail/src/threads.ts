@@ -240,7 +240,9 @@ async function threadSummary(
   ctx: Pick<CommandContext | QueryContext, 'trx' | 'orgId'>,
   row: Parameters<typeof toThreadSummaryView>[0],
 ): Promise<MailThreadSummaryView> {
-  return toThreadSummaryView(row, (await threadLabelNames(ctx, [row])).get(row.id) ?? []);
+  const base = toThreadSummaryView(row, (await threadLabelNames(ctx, [row])).get(row.id) ?? []);
+  const [rebuilt] = await rebuildScrubbedDraftMetadata(ctx, [row], [base]);
+  return rebuilt ?? base;
 }
 
 /**
@@ -1196,10 +1198,8 @@ export const mailThreadGet = defineQuery({
       .where('thread_id', '=', thread.id)
       .execute();
 
-    const baseSummary = await threadSummary(ctx, thread);
-    const [rebuiltSummary] = await rebuildScrubbedDraftMetadata(ctx, [thread], [baseSummary]);
     return zMailThreadDetailView.parse({
-      thread: rebuiltSummary ?? baseSummary,
+      thread: await threadSummary(ctx, thread),
       messages: messages.map((m) => toMessageView(m, attachmentsByMessage.get(m.id) ?? [])),
       folderIds: folderRows.map((r) => r.folder_id),
     });

@@ -751,7 +751,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     const { draftsB, labelC } = await withAdmin(async (c) => {
       const bRes = await c.query<{ id: string }>(
         `INSERT INTO ludy_mail.folder (org_id, mailbox_id, kind, name, provider_folder_id, sort_order)
-         VALUES ($1, $2, 'drafts', 'Provider Drafts', '[Gmail]/Drafts', 25)
+         VALUES ($1, $2, 'drafts', 'Provider Drafts', '[Gmail]/Drafts', 35)
          RETURNING id`,
         [orgId, shared.id],
       );
@@ -793,6 +793,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       bodyText: 'Nội dung chung A',
       draftVisibility: 'shared',
     });
+    expect(sharedDraft.message.folderId).toBe(draftsA);
     const senderDraft = await save(sender.id, {
       threadId: sharedDraft.threadId,
       subject: 'Ghi chú B',
