@@ -27,6 +27,11 @@ const VN_OFFSET_MS = 7 * 3_600_000;
 // The Vietnam calendar day now, and an instant that many whole days before now.
 const vnToday = (): string => new Date(Date.now() + VN_OFFSET_MS).toISOString().slice(0, 10);
 const daysAgo = (days: number): string => new Date(Date.now() - days * DAY_MS).toISOString();
+// Like daysAgo, clamped to the start of the current Vietnam quarter so Day 1..N checks stay inside `quarter`.
+const inCurrentQuarter = (days: number): string => {
+  const startMs = Date.parse(`${askWindowStartDay('quarter', vnToday())}T00:00:00+07:00`);
+  return new Date(Math.max(Date.now() - days * DAY_MS, startMs)).toISOString();
+};
 const dayBefore = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
 
 suite('the window of the question across all meetings (A3e, #9236)', () => {
@@ -152,9 +157,9 @@ suite('the window of the question across all meetings (A3e, #9236)', () => {
   });
 
   it('the window never widens what the member reads: a meeting they do not read and one past its text date stay out whatever the window', async () => {
-    await meeting('Unscoped own mine', daysAgo(3), 'Obsidian pelican chốt 5 triệu');
-    await meeting('Unscoped own hidden', daysAgo(2), 'Obsidian pelican chốt 15 triệu riêng', { readers: [] });
-    await meeting('Unscoped own expired', daysAgo(4), 'Obsidian pelican chốt 9 triệu', { retention: 'current_date - 1' });
+    await meeting('Unscoped own mine', inCurrentQuarter(3), 'Obsidian pelican chốt 5 triệu');
+    await meeting('Unscoped own hidden', inCurrentQuarter(2), 'Obsidian pelican chốt 15 triệu riêng', { readers: [] });
+    await meeting('Unscoped own expired', inCurrentQuarter(4), 'Obsidian pelican chốt 9 triệu', { retention: 'current_date - 1' });
     const question = 'Obsidian pelican?';
     for (const window of [undefined, 'all', 'days90', 'days30', 'quarter'] as const) expect(titlesOf(await readLines(question, window)), String(window)).toEqual(['Unscoped own mine']);
     // A member who reads none of them gets nothing, in any window.

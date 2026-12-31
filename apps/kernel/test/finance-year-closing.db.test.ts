@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type { JournalVoucherRequest, YearEnd } from '@ludy/kernel-contract';
+import { vietnamToday, type JournalVoucherRequest, type YearEnd } from '@ludy/kernel-contract';
 import { Decimal } from '@ludy/l10n-vn';
 import { Runtime } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, type FinancialStatements } from '@ludy/mod-finance';
@@ -171,7 +171,7 @@ suite('year-end closing (#889)', () => {
 
   it('refuses a year closed, not ended or with nothing to close', async () => {
     await expect(close(2025)).rejects.toMatchObject({ code: 'YEAR_CLOSED', status: 409 });
-    await expect(close(2026)).rejects.toMatchObject({ code: 'YEAR_NOT_ENDED' });
+    await expect(close(Number(vietnamToday().slice(0, 4)))).rejects.toMatchObject({ code: 'YEAR_NOT_ENDED' });
     await expect(close(2024)).rejects.toMatchObject({ code: 'CLOSING_EMPTY' });
   });
 
