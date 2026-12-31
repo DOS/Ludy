@@ -68,9 +68,19 @@ import {
   objectRecordPath,
 } from '../lib/messenger.ts';
 import { mergeMentionCandidates } from '../lib/messenger-mentions.ts';
+import {
+  MESSENGER_PAGE_LIMIT,
+  messengerMessageListQueryKey,
+  prefetchMessengerChannel,
+  selectIdleWarmChannelIds,
+} from '../lib/messenger-prefetch.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { useOrgPermissions } from '../lib/permissions.ts';
 import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import {
+  ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+  isSaveDataEnabled,
+} from '../lib/route-prefetch.ts';
 import { SAFETY_POLL_MS, pollEvery, useStreamLive } from '../lib/stream-hook.ts';
 import { toast } from '../lib/toast.ts';
 
@@ -550,7 +560,7 @@ export function MessengerPage() {
   const messagesQueryKey = useMemo(
     () =>
       activeChannel
-        ? ([['messenger', 'messageList'], { type: 'infinite', input: { channelId: activeChannel.id, limit: 50 } }] as const)
+        ? messengerMessageListQueryKey(activeChannel.id)
         : (['messenger', 'messageList', 'none'] as const),
     [activeChannel],
   );
@@ -569,14 +579,136 @@ export function MessengerPage() {
         ? client.messenger.messageList({
             channelId: activeChannel.id,
             ...(pageParam ? { beforeId: pageParam } : {}),
-            limit: 50,
+            limit: MESSENGER_PAGE_LIMIT,
           })
         : { items: [], nextCursor: null, hasMore: false },
     getNextPageParam: (lastPage) =>
       lastPage.hasMore && lastPage.nextCursor ? lastPage.nextCursor : undefined,
     enabled: Boolean(activeChannel),
+    staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
     refetchInterval: pollEvery(live, 15_000, SAFETY_POLL_MS),
   });
+
+  const prefetchChannel = useCallback(
+    async (channelId: string): Promise<void> => {
+      const originSlug = slug;
+      const originEpoch = getCacheEpoch(activeQueryClient);
+      await prefetchMessengerChannel(
+        {
+          queryClient: activeQueryClient,
+          orgSlug: originSlug,
+          currentOrg: getCurrentOrg(),
+          fetchPage: async (targetChannelId) => {
+            if (
+              getCurrentOrg() !== originSlug ||
+              getCacheEpoch(activeQueryClient) !== originEpoch
+            ) {
+              throw new Error('org_changed');
+            }
+            const page = await client.messenger.messageList({
+              channelId: targetChannelId,
+              limit: MESSENGER_PAGE_LIMIT,
+            });
+            if (
+              getCurrentOrg() !== originSlug ||
+              getCacheEpoch(activeQueryClient) !== originEpoch
+            ) {
+              throw new Error('org_changed');
+            }
+            return page;
+          },
+          staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+        },
+        channelId,
+      );
+    },
+    [activeQueryClient, slug],
+  );
+
+  const handlePrefetchChannel = useCallback(
+    (channelId: string) => {
+      void prefetchChannel(channelId);
+    },
+    [prefetchChannel],
+  );
+
+  const idleWarmIds = useMemo(
+    () => selectIdleWarmChannelIds(channels, activeChannelId || null, 2),
+    [channels, activeChannelId],
+  );
+  const idleWarmKey = idleWarmIds.join('\u0000');
+  const idleWarmIdsRef = useRef<readonly string[]>(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  // Opportunistically warm up to 2 top non-active channels (unread prioritized) after the active channel loads.
+  useEffect(() => {
+    if (!channelsQuery.isSuccess || !messagesQuery.isSuccess || !activeChannelId) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (getCurrentOrg() !== originSlug) return;
+
+    type IdleCallbackWindow = Omit<Window, 'requestIdleCallback' | 'cancelIdleCallback'> & {
+      requestIdleCallback?: ((callback: () => void, options?: { timeout: number }) => number) | undefined;
+      cancelIdleCallback?: ((handle: number) => void) | undefined;
+    };
+
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    const idleWin = window as IdleCallbackWindow;
+
+    const runIdleWarm = async () => {
+      for (const targetChannelId of targets) {
+        if (cancelled) return;
+        if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+        if (
+          getCurrentOrg() !== originSlug ||
+          getCacheEpoch(activeQueryClient) !== originEpoch
+        ) {
+          return;
+        }
+        await prefetchChannel(targetChannelId);
+      }
+    };
+
+    if (typeof idleWin.requestIdleCallback === 'function') {
+      idleHandle = idleWin.requestIdleCallback(
+        () => {
+          idleHandle = null;
+          void runIdleWarm();
+        },
+        { timeout: 1_500 },
+      );
+    } else {
+      timeoutHandle = setTimeout(() => {
+        timeoutHandle = null;
+        void runIdleWarm();
+      }, 300);
+    }
+
+    return () => {
+      cancelled = true;
+      if (idleHandle !== null && typeof idleWin.cancelIdleCallback === 'function') {
+        idleWin.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) {
+        clearTimeout(timeoutHandle);
+      }
+    };
+  }, [
+    slug,
+    activeQueryClient,
+    channelsQuery.isSuccess,
+    messagesQuery.isSuccess,
+    activeChannelId,
+    idleWarmKey,
+    prefetchChannel,
+  ]);
 
   const messages = useMemo(() => {
     const pages = messagesQuery.data?.pages ?? [];
@@ -1325,6 +1457,7 @@ export function MessengerPage() {
             channels={channels}
             selectedChannelId={activeChannel?.id ?? null}
             onSelectChannel={handleSelectChannel}
+            onPrefetchChannel={handlePrefetchChannel}
             onOpenCreateChannel={() => setCreateChannelOpen(true)}
             onOpenStartDm={() => setStartDmOpen(true)}
             canCreateChannel={canCreateChannel}

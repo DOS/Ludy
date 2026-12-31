@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Hover/focus-intent and idle top-channel prefetch helpers for Ludy Messenger (#14116).
+// Strictly limited to read-only messageList page-1 prefetches with Save-Data and org guards.
+import type { QueryClient } from '@tanstack/react-query';
+import type { MessengerMessageListResult } from '@ludy/kernel-contract';
+import {
+  ROUTE_PREFETCH_DELAY_MS,
+  ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+  isSaveDataEnabled,
+} from './route-prefetch.ts';
+
+export const MESSENGER_PAGE_LIMIT = 50;
+
+export function messengerMessageListQueryKey(channelId: string) {
+  return [
+    ['messenger', 'messageList'],
+    { type: 'infinite', input: { channelId, limit: MESSENGER_PAGE_LIMIT } },
+  ] as const;
+}
+
+export interface MessengerChannelWarmCandidate {
+  readonly id: string;
+  readonly unreadCount?: number | null | undefined;
+}
+
+export function selectIdleWarmChannelIds(
+  channels: ReadonlyArray<MessengerChannelWarmCandidate>,
+  activeChannelId: string | null,
+  maxCount = 2,
+): string[] {
+  if (maxCount <= 0) return [];
+  const unreadIds: string[] = [];
+  const readIds: string[] = [];
+  const seen = new Set<string>();
+  for (const channel of channels) {
+    const id = channel.id;
+    if (!id || !id.trim() || id === activeChannelId || seen.has(id)) continue;
+    seen.add(id);
+    if ((channel.unreadCount ?? 0) > 0) {
+      unreadIds.push(id);
+    } else {
+      readIds.push(id);
+    }
+  }
+  return [...unreadIds, ...readIds].slice(0, maxCount);
+}
+
+export interface HoverPrefetchScheduler {
+  schedule: (id: string) => void;
+  cancel: (id?: string) => void;
+  dispose: () => void;
+}
+
+export function createHoverPrefetchScheduler(
+  onTrigger: (id: string) => void,
+  delayMs = ROUTE_PREFETCH_DELAY_MS,
+): HoverPrefetchScheduler {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pendingId: string | null = null;
+  let disposed = false;
+
+  const cancel = (id?: string) => {
+    if (id !== undefined && pendingId !== id) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pendingId = null;
+  };
+
+  const schedule = (id: string) => {
+    cancel();
+    if (disposed || !id || !id.trim()) return;
+    const waitMs = Math.max(0, delayMs);
+    pendingId = id;
+    timer = setTimeout(() => {
+      timer = null;
+      pendingId = null;
+      if (!disposed) {
+        onTrigger(id);
+      }
+    }, waitMs);
+  };
+
+  const dispose = () => {
+    disposed = true;
+    cancel();
+  };
+
+  return { schedule, cancel, dispose };
+}
+
+export interface PrefetchMessengerChannelDeps {
+  queryClient: QueryClient;
+  orgSlug: string | null | undefined;
+  currentOrg: string | null | undefined;
+  fetchPage: (channelId: string) => Promise<MessengerMessageListResult>;
+  isSaveData?: (() => boolean) | undefined;
+  staleTime?: number | undefined;
+}
+
+export async function prefetchMessengerChannel(
+  deps: PrefetchMessengerChannelDeps,
+  channelId: string,
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  if (!deps.orgSlug || !deps.orgSlug.trim()) return;
+  if (deps.orgSlug !== deps.currentOrg) return;
+  if (!channelId || !channelId.trim()) return;
+  const checkSaveData = deps.isSaveData ?? isSaveDataEnabled;
+  if (checkSaveData()) return;
+
+  try {
+    const existingStaleTime =
+      typeof deps.staleTime === 'number' && Number.isFinite(deps.staleTime) ? deps.staleTime : 0;
+    const staleTime = Math.max(existingStaleTime, ROUTE_PREFETCH_MIN_STALE_TIME_MS);
+    await deps.queryClient.prefetchInfiniteQuery({
+      queryKey: messengerMessageListQueryKey(channelId),
+      initialPageParam: undefined as string | undefined,
+      queryFn: () => deps.fetchPage(channelId),
+      staleTime,
+      retry: false,
+    });
+  } catch {
+    // Opportunistic prefetch must never break navigation or surface unhandled rejections.
+  }
+}
