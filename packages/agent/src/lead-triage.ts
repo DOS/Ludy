@@ -222,6 +222,23 @@ const INVOICE_MACHINE_BEFORE_NFC_RE = /(?:^|[^\p{L}])máy(?=$|[^\p{L}])/iu;
 const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat hoa don\b/i;
 const VAT_CAPABILITY_QUESTION_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:có|co)\s+(?:xuất|xuat)\s+vat(?=$|[^\p{L}])/iu;
+// Match narrow English pre-purchase invoice capability questions without suppressing
+// post-purchase requests ("for my purchase/order" or after a completed transaction).
+// Restrict the bare (non-conditional) form to habitual "Do you ..." phrasing; ambiguous
+// bare "Can you issue/provide a VAT invoice?" without a pre-purchase condition stays support.
+const EN_INVOICE_CAPABILITY_CONDITIONAL_RE =
+  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply|give|send|get)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?(?:invoice|receipt)s?(?:\s+for\s+(?:my|our|a|the)\s+(?:company|business))?\s+(?:if|when|before|once|after)\s+(?:i|we)\s+(?:(?:decide|want|choose)\s+to\s+)?(?:order|buy|purchase|place\s+(?:an|my|our|the)\s+order|subscribe)\b/i;
+const EN_INVOICE_CAPABILITY_BARE_RE =
+  /\bdo you (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?(?:invoice|receipt)s?(?:\s+(?:for\s+(?:companies|businesses|business customers)|with\s+(?:every|each|all)\s+(?:orders?|purchases?)))?(?!\s+(?:for|to|of|from)\b)(?:,?\s*(?:please|pls|thanks|thank you))?(?:\s*\?|\s*\n|\s*$)/i;
+const EN_COMPLETED_TXN_FOLDED_RE =
+  /(?<!\bif )\b(?:(?:i|we|(?:my|our|the) (?:company|team|business))(?:['’]ve| have| has)? (?:just |already |recently )?(?:paid|bought|purchased|ordered|received|transferred|wired)|(?:just |already |recently )?(?:made|sent|completed) (?:the |a |my |our )?payment|(?:(?:my|our|the) )?payment (?:went through|(?:(?:is|was|has been) )?(?:made|sent|completed?|done))|(?:arrived|(?:was|were|been|got) delivered))\b|(?:^|[\n.!?,;]\s*)(?:just |already |recently )?(?:paid|bought|purchased|ordered|received|transferred|wired)\b/i;
+
+function hasEnInvoiceCapability(fc: string, allowBare: boolean): boolean {
+  return (
+    EN_INVOICE_CAPABILITY_CONDITIONAL_RE.test(fc) ||
+    (allowBare && EN_INVOICE_CAPABILITY_BARE_RE.test(fc))
+  );
+}
 
 const EN_INVOICE_PRODUCT_AFTER_RE =
   /^\s+(?:printer|printers|scanner|scanners|software|app|apps|system|systems|platform|tool|tools|module|solution|solutions|template|templates|generator|maker|reader|management)\b/i;
@@ -290,24 +307,52 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
     }
   }
 
+  const allowBareEnInvoiceCap =
+    !hasPastPurchase &&
+    !EN_ORDER_COMPLETED_FOLDED_RE.test(folded) &&
+    !EN_COMPLETED_TXN_FOLDED_RE.test(folded);
+  // Pre-compute invoice requests across all messages so cross-message checks are order-independent.
+  const msgIsInvoiceReqFlags: boolean[] = [];
+  let hasInvoiceRequest = false;
+  for (let i = 0; i < normalizedMessages.length; i += 1) {
+    const nm = normalizedMessages[i]!;
+    const fm = foldedMessages[i]!;
+    const clauses = clausesPerMessage[i]!;
+    const isReq =
+      (INVOICE_REQUEST_FOLDED_RE.test(fm) || VAT_REQUEST_ACCENTED_RE.test(nm)) &&
+      !isInvoiceProductLead(nm, fm) &&
+      !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
+      !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nm) &&
+      !QTY_NEED_RE.test(nm) &&
+      !(
+        hasEnInvoiceCapability(fm, allowBareEnInvoiceCap) &&
+        !clauses.some((nc) => {
+          const fc = foldVietnamese(nc);
+          return (
+            (INVOICE_REQUEST_FOLDED_RE.test(fc) || VAT_REQUEST_ACCENTED_RE.test(nc)) &&
+            !isInvoiceProductLead(nc, fc) &&
+            !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fc) &&
+            !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nc) &&
+            !hasEnInvoiceCapability(fc, allowBareEnInvoiceCap)
+          );
+        })
+      );
+    msgIsInvoiceReqFlags.push(isReq);
+    if (isReq) hasInvoiceRequest = true;
+  }
+
   let hasActiveSales = false;
   let hasRepeatIntent = false;
   let hasNewOrderAfterPastPurchase = false;
   let hasQualifyingSalesBeforePast = false;
   let hasSalesLeadMessage = false;
-  let hasInvoiceRequest = false;
   let hasLeadUsageSupport = false;
   clauseIdx = 0;
   for (let i = 0; i < normalizedMessages.length; i += 1) {
     const nm = normalizedMessages[i]!;
     const fm = foldedMessages[i]!;
-    const msgIsInvoiceReq =
-      (INVOICE_REQUEST_FOLDED_RE.test(fm) || VAT_REQUEST_ACCENTED_RE.test(nm)) &&
-      !isInvoiceProductLead(nm, fm) &&
-      !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
-      !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nm) &&
-      !QTY_NEED_RE.test(nm);
-    if (msgIsInvoiceReq) hasInvoiceRequest = true;
+    const clauses = clausesPerMessage[i]!;
+    const msgIsInvoiceReq = msgIsInvoiceReqFlags[i]!;
     if (USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fm) && !INVOICE_PRODUCT_FOLDED_RE.test(fm)) {
       hasLeadUsageSupport = true;
     }
@@ -315,7 +360,6 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
     if (!msgMentionsInvoice && PRICE_WORD_RE.test(nm) && VAT_TOKEN_RE.test(nm)) {
       hasPriceWithVat = true;
     }
-    const clauses = clausesPerMessage[i]!;
     let msgHasActive = false;
     for (const nc of clauses) {
       const fc = foldVietnamese(nc);
@@ -359,11 +403,13 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       const cPostPurchaseHowTo =
         hasPastPurchase &&
         /\btu van(?: giup \w+| \w+)? cach(?! (?:mua|dat hang)\b)/i.test(fc);
+      const cEnInvoiceCap = hasEnInvoiceCapability(fc, allowBareEnInvoiceCap);
       const cInvoiceReq =
         (INVOICE_REQUEST_FOLDED_RE.test(fc) || VAT_REQUEST_ACCENTED_RE.test(nc)) &&
         !isInvoiceProductLead(nc, fc) &&
         !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fc) &&
         !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nc) &&
+        !cEnInvoiceCap &&
         !QTY_NEED_RE.test(nc);
       const cNewQty = DIRECT_QTY_BUY_RE.test(nc) || EN_IMPERATIVE_QTY_ORDER_RE.test(fc);
       const cPresentItem = PRESENT_ITEM_ORDER_RE.test(nc);
@@ -404,7 +450,8 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
             !cUsage &&
             !cAfterSalesStatus &&
             !cExistingOrderNoun &&
-            !cPostPurchaseHowTo);
+            !cPostPurchaseHowTo &&
+            !(hasInvoiceRequest && hasPastPurchase && cEnInvoiceCap));
         if (isQualifyingSalesClause) {
           if (hasPastPurchase && clauseIdx > lastPastPurchaseIdx) {
             hasNewOrderAfterPastPurchase = true;
