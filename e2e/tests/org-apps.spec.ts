@@ -3,6 +3,7 @@
 // (the address goes to the overview, as for an app the deployment leaves out); switching it back on opens it again. The AI coworker here: none acts, every change is a person's.
 import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
+import { waitForMotionSettled } from '../lib/motion-settled.ts';
 
 // The receiving tab's stream is up before the owner changes anything: a hint sent before it subscribed would never reach it.
 const streamUp = (page: Page) => page.waitForResponse((r) => /\/api\/stream(\?|$)/.test(r.url()) && !r.url().includes('/tickets'));
@@ -20,6 +21,9 @@ test('an owner switches Social off and on again from Apps -> Manage', async ({ p
   await expect(social).toBeVisible();
   await expect(socialSwitch).toBeChecked();
   await expect(financeSwitch).toBeChecked();
+
+  // Wait for the slide-in drawer transition (--motion-duration-sheet) to settle so sequential boundingBox() calls read the same frame.
+  await waitForMotionSettled(page);
 
   // Separated app blocks, aligned right-column switches (#4508, #13691, #14097).
   const notesRowBox = await page.getByTestId('org-app-notes').boundingBox();
@@ -47,6 +51,9 @@ test('an owner switches Social off and on again from Apps -> Manage', async ({ p
   await expect(page.getByRole('dialog').filter({ hasText: 'Tắt Hộp thư & Bài đăng?' })).toBeHidden();
   await expect(social.getByText('Đã tắt')).toBeVisible();
   await expect(socialSwitch).not.toBeChecked();
+
+  // Wait for the confirm dialog close and switch thumb transition to settle before re-measuring the switch column.
+  await waitForMotionSettled(page);
 
   // The status badge sits to the left of the switch without shifting the switch column (measure both together after dialog closes).
   const financeSwitchOffBox = await financeSwitch.boundingBox();
