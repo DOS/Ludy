@@ -35,6 +35,7 @@ describe('loadConfig retry (#14108)', () => {
     const fetchImpl = server(failure, ok);
     await expect(loadConfig({ fetchImpl, sleep })).resolves.toEqual(CONFIG);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl.mock.calls[0]?.[1]?.cache).toBe('no-store');
     expect(sleep.mock.calls).toEqual([[800]]);
   });
 

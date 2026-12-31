@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shown when the app cannot start because /api/config does not answer, such as while the server restarts (#14108).
-// It checks the server by itself for about a minute while the tab is visible, and reloads once the server is back.
+// While the tab is visible it checks the server by itself a bounded number of times (about a minute when the server fails fast),
+// and reloads once the server is back.
 import { Button } from '@ludy/ui/components/button';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
