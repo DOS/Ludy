@@ -238,6 +238,40 @@ The first deploy creates `releases/`, `.deploy/` and the active compose files. A
 
 A deployment without docker compose (Kubernetes, systemd) runs the same two roles from the one image (`api` and `worker` as the container command) and gives the worker, and only the worker, `WORKER_DATABASE_URL`, `EXTRACT_URL` and the archive settings. It names the roles in `LUDY_ROLES=api,worker` so `pilot:check` can tell.
 
+### Zero-downtime rolling reload of `api` (#14109)
+
+In the pilot layout, recreating `api` directly drops requests while the new container starts and warms up (~40s of `502`). With the opt-in standby slot (`api-rolling` under `profiles: ['rolling']` in `tools/deploy/compose.pilot.yml`) and active health checks in `tools/deploy/caddy/Caddyfile`, steady-state memory stays at one API container while deploys and `.env`-only reloads swap traffic onto the standby without the full startup outage window.
+
+1. **Host `.env` first:** set both loopback upstreams and opt in to rolling reloads before recreating Caddy:
+
+   ```env
+   LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"
+   LUDY_ZERO_DOWNTIME=1
+   ```
+
+   Optional knobs: `API_ROLLING_PORT` (default `8081`, must differ from `PORT`) and `LUDY_CADDY_HEALTH_SETTLE` (default `7` seconds after `/readyz` answers `200`, allowing active health checks at `2s` interval to promote the upstream before the peer container is recreated or stopped). Setting `LUDY_ZERO_DOWNTIME=0` explicitly opts out for an emergency direct restart even when `LUDY_UPSTREAM` lists both ports.
+2. **Caddy upstream config:** update the host's `Caddyfile` to match `tools/deploy/caddy/Caddyfile` (active `/healthz` checks every `2s`, `health_fails 3` so one slow check never drops the sole steady-state upstream, `lb_policy first`, `lb_try_duration 15s`, `lb_try_interval 250ms`, keeping `admin off` and no compression for unbuffered SSE; Caddy uses `/healthz` rather than `/readyz` so DB pool saturation or a `pg-boss` migration never evicts the sole steady-state upstream while `deploy.sh` gates both slots on direct loopback `/readyz`; passive checks `fail_duration` and `unhealthy_status` are intentionally omitted so an isolated per-request error or `503` never drops the sole steady-state upstream). Then **recreate** Caddy (`docker compose up -d --force-recreate caddy`, not `restart`, which does not reload `.env` changes) and verify Caddy's environment includes both upstreams (`docker compose exec caddy printenv LUDY_UPSTREAM`) before the first rolling reload.
+3. **Deploys and rollbacks:** when `LUDY_ZERO_DOWNTIME=1` (or `LUDY_UPSTREAM` includes both `PORT` and `API_ROLLING_PORT`), `deploy.sh` pins `api-rolling` only when the target `compose.pilot.yml` defines it (preserving clean rollback to older releases), verifies image, `/data/files` + `/data/keys` mount, and `environment` parity before starting standby, and rolls `api` via the standby sequence while keeping `worker`-first order for forward deploys (`api`-first for rollbacks):
+   1. If primary `/readyz` is unready while standby `/readyz` is already ready (for example retrying after an interrupted swap), keep the healthy standby running and jump directly to recreating primary `api`.
+   2. Start `api-rolling` (`--profile rolling up --detach --no-build --force-recreate --no-deps api-rolling`).
+   3. Wait for direct loopback `http://127.0.0.1:${API_ROLLING_PORT:-8081}/readyz` to return `200` (`"ready":true`), then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
+   4. Recreate primary `api` (`up --detach --no-build --force-recreate --no-deps api`) while `api-rolling` serves live traffic.
+   5. Wait for direct loopback `http://127.0.0.1:${PORT:-8080}/readyz` to return `200`, then wait `LUDY_CADDY_HEALTH_SETTLE` seconds.
+   6. Gracefully stop and remove `api-rolling` (`--profile rolling rm --stop --force api-rolling`, honoring `stop_grace_period: 20s`; or by Compose labels via `remove_orphan_service` when recovering to a release without `api-rolling`). Failures before primary recreate (or signals before primary is touched) clean up `api-rolling` automatically (and during automatic recovery `recover()`, regardless of build direction, fall back to a standard `up api` restart so recovery completes, while preserving an existing live standby if primary is unready); if primary recreate fails or does not pass `/readyz` while standby is ready, the unready primary is stopped so Caddy routes to the healthy standby.
+4. **`.env`-only reload without a new release:** after updating `.env` on the host, run:
+
+   ```bash
+   bash /opt/ludy/.deploy/deploy.sh reload-api --dir /opt/ludy
+   ```
+
+   This requires `LUDY_UPSTREAM` to list both `PORT` and `API_ROLLING_PORT`, verifies Compose project ownership, pinned image parity, `/data/files` + `/data/keys` mount parity, and `environment` parity between `api` and `api-rolling` (Compose resolves `extends` before merging `compose.host.yml`, so any `api` volume or environment override in `compose.host.yml` must also be applied to `api-rolling`), runs the standby sequence against the current pinned release image, and runs the loopback smoke check on `api` (it does not restart `worker`; recreate `worker` separately if worker settings changed).
+5. **Operational notes:**
+   - During the brief swap window, two API containers run at once (plan temporary headroom for ~2x API RAM).
+   - Because Caddy reaches `api` via Docker's loopback port proxy and passive checks are disabled, non-idempotent write requests (`POST`/`PUT`/`PATCH`/`DELETE`) accepted by the proxy while the stopping container closes its listener can still receive a `502` for roughly `4-6s` until three active `/healthz` checks (`health_interval 2s`, `health_fails 3`) mark primary down. Graceful `SIGTERM` pre-drain is a separate kernel follow-up required before calling writes zero-downtime.
+   - Because `api-rolling` inherits `restart: unless-stopped`, a host reboot or `SIGKILL` mid-reload leaves it running until cleaned up on the next deploy or via `docker compose --profile rolling rm --stop --force api-rolling`.
+   - In steady state with `LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"`, Caddy logs failed active health checks against the stopped `8081` standby every `2s`; this is expected.
+   - Releases that upgrade the `pg-boss` schema version are not zero-downtime because `/readyz` checks the exact `pg-boss` schema version.
+
 The nightly backup and a restore name `ludy` by default; on this layout set `BACKUP_FILES_SERVICE=worker`, `BACKUP_NODE_SERVICE=worker` and `RESTORE_FILES_SERVICE=worker` ([backup-and-restore.md](backup-and-restore.md), "Set up").
 
 CI boots this layout on every pull request (`ci.yml`, job "Split api and worker on S3", step "Boot the pilot layout"; `tools/e2e/pilot-stack.mjs`): `docker-compose.yml` and `compose.pilot.yml` laid out as on a host, `api` and `worker` apart, the API without the worker login or the sandbox, finance only, and an uploaded e-invoice read by the worker through the shared `files` volume. `tools/test/pilot-compose.test.ts` checks the resolved configuration; the boot checks that it runs.
