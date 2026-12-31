@@ -113,6 +113,13 @@ import {
   onDesktopNavigateRoute,
   setDesktopBadgeCount,
 } from '../lib/desktop-bridge.ts';
+import {
+  createBackgroundBrowserNotifier,
+  createTabTitleBadgeController,
+  syncNavigatorAppBadge,
+  type BackgroundBrowserNotifier,
+  type TabTitleBadgeController,
+} from '../lib/browser-notifications.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
 
@@ -298,6 +305,65 @@ export function OrgLayout() {
   const tmw = useTranslations('myWork');
   const f = useFormat();
   const { locale, setLocale } = useLocaleSetting();
+  const combinedUnread = orgMatchesSlug
+    ? (desktopBadgeCount ?? 0) + (socialOn ? (notifications.data?.unread ?? 0) : 0)
+    : 0;
+  const activeUserId = me.data?.userId ?? '';
+  const unreadScopeKey = slug && activeUserId ? `${slug}|${activeUserId}|${socialOn ? 'social' : 'core'}` : '';
+  const unreadSettled =
+    orgMatchesSlug && Boolean(activeUserId) && work.isSuccess && (!socialOn || notifications.isSuccess);
+  const tabTitleBadgeRef = useRef<TabTitleBadgeController | null>(null);
+  const browserNotifierRef = useRef<BackgroundBrowserNotifier | null>(null);
+  useEffect(() => {
+    const controller = createTabTitleBadgeController();
+    tabTitleBadgeRef.current = controller;
+    return () => {
+      controller.dispose();
+      tabTitleBadgeRef.current = null;
+    };
+  }, [slug]);
+  useEffect(() => {
+    tabTitleBadgeRef.current?.update(combinedUnread);
+  }, [combinedUnread, slug]);
+  useEffect(() => {
+    syncNavigatorAppBadge(combinedUnread, isLudyDesktop());
+  }, [combinedUnread, slug, activeUserId]);
+  useEffect(() => {
+    return () => {
+      syncNavigatorAppBadge(0, isLudyDesktop());
+    };
+  }, []);
+  useEffect(() => {
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: isLudyDesktop,
+      onNavigate: (route) => {
+        if (!isSafeWorkspaceRoute(route)) return;
+        try {
+          void navigate({ href: route });
+        } catch {
+          // Ignore invalid SPA navigation targets from browser notifications.
+        }
+      },
+    });
+    browserNotifierRef.current = notifier;
+    return () => {
+      notifier.dispose();
+      browserNotifierRef.current = null;
+    };
+  }, [navigate]);
+  useEffect(() => {
+    if (!unreadScopeKey) {
+      browserNotifierRef.current?.reset();
+      return;
+    }
+    browserNotifierRef.current?.update({
+      scopeKey: unreadScopeKey,
+      orgSlug: slug,
+      count: combinedUnread,
+      locale,
+      settled: unreadSettled,
+    });
+  }, [unreadScopeKey, slug, combinedUnread, locale, unreadSettled]);
   const [theme, setTheme] = useThemeSetting();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
