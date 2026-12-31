@@ -3714,12 +3714,13 @@ zero_downtime_enabled() {
 }
 
 has_rolling_service() {
-  local pilot_file=''
+  local pilot_file='' svcs=''
   pilot_file="$(resolve_compose_overlay compose.pilot.yml fallback 2>/dev/null || true)"
   if [ -n "$pilot_file" ] && [ -f "$pilot_file" ]; then
     compose_file_has_service "$pilot_file" api-rolling || return 1
   fi
-  dc_rolling config --services 2>/dev/null | grep -qx api-rolling
+  svcs="$(dc_rolling config --services 2>/dev/null)" || return 1
+  grep -qx api-rolling <<<"$svcs"
 }
 
 primary_api_port() {
@@ -3888,10 +3889,11 @@ roll_api_rolling() {
     if smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
       dc stop api >/dev/null 2>&1 || true
       err "$msg; stopped unready primary api and left healthy standby api-rolling running so live traffic keeps serving"
+      ROLLING_STANDBY_SERVING=1
     else
       err "$msg; standby api-rolling is also unready (left both untouched for operator inspection)"
+      ROLLING_STANDBY_SERVING=0
     fi
-    ROLLING_STANDBY_SERVING=1
     ROLLING_API_STARTED=0
     ROLLING_PRIMARY_TOUCHED=0
   }
@@ -3966,7 +3968,7 @@ roll_api() {
         dc stop api >/dev/null 2>&1 || true
         err 'recovered primary api did not become ready on loopback; stopped unready primary api and left healthy standby api-rolling running'
       else
-        err 'recovered primary api did not become ready on loopback; leaving healthy standby api-rolling running'
+        err 'recovered primary api did not become ready on loopback; standby api-rolling is also unready (left both untouched for operator inspection)'
       fi
       return 1
     fi
