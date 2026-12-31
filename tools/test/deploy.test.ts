@@ -4512,9 +4512,9 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       const c = rawCalls();
       const workerIdx = indexOf(c, 'compose up --detach --no-build --no-deps worker');
       const standbyUpIdx = indexOf(c, 'compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling');
-      const standbyReadyIdx = indexOf(c, 'curl http://127.0.0.1:8081/readyz');
+      const standbyReadyIdx = c.findIndex((l, i) => i > standbyUpIdx && l.includes('curl http://127.0.0.1:8081/readyz'));
       const primaryUpIdx = indexOf(c, 'compose up --detach --no-build --force-recreate --no-deps api');
-      const primaryReadyIdx = indexOf(c, 'curl http://127.0.0.1:8080/readyz');
+      const primaryReadyIdx = c.findIndex((l, i) => i > primaryUpIdx && l.includes('curl http://127.0.0.1:8080/readyz'));
       const standbyRmIdx = indexOf(c, 'compose --profile rolling rm --stop --force api-rolling');
       expect(workerIdx).toBeGreaterThanOrEqual(0);
       expect(standbyUpIdx).toBeGreaterThan(workerIdx);
@@ -4720,6 +4720,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(dcCalls).toContain('compose up --detach --no-build --no-deps worker');
 
       // Voluntary rollback where standby fails parity triggers recover() in the forward direction, which falls back to up api.
+      writeFileSync(`${dir}/compose.host.yml`, 'services: {}\n');
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_ZERO_DOWNTIME=1\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
       writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
       expect(deploy('v1.2.0', 'c', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' }).status).toBe(0);
