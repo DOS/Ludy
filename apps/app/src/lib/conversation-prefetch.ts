@@ -118,9 +118,11 @@ export async function prefetchSocialConversation<
   ) {
     return;
   }
+  // Note: TanStack Query v5 unconditionally sets `isInvalidated: true` on `case 'error'`,
+  // so gate opportunistic error retries solely on `errorUpdatedAt` within `staleTime`.
   if (
     state?.status === 'error' &&
-    !state.isInvalidated &&
+    state.errorUpdatedAt > 0 &&
     nowMs - state.errorUpdatedAt < staleTime
   ) {
     return;

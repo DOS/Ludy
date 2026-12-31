@@ -375,7 +375,7 @@ describe('prefetchSocialConversation (#14123)', () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it('skips fresh error entries until staleTime elapses or invalidated', async () => {
+  it('skips error entries until staleTime elapses', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const failingQueryFn = vi.fn().mockRejectedValue(new Error('403 Forbidden'));
@@ -409,7 +409,7 @@ describe('prefetchSocialConversation (#14123)', () => {
     );
     expect(failingQueryFn).toHaveBeenCalledTimes(1);
 
-    await qc.invalidateQueries({ queryKey: conversationQueryKey('conv-403'), exact: true });
+    nowMs = (state?.errorUpdatedAt ?? 0) + ROUTE_PREFETCH_MIN_STALE_TIME_MS;
     await prefetchSocialConversation(
       {
         queryClient: qc,
