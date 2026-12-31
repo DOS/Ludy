@@ -152,24 +152,25 @@ const PAST_PURCHASE_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:đã\s+(?:mua|đặt|nhận\s+(?:được\s+)?(?:hàng|đơn|sản\s+phẩm|kiện|gói)|thanh\s+toán|chốt\s+đơn|đăng\s+ký)|mới\s+(?:mua|đặt|nhận\s+(?:được\s+)?(?:hàng|đơn|sản\s+phẩm|kiện|gói))|(?:mua|đặt(?:\s+hàng|\s+mua)?|chốt\s+đơn|nhận\s+(?:được\s+)?(?:hàng|đơn|sản\s+phẩm)|dùng|thanh\s+toán|đăng\s+ký)\s+rồi|(?:hôm\s+(?:qua|trước)|tuần\s+(?:trước|rồi)|tháng\s+(?:trước|rồi)|lần\s+trước)\s+(?:(?:\p{L}+|\d+)\s+){0,2}(?:mua|đặt(?:\s+hàng|\s+mua)?)|(?:mua|đặt(?:\s+hàng|\s+mua)?)\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:hôm\s+(?:qua|trước)|tuần\s+(?:trước|rồi)|tháng\s+(?:trước|rồi)|lần\s+trước|rồi|xong)|đơn\s+(?:đã\s+đặt|của\s+(?:mình|em|tôi|anh|chị))|da\s+(?:mua|dat(?:\s+hang|\s+mua)?|thanh\s+toan|chot\s+don|dang\s+ky)|moi\s+(?:mua|dat)|(?:mua|dat(?:\s+hang|\s+mua)?|chot\s+don|nhan\s+(?:duoc\s+)?(?:hang|don|san\s+pham)|thanh\s+toan|dang\s+ky)\s+roi)(?=$|[^\p{L}])/iu;
 const PAST_PURCHASE_FOLDED_RE =
   /\b(already (?:bought|purchased|ordered|paid|registered|subscribed|booked|signed up)|just (?:bought|purchased|ordered)|(?:bought|purchased|ordered) (?:it|this|that|from|yesterday|last|earlier|already)|placed an order (?:yesterday|last|earlier|already)|my (?:order|purchase)|existing order|previous order|past order|last order|for order|with order|about order|order (?:#\d+|(?:no\.?|number|id) ?#?\d+))\b/i;
-// Explicit active or repeat buying intent still counts as sales_lead even alongside after-sales or past-purchase words.
+// Explicit active or repeat buying intent still counts as sales_lead even alongside usage/account or past-purchase words.
 // Match "mua", "chốt đơn", "đặt mua", and "đặt lại" on NFC text to guard against "mưa" (rain), completed orders,
-// and "đặt lại mật khẩu" (password reset); keep bare "dang ky"/"demo"/"trial"/"book" out so existing customers stay cold.
+// "đặt lịch" (service booking after purchase), and "đặt lại mật khẩu" (password reset); keep bare "dang ky"/"demo"/"trial"/"book"
+// out so existing customers stay cold.
 const ACTIVE_SALES_ACCENTED_RE =
-  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt(?!\s+(?:lại|lai)\s+(?:mật\s+khẩu|mat\s+khau))|đăng\s+ký|book|đặt\s+lịch|demo|trial|dùng\s+thử)|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi)\s+(?:mua|đặt(?!\s+(?:lại|lai)\s+(?:mật\s+khẩu|mat\s+khau))|dat(?!\s+lai\s+mat\s+khau))|(?<!(?:đã|da|mới|moi)\s+)(?:đặt|dat)\s+mua(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi)\s+)(?:chốt|chot)\s+(?:đơn|don)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|mua\s+(?:thêm|them|nữa|nua|lại|lai|ngay|luôn|luon)|đặt\s+(?:thêm|nữa|lại(?!\s+(?:mật\s+khẩu|mat\s+khau))|ngay|luôn))(?=$|[^\p{L}])/iu;
+  /(?:^|[^\p{L}])(?:(?:muốn|muon|cần|can|định|dinh|tính|tinh|sắp|sap)\s+(?:mua|đặt(?!\s+(?:(?:lịch|lich)|(?:lại|lai)\s+(?:mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}]))|đăng\s+ký|book|demo|trial|dùng\s+thử)|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi)\s+(?:mua|(?:đặt|dat)(?!\s+(?:(?:lịch|lich)|(?:lại|lai)\s+(?:mật\s+khẩu|mat\s+khau))(?=$|[^\p{L}])))|(?:hướng\s+dẫn|huong\s+dan|cách|cach)\s+(?:\p{L}+\s+){0,2}(?:mua|đặt\s+hàng|dat\s+hang)|(?<!(?:đã|da|mới|moi)\s+)(?:đặt|dat)\s+mua(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|(?<!(?:đã|da|mới|moi)\s+)(?:chốt|chot)\s+(?:đơn|don)(?!\s+(?:rồi|roi|xong)(?=$|[^\p{L}]))|mua\s+(?:thêm|them|nữa|nua|lại|lai|ngay|luôn|luon)|đặt\s+(?:thêm|nữa|lại(?!\s+(?:mật\s+khẩu|mat\s+khau))|ngay|luôn))(?=$|[^\p{L}])/iu;
 const ACTIVE_SALES_FOLDED_RE =
-  /\b((?:muon|can|dinh|tinh|sap|xin) (?:dat(?! lai mat khau)|dang ky|book|dat lich|demo|trial|dung thu)|dat (?:them|nua|lai(?! mat khau)|ngay|luon)|dat hang (?:ngay|luon)|hop tac|so luong lon|nhap hang|(?:want|would like|i'd like|id like|looking|need|ready) to (?:buy|order|purchase|book|subscribe|register|sign up|try|schedule a demo)|(?:how do i|how can i|help me|let me) (?:buy|order|purchase|subscribe|book|sign up)|place an order|(?:buy|order|purchase) (?:more|another|again)|reorder)\b/i;
+  /\b((?:muon|can|dinh|tinh|sap|xin) (?:dat(?! (?:lich|lai mat khau)\b)|dang ky|book|demo|trial|dung thu)|dat (?:them|nua|lai(?! mat khau\b)|ngay|luon)|dat hang (?:ngay|luon)|hop tac|so luong lon|nhap hang|(?:want|would like|i'd like|id like|looking|need|ready) to (?:buy|order|purchase|book|subscribe|register|sign up|try|schedule a demo)|(?:how to|how do i|how can i|help me|let me) (?:buy|order|purchase|subscribe|book|sign up)|(?:place|make|submit) (?:an|my|our|the|a new) (?:order|purchase)|(?:buy|order|purchase) (?:more|another|again)|reorder)\b/i;
 // Accented Vietnamese complaint check avoids conflating "lời" ("trả lời") with "lỗi" (defect).
 const COMPLAINT_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:lỗi|khiếu\s+nại|hỏng|bể\s+vỡ|giao\s+nhầm|giao\s+thiếu|chậm\s+trễ|hoàn\s+tiền|thất\s+vọng|tệ\s+quá|lừa\s+đảo)(?=$|[^\p{L}])/iu;
 const COMPLAINT_FOLDED_RE =
   /\b(khieu nai|bi loi|hang loi|san pham loi|loi ky thuat|loi nha san xuat|hong|be vo|giao nham|giao thieu|cham tre|hoan tien|that vong|te qua|complaint|broken|damaged|refund|wrong item|late delivery|scam|lua dao)\b/i;
-// After-sales / usage / account help suppresses sales_lead unless explicit active/repeat buying intent is present.
-const AFTER_SALES_SUPPORT_FOLDED_RE =
-  /\b(doi tra|bao hanh|huong dan|cach dung|ho tro|kich hoat|dang nhap|mat khau|return|warranty|support|help|how to|how do i|how can i|activate|set ?up)\b/i;
-// Pre-sale logistics, payment, invoice, and policy questions coexist with sales_lead when there is no past-purchase signal.
-const PRESALE_BILLING_SUPPORT_FOLDED_RE =
-  /\b(giao hang|van chuyen|thanh toan|hoa don|invoice|receipt|shipping|delivery|payment|policy)\b/i;
+// Usage/account help suppresses sales_lead unless explicit active/repeat buying intent is present.
+const USAGE_ACCOUNT_SUPPORT_FOLDED_RE =
+  /\b(cach dung|kich hoat|dang nhap|mat khau|activate|set ?up)\b/i;
+// General support, logistics, warranty, payment, and invoice words coexist with a sales match when there is no past-purchase signal.
+const GENERAL_SUPPORT_FOLDED_RE =
+  /\b(doi tra|bao hanh|huong dan|ho tro|giao hang|van chuyen|thanh toan|hoa don|invoice|receipt|return|warranty|shipping|delivery|payment|support|help|how to|how do i|how can i|policy)\b/i;
 const URGENT_RE =
   /\b(gap|ngay hom nay|hoa toc|khan cap|asap|urgent|today|right now|ngay bay gio)\b/i;
 const ORDER_ISSUE_RE = /\b(ma don|don hang|van don|order|tracking|ship)\b/i;
@@ -200,19 +201,22 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
     ACTIVE_SALES_ACCENTED_RE.test(normalized) || ACTIVE_SALES_FOLDED_RE.test(folded);
   const hasComplaint =
     COMPLAINT_ACCENTED_RE.test(normalized) || COMPLAINT_FOLDED_RE.test(folded);
-  const hasAfterSales = AFTER_SALES_SUPPORT_FOLDED_RE.test(folded);
+  const hasUsageAccountSupport = USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(folded);
   const hasSupport =
-    hasAfterSales || PRESALE_BILLING_SUPPORT_FOLDED_RE.test(folded) || hasVatToken;
+    hasUsageAccountSupport || GENERAL_SUPPORT_FOLDED_RE.test(folded) || hasVatToken;
   const hasUrgent = URGENT_RE.test(folded);
   const isPastPurchaseOnly = hasPastPurchase && !hasActiveSales;
-  const isSalesLead = hasSales && !isPastPurchaseOnly && (!hasAfterSales || hasActiveSales);
+  const isSalesLead = hasSales && !isPastPurchaseOnly && (!hasUsageAccountSupport || hasActiveSales);
 
   let intent: LeadTriageIntent = 'other';
   if (hasComplaint) {
     intent = 'complaint';
   } else if (hasPricing) {
     intent = 'pricing_quote';
-  } else if (isSalesLead || (input.conversationKind === 'lead' && !hasSupport && !isPastPurchaseOnly)) {
+  } else if (
+    isSalesLead ||
+    (input.conversationKind === 'lead' && !isPastPurchaseOnly && (!hasSupport || hasActiveSales))
+  ) {
     intent = 'sales_lead';
   } else if (hasSupport || input.hasMatchedHelpArticle) {
     intent = 'support';
