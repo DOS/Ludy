@@ -120,6 +120,7 @@ import {
   type BackgroundBrowserNotifier,
   type TabTitleBadgeController,
 } from '../lib/browser-notifications.ts';
+import { currentEndpoint } from '../lib/push.ts';
 import { useNotifications } from './social-notifications.tsx';
 import { useWorkNotifications } from './notifications.tsx';
 
@@ -305,15 +306,68 @@ export function OrgLayout() {
   const tmw = useTranslations('myWork');
   const f = useFormat();
   const { locale, setLocale } = useLocaleSetting();
-  const combinedUnread = orgMatchesSlug
-    ? (desktopBadgeCount ?? 0) + (socialOn ? (notifications.data?.unread ?? 0) : 0)
-    : 0;
+  const workUnreadCount = orgMatchesSlug ? (desktopBadgeCount ?? 0) : 0;
+  const socialUnreadCount = orgMatchesSlug && socialOn ? (notifications.data?.unread ?? 0) : 0;
+  const combinedUnread = workUnreadCount + socialUnreadCount;
   const activeUserId = me.data?.userId ?? '';
   const unreadScopeKey = slug && activeUserId ? `${slug}|${activeUserId}|${socialOn ? 'social' : 'core'}` : '';
-  const unreadSettled =
-    orgMatchesSlug && Boolean(activeUserId) && work.isSuccess && (!socialOn || notifications.isSuccess);
+  const workHasLiveData = work.isSuccess && !work.isStale && !work.isFetching;
+  const socialHasLiveData =
+    !socialOn || (notifications.isSuccess && !notifications.isStale && !notifications.isFetching);
+  const initialLiveSettled =
+    orgMatchesSlug && Boolean(activeUserId) && workHasLiveData && socialHasLiveData;
   const tabTitleBadgeRef = useRef<TabTitleBadgeController | null>(null);
   const browserNotifierRef = useRef<BackgroundBrowserNotifier | null>(null);
+  const liveBaselineScopeRef = useRef<string | null>(null);
+  const pushSubscribedRef = useRef(false);
+  const workRefetchRef = useRef(work.refetch);
+  const notificationsRefetchRef = useRef(notifications.refetch);
+  workRefetchRef.current = work.refetch;
+  notificationsRefetchRef.current = notifications.refetch;
+  const settledForUpdate =
+    liveBaselineScopeRef.current === unreadScopeKey && unreadScopeKey !== ''
+      ? orgMatchesSlug &&
+        Boolean(activeUserId) &&
+        work.isSuccess &&
+        !work.isFetching &&
+        (!socialOn || (notifications.isSuccess && !notifications.isFetching))
+      : initialLiveSettled;
+  useEffect(() => {
+    let active = true;
+    const refreshPushState = () => {
+      void currentEndpoint()
+        .then((endpoint) => {
+          if (active) pushSubscribedRef.current = Boolean(endpoint);
+        })
+        .catch(() => {
+          if (active) pushSubscribedRef.current = false;
+        });
+    };
+    refreshPushState();
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        refreshPushState();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      active = false;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, []);
+  useEffect(() => {
+    if (live) return;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'hidden') return;
+      void workRefetchRef.current();
+      if (socialOn) void notificationsRefetchRef.current();
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [live, socialOn]);
   useEffect(() => {
     const controller = createTabTitleBadgeController();
     tabTitleBadgeRef.current = controller;
@@ -336,6 +390,7 @@ export function OrgLayout() {
   useEffect(() => {
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: isLudyDesktop,
+      isPushSubscribed: () => pushSubscribedRef.current,
       onNavigate: (route) => {
         if (!isSafeWorkspaceRoute(route)) return;
         try {
@@ -347,23 +402,39 @@ export function OrgLayout() {
     });
     browserNotifierRef.current = notifier;
     return () => {
+      liveBaselineScopeRef.current = null;
       notifier.dispose();
       browserNotifierRef.current = null;
     };
   }, [navigate]);
   useEffect(() => {
     if (!unreadScopeKey) {
+      liveBaselineScopeRef.current = null;
       browserNotifierRef.current?.reset();
       return;
+    }
+    if (liveBaselineScopeRef.current !== unreadScopeKey && initialLiveSettled) {
+      liveBaselineScopeRef.current = unreadScopeKey;
     }
     browserNotifierRef.current?.update({
       scopeKey: unreadScopeKey,
       orgSlug: slug,
       count: combinedUnread,
+      workCount: workUnreadCount,
+      socialCount: socialUnreadCount,
       locale,
-      settled: unreadSettled,
+      settled: settledForUpdate,
     });
-  }, [unreadScopeKey, slug, combinedUnread, locale, unreadSettled]);
+  }, [
+    unreadScopeKey,
+    slug,
+    combinedUnread,
+    workUnreadCount,
+    socialUnreadCount,
+    locale,
+    settledForUpdate,
+    initialLiveSettled,
+  ]);
   const [theme, setTheme] = useThemeSetting();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);

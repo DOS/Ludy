@@ -363,41 +363,208 @@ describe('createBackgroundBrowserNotifier', () => {
     expect(created).toHaveLength(1);
   });
 
-  it('enforces 15s cooldown, coalesces via per-org tag, and sends strictly content-free VI/EN copy', () => {
-    let currentTime = 50_000;
+  it('enforces 15s cooldown with trailing timer, coalesces via per-org tag, and sends strictly content-free VI/EN copy', () => {
+    vi.useFakeTimers();
+    try {
+      let currentTime = 50_000;
+      const { Api, created } = createFakeNotificationApi('granted');
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => Api,
+        onNavigate: vi.fn(),
+        now: () => currentTime,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'vi', settled: true })).toBe(true);
+      expect(created[0]?.title).toBe('Ludy');
+      expect(created[0]?.options).toEqual({
+        body: 'Bạn có thông báo mới trong Ludy',
+        tag: 'ludy-unread-acme',
+      });
+
+      // Within 15s cooldown: suppressed now, trailing timer fires automatically without another update() call.
+      currentTime += 5_000;
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 3, locale: 'en', settled: true })).toBe(false);
+      expect(created).toHaveLength(1);
+
+      currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS - 5_000;
+      vi.advanceTimersByTime(BACKGROUND_NOTIFICATION_COOLDOWN_MS - 5_000);
+      expect(created).toHaveLength(2);
+      expect(created[1]?.title).toBe('Ludy');
+      expect(created[1]?.options).toEqual({
+        body: 'You have new notifications waiting in Ludy',
+        tag: 'ludy-unread-acme',
+      });
+      expect(Object.keys(created[1]?.options ?? {}).sort()).toEqual(['body', 'tag']);
+
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels trailing cooldown timer when unread count decreases on another device (no false alert)', () => {
+    vi.useFakeTimers();
+    try {
+      let currentTime = 1_000;
+      const { Api, created } = createFakeNotificationApi('granted');
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        getVisibilityState: () => 'hidden',
+        getNotificationApi: () => Api,
+        onNavigate: vi.fn(),
+        now: () => currentTime,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'en', settled: true })).toBe(true);
+      expect(created).toHaveLength(1);
+
+      // Suppressed spike to 5 during cooldown, then read one item on mobile (5 -> 4).
+      currentTime += 5_000;
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 5, locale: 'en', settled: true })).toBe(false);
+      currentTime += 3_000;
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 4, locale: 'en', settled: true })).toBe(false);
+
+      // Trailing timer was cancelled and baseline moved to 4, so advancing past cooldown fires nothing.
+      currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS;
+      vi.advanceTimersByTime(BACKGROUND_NOTIFICATION_COOLDOWN_MS);
+      expect(created).toHaveLength(1);
+
+      // A genuine new rise (4 -> 5) fires cleanly.
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 5, locale: 'en', settled: true })).toBe(true);
+      expect(created).toHaveLength(2);
+
+      notifier.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips in-page notifications when Web Push is subscribed and cancels pending timer on reset/dispose/visibility', () => {
+    vi.useFakeTimers();
+    try {
+      let currentTime = 1_000;
+      let pushSubscribed = true;
+      let visibility: DocumentVisibilityState = 'hidden';
+      const { Api, created } = createFakeNotificationApi('granted');
+      const notifier = createBackgroundBrowserNotifier({
+        isDesktop: () => false,
+        isPushSubscribed: () => pushSubscribed,
+        getVisibilityState: () => visibility,
+        getNotificationApi: () => Api,
+        onNavigate: vi.fn(),
+        now: () => currentTime,
+      });
+
+      notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+      // Web Push active: skip duplicate alert.
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true })).toBe(false);
+      expect(created).toHaveLength(0);
+
+      // Web Push inactive: first increase fires, second queues trailing timer, tab becoming visible suppresses it.
+      pushSubscribed = false;
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'en', settled: true })).toBe(true);
+      expect(created).toHaveLength(1);
+
+      currentTime += 4_000;
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 3, locale: 'en', settled: true })).toBe(false);
+      visibility = 'visible';
+      currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS;
+      vi.advanceTimersByTime(BACKGROUND_NOTIFICATION_COOLDOWN_MS);
+      expect(created).toHaveLength(1);
+
+      // Queued timer is cancelled on dispose as well.
+      visibility = 'hidden';
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 4, locale: 'en', settled: true })).toBe(true);
+      expect(created).toHaveLength(2);
+      currentTime += 2_000;
+      expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 5, locale: 'en', settled: true })).toBe(false);
+      notifier.dispose();
+      currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS;
+      vi.advanceTimersByTime(BACKGROUND_NOTIFICATION_COOLDOWN_MS);
+      expect(created).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('routes to /<orgSlug>/social/notifications when only Social unread count rose, else /<orgSlug>/notifications', () => {
+    let currentTime = 1_000;
+    const onNavigate = vi.fn();
+    const { Api, created } = createFakeNotificationApi('granted');
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      onNavigate,
+      now: () => currentTime,
+    });
+
+    notifier.update({
+      scopeKey: 'my-org|u1|social',
+      orgSlug: 'my-org',
+      count: 1,
+      workCount: 1,
+      socialCount: 0,
+      locale: 'en',
+      settled: true,
+    });
+
+    // Social-only increase routes to Social notifications screen.
+    expect(
+      notifier.update({
+        scopeKey: 'my-org|u1|social',
+        orgSlug: 'my-org',
+        count: 2,
+        workCount: 1,
+        socialCount: 1,
+        locale: 'en',
+        settled: true,
+      }),
+    ).toBe(true);
+    created[0]!.instance.onclick?.();
+    expect(onNavigate).toHaveBeenLastCalledWith('/my-org/social/notifications');
+
+    // Both work and social increasing routes to work notifications screen.
+    currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS;
+    expect(
+      notifier.update({
+        scopeKey: 'my-org|u1|social',
+        orgSlug: 'my-org',
+        count: 4,
+        workCount: 2,
+        socialCount: 2,
+        locale: 'en',
+        settled: true,
+      }),
+    ).toBe(true);
+    created[1]!.instance.onclick?.();
+    expect(onNavigate).toHaveBeenLastCalledWith('/my-org/notifications');
+  });
+
+  it('does not alert when cached unsettled data precedes the first live baseline', () => {
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
       getVisibilityState: () => 'hidden',
       getNotificationApi: () => Api,
       onNavigate: vi.fn(),
-      now: () => currentTime,
+      now: () => 10_000,
     });
 
-    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+    // Stale IndexedDB snapshot (settled: false) must not set baseline.
+    expect(notifier.update({ scopeKey: 'acme|u1|social', orgSlug: 'acme', count: 2, locale: 'en', settled: false })).toBe(false);
+    // Live refetch returning a higher count (5) sets the baseline without firing.
+    expect(notifier.update({ scopeKey: 'acme|u1|social', orgSlug: 'acme', count: 5, locale: 'en', settled: true })).toBe(false);
+    expect(created).toHaveLength(0);
 
-    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'vi', settled: true })).toBe(true);
-    expect(created[0]?.title).toBe('Ludy');
-    expect(created[0]?.options).toEqual({
-      body: 'Bạn có thông báo mới trong Ludy',
-      tag: 'ludy-unread-acme',
-    });
-
-    // Within 15s cooldown: suppressed, baseline kept so deferred alert is not lost.
-    currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS - 1;
-    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 3, locale: 'en', settled: true })).toBe(false);
+    // Only a genuine subsequent increase after the live baseline notifies.
+    expect(notifier.update({ scopeKey: 'acme|u1|social', orgSlug: 'acme', count: 6, locale: 'en', settled: true })).toBe(true);
     expect(created).toHaveLength(1);
-
-    // Once cooldown expires: fires coalesced generic EN payload.
-    currentTime += 1;
-    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 3, locale: 'en', settled: true })).toBe(true);
-    expect(created).toHaveLength(2);
-    expect(created[1]?.title).toBe('Ludy');
-    expect(created[1]?.options).toEqual({
-      body: 'You have new notifications waiting in Ludy',
-      tag: 'ludy-unread-acme',
-    });
-    expect(Object.keys(created[1]?.options ?? {}).sort()).toEqual(['body', 'tag']);
   });
 
   it('focuses window, closes notification, and navigates to /<orgSlug>/notifications on click', () => {

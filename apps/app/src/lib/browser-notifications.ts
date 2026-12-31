@@ -159,6 +159,7 @@ export interface BrowserNotificationConstructor {
 
 export interface BackgroundBrowserNotifierOptions {
   readonly isDesktop?: () => boolean;
+  readonly isPushSubscribed?: () => boolean;
   readonly getVisibilityState?: () => DocumentVisibilityState | string | undefined;
   readonly getNotificationApi?: () => BrowserNotificationConstructor | undefined;
   readonly focusWindow?: () => void;
@@ -171,6 +172,8 @@ export interface BackgroundNotifierUpdateInput {
   readonly scopeKey: string;
   readonly orgSlug: string;
   readonly count: number;
+  readonly workCount?: number;
+  readonly socialCount?: number;
   readonly locale: string;
   readonly settled: boolean;
 }
@@ -201,20 +204,24 @@ function genericNotificationBody(locale: string): string {
   return locale === 'en' ? GENERIC_BODY_EN : GENERIC_BODY_VI;
 }
 
-function notificationsRouteForOrg(orgSlug: string): string | null {
+function notificationsRouteForOrg(orgSlug: string, socialOnly: boolean): string | null {
   if (!orgSlug) return null;
-  const route = `/${encodeURIComponent(orgSlug)}/notifications`;
+  const suffix = socialOnly ? 'social/notifications' : 'notifications';
+  const route = `/${encodeURIComponent(orgSlug)}/${suffix}`;
   return isSafeWorkspaceRoute(route) ? route : null;
 }
 
 /**
  * Fires strictly content-free background browser notifications when unread counts rise
  * above a settled per-scope baseline while the tab is hidden and permission is granted.
+ * Coalesces increases during the cooldown window with a trailing timer so deferred alerts
+ * are not lost, while tracking decreases separately so read items never trigger false alerts.
  */
 export function createBackgroundBrowserNotifier(
   options: BackgroundBrowserNotifierOptions,
 ): BackgroundBrowserNotifier {
   const isDesktopFn = options.isDesktop ?? (() => false);
+  const isPushSubscribedFn = options.isPushSubscribed ?? (() => false);
   const getVisibilityState = options.getVisibilityState ?? defaultVisibilityState;
   const getNotificationApi = options.getNotificationApi ?? defaultNotificationApi;
   const focusWindow = options.focusWindow ?? defaultFocusWindow;
@@ -227,9 +234,30 @@ export function createBackgroundBrowserNotifier(
   let activeScopeKey: string | null = null;
   let hasBaseline = false;
   let baselineCount = 0;
+  let baselineWorkCount = 0;
+  let baselineSocialCount = 0;
+  let lastObservedCount = 0;
+  let lastObservedWorkCount = 0;
+  let lastObservedSocialCount = 0;
   let lastNotifiedAt: number | null = null;
+  let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingInput: { orgSlug: string; locale: string } | null = null;
   let disposed = false;
   let activeNotification: BrowserNotificationInstance | null = null;
+
+  const syncBaselineToObserved = (): void => {
+    baselineCount = lastObservedCount;
+    baselineWorkCount = lastObservedWorkCount;
+    baselineSocialCount = lastObservedSocialCount;
+  };
+
+  const clearPendingTimer = (): void => {
+    if (pendingTimer !== null) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+    pendingInput = null;
+  };
 
   const detachActiveNotification = (shouldClose: boolean): void => {
     const note = activeNotification;
@@ -249,10 +277,120 @@ export function createBackgroundBrowserNotifier(
     }
   };
 
+  const fireNotification = (orgSlug: string, locale: string): boolean => {
+    if (disposed || !hasBaseline) return false;
+
+    if (isDesktopFn() || isPushSubscribedFn()) {
+      syncBaselineToObserved();
+      clearPendingTimer();
+      return false;
+    }
+
+    if (getVisibilityState() !== 'hidden') {
+      syncBaselineToObserved();
+      clearPendingTimer();
+      return false;
+    }
+
+    const NotificationApi = getNotificationApi();
+    if (!NotificationApi || NotificationApi.permission !== 'granted') {
+      syncBaselineToObserved();
+      clearPendingTimer();
+      return false;
+    }
+
+    const socialOnly =
+      lastObservedSocialCount > baselineSocialCount && lastObservedWorkCount <= baselineWorkCount;
+    const route = notificationsRouteForOrg(orgSlug, socialOnly);
+    if (!route) {
+      syncBaselineToObserved();
+      clearPendingTimer();
+      return false;
+    }
+
+    let note: BrowserNotificationInstance;
+    try {
+      note = new NotificationApi(GENERIC_NOTIFICATION_TITLE, {
+        body: genericNotificationBody(locale),
+        tag: `ludy-unread-${orgSlug}`,
+      });
+    } catch {
+      syncBaselineToObserved();
+      clearPendingTimer();
+      return false;
+    }
+
+    clearPendingTimer();
+    detachActiveNotification(false);
+    activeNotification = note;
+    syncBaselineToObserved();
+    lastNotifiedAt = nowFn();
+
+    note.onclick = () => {
+      try {
+        focusWindow();
+      } catch {
+        // Ignore focus failures.
+      }
+      try {
+        note.close?.();
+      } catch {
+        // Ignore close failures.
+      }
+      if (activeNotification === note) {
+        activeNotification = null;
+      }
+      try {
+        options.onNavigate(route);
+      } catch {
+        // Ignore navigation errors from notification clicks.
+      }
+    };
+
+    return true;
+  };
+
+  const scheduleTrailingTimer = (remainingMs: number, orgSlug: string, locale: string): void => {
+    pendingInput = { orgSlug, locale };
+    if (pendingTimer !== null) return;
+    pendingTimer = setTimeout(() => {
+      pendingTimer = null;
+      const target = pendingInput;
+      pendingInput = null;
+      if (disposed || !target || !hasBaseline) return;
+      if (lastObservedCount <= baselineCount) {
+        syncBaselineToObserved();
+        return;
+      }
+      fireNotification(target.orgSlug, target.locale);
+    }, Math.max(0, remainingMs));
+  };
+
+  const onVisibilityChange = (): void => {
+    if (disposed || getVisibilityState() === 'hidden') return;
+    if (pendingTimer !== null) {
+      clearPendingTimer();
+      if (hasBaseline) {
+        syncBaselineToObserved();
+      }
+    }
+  };
+
+  const listenVisibility = !options.getVisibilityState && typeof document !== 'undefined';
+  if (listenVisibility) {
+    document.addEventListener('visibilitychange', onVisibilityChange);
+  }
+
   const reset = (): void => {
+    clearPendingTimer();
     activeScopeKey = null;
     hasBaseline = false;
     baselineCount = 0;
+    baselineWorkCount = 0;
+    baselineSocialCount = 0;
+    lastObservedCount = 0;
+    lastObservedWorkCount = 0;
+    lastObservedSocialCount = 0;
     lastNotifiedAt = null;
     detachActiveNotification(true);
   };
@@ -260,12 +398,23 @@ export function createBackgroundBrowserNotifier(
   return {
     update: (input: BackgroundNotifierUpdateInput): boolean => {
       if (disposed) return false;
-      const count = normalizeUnreadCount(input.count);
+      const hasSplitCounts = input.workCount !== undefined || input.socialCount !== undefined;
+      const workCount = hasSplitCounts
+        ? normalizeUnreadCount(input.workCount ?? 0)
+        : normalizeUnreadCount(input.count);
+      const socialCount = hasSplitCounts ? normalizeUnreadCount(input.socialCount ?? 0) : 0;
+      const count = hasSplitCounts ? workCount + socialCount : workCount;
 
       if (input.scopeKey !== activeScopeKey) {
+        clearPendingTimer();
         activeScopeKey = input.scopeKey;
         hasBaseline = false;
         baselineCount = 0;
+        baselineWorkCount = 0;
+        baselineSocialCount = 0;
+        lastObservedCount = 0;
+        lastObservedWorkCount = 0;
+        lastObservedSocialCount = 0;
         lastNotifiedAt = null;
         detachActiveNotification(true);
       }
@@ -276,86 +425,54 @@ export function createBackgroundBrowserNotifier(
 
       if (!hasBaseline) {
         hasBaseline = true;
-        baselineCount = count;
+        lastObservedCount = count;
+        lastObservedWorkCount = workCount;
+        lastObservedSocialCount = socialCount;
+        syncBaselineToObserved();
+        clearPendingTimer();
         return false;
       }
 
-      if (count <= baselineCount) {
-        baselineCount = count;
-        return false;
-      }
+      const anyBucketIncreased =
+        workCount > lastObservedWorkCount || socialCount > lastObservedSocialCount;
+      const decreasedSinceObserved = count < lastObservedCount && !anyBucketIncreased;
 
-      if (isDesktopFn()) {
-        baselineCount = count;
-        return false;
-      }
+      lastObservedCount = count;
+      lastObservedWorkCount = workCount;
+      lastObservedSocialCount = socialCount;
 
-      if (getVisibilityState() !== 'hidden') {
-        baselineCount = count;
-        return false;
-      }
-
-      const NotificationApi = getNotificationApi();
-      if (!NotificationApi || NotificationApi.permission !== 'granted') {
-        baselineCount = count;
-        return false;
-      }
-
-      const route = notificationsRouteForOrg(input.orgSlug);
-      if (!route) {
-        baselineCount = count;
+      if (count <= baselineCount || decreasedSinceObserved) {
+        syncBaselineToObserved();
+        clearPendingTimer();
         return false;
       }
 
       const now = nowFn();
       if (lastNotifiedAt !== null && now - lastNotifiedAt < cooldownMs) {
-        // Keep baselineCount at the last notified value so a deferred update after cooldown can still coalesce.
+        if (isDesktopFn() || isPushSubscribedFn() || getVisibilityState() !== 'hidden') {
+          syncBaselineToObserved();
+          clearPendingTimer();
+          return false;
+        }
+        const NotificationApi = getNotificationApi();
+        if (!NotificationApi || NotificationApi.permission !== 'granted') {
+          syncBaselineToObserved();
+          clearPendingTimer();
+          return false;
+        }
+        scheduleTrailingTimer(cooldownMs - (now - lastNotifiedAt), input.orgSlug, input.locale);
         return false;
       }
 
-      let note: BrowserNotificationInstance;
-      try {
-        note = new NotificationApi(GENERIC_NOTIFICATION_TITLE, {
-          body: genericNotificationBody(input.locale),
-          tag: `ludy-unread-${input.orgSlug}`,
-        });
-      } catch {
-        baselineCount = count;
-        return false;
-      }
-
-      detachActiveNotification(false);
-      activeNotification = note;
-      baselineCount = count;
-      lastNotifiedAt = now;
-
-      note.onclick = () => {
-        try {
-          focusWindow();
-        } catch {
-          // Ignore focus failures.
-        }
-        try {
-          note.close?.();
-        } catch {
-          // Ignore close failures.
-        }
-        if (activeNotification === note) {
-          activeNotification = null;
-        }
-        try {
-          options.onNavigate(route);
-        } catch {
-          // Ignore navigation errors from notification clicks.
-        }
-      };
-
-      return true;
+      return fireNotification(input.orgSlug, input.locale);
     },
     reset,
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      if (listenVisibility && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       reset();
     },
   };
