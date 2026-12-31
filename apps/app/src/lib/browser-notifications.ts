@@ -388,6 +388,10 @@ export function createTabVisibilityTracker(options?: {
     post({ type: 'hidden', tabId });
   };
 
+  const onPageShow = (event: PageTransitionEvent): void => {
+    if (event.persisted) announceState();
+  };
+
   try {
     channel.addEventListener('message', onMessage);
   } catch {
@@ -408,6 +412,7 @@ export function createTabVisibilityTracker(options?: {
   }
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
   }
 
   announceState();

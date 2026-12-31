@@ -570,6 +570,56 @@ describe('createTabVisibilityTracker', () => {
       vi.useRealTimers();
     }
   });
+
+  it('registers and cleans up window listeners, posts hidden, and closes channel on dispose', () => {
+    const winListeners = new Map<string, Set<(event: unknown) => void>>();
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, cb: (event: unknown) => void) => {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(cb);
+      },
+      removeEventListener: (type: string, cb: (event: unknown) => void) => {
+        winListeners.get(type)?.delete(cb);
+      },
+    });
+    try {
+      const posted: unknown[] = [];
+      const close = vi.fn();
+      const tracker = createTabVisibilityTracker({
+        tabId: 'tab-win',
+        getVisibilityState: () => 'visible',
+        createChannel: () => ({
+          postMessage: (msg) => posted.push(msg),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          close,
+        }),
+        now: () => 2_000,
+      });
+
+      expect(winListeners.get('pagehide')?.size).toBe(1);
+      expect(winListeners.get('pageshow')?.size).toBe(1);
+      posted.length = 0;
+
+      for (const cb of winListeners.get('pageshow') ?? []) {
+        cb({ persisted: true });
+      }
+      expect(posted).toEqual([{ type: 'visible', tabId: 'tab-win', at: 2_000 }]);
+
+      posted.length = 0;
+      expect(() => tracker.dispose()).not.toThrow();
+      expect(winListeners.get('pagehide')?.size ?? 0).toBe(0);
+      expect(winListeners.get('pageshow')?.size ?? 0).toBe(0);
+      expect(posted).toEqual([{ type: 'hidden', tabId: 'tab-win' }]);
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('createAppBadgeCoordinator', () => {
