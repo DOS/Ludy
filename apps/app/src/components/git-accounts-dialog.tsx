@@ -22,7 +22,7 @@ import { Label } from '@ludy/ui/components/label';
 import { ConfirmDialog } from './confirm-dialog.tsx';
 import { BITBUCKET_WORKSPACE_PATTERN, isTokenBasedProvider, providerBadgeMessageKey, webhookOnceAlertKey } from './project-github-settings.tsx';
 import { gitProviderDisplayName } from './project-task-github-links.tsx';
-import { ErrorText, FieldError, RowsSkeleton, fieldControl } from './ui.tsx';
+import { ErrorText, FieldError, RowsSkeleton, fieldControl, fieldHintId } from './ui.tsx';
 import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { rememberGithubOAuthAttempt } from '../lib/oauth.ts';
 
@@ -51,10 +51,11 @@ function AccountRow({ account, onWebhookUrl }: { account: GitAccountView; onWebh
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 text-sm font-medium break-words text-foreground">{account.displayName}</span>
         <Badge variant={active ? 'success' : 'destructive'}>{active ? t('statusActive') : t('statusProblem')}</Badge>
+        {active && account.hookStanding === 'stopped' && <Badge variant="destructive">{tg('hookStandingStopped')}</Badge>}
         <Badge variant="outline">{tg(providerBadgeMessageKey(account.provider))}</Badge>
       </div>
       <p className="text-xs text-muted-foreground">
-        {account.orgWide ? t('projectCount', { count: account.projectCount }) : t('projectOnly')}
+        {account.orgWide ? t('projectCount', { count: account.projectCount }) : account.projectName ? t('projectOnlyNamed', { project: account.projectName }) : t('projectOnly')}
       </p>
       {error ? <ErrorText>{errorMessage(error)}</ErrorText> : null}
       <div className="flex flex-wrap items-center gap-2">
@@ -72,7 +73,9 @@ function AccountRow({ account, onWebhookUrl }: { account: GitAccountView; onWebh
         )}
         <ConfirmDialog
           title={t('disconnectTitle', { name: account.displayName })}
-          description={t('disconnectDescription')}
+          description={
+            account.projectName ? t('disconnectDescriptionProject', { project: account.projectName }) : t('disconnectDescription')
+          }
           confirm={t('disconnect')}
           destructive
           disabled={disconnect.isPending}
@@ -118,7 +121,15 @@ function WebhookUrlOnce({ provider, url }: { provider: GitProvider; url: string 
   );
 }
 
-function TokenForm({ provider, onWebhookUrl }: { provider: GitProvider; onWebhookUrl: (url: string | null) => void }) {
+function TokenForm({
+  provider,
+  hasSharedAccount,
+  onWebhookUrl,
+}: {
+  provider: GitProvider;
+  hasSharedAccount: boolean;
+  onWebhookUrl: (url: string | null) => void;
+}) {
   const t = useTranslations('integrationsHub.gitAccounts');
   const tg = useTranslations('projects.github');
   const copy = TOKEN_COPY[provider];
@@ -155,7 +166,6 @@ function TokenForm({ provider, onWebhookUrl }: { provider: GitProvider; onWebhoo
       accessToken: token.trim(),
       webhookSecret: secret.trim(),
       ...(provider === 'bitbucket' ? { workspace: workspace.trim() } : {}),
-      idempotencyKey: crypto.randomUUID(),
     });
   };
 
@@ -197,7 +207,7 @@ function TokenForm({ provider, onWebhookUrl }: { provider: GitProvider; onWebhoo
       <div className="space-y-1.5">
         <Label htmlFor={secretId}>{tg(copy.secret)}</Label>
         <Input
-          id={secretId}
+          {...fieldControl(secretId, { hint: hasSharedAccount })}
           type="password"
           autoComplete="new-password"
           value={secret}
@@ -206,12 +216,18 @@ function TokenForm({ provider, onWebhookUrl }: { provider: GitProvider; onWebhoo
           className="min-h-11"
           data-testid="git-account-secret-input"
         />
+        {hasSharedAccount && (
+          <p id={fieldHintId(secretId)} className="text-xs text-muted-foreground">
+            {t('secretReuseHint')}
+          </p>
+        )}
       </div>
       <p className="text-xs text-muted-foreground">{t('repoListNote')}</p>
       {connect.error && <ErrorText>{errorMessage(connect.error)}</ErrorText>}
       {connect.data && (
         <p role="status" className="text-xs font-medium text-foreground">
           {t('connected', { count: connect.data.repoCount })}
+          {connect.data.reconnected && connect.data.webhookUrl === null ? ` ${t('reconnectedSecretNote')}` : ''}
         </p>
       )}
       <Button
@@ -296,7 +312,11 @@ export function GitAccountsDialog({ provider, orgSlug, onClose }: { provider: Gi
                     </Button>
                   </div>
                 )}
-                <TokenForm provider={provider} onWebhookUrl={setWebhookUrl} />
+                <TokenForm
+                  provider={provider}
+                  hasSharedAccount={accounts.some((a) => a.orgWide && isTokenBasedProvider(a.provider))}
+                  onWebhookUrl={setWebhookUrl}
+                />
               </>
             )}
           </div>

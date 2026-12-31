@@ -313,6 +313,14 @@ export const zGithubBindingSaveInput = z.strictObject({
   inboundColInProgress: zId.nullable().optional(),
   inboundColInReview: zId.nullable().optional(),
   inboundColDone: zId.nullable().optional(),
+  // Binds one repository in the same transaction (#14106): picking an org account and its repository is one step that cannot half happen.
+  repo: z
+    .strictObject({
+      externalRepoId: z.string().trim().min(1).max(128),
+      repoFullName: z.string().regex(GIT_REPO_FULL_NAME_PATTERN).max(255),
+      defaultBranch: z.string().trim().min(1).max(200),
+    })
+    .optional(),
 });
 export type GithubBindingSaveInput = z.infer<typeof zGithubBindingSaveInput>;
 
@@ -640,6 +648,10 @@ export const zGithubListAvailableReposRpcResult = z.object({
 export const isOrgGitAccount = (externalAccountId: string | null): boolean =>
   externalAccountId !== null && externalAccountId.length > 0 && !externalAccountId.includes(':');
 
+// The project a connection made from its own form belongs to, or null for an org account.
+export const gitAccountProjectId = (externalAccountId: string): string | null =>
+  isOrgGitAccount(externalAccountId) ? null : (externalAccountId.split(':').at(-1) ?? null);
+
 export const isProjectOwnedGitAccount = (externalAccountId: string | null, projectId: string): boolean =>
   externalAccountId !== null && externalAccountId.toLowerCase().endsWith(`:${projectId.toLowerCase()}`);
 
@@ -654,6 +666,10 @@ export const zGitAccountView = z.object({
   // False for a connection made from one project's own form: listed so it can be seen and closed, never offered to other projects.
   orgWide: z.boolean(),
   projectCount: z.number().int().nonnegative(),
+  // Null for a GitHub App installation, which has no webhook address of its own.
+  hookStanding: zGithubHookStanding.nullable(),
+  // The project a project-only connection belongs to; null for an org account, or for a project the caller cannot open.
+  projectName: z.string().nullable(),
   connectedAt: z.string(),
 });
 export type GitAccountView = z.infer<typeof zGitAccountView>;
@@ -676,6 +692,8 @@ export interface GitAccountSource {
   readonly repos: readonly GithubAvailableRepo[];
 }
 
+// No idempotency key: a token is sealed with fresh randomness, so a replay could never match, and connecting the same account again
+// lands on the same connection.
 export const zGitAccountConnectRpcInput = z
   .strictObject({
     provider: zGitProvider,
@@ -683,7 +701,6 @@ export const zGitAccountConnectRpcInput = z
     webhookSecret: z.string().trim().min(8).max(500),
     workspace: z.string().trim().regex(/^[A-Za-z0-9_.-]{1,100}$/).optional(),
     displayName: z.string().trim().min(1).max(200).optional(),
-    idempotencyKey: zId,
   })
   .refine((v) => (v.provider === 'bitbucket') === (v.workspace !== undefined), {
     path: ['workspace'],
@@ -696,6 +713,7 @@ export const zGitAccountConnectRpcResult = z.object({
   // Shown once. Null when the account was already connected and its webhook address keeps working.
   webhookUrl: z.string().nullable(),
   repoCount: z.number().int().nonnegative(),
+  reconnected: z.boolean(),
 });
 export type GitAccountConnectRpcResult = z.infer<typeof zGitAccountConnectRpcResult>;
 
@@ -708,7 +726,6 @@ export const zGitAccountConnectAppRpcInput = z.strictObject({
   state: z.string().trim().min(16).max(200),
   code: z.string().trim().min(1).max(512),
   installationId: z.string().regex(/^[1-9][0-9]{0,19}$/).optional(),
-  idempotencyKey: zId,
 });
 export const zGitAccountConnectAppRpcResult = z.object({
   connectionId: zId,

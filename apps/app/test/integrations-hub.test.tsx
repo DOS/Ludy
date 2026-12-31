@@ -108,8 +108,8 @@ function renderHub(opts: {
     appConfigured: false,
     appSlug: null,
     accounts: [
-      { id: 'g-1', provider: 'github_app', gitProvider: 'github', displayName: 'acme', status: 'active', orgWide: true, projectCount: 2, connectedAt: '2026-12-01T00:00:00Z' },
-      { id: 'g-2', provider: 'gitlab_pat', gitProvider: 'gitlab', displayName: '@linh', status: 'expired', orgWide: true, projectCount: 0, connectedAt: '2026-12-01T00:00:00Z' },
+      { id: 'g-1', provider: 'github_app', gitProvider: 'github', displayName: 'acme', status: 'active', orgWide: true, projectCount: 2, hookStanding: null, projectName: null, connectedAt: '2026-12-01T00:00:00Z' },
+      { id: 'g-2', provider: 'gitlab_pat', gitProvider: 'gitlab', displayName: '@linh', status: 'expired', orgWide: true, projectCount: 0, hookStanding: 'active', projectName: null, connectedAt: '2026-12-01T00:00:00Z' },
     ],
   });
   if (opts.externalAgentEnabled) {

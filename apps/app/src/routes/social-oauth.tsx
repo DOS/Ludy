@@ -133,7 +133,6 @@ export function OAuthCallbackPage() {
           state: c.state,
           code: c.code,
           ...(c.github.installationId ? { installationId: c.github.installationId } : {}),
-          idempotencyKey: crypto.randomUUID(),
         });
         return { kind: 'github', displayName: res.displayName, projectId: null };
       }

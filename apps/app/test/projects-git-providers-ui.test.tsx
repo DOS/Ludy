@@ -121,6 +121,7 @@ vi.mock('@ludy/ui/components/dialog', async () => {
     DialogFooter: wrap('div'),
     DialogHeader: wrap('div'),
     DialogTitle: wrap('h2'),
+    DialogTrigger: wrap('button'),
   };
 });
 
@@ -357,13 +358,15 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
       status: 'active',
       orgWide: true,
       projectCount: 1,
+      hookStanding: 'stopped' as const,
+      projectName: null,
       connectedAt: '2027-02-01T00:00:00Z',
     };
     testState.accountsData = {
       brokerConfigured: true,
       appConfigured: false,
       appSlug: null,
-      accounts: [account, { ...account, id: '00000000-0000-4000-8000-0000000000a2', displayName: 'Private to one project', orgWide: false }],
+      accounts: [account, { ...account, id: '00000000-0000-4000-8000-0000000000a2', displayName: 'Private to one project', orgWide: false, projectName: 'Website' }],
     };
     testState.accountRepos = [
       { provider: 'gitlab', githubRepoId: '9001', externalRepoId: '9001', repoFullName: 'acme/platform/api', defaultBranch: 'main', privateRepo: true },
@@ -383,6 +386,9 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
       </QueryClientProvider>,
     );
     expect(hub.split('data-testid="git-account-row"')).toHaveLength(3);
+    expect(hub).toContain('Kết nối riêng của dự án Website');
+    expect(hub).toContain('Webhook tạm khóa');
+    expect(hub).toContain('hãy nhập đúng secret đã đặt ở các kho');
     expect(hub).toContain('data-testid="git-account-token-input"');
     expect(hub).not.toContain('data-testid="git-account-connect-app"');
     expect(hub).not.toContain('data-testid="git-account-workspace-input"');
@@ -401,7 +407,7 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
         gitProvider: 'gitlab',
         connectionDisplayName: 'Acme GitLab',
         connectionStatus: 'active',
-        externalAccountId: '42',
+        externalAccountId: `42:${PROJECT_ID}`,
         githubEnabled: true,
         taskKeyPrefix: 'CORE',
         nextTaskNumber: 19,
@@ -462,6 +468,15 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
     expect(htmlGitlabBound).toContain('acme/platform/mobile-app');
     expect(htmlGitlabBound).toContain('acme/platform/mobile-app!12');
 
+    // On a shared org account the webhook is rotated in Integrations, where every project that uses it is counted (#14106).
+    const own = testState.bindingData.binding;
+    if (!own) throw new Error('Expected a binding');
+    testState.bindingData = { ...testState.bindingData, binding: { ...own, externalAccountId: '42' } };
+    const htmlShared = renderSettings('vi');
+    expect(htmlShared).not.toContain('data-testid="rotate-pat-hook-button"');
+    expect(htmlShared).toContain('data-testid="git-load-account-repos-btn"');
+    expect(htmlShared).toContain('href="/acme/settings/integrations"');
+
     // Error state renders cleanly.
     testState.bindingError = new Error('Network unreachable');
     const htmlErr = renderSettings('en');
@@ -487,7 +502,7 @@ describe('Wave 15B Slice 2: Unified Git Providers UI, Badges & Vy Support (#7032
         gitProvider: 'gitlab',
         connectionDisplayName: 'Acme GitLab',
         connectionStatus: 'active',
-        externalAccountId: '42',
+        externalAccountId: `42:${PROJECT_ID}`,
         githubEnabled: true,
         taskKeyPrefix: 'CORE',
         nextTaskNumber: 19,

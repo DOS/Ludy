@@ -25,6 +25,7 @@ import {
   isValidGithubDetailsUrl,
   zGithubApplyInboundEventInput,
   type GithubBindingGetResult,
+  type GithubBindingSaveResult,
   type GithubTaskLinksQueryResult,
 } from '@ludy/kernel-contract';
 import { CredentialVault, Runtime, parseVaultKey, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
@@ -1096,19 +1097,19 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
       accessToken: 'test-gitlab-token-0123456789',
       webhookSecret: GITLAB_SECRET,
     };
-    const denied = await rpc(app, 'projects/github/accountConnect', memberA, { ...connect, idempotencyKey: randomUUID() }, orgASlug);
+    const denied = await rpc(app, 'projects/github/accountConnect', memberA, connect, orgASlug);
     expect(denied.status).toBe(403);
     expect((await rpc(app, 'projects/github/accounts', memberA, {}, orgASlug)).status).toBe(403);
 
-    const connected = await rpc(app, 'projects/github/accountConnect', ownerA, { ...connect, idempotencyKey: randomUUID() }, orgASlug);
+    const connected = await rpc(app, 'projects/github/accountConnect', ownerA, connect, orgASlug);
     expect(connected.status).toBe(200);
     const { connectionId, webhookUrl, repoCount } = connected.body as { connectionId: string; webhookUrl: string | null; repoCount: number };
     expect(webhookUrl).toContain('/api/projects/gitlab/webhook/');
     expect(repoCount).toBe(1);
 
     // Connecting again keeps the same account and its working webhook address.
-    const again = await rpc(app, 'projects/github/accountConnect', ownerA, { ...connect, idempotencyKey: randomUUID() }, orgASlug);
-    expect(again.body).toMatchObject({ connectionId, webhookUrl: null });
+    const again = await rpc(app, 'projects/github/accountConnect', ownerA, connect, orgASlug);
+    expect(again.body).toMatchObject({ connectionId, webhookUrl: null, reconnected: true });
 
     const repos = await rpc(app, 'projects/github/accountRepos', ownerA, { connectionId }, orgASlug);
     expect(repos.status).toBe(200);
@@ -1129,18 +1130,17 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
         app,
         'projects/github/bindingSave',
         ownerA,
-        { projectId, channelConnectionId: connectionId, githubEnabled: true, idempotencyKey: randomUUID() },
+        {
+          projectId,
+          channelConnectionId: connectionId,
+          githubEnabled: true,
+          repo: { externalRepoId: '9001', repoFullName: 'acme/platform/api', defaultBranch: 'main' },
+          idempotencyKey: randomUUID(),
+        },
         orgASlug,
       );
       expect(saved.status).toBe(200);
-      const bound = await rpc(
-        app,
-        'projects/github/repoBind',
-        ownerA,
-        { projectId, externalRepoId: '9001', repoFullName: 'acme/platform/api', defaultBranch: 'main', idempotencyKey: randomUUID() },
-        orgASlug,
-      );
-      expect(bound.status).toBe(200);
+      expect((saved.body as unknown as GithubBindingSaveResult).binding.repos).toMatchObject([{ provider: 'gitlab', externalRepoId: '9001' }]);
     }
 
     const sharedAccount = async () => {
@@ -1149,12 +1149,28 @@ suite('Projects GitLab & Bitbucket integration on PostgreSQL (#7031)', () => {
       expect(JSON.stringify(res.body)).not.toContain(connect.accessToken);
       return (res.body as { accounts: Array<{ id: string }> }).accounts.find((a) => a.id === connectionId);
     };
-    expect(await sharedAccount()).toMatchObject({ orgWide: true, status: 'active', projectCount: 2, gitProvider: 'gitlab' });
+    expect(await sharedAccount()).toMatchObject({ orgWide: true, status: 'active', projectCount: 2, gitProvider: 'gitlab', hookStanding: 'active' });
+    // A project cannot rotate the webhook address the other one depends on.
+    const projectRotate = await rpc(app, 'projects/github/rotatePatHook', ownerA, { projectId: first }, orgASlug);
+    expect(projectRotate.status).toBe(409);
+    expect(projectRotate.body?.code).toBe('GITHUB_ACCOUNT_SHARED');
 
     // One project moving to its own token never closes the account the other project still uses.
     const own = await rpc(app, 'projects/github/connectGitlab', ownerA, { ...connect, provider: undefined, projectId: first, idempotencyKey: randomUUID() }, orgASlug);
     expect(own.status).toBe(200);
     expect(await sharedAccount()).toMatchObject({ status: 'active', projectCount: 1 });
+
+    // The first project's own connection cannot be used by the second one, and the refusal changes nothing.
+    const ownId = (own.body as { binding: { channelConnectionId: string } }).binding.channelConnectionId;
+    const borrowed = await rpc(
+      app,
+      'projects/github/bindingSave',
+      ownerA,
+      { projectId: second, channelConnectionId: ownId, githubEnabled: true, idempotencyKey: randomUUID() },
+      orgASlug,
+    );
+    expect(borrowed.status).toBe(404);
+    expect(await sharedAccount()).toMatchObject({ projectCount: 1 });
 
     const rotated = await rpc(app, 'projects/github/accountRotateHook', ownerA, { connectionId }, orgASlug);
     expect(rotated.status).toBe(200);

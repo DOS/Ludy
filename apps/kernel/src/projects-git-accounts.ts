@@ -120,13 +120,13 @@ export async function connectGitAccount(
       expiresAt: null,
       credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
     } satisfies ChannelConnectInput,
-    { ...scope, idempotencyKey: `git-account-connect:${input.idempotencyKey}` },
+    scope,
   );
   try {
     // Reconnecting (a new token, or a fresh repository list) keeps a working webhook address: every repository already points at it.
     const hook = await deps.runtime.query<GithubHookStatusResult>('projects.github.hook_status', { connectionId: conn.connectionId }, scope);
     const webhookUrl = hook.standing === 'active' ? null : await setHook(deps, scope, conn.connectionId, account.provider);
-    return { connectionId: conn.connectionId, webhookUrl, repoCount: account.scopes.length };
+    return { connectionId: conn.connectionId, webhookUrl, repoCount: account.scopes.length, reconnected: conn.reconnected };
   } catch (error) {
     if (!conn.reconnected) {
       await deps.runtime.execute('kernel.channel.disconnect', { connectionId: conn.connectionId }, scope).catch(() => {});

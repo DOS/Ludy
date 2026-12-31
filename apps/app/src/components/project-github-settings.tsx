@@ -356,33 +356,21 @@ export function ProjectGithubSettingsDialog({
     }),
   );
 
-  const handleUseAccount = async (account: GitAccountView, repo: GithubAvailableRepo) => {
+  const handleUseAccount = (account: GitAccountView, repo: GithubAvailableRepo) => {
     const normalizedPrefix = normalizeTaskKeyPrefixDraft(taskKeyPrefix);
     if (normalizedPrefix && !GITHUB_TASK_PREFIX_PATTERN.test(normalizedPrefix)) {
       setPrefixError(t('taskPrefixInvalid'));
       return;
     }
     setPrefixError(null);
-    try {
-      await saveBinding.mutateAsync({
-        projectId: project.id,
-        channelConnectionId: account.id,
-        githubEnabled: true,
-        ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
-        idempotencyKey: crypto.randomUUID(),
-      });
-      await bindRepo.mutateAsync({
-        projectId: project.id,
-        ...(account.gitProvider === 'github' ? { githubRepoId: repo.githubRepoId } : {}),
-        externalRepoId: repoExternalKey(repo),
-        repoFullName: repo.repoFullName,
-        defaultBranch: repo.defaultBranch,
-        webhookConfigured: true,
-        idempotencyKey: crypto.randomUUID(),
-      });
-    } catch {
-      // Shown from the mutation's own error; a repository that failed to bind can be picked again below.
-    }
+    saveBinding.mutate({
+      projectId: project.id,
+      channelConnectionId: account.id,
+      githubEnabled: true,
+      ...(normalizedPrefix ? { taskKeyPrefix: normalizedPrefix, backfillTaskNumbers } : {}),
+      repo: { externalRepoId: repoExternalKey(repo), repoFullName: repo.repoFullName, defaultBranch: repo.defaultBranch },
+      idempotencyKey: crypto.randomUUID(),
+    });
   };
 
   const handleStartAppOAuth = (e: FormEvent) => {
@@ -677,10 +665,10 @@ export function ProjectGithubSettingsDialog({
                 loading={accountsQuery.isPending}
                 loadError={accountsQuery.error}
                 integrationsHref={integrationsHref}
-                prefixSection={!binding && ownFormOpen ? null : taskKeyPrefixSection}
-                pending={saveBinding.isPending || bindRepo.isPending}
+                prefixSection={binding || ownFormOpen ? null : taskKeyPrefixSection}
+                pending={saveBinding.isPending}
                 error={saveBinding.error}
-                onConnect={(account, repo) => void handleUseAccount(account, repo)}
+                onConnect={handleUseAccount}
               />
             )}
 

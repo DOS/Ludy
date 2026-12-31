@@ -190,6 +190,7 @@ import {
   saveChannelOAuthAttemptMeta,
 } from './auth-oauth-attempt.ts';
 import {
+  isOrgGitAccount,
   isProjectOwnedGitAccount,
   parseGitItemUrl,
   type GitAccountsListResult,
@@ -21456,6 +21457,10 @@ export function createRpcHandler(
             ) {
               throw new DomainError('GITHUB_PAT_ONLY', 409, 'Chỉ kết nối bằng token cá nhân mới dùng đường dẫn webhook riêng');
             }
+            // The webhook address of an org account serves every project that uses it (#14106): only Integrations rotates it.
+            if (isOrgGitAccount(current.binding.externalAccountId)) {
+              throw new DomainError('GITHUB_ACCOUNT_SHARED', 409, 'Tài khoản Git này dùng chung cho cả tổ chức. Hãy cấp lại URL webhook trong Trung tâm tích hợp');
+            }
             if (input.webhookSecret !== undefined) {
               throw new DomainError('GITHUB_PAT_ROTATE_SECRET_RECONNECT', 422, 'Để thay đổi webhook secret, hãy kết nối lại ở biểu mẫu trên');
             }
@@ -21659,7 +21664,7 @@ export function createRpcHandler(
                 expiresAt: null,
                 credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
               } satisfies ChannelConnectInput,
-              { actor, orgId, idempotencyKey: `git-account-connect:${input.idempotencyKey}` },
+              { actor, orgId },
             );
             return { connectionId: conn.connectionId, displayName: summary.accountLogin };
           }),

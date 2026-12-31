@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   decodeGitRepoScopes,
+  gitAccountProjectId,
   encodeGitRepoScopes,
   isOrgGitAccount,
   isProjectOwnedGitAccount,
@@ -34,10 +35,12 @@ describe('organization Git accounts (#14106)', () => {
     expect(isOrgGitAccount(null)).toBe(false);
     expect(isProjectOwnedGitAccount(`701:${PROJECT_ID}`, PROJECT_ID)).toBe(true);
     expect(isProjectOwnedGitAccount('701', PROJECT_ID)).toBe(false);
+    expect(gitAccountProjectId(`701:${PROJECT_ID}`)).toBe(PROJECT_ID);
+    expect(gitAccountProjectId('701')).toBeNull();
   });
 
   it('asks for a workspace for Bitbucket only', () => {
-    const base = { accessToken: 'token-0123456789', webhookSecret: 'secret-0123', idempotencyKey: PROJECT_ID };
+    const base = { accessToken: 'token-0123456789', webhookSecret: 'secret-0123' };
     expect(zGitAccountConnectRpcInput.safeParse({ ...base, provider: 'gitlab' }).success).toBe(true);
     expect(zGitAccountConnectRpcInput.safeParse({ ...base, provider: 'bitbucket' }).success).toBe(false);
     expect(zGitAccountConnectRpcInput.safeParse({ ...base, provider: 'bitbucket', workspace: 'acme-team' }).success).toBe(true);
