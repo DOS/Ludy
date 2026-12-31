@@ -5,7 +5,7 @@
 // and lists active/revoked links with 1-click revoke.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import { vietnamToday, type NoteShareLinkCreated, type NoteShareLinkItem } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -26,7 +26,29 @@ import { useFormat } from '../i18n/provider.tsx';
 import { clientForOrg, errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { buildPublicNoteShareUrl, parseNoteShareAllowedEmailsInput } from '../lib/note-share.ts';
 import { toast } from '../lib/toast.ts';
+import { canNativeShare, shareOrCopy } from '../lib/web-share.ts';
 import { ErrorText } from './ui.tsx';
+
+function ShareIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-4 shrink-0"
+    >
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.59 13.51 6.83 3.98" />
+      <path d="m15.41 6.51-6.82 3.98" />
+    </svg>
+  );
+}
 
 export type NoteShareExpiryPreset = 'none' | '7' | '30' | '90';
 
@@ -59,6 +81,7 @@ export function NoteShareDialog({
 }: NoteShareDialogProps) {
   const t = useTranslations('notes');
   const tCommon = useTranslations('common');
+  const isEn = useLocale() === 'en';
   const f = useFormat();
   const formatDay = (iso: string) => f.date(vietnamToday(new Date(iso)));
   const isShared = noteVisibility === 'org';
@@ -150,6 +173,20 @@ export function NoteShareDialog({
     }
   };
 
+  const sharePayload = createdUrl ? { title: t('publicShare.title'), url: createdUrl } : undefined;
+  const showNativeShare = sharePayload !== undefined && canNativeShare(sharePayload);
+
+  const handleNativeShare = async () => {
+    if (!sharePayload) return;
+    const result = await shareOrCopy(sharePayload);
+    if (result.outcome === 'copied') {
+      setCopied(true);
+      toast(t('publicShare.copiedToast'));
+    } else if (result.outcome === 'failed' || result.outcome === 'invalid') {
+      toast(t('publicShare.copyFailed'), 'error');
+    }
+  };
+
   return (
     <Dialog
       open={open}
@@ -206,6 +243,20 @@ export function NoteShareDialog({
                   >
                     {copied ? t('publicShare.copied') : t('publicShare.copy')}
                   </Button>
+                  {showNativeShare && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleNativeShare()}
+                      aria-label={isEn ? 'Share note link' : 'Chia sẻ liên kết ghi chú'}
+                      className="min-h-11 shrink-0 md:min-h-9"
+                      data-testid="note-share-native-share-btn"
+                    >
+                      <ShareIcon />
+                      {isEn ? 'Share' : 'Chia sẻ'}
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
