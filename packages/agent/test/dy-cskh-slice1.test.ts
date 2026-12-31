@@ -380,6 +380,11 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: 'support' as const,
       },
       {
+        message: 'Kiểm tra đơn đặt hàng 12345 giúp mình',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
         message: 'Mình đặt hàng hôm qua rồi, khi nào giao hàng?',
         intent: 'support' as const,
         tag: 'shipping-question' as const,
@@ -568,6 +573,30 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(enquireThenCompleted.intent).toBe('support');
     expect(enquireThenCompleted.tier).not.toBe('hot');
 
+    const enquireThenBoughtRoi = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình muốn mua 2 cái', 'Mình mua rồi, khi nào giao hàng?'],
+    });
+    expect(enquireThenBoughtRoi.intent).toBe('support');
+    expect(enquireThenBoughtRoi.tier).not.toBe('hot');
+
+    const enquireThenJustBoughtVi = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình muốn mua 2 cái', 'Mình vừa mua, khi nào giao hàng?'],
+    });
+    expect(enquireThenJustBoughtVi.intent).toBe('support');
+    expect(enquireThenJustBoughtVi.tier).not.toBe('hot');
+
+    const enquireThenJustBoughtEn = computeDeterministicLeadTriage({
+      ...base,
+      language: 'en',
+      inboundMessages: ['I want to buy 2 units', 'I just bought it, when does it ship?'],
+    });
+    expect(enquireThenJustBoughtEn.intent).toBe('other');
+    expect(enquireThenJustBoughtEn.tier).not.toBe('hot');
+
     const pastThenWarrantyReg = computeDeterministicLeadTriage({
       ...base,
       language: 'vi',
@@ -637,6 +666,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       },
       {
         message: 'Where is order 12345?',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Has order 12345 shipped?',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'What is the status of order 12345?',
         intent: 'other' as const,
         tag: null,
       },
@@ -964,6 +1003,9 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Cho mình mua thêm 2 cái, lần trước mình đã đặt 5 cái rồi', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Cho mình mua 2 cái và xuất hóa đơn công ty nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Đặt hàng 5 bộ xuất hóa đơn công ty giúp mình', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mua 5 cái nhé, lần trước mình mua dùng thích lắm', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Tư vấn giúp mình mẫu mới, mình đã mua tháng trước', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình mua cái này nhớ xuất hóa đơn nhé', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá, có VAT không?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá 50 ghế, đã gồm VAT chưa?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Em mới mua nhà cần tư vấn nội thất', intent: 'sales_lead' as const },
