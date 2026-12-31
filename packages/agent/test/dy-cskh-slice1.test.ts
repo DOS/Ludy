@@ -475,6 +475,11 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: 'shipping-question' as const,
       },
       {
+        message: 'Tư vấn giúp em cách vệ sinh máy, em mua tháng trước',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
         message: 'Mình đã đặt thêm 2 cái, khi nào giao hàng?',
         intent: 'support' as const,
         tag: 'shipping-question' as const,
@@ -820,6 +825,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: 'payment-invoice' as const,
       },
       {
+        message: 'Check the order, I already bought it last month',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'About the order, I already bought it last month',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
         message: 'I just ordered yesterday. When will the order ship?',
         intent: 'other' as const,
         tag: null,
@@ -1073,6 +1088,23 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     });
     expect(leadFormPasswordManager.intent).toBe('sales_lead');
     expect(leadFormPasswordManager.tier).toBe('hot');
+
+    for (const msg of [
+      'We need an invoice printer',
+      'We need a receipt printer for our shop',
+      'We need invoice software',
+    ]) {
+      const res = computeDeterministicLeadTriage({
+        language: 'en',
+        channelProvider: 'landing_page',
+        conversationKind: 'lead',
+        hasLinkedParty: false,
+        hasMatchedHelpArticle: false,
+        inboundMessages: [msg],
+      });
+      expect(res.intent, msg).toBe('sales_lead');
+      expect(res.tier, msg).toBe('hot');
+    }
 
     const leadFormInvoiceTime = computeDeterministicLeadTriage({
       language: 'vi',

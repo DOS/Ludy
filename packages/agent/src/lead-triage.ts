@@ -223,12 +223,16 @@ const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat hoa don\b/i;
 const VAT_CAPABILITY_QUESTION_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:có|co)\s+(?:xuất|xuat)\s+vat(?=$|[^\p{L}])/iu;
 
+const EN_INVOICE_PRODUCT_AFTER_RE =
+  /^\s+(?:printer|printers|scanner|scanners|software|app|apps|system|systems|platform|tool|tools|module|solution|solutions|template|templates|generator|maker|reader|management)\b/i;
+
 function isInvoiceProductLead(nc: string, fc: string): boolean {
   const reqMatch = INVOICE_REQUEST_FOLDED_RE.exec(fc);
   if (!reqMatch) return false;
   return (
     INVOICE_PRODUCT_BEFORE_FOLDED_RE.test(fc.slice(0, reqMatch.index)) ||
-    INVOICE_MACHINE_BEFORE_NFC_RE.test(nc.slice(0, reqMatch.index))
+    INVOICE_MACHINE_BEFORE_NFC_RE.test(nc.slice(0, reqMatch.index)) ||
+    EN_INVOICE_PRODUCT_AFTER_RE.test(fc.slice(reqMatch.index + reqMatch[0].length))
   );
 }
 // General support, logistics, warranty, payment, and invoice words coexist with a sales match when there is no past-purchase signal.
@@ -259,14 +263,41 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   const hasVatToken = VAT_TOKEN_RE.test(normalized);
   let hasPriceWithVat = false;
   const hasSales = SALES_LEAD_ACCENTED_RE.test(normalized) || SALES_LEAD_FOLDED_RE.test(folded);
+
+  // First pass: identify all past-purchase clauses so earlier clauses in the same message/thread
+  // (e.g. "Check the order, I already bought it last month" or "Tư vấn giúp em cách vệ sinh máy, em mua tháng trước")
+  // know a past purchase exists without order-of-clause bias.
   let hasPastPurchase = false;
+  let lastPastPurchaseIdx = -1;
+  const isPastClause: boolean[] = [];
+  const clausesPerMessage: string[][] = [];
+  let clauseIdx = 0;
+  for (let i = 0; i < normalizedMessages.length; i += 1) {
+    const clauses = normalizedMessages[i]!
+      .split(CLAUSE_SPLIT_RE)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    clausesPerMessage.push(clauses);
+    for (const nc of clauses) {
+      const fc = foldVietnamese(nc);
+      const cPast = PAST_PURCHASE_ACCENTED_RE.test(nc) || PAST_PURCHASE_FOLDED_RE.test(fc);
+      isPastClause.push(cPast);
+      if (cPast) {
+        hasPastPurchase = true;
+        lastPastPurchaseIdx = clauseIdx;
+      }
+      clauseIdx += 1;
+    }
+  }
+
   let hasActiveSales = false;
   let hasRepeatIntent = false;
-  let lastPastPurchaseIdx = -1;
   let hasNewOrderAfterPastPurchase = false;
   let hasQualifyingSalesBeforePast = false;
   let hasSalesLeadMessage = false;
-  let clauseIdx = 0;
+  let hasInvoiceRequest = false;
+  let hasLeadUsageSupport = false;
+  clauseIdx = 0;
   for (let i = 0; i < normalizedMessages.length; i += 1) {
     const nm = normalizedMessages[i]!;
     const fm = foldedMessages[i]!;
@@ -276,14 +307,15 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
       !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(nm) &&
       !QTY_NEED_RE.test(nm);
+    if (msgIsInvoiceReq) hasInvoiceRequest = true;
+    if (USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fm) && !INVOICE_PRODUCT_FOLDED_RE.test(fm)) {
+      hasLeadUsageSupport = true;
+    }
     const msgMentionsInvoice = /\bhoa don\b/i.test(fm) || msgIsInvoiceReq;
     if (!msgMentionsInvoice && PRICE_WORD_RE.test(nm) && VAT_TOKEN_RE.test(nm)) {
       hasPriceWithVat = true;
     }
-    const clauses = nm
-      .split(CLAUSE_SPLIT_RE)
-      .map((c) => c.trim())
-      .filter(Boolean);
+    const clauses = clausesPerMessage[i]!;
     let msgHasActive = false;
     for (const nc of clauses) {
       const fc = foldVietnamese(nc);
@@ -298,7 +330,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       ) {
         hasPriceWithVat = true;
       }
-      const cPast = PAST_PURCHASE_ACCENTED_RE.test(nc) || PAST_PURCHASE_FOLDED_RE.test(fc);
+      const cPast = isPastClause[clauseIdx]!;
       const cCompleted =
         !HISTORICAL_TIME_REF_FOLDED_RE.test(fc) &&
         (ORDER_COMPLETED_ACCENTED_RE.test(nc) || EN_ORDER_COMPLETED_FOLDED_RE.test(fc));
@@ -313,7 +345,7 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       const cPastTimeGovernsRepeat =
         cPast &&
         (cPastTimeBeforeVerb || cCompleted) &&
-        !/(?:^|[^\p{L}])(?:muốn|muon|cần|can|cho\s+(?:mình|minh|em|tôi|toi)|giờ|gio|bây\s+giờ|bay\s+gio|nay|hôm\s+nay|hom\s+nay|lần\s+này|lan\s+nay)(?=$|[^\p{L}])/iu.test(
+        !/(?:^|[^\p{L}])(?:muốn|muon|cần|can|cho\s+(?:mình|minh|em|tôi|toi)|giờ|gio|bây\s+giờ|bay\s+gio|nay|hôm\s+nay|hom\s+nay|lần\s+này|lan\s+nay|want(?:s)?\s+to|would\s+like\s+to|i'd\s+like\s+to|id\s+like\s+to|need(?:s)?\s+to|looking\s+to|ready\s+to|now|today|this\s+time)(?=$|[^\p{L}])/iu.test(
           nc,
         );
       const cActive = cRawActive && !cPastTimeGovernsRepeat;
@@ -323,10 +355,9 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       const cUsage =
         USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fc) && !INVOICE_PRODUCT_FOLDED_RE.test(fc);
       const cAfterSalesStatus = AFTER_SALES_STATUS_FOLDED_RE.test(fc);
-      const cExistingOrderNoun =
-        lastPastPurchaseIdx >= 0 && /\b(?:the|this|that) order\b/i.test(fc);
+      const cExistingOrderNoun = hasPastPurchase && /\b(?:the|this|that) order\b/i.test(fc);
       const cPostPurchaseHowTo =
-        lastPastPurchaseIdx >= 0 &&
+        hasPastPurchase &&
         /\btu van(?: giup \w+| \w+)? cach(?! (?:mua|dat hang)\b)/i.test(fc);
       const cInvoiceReq =
         (INVOICE_REQUEST_FOLDED_RE.test(fc) || VAT_REQUEST_ACCENTED_RE.test(nc)) &&
@@ -338,8 +369,6 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       const cPresentItem = PRESENT_ITEM_ORDER_RE.test(nc);
       const cThirdPartyPast = THIRD_PARTY_PAST_FOLDED_RE.test(fc);
       if (cPast) {
-        hasPastPurchase = true;
-        lastPastPurchaseIdx = clauseIdx;
         if (cActive || cAfterPastConsult) {
           msgHasActive = true;
           hasActiveSales = true;
@@ -377,8 +406,11 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
             !cExistingOrderNoun &&
             !cPostPurchaseHowTo);
         if (isQualifyingSalesClause) {
-          if (lastPastPurchaseIdx >= 0) hasNewOrderAfterPastPurchase = true;
-          else hasQualifyingSalesBeforePast = true;
+          if (hasPastPurchase && clauseIdx > lastPastPurchaseIdx) {
+            hasNewOrderAfterPastPurchase = true;
+          } else {
+            hasQualifyingSalesBeforePast = true;
+          }
         }
       }
       clauseIdx += 1;
@@ -388,17 +420,6 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
   const hasComplaint =
     COMPLAINT_ACCENTED_RE.test(normalized) || COMPLAINT_FOLDED_RE.test(folded);
   const hasUsageAccountSupport = USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(folded);
-  const hasLeadUsageSupport = foldedMessages.some(
-    (fm) => USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fm) && !INVOICE_PRODUCT_FOLDED_RE.test(fm),
-  );
-  const hasInvoiceRequest = foldedMessages.some(
-    (fm, i) =>
-      (INVOICE_REQUEST_FOLDED_RE.test(fm) || VAT_REQUEST_ACCENTED_RE.test(normalizedMessages[i]!)) &&
-      !isInvoiceProductLead(normalizedMessages[i]!, fm) &&
-      !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
-      !VAT_CAPABILITY_QUESTION_ACCENTED_RE.test(normalizedMessages[i]!) &&
-      !QTY_NEED_RE.test(normalizedMessages[i]!),
-  );
   const hasLeadBlockingSupport = hasLeadUsageSupport || hasInvoiceRequest;
   const hasSupport =
     hasUsageAccountSupport || GENERAL_SUPPORT_FOLDED_RE.test(folded) || hasVatToken;
