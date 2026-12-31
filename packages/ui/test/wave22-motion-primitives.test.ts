@@ -27,13 +27,13 @@ describe('Wave 22 CSS motion tokens, View Transitions, and dark mode elevation',
     expect(css).toContain('--sidebar: oklch(0.955 0.004 290);');
     expect(css).toContain('--sidebar-accent: oklch(0.915 0.006 290);');
 
-    // Dark surface elevation steps cleanly from outer L-frame sidebar (0.135) -> workspace background (0.175) -> card (0.205) -> popover (0.235) (#13449).
-    expect(css).toContain('--sidebar: oklch(0.135 0.007 285);');
-    expect(css).toContain('--background: oklch(0.175 0.009 285);');
-    expect(css).toContain('--card: oklch(0.205 0.01 285);');
-    expect(css).toContain('--popover: oklch(0.235 0.012 285);');
-    expect(css).toContain('--muted: oklch(0.228 0.011 285);');
-    expect(css).toContain('--accent: oklch(0.26 0.014 285);');
+    // Dark surface elevation steps cleanly along the neutral graphite ramp from outer L-frame sidebar (0.205) -> workspace background (0.238) -> card (0.268) -> popover (0.298) (#13449, #14099).
+    expect(css).toContain('--sidebar: oklch(0.205 0.002 260);');
+    expect(css).toContain('--background: oklch(0.238 0.003 260);');
+    expect(css).toContain('--card: oklch(0.268 0.003 260);');
+    expect(css).toContain('--popover: oklch(0.298 0.004 260);');
+    expect(css).toContain('--muted: oklch(0.278 0.003 260);');
+    expect(css).toContain('--accent: oklch(0.31 0.004 260);');
 
     // GPU motion tokens and inline springs (inline linear() curves live on component rules in @layer components).
     expect(css).toContain('interpolate-size: allow-keywords;');
