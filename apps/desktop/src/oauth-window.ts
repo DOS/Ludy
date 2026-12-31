@@ -7,6 +7,7 @@ import { isLoopbackHost } from './config.ts';
 export const OAUTH_PARTITION = 'persist:ludy-auth';
 export const OAUTH_CALLBACK_PATH = '/oauth-login/callback';
 const OAUTH_CONFIG_TIMEOUT_MS = 5000;
+const OAUTH_CONFIG_CACHE_TTL_MS = 5 * 60_000;
 const OAUTH_CONFIG_FAILURE_COOLDOWN_MS = 10_000;
 const OAUTH_CANDIDATE_RETRY_COOLDOWN_MS = 2000;
 const MAX_OAUTH_URL_LENGTH = 4096;
@@ -32,14 +33,24 @@ export interface PrefetchOauthOptions {
   now?: () => number;
   force?: boolean;
   bypassCooldown?: boolean;
+  refreshOnMismatch?: boolean;
 }
+
+export type OauthConfigFetchResult =
+  | { readonly status: 'ok'; readonly authorizeUrl: string }
+  | { readonly status: 'disabled' }
+  | { readonly status: 'error' };
 
 let cachedKey: string | null = null;
 let cachedAuthorizeUrl: string | null = null;
+let cachedAt = 0;
+let cachedDisabled = false;
+let inFlightGen = 0;
 let inFlightKey: string | null = null;
-let inFlightPromise: Promise<string | null> | null = null;
+let inFlightPromise: Promise<OauthConfigFetchResult> | null = null;
 let lastFailedKey: string | null = null;
 let lastFailedAt = 0;
+let prefetchSeq = 0;
 
 let activeOauthWindow: BrowserWindow | null = null;
 let activeOauthContents: WebContents | null = null;
@@ -96,21 +107,79 @@ function normalizeCacheKey(apiOrigin: string | null, allowedOrigin: string): { k
   };
 }
 
-function extractAuthorizeUrlFromConfigPayload(payload: unknown, allowedOrigin: string): string | null {
-  if (!isPlainRecord(payload)) return null;
-  if (payload['signIn'] !== 'oauth') return null;
+type ExtractedOauthConfig =
+  | { readonly status: 'ok'; readonly authorizeUrl: string }
+  | { readonly status: 'disabled' }
+  | { readonly status: 'error' };
+
+function extractOauthConfigFromPayload(payload: unknown, allowedOrigin: string): ExtractedOauthConfig {
+  if (!isPlainRecord(payload)) return { status: 'error' };
+  if (payload['signIn'] !== 'oauth') return { status: 'disabled' };
   const oauthSignIn = payload['oauthSignIn'];
-  if (!isPlainRecord(oauthSignIn)) return null;
+  if (!isPlainRecord(oauthSignIn)) return { status: 'error' };
   const rawAuthorizeUrl = oauthSignIn['authorizeUrl'];
   const authorizeParsed = parseSafeUrl(rawAuthorizeUrl);
-  if (!authorizeParsed || !isSafeOauthProtocol(authorizeParsed, allowedOrigin)) return null;
-  return `${authorizeParsed.origin}${authorizeParsed.pathname}`;
+  if (!authorizeParsed || !isSafeOauthProtocol(authorizeParsed, allowedOrigin)) return { status: 'error' };
+  return { status: 'ok', authorizeUrl: `${authorizeParsed.origin}${authorizeParsed.pathname}` };
 }
 
-export function getCachedOauthAuthorizeUrl(apiOrigin: string | null, allowedOrigin: string): string | null {
+function isCacheFresh(now: number): boolean {
+  return now >= cachedAt && now - cachedAt < OAUTH_CONFIG_CACHE_TTL_MS;
+}
+
+export function getCachedOauthAuthorizeUrl(apiOrigin: string | null, allowedOrigin: string, now = Date.now()): string | null {
   const normalized = normalizeCacheKey(apiOrigin, allowedOrigin);
   if (!normalized) return null;
-  return cachedKey === normalized.key ? cachedAuthorizeUrl : null;
+  if (cachedKey !== normalized.key || cachedDisabled || cachedAuthorizeUrl === null) return null;
+  return isCacheFresh(now) ? cachedAuthorizeUrl : null;
+}
+
+async function readBoundedResponseJson(response: Response): Promise<{ ok: true; payload: unknown } | { ok: false }> {
+  const contentLengthHeader = response.headers?.get('content-length');
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_CONFIG_RESPONSE_BYTES) {
+      return { ok: false };
+    }
+  }
+  const body = response.body;
+  if (body && typeof body.getReader === 'function') {
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_CONFIG_RESPONSE_BYTES) {
+            void reader.cancel().catch(() => undefined);
+            return { ok: false };
+          }
+          chunks.push(value);
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(merged);
+    return { ok: true, payload: JSON.parse(text) };
+  }
+  if (typeof response.text === 'function') {
+    const rawText = await response.text();
+    if (Buffer.byteLength(rawText, 'utf8') > MAX_CONFIG_RESPONSE_BYTES) {
+      return { ok: false };
+    }
+    return { ok: true, payload: JSON.parse(rawText) };
+  }
+  return { ok: true, payload: await response.json() };
 }
 
 export function isAllowedOauthNavigationUrl(rawUrl: unknown, allowedOrigin: string | null): boolean {
@@ -159,35 +228,52 @@ export function isCandidateOauthAuthorizeUrl(rawUrl: unknown, allowedOrigin: str
   return typeof challenge === 'string' && challenge.length > 0 && method === 'S256';
 }
 
-export function prefetchOauthAuthorizeUrl(
+export function fetchOauthAuthorizeConfig(
   apiOrigin: string,
   allowedOrigin: string,
   options?: PrefetchOauthOptions,
-): Promise<string | null> {
+): Promise<OauthConfigFetchResult> {
   const normalized = normalizeCacheKey(apiOrigin, allowedOrigin);
-  if (!normalized) return Promise.resolve(null);
+  if (!normalized) return Promise.resolve({ status: 'error' });
 
   const { key, apiOrigin: safeApiOrigin, allowedOrigin: safeAllowedOrigin } = normalized;
-  if (!options?.force && cachedKey === key && cachedAuthorizeUrl !== null) {
-    return Promise.resolve(cachedAuthorizeUrl);
+  const nowFn = options?.now ?? Date.now;
+  const now = nowFn();
+
+  const mismatchRefreshEligible =
+    options?.refreshOnMismatch === true && now >= cachedAt && now - cachedAt >= OAUTH_CONFIG_FAILURE_COOLDOWN_MS;
+  if (!options?.force && !mismatchRefreshEligible && cachedKey === key && isCacheFresh(now)) {
+    if (cachedDisabled) return Promise.resolve({ status: 'disabled' });
+    if (cachedAuthorizeUrl !== null) return Promise.resolve({ status: 'ok', authorizeUrl: cachedAuthorizeUrl });
   }
   if (inFlightPromise !== null && inFlightKey === key) {
     return inFlightPromise;
   }
 
-  const nowFn = options?.now ?? Date.now;
-  const now = nowFn();
   const cooldownMs = options?.bypassCooldown ? OAUTH_CANDIDATE_RETRY_COOLDOWN_MS : OAUTH_CONFIG_FAILURE_COOLDOWN_MS;
   if (!options?.force && lastFailedKey === key && now >= lastFailedAt && now - lastFailedAt < cooldownMs) {
-    return Promise.resolve(null);
+    return Promise.resolve({ status: 'error' });
   }
 
   const fetchFn = options?.fetch ?? globalThis.fetch;
   if (typeof fetchFn !== 'function') {
-    return Promise.resolve(null);
+    return Promise.resolve({ status: 'error' });
   }
 
-  const currentPromise: Promise<string | null> = (async () => {
+  // Assign a monotonic generation before invoking the async task so synchronous throws never hit a TDZ.
+  const myGen = ++prefetchSeq;
+  const recordFailure = (): OauthConfigFetchResult => {
+    if (inFlightGen === myGen) {
+      lastFailedKey = key;
+      lastFailedAt = nowFn();
+    }
+    return { status: 'error' };
+  };
+
+  inFlightGen = myGen;
+  inFlightKey = key;
+
+  const task: Promise<OauthConfigFetchResult> = (async (): Promise<OauthConfigFetchResult> => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       controller.abort();
@@ -206,78 +292,52 @@ export function prefetchOauthAuthorizeUrl(
         signal: controller.signal,
       });
       if (!response || !response.ok || response.redirected === true) {
-        if (inFlightPromise === currentPromise) {
-          lastFailedKey = key;
-          lastFailedAt = nowFn();
-        }
-        return null;
+        return recordFailure();
       }
       const contentType = response.headers?.get('content-type');
       if (contentType && !contentType.toLowerCase().includes('application/json')) {
-        if (inFlightPromise === currentPromise) {
-          lastFailedKey = key;
-          lastFailedAt = nowFn();
-        }
-        return null;
+        return recordFailure();
       }
-      const contentLengthHeader = response.headers?.get('content-length');
-      if (contentLengthHeader) {
-        const contentLength = Number(contentLengthHeader);
-        if (Number.isFinite(contentLength) && contentLength > MAX_CONFIG_RESPONSE_BYTES) {
-          if (inFlightPromise === currentPromise) {
-            lastFailedKey = key;
-            lastFailedAt = nowFn();
-          }
-          return null;
-        }
+      const bodyResult = await readBoundedResponseJson(response);
+      if (!bodyResult.ok) {
+        return recordFailure();
       }
-      let payload: unknown;
-      if (typeof response.text === 'function') {
-        const rawText = await response.text();
-        if (rawText.length > MAX_CONFIG_RESPONSE_BYTES) {
-          if (inFlightPromise === currentPromise) {
-            lastFailedKey = key;
-            lastFailedAt = nowFn();
-          }
-          return null;
-        }
-        payload = JSON.parse(rawText);
-      } else {
-        payload = await response.json();
+      const extracted = extractOauthConfigFromPayload(bodyResult.payload, safeAllowedOrigin);
+      if (extracted.status === 'error') {
+        return recordFailure();
       }
-      const authorizeUrl = extractAuthorizeUrlFromConfigPayload(payload, safeAllowedOrigin);
-      if (authorizeUrl === null) {
-        if (inFlightPromise === currentPromise) {
-          lastFailedKey = key;
-          lastFailedAt = nowFn();
-        }
-        return null;
-      }
-      if (inFlightPromise === currentPromise) {
+      if (inFlightGen === myGen) {
         cachedKey = key;
-        cachedAuthorizeUrl = authorizeUrl;
+        cachedAt = nowFn();
+        cachedDisabled = extracted.status === 'disabled';
+        cachedAuthorizeUrl = extracted.status === 'ok' ? extracted.authorizeUrl : null;
         lastFailedKey = null;
         lastFailedAt = 0;
       }
-      return authorizeUrl;
+      return extracted;
     } catch {
-      if (inFlightPromise === currentPromise) {
-        lastFailedKey = key;
-        lastFailedAt = nowFn();
-      }
-      return null;
+      return recordFailure();
     } finally {
       clearTimeout(timer);
-      if (inFlightPromise === currentPromise) {
+      if (inFlightGen === myGen) {
         inFlightPromise = null;
         inFlightKey = null;
       }
     }
   })();
 
-  inFlightKey = key;
-  inFlightPromise = currentPromise;
-  return currentPromise;
+  inFlightPromise = task;
+  return task;
+}
+
+export function prefetchOauthAuthorizeUrl(
+  apiOrigin: string,
+  allowedOrigin: string,
+  options?: PrefetchOauthOptions,
+): Promise<string | null> {
+  return fetchOauthAuthorizeConfig(apiOrigin, allowedOrigin, options).then((result) =>
+    result.status === 'ok' ? result.authorizeUrl : null,
+  );
 }
 
 export function isActiveOauthWindowContents(contents: WebContents): boolean {
@@ -288,6 +348,57 @@ export function isActiveOauthWindowContents(contents: WebContents): boolean {
     return false;
   }
   return contents === activeOauthContents;
+}
+
+function disposeOauthWindow(win: BrowserWindow): void {
+  try {
+    if (win.isDestroyed()) return;
+  } catch {
+    return;
+  }
+  try {
+    // Use destroy() for programmatic dismissal so a page's beforeunload handler cannot strand the window.
+    if (typeof (win as { destroy?: () => void }).destroy === 'function') {
+      win.destroy();
+    } else {
+      win.close();
+    }
+  } catch {
+    try {
+      if (!win.isDestroyed()) win.close();
+    } catch {
+      // Ignore close errors during teardown.
+    }
+  }
+}
+
+function isAbortLoadError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; errno?: unknown };
+  return record.code === 'ERR_ABORTED' || record.errno === -3;
+}
+
+function lockDownOauthSession(win: BrowserWindow): void {
+  const oauthSession = (win.webContents as {
+    session?: {
+      setPermissionCheckHandler?: (handler: () => boolean) => void;
+      setPermissionRequestHandler?: (handler: (_wc: unknown, _permission: unknown, callback: (allowed: boolean) => void) => void) => void;
+      setDevicePermissionHandler?: (handler: () => boolean) => void;
+    };
+  }).session;
+  if (!oauthSession) return;
+  // Electron approves permissions when a partition session has no handler; deny all requests by default.
+  if (typeof oauthSession.setPermissionCheckHandler === 'function') {
+    oauthSession.setPermissionCheckHandler(() => false);
+  }
+  if (typeof oauthSession.setPermissionRequestHandler === 'function') {
+    oauthSession.setPermissionRequestHandler((_wc, _permission, callback) => {
+      callback(false);
+    });
+  }
+  if (typeof oauthSession.setDevicePermissionHandler === 'function') {
+    oauthSession.setDevicePermissionHandler(() => false);
+  }
 }
 
 export function closeOauthWindow(): void {
@@ -301,11 +412,7 @@ export function closeOauthWindow(): void {
   activeOauthWindow = null;
   activeOauthContents = null;
   if (!win) return;
-  try {
-    if (!win.isDestroyed()) win.close();
-  } catch {
-    // Ignore close errors during teardown.
-  }
+  disposeOauthWindow(win);
 }
 
 export function openOauthWindow(options: OpenOauthWindowOptions): BrowserWindow {
@@ -352,16 +459,14 @@ export function openOauthWindow(options: OpenOauthWindowOptions): BrowserWindow 
     if (settled) return;
     settled = true;
     clearIfActive();
-    try {
-      if (!oauthWin.isDestroyed()) oauthWin.close();
-    } catch {
-      // Ignore close errors while dismissing the OAuth window.
-    }
+    disposeOauthWindow(oauthWin);
   };
 
   activeOauthWindow = oauthWin;
   activeOauthContents = oauthWin.webContents;
   closeActiveOauthWindow = closeSilently;
+
+  lockDownOauthSession(oauthWin);
 
   if (typeof oauthWin.webContents.getUserAgent === 'function' && typeof oauthWin.webContents.setUserAgent === 'function') {
     const currentUa = oauthWin.webContents.getUserAgent();
@@ -377,7 +482,11 @@ export function openOauthWindow(options: OpenOauthWindowOptions): BrowserWindow 
 
   oauthWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
-  const handleNavigation = (event: { preventDefault: () => void }, rawUrl: string): void => {
+  const handleNavigation = (
+    event: { preventDefault: () => void },
+    rawUrl: string,
+    isMainFrame?: boolean,
+  ): void => {
     const parsed = parseSafeUrl(rawUrl);
     if (!parsed || !isSafeOauthProtocol(parsed, parsedAllowed.origin)) {
       event.preventDefault();
@@ -385,20 +494,22 @@ export function openOauthWindow(options: OpenOauthWindowOptions): BrowserWindow 
     }
     if (parsed.origin === parsedAllowed.origin && parsed.pathname === OAUTH_CALLBACK_PATH) {
       event.preventDefault();
+      // Ignore subframe redirects/navigations targeting the callback path so an iframe cannot cancel login.
+      if (isMainFrame === false) return;
       if (settled) return;
       settled = true;
       clearIfActive();
-      try {
-        if (!oauthWin.isDestroyed()) oauthWin.close();
-      } catch {
-        // Ignore close errors after callback interception.
-      }
+      disposeOauthWindow(oauthWin);
       options.onCallback(parsed.href);
     }
   };
 
-  oauthWin.webContents.on('will-redirect', handleNavigation);
-  oauthWin.webContents.on('will-navigate', handleNavigation);
+  oauthWin.webContents.on('will-redirect', (event, rawUrl, _isInPlace, isMainFrame) => {
+    handleNavigation(event, rawUrl, isMainFrame);
+  });
+  oauthWin.webContents.on('will-navigate', (event, rawUrl) => {
+    handleNavigation(event, rawUrl, (event as { isMainFrame?: boolean }).isMainFrame);
+  });
 
   oauthWin.on('closed', () => {
     clearIfActive();
@@ -408,15 +519,13 @@ export function openOauthWindow(options: OpenOauthWindowOptions): BrowserWindow 
     }
   });
 
-  void oauthWin.loadURL(parsedAuthorize.href).catch(() => {
+  void oauthWin.loadURL(parsedAuthorize.href).catch((error: unknown) => {
+    // Electron rejects loadURL with ERR_ABORTED (-3) when a JS redirect or user navigation supersedes the first load.
+    if (isAbortLoadError(error)) return;
     if (settled) return;
     settled = true;
     clearIfActive();
-    try {
-      if (!oauthWin.isDestroyed()) oauthWin.close();
-    } catch {
-      // Ignore close errors after load failure.
-    }
+    disposeOauthWindow(oauthWin);
     options.onCancel();
   });
 
@@ -427,6 +536,9 @@ export function __resetOauthWindowStateForTest(): void {
   closeOauthWindow();
   cachedKey = null;
   cachedAuthorizeUrl = null;
+  cachedAt = 0;
+  cachedDisabled = false;
+  inFlightGen = 0;
   inFlightKey = null;
   inFlightPromise = null;
   lastFailedKey = null;

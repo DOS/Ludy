@@ -4,6 +4,7 @@ import { BrowserWindow, shell, type WebContents } from 'electron';
 import {
   __resetOauthWindowStateForTest,
   closeOauthWindow,
+  fetchOauthAuthorizeConfig,
   getCachedOauthAuthorizeUrl,
   isActiveOauthWindowContents,
   isAllowedOauthNavigationUrl,
@@ -44,8 +45,37 @@ const mockState = vi.hoisted(() => {
     const mockMainFrame: { url?: string } = { url: 'https://app.ludy.vn/' };
     const id = nextWebContentsId++;
 
+    let permissionCheckHandler: (() => boolean) | null = null;
+    let permissionRequestHandler: ((_wc: unknown, _permission: unknown, callback: (allowed: boolean) => void) => void) | null = null;
+    let devicePermissionHandler: (() => boolean) | null = null;
+    const mockSession = {
+      setPermissionCheckHandler: vi.fn((handler: () => boolean) => {
+        permissionCheckHandler = handler;
+      }),
+      setPermissionRequestHandler: vi.fn(
+        (handler: (_wc: unknown, _permission: unknown, callback: (allowed: boolean) => void) => void) => {
+          permissionRequestHandler = handler;
+        },
+      ),
+      setDevicePermissionHandler: vi.fn((handler: () => boolean) => {
+        devicePermissionHandler = handler;
+      }),
+      checkPermission: () => (permissionCheckHandler ? permissionCheckHandler() : true),
+      requestPermission: (permission: string) => {
+        let allowed = true;
+        if (permissionRequestHandler) {
+          permissionRequestHandler(mockWebContents, permission, (res) => {
+            allowed = res;
+          });
+        }
+        return allowed;
+      },
+      checkDevicePermission: () => (devicePermissionHandler ? devicePermissionHandler() : true),
+    };
+
     const mockWebContents = {
       id,
+      session: mockSession,
       on: vi.fn((event: string, handler: Listener) => {
         const list = webContentsListeners.get(event) ?? [];
         list.push(handler);
@@ -345,6 +375,80 @@ describe('Dedicated OAuth window (#14141)', () => {
       ).toBe(IDP_AUTHORIZE_URL);
       expect(fetchMock).toHaveBeenCalledTimes(2);
     });
+
+    it('handles synchronous fetch throws, enforces streaming UTF-8 byte cap, expires cache TTL, and throttles refreshOnMismatch', async () => {
+      // Synchronous throw must not trigger TDZ or unhandled rejection
+      const throwingFetch = (() => {
+        throw new Error('sync boom');
+      }) as () => Promise<Response>;
+      expect(await fetchOauthAuthorizeConfig(API_ORIGIN, APP_ORIGIN, { fetch: throwingFetch })).toEqual({
+        status: 'error',
+      });
+
+      // Streaming body exceeding 65,536 bytes is canceled and rejected without reading unbounded data
+      __resetOauthWindowStateForTest();
+      let canceled = false;
+      let reads = 0;
+      const bigStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          reads += 1;
+          controller.enqueue(new Uint8Array(40_000).fill(0x61));
+        },
+        cancel() {
+          canceled = true;
+        },
+      });
+      const streamRes = new Response(bigStream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+      expect(
+        await fetchOauthAuthorizeConfig(API_ORIGIN, APP_ORIGIN, {
+          fetch: vi.fn(() => Promise.resolve(streamRes)),
+        }),
+      ).toEqual({ status: 'error' });
+      expect(canceled).toBe(true);
+      expect(reads).toBe(2);
+
+      // Cache TTL expires after 5 minutes; refreshOnMismatch throttles within 10s and refreshes after 10s
+      __resetOauthWindowStateForTest();
+      let now = 100_000;
+      const rotatedUrl = 'https://auth-v2.ludy.vn/auth/v1/oauth/authorize';
+      const rotatingFetch = vi
+        .fn<() => Promise<Response>>()
+        .mockResolvedValueOnce(jsonResponse({ signIn: 'oauth', oauthSignIn: { authorizeUrl: IDP_AUTHORIZE_URL } }))
+        .mockResolvedValueOnce(jsonResponse({ signIn: 'oauth', oauthSignIn: { authorizeUrl: rotatedUrl } }));
+
+      expect(await prefetchOauthAuthorizeUrl(API_ORIGIN, APP_ORIGIN, { fetch: rotatingFetch, now: () => now })).toBe(
+        IDP_AUTHORIZE_URL,
+      );
+      expect(getCachedOauthAuthorizeUrl(API_ORIGIN, APP_ORIGIN, now)).toBe(IDP_AUTHORIZE_URL);
+
+      // Within 10s: refreshOnMismatch keeps cached URL
+      now += 5000;
+      expect(
+        await fetchOauthAuthorizeConfig(API_ORIGIN, APP_ORIGIN, {
+          fetch: rotatingFetch,
+          now: () => now,
+          refreshOnMismatch: true,
+        }),
+      ).toEqual({ status: 'ok', authorizeUrl: IDP_AUTHORIZE_URL });
+      expect(rotatingFetch).toHaveBeenCalledTimes(1);
+
+      // After 10s: refreshOnMismatch picks up rotated IdP
+      now += 6000;
+      expect(
+        await fetchOauthAuthorizeConfig(API_ORIGIN, APP_ORIGIN, {
+          fetch: rotatingFetch,
+          now: () => now,
+          refreshOnMismatch: true,
+        }),
+      ).toEqual({ status: 'ok', authorizeUrl: rotatedUrl });
+      expect(rotatingFetch).toHaveBeenCalledTimes(2);
+
+      // After 5m TTL: cache lookup returns null
+      expect(getCachedOauthAuthorizeUrl(API_ORIGIN, APP_ORIGIN, now + 5 * 60_000)).toBeNull();
+    });
   });
 
   describe('URL matchers', () => {
@@ -453,6 +557,15 @@ describe('Dedicated OAuth window (#14141)', () => {
       expect(updatedUa).not.toMatch(/Electron\//);
       expect(updatedUa).toContain('Safari/537.36');
 
+      // Isolated persist:ludy-auth session denies all permissions by default
+      expect(oauthWin.webContents.session.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
+      expect(oauthWin.webContents.session.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
+      expect(oauthWin.webContents.session.setDevicePermissionHandler).toHaveBeenCalledTimes(1);
+      expect(oauthWin.webContents.session.checkPermission()).toBe(false);
+      expect(oauthWin.webContents.session.requestPermission('media')).toBe(false);
+      expect(oauthWin.webContents.session.requestPermission('geolocation')).toBe(false);
+      expect(oauthWin.webContents.session.checkDevicePermission()).toBe(false);
+
       expect(isActiveOauthWindowContents(oauthWin.webContents as unknown as WebContents)).toBe(true);
       expect(oauthWin.loadURL).toHaveBeenCalledWith(authorizeUrl);
 
@@ -503,7 +616,7 @@ describe('Dedicated OAuth window (#14141)', () => {
       const prevent1 = vi.fn();
       win1.webContents.emit('will-redirect', { preventDefault: prevent1 }, CALLBACK_URL);
       expect(prevent1).toHaveBeenCalledTimes(1);
-      expect(win1.close).toHaveBeenCalledTimes(1);
+      expect(win1.destroy).toHaveBeenCalledTimes(1);
       expect(onCallback1).toHaveBeenCalledTimes(1);
       expect(onCallback1).toHaveBeenCalledWith(CALLBACK_URL);
       expect(onCancel1).not.toHaveBeenCalled();
@@ -523,9 +636,73 @@ describe('Dedicated OAuth window (#14141)', () => {
       const prevent2 = vi.fn();
       win2.webContents.emit('will-navigate', { preventDefault: prevent2 }, CALLBACK_URL);
       expect(prevent2).toHaveBeenCalledTimes(1);
-      expect(win2.close).toHaveBeenCalledTimes(1);
+      expect(win2.destroy).toHaveBeenCalledTimes(1);
       expect(onCallback2).toHaveBeenCalledWith(CALLBACK_URL);
       expect(onCancel2).not.toHaveBeenCalled();
+
+      // 3. subframe redirect to callback path is blocked without closing window or completing OAuth
+      const onCallback3 = vi.fn();
+      const onCancel3 = vi.fn();
+      const win3 = openOauthWindow({
+        parent,
+        authorizeUrl: makeAuthorizeRequestUrl(),
+        allowedOrigin: APP_ORIGIN,
+        onCallback: onCallback3,
+        onCancel: onCancel3,
+      }) as unknown as MockWindow;
+
+      const preventSubframe = vi.fn();
+      win3.webContents.emit('will-redirect', { preventDefault: preventSubframe }, CALLBACK_URL, false, false);
+      expect(preventSubframe).toHaveBeenCalledTimes(1);
+      expect(win3.destroy).not.toHaveBeenCalled();
+      expect(onCallback3).not.toHaveBeenCalled();
+      expect(onCancel3).not.toHaveBeenCalled();
+      expect(isActiveOauthWindowContents(win3.webContents as unknown as WebContents)).toBe(true);
+    });
+
+    it('ignores ERR_ABORTED (-3) on loadURL while cancelling on real load failures', async () => {
+      const parent = mockState.createMockWindow() as unknown as BrowserWindow;
+
+      // ERR_ABORTED (-3) must keep window open
+      const onCancelAbort = vi.fn();
+      mockState.mockBrowserWindow.mockImplementationOnce(function (options?: MockWindowOptions) {
+        const win = mockState.createMockWindow(options);
+        mockState.createdWindows.push(win);
+        win.loadURL.mockRejectedValueOnce(Object.assign(new Error('ERR_ABORTED'), { code: 'ERR_ABORTED', errno: -3 }));
+        return win;
+      });
+      const abortedWin = openOauthWindow({
+        parent,
+        authorizeUrl: makeAuthorizeRequestUrl(),
+        allowedOrigin: APP_ORIGIN,
+        onCallback: vi.fn(),
+        onCancel: onCancelAbort,
+      }) as unknown as MockWindow;
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(abortedWin.destroy).not.toHaveBeenCalled();
+      expect(onCancelAbort).not.toHaveBeenCalled();
+      expect(isActiveOauthWindowContents(abortedWin.webContents as unknown as WebContents)).toBe(true);
+
+      // Real load failure closes window and invokes onCancel once
+      const onCancelFail = vi.fn();
+      mockState.mockBrowserWindow.mockImplementationOnce(function (options?: MockWindowOptions) {
+        const win = mockState.createMockWindow(options);
+        mockState.createdWindows.push(win);
+        win.loadURL.mockRejectedValueOnce(Object.assign(new Error('ERR_NAME_NOT_RESOLVED'), { code: 'ERR_NAME_NOT_RESOLVED', errno: -105 }));
+        return win;
+      });
+      const failedWin = openOauthWindow({
+        parent,
+        authorizeUrl: makeAuthorizeRequestUrl(),
+        allowedOrigin: APP_ORIGIN,
+        onCallback: vi.fn(),
+        onCancel: onCancelFail,
+      }) as unknown as MockWindow;
+      await vi.waitFor(() => {
+        expect(onCancelFail).toHaveBeenCalledTimes(1);
+      });
+      expect(failedWin.destroy).toHaveBeenCalledTimes(1);
     });
 
     it('invokes onCancel on manual close and suppresses onCancel when closed programmatically or replaced', () => {
@@ -563,12 +740,12 @@ describe('Dedicated OAuth window (#14141)', () => {
         onCancel: onCancelActive,
       }) as unknown as MockWindow;
 
-      expect(win2.close).toHaveBeenCalledTimes(1);
+      expect(win2.destroy).toHaveBeenCalledTimes(1);
       expect(onCancelReplaced).not.toHaveBeenCalled();
 
       // Explicit closeOauthWindow closes silently
       closeOauthWindow();
-      expect(win3.close).toHaveBeenCalledTimes(1);
+      expect(win3.destroy).toHaveBeenCalledTimes(1);
       expect(onCancelActive).not.toHaveBeenCalled();
       expect(isActiveOauthWindowContents(win3.webContents as unknown as WebContents)).toBe(false);
     });
@@ -703,6 +880,18 @@ describe('Dedicated OAuth window (#14141)', () => {
         expect(shell.openExternal).toHaveBeenCalledWith(wrongIdpUrl);
       });
       expect(mockState.createdWindows).toHaveLength(2);
+
+      // Config fetch failure on candidate URL must NOT open Chrome; reloads /login instead
+      __resetOauthWindowStateForTest();
+      vi.mocked(shell.openExternal).mockClear();
+      workspaceWin.loadURL.mockClear();
+      globalThis.fetch = vi.fn(() => Promise.reject(new Error('network error'))) as unknown as typeof globalThis.fetch;
+
+      workspaceWin.webContents.emit('will-navigate', { preventDefault: vi.fn() }, authorizeUrl);
+      await vi.waitFor(() => {
+        expect(workspaceWin.loadURL).toHaveBeenCalledWith(`${APP_ORIGIN}/login`);
+      });
+      expect(shell.openExternal).not.toHaveBeenCalled();
     });
   });
 });

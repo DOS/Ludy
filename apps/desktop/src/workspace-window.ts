@@ -16,6 +16,7 @@ import { isLoopbackHost, resolveDesktopApiUrl, type DesktopConfig } from './conf
 import { isExpectedUiOrigin, isWindowMainFrameSender } from './capture/ui-bundle.ts';
 import {
   closeOauthWindow,
+  fetchOauthAuthorizeConfig,
   getCachedOauthAuthorizeUrl,
   isCandidateOauthAuthorizeUrl,
   isMatchingOauthAuthorizeUrl,
@@ -591,14 +592,19 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
               return;
             }
             if (
-              trustedAuthorizeUrl === null &&
               apiOrigin !== null &&
               isCandidateOauthAuthorizeUrl(target.href, allowedOrigin)
             ) {
-              void prefetchOauthAuthorizeUrl(apiOrigin, allowedOrigin, { bypassCooldown: true }).then((resolved) => {
+              void fetchOauthAuthorizeConfig(apiOrigin, allowedOrigin, {
+                bypassCooldown: true,
+                ...(trustedAuthorizeUrl !== null ? { refreshOnMismatch: true } : {}),
+              }).then((result) => {
                 if (!canInteractWithWorkspace()) return;
-                if (isMatchingOauthAuthorizeUrl(target.href, resolved, allowedOrigin)) {
+                if (result.status === 'ok' && isMatchingOauthAuthorizeUrl(target.href, result.authorizeUrl, allowedOrigin)) {
                   launchOauthWindow(target.href);
+                } else if (result.status === 'error') {
+                  // Do not bounce a PKCE OAuth URL to Chrome on config fetch failure; reset /login so the user can retry.
+                  void win.loadURL(`${allowedOrigin}/login`).catch(() => undefined);
                 } else if (target.protocol === 'https:') {
                   void shell.openExternal(target.href).catch(() => undefined);
                 }
