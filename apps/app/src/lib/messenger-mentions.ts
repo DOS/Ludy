@@ -767,7 +767,7 @@ export function isFourEyesOrNotEligibleError(error: unknown): boolean {
   return code === 'FOUR_EYES_REQUIRED' || code === 'NOT_ELIGIBLE';
 }
 
-const EDGE_PUNCTUATION_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+const ALNUM_CHAR_RE = /[\p{L}\p{N}]/u;
 
 function stripParenthesizedSegments(input: string): string {
   let out = '';
@@ -785,27 +785,34 @@ function stripParenthesizedSegments(input: string): string {
   return out;
 }
 
-function extractInitialTokens(input: string): string[] {
+function trimEdgePunctuation(token: string): string[] {
+  const chars = Array.from(token);
+  let start = 0;
+  let end = chars.length;
+  while (start < end && !ALNUM_CHAR_RE.test(chars[start]!)) start += 1;
+  while (end > start && !ALNUM_CHAR_RE.test(chars[end - 1]!)) end -= 1;
+  return chars.slice(start, end);
+}
+
+function extractInitialTokens(input: string): string[][] {
   return input
     .trim()
     .split(/\s+/)
-    .map((part) => part.replace(EDGE_PUNCTUATION_RE, ''))
-    .filter(Boolean);
+    .map(trimEdgePunctuation)
+    .filter((chars) => chars.length > 0);
 }
 
 /** Returns 1-2 uppercase initials for a human teammate avatar badge. */
 export function humanInitials(displayName: string): string {
-  const trimmed = displayName.trim();
+  const trimmed = displayName.normalize('NFC').trim();
   if (trimmed.length === 0) return '?';
   const strippedTokens = extractInitialTokens(stripParenthesizedSegments(trimmed));
   const tokens = strippedTokens.length > 0 ? strippedTokens : extractInitialTokens(trimmed);
   if (tokens.length === 0) return '?';
   if (tokens.length === 1) {
-    return Array.from(tokens[0]!).slice(0, 2).join('').toUpperCase();
+    return tokens[0]!.slice(0, 2).join('').toUpperCase();
   }
-  const first = Array.from(tokens[0]!)[0] ?? '';
-  const last = Array.from(tokens[tokens.length - 1]!)[0] ?? '';
-  return `${first}${last}`.toUpperCase();
+  return `${tokens[0]![0] ?? ''}${tokens[tokens.length - 1]![0] ?? ''}`.toUpperCase();
 }
 
 /** Returns a concise 1-2 char initial for an AI coworker avatar badge. */
@@ -819,7 +826,7 @@ export function coworkerInitial(displayName: string, key: MessengerCoworkerKey):
 export function coworkerAvatarTone(key: MessengerCoworkerKey): string {
   switch (key) {
     case 'gm':
-      return 'border-brand-spark/40 bg-brand-spark/15 text-brand-spark';
+      return 'border-brand-spark/40 bg-brand-spark/15 text-foreground';
     case 'finance':
       return 'border-proposal/40 bg-proposal/15 text-proposal';
     case 'marketing':

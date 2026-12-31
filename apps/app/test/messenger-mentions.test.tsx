@@ -396,6 +396,7 @@ describe('messenger-mentions pure helpers (#13436)', () => {
     expect(humanInitials('Anh - Le')).toBe('AL');
     expect(humanInitials('Anh(JOY)Le')).toBe('AL');
     expect(humanInitials('(John Doe)')).toBe('JD');
+    expect(humanInitials('A\u0301nh')).toBe('ÁN');
   });
 });
 
