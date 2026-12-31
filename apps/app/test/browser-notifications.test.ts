@@ -3,12 +3,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKGROUND_NOTIFICATION_COOLDOWN_MS,
+  BROWSER_NOTIFICATIONS_PREF_KEY,
   createBackgroundBrowserNotifier,
   createTabTitleBadgeController,
+  createTabVisibilityTracker,
   formatUnreadTabTitle,
+  isBrowserNotificationsEnabled,
+  setBrowserNotificationsEnabled,
   stripUnreadTitlePrefix,
   syncNavigatorAppBadge,
   type BadgeNavigator,
+  type VisibilityChannelLike,
 } from '../src/lib/browser-notifications.ts';
 
 function createFakeTitleDocument(initialTitle: string) {
@@ -90,6 +95,73 @@ function createFakeNotificationApi(permission: NotificationPermission = 'granted
     created,
   };
 }
+
+function createFakeChannelBus() {
+  const channels = new Set<FakeChannel>();
+  class FakeChannel implements VisibilityChannelLike {
+    private readonly listeners = new Set<(event: MessageEvent) => void>();
+    closed = false;
+
+    constructor() {
+      channels.add(this);
+    }
+
+    postMessage(message: unknown): void {
+      for (const other of channels) {
+        if (other === this || other.closed) continue;
+        for (const listener of other.listeners) {
+          listener({ data: message } as MessageEvent);
+        }
+      }
+    }
+
+    addEventListener(_type: 'message', listener: (event: MessageEvent) => void): void {
+      this.listeners.add(listener);
+    }
+
+    removeEventListener(_type: 'message', listener: (event: MessageEvent) => void): void {
+      this.listeners.delete(listener);
+    }
+
+    close(): void {
+      this.closed = true;
+      channels.delete(this);
+      this.listeners.clear();
+    }
+  }
+
+  return {
+    createChannel: () => new FakeChannel(),
+  };
+}
+
+function createMemoryStorage() {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, value);
+    },
+    removeItem: (key: string) => {
+      data.delete(key);
+    },
+  };
+}
+
+describe('browser notification preference', () => {
+  it('defaults to false and persists opt-in / opt-out under the per-device key', () => {
+    const storage = createMemoryStorage();
+    expect(isBrowserNotificationsEnabled(storage)).toBe(false);
+
+    setBrowserNotificationsEnabled(true, storage);
+    expect(storage.getItem(BROWSER_NOTIFICATIONS_PREF_KEY)).toBe('1');
+    expect(isBrowserNotificationsEnabled(storage)).toBe(true);
+
+    setBrowserNotificationsEnabled(false, storage);
+    expect(storage.getItem(BROWSER_NOTIFICATIONS_PREF_KEY)).toBeNull();
+    expect(isBrowserNotificationsEnabled(storage)).toBe(false);
+  });
+});
 
 describe('stripUnreadTitlePrefix & formatUnreadTabTitle', () => {
   it('strips single and stacked leading unread prefixes without touching inner parentheses', () => {
@@ -289,12 +361,48 @@ describe('syncNavigatorAppBadge', () => {
   });
 });
 
+describe('createTabVisibilityTracker', () => {
+  it('detects visible sibling tabs and expires stale heartbeats', () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000;
+      const bus = createFakeChannelBus();
+      const hiddenTracker = createTabVisibilityTracker({
+        tabId: 'tab-hidden',
+        getVisibilityState: () => 'hidden',
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+      const visibleTracker = createTabVisibilityTracker({
+        tabId: 'tab-visible',
+        getVisibilityState: () => 'visible',
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+
+      expect(hiddenTracker.hasOtherVisibleTab()).toBe(true);
+      expect(visibleTracker.hasOtherVisibleTab()).toBe(false);
+
+      // Stale tab visibility expires after TTL if no heartbeat arrives.
+      now += 95_000;
+      expect(hiddenTracker.hasOtherVisibleTab()).toBe(false);
+
+      // Dispose clears listeners and announces hidden.
+      visibleTracker.dispose();
+      hiddenTracker.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('createBackgroundBrowserNotifier', () => {
   it('suppresses initial load, unsettled loads, and org/user switches without flooding', () => {
     let currentTime = 1_000;
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
+      isEnabled: () => true,
       getVisibilityState: () => 'hidden',
       getNotificationApi: () => Api,
       onNavigate: vi.fn(),
@@ -326,12 +434,16 @@ describe('createBackgroundBrowserNotifier', () => {
     expect(created).toHaveLength(1);
   });
 
-  it('respects desktop, visibility, and permission guards', () => {
+  it('respects opt-in preference, desktop, visibility, sibling-tab visibility, and permission guards', () => {
     let isDesktop = true;
+    let enabled = false;
+    let otherVisible = true;
     let visibility: DocumentVisibilityState = 'hidden';
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => isDesktop,
+      isEnabled: () => enabled,
+      hasOtherVisibleTab: () => otherVisible,
       getVisibilityState: () => visibility,
       getNotificationApi: () => Api,
       onNavigate: vi.fn(),
@@ -344,22 +456,30 @@ describe('createBackgroundBrowserNotifier', () => {
     expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'en', settled: true })).toBe(false);
     isDesktop = false;
 
-    // Visible tab skips.
-    visibility = 'visible';
+    // Opted out (default off) skips even when permission is granted.
     expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 3, locale: 'en', settled: true })).toBe(false);
+    enabled = true;
+
+    // Another visible Ludy tab skips.
+    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 4, locale: 'en', settled: true })).toBe(false);
+    otherVisible = false;
+
+    // Current tab visible skips.
+    visibility = 'visible';
+    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 5, locale: 'en', settled: true })).toBe(false);
     visibility = 'hidden';
 
     // Non-granted permissions skip.
     Api.permission = 'default';
-    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 4, locale: 'en', settled: true })).toBe(false);
+    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 6, locale: 'en', settled: true })).toBe(false);
     Api.permission = 'denied';
-    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 5, locale: 'en', settled: true })).toBe(false);
+    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 7, locale: 'en', settled: true })).toBe(false);
     Api.permission = 'granted';
 
     expect(created).toHaveLength(0);
 
-    // Subsequent increase while hidden + granted + web fires.
-    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 6, locale: 'en', settled: true })).toBe(true);
+    // Subsequent increase while opted in + hidden + no sibling visible + granted + web fires.
+    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 8, locale: 'en', settled: true })).toBe(true);
     expect(created).toHaveLength(1);
   });
 
@@ -370,6 +490,7 @@ describe('createBackgroundBrowserNotifier', () => {
       const { Api, created } = createFakeNotificationApi('granted');
       const notifier = createBackgroundBrowserNotifier({
         isDesktop: () => false,
+        isEnabled: () => true,
         getVisibilityState: () => 'hidden',
         getNotificationApi: () => Api,
         onNavigate: vi.fn(),
@@ -413,6 +534,7 @@ describe('createBackgroundBrowserNotifier', () => {
       const { Api, created } = createFakeNotificationApi('granted');
       const notifier = createBackgroundBrowserNotifier({
         isDesktop: () => false,
+        isEnabled: () => true,
         getVisibilityState: () => 'hidden',
         getNotificationApi: () => Api,
         onNavigate: vi.fn(),
@@ -444,6 +566,45 @@ describe('createBackgroundBrowserNotifier', () => {
     }
   });
 
+  it('alerts on mixed-direction bucket changes (work rises while social falls)', () => {
+    const onNavigate = vi.fn();
+    const { Api, created } = createFakeNotificationApi('granted');
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      onNavigate,
+      now: () => 10_000,
+    });
+
+    notifier.update({
+      scopeKey: 'acme|u1|social',
+      orgSlug: 'acme',
+      count: 4,
+      workCount: 1,
+      socialCount: 3,
+      locale: 'en',
+      settled: true,
+    });
+
+    // Total drops 4 -> 3, yet work rose 1 -> 2, so the alert still fires to /acme/notifications.
+    expect(
+      notifier.update({
+        scopeKey: 'acme|u1|social',
+        orgSlug: 'acme',
+        count: 3,
+        workCount: 2,
+        socialCount: 1,
+        locale: 'en',
+        settled: true,
+      }),
+    ).toBe(true);
+    expect(created).toHaveLength(1);
+    created[0]!.instance.onclick?.();
+    expect(onNavigate).toHaveBeenCalledWith('/acme/notifications');
+  });
+
   it('skips in-page notifications when Web Push is subscribed and cancels pending timer on reset/dispose/visibility', () => {
     vi.useFakeTimers();
     try {
@@ -453,6 +614,7 @@ describe('createBackgroundBrowserNotifier', () => {
       const { Api, created } = createFakeNotificationApi('granted');
       const notifier = createBackgroundBrowserNotifier({
         isDesktop: () => false,
+        isEnabled: () => true,
         isPushSubscribed: () => pushSubscribed,
         getVisibilityState: () => visibility,
         getNotificationApi: () => Api,
@@ -498,6 +660,7 @@ describe('createBackgroundBrowserNotifier', () => {
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
+      isEnabled: () => true,
       getVisibilityState: () => 'hidden',
       getNotificationApi: () => Api,
       onNavigate,
@@ -550,6 +713,7 @@ describe('createBackgroundBrowserNotifier', () => {
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
+      isEnabled: () => true,
       getVisibilityState: () => 'hidden',
       getNotificationApi: () => Api,
       onNavigate: vi.fn(),
@@ -573,6 +737,7 @@ describe('createBackgroundBrowserNotifier', () => {
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
+      isEnabled: () => true,
       getVisibilityState: () => 'hidden',
       getNotificationApi: () => Api,
       focusWindow,
@@ -597,6 +762,7 @@ describe('createBackgroundBrowserNotifier', () => {
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
+      isEnabled: () => true,
       getVisibilityState: () => 'hidden',
       getNotificationApi: () => Api,
       onNavigate,
@@ -614,6 +780,7 @@ describe('createBackgroundBrowserNotifier', () => {
     const { Api, created } = createFakeNotificationApi('granted');
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: () => false,
+      isEnabled: () => true,
       getVisibilityState: () => 'hidden',
       getNotificationApi: () => Api,
       onNavigate: vi.fn(),

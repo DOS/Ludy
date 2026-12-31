@@ -5,7 +5,11 @@ import { isSafeWorkspaceRoute } from './desktop-bridge.ts';
 
 export const UNREAD_TITLE_PREFIX_MAX = 99;
 export const BACKGROUND_NOTIFICATION_COOLDOWN_MS = 15_000;
+export const BROWSER_NOTIFICATIONS_PREF_KEY = 'ludy.browser_notifications.enabled';
+export const TAB_VISIBILITY_CHANNEL = 'ludy-tab-visibility';
 
+const TAB_VISIBILITY_HEARTBEAT_MS = 30_000;
+const TAB_VISIBILITY_TTL_MS = 90_000;
 const UNREAD_TITLE_PREFIX_RE = /^(?:\(\d+\+?\)\s+)+/;
 const GENERIC_NOTIFICATION_TITLE = 'Ludy';
 const GENERIC_BODY_EN = 'You have new notifications waiting in Ludy';
@@ -14,6 +18,31 @@ const GENERIC_BODY_VI = 'Bạn có thông báo mới trong Ludy';
 function normalizeUnreadCount(count: number): number {
   if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return 0;
   return Math.floor(count);
+}
+
+/** Reads the explicit per-device preference for background tab notifications (defaults to false). */
+export function isBrowserNotificationsEnabled(storage?: Pick<Storage, 'getItem'>): boolean {
+  try {
+    const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    return target?.getItem(BROWSER_NOTIFICATIONS_PREF_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Persists the explicit per-device preference for background tab notifications. */
+export function setBrowserNotificationsEnabled(
+  enabled: boolean,
+  storage?: Pick<Storage, 'setItem' | 'removeItem'>,
+): void {
+  try {
+    const target = storage ?? (typeof localStorage !== 'undefined' ? localStorage : undefined);
+    if (!target) return;
+    if (enabled) target.setItem(BROWSER_NOTIFICATIONS_PREF_KEY, '1');
+    else target.removeItem(BROWSER_NOTIFICATIONS_PREF_KEY);
+  } catch {
+    // Ignore storage failures in private browsing or restricted contexts.
+  }
 }
 
 /** Strips one or more leading unread count prefixes such as "(3) " or "(99+) ". */
@@ -147,6 +176,163 @@ export function syncNavigatorAppBadge(count: number, isDesktop: boolean, nav?: B
   }
 }
 
+export interface VisibilityChannelLike {
+  postMessage: (message: unknown) => void;
+  addEventListener: (type: 'message', listener: (event: MessageEvent) => void) => void;
+  removeEventListener: (type: 'message', listener: (event: MessageEvent) => void) => void;
+  close: () => void;
+}
+
+export interface TabVisibilityTracker {
+  hasOtherVisibleTab: () => boolean;
+  dispose: () => void;
+}
+
+interface TabVisibilityMessage {
+  readonly type: 'visible' | 'hidden';
+  readonly tabId: string;
+  readonly at?: number;
+}
+
+function isTabVisibilityMessage(value: unknown): value is TabVisibilityMessage {
+  if (value === null || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    (candidate.type === 'visible' || candidate.type === 'hidden') &&
+    typeof candidate.tabId === 'string' &&
+    candidate.tabId.length > 0 &&
+    (candidate.at === undefined || (typeof candidate.at === 'number' && Number.isFinite(candidate.at)))
+  );
+}
+
+/**
+ * Shares tab visibility across same-origin Ludy tabs via BroadcastChannel so a hidden tab
+ * stays quiet while another Ludy tab is actively visible.
+ */
+export function createTabVisibilityTracker(options?: {
+  readonly getVisibilityState?: () => DocumentVisibilityState | string | undefined;
+  readonly createChannel?: () => VisibilityChannelLike | null;
+  readonly now?: () => number;
+  readonly tabId?: string;
+}): TabVisibilityTracker {
+  const getVisibilityState = options?.getVisibilityState ?? defaultVisibilityState;
+  const nowFn = options?.now ?? (() => Date.now());
+  const tabId = options?.tabId ?? `${nowFn().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+  let channel: VisibilityChannelLike | null = null;
+  try {
+    channel = options?.createChannel
+      ? options.createChannel()
+      : typeof BroadcastChannel === 'function'
+        ? new BroadcastChannel(TAB_VISIBILITY_CHANNEL)
+        : null;
+  } catch {
+    channel = null;
+  }
+
+  if (!channel) {
+    return {
+      hasOtherVisibleTab: () => false,
+      dispose: () => undefined,
+    };
+  }
+
+  const visibleTabs = new Map<string, number>();
+  let disposed = false;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+
+  const post = (message: TabVisibilityMessage): void => {
+    try {
+      channel?.postMessage(message);
+    } catch {
+      // Ignore closed or unsupported BroadcastChannel errors.
+    }
+  };
+
+  const announceState = (): void => {
+    if (disposed) return;
+    if (getVisibilityState() === 'visible') {
+      post({ type: 'visible', tabId, at: nowFn() });
+    } else {
+      post({ type: 'hidden', tabId });
+    }
+  };
+
+  const onMessage = (event: MessageEvent): void => {
+    if (disposed || !isTabVisibilityMessage(event.data)) return;
+    const msg = event.data;
+    if (msg.tabId === tabId) return;
+    if (msg.type === 'visible') {
+      visibleTabs.set(msg.tabId, msg.at ?? nowFn());
+    } else {
+      visibleTabs.delete(msg.tabId);
+    }
+  };
+
+  const onPageHide = (): void => {
+    post({ type: 'hidden', tabId });
+  };
+
+  try {
+    channel.addEventListener('message', onMessage);
+  } catch {
+    channel = null;
+    return {
+      hasOtherVisibleTab: () => false,
+      dispose: () => undefined,
+    };
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', announceState);
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', onPageHide);
+  }
+
+  announceState();
+  heartbeatTimer = setInterval(() => {
+    if (getVisibilityState() === 'visible') {
+      post({ type: 'visible', tabId, at: nowFn() });
+    }
+  }, TAB_VISIBILITY_HEARTBEAT_MS);
+
+  return {
+    hasOtherVisibleTab: () => {
+      const now = nowFn();
+      for (const [id, seenAt] of visibleTabs) {
+        if (now - seenAt > TAB_VISIBILITY_TTL_MS) {
+          visibleTabs.delete(id);
+        }
+      }
+      return visibleTabs.size > 0;
+    },
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', announceState);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', onPageHide);
+      }
+      post({ type: 'hidden', tabId });
+      try {
+        channel?.removeEventListener('message', onMessage);
+        channel?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
+      channel = null;
+      visibleTabs.clear();
+    },
+  };
+}
+
 export interface BrowserNotificationInstance {
   onclick: (() => unknown) | null;
   close?: () => void;
@@ -159,7 +345,9 @@ export interface BrowserNotificationConstructor {
 
 export interface BackgroundBrowserNotifierOptions {
   readonly isDesktop?: () => boolean;
+  readonly isEnabled?: () => boolean;
   readonly isPushSubscribed?: () => boolean;
+  readonly hasOtherVisibleTab?: () => boolean;
   readonly getVisibilityState?: () => DocumentVisibilityState | string | undefined;
   readonly getNotificationApi?: () => BrowserNotificationConstructor | undefined;
   readonly focusWindow?: () => void;
@@ -213,15 +401,18 @@ function notificationsRouteForOrg(orgSlug: string, socialOnly: boolean): string 
 
 /**
  * Fires strictly content-free background browser notifications when unread counts rise
- * above a settled per-scope baseline while the tab is hidden and permission is granted.
- * Coalesces increases during the cooldown window with a trailing timer so deferred alerts
- * are not lost, while tracking decreases separately so read items never trigger false alerts.
+ * above a settled per-scope baseline while the user opted in on this device, no Ludy tab
+ * is visible, permission is granted, and Web Push is not already subscribed for the org.
+ * Tracks work and social buckets separately so mixed-direction updates never hide a rise,
+ * and uses a trailing cooldown timer while cancelling false alerts on decreases.
  */
 export function createBackgroundBrowserNotifier(
   options: BackgroundBrowserNotifierOptions,
 ): BackgroundBrowserNotifier {
   const isDesktopFn = options.isDesktop ?? (() => false);
+  const isEnabledFn = options.isEnabled ?? isBrowserNotificationsEnabled;
   const isPushSubscribedFn = options.isPushSubscribed ?? (() => false);
+  const hasOtherVisibleTabFn = options.hasOtherVisibleTab ?? (() => false);
   const getVisibilityState = options.getVisibilityState ?? defaultVisibilityState;
   const getNotificationApi = options.getNotificationApi ?? defaultNotificationApi;
   const focusWindow = options.focusWindow ?? defaultFocusWindow;
@@ -233,10 +424,8 @@ export function createBackgroundBrowserNotifier(
 
   let activeScopeKey: string | null = null;
   let hasBaseline = false;
-  let baselineCount = 0;
   let baselineWorkCount = 0;
   let baselineSocialCount = 0;
-  let lastObservedCount = 0;
   let lastObservedWorkCount = 0;
   let lastObservedSocialCount = 0;
   let lastNotifiedAt: number | null = null;
@@ -246,10 +435,19 @@ export function createBackgroundBrowserNotifier(
   let activeNotification: BrowserNotificationInstance | null = null;
 
   const syncBaselineToObserved = (): void => {
-    baselineCount = lastObservedCount;
     baselineWorkCount = lastObservedWorkCount;
     baselineSocialCount = lastObservedSocialCount;
   };
+
+  const hasPendingBucketIncrease = (): boolean =>
+    lastObservedWorkCount > baselineWorkCount || lastObservedSocialCount > baselineSocialCount;
+
+  const isSuppressedByGuards = (): boolean =>
+    isDesktopFn() ||
+    !isEnabledFn() ||
+    isPushSubscribedFn() ||
+    getVisibilityState() !== 'hidden' ||
+    hasOtherVisibleTabFn();
 
   const clearPendingTimer = (): void => {
     if (pendingTimer !== null) {
@@ -280,13 +478,7 @@ export function createBackgroundBrowserNotifier(
   const fireNotification = (orgSlug: string, locale: string): boolean => {
     if (disposed || !hasBaseline) return false;
 
-    if (isDesktopFn() || isPushSubscribedFn()) {
-      syncBaselineToObserved();
-      clearPendingTimer();
-      return false;
-    }
-
-    if (getVisibilityState() !== 'hidden') {
+    if (isSuppressedByGuards()) {
       syncBaselineToObserved();
       clearPendingTimer();
       return false;
@@ -358,7 +550,7 @@ export function createBackgroundBrowserNotifier(
       const target = pendingInput;
       pendingInput = null;
       if (disposed || !target || !hasBaseline) return;
-      if (lastObservedCount <= baselineCount) {
+      if (!hasPendingBucketIncrease()) {
         syncBaselineToObserved();
         return;
       }
@@ -385,10 +577,8 @@ export function createBackgroundBrowserNotifier(
     clearPendingTimer();
     activeScopeKey = null;
     hasBaseline = false;
-    baselineCount = 0;
     baselineWorkCount = 0;
     baselineSocialCount = 0;
-    lastObservedCount = 0;
     lastObservedWorkCount = 0;
     lastObservedSocialCount = 0;
     lastNotifiedAt = null;
@@ -403,16 +593,13 @@ export function createBackgroundBrowserNotifier(
         ? normalizeUnreadCount(input.workCount ?? 0)
         : normalizeUnreadCount(input.count);
       const socialCount = hasSplitCounts ? normalizeUnreadCount(input.socialCount ?? 0) : 0;
-      const count = hasSplitCounts ? workCount + socialCount : workCount;
 
       if (input.scopeKey !== activeScopeKey) {
         clearPendingTimer();
         activeScopeKey = input.scopeKey;
         hasBaseline = false;
-        baselineCount = 0;
         baselineWorkCount = 0;
         baselineSocialCount = 0;
-        lastObservedCount = 0;
         lastObservedWorkCount = 0;
         lastObservedSocialCount = 0;
         lastNotifiedAt = null;
@@ -425,7 +612,6 @@ export function createBackgroundBrowserNotifier(
 
       if (!hasBaseline) {
         hasBaseline = true;
-        lastObservedCount = count;
         lastObservedWorkCount = workCount;
         lastObservedSocialCount = socialCount;
         syncBaselineToObserved();
@@ -433,15 +619,17 @@ export function createBackgroundBrowserNotifier(
         return false;
       }
 
-      const anyBucketIncreased =
-        workCount > lastObservedWorkCount || socialCount > lastObservedSocialCount;
-      const decreasedSinceObserved = count < lastObservedCount && !anyBucketIncreased;
+      const workIncreasedFromObserved = workCount > lastObservedWorkCount;
+      const socialIncreasedFromObserved = socialCount > lastObservedSocialCount;
+      const decreasedWithoutNewBucket =
+        (workCount < lastObservedWorkCount || socialCount < lastObservedSocialCount) &&
+        !workIncreasedFromObserved &&
+        !socialIncreasedFromObserved;
 
-      lastObservedCount = count;
       lastObservedWorkCount = workCount;
       lastObservedSocialCount = socialCount;
 
-      if (count <= baselineCount || decreasedSinceObserved) {
+      if (!hasPendingBucketIncrease() || decreasedWithoutNewBucket) {
         syncBaselineToObserved();
         clearPendingTimer();
         return false;
@@ -449,7 +637,7 @@ export function createBackgroundBrowserNotifier(
 
       const now = nowFn();
       if (lastNotifiedAt !== null && now - lastNotifiedAt < cooldownMs) {
-        if (isDesktopFn() || isPushSubscribedFn() || getVisibilityState() !== 'hidden') {
+        if (isSuppressedByGuards()) {
           syncBaselineToObserved();
           clearPendingTimer();
           return false;

@@ -29,7 +29,7 @@ import { normalizeOrgCurrency, OrgCurrencyProvider, useFormat, useLocaleSetting 
 import { agentPermissions, aiConnectionsVisible } from '../lib/agents.ts';
 import { useAnimatedPresence } from '../lib/animated-presence.ts';
 
-import { clientForOrg, orpc } from '../lib/api.ts';
+import { client, clientForOrg, orpc } from '../lib/api.ts';
 import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
 import { getCurrentOrg } from '../lib/http-fetch.ts';
 import {
@@ -116,6 +116,8 @@ import {
 import {
   createBackgroundBrowserNotifier,
   createTabTitleBadgeController,
+  createTabVisibilityTracker,
+  isBrowserNotificationsEnabled,
   syncNavigatorAppBadge,
   type BackgroundBrowserNotifier,
   type TabTitleBadgeController,
@@ -319,7 +321,7 @@ export function OrgLayout() {
   const tabTitleBadgeRef = useRef<TabTitleBadgeController | null>(null);
   const browserNotifierRef = useRef<BackgroundBrowserNotifier | null>(null);
   const liveBaselineScopeRef = useRef<string | null>(null);
-  const pushSubscribedRef = useRef(false);
+  const pushSubscribedRef = useRef<{ slug: string; subscribed: boolean }>({ slug: '', subscribed: false });
   const workRefetchRef = useRef(work.refetch);
   const notificationsRefetchRef = useRef(notifications.refetch);
   workRefetchRef.current = work.refetch;
@@ -334,13 +336,26 @@ export function OrgLayout() {
       : initialLiveSettled;
   useEffect(() => {
     let active = true;
+    pushSubscribedRef.current = { slug, subscribed: false };
     const refreshPushState = () => {
+      if (!orgMatchesSlug || !activeUserId) {
+        if (active) pushSubscribedRef.current = { slug, subscribed: false };
+        return;
+      }
       void currentEndpoint()
-        .then((endpoint) => {
-          if (active) pushSubscribedRef.current = Boolean(endpoint);
+        .then(async (endpoint) => {
+          if (!active) return;
+          if (!endpoint) {
+            pushSubscribedRef.current = { slug, subscribed: false };
+            return;
+          }
+          const status = await client.notifications.push.status({ endpoint });
+          if (active) {
+            pushSubscribedRef.current = { slug, subscribed: Boolean(status?.subscribed) };
+          }
         })
         .catch(() => {
-          if (active) pushSubscribedRef.current = false;
+          if (active) pushSubscribedRef.current = { slug, subscribed: false };
         });
     };
     refreshPushState();
@@ -358,7 +373,7 @@ export function OrgLayout() {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
     };
-  }, []);
+  }, [slug, activeUserId, orgMatchesSlug]);
   useEffect(() => {
     if (live) return;
     const timer = setInterval(() => {
@@ -387,10 +402,22 @@ export function OrgLayout() {
       syncNavigatorAppBadge(0, isLudyDesktop());
     };
   }, []);
+  const tabVisibilityRef = useRef<ReturnType<typeof createTabVisibilityTracker> | null>(null);
+  useEffect(() => {
+    const tracker = createTabVisibilityTracker();
+    tabVisibilityRef.current = tracker;
+    return () => {
+      tracker.dispose();
+      tabVisibilityRef.current = null;
+    };
+  }, []);
   useEffect(() => {
     const notifier = createBackgroundBrowserNotifier({
       isDesktop: isLudyDesktop,
-      isPushSubscribed: () => pushSubscribedRef.current,
+      isEnabled: isBrowserNotificationsEnabled,
+      isPushSubscribed: () =>
+        pushSubscribedRef.current.slug === slug && pushSubscribedRef.current.subscribed,
+      hasOtherVisibleTab: () => tabVisibilityRef.current?.hasOtherVisibleTab() ?? false,
       onNavigate: (route) => {
         if (!isSafeWorkspaceRoute(route)) return;
         try {
@@ -406,7 +433,7 @@ export function OrgLayout() {
       notifier.dispose();
       browserNotifierRef.current = null;
     };
-  }, [navigate]);
+  }, [navigate, slug]);
   useEffect(() => {
     if (!unreadScopeKey) {
       liveBaselineScopeRef.current = null;
