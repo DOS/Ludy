@@ -412,6 +412,7 @@ export function MailComposer({
   const [signatureId, setSignatureId] = useState<string>(initialDraft.signatureId ?? '');
   const [visibility, setVisibility] = useState(initialDraft.visibility);
   const [visibilitySaveInFlight, setVisibilitySaveInFlight] = useState(false);
+  const visibilityToggleLockedRef = useRef(false);
   // Until the server confirms a change (and any save queued behind an earlier visibility change settles),
   // others may still see (or not yet see) the draft (#13987, #13989).
   const visibilityPending =
@@ -421,6 +422,11 @@ export function MailComposer({
       setVisibilitySaveInFlight(false);
     }
   }, [saving, visibilitySaveInFlight]);
+  useEffect(() => {
+    if (!visibilityPending) {
+      visibilityToggleLockedRef.current = false;
+    }
+  }, [visibilityPending]);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -913,11 +919,13 @@ export function MailComposer({
               type="button"
               size="xs"
               variant="ghost"
-              disabled={sending || Boolean(conflict)}
+              disabled={sending || Boolean(conflict) || visibilityPending}
               onClick={() => {
+                if (visibilityPending || visibilityToggleLockedRef.current) return;
                 const next = visibility === 'shared' ? 'author_only' : 'shared';
                 setVisibility(next);
                 if (onSaveDraft) {
+                  visibilityToggleLockedRef.current = true;
                   if (saving) {
                     setVisibilitySaveInFlight(true);
                   }

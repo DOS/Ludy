@@ -393,6 +393,7 @@ export const mailSyncApply = defineCommand({
             unread_count: msg.isRead ? 0 : 1,
             is_flagged: msg.isFlagged,
             is_important: false,
+            is_important_cleared_at: null,
             has_attachments: msg.attachments.some((a) => !a.isInline),
             has_invoice_candidate: msg.attachments.some((a) => a.invoiceCandidate),
             labels: msg.labels.slice(0, 50),
@@ -541,13 +542,24 @@ export const mailSyncApply = defineCommand({
         messageId = insertedMsg.id;
 
         // Only a new email marks its conversation: an email synced again never brings back a mark a person took off (#14024).
-        if (msg.isImportant && msg.direction === 'inbound') {
-          await ctx.trx
-            .updateTable('ludy_mail.thread')
-            .set({ is_important: true, updated_at: ctx.now })
-            .where('org_id', '=', ctx.orgId)
-            .where('id', '=', effectiveThreadId)
-            .execute();
+        // A new inbound email also clears a prior manual clear so fresh Gmail marks and urgent triage apply again (#14074).
+        if (msg.direction === 'inbound') {
+          if (msg.isImportant) {
+            await ctx.trx
+              .updateTable('ludy_mail.thread')
+              .set({ is_important: true, is_important_cleared_at: null, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', effectiveThreadId)
+              .execute();
+          } else {
+            await ctx.trx
+              .updateTable('ludy_mail.thread')
+              .set({ is_important_cleared_at: null, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('id', '=', effectiveThreadId)
+              .where('is_important_cleared_at', 'is not', null)
+              .execute();
+          }
         }
 
         for (const att of msg.attachments) {

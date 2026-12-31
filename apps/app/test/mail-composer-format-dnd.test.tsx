@@ -658,10 +658,10 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
 
   const SHARE = 'button[data-testid="mail-composer-share-btn"]';
 
-  it('shares a draft and lets its author take it back without firing duplicate onDraftChange', async () => {
+  it('shares a draft and lets its author take it back after confirmation without firing duplicate onDraftChange', async () => {
     const onSaveDraft = vi.fn();
     const onDraftChange = vi.fn();
-    const container = await render(
+    const { container, root } = await renderWithRoot(
       <MailComposer
         initialDraft={SAMPLE_DRAFT}
         shareable
@@ -671,26 +671,60 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
       />,
     );
     const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
+    const shareBtn = () => container.querySelector(SHARE)!;
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      // Rapid same-tick double-click before re-render must still fire only one save (#14074).
+      clickNode(shareBtn());
+      clickNode(shareBtn());
     });
-    // Saved at once, not reported as shared before the server confirms it, and no duplicate debounced change.
+    // Saved at once, disabled while unconfirmed, and no duplicate debounced change.
     expect(onSaveDraft).toHaveBeenCalledTimes(1);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'shared' }));
     expect(onDraftChange).not.toHaveBeenCalled();
     expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(shareBtn().disabled).toBe(true);
+
+    // Server confirms shared visibility: button unlocks so the author can take it back.
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={{ ...SAMPLE_DRAFT, visibility: 'shared', confirmedVisibility: 'shared' }}
+          shareable
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+          onDraftChange={onDraftChange}
+        />,
+      );
+    });
+    expect(badge()).toBe('Nháp chung');
+    expect(shareBtn().disabled).toBe(false);
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      clickNode(shareBtn());
     });
     expect(onSaveDraft).toHaveBeenCalledTimes(2);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
     expect(onDraftChange).not.toHaveBeenCalled();
+    expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(shareBtn().disabled).toBe(true);
+
+    await act(async () => {
+      root.render(
+        <MailComposer
+          initialDraft={{ ...SAMPLE_DRAFT, visibility: 'author_only', confirmedVisibility: 'author_only' }}
+          shareable
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+          onDraftChange={onDraftChange}
+        />,
+      );
+    });
     expect(badge()).toBe('Nháp riêng tư');
+    expect(shareBtn().disabled).toBe(false);
   });
 
-  it('keeps visibility unconfirmed while a save is still in flight after share then take-back (#13989)', async () => {
+  it('keeps visibility locked and unconfirmed while a save is still in flight (#13989, #14074)', async () => {
     const onSaveDraft = vi.fn();
     const { container, root } = await renderWithRoot(
       <MailComposer
@@ -702,21 +736,25 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
       />,
     );
     const badge = () => container.querySelector('[data-testid="mail-composer-visibility-badge"]')!.textContent;
+    const shareBtn = () => container.querySelector(SHARE)!;
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      clickNode(shareBtn());
     });
     expect(badge()).toBe('Chưa lưu quyền xem');
+    expect(shareBtn().disabled).toBe(true);
+    expect(onSaveDraft).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      clickNode(container.querySelector(SHARE)!);
+      clickNode(shareBtn());
     });
+    expect(onSaveDraft).toHaveBeenCalledTimes(1);
     expect(badge()).toBe('Chưa lưu quyền xem');
 
     await act(async () => {
       root.render(
         <MailComposer
-          initialDraft={{ ...SAMPLE_DRAFT, confirmedVisibility: 'author_only' }}
+          initialDraft={{ ...SAMPLE_DRAFT, visibility: 'shared', confirmedVisibility: 'shared' }}
           shareable
           saving={false}
           onSend={() => undefined}
@@ -724,7 +762,8 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
         />,
       );
     });
-    expect(badge()).toBe('Nháp riêng tư');
+    expect(badge()).toBe('Nháp chung');
+    expect(shareBtn().disabled).toBe(false);
   });
 
   it('keeps failed share and take-back visibility changes marked unsaved after a remount (#13989)', async () => {

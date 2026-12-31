@@ -10035,6 +10035,7 @@ export interface MailThreadTable {
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
   private_draft_author_user_id: string | null;
+  is_important_cleared_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
 }
 
 /** ludy_meetings.action_item */

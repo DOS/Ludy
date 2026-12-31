@@ -867,6 +867,7 @@ export const mailAiTriageApply = defineCommand({
         'mailbox_id',
         'has_invoice_candidate',
         'is_important',
+        'is_important_cleared_at',
         'private_draft_author_user_id',
         'ai_summary',
         'ai_updated_at',
@@ -939,7 +940,9 @@ export const mailAiTriageApply = defineCommand({
         // Preserve existing summary timestamp so background triage completing between summarize and retry
         // does not falsely invalidate a summarize_thread idempotency replay (#13578).
         ai_updated_at: thread.ai_summary === null ? ctx.now : (thread.ai_updated_at ?? ctx.now),
-        is_important: thread.is_important || input.priority === 'urgent',
+        // Preserve manual clears (#14074) so in-flight or retried triage cannot re-enable is_important.
+        is_important:
+          thread.is_important || (input.priority === 'urgent' && thread.is_important_cleared_at === null),
         has_invoice_candidate: invoiceFlagged,
         updated_at: ctx.now,
       })
