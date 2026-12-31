@@ -1633,7 +1633,7 @@ check_caddyfile_safe() {
     '{ admin off } {$CROVE_DOMAIN} { reverse_proxy {$CROVE_UPSTREAM:127.0.0.1:8080} }' | \
     '{ admin off } {$CROVE_DOMAIN} { reverse_proxy 127.0.0.1:8080 }' | \
     '{ admin off } {$LUDY_DOMAIN} { reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080} }' | \
-    '{ admin off } {$LUDY_DOMAIN} { reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080} { lb_policy first health_uri /readyz health_interval 2s health_timeout 2s health_fails 3 lb_try_duration 15s lb_try_interval 250ms } }' | \
+    '{ admin off } {$LUDY_DOMAIN} { reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080} { lb_policy first health_uri /healthz health_interval 2s health_timeout 2s health_fails 3 lb_try_duration 15s lb_try_interval 250ms } }' | \
     '{ admin off } {$LUDY_DOMAIN} { reverse_proxy 127.0.0.1:8080 }')
       return 0
       ;;

@@ -4690,7 +4690,12 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       });
       expect(smokeMask.status, smokeMask.out).toBe(3);
       expect(smokeMask.out).toContain('leaving healthy standby api-rolling running');
-      expect(rawCalls().some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
+      const sc = rawCalls();
+      expect(sc.some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
+      // Rollback must stop before downgrading worker while recovered primary is still unready.
+      const lastApiWait = sc.findLastIndex((l) => l.includes('compose up --detach --no-build --no-deps --wait --wait-timeout 600 api'));
+      expect(lastApiWait).toBeGreaterThanOrEqual(0);
+      expect(sc.slice(lastApiWait + 1).some((l) => l.includes('compose up --detach --no-build --no-deps worker'))).toBe(false);
     });
   });
 });

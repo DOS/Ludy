@@ -469,13 +469,14 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
 });
 
 describe('zero-downtime Caddyfile and deploy.sh static checks (#14109)', () => {
-  it('configures active /readyz health checks and failover in Caddyfile while keeping admin off, no compression, and no passive eviction', () => {
+  it('configures active /healthz health checks and failover in Caddyfile while keeping admin off, no compression, and no passive eviction', () => {
     const caddyfile = readFileSync(join(repo, 'tools/deploy/caddy/Caddyfile'), 'utf8');
     const activeLines = caddyfile.split('\n').filter((line) => !line.trimStart().startsWith('#')).join('\n');
     expect(activeLines).toContain('admin off');
     expect(activeLines).toContain('reverse_proxy {$LUDY_UPSTREAM:127.0.0.1:8080}');
     expect(activeLines).toContain('lb_policy first');
-    expect(activeLines).toContain('health_uri /readyz');
+    expect(activeLines).toContain('health_uri /healthz');
+    expect(activeLines).not.toContain('health_uri /readyz');
     expect(activeLines).toContain('health_interval 2s');
     expect(activeLines).toContain('health_timeout 2s');
     expect(activeLines).toContain('health_fails 3');
