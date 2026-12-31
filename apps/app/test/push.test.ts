@@ -164,6 +164,24 @@ describe('the service worker', () => {
     expect(w.opened).toEqual([`https://ludy.example${MEETING}`, 'https://ludy.example/acme/meetings']);
   });
 
+  it('opens the work and Social notifications routes and rejects variants (#14120)', async () => {
+    const w = loadWorker();
+    for (const path of ['/acme/notifications', '/o/acme/notifications', '/acme/social/notifications', '/o/acme/social/notifications']) {
+      await w.fire('notificationclick', { notification: { data: { path }, close: () => undefined } });
+    }
+    expect(w.opened).toEqual([
+      'https://ludy.example/acme/notifications',
+      'https://ludy.example/o/acme/notifications',
+      'https://ludy.example/acme/social/notifications',
+      'https://ludy.example/o/acme/social/notifications',
+    ]);
+    w.opened.length = 0;
+    for (const path of ['/notifications', '/acme/notifications?x=1', '/acme/notifications#x', '/acme/notifications/extra', '/acme/social/notifications/extra', 'https://evil.example/acme/notifications', '/ACME/notifications']) {
+      await w.fire('notificationclick', { notification: { data: { path }, close: () => undefined } });
+    }
+    expect(w.opened).toEqual([]);
+  });
+
   it('opens nothing for a meetings link that is not a notification path (#3736)', async () => {
     const w = loadWorker();
     for (const url of ['/meetings/x', '/acme/meetings?x=1', '/acme/meetings/x', '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b#x', '/acme/meetings/0193b3a0-1c2d-7e4f-8a9b-0c1d2e3f4a5b/edit', 'https://evil.example/acme/meetings']) {

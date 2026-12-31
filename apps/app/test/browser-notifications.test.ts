@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BACKGROUND_NOTIFICATION_COOLDOWN_MS,
   BROWSER_NOTIFICATIONS_PREF_KEY,
+  createAppBadgeCoordinator,
   createBackgroundBrowserNotifier,
   createTabTitleBadgeController,
   createTabVisibilityTracker,
@@ -14,6 +15,7 @@ import {
   subscribeBrowserNotificationsEnabled,
   syncNavigatorAppBadge,
   type BadgeNavigator,
+  type ServiceWorkerContainerLike,
   type VisibilityChannelLike,
 } from '../src/lib/browser-notifications.ts';
 
@@ -330,6 +332,75 @@ describe('createTabTitleBadgeController', () => {
     controller.dispose();
     expect(titleValue).toBe('');
   });
+
+  it('observes <title> directly, ignores unrelated <head> mutations, and rebinds when <title> is replaced', () => {
+    let titleValue = 'Home · Ludy';
+    let currentTitleNode: Element | null = { tagName: 'TITLE' } as Element;
+    const headNode = { tagName: 'HEAD' } as unknown as HTMLHeadElement;
+    const observed: Array<{ target: Node; options: MutationObserverInit | undefined; cb: () => void; disconnected: boolean }> = [];
+
+    class RecordingObserver {
+      private readonly cb: () => void;
+      private record: { target: Node; options: MutationObserverInit | undefined; cb: () => void; disconnected: boolean } | null = null;
+      constructor(cb: () => void) {
+        this.cb = cb;
+      }
+      observe(target: Node, options?: MutationObserverInit): void {
+        this.record = { target, options, cb: this.cb, disconnected: false };
+        observed.push(this.record);
+      }
+      disconnect(): void {
+        if (this.record) this.record.disconnected = true;
+      }
+      takeRecords(): MutationRecord[] {
+        return [];
+      }
+    }
+
+    vi.stubGlobal('MutationObserver', RecordingObserver);
+    let titleReads = 0;
+    const doc = {
+      head: headNode,
+      querySelector: (selector: string) => (selector === 'title' ? currentTitleNode : null),
+      get title(): string {
+        titleReads += 1;
+        return titleValue;
+      },
+      set title(next: string) {
+        titleValue = next;
+      },
+    } as unknown as Document;
+
+    const controller = createTabTitleBadgeController(doc);
+    controller.update(3);
+    expect(titleValue).toBe('(3) Home · Ludy');
+
+    expect(observed).toHaveLength(2);
+    expect(observed[0]?.target).toBe(currentTitleNode);
+    expect(observed[0]?.options).toEqual({ childList: true, subtree: true, characterData: true });
+    expect(observed[1]?.target).toBe(headNode);
+    expect(observed[1]?.options).toEqual({ childList: true });
+
+    // Unrelated <head> child mutation does not read or rewrite document.title.
+    const readsBeforeHeadChurn = titleReads;
+    observed[1]!.cb();
+    expect(titleReads).toBe(readsBeforeHeadChurn);
+
+    // Replacing the <title> element disconnects the old observer, binds to the new one, and re-applies prefix.
+    const replacementTitleNode = { tagName: 'TITLE' } as Element;
+    currentTitleNode = replacementTitleNode;
+    titleValue = 'Settings · Ludy';
+    observed[1]!.cb();
+
+    expect(observed[0]?.disconnected).toBe(true);
+    expect(observed[2]?.target).toBe(replacementTitleNode);
+    expect(titleValue).toBe('(3) Settings · Ludy');
+
+    controller.dispose();
+    expect(observed[1]?.disconnected).toBe(true);
+    expect(observed[2]?.disconnected).toBe(true);
+    expect(titleValue).toBe('Settings · Ludy');
+  });
 });
 
 describe('syncNavigatorAppBadge', () => {
@@ -422,6 +493,220 @@ describe('createTabVisibilityTracker', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('closes BroadcastChannel if addEventListener throws and degrades cleanly', () => {
+    const close = vi.fn();
+    const faultyChannel: VisibilityChannelLike = {
+      postMessage: vi.fn(),
+      addEventListener: () => {
+        throw new Error('listener unsupported');
+      },
+      removeEventListener: vi.fn(),
+      close,
+    };
+
+    const tracker = createTabVisibilityTracker({
+      tabId: 'tab-faulty',
+      getVisibilityState: () => 'hidden',
+      createChannel: () => faultyChannel,
+    });
+
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(tracker.hasOtherVisibleTab()).toBe(false);
+    expect(() => tracker.dispose()).not.toThrow();
+  });
+
+  it('re-queries sibling visibility when transitioning from visible to hidden', () => {
+    vi.useFakeTimers();
+    try {
+      const bus = createFakeChannelBus();
+      const docListeners = new Map<string, Set<() => void>>();
+      vi.stubGlobal('document', {
+        addEventListener: (type: string, cb: () => void) => {
+          let set = docListeners.get(type);
+          if (!set) {
+            set = new Set();
+            docListeners.set(type, set);
+          }
+          set.add(cb);
+        },
+        removeEventListener: (type: string, cb: () => void) => {
+          docListeners.get(type)?.delete(cb);
+        },
+      });
+
+      const firstVisible = createTabVisibilityTracker({
+        tabId: 'tab-a',
+        getVisibilityState: () => 'visible',
+        createChannel: bus.createChannel,
+        now: () => 1_000,
+      });
+
+      let tabBState: DocumentVisibilityState = 'visible';
+      const secondTab = createTabVisibilityTracker({
+        tabId: 'tab-b',
+        getVisibilityState: () => tabBState,
+        createChannel: bus.createChannel,
+        now: () => 1_000,
+      });
+
+      // Initially tab B opened while visible, so it missed tab A's initial announcement.
+      expect(secondTab.hasOtherVisibleTab()).toBe(false);
+
+      // When tab B transitions to hidden, it immediately queries siblings before the 30s heartbeat.
+      tabBState = 'hidden';
+      for (const cb of docListeners.get('visibilitychange') ?? []) cb();
+      expect(secondTab.hasOtherVisibleTab()).toBe(true);
+
+      firstVisible.dispose();
+      secondTab.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('createAppBadgeCoordinator', () => {
+  it('skips clearing shared badge when another same-scope window still reports unread items', () => {
+    vi.useFakeTimers();
+    try {
+      let now = 1_000;
+      const bus = createFakeChannelBus();
+      const setAppBadgeA = vi.fn(() => Promise.resolve());
+      const clearAppBadgeA = vi.fn(() => Promise.resolve());
+      const setAppBadgeB = vi.fn(() => Promise.resolve());
+      const clearAppBadgeB = vi.fn(() => Promise.resolve());
+
+      const winA = createAppBadgeCoordinator({
+        tabId: 'win-a',
+        isDesktop: () => false,
+        nav: { setAppBadge: setAppBadgeA, clearAppBadge: clearAppBadgeA },
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+      winA.update(4, 'user-1');
+      expect(setAppBadgeA).toHaveBeenLastCalledWith(4);
+
+      const winB = createAppBadgeCoordinator({
+        tabId: 'win-b',
+        isDesktop: () => false,
+        nav: { setAppBadge: setAppBadgeB, clearAppBadge: clearAppBadgeB },
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+      // Late-opened window learned winA has 4 unread for user-1 via query reply.
+      winB.update(0, 'user-1');
+      expect(clearAppBadgeB).not.toHaveBeenCalled();
+
+      winB.dispose();
+      expect(clearAppBadgeB).not.toHaveBeenCalled();
+
+      // Different user scope does not block clear when winC drops from positive to 0.
+      const setAppBadgeC = vi.fn(() => Promise.resolve());
+      const clearAppBadgeC = vi.fn(() => Promise.resolve());
+      const winC = createAppBadgeCoordinator({
+        tabId: 'win-c',
+        isDesktop: () => false,
+        nav: { setAppBadge: setAppBadgeC, clearAppBadge: clearAppBadgeC },
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+      winC.update(2, 'user-2');
+      winC.update(0, 'user-2');
+      expect(clearAppBadgeC).toHaveBeenCalledTimes(1);
+      winC.dispose();
+
+      // Once winA itself unmounts, the badge clears cleanly.
+      winA.dispose();
+      expect(clearAppBadgeA).toHaveBeenCalledTimes(1);
+
+      // Stale sibling entries expire after TTL.
+      const winD = createAppBadgeCoordinator({
+        tabId: 'win-d',
+        isDesktop: () => false,
+        nav: { setAppBadge: vi.fn() },
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+      winD.update(2, 'user-1');
+      const setAppBadgeE = vi.fn(() => Promise.resolve());
+      const clearAppBadgeE = vi.fn(() => Promise.resolve());
+      const winE = createAppBadgeCoordinator({
+        tabId: 'win-e',
+        isDesktop: () => false,
+        nav: { setAppBadge: setAppBadgeE, clearAppBadge: clearAppBadgeE },
+        createChannel: bus.createChannel,
+        now: () => now,
+      });
+      winE.update(1, 'user-1');
+      now += 95_000;
+      winE.dispose();
+      expect(clearAppBadgeE).toHaveBeenCalledTimes(1);
+      winD.dispose();
+
+      // A newly opened tab reporting 0 before any async sibling reply never clears the shared badge.
+      const clearAppBadgeF = vi.fn(() => Promise.resolve());
+      const winF = createAppBadgeCoordinator({
+        tabId: 'win-f',
+        isDesktop: () => false,
+        nav: { clearAppBadge: clearAppBadgeF },
+        createChannel: () => ({
+          postMessage: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          close: vi.fn(),
+        }),
+        now: () => now,
+      });
+      winF.update(0, 'user-1');
+      winF.dispose();
+      expect(clearAppBadgeF).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes BroadcastChannel if addEventListener throws and falls back to direct badge syncing', () => {
+    const close = vi.fn();
+    const setAppBadge = vi.fn(() => Promise.resolve());
+    const clearAppBadge = vi.fn(() => Promise.resolve());
+    const faultyChannel: VisibilityChannelLike = {
+      postMessage: vi.fn(),
+      addEventListener: () => {
+        throw new Error('listener unsupported');
+      },
+      removeEventListener: vi.fn(),
+      close,
+    };
+
+    const coordinator = createAppBadgeCoordinator({
+      tabId: 'win-faulty',
+      isDesktop: () => false,
+      nav: { setAppBadge, clearAppBadge },
+      createChannel: () => faultyChannel,
+    });
+
+    expect(close).toHaveBeenCalledTimes(1);
+    coordinator.update(3, 'user-1');
+    expect(setAppBadge).toHaveBeenCalledWith(3);
+    coordinator.dispose();
+    expect(clearAppBadge).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips navigator badge calls on Ludy Desktop', () => {
+    const setAppBadge = vi.fn();
+    const clearAppBadge = vi.fn();
+    const coordinator = createAppBadgeCoordinator({
+      isDesktop: () => true,
+      nav: { setAppBadge, clearAppBadge },
+      createChannel: () => null,
+    });
+    coordinator.update(5, 'user-1');
+    coordinator.dispose();
+    expect(setAppBadge).not.toHaveBeenCalled();
+    expect(clearAppBadge).not.toHaveBeenCalled();
   });
 });
 
@@ -919,5 +1204,100 @@ describe('createBackgroundBrowserNotifier', () => {
     currentTime += BACKGROUND_NOTIFICATION_COOLDOWN_MS;
     expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 20, locale: 'en', settled: true })).toBe(false);
     expect(created).toHaveLength(2);
+  });
+
+  it('prefers active /assets/ ServiceWorkerRegistration.showNotification before falling back to new Notification', async () => {
+    const showNotification = vi.fn(() => Promise.resolve());
+    const getRegistration = vi.fn(async () => ({ active: {}, showNotification }));
+    const swContainer: ServiceWorkerContainerLike = { getRegistration };
+    const { Api, created } = createFakeNotificationApi('granted');
+
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      getServiceWorkerContainer: () => swContainer,
+      onNavigate: vi.fn(),
+      now: () => 1_000,
+    });
+
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'vi', settled: true });
+    expect(notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'vi', settled: true })).toBe(false);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(getRegistration).toHaveBeenCalledWith('/assets/');
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification).toHaveBeenCalledWith('Ludy', {
+      body: 'Bạn có thông báo mới trong Ludy',
+      tag: 'ludy-unread-acme',
+      icon: '/assets/icon-192.png',
+      renotify: true,
+      data: { path: '/acme/notifications' },
+    });
+    expect(created).toHaveLength(0);
+    notifier.dispose();
+  });
+
+  it('falls back to new Notification when SW registration is missing or showNotification rejects', async () => {
+    const { Api, created } = createFakeNotificationApi('granted');
+    const failingShow = vi.fn(() => Promise.reject(new Error('show failed')));
+    const getRegistration = vi.fn(async () => ({ active: {}, showNotification: failingShow }));
+
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      getServiceWorkerContainer: () => ({ getRegistration }),
+      onNavigate: vi.fn(),
+      now: () => 1_000,
+    });
+
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 2, locale: 'en', settled: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(failingShow).toHaveBeenCalledTimes(1);
+    expect(created).toHaveLength(1);
+    expect(created[0]?.options).toEqual({
+      body: 'You have new notifications waiting in Ludy',
+      tag: 'ludy-unread-acme',
+      renotify: true,
+    });
+    notifier.dispose();
+  });
+
+  it('cancels an in-flight SW dispatch when disposed before getRegistration resolves', async () => {
+    let resolveReg!: (reg: { active: object; showNotification: () => Promise<void> } | undefined) => void;
+    const getRegistration = vi.fn(
+      () =>
+        new Promise<{ active: object; showNotification: () => Promise<void> } | undefined>((resolve) => {
+          resolveReg = resolve;
+        }),
+    );
+    const showNotification = vi.fn(() => Promise.resolve());
+    const { Api, created } = createFakeNotificationApi('granted');
+
+    const notifier = createBackgroundBrowserNotifier({
+      isDesktop: () => false,
+      isEnabled: () => true,
+      getVisibilityState: () => 'hidden',
+      getNotificationApi: () => Api,
+      getServiceWorkerContainer: () => ({ getRegistration }),
+      onNavigate: vi.fn(),
+      now: () => 1_000,
+    });
+
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 0, locale: 'en', settled: true });
+    notifier.update({ scopeKey: 'acme|u1', orgSlug: 'acme', count: 1, locale: 'en', settled: true });
+    notifier.dispose();
+
+    resolveReg({ active: {}, showNotification });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(created).toHaveLength(0);
   });
 });

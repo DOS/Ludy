@@ -9,7 +9,9 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const SOCIAL = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/social(/(channels|${UUID}|new\\?channel=${UUID})|\\?assignee=me)$`);
 // Meetings (#3736): a meeting, or the list.
 const MEETINGS = new RegExp(`^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/meetings(/${UUID})?$`);
-const PATH = { test: (value) => SOCIAL.test(value) || MEETINGS.test(value) };
+// Notifications (#14114, #14120): the work or Social notifications screen.
+const NOTIFICATIONS = new RegExp('^(?:/o)?/[a-z0-9][a-z0-9-]{0,62}/(?:social/)?notifications$');
+const PATH = { test: (value) => SOCIAL.test(value) || MEETINGS.test(value) || NOTIFICATIONS.test(value) };
 const text = (value, max) => (typeof value === 'string' ? value.replace(/\p{Cc}+/gu, ' ').trim().slice(0, max) : '');
 const safePath = (value) => (typeof value === 'string' && PATH.test(value) ? value : null);
 

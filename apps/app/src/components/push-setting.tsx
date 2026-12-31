@@ -44,8 +44,16 @@ function BrowserNotificationsToggle({ denied, onDenied }: { denied: boolean; onD
       setBrowserNotificationsEnabled(false);
       return;
     }
+    // Call synchronously inside the click handler so Safari keeps user activation, while guarding against sync throws.
+    let request: Promise<NotificationPermission>;
+    try {
+      request = Promise.resolve(Notification.requestPermission());
+    } catch {
+      setBrowserNotificationsEnabled(false);
+      return;
+    }
     setBusy(true);
-    void Promise.resolve(Notification.requestPermission())
+    void request
       .then((permission) => {
         if (permission === 'granted') {
           setBrowserNotificationsEnabled(true);
