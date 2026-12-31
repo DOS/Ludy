@@ -549,7 +549,8 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
   });
 
   it(`opens a ZIP of ${INVOICES} e-invoices through the worker into ${INVOICES} proposals, each entry its own document`, { timeout: 400_000 }, async () => {
-    const inner = buildZip([{ name: 'a.xml', data: invoiceXml(-4) }]);
+    // A ZIP two levels down (#13830): the first level is opened, the second is not.
+    const inner = buildZip([{ name: 'lop-2.zip', data: buildZip([{ name: 'a.xml', data: invoiceXml(-4) }]) }]);
     const entries: ZipEntrySpec[] = [
       { name: 'thang-10/', data: '', method: 'store' },
       ...Array.from({ length: INVOICES }, (_, i) => ({ name: `thang-10/hd-${String(i).padStart(3, '0')}.xml`, data: invoiceXml(i) })),
@@ -581,7 +582,7 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
     expect(stored.every((e) => e.file?.status === 'proposed')).toBe(true);
     expect(list.find((e) => e.name === 'thang-10/ban-sao/hd-000.xml')).toMatchObject({ outcome: 'duplicate', file: { id: stored[0]?.file?.id } });
     expect(list.filter((e) => e.outcome === 'rejected').map((e) => [e.name, e.reason])).toEqual([
-      ['thang-10/kem-theo.zip', 'nested_archive'],
+      ['thang-10/kem-theo.zip/lop-2.zip', 'nested_archive'],
       ['thang-10/ghi-chu.txt', 'unsupported_type'],
       ['thang-10/rong.xml', 'empty'],
     ]);

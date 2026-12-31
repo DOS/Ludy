@@ -146,7 +146,8 @@ runs only in the parsing sandbox like every untrusted file:
   closing tag refuses the file at once, so a hostile part cannot hold the sandbox's single slot.
 - **Limits:** the file at most 10 MB (checked at upload, by the import command and by the sandbox), every inflated
   part at most 32 MB and 48 MB together, at most 20,000 invoice rows and 64 columns. DOCTYPE and ENTITY are refused in
-  every part. An Excel 97-2003 file is refused with a hint to save it as `.xlsx`.
+  every part. The reader also takes an old `.xls` (#13830: Excel 97-2003, an HTML page or SpreadsheetML 2003) within
+  the same row and column limits; the upload screen still asks for `.xlsx` (#13838).
 - **Header by its words, not by position:** the first 30 rows are searched for the row that names the series, the
   number, the date and the seller's tax code. Headers are compared without diacritics, case or punctuation, so
   "MST người bán/MST người xuất hàng", "Mã số thuế người bán", "mst nguoi ban" and the portal's JSON names

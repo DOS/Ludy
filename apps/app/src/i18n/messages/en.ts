@@ -40889,7 +40889,7 @@ export const en = {
       reasons: {
         encrypted: 'Password protected inside the ZIP',
         unsupported_method: 'Compressed in a way {brand} cannot open; zip it again with the standard settings',
-        nested_archive: 'A ZIP inside the ZIP is not opened; upload it on its own',
+        nested_archive: 'This archive inside the ZIP could not be opened (nested too deep, too large, damaged or not a ZIP); upload it on its own',
         too_large: 'Larger than 25 MB',
         corrupt: 'Damaged inside the ZIP',
         unsupported_type: 'Not an XML, PDF, JPG, PNG or WEBP file',

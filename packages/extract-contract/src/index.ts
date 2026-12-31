@@ -9,9 +9,9 @@ import { z } from 'zod';
 // portal_invoice_list: the purchase-invoice list exported from the tax authority's e-invoice portal as .xlsx (#465);
 // the rows come back read and normalized, and the worker checks them again before they are stored.
 // feed: a blog's RSS or Atom feed (#708); its newest items come back read and capped.
-// bank_statement: a bank's statement as .xlsx or CSV (#2142), forwarded by email or dropped in the Inbox; the account
+// bank_statement: a bank's statement as .xlsx, an old .xls (#13830) or CSV (#2142), forwarded by email or dropped in the Inbox; the account
 // number above the lines and the lines come back read, cells as text, and the worker checks them again.
-// marketplace_orders: a Shopee, TikTok Shop or Lazada order report as .xlsx or CSV (#2515); only an allow-list of columns comes back (order, line, dates, status, SKU, product, quantity,
+// marketplace_orders: a Shopee, TikTok Shop or Lazada order report as .xlsx, an old .xls or CSV (#2515); only an allow-list of columns comes back (order, line, dates, status, SKU, product, quantity,
 // amounts): the buyer's columns are never read, so they never leave the sandbox.
 // docx_text: text from a .docx Word document attached to a note (#3561) or inbox message (#9833).
 // xlsx_text: plain-text sheet summary from an .xlsx workbook attached to an inbox message (#9833).
@@ -48,6 +48,10 @@ export const EXTRACT_LIMITS = {
   // every entry is decompressed. Base64 grows the entries by a third, which still fits maxResponseBytes.
   maxArchiveEntries: 500,
   maxArchiveTotalBytes: 40 * MiB,
+  // The tax portal downloads a ZIP of ZIPs (#13830): archives this many levels inside the uploaded one are opened, within
+  // the two limits above for everything together, unless they decompress to more than this many times their size.
+  maxNestedZipDepth: 1,
+  maxNestedZipRatio: 100,
   // The tax portal's invoice list (#465): an .xlsx of at most this size, with at most this many invoice rows. The
   // portal searches about a month at a time, so a month of a small company's purchases is far below either.
   maxPortalListBytes: 10 * MiB,
@@ -191,7 +195,8 @@ export function isReservedSigningTagKey(key: string): boolean {
 
 // Why the sandbox did not return an entry of an archive. The whole archive is refused instead (as invalid) when an
 // entry name escapes the archive (an absolute path, a drive letter or a .. segment), entries overlap, it is ZIP64 or
-// split, or it holds more entries or decompressed bytes than allowed.
+// split, or it holds more entries or decompressed bytes than allowed. nested_archive: an archive inside the archive that
+// is not opened (not a ZIP, too deep, or over the limits); the files of one that is opened are entries of their own.
 export const ARCHIVE_REJECTIONS = ['encrypted', 'unsupported_method', 'nested_archive', 'too_large', 'corrupt'] as const;
 export type ArchiveRejection = (typeof ARCHIVE_REJECTIONS)[number];
 

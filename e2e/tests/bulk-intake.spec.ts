@@ -23,8 +23,8 @@ test('upload a ZIP of e-invoices with loose files and follow each file to its pr
   await test.step('upload a ZIP and two XML files in one go', async () => {
     const zip = buildZip([
       { name: 'thang-10/hd-5001.xml', data: invoice(5001) },
-      { name: 'thang-10/hd-5002.xml', data: invoice(5002) },
-      { name: 'thang-10/kem-theo.zip', data: buildZip([{ name: 'a.xml', data: invoice(5009) }]) },
+      // The portal's ZIP of ZIPs (#13830): the first level is opened, a second one is not.
+      { name: 'thang-10/kem-theo.zip', data: buildZip([{ name: 'hd-5002.xml', data: invoice(5002) }, { name: 'lop-2.zip', data: buildZip([{ name: 'a.xml', data: invoice(5009) }]) }]) },
       { name: 'thang-10/ghi-chu.txt', data: 'Hoa don thang 10' },
     ]);
     await page.locator('input[type=file]').setInputFiles([
@@ -38,7 +38,7 @@ test('upload a ZIP of e-invoices with loose files and follow each file to its pr
     await expect(panel.getByTestId('intake-summary')).toHaveText('Đã nhận 6 tệp', { timeout: 120_000 });
     await expect(panel.getByText('4 đề xuất · 0 trùng · 2 lỗi')).toBeVisible();
     await expect(panel.getByText('ZIP: 4 tệp')).toBeVisible();
-    await expect(panel.getByText('Không mở ZIP nằm trong ZIP; hãy tải riêng tệp đó')).toBeVisible();
+    await expect(panel.getByText('Không mở được tệp nén bên trong ZIP này (nén nhiều lớp, quá lớn, bị hỏng hoặc không phải ZIP); hãy tải riêng tệp đó')).toBeVisible();
     await expect(panel.getByText('Không phải tệp XML, PDF, JPG, PNG hoặc WEBP')).toBeVisible();
     await expect(panel.locator('[data-testid=intake-item][data-state=proposed]')).toHaveCount(4);
     // Each says its proposal waits for a person (#2009), not only that it has one.

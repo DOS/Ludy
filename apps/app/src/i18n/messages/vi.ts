@@ -40917,7 +40917,7 @@ export const vi = {
       reasons: {
         encrypted: 'Tệp trong ZIP có mật khẩu',
         unsupported_method: 'Nén theo cách {brand} chưa mở được; hãy nén lại bằng chế độ thường',
-        nested_archive: 'Không mở ZIP nằm trong ZIP; hãy tải riêng tệp đó',
+        nested_archive: 'Không mở được tệp nén bên trong ZIP này (nén nhiều lớp, quá lớn, bị hỏng hoặc không phải ZIP); hãy tải riêng tệp đó',
         too_large: 'Vượt quá 25 MB',
         corrupt: 'Tệp bị hỏng trong ZIP',
         unsupported_type: 'Không phải tệp XML, PDF, JPG, PNG hoặc WEBP',

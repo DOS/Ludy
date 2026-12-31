@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { EXTRACT_LIMITS, zExtractResponse } from '@ludy/extract-contract';
 import { parse } from '../src/parse.ts';
 import { DEFAULT_SANDBOX, runSandboxed } from '../src/sandbox.ts';
-import { ArchiveError, looksLikeArchive, readZip, safeEntryName } from '../src/zip.ts';
+import { ArchiveError, looksLikeArchive, readZip, safeEntryName, ZIP_LIMITS } from '../src/zip.ts';
 import { buildLimitArchive, buildZip } from './zip-fixture.ts';
 
 const FIXTURE = readFileSync(new URL('./fixtures/einvoice-basic.xml', import.meta.url));
@@ -35,7 +35,8 @@ describe('readZip', () => {
       buildZip([
         { name: 'ok.xml', data: FIXTURE },
         { name: 'secret.xml', data: FIXTURE, encrypted: true },
-        { name: 'inner.zip', data: inner },
+        // Two levels: the outer .zip is opened, the one in it is not.
+        { name: 'outer.zip', data: buildZip([{ name: 'inner.zip', data: inner }]) },
         { name: 'renamed.xml', data: inner, method: 'store' },
         { name: 'packed.7z', data: 'whatever' },
         { name: 'bzip.xml', data: FIXTURE, method: 12 },
@@ -47,7 +48,7 @@ describe('readZip', () => {
     expect(archive.entries.map((e) => [e.name, e.rejected])).toEqual([
       ['ok.xml', null],
       ['secret.xml', 'encrypted'],
-      ['inner.zip', 'nested_archive'],
+      ['outer.zip/inner.zip', 'nested_archive'],
       ['renamed.xml', 'nested_archive'],
       ['packed.7z', 'nested_archive'],
       ['bzip.xml', 'unsupported_method'],
@@ -56,6 +57,80 @@ describe('readZip', () => {
       ['huge.xml', 'too_large'],
     ]);
     expect(archive.entries.filter((e) => e.rejected !== null).every((e) => e.content === null)).toBe(true);
+  });
+
+  it('opens a .zip inside the archive one level deep and lists its files in its place', () => {
+    const inner = buildZip([
+      { name: 'xml/', data: '', method: 'store' },
+      { name: 'xml/hd-001.xml', data: FIXTURE },
+      { name: 'secret.xml', data: FIXTURE, encrypted: true },
+      { name: 'sâu hơn.zip', data: buildZip([{ name: 'b.xml', data: FIXTURE }]) },
+    ]);
+    const archive = readZip(buildZip([{ name: 'a.xml', data: FIXTURE }, { name: 'thang-10/HD.ZIP', data: inner }, { name: 'z.xml', data: FIXTURE }]));
+    expect(archive.entries.map((e) => [e.name, e.rejected])).toEqual([
+      ['a.xml', null],
+      ['thang-10/HD.ZIP/xml/hd-001.xml', null],
+      ['thang-10/HD.ZIP/secret.xml', 'encrypted'],
+      ['thang-10/HD.ZIP/sâu hơn.zip', 'nested_archive'],
+      ['z.xml', null],
+    ]);
+    expect(decoded(archive.entries[1]?.content ?? null)?.equals(FIXTURE)).toBe(true);
+    expect(zExtractResponse.safeParse({ ok: true, kind: 'zip', archive }).success).toBe(true);
+  });
+
+  it('leaves an inner archive closed when it is no ZIP, is damaged, empty, an Office file or not to be opened', () => {
+    const inner = buildZip([{ name: 'a.xml', data: FIXTURE }]);
+    const closed = (data: Uint8Array | string) => readZip(buildZip([{ name: 'inner.zip', data }])).entries.map((e) => [e.name, e.rejected]);
+    for (const data of ['not a zip', inner.subarray(0, inner.length - 4), buildZip([{ name: 'empty/', data: '', method: 'store' }]), buildZip([{ name: '[Content_Types].xml', data: '<Types/>' }])]) {
+      expect(closed(data)).toEqual([['inner.zip', 'nested_archive']]);
+    }
+    const shut = { ...ZIP_LIMITS, maxNestedZipDepth: 0 };
+    expect(readZip(buildZip([{ name: 'inner.zip', data: inner }]), shut).entries[0]?.rejected).toBe('nested_archive');
+    expect(readZip(buildZip([{ name: 'inner.zip', data: inner, encrypted: true }])).entries[0]?.rejected).toBe('encrypted');
+  });
+
+  it('keeps the other files when an inner archive has a name that is not the UTF-8 it says', () => {
+    const inner = buildZip([{ name: 'QQ.xml', data: FIXTURE }]).map((byte) => (byte === 0x51 ? 0xff : byte));
+    const archive = readZip(buildZip([{ name: 'a.xml', data: FIXTURE }, { name: 'inner.zip', data: inner }]));
+    expect(archive.entries.map((e) => e.rejected)).toEqual([null, 'nested_archive']);
+    expect(() => readZip(inner)).toThrow(ArchiveError);
+  });
+
+  it('refuses the whole archive for an unsafe entry name in an inner one', () => {
+    for (const name of ['../evil.xml', '/etc/passwd', 'C:\\evil.xml']) {
+      expect(() => readZip(buildZip([{ name: 'ok.xml', data: FIXTURE }, { name: 'inner.zip', data: buildZip([{ name, data: FIXTURE }]) }]))).toThrow(/đường dẫn không an toàn/);
+    }
+  });
+
+  it('counts the entries and bytes of inner archives against the one limit, from their directories alone', () => {
+    const inner = (count: number, extra: object = {}) => buildZip(Array.from({ length: count }, (_, i) => ({ name: `${i}.xml`, data: FIXTURE, ...extra })));
+    const states = (files: Uint8Array[], limits: object) =>
+      readZip(buildZip(files.map((data, i) => ({ name: `${i}.zip`, data }))), { ...ZIP_LIMITS, ...limits }).entries.map((e) => e.rejected);
+    // Two archives and three files each: eight entries fit, seven do not, so the second one stays closed.
+    expect(states([inner(3), inner(3)], { maxEntries: 8 })).toEqual(Array(6).fill(null));
+    expect(states([inner(3), inner(3)], { maxEntries: 7 })).toEqual([null, null, null, 'nested_archive']);
+    expect(states([inner(3), inner(3)], { maxTotalBytes: FIXTURE.byteLength * 5 })).toEqual([null, null, null, 'nested_archive']);
+    // Sizes that lie are judged as declared and never inflated.
+    expect(states([inner(3, { size: 20 * 1024 * 1024 })], {})).toEqual(['nested_archive']);
+  });
+
+  it('does not open an inner archive that decompresses to an implausible multiple of its size', () => {
+    const bomb = buildZip([{ name: 'bomb.xml', data: new Uint8Array(8 * 1024 * 1024) }]);
+    expect(readZip(buildZip([{ name: 'inner.zip', data: bomb }])).entries[0]).toMatchObject({ name: 'inner.zip', rejected: 'nested_archive', content: null });
+    // The same next to it in the outer archive: nothing nested is opened.
+    const beside = readZip(buildZip([{ name: 'big.xml', data: new Uint8Array(8 * 1024 * 1024) }, { name: 'inner.zip', data: buildZip([{ name: 'a.xml', data: FIXTURE }]) }]));
+    expect(beside.entries.map((e) => e.rejected)).toEqual([null, 'nested_archive']);
+  });
+
+  it('rejects a symbolic link, in the archive and in an inner one', () => {
+    const link = { name: 'link.xml', data: '/etc/passwd', unixMode: 0o120777 };
+    const archive = readZip(buildZip([link, { name: 'file.xml', data: FIXTURE, unixMode: 0o100644 }, { name: 'inner.zip', data: buildZip([link]) }, { ...link, name: 'link.zip' }]));
+    expect(archive.entries.map((e) => [e.name, e.rejected])).toEqual([
+      ['link.xml', 'unsupported_method'],
+      ['file.xml', null],
+      ['inner.zip/link.xml', 'unsupported_method'],
+      ['link.zip', 'nested_archive'],
+    ]);
   });
 
   it('stops inflating at the declared size, so a bomb that lies about its size is only corrupt', () => {

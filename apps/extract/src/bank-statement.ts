@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// A bank statement as .xlsx or CSV (#2142): the account number above the lines and the lines under the header, read in
+// A bank statement as .xlsx, an old .xls (#13830) or CSV (#2142): the account number above the lines and the lines under the header, read in
 // the sandbox like the tax portal's list. The columns are found by the header detection the browser import uses
-// (@ludy/l10n-vn, bank-statement-sheet.ts), so a file reads the same way in both. What it returns is cells of text; the
+// (@ludy/l10n-vn, bank-statement-sheet.ts), so an .xlsx or UTF-8 file reads the same way in both (the browser takes no old .xls). What it returns is cells of text; the
 // finance module judges them (dates, amounts, duplicates) exactly as it does a browser import's.
 //
 // A file that is no statement (another kind of workbook, a ZIP of documents, text without a date and an amount column)
@@ -9,6 +9,8 @@
 // archive of invoices is still opened as one. Only a statement past the line cap is flagged apart (tooMany).
 import { EXTRACT_LIMITS, type ExtractedBankStatement } from '@ludy/extract-contract';
 import { findAccountNumber, findColumns, parseCsv, readStatementSheet, type StatementCell } from '@ludy/l10n-vn';
+import { isLegacyWorkbook } from './legacy-xls.ts';
+import { decodeText } from './win1258.ts';
 import { readSheetAt, serialToDate, XlsxError } from './xlsx.ts';
 
 const NONE: ExtractedBankStatement = { recognized: false, accountNumber: null, tooMany: false, rows: [], skipped: [], skippedCount: 0 };
@@ -46,32 +48,30 @@ function workbookGrid(bytes: Uint8Array): Map<number, Map<number, StatementCell>
   return sheet === null || sheet === 'broken' ? null : sheet.grid;
 }
 
-// UTF-8, or UTF-16 with its byte order mark (Excel's "Unicode text"); null for bytes that are not text.
+// UTF-8, UTF-16 with its byte order mark (Excel's "Unicode text") or Windows-1258; null for bytes that are not text.
 function csvGrid(bytes: Uint8Array): Map<number, Map<number, StatementCell>> | null {
   const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe;
   // A binary file has NUL bytes in its first kilobytes; UTF-16 text has them by design.
   if (!utf16 && bytes.subarray(0, 4096).includes(0)) return null;
-  try {
-    return parseCsv(new TextDecoder(utf16 ? 'utf-16le' : 'utf-8', { fatal: true }).decode(bytes));
-  } catch {
-    return null;
-  }
+  const text = decodeText(bytes);
+  return text === null ? null : parseCsv(text);
 }
+
+// A workbook (.xlsx, or one of the old .xls forms) by its content; anything else is read as CSV.
+const isWorkbook = (bytes: Uint8Array): boolean => (bytes[0] === 0x50 && bytes[1] === 0x4b) || isLegacyWorkbook(bytes);
 
 const cellOut = (cell: StatementCell | undefined) =>
   cell === undefined ? null : { kind: cell.kind === 'number' ? ('number' as const) : ('text' as const), value: cell.value.slice(0, EXTRACT_LIMITS.maxStatementCellChars) };
 
 // The grid of a workbook's first sheet or of a CSV file, by the file's first bytes; null when the bytes are neither (shared with the marketplace order report's reader).
 export function readSheetGrid(bytes: Uint8Array): Map<number, Map<number, StatementCell>> | null {
-  const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-  return zip ? workbookGrid(bytes) : csvGrid(bytes);
+  return isWorkbook(bytes) ? workbookGrid(bytes) : csvGrid(bytes);
 }
 
 // The grids of a workbook's first sheets (at most maxSheets), or the one grid of a CSV file; empty when the bytes are neither. A marketplace's income report keeps its per-order table on a
 // later sheet, behind a summary.
 export function readSheetGrids(bytes: Uint8Array, maxSheets: number): Array<{ name: string | null; grid: Map<number, Map<number, StatementCell>> }> {
-  const zip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-  if (!zip) {
+  if (!isWorkbook(bytes)) {
     const grid = csvGrid(bytes);
     return grid ? [{ name: null, grid }] : [];
   }
