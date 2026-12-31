@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MESSENGER_PAGE_LIMIT,
   createHoverPrefetchScheduler,
+  isUnreadCacheStale,
   messengerMessageListQueryKey,
   prefetchMessengerChannel,
   selectIdleWarmChannelIds,
@@ -158,6 +159,18 @@ describe('createHoverPrefetchScheduler (#14116)', () => {
   });
 });
 
+describe('isUnreadCacheStale (#14116)', () => {
+  it('returns true only when unreadCount > 0 and lastMessageAt is newer than dataUpdatedAt', () => {
+    const baseMs = Date.parse('2026-12-31T10:00:00.000Z');
+    expect(isUnreadCacheStale(2, '2026-12-31T10:00:05.000Z', baseMs)).toBe(true);
+    expect(isUnreadCacheStale(2, '2026-12-31T10:00:00.000Z', baseMs)).toBe(false);
+    expect(isUnreadCacheStale(2, '2026-12-31T09:59:55.000Z', baseMs)).toBe(false);
+    expect(isUnreadCacheStale(0, '2026-12-31T10:00:05.000Z', baseMs)).toBe(false);
+    expect(isUnreadCacheStale(2, null, baseMs)).toBe(false);
+    expect(isUnreadCacheStale(2, 'not-a-date', baseMs)).toBe(false);
+  });
+});
+
 describe('prefetchMessengerChannel (#14116)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -297,6 +310,33 @@ describe('prefetchMessengerChannel (#14116)', () => {
     expect(fetchPage).not.toHaveBeenCalled();
     expect(qc.getQueryData(key)).toEqual(twoPages);
     expect(qc.getQueryState(key)?.status).not.toBe('error');
+  });
+
+  it('re-invalidates if an invalidation arrives while prefetch is in flight', async () => {
+    stubBrowserEnv({ hasWindow: true, saveData: false });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = messengerMessageListQueryKey('ch-sse');
+    let resolveFetch!: (value: MessengerMessageListResult) => void;
+    const fetchPromise = new Promise<MessengerMessageListResult>((resolve) => {
+      resolveFetch = resolve;
+    });
+
+    const prefetchDone = prefetchMessengerChannel(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        currentOrg: 'acme',
+        fetchPage: () => fetchPromise,
+      },
+      'ch-sse',
+    );
+
+    await Promise.resolve();
+    await qc.invalidateQueries({ queryKey: key, exact: true });
+    resolveFetch(EMPTY_PAGE);
+    await prefetchDone;
+
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
   });
 
   it('silently swallows fetchPage and prefetchInfiniteQuery rejections without retrying', async () => {

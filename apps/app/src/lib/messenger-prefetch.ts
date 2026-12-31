@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hover/focus-intent and idle top-channel prefetch helpers for Ludy Messenger (#14116).
 // Strictly limited to read-only messageList page-1 prefetches with Save-Data and org guards.
-import type { InfiniteData, QueryClient } from '@tanstack/react-query';
+import { hashKey, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import type { MessengerMessageListResult } from '@ludy/kernel-contract';
 import {
   ROUTE_PREFETCH_DELAY_MS,
@@ -90,6 +90,16 @@ export function createHoverPrefetchScheduler(
   return { schedule, cancel, dispose };
 }
 
+export function isUnreadCacheStale(
+  unreadCount: number,
+  lastMessageAt: string | null | undefined,
+  dataUpdatedAt: number,
+): boolean {
+  if (unreadCount <= 0 || !lastMessageAt) return false;
+  const lastMessageMs = Date.parse(lastMessageAt);
+  return Number.isFinite(lastMessageMs) && lastMessageMs > dataUpdatedAt;
+}
+
 export interface PrefetchMessengerChannelDeps {
   queryClient: QueryClient;
   orgSlug: string | null | undefined;
@@ -117,6 +127,25 @@ export async function prefetchMessengerChannel(
   // forwarding, so refetching >1 cached page would throw TypeError and set status='error'.
   if ((existing?.pages?.length ?? 0) > 1) return;
 
+  const targetHash = hashKey(queryKey);
+  let invalidatedDuringFetch = false;
+  const cache =
+    typeof deps.queryClient.getQueryCache === 'function'
+      ? deps.queryClient.getQueryCache()
+      : undefined;
+  const unsubscribe =
+    cache && typeof cache.subscribe === 'function'
+      ? cache.subscribe((event) => {
+          if (
+            event.type === 'updated' &&
+            event.action.type === 'invalidate' &&
+            event.query.queryHash === targetHash
+          ) {
+            invalidatedDuringFetch = true;
+          }
+        })
+      : undefined;
+
   try {
     const existingStaleTime =
       typeof deps.staleTime === 'number' && Number.isFinite(deps.staleTime) ? deps.staleTime : 0;
@@ -130,5 +159,17 @@ export async function prefetchMessengerChannel(
     });
   } catch {
     // Opportunistic prefetch must never break navigation or surface unhandled rejections.
+  } finally {
+    unsubscribe?.();
+  }
+
+  // Re-apply an invalidation (e.g. SSE hint) that arrived while the prefetch was in flight,
+  // because query completion otherwise clears `isInvalidated` on a potentially stale response.
+  if (invalidatedDuringFetch) {
+    try {
+      await deps.queryClient.invalidateQueries({ queryKey, exact: true });
+    } catch {
+      // Opportunistic prefetch must never break navigation or surface unhandled rejections.
+    }
   }
 }

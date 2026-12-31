@@ -70,6 +70,7 @@ import {
 import { mergeMentionCandidates } from '../lib/messenger-mentions.ts';
 import {
   MESSENGER_PAGE_LIMIT,
+  isUnreadCacheStale,
   messengerMessageListQueryKey,
   prefetchMessengerChannel,
   selectIdleWarmChannelIds,
@@ -585,7 +586,6 @@ export function MessengerPage() {
     getNextPageParam: (lastPage) =>
       lastPage.hasMore && lastPage.nextCursor ? lastPage.nextCursor : undefined,
     enabled: Boolean(activeChannel),
-    staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
     refetchInterval: pollEvery(live, 15_000, SAFETY_POLL_MS),
   });
 
@@ -1030,9 +1030,8 @@ export function MessengerPage() {
     if (unreadSnapshot.channelId === activeChannel.id && unreadSnapshot.captured) return;
     if (activeChannel.unreadCount > 0) {
       if (messagesQuery.isFetching && !messagesQuery.isFetchingNextPage) return;
-      const lastMessageMs = activeChannel.lastMessageAt ? Date.parse(activeChannel.lastMessageAt) : Number.NaN;
       const refreshKey = `${slug}:${activeChannel.id}:${activeChannel.lastMessageAt ?? ''}`;
-      if (Number.isFinite(lastMessageMs) && lastMessageMs > messagesQuery.dataUpdatedAt) {
+      if (isUnreadCacheStale(activeChannel.unreadCount, activeChannel.lastMessageAt, messagesQuery.dataUpdatedAt)) {
         if (staleUnreadRefreshRef.current?.key !== refreshKey) {
           staleUnreadRefreshRef.current = { key: refreshKey, beforeUpdatedAt: messagesQuery.dataUpdatedAt };
           void activeQueryClient.invalidateQueries({ queryKey: messagesQueryKey });
@@ -1723,7 +1722,7 @@ export function MessengerPage() {
                         </div>
                       ))}
                     </div>
-                  ) : messagesQuery.error ? (
+                  ) : messagesQuery.error && !messagesQuery.data ? (
                     <div className="space-y-2 p-4">
                       <ErrorText>{errorMessage(messagesQuery.error)}</ErrorText>
                       <Button
