@@ -27,7 +27,7 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Suspense, lazy, type ReactNode, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -441,6 +441,15 @@ import {
   useProjectNavMode,
   type ProjectViewSelectDetail,
 } from '../lib/project-nav-prefs.ts';
+import {
+  defaultProjectBoardInput,
+  normalizeProjectId,
+  prefetchProject,
+  scheduleIdleProjectWarm,
+  selectIdleWarmProjectIds,
+} from '../lib/projects-prefetch.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import '../styles/projects-motion.css';
 import { runViewTransition } from '../lib/view-transition.ts';
@@ -826,6 +835,83 @@ export function ProjectsPage() {
   const canWrite = query.data?.canWrite ?? portfolioQuery.data?.canWrite ?? false;
   const crmEnabled = useCrmAppEnabled(canWrite && workspaceTab === 'projects');
   const projects = filterProjects(query.data?.projects ?? [], search);
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const listResetKey = `${statusFilter}|${activeGoalFilter ?? ''}|${activeHrOkrFilter ?? ''}|${search.trim()}`;
+  const listReadyForWarm =
+    workspaceTab === 'projects' &&
+    projectsViewMode === 'cards' &&
+    !query.isPending &&
+    !query.isFetching &&
+    !query.error &&
+    Array.isArray(query.data?.projects);
+  const idleWarmIds = useMemo(
+    () =>
+      selectIdleWarmProjectIds(
+        projects.filter((project) => normalizeProjectId(project.id) !== null),
+      ),
+    [projects],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  // Hover/focus intent prefetching is already handled by router.tsx (`defaultPreload: 'intent'`, 120 ms),
+  // whose `projectDetailRoute` loader prefetches both `projects.get` and `projects.board`.
+  // Here we idle-warm `projects.board` (which blocks ProjectDetailPage render) for up to 2 top active projects.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleProjectWarm({
+      projectIds: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) => {
+        const normalizedId = normalizeProjectId(targetId);
+        if (!normalizedId) return Promise.resolve();
+        if (activeSlugRef.current !== originSlug) return Promise.resolve();
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return Promise.resolve();
+        return prefetchProject(
+          {
+            queryClient: activeQueryClient,
+            orgSlug: originSlug,
+            getCurrentOrg: () => {
+              if (getCacheEpoch(activeQueryClient) !== originEpoch) return null;
+              return captureCurrentOrg();
+            },
+            getQueryOptions: (id) =>
+              orpc.projects.board.queryOptions({ input: defaultProjectBoardInput(id) }),
+            getEpoch: () => getCacheEpoch(activeQueryClient),
+            ignoreInvalidatedWithinStaleTime: true,
+          },
+          normalizedId,
+        );
+      },
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    listResetKey,
+    idleWarmKey,
+  ]);
+
   const moneyRollups = (query.data?.metaFieldRollups ?? []).filter(
     (rollup) => rollup.fieldType === 'money' && rollup.totalsByCurrency.length > 0,
   );
