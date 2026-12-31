@@ -44,13 +44,16 @@ test('an owner switches Social off and on again from Apps -> Manage', async ({ p
 
   await socialSwitch.click();
   await page.getByRole('dialog').filter({ hasText: 'Tắt Hộp thư & Bài đăng?' }).getByRole('button', { name: 'Xác nhận tắt' }).click();
+  await expect(page.getByRole('dialog').filter({ hasText: 'Tắt Hộp thư & Bài đăng?' })).toBeHidden();
   await expect(social.getByText('Đã tắt')).toBeVisible();
   await expect(socialSwitch).not.toBeChecked();
 
-  // The status badge sits to the left of the switch without shifting the switch column.
+  // The status badge sits to the left of the switch without shifting the switch column (measure both together after dialog closes).
+  const financeSwitchOffBox = await financeSwitch.boundingBox();
   const socialSwitchOffBox = await socialSwitch.boundingBox();
+  expect(financeSwitchOffBox).not.toBeNull();
   expect(socialSwitchOffBox).not.toBeNull();
-  expect(Math.abs(financeSwitchBox!.x - socialSwitchOffBox!.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(financeSwitchOffBox!.x - socialSwitchOffBox!.x)).toBeLessThanOrEqual(1);
 
   // On a phone viewport, switches meet the 44px touch target without horizontal overflow.
   const desktopViewport = page.viewportSize();

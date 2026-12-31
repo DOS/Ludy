@@ -228,6 +228,7 @@ describe('an old link to the single Settings page', () => {
     expect(await lands('/acme/settings/sales')).toBe('/acme/settings/sales');
     expect(await lands('/acme/settings/apps')).toBe('/acme/apps?manage=1');
     expect(await lands('/acme/apps?manage=1')).toBe('/acme/apps?manage=1');
+    session.modules = ['kernel', 'meetings'];
     expect(await lands('/acme/meetings?settings=1')).toBe('/acme/meetings?settings=1');
     session.modules = ['kernel', 'finance'];
     expect(await lands('/acme/settings/sales')).toBe('/acme/settings/sales');
