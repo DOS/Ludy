@@ -65,6 +65,29 @@ describe('loadConfig retry (#14108)', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['null', '{"error":"maintenance"}'])('refuses and does not keep a 200 answer that is not a config: %s', async (body) => {
+    const fetchImpl = server(() => new Response(body, { status: 200 }), ok);
+    await expect(loadConfig({ fetchImpl, sleep })).rejects.toThrow();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await expect(loadConfig({ fetchImpl, sleep })).resolves.toEqual(CONFIG);
+  });
+
+  it('gives up a request that hangs, without trying again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const fetchImpl = vi.fn<typeof fetch>(
+        (_input, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))),
+      );
+      const failed = expect(loadConfig({ fetchImpl, sleep })).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await failed;
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops at maxAttempts', async () => {
     const fetchImpl = server(networkError);
     await expect(loadConfig({ fetchImpl, sleep, maxAttempts: 2 })).rejects.toThrow(TypeError);

@@ -4,29 +4,12 @@
 import { Button } from '@ludy/ui/components/button';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
-import { apiUrl } from '../lib/api-base.ts';
+import { serverHasConfig } from '../lib/auth.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { Logo } from './logo.tsx';
 
 export const RECONNECT_INTERVAL_MS = 5_000;
 export const RECONNECT_MAX_ATTEMPTS = 12;
-const PROBE_TIMEOUT_MS = 5_000;
-
-// True when the server serves a config the app can start with. The body is read too: a proxy's 200 HTML page would
-// otherwise reload the app straight back to this screen, over and over.
-async function serverIsBack(controller: AbortController): Promise<boolean> {
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-  try {
-    const response = await fetch(apiUrl('/api/config'), { cache: 'no-store', signal: controller.signal });
-    if (!response.ok) return false;
-    await response.json();
-    return true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 export function ServerUnreachable({ reload = () => window.location.reload() }: { reload?: () => void }) {
   const t = useTranslations('common');
@@ -43,7 +26,7 @@ export function ServerUnreachable({ reload = () => window.location.reload() }: {
     let active = true;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void serverIsBack(controller).then((back) => {
+      void serverHasConfig(controller).then((back) => {
         if (!active) return;
         if (back) reloadRef.current();
         else setAttempts((n) => n + 1);
@@ -71,7 +54,7 @@ export function ServerUnreachable({ reload = () => window.location.reload() }: {
     const controller = new AbortController();
     manualProbe.current = controller;
     setChecking(true);
-    const back = await serverIsBack(controller);
+    const back = await serverHasConfig(controller);
     if (manualProbe.current !== controller) return;
     if (back) {
       reloadRef.current();

@@ -23,7 +23,7 @@ describe('ServerUnreachable (#14108)', () => {
   let root: ReturnType<typeof createRoot>;
 
   const down = async () => new Response('', { status: 502 });
-  const up = async () => new Response('{}', { status: 200 });
+  const up = async () => new Response('{"authUrl":"https://auth.example.test"}', { status: 200 });
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -144,8 +144,8 @@ describe('ServerUnreachable (#14108)', () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
-  it('does not reload on a 200 answer that is not the config', async () => {
-    fetchMock.mockImplementation(async () => new Response('<html></html>', { status: 200 }));
+  it.each(['<html></html>', 'null', '{"error":"maintenance"}'])('does not reload on a 200 answer that is not the config: %s', async (body) => {
+    fetchMock.mockImplementation(async () => new Response(body, { status: 200 }));
     await mount();
     await advance(RECONNECT_INTERVAL_MS);
     expect(fetchMock).toHaveBeenCalledTimes(1);
