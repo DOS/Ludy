@@ -82876,8 +82876,8 @@ export const vi = {
       taintedBadge: 'Có đầu vào AI (cần rà soát)',
       deterministicReviewBadge: 'Bản nháp quy tắc (cần rà soát)',
       emptyNote: 'Chưa có dữ liệu phát sinh phù hợp trong kỳ này nên không tạo bản nháp kiểm tra giả.',
-      failedNote: '{count} mục gặp lỗi khi tạo lô bản nháp này. Vui lòng kiểm tra và thử lại.',
-      partialFailedNote: '{count} mục gặp lỗi và chưa được tạo nháp. Vui lòng rà soát các mục còn lại trước khi thử lại.',
+      failedNote: '{count, number} mục gặp lỗi khi tạo lô bản nháp này. Vui lòng kiểm tra và thử lại.',
+      partialFailedNote: '{count, number} mục gặp lỗi và chưa được tạo nháp. Vui lòng rà soát các mục còn lại trước khi thử lại.',
       summaryLine: '{count} mục · Tổng {amount}',
       noSideEffects: 'Chỉ là đề xuất nháp chờ người duyệt R3; chưa ghi sổ, gửi email/Zalo hay chuyển khoản.',
       status: {

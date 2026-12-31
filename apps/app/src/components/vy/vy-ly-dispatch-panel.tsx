@@ -725,7 +725,7 @@ export function VyLyDispatchPanel({
                         data-testid="vy-ly-dispatch-failed-note"
                         className="break-words text-destructive"
                       >
-                        {t('failedNote', { count: String(failedCount) })}
+                        {t('failedNote', { count: failedCount })}
                       </p>
                     ) : outcome.status === 'empty' ? (
                       <p data-testid="vy-ly-dispatch-empty-note" className="break-words text-muted-foreground">
@@ -744,7 +744,7 @@ export function VyLyDispatchPanel({
                             data-testid="vy-ly-dispatch-failed-note"
                             className="break-words text-destructive"
                           >
-                            {t('partialFailedNote', { count: String(failedCount) })}
+                            {t('partialFailedNote', { count: failedCount })}
                           </p>
                         ) : null}
                         <p className="break-words text-subtle-foreground">{t('noSideEffects')}</p>
