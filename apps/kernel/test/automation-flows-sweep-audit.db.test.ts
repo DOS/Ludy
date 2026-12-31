@@ -288,9 +288,23 @@ suite('Ludy Flows schedule sweep audit reduction (#14101)', () => {
     expect(dueAudit).not.toContain('kernel.flow.schedule_candidates');
 
     // 3. Fair rotation with maxFlows == enabled flow count stamps both flows in ONE mark_swept row.
+    //    Use kernel.flow.create because install_template enforces one instance per templateKey per org.
     const flow2 = await app.execute<FlowView>(
-      'kernel.flow.install_template',
-      { templateKey: 'payable_overdue_review', enable: true, legalEntityId: entity2, name: 'Payable Review Entity 2' },
+      'kernel.flow.create',
+      {
+        name: 'Payable Review Entity 2',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.payable.overdue',
+        triggerConfig: flow1.triggerConfig,
+        conditions: flow1.conditions,
+        legalEntityId: entity2,
+        steps: flow1.steps,
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: flow2.id },
       { orgId, actor: asUser(owner) },
     );
     const t2 = await dbNowIso();
