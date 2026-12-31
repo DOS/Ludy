@@ -438,20 +438,22 @@ export interface FlowBudgetAlertCandidate {
 // Read-only system command invoked by Ludy Flows scheduled sweep to surface aggregate-only
 // operating expense budget threshold alerts (80%/warningPct and 100%). Zero PII: never returns
 // party names, tax codes, template labels, or raw ledger lines.
-export const financeFlowBudgetAlertsCommand = defineCommand({
-  name: 'finance.flow.budget_alerts',
-  input: z.strictObject({
-    legalEntityId: zId.nullable().optional(),
-    month: zExpenseBudgetMonth.optional(),
-    minThreshold: z.enum(['warning', 'over']).default('warning'),
-    limit: z.number().int().min(1).max(50).default(25),
-    excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
-  }),
-  risk: 'R0',
-  sideEffect: 'none',
-  access: 'system',
-  handler: async (ctx, input): Promise<FlowBudgetAlertCandidate[]> => {
-    const today = await databaseToday(ctx.trx);
+const flowBudgetAlertsInput = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  month: zExpenseBudgetMonth.optional(),
+  minThreshold: z.enum(['warning', 'over']).default('warning'),
+  limit: z.number().int().min(1).max(50).default(25),
+  excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
+});
+
+async function findFlowBudgetAlerts(
+  ctx: QueryContext,
+  input: z.infer<typeof flowBudgetAlertsInput>,
+): Promise<FlowBudgetAlertCandidate[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện việc này');
+  }
+  const today = await databaseToday(ctx.trx);
     const month = input.month ?? today.slice(0, 7);
     const bookCurrency = await orgBookCurrency(ctx);
     const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
@@ -509,7 +511,24 @@ export const financeFlowBudgetAlertsCommand = defineCommand({
     }
 
     return results;
-  },
+}
+
+export const financeFlowBudgetAlertsCommand = defineCommand({
+  name: 'finance.flow.budget_alerts',
+  input: flowBudgetAlertsInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: findFlowBudgetAlerts,
+});
+
+// Read-only system query counterpart to finance.flow.budget_alerts so scheduled sweeps
+// never write nested R0 audit_event rows (#14101).
+export const financeFlowBudgetAlertsQuery = defineQuery({
+  name: 'finance.flow.budget_alerts_eval',
+  input: flowBudgetAlertsInput,
+  access: 'system',
+  handler: findFlowBudgetAlerts,
 });
 
 export const expenseBudgetCommands = [
@@ -517,4 +536,4 @@ export const expenseBudgetCommands = [
   financeExpenseBudgetResetDefaultsCommand,
   financeFlowBudgetAlertsCommand,
 ];
-export const expenseBudgetQueries = [financeExpenseBudgetsGetQuery, financeExpenseBudgetsRollupQuery];
+export const expenseBudgetQueries = [financeExpenseBudgetsGetQuery, financeExpenseBudgetsRollupQuery, financeFlowBudgetAlertsQuery];
