@@ -3756,8 +3756,8 @@ export function SignEnvelopesPage() {
     () =>
       isRenewalsTab
         ? (renewalsQuery.data?.items ?? [])
-            .map((entry) => entry.envelope)
-            .filter((env): env is SignEnvelopeSummary => Boolean(env))
+            .map((entry): SignEnvelopeSummary | null | undefined => entry.envelope)
+            .filter((env): env is SignEnvelopeSummary => env != null)
         : displayedEnvelopes,
     [isRenewalsTab, renewalsQuery.data?.items, displayedEnvelopes],
   );
