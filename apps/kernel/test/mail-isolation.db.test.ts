@@ -1289,7 +1289,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     for (const [user, role] of [[sender, 'sender'], [reader, 'viewer']] as const) {
       await api.execute('mail.mailbox.member_set', { mailboxId: mailbox.id, userId: user.id, role }, { actor: asUser(owner.id), orgId });
     }
-    const sync = (key: string, threadKey: string, isImportant: boolean, direction = 'inbound') =>
+    const sync = (key: string, threadKey: string, isImportant: boolean, direction = 'inbound', rfcMessageId?: string) =>
       worker.execute(
         'mail.sync.apply',
         {
@@ -1305,6 +1305,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
               toAddresses: [{ email: 'sales@example.com', name: null }],
               subject: threadKey,
               isImportant,
+              ...(rfcMessageId ? { rfcMessageId } : {}),
               sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
             },
           ],
@@ -1329,7 +1330,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     await sync('p-1', 'plain', false);
     await sync('s-1', 'sent', true, 'outbound');
     expect(await important()).toEqual([]);
-    await sync('g-1', 'gmail', true);
+    await sync('g-1', 'gmail', true, 'inbound', '<g-1@example.test>');
     expect(await important()).toEqual(['gmail']);
 
     const all = await api.query<MailThreadListResult>('mail.thread.list', { mailboxId: mailbox.id }, { actor: asUser(owner.id), orgId });
@@ -1359,19 +1360,22 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       );
     await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual([]);
-    await sync('g-1', 'gmail', true);
+    await sync('g-1', 'gmail', true, 'inbound', '<g-1@example.test>');
+    expect(await important()).toEqual([]);
+    // A moved copy with a new providerMessageId but the same rfcMessageId (e.g. Outlook folder move) also keeps the clear (#14074).
+    await sync('g-1-moved', 'gmail', true, 'inbound', '<g-1@example.test>');
     expect(await important()).toEqual([]);
     await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual([]);
-    await sync('g-2', 'gmail', true);
+    await sync('g-2', 'gmail', true, 'inbound', '<g-2@example.test>');
     expect(await important()).toEqual(['gmail']);
     // A later email that is not important does not take it off, and a new inbound email resets a prior clear so AI urgent works again (#14074).
-    await sync('g-3', 'gmail', false);
+    await sync('g-3', 'gmail', false, 'inbound', '<g-3@example.test>');
     expect(await important()).toEqual(['gmail']);
     await mark(owner.id, idOf('gmail'), false);
     await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual([]);
-    await sync('g-4', 'gmail', false);
+    await sync('g-4', 'gmail', false, 'inbound', '<g-4@example.test>');
     await triageUrgent(idOf('gmail'));
     expect(await important()).toEqual(['gmail']);
     await mark(owner.id, idOf('gmail'), false);

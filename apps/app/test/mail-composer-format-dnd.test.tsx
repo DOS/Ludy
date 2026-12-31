@@ -678,14 +678,14 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
       clickNode(shareBtn());
       clickNode(shareBtn());
     });
-    // Saved at once, disabled while unconfirmed, and no duplicate debounced change.
+    // Saved at once, and no duplicate debounced change; once idle without confirmation the author may still revert (#14074).
     expect(onSaveDraft).toHaveBeenCalledTimes(1);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'shared' }));
     expect(onDraftChange).not.toHaveBeenCalled();
     expect(badge()).toBe('Chưa lưu quyền xem');
-    expect(shareBtn().disabled).toBe(true);
+    expect(shareBtn().disabled).toBe(false);
 
-    // Server confirms shared visibility: button unlocks so the author can take it back.
+    // Server confirms shared visibility: author can take it back.
     await act(async () => {
       root.render(
         <MailComposer
@@ -707,7 +707,7 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
     expect(onDraftChange).not.toHaveBeenCalled();
     expect(badge()).toBe('Chưa lưu quyền xem');
-    expect(shareBtn().disabled).toBe(true);
+    expect(shareBtn().disabled).toBe(false);
 
     await act(async () => {
       root.render(
@@ -724,13 +724,13 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
     expect(shareBtn().disabled).toBe(false);
   });
 
-  it('keeps visibility locked and unconfirmed while a save is still in flight (#13989, #14074)', async () => {
+  it('keeps visibility locked while saving and lets the author revert after a failed save (#13989, #14074)', async () => {
     const onSaveDraft = vi.fn();
     const { container, root } = await renderWithRoot(
       <MailComposer
         initialDraft={SAMPLE_DRAFT}
         shareable
-        saving
+        saving={false}
         onSend={() => undefined}
         onSaveDraft={onSaveDraft}
       />,
@@ -740,6 +740,15 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
 
     await act(async () => {
       clickNode(shareBtn());
+      root.render(
+        <MailComposer
+          initialDraft={SAMPLE_DRAFT}
+          shareable
+          saving
+          onSend={() => undefined}
+          onSaveDraft={onSaveDraft}
+        />,
+      );
     });
     expect(badge()).toBe('Chưa lưu quyền xem');
     expect(shareBtn().disabled).toBe(true);
@@ -749,12 +758,13 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
       clickNode(shareBtn());
     });
     expect(onSaveDraft).toHaveBeenCalledTimes(1);
-    expect(badge()).toBe('Chưa lưu quyền xem');
 
+    // Save finishes without confirming shared (e.g. network or 5xx error): badge stays unconfirmed
+    // AND the toggle unlocks so the author can revert back to private (#14074).
     await act(async () => {
       root.render(
         <MailComposer
-          initialDraft={{ ...SAMPLE_DRAFT, visibility: 'shared', confirmedVisibility: 'shared' }}
+          initialDraft={SAMPLE_DRAFT}
           shareable
           saving={false}
           onSend={() => undefined}
@@ -762,8 +772,15 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
         />,
       );
     });
-    expect(badge()).toBe('Nháp chung');
+    expect(badge()).toBe('Chưa lưu quyền xem');
     expect(shareBtn().disabled).toBe(false);
+
+    await act(async () => {
+      clickNode(shareBtn());
+    });
+    expect(onSaveDraft).toHaveBeenCalledTimes(2);
+    expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
+    expect(badge()).toBe('Nháp riêng tư');
   });
 
   it('keeps failed share and take-back visibility changes marked unsaved after a remount (#13989)', async () => {

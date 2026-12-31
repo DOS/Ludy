@@ -318,6 +318,8 @@ export const mailSyncApply = defineCommand({
     // Threads where a message moved into Spam/Trash or was deleted; if every remaining message is in
     // Spam/Trash, stale custom label placements are pruned so labelled spam/deleted mail stays out of All mail (#13995).
     const pruneCustomIfAllGoneThreads = new Set<string>();
+    const threadsToMarkImportant = new Set<string>();
+    const threadsToResetImportantClear = new Set<string>();
 
     let upserted = 0;
     for (const msg of input.messages) {
@@ -359,6 +361,7 @@ export const mailSyncApply = defineCommand({
         if (sentHere) threadRow = { id: sentHere.thread_id };
       }
 
+      const isExistingThread = Boolean(threadRow);
       if (!threadRow) {
         const refCandidates = [
           ...(msg.inReplyTo ? [msg.inReplyTo] : []),
@@ -378,6 +381,7 @@ export const mailSyncApply = defineCommand({
         }
       }
 
+      const isExistingThread = Boolean(threadRow);
       if (!threadRow) {
         threadRow = await ctx.trx
           .insertInto('ludy_mail.thread')
@@ -542,23 +546,29 @@ export const mailSyncApply = defineCommand({
         messageId = insertedMsg.id;
 
         // Only a new email marks its conversation: an email synced again never brings back a mark a person took off (#14024).
-        // A new inbound email also clears a prior manual clear so fresh Gmail marks and urgent triage apply again (#14074).
+        // Skip moved copies (e.g. Outlook changing provider_message_id on folder move) that share rfc_message_id in the
+        // same thread, and batch the thread updates once after the message loop (#14074).
         if (msg.direction === 'inbound') {
-          if (msg.isImportant) {
-            await ctx.trx
-              .updateTable('ludy_mail.thread')
-              .set({ is_important: true, is_important_cleared_at: null, updated_at: ctx.now })
+          let isMovedDuplicate = false;
+          if (isExistingThread && msg.rfcMessageId) {
+            const dup = await ctx.trx
+              .selectFrom('ludy_mail.message')
+              .select('id')
               .where('org_id', '=', ctx.orgId)
-              .where('id', '=', effectiveThreadId)
-              .execute();
-          } else {
-            await ctx.trx
-              .updateTable('ludy_mail.thread')
-              .set({ is_important_cleared_at: null, updated_at: ctx.now })
-              .where('org_id', '=', ctx.orgId)
-              .where('id', '=', effectiveThreadId)
-              .where('is_important_cleared_at', 'is not', null)
-              .execute();
+              .where('mailbox_id', '=', mailbox.id)
+              .where('thread_id', '=', effectiveThreadId)
+              .where('rfc_message_id', '=', msg.rfcMessageId)
+              .where('id', '<>', messageId)
+              .limit(1)
+              .executeTakeFirst();
+            isMovedDuplicate = Boolean(dup);
+          }
+          if (!isMovedDuplicate) {
+            if (msg.isImportant) {
+              threadsToMarkImportant.add(effectiveThreadId);
+            } else if (isExistingThread) {
+              threadsToResetImportantClear.add(effectiveThreadId);
+            }
           }
         }
 
@@ -624,6 +634,25 @@ export const mailSyncApply = defineCommand({
         affectedThreads.add(threadRow.id);
       }
       upserted += 1;
+    }
+
+    if (threadsToMarkImportant.size > 0) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({ is_important: true, is_important_cleared_at: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', [...threadsToMarkImportant])
+        .execute();
+    }
+    const resetClearIds = [...threadsToResetImportantClear].filter((id) => !threadsToMarkImportant.has(id));
+    if (resetClearIds.length > 0) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({ is_important_cleared_at: null, updated_at: ctx.now })
+        .where('org_id', '=', ctx.orgId)
+        .where('id', 'in', resetClearIds)
+        .where('is_important_cleared_at', 'is not', null)
+        .execute();
     }
 
     let deleted = 0;

@@ -417,16 +417,18 @@ export function MailComposer({
   // others may still see (or not yet see) the draft (#13987, #13989).
   const visibilityPending =
     visibilitySaveInFlight || visibility !== (initialDraft.confirmedVisibility ?? 'author_only');
+  // Lock the toggle only while a save is in flight (#14074) so a failed share can still be reverted immediately.
+  const visibilityToggleBusy = saving || visibilitySaveInFlight;
   useEffect(() => {
     if (!saving && visibilitySaveInFlight) {
       setVisibilitySaveInFlight(false);
     }
   }, [saving, visibilitySaveInFlight]);
   useEffect(() => {
-    if (!visibilityPending) {
+    if (!visibilityToggleBusy) {
       visibilityToggleLockedRef.current = false;
     }
-  }, [visibilityPending]);
+  }, [visibilityToggleBusy]);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<RecipientFieldKey | 'form', string | undefined>>>({});
   const [linkPanelOpen, setLinkPanelOpen] = useState(false);
   const [linkUrlInput, setLinkUrlInput] = useState('');
@@ -919,16 +921,14 @@ export function MailComposer({
               type="button"
               size="xs"
               variant="ghost"
-              disabled={sending || Boolean(conflict) || visibilityPending}
+              disabled={sending || Boolean(conflict) || visibilityToggleBusy}
               onClick={() => {
-                if (visibilityPending || visibilityToggleLockedRef.current) return;
+                if (visibilityToggleBusy || visibilityToggleLockedRef.current) return;
                 const next = visibility === 'shared' ? 'author_only' : 'shared';
                 setVisibility(next);
                 if (onSaveDraft) {
                   visibilityToggleLockedRef.current = true;
-                  if (saving) {
-                    setVisibilitySaveInFlight(true);
-                  }
+                  setVisibilitySaveInFlight(true);
                   lastNotifiedFieldsRef.current = JSON.stringify([
                     toList,
                     ccList,
