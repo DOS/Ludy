@@ -765,18 +765,19 @@ function showsNumber(shown: string, exact: string): boolean {
 }
 
 // Where a cell's text breaks into a new line. The amount readers drop white space, so two numbers on two lines would read
-// as one: they are kept apart by a slash, which no amount has. A date and its time on two lines stay one text.
+// as one: they are kept apart by a slash, which no amount has; a
+// currency may stand on either side. A date and its time on two lines stay one text.
 const BREAK = '\ue000';
 const cellText = (text: string): string =>
   text
     .replace(/[\s\ue000]+/g, (gap) => (gap.includes(BREAK) ? BREAK : ' '))
-    .replace(/([\d)%đ₫])\ue000(?=[-+(]?\d)(?!\d{1,2}:\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})/g, '$1 / ')
+    .replace(/([\d)%.,]|VN[DĐ]|[đ₫])\ue000(?=(?:VN[DĐ]|[đ₫])? ?[-+(]?\d)(?!\d{1,2}:\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{4})/gi, '$1 / ')
     .replaceAll(BREAK, ' ');
 
 const SKIPPED = new Set(['script', 'style', 'title', 'xml', 'template', 'noscript']);
 const VOID = new Set(['br', 'img', 'input', 'hr', 'wbr', 'col']);
 const HIDDEN = /display\s{0,5}:\s{0,5}none/i;
-const BLOCKS = new Set(['p', 'div', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'caption', 'body', 'center']);
+const BLOCKS = new Set(['p', 'div', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'caption', 'body', 'center', 'hr', 'section', 'article', 'dt', 'dd', 'pre', 'blockquote']);
 
 // The page as one sheet, the way Excel opens it: the rows of every table one under the other, and a line of text outside
 // a table as a row of one cell. So a title table above the lines is rows above the header, which the readers already
@@ -894,7 +895,8 @@ function readHtmlSheet(html: string, limits: XlsxLimits): Sheet {
       else endText();
     }
     // Text the page hides in a cell (a sort key next to the amount shown) is no part of its value.
-    if (cell && !closing && name !== 'td' && name !== 'th' && !VOID.has(name) && HIDDEN.test(htmlAttributes(html.slice(nameEnd, end)).get('style') ?? '')) {
+    const inner = cell && !closing && name !== 'td' && name !== 'th' && !VOID.has(name) ? htmlAttributes(html.slice(nameEnd, end)) : null;
+    if (inner && (inner.has('hidden') || HIDDEN.test(inner.get('style') ?? ''))) {
       // The name goes into a pattern below: letters and digits only.
       if (!/^[a-z][a-z0-9]*$/.test(name)) throw new XlsxError('Tệp Excel bị hỏng (ô có nội dung không đọc được)');
       const close = new RegExp(`</${name}\\s*>`, 'gi');

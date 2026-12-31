@@ -231,6 +231,11 @@ describe('an HTML page named .xls', () => {
     const read = (cell: string) => readFirstSheet(bytesOf(`<table><tr><td>${cell}</td></tr></table>`)).rows[0]?.cells.get(0)?.value;
     expect(read('500000<br>9500000')).toBe('500000 / 9500000');
     expect(read('<div>500,000</div> <div>-1</div>')).toBe('500,000 / -1');
+    expect(read('500000 VND<br>9500000 VND')).toBe('500000 VND / 9500000 VND');
+    expect(read('500000 Đ<br>₫9500000')).toBe('500000 Đ / ₫9500000');
+    expect(read('500000.<br>VND 9500000')).toBe('500000. / VND 9500000');
+    expect(read('500000<hr>9500000')).toBe('500000 / 9500000');
+    expect(read('<span hidden>1</span>500')).toBe('500');
     expect(read('01/09/2026<br>10:15:00')).toBe('01/09/2026 10:15:00');
     expect(read('Tra tien<br>dien 9')).toBe('Tra tien dien 9');
     expect(read('<span style="display:none">1500000</span>1500000')).toBe('1500000');
