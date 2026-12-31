@@ -12,8 +12,16 @@ import {
 } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { isLoopbackHost, type DesktopConfig } from './config.ts';
+import { isLoopbackHost, resolveDesktopApiUrl, type DesktopConfig } from './config.ts';
 import { isExpectedUiOrigin, isWindowMainFrameSender } from './capture/ui-bundle.ts';
+import {
+  closeOauthWindow,
+  getCachedOauthAuthorizeUrl,
+  isCandidateOauthAuthorizeUrl,
+  isMatchingOauthAuthorizeUrl,
+  openOauthWindow,
+  prefetchOauthAuthorizeUrl,
+} from './oauth-window.ts';
 
 const FOCUS_SHORTCUT = 'CommandOrControl+Shift+Space';
 const MAX_URL_LENGTH = 2048;
@@ -434,8 +442,10 @@ function isWindowAtOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
 
 export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
   let rawLudyUrl: string | null | undefined;
+  let apiOrigin: string | null = null;
   try {
     rawLudyUrl = config?.ludyUrl;
+    apiOrigin = resolveDesktopApiUrl(config);
   } catch {
     return Promise.resolve();
   }
@@ -445,6 +455,9 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 
   const previousOpening = openingWorkspace;
   const allowedOrigin = parsed.origin;
+  if (apiOrigin) {
+    void prefetchOauthAuthorizeUrl(apiOrigin, allowedOrigin);
+  }
   // Bringing the open window back to the front is the same window session: only a new window or a switch of
   // origin starts a new generation, so notifications the open window raised keep working.
   const reusesOpenWindow =
@@ -489,6 +502,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         return;
       }
       const staleWindow = workspaceWindow;
+      closeOauthWindow();
       workspaceWindow = null;
       workspaceWindowOrigin = null;
       workspaceOfflineFallbackActive = false;
@@ -530,6 +544,37 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       event.preventDefault();
     });
 
+    const canInteractWithWorkspace = (): boolean =>
+      gen === workspaceGen &&
+      !workspaceOfflineFallbackActive &&
+      workspaceWindow === win &&
+      workspaceWindowOrigin === allowedOrigin &&
+      !win.isDestroyed();
+
+    const launchOauthWindow = (authorizeUrl: string): void => {
+      if (!canInteractWithWorkspace()) return;
+      openOauthWindow({
+        parent: win,
+        authorizeUrl,
+        allowedOrigin,
+        onCallback: (callbackUrl) => {
+          if (!canInteractWithWorkspace()) return;
+          try {
+            if (win.isMinimized()) win.restore();
+            win.show();
+            win.focus();
+          } catch {
+            // Ignore focus errors if the window is closing during callback delivery.
+          }
+          void win.loadURL(callbackUrl).catch(() => undefined);
+        },
+        onCancel: () => {
+          if (!canInteractWithWorkspace()) return;
+          void win.loadURL(`${allowedOrigin}/login`).catch(() => undefined);
+        },
+      });
+    };
+
     win.webContents.on('will-navigate', (event, rawUrl) => {
       try {
         const target = parseNavigationUrl(rawUrl);
@@ -539,12 +584,27 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
         }
         if (target.origin !== allowedOrigin || target.username !== '' || target.password !== '') {
           event.preventDefault();
-          if (
-            !workspaceOfflineFallbackActive &&
-            workspaceWindow === win &&
-            workspaceWindowOrigin === allowedOrigin &&
-            !win.isDestroyed()
-          ) {
+          if (canInteractWithWorkspace()) {
+            const trustedAuthorizeUrl = apiOrigin ? getCachedOauthAuthorizeUrl(apiOrigin, allowedOrigin) : null;
+            if (isMatchingOauthAuthorizeUrl(target.href, trustedAuthorizeUrl, allowedOrigin)) {
+              launchOauthWindow(target.href);
+              return;
+            }
+            if (
+              trustedAuthorizeUrl === null &&
+              apiOrigin !== null &&
+              isCandidateOauthAuthorizeUrl(target.href, allowedOrigin)
+            ) {
+              void prefetchOauthAuthorizeUrl(apiOrigin, allowedOrigin, { bypassCooldown: true }).then((resolved) => {
+                if (!canInteractWithWorkspace()) return;
+                if (isMatchingOauthAuthorizeUrl(target.href, resolved, allowedOrigin)) {
+                  launchOauthWindow(target.href);
+                } else if (target.protocol === 'https:') {
+                  void shell.openExternal(target.href).catch(() => undefined);
+                }
+              });
+              return;
+            }
             if (target.protocol === 'https:') {
               if (target.username === '' && target.password === '') {
                 void shell.openExternal(target.href).catch(() => undefined);
@@ -624,6 +684,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 
     win.on('closed', () => {
       if (workspaceWindow === win) {
+        closeOauthWindow();
         workspaceWindow = null;
         workspaceWindowOrigin = null;
         workspaceOfflineFallbackActive = false;
@@ -670,6 +731,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
 }
 
 export function closeWorkspaceWindow(): void {
+  closeOauthWindow();
   workspaceGen += 1;
   openingWorkspace = null;
   openingWorkspaceOrigin = null;

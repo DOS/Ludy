@@ -80,6 +80,7 @@ import { deviceNameFor } from './connect-url.ts';
 import { loadUpdateConfig, parseLudyUrl } from './config.ts';
 import { trayIconPng } from './icons.ts';
 import { buildPrepMeetingUrl, createNotificationPoller, resolveNotificationUrl } from './notifications.ts';
+import { isActiveOauthWindowContents, isAllowedOauthNavigationUrl } from './oauth-window.ts';
 import {
   createDesktopPrefsController,
   createPrefsStore,
@@ -145,6 +146,7 @@ async function main(): Promise<void> {
   const config = loadUpdateConfig({ env: process.env, configFile });
 
   function isAllowedDesktopNavigationOrigin(contents: Electron.WebContents, url: string): boolean {
+    if (isActiveOauthWindowContents(contents)) return isAllowedOauthNavigationUrl(url, config.ludyUrl);
     const workspaceWin = getWorkspaceWindow();
     const isWorkspace = workspaceWin && contents === workspaceWin.webContents;
     const allowedOrigin = config.ludyUrl;
