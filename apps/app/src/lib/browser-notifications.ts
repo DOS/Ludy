@@ -30,6 +30,37 @@ export function isBrowserNotificationsEnabled(storage?: Pick<Storage, 'getItem'>
   }
 }
 
+const prefListeners = new Set<() => void>();
+
+function notifyPrefListeners(): void {
+  for (const listener of Array.from(prefListeners)) {
+    try {
+      listener();
+    } catch {
+      // Isolate subscriber errors.
+    }
+  }
+}
+
+/** Subscribes to same-tab and cross-tab changes to the browser notification preference. */
+export function subscribeBrowserNotificationsEnabled(listener: () => void): () => void {
+  prefListeners.add(listener);
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key === null || event.key === BROWSER_NOTIFICATIONS_PREF_KEY) {
+      listener();
+    }
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('storage', onStorage);
+  }
+  return () => {
+    prefListeners.delete(listener);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('storage', onStorage);
+    }
+  };
+}
+
 /** Persists the explicit per-device preference for background tab notifications. */
 export function setBrowserNotificationsEnabled(
   enabled: boolean,
@@ -40,6 +71,7 @@ export function setBrowserNotificationsEnabled(
     if (!target) return;
     if (enabled) target.setItem(BROWSER_NOTIFICATIONS_PREF_KEY, '1');
     else target.removeItem(BROWSER_NOTIFICATIONS_PREF_KEY);
+    notifyPrefListeners();
   } catch {
     // Ignore storage failures in private browsing or restricted contexts.
   }

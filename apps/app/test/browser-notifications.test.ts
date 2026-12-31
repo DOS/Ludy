@@ -11,6 +11,7 @@ import {
   isBrowserNotificationsEnabled,
   setBrowserNotificationsEnabled,
   stripUnreadTitlePrefix,
+  subscribeBrowserNotificationsEnabled,
   syncNavigatorAppBadge,
   type BadgeNavigator,
   type VisibilityChannelLike,
@@ -149,17 +150,25 @@ function createMemoryStorage() {
 }
 
 describe('browser notification preference', () => {
-  it('defaults to false and persists opt-in / opt-out under the per-device key', () => {
+  it('defaults to false, notifies subscribers, and persists opt-in / opt-out under the per-device key', () => {
     const storage = createMemoryStorage();
+    const listener = vi.fn();
+    const unsubscribe = subscribeBrowserNotificationsEnabled(listener);
     expect(isBrowserNotificationsEnabled(storage)).toBe(false);
 
     setBrowserNotificationsEnabled(true, storage);
     expect(storage.getItem(BROWSER_NOTIFICATIONS_PREF_KEY)).toBe('1');
     expect(isBrowserNotificationsEnabled(storage)).toBe(true);
+    expect(listener).toHaveBeenCalledTimes(1);
 
     setBrowserNotificationsEnabled(false, storage);
     expect(storage.getItem(BROWSER_NOTIFICATIONS_PREF_KEY)).toBeNull();
     expect(isBrowserNotificationsEnabled(storage)).toBe(false);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    setBrowserNotificationsEnabled(true, storage);
+    expect(listener).toHaveBeenCalledTimes(2);
   });
 });
 
