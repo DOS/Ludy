@@ -29,6 +29,8 @@ const SELLER_TAX_CODE = '0101234564';
 const PREFIX = '010010910';
 const BUYER_TAX_CODE = `${PREFIX}${enterpriseCheckDigit(PREFIX)}`;
 const today = () => new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+// A fixed day inside the 8% reduced-rate period (2025-07-01..2026-12-31) and in the past, matching finance-einvoice-drafts.db.test.ts.
+const IN_PERIOD = '2026-11-03';
 
 class MemoryStore implements BlobStore {
   private readonly blobs = new Map<string, Uint8Array>();
@@ -109,7 +111,7 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
   const form = (o: Org) => ({
     draftId: null,
     legalEntityId: null,
-    date: today(),
+    date: IN_PERIOD,
     seriesId: o.seriesId,
     buyer: { kind: 'business', partyId: null, taxCode: BUYER_TAX_CODE, name: 'Công ty Mua Thử', address: '1 Phố Thử, Hà Nội', email: null },
     lines: [
@@ -222,7 +224,7 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
   ) => execute<Corrected>(o, 'finance.einvoice.start_correction', { originalDraftId, kind, reasonCode: '1', agreementFileId: null, rateNature: 'no_amount_change', rateBasis: 'original', ...extra });
   // The correcting draft with the lines the person typed: the buyer and the series are the copy's.
   async function fill(o: Org, corrected: Corrected & { buyer: Record<string, unknown>; seriesId: string }, lines: Array<{ description: string; unit: string | null; quantity: string; unitPrice: string; vatRate: string }>) {
-    return execute<Corrected>(o, 'finance.einvoice_draft.save', { draftId: corrected.id, legalEntityId: null, date: today(), seriesId: corrected.seriesId, buyer: corrected.buyer, lines });
+    return execute<Corrected>(o, 'finance.einvoice_draft.save', { draftId: corrected.id, legalEntityId: null, date: IN_PERIOD, seriesId: corrected.seriesId, buyer: corrected.buyer, lines });
   }
   const refusal = async (promise: Promise<unknown>) => promise.then(() => 'accepted', (error: { code?: string }) => error.code);
   const document = async (o: Org, id: string) =>
@@ -624,7 +626,7 @@ suite('adjusting and replacing an issued sales e-invoice (#2504)', () => {
     expect(source).toEqual({
       codes: REASONS,
       buyerKind: 'business',
-      originalDate: today(),
+      originalDate: IN_PERIOD,
       lines: [
         { description: 'Hàng A', unit: 'cái', quantity: '2', vatRate: '10%' },
         { description: 'Hàng B', unit: null, quantity: '1.5', vatRate: '8%' },

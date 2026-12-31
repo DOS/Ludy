@@ -4,7 +4,7 @@
 // detail screen and printable minutes toolbar. Every external send or share requires explicit human approval; works with AI off.
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import type { ActionItemView, MeetingLanguage, MeetingResults } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -24,10 +24,32 @@ import {
 } from '../lib/meeting-recap-digest-workbench.ts';
 import { formatMinutesPlainText, type MinutesCopyItem } from '../lib/minutes-copy.ts';
 import { copyText } from '../lib/minutes-link.ts';
+import { canNativeShare, shareOrCopy } from '../lib/web-share.ts';
 import { FollowupBody } from './meeting-followup.tsx';
 import { memberLabel } from './meeting-results.tsx';
 import { MeetingZalo } from './meeting-zalo.tsx';
 import { MinutesLinkPanel } from './minutes-link.tsx';
+
+function ShareIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-4 shrink-0"
+    >
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.59 13.51 6.83 3.98" />
+      <path d="m15.41 6.51-6.82 3.98" />
+    </svg>
+  );
+}
 
 export type QuickShareTab = 'email' | 'link' | 'zalo';
 
@@ -118,6 +140,7 @@ function MeetingQuickShareSheetInner({
 }: MeetingQuickShareSheetProps) {
   const t = useTranslations('meetings.quickShare');
   const common = useTranslations('common');
+  const isEn = useLocale() === 'en';
   const safeInitialTab: QuickShareTab = isQuickShareTab(initialTab) ? initialTab : 'email';
   const instanceId = useId();
   const idPrefix = `quick-share-${instanceId}-`;
@@ -261,6 +284,59 @@ function MeetingQuickShareSheetInner({
             copyTimerRef.current = null;
           }, 2500);
         } else {
+          try {
+            copyTextareaRef.current?.focus?.();
+            copyTextareaRef.current?.select?.();
+          } catch {
+            // Ignore focus/selection errors on detached or non-focusable controls.
+          }
+        }
+      })
+      .finally(() => {
+        if (copySeqRef.current === seq) {
+          copyingRef.current = false;
+          if (mountedRef.current) {
+            setCopying(false);
+          }
+        }
+      });
+  };
+
+  const sharePayload = !isDraftTainted && plainText.trim() !== '' ? { title, text: plainText } : undefined;
+  const showNativeShare = sharePayload !== undefined && canNativeShare(sharePayload);
+
+  const handleNativeShare = () => {
+    if (!sharePayload || isDraftTainted || plainText.trim() === '' || copyingRef.current) return;
+    copyingRef.current = true;
+    setCopying(true);
+    const seq = ++copySeqRef.current;
+    void shareOrCopy(sharePayload, {
+      copyText: (value) =>
+        copyText(value, {
+          clipboard: typeof navigator === 'undefined' ? undefined : navigator.clipboard,
+          execCopy: () => execCopyFallback(value, copyTextareaRef.current),
+        }),
+    })
+      .catch(() => ({ ok: false as const, outcome: 'failed' as const }))
+      .then((result) => {
+        if (!mountedRef.current || copySeqRef.current !== seq) return;
+        if (copyTimerRef.current !== null) {
+          clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = null;
+        }
+        if (result.outcome === 'shared' || result.outcome === 'cancelled') {
+          setCopyState('idle');
+          return;
+        }
+        if (result.outcome === 'copied') {
+          setCopyState('copied');
+          copyTimerRef.current = setTimeout(() => {
+            if (!mountedRef.current || copySeqRef.current !== seq) return;
+            setCopyState('idle');
+            copyTimerRef.current = null;
+          }, 2500);
+        } else {
+          setCopyState('failed');
           try {
             copyTextareaRef.current?.focus?.();
             copyTextareaRef.current?.select?.();
@@ -461,6 +537,22 @@ function MeetingQuickShareSheetInner({
                   >
                     {copyMode === 'concise' ? t('copyRecapButton') : t('copyButton')}
                   </Button>
+                  {showNativeShare && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="min-h-11 sm:min-h-0"
+                      disabled={isDraftTainted || plainText.trim() === ''}
+                      aria-busy={copying}
+                      aria-label={isEn ? 'Share meeting minutes' : 'Chia sẻ biên bản họp'}
+                      onClick={handleNativeShare}
+                      data-testid="quick-share-native-share-btn"
+                    >
+                      <ShareIcon />
+                      {isEn ? 'Share' : 'Chia sẻ'}
+                    </Button>
+                  )}
                   <p role="status" aria-live="polite" className="text-xs text-muted-foreground" data-testid="quick-share-copy-status">
                     {copyState === 'copied'
                       ? copyMode === 'concise'

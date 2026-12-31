@@ -227,7 +227,17 @@ import {
 import { useScreenTitle } from '../lib/screen-title.ts';
 import { toast } from '../lib/toast.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
-import { createOrgScopedKeepPreviousData } from '../lib/cache-epoch.ts';
+import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  createHoverPrefetchScheduler,
+  extractNoteIdFromRowHref,
+  prefetchNote,
+  scheduleIdleNoteWarm,
+  selectIdleWarmNoteIds,
+  type HoverPrefetchScheduler,
+} from '../lib/notes-prefetch.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import {
   findQueryCacheEntry,
   isSameOrgContext,
@@ -3634,6 +3644,147 @@ export function NotesPage() {
       return summaryForOpenNote ? buildNotePlaceholderFromSummary(summaryForOpenNote) : undefined;
     },
   });
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(queryClient);
+  const isGovernanceViewRef = useRef(isGovernanceView);
+  isGovernanceViewRef.current = isGovernanceView;
+  const visibleNoteIdsRef = useRef<ReadonlySet<string>>(new Set());
+  visibleNoteIdsRef.current = useMemo(() => new Set(visibleNotes.map((n) => n.id)), [visibleNotes]);
+  const pendingPrefetchRef = useRef<{ id: string; org: string; epoch: number } | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+  const listResetKey = `${view}|${search.q ?? ''}|${search.notebook ?? ''}|${search.stack ?? ''}|${bucket ?? ''}|${sopFilter ?? ''}|${tag ?? ''}`;
+
+  const triggerNotePrefetch = useCallback(
+    (
+      noteId: string,
+      expectedOrg: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      if (!expectedOrg || activePageSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (getCacheEpoch(queryClient) !== expectedEpoch) return Promise.resolve();
+      return prefetchNote(
+        {
+          queryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => {
+            if (getCacheEpoch(queryClient) !== expectedEpoch) return null;
+            const live = readLiveOrgSlug();
+            return live === undefined ? activePageSlugRef.current : live;
+          },
+          getQueryOptions: (id) => orpc.notes.get.queryOptions({ input: { noteId: id } }),
+          getEpoch: () => getCacheEpoch(queryClient),
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+        },
+        noteId,
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((noteId) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (isGovernanceViewRef.current || noteId === activeNoteIdRef.current) return;
+      if (!pending || pending.id !== noteId) return;
+      void triggerNotePrefetch(noteId, pending.org, pending.epoch);
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerNotePrefetch]);
+
+  const scheduleNotePrefetch = useCallback((noteId: string) => {
+    if (isGovernanceViewRef.current || !noteId || noteId === activeNoteIdRef.current) return;
+    if (!visibleNoteIdsRef.current.has(noteId)) return;
+    const originOrg = activePageSlugRef.current;
+    const liveOrg = readLiveOrgSlug();
+    if (!originOrg || (liveOrg !== undefined && liveOrg !== originOrg)) return;
+    pendingPrefetchRef.current = { id: noteId, org: originOrg, epoch: getCacheEpoch(queryClient) };
+    prefetchSchedulerRef.current?.schedule(noteId);
+  }, []);
+
+  const cancelNotePrefetch = useCallback((noteId?: string) => {
+    if (noteId === undefined || pendingPrefetchRef.current?.id === noteId) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(noteId);
+  }, []);
+
+  useEffect(() => {
+    pendingPrefetchRef.current = null;
+    prefetchSchedulerRef.current?.cancel();
+  }, [slug, cacheEpoch, search.note, isGovernanceView, listResetKey]);
+
+  const resolveNoteRowFromEvent = (target: EventTarget | null): { row: Element; noteId: string } | null => {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) return null;
+    const row = target.closest('a[data-testid="note-row"]');
+    if (!row) return null;
+    const noteId = extractNoteIdFromRowHref(row.getAttribute('href'));
+    if (!noteId || !visibleNoteIdsRef.current.has(noteId)) return null;
+    return { row, noteId };
+  };
+
+  const listReadyForWarm = !notes.isPending && !notes.isFetching && !notes.error && Array.isArray(notes.data);
+  const activeNoteReadyForWarm =
+    !search.note ||
+    (!open.isPending && !open.isPlaceholderData && !open.isFetching && (open.data !== undefined || Boolean(open.error)));
+  const idleWarmIds = useMemo(
+    () => selectIdleWarmNoteIds(visibleNotes, search.note),
+    [visibleNotes, search.note],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  useEffect(() => {
+    if (isGovernanceView || !listReadyForWarm || !activeNoteReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(queryClient);
+    const liveOrg = readLiveOrgSlug();
+    if (!originSlug || (liveOrg !== undefined && liveOrg !== originSlug)) return;
+
+    const handle = scheduleIdleNoteWarm({
+      noteIds: targets,
+      isCancelled: () => {
+        if (isGovernanceViewRef.current) return true;
+        if (activePageSlugRef.current !== originSlug) return true;
+        if (getCacheEpoch(queryClient) !== originEpoch) return true;
+        const live = readLiveOrgSlug();
+        return live !== undefined && live !== originSlug;
+      },
+      onWarm: (targetId) => {
+        if (targetId === activeNoteIdRef.current) return;
+        // Skip invalidated-but-recently-fetched notes during idle warming so autosaving
+        // the active note (which invalidates `orpc.notes.key()`) does not re-fetch unrelated bodies.
+        return triggerNotePrefetch(targetId, originSlug, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        });
+      },
+    });
+    return () => handle.cancel();
+  }, [
+    isGovernanceView,
+    listReadyForWarm,
+    activeNoteReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    listResetKey,
+    search.note,
+    idleWarmKey,
+    triggerNotePrefetch,
+  ]);
   const emptyInspectorElRef = useRef<HTMLElement>(null);
   const emptyInspectorPresence = useAnimatedPresence(
     !focusMode && inspectorOpen && !(search.note && open.data),
@@ -4427,7 +4578,46 @@ export function NotesPage() {
                 />
               </Suspense>
             )}
-            <div className="mt-3">
+            <div
+              className="mt-3"
+              onPointerOver={(e) => {
+                if (e.pointerType === 'touch') return;
+                const found = resolveNoteRowFromEvent(e.target);
+                if (!found) return;
+                if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.row.contains(e.relatedTarget)) {
+                  return;
+                }
+                if (found.noteId !== search.note) scheduleNotePrefetch(found.noteId);
+              }}
+              onPointerOut={(e) => {
+                const found = resolveNoteRowFromEvent(e.target);
+                if (!found) return;
+                if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.row.contains(e.relatedTarget)) {
+                  return;
+                }
+                cancelNotePrefetch(found.noteId);
+              }}
+              onPointerLeave={() => cancelNotePrefetch()}
+              onFocus={(e) => {
+                const found = resolveNoteRowFromEvent(e.target);
+                if (!found) return;
+                if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.row.contains(e.relatedTarget)) {
+                  return;
+                }
+                if (found.noteId !== search.note) scheduleNotePrefetch(found.noteId);
+              }}
+              onBlur={(e) => {
+                const found = resolveNoteRowFromEvent(e.target);
+                if (!found) return;
+                if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.row.contains(e.relatedTarget)) {
+                  return;
+                }
+                cancelNotePrefetch(found.noteId);
+              }}
+              onClickCapture={(e) => {
+                if (resolveNoteRowFromEvent(e.target)) cancelNotePrefetch();
+              }}
+            >
               {notes.error && <LoadError error={notes.error} refetch={notes.refetch} isFetching={notes.isFetching} />}
               {notes.isPending && !notes.error ? (
                 <ListSkeleton />

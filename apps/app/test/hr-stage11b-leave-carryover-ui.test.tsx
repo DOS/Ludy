@@ -4,7 +4,11 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HrLeaveCarryoverListResult, HrOffboardingChecklistView } from '@ludy/kernel-contract';
+import {
+  vietnamToday,
+  type HrLeaveCarryoverListResult,
+  type HrOffboardingChecklistView,
+} from '@ludy/kernel-contract';
 import { en } from '../src/i18n/messages/en.ts';
 import { vi as viMessages } from '../src/i18n/messages/vi.ts';
 
@@ -105,7 +109,7 @@ describe('HR Stage 11B Leave Carry-Over & Settlement UI (#6514)', () => {
   });
 
   it('renders HrLeaveCarryoverPanel with 44px mobile targets, labelled inputs, and seeded carry-over rows', () => {
-    const todayYear = Number(new Date().toISOString().slice(0, 4));
+    const todayYear = Number(vietnamToday().slice(0, 4));
     const fromYear = todayYear - 1;
     const toYear = todayYear;
     const seeded: HrLeaveCarryoverListResult = {
@@ -214,18 +218,7 @@ describe('HR Stage 11B Leave Carry-Over & Settlement UI (#6514)', () => {
 
     const keys = cache.current;
     keys.setQueryData(
-      [
-        'hr',
-        'offboarding',
-        'checklist',
-        { employeeId: empId, endedOn: new Date().toISOString().slice(0, 10) },
-      ],
-      checklist,
-    );
-    // Also seed with Vietnam today just in case UTC date differs near midnight ICT.
-    const vnToday = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
-    keys.setQueryData(
-      ['hr', 'offboarding', 'checklist', { employeeId: empId, endedOn: vnToday }],
+      ['hr', 'offboarding', 'checklist', { employeeId: empId, endedOn: vietnamToday() }],
       checklist,
     );
 
