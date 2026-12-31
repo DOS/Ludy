@@ -35976,7 +35976,7 @@ export const vi = {
       brandColorUsed: 'Ảnh mới sẽ lấy màu thương hiệu {color} của bạn làm chủ đạo.',
       brandColorMissing: 'Ảnh mới đang dùng màu có sẵn. Chủ sở hữu hoặc quản trị viên đặt màu riêng tại cài đặt Ký kết, mục “Thương hiệu trang ký kết”.',
       logoReady: 'Ảnh tạo ra chưa có logo. Bấm “Đóng logo” dưới một ảnh bên dưới để tạo bản có logo đã lưu của bạn.',
-      logoMissing: 'Ảnh tạo ra chưa có logo. Muốn đóng logo, chủ sở hữu hoặc quản trị viên lưu logo trước ở trang Kênh, thẻ Cài đặt đăng bài, mục “Logo đóng lên ảnh”.',
+      logoMissing: 'Ảnh chưa có logo. Chủ sở hữu hoặc quản trị viên lưu logo ở trang Kênh, thẻ Cài đặt đăng bài, mục “Logo đóng lên ảnh”.',
       logoButton: 'Đóng logo',
       logoAddedToast: 'Đã thêm bản có logo. Hãy xem lại rồi đánh dấu đã duyệt.',
       logoFailed: 'Không đóng được logo lên ảnh, hãy thử lại',

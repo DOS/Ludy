@@ -35949,7 +35949,7 @@ export const en = {
       brandColorUsed: 'New pictures are made around your brand color {color}.',
       brandColorMissing: 'New pictures use a standard color. An owner or admin can set your brand color in eSign settings, “Custom signing branding”.',
       logoReady: 'Pictures are made without a logo. Choose “Add logo” under a picture below to make a copy with your saved logo.',
-      logoMissing: 'Pictures are made without a logo. To add yours, an owner or admin first saves it on the Channels page, Publishing settings, “Logo on images”.',
+      logoMissing: 'Pictures have no logo yet. An owner or admin saves it on the Channels page, Publishing settings, “Logo on images”.',
       logoButton: 'Add logo',
       logoAddedToast: 'Added a copy with your logo. Check it, then mark it approved.',
       logoFailed: 'The logo could not be added to the picture; try again',
