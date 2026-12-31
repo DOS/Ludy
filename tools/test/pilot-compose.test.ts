@@ -478,6 +478,7 @@ describe('zero-downtime Caddyfile and deploy.sh static checks (#14109)', () => {
     expect(activeLines).toContain('health_uri /readyz');
     expect(activeLines).toContain('health_interval 2s');
     expect(activeLines).toContain('health_timeout 2s');
+    expect(activeLines).toContain('health_fails 3');
     expect(activeLines).toContain('lb_try_duration 10s');
     expect(activeLines).toContain('lb_try_interval 250ms');
     expect(activeLines).toContain('fail_duration 5s');

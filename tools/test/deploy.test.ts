@@ -4619,6 +4619,62 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(failedPrimary.status, failedPrimary.out).toBe(1);
       expect(failedPrimary.out).toContain('leaving healthy standby api-rolling running');
       expect(calls().some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
+
+      // Retrying reload-api while primary is unready and standby is ready preserves standby and recreates primary first.
+      writeFileSync(log, '');
+      const retried = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_PRIMARY_READYZ_FAIL: '1',
+        LUDY_READY_TIMEOUT: '0',
+      });
+      expect(retried.status, retried.out).toBe(1);
+      expect(retried.out).toContain('preserving standby and recreating primary first');
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
+      expect(rawCalls().some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
+
+      // Environment mismatch reports differing key name only (never the value).
+      writeFileSync(log, '');
+      const badEnv = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_ROLLING_ENV_DIFF: 'SUPER_SECRET_SENTINEL',
+      });
+      expect(badEnv.status, badEnv.out).toBe(2);
+      expect(badEnv.out).toContain('EXTRA_SECRET_KEY');
+      expect(badEnv.out).not.toContain('SUPER_SECRET_SENTINEL');
+    });
+
+    it('enforces mount parity during deploy and cleans up orphan api-rolling on rollback to a legacy pilot release', () => {
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}LUDY_ZERO_DOWNTIME=1\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(`${root}/compose.pilot.yml`, '# legacy pilot without api-rolling\nservices:\n  api:\n    command: [api]\n  worker:\n    command: [worker]\n');
+      expect(deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT }).status).toBe(0);
+
+      // Forward deploy with mount mismatch refuses rolling reload before starting standby and rolls back cleanly.
+      writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
+      writeFileSync(log, '');
+      const badDeploy = deploy('v1.1.0', 'b', {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_ROLLING_FILES_VOL_OVERRIDE: 'wrong_files',
+      });
+      expect(badDeploy.status, badDeploy.out).toBe(1);
+      expect(badDeploy.out).toContain('mount mismatch on /data/files');
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
+
+      // Primary recreate failure during forward deploy triggers rollback to legacy release (no api-rolling) and cleans up by label.
+      writeFileSync(log, '');
+      const rb = deploy('v1.2.0', 'c', {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_UP_API_FAIL: 'once',
+        STUB_ORPHAN_CONTAINERS: 'ludy:api-rolling=cid-rolling',
+      });
+      expect(rb.status, rb.out).toBe(1);
+      expect(rb.out).toContain('rolled back to');
+      const rc = rawCalls();
+      expect(rc).toContain('docker stop --time 30 cid-rolling');
+      expect(rc).toContain('docker rm cid-rolling');
     });
   });
 });
