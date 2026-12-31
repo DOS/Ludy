@@ -87,12 +87,40 @@ const ISOLATED_CEREMONY_STORAGE = {
   removeItem: (_key: string): void => {},
 };
 
-export async function loadConfig(): Promise<PublicConfig> {
+export interface LoadConfigOptions {
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  maxAttempts?: number;
+}
+
+// A server that restarts answers 502, 503 or 504 through its proxy, or not at all, for a few seconds (#14108).
+const CONFIG_RETRY_STATUSES: ReadonlySet<number> = new Set([429, 502, 503, 504]);
+const CONFIG_MAX_ATTEMPTS = 4;
+const CONFIG_RETRY_BASE_MS = 800;
+
+// Transient failures are tried again after 800, 1600 and 3200 ms; any other answer fails at once. Only a good answer is kept.
+export async function loadConfig(options: LoadConfigOptions = {}): Promise<PublicConfig> {
   if (config) return config;
-  const response = await fetch(apiUrl('/api/config'));
-  if (!response.ok) throw new ClientError('common.configLoadFailed', (t) => t('common.configLoadFailed'));
-  config = (await response.json()) as PublicConfig;
-  return config;
+  const fetchImpl: typeof fetch = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  const sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const maxAttempts = options.maxAttempts ?? CONFIG_MAX_ATTEMPTS;
+  for (let attempt = 1; ; attempt++) {
+    const last = attempt >= maxAttempts;
+    try {
+      const response = await fetchImpl(apiUrl('/api/config'));
+      if (response.ok) {
+        config = (await response.json()) as PublicConfig;
+        return config;
+      }
+      if (last || !CONFIG_RETRY_STATUSES.has(response.status)) {
+        throw new ClientError('common.configLoadFailed', (t) => t('common.configLoadFailed'));
+      }
+    } catch (error) {
+      // fetch and a body cut off midway reject with a TypeError; anything else is not a network failure.
+      if (last || !(error instanceof TypeError)) throw error;
+    }
+    await sleep(CONFIG_RETRY_BASE_MS * 2 ** (attempt - 1));
+  }
 }
 
 export function getConfig(): PublicConfig {
