@@ -1043,17 +1043,22 @@ export function MeetingsPage() {
       return false;
     }
   });
-  const routerSearchStr = router?.state.location.searchStr;
-  useEffect(() => {
-    if (!routerSearchStr) return;
-    try {
-      if (new URLSearchParams(routerSearchStr).get('settings') === '1') {
-        setSettingsOpen(true);
+  const handleSettingsOpenChange = (nextOpen: boolean) => {
+    setSettingsOpen(nextOpen);
+    if (!nextOpen && typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('settings') === '1') {
+          params.delete('settings');
+          const nextSearch = params.toString();
+          const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+          window.history.replaceState(window.history.state, '', nextUrl);
+        }
+      } catch {
+        // Ignore history errors in isolated environments.
       }
-    } catch {
-      // Ignore malformed search strings.
     }
-  }, [routerSearchStr]);
+  };
   const [hubDialogMode, setHubDialogMode] = useState<HubDialogMode>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
@@ -1147,6 +1152,13 @@ export function MeetingsPage() {
               };
               setFilter(nextUrlState.filter);
               setSort(nextUrlState.sort);
+              try {
+                if (new URLSearchParams(toLocation.searchStr).get('settings') === '1') {
+                  setSettingsOpen(true);
+                }
+              } catch {
+                // Ignore malformed search strings.
+              }
             }
             if (parseMeetingsTool(toLocation.searchStr) === 'ask' && (hrefChanged || !askDeepLinkActiveRef.current)) {
               activateAskDeepLink();
@@ -1177,6 +1189,11 @@ export function MeetingsPage() {
       askDeepLinkActiveRef.current = isAsk;
       setAskDeepLinkActive(isAsk);
       if (isAsk) setAskDeepLinkSeq((n) => n + 1);
+      try {
+        setSettingsOpen(new URLSearchParams(nextSearch).get('settings') === '1');
+      } catch {
+        // Ignore malformed search strings.
+      }
     };
     if (hasWindowPop) window.addEventListener('popstate', onPopState);
     return () => {
@@ -2439,7 +2456,7 @@ export function MeetingsPage() {
       </Tabs>
 
       {/* Settings Drawer */}
-      <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
+      <Sheet open={settingsOpen} onOpenChange={handleSettingsOpenChange}>
         <SheetContent closeLabel={t('settingsDrawer.close')} data-testid="meetings-settings-sheet" className="sm:max-w-lg">
           <SheetHeader>
             <SheetTitle>{t('settingsDrawer.title')}</SheetTitle>

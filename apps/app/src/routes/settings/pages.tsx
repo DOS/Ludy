@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Link, useLocation, useSearch } from '@tanstack/react-router';
+import type { KeyboardEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { isGlobalPack } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -132,6 +133,35 @@ function ThemePreviewGraphic({ setting }: { setting: ThemeSetting }) {
 }
 
 // Chung & Giao diện (Personal, #14097): Profile photo, visual Light / Dark / System theme cards, and Language selector.
+function handleRadioArrowKey<T extends string>(
+  event: KeyboardEvent<HTMLButtonElement>,
+  options: readonly T[],
+  current: T,
+  onSelect: (next: T) => void,
+) {
+  const idx = options.indexOf(current);
+  if (idx < 0) return;
+  let nextIdx = idx;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    nextIdx = (idx + 1) % options.length;
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    nextIdx = (idx - 1 + options.length) % options.length;
+  } else if (event.key === 'Home') {
+    nextIdx = 0;
+  } else if (event.key === 'End') {
+    nextIdx = options.length - 1;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  const next = options[nextIdx];
+  if (next === undefined) return;
+  onSelect(next);
+  const group = event.currentTarget.closest('[role="radiogroup"]');
+  const buttons = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  buttons?.[nextIdx]?.focus();
+}
+
 export function SettingsGeneralPage() {
   const t = useTranslations('settings.general');
   const tTheme = useTranslations('common.themes');
@@ -177,8 +207,10 @@ export function SettingsGeneralPage() {
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
                       data-testid={`settings-theme-${option}`}
                       onClick={() => setTheme(option)}
+                      onKeyDown={(e) => handleRadioArrowKey(e, THEMES, theme, setTheme)}
                       className={cn(
                         'flex min-h-11 flex-col gap-2.5 rounded-xl border p-3 text-left transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                         selected
@@ -223,8 +255,10 @@ export function SettingsGeneralPage() {
                       type="button"
                       role="radio"
                       aria-checked={selected}
+                      tabIndex={selected ? 0 : -1}
                       data-testid={`settings-language-${code}`}
                       onClick={() => setLocale(code)}
+                      onKeyDown={(e) => handleRadioArrowKey(e, LOCALES, locale, setLocale)}
                       className={cn(
                         'inline-flex min-h-11 items-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
                         selected
@@ -269,12 +303,12 @@ export function SettingsOrgPage() {
                 <p>{t('orgInfoHint')}</p>
               </InfoTip>
             </div>
-            <dl className="mt-4 divide-y divide-border/70 text-sm">
-              <div className="min-w-0 py-3 first:pt-0">
+            <dl className="mt-4 divide-y divide-border/70 text-sm *:min-w-0 *:py-3 first:*:pt-0 last:*:pb-0">
+              <div>
                 <dt className="text-subtle-foreground">{t('name')}</dt>
                 <dd className="mt-0.5 break-words font-medium text-foreground">{org.name}</dd>
               </div>
-              <div className="min-w-0 py-3">
+              <div>
                 <dt className="flex flex-wrap items-center gap-2 text-subtle-foreground">
                   <span>{t('slug')}</span>
                   {org.externallySynced && (
@@ -308,25 +342,19 @@ export function SettingsOrgPage() {
                 )}
               </div>
               {/* Global Mode v1 (#11155): region/pack, ISO-2 country, and base currency. */}
-              <div className="min-w-0 py-3">
-                <OrgLocaleField
-                  key={`locale:${org.slug}:${org.localizationPack}:${org.countryCode}:${org.baseCurrency}`}
-                  countryCode={org.countryCode}
-                  localizationPack={org.localizationPack}
-                  baseCurrency={org.baseCurrency}
-                  canManage={canManage}
-                />
-              </div>
+              <OrgLocaleField
+                key={`locale:${org.slug}:${org.localizationPack}:${org.countryCode}:${org.baseCurrency}`}
+                countryCode={org.countryCode}
+                localizationPack={org.localizationPack}
+                baseCurrency={org.baseCurrency}
+                canManage={canManage}
+              />
               {/* Keyed by org too: a value typed in one org must not stay in the form when the page shows another. */}
-              <div className="min-w-0 py-3">
-                <AddressField key={`address:${org.slug}:${org.address ?? ''}`} address={org.address ?? null} canManage={canManage} />
-              </div>
+              <AddressField key={`address:${org.slug}:${org.address ?? ''}`} address={org.address ?? null} canManage={canManage} />
               {modules.includes('finance') && (
-                <div className="min-w-0 py-3">
-                  <ContactEmailField key={`contact-email:${org.slug}:${org.contactEmail ?? ''}`} email={org.contactEmail ?? null} canManage={canManage} />
-                </div>
+                <ContactEmailField key={`contact-email:${org.slug}:${org.contactEmail ?? ''}`} email={org.contactEmail ?? null} canManage={canManage} />
               )}
-              <div className="min-w-0 py-3 last:pb-0">
+              <div>
                 <dt className="text-subtle-foreground">{t('inboundAddress')}</dt>
                 <dd className="mt-0.5 break-all font-mono text-foreground">{org.inboundAddress ?? t('inboundOff')}</dd>
                 {/* Mail to an address retired in the last 30 days is dropped without a bounce; only the count is kept (#139). */}
@@ -353,16 +381,10 @@ export function SettingsOrgPage() {
                   <p>{t('taxProfileInfoHint')}</p>
                 </InfoTip>
               </div>
-              <dl className="mt-4 divide-y divide-border/70 text-sm">
-                <div className="min-w-0 py-3 first:pt-0">
-                  <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
-                </div>
-                <div className="min-w-0 py-3">
-                  <VatFilingPeriodField key={`vat-filing-period:${org.slug}:${org.vatFilingPeriod ?? ''}`} period={org.vatFilingPeriod ?? null} canManage={canManage} />
-                </div>
-                <div className="min-w-0 py-3 last:pb-0">
-                  <TaxCalendarField key={`tax-calendar:${org.slug}`} canManage={canManage} />
-                </div>
+              <dl className="mt-4 divide-y divide-border/70 text-sm *:min-w-0 *:py-3 first:*:pt-0 last:*:pb-0">
+                <TaxCodeField key={`tax-code:${org.slug}:${org.taxCode ?? ''}`} taxCode={org.taxCode ?? null} canManage={canManage} name={org.name} address={org.address ?? null} />
+                <VatFilingPeriodField key={`vat-filing-period:${org.slug}:${org.vatFilingPeriod ?? ''}`} period={org.vatFilingPeriod ?? null} canManage={canManage} />
+                <TaxCalendarField key={`tax-calendar:${org.slug}`} canManage={canManage} />
               </dl>
             </Card>
           </Anchor>

@@ -164,13 +164,12 @@ export function AppsPage() {
   const tModules = useTranslations('modules');
   const navigate = useNavigate();
   const router = useRouter({ warn: false }) as ReturnType<typeof useRouter> | undefined;
-  const routerSearchStr = router?.state.location.searchStr;
   const { slug } = useParams({ strict: false }) as { slug: string };
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<CategoryFilter>('all');
-  const [manageOpen, setManageOpen] = useState(() => hasManageQueryParam(routerSearchStr));
+  const [manageOpen, setManageOpen] = useState(() => hasManageQueryParam(router?.state.location.searchStr));
   const [askingModule, setAskingModule] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState('');
 
@@ -179,16 +178,46 @@ export function AppsPage() {
   useEffect(() => {
     setQuery('');
     setCategory('all');
-    setManageOpen(hasManageQueryParam(routerSearchStr));
+    setManageOpen(hasManageQueryParam(router?.state.location.searchStr));
     setAskingModule(null);
     setAnnouncement('');
   }, [slug]); // oxlint-disable-line react-hooks/exhaustive-deps
 
+  // Subscribe reactively to same-route navigation (e.g. Ctrl K -> "Ứng dụng" while already on /$slug/apps) and browser Back/Forward.
   useEffect(() => {
-    if (hasManageQueryParam(routerSearchStr)) {
-      setManageOpen(true);
+    const syncManageFromSearch = (search?: string) => {
+      if (hasManageQueryParam(search)) setManageOpen(true);
+    };
+    const unsubRouter =
+      typeof router?.subscribe === 'function'
+        ? router.subscribe('onResolved', ({ toLocation }) => {
+            if (/^\/[^/]+\/apps\/?$/u.test(toLocation.pathname)) {
+              syncManageFromSearch(toLocation.searchStr);
+            }
+          })
+        : undefined;
+    const hasWindowPop = typeof window !== 'undefined' && typeof window.addEventListener === 'function';
+    const onPopState = () => setManageOpen(hasManageQueryParam(window.location.search));
+    if (hasWindowPop) window.addEventListener('popstate', onPopState);
+    return () => {
+      unsubRouter?.();
+      if (hasWindowPop) window.removeEventListener('popstate', onPopState);
+    };
+  }, [router]);
+
+  const handleManageOpenChange = (nextOpen: boolean) => {
+    setManageOpen(nextOpen);
+    if (!nextOpen) {
+      const currentSearch = router?.state.location.searchStr ?? (typeof window !== 'undefined' ? window.location.search : '');
+      if (hasManageQueryParam(currentSearch)) {
+        try {
+          void navigate({ to: '/$slug/apps', params: { slug }, search: {}, replace: true });
+        } catch {
+          // Ignore navigation errors in isolated test harnesses.
+        }
+      }
     }
-  }, [routerSearchStr]);
+  };
 
   useModulesVersion();
   const activeModules = installedModules();
@@ -596,7 +625,7 @@ export function AppsPage() {
 
       {/* Slide-over "Quản lý ứng dụng" drawer */}
       {showManageButton && (
-        <Sheet open={manageOpen} onOpenChange={setManageOpen}>
+        <Sheet open={manageOpen} onOpenChange={handleManageOpenChange}>
           <SheetContent
             side="right"
             closeLabel={t('manageClose')}
@@ -645,7 +674,7 @@ export function AppsPage() {
                       entry.multiModuleRows.every((row) => !row.entitled);
                     const handleSetupClick = (event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }) => {
                       if (event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
-                        setManageOpen(false);
+                        handleManageOpenChange(false);
                       }
                     };
                     const showSubtitleOn = singleStatus === 'on' || (singleRow === null && isAppActive);
@@ -889,7 +918,7 @@ export function AppsPage() {
                 type="button"
                 size="sm"
                 data-testid="apps-hub-manage-done"
-                onClick={() => setManageOpen(false)}
+                onClick={() => handleManageOpenChange(false)}
                 className="min-h-11 shrink-0 px-4 text-xs md:h-8 md:min-h-0"
               >
                 {t('manageDone')}
