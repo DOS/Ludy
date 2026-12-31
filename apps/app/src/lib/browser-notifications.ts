@@ -50,12 +50,12 @@ export function subscribeBrowserNotificationsEnabled(listener: () => void): () =
       listener();
     }
   };
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('storage', onStorage);
   }
   return () => {
     prefListeners.delete(listener);
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('storage', onStorage);
     }
   };
@@ -79,7 +79,7 @@ export function setBrowserNotificationsEnabled(
 
 /** Strips one or more leading unread count prefixes such as "(3) " or "(99+) ". */
 export function stripUnreadTitlePrefix(title: string): string {
-  return title.replace(UNREAD_TITLE_PREFIX_RE, '');
+  return typeof title === 'string' ? title.replace(UNREAD_TITLE_PREFIX_RE, '') : '';
 }
 
 /** Formats a tab title with a capped unread prefix, stripping any prior prefix so they never stack. */
@@ -116,13 +116,19 @@ export function createTabTitleBadgeController(doc?: Document): TabTitleBadgeCont
   let observer: MutationObserver | null = null;
 
   const readBaseTitle = (): string => {
-    if (barePrefixWritten !== null && targetDoc.title === barePrefixWritten) {
+    const raw = targetDoc.title;
+    if (typeof raw !== 'string') return '';
+    if (barePrefixWritten !== null && raw === barePrefixWritten) {
       return '';
     }
-    return targetDoc.title;
+    return raw;
   };
 
   const writeTitle = (next: string, isBarePrefix: boolean): void => {
+    if (typeof targetDoc.title !== 'string') {
+      barePrefixWritten = null;
+      return;
+    }
     barePrefixWritten = isBarePrefix ? next : null;
     if (targetDoc.title === next) return;
     writing = true;
@@ -319,10 +325,10 @@ export function createTabVisibilityTracker(options?: {
     };
   }
 
-  if (typeof document !== 'undefined') {
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('visibilitychange', announceState);
   }
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('pagehide', onPageHide);
   }
 
@@ -353,10 +359,10 @@ export function createTabVisibilityTracker(options?: {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;
       }
-      if (typeof document !== 'undefined') {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', announceState);
       }
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
         window.removeEventListener('pagehide', onPageHide);
       }
       post({ type: 'hidden', tabId });
@@ -609,7 +615,10 @@ export function createBackgroundBrowserNotifier(
     }
   };
 
-  const listenVisibility = !options.getVisibilityState && typeof document !== 'undefined';
+  const listenVisibility =
+    !options.getVisibilityState &&
+    typeof document !== 'undefined' &&
+    typeof document.addEventListener === 'function';
   if (listenVisibility) {
     document.addEventListener('visibilitychange', onVisibilityChange);
   }
@@ -703,7 +712,7 @@ export function createBackgroundBrowserNotifier(
     dispose: () => {
       if (disposed) return;
       disposed = true;
-      if (listenVisibility && typeof document !== 'undefined') {
+      if (listenVisibility && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
       reset();

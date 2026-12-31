@@ -263,6 +263,14 @@ describe('createTabTitleBadgeController', () => {
     expect(fake.getTitle()).toBe('Overview · Ludy');
   });
 
+  it('no-ops safely on minimal mock documents without a string title property', () => {
+    const minimalDoc = {} as Document;
+    const controller = createTabTitleBadgeController(minimalDoc);
+    expect(() => controller.update(3)).not.toThrow();
+    expect(() => controller.dispose()).not.toThrow();
+    expect((minimalDoc as unknown as { title?: unknown }).title).toBeUndefined();
+  });
+
   it('handles microtask MutationObserver callbacks and empty base title without stacking', async () => {
     let titleValue = '';
     const listeners = new Set<() => void>();
