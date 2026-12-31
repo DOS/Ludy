@@ -385,6 +385,41 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: null,
       },
       {
+        message: 'Kiểm tra đơn đặt hàng giúp mình',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Hủy đơn đặt hàng giúp mình',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Mình đặt hàng rồi, kiểm tra đơn đặt hàng giúp mình',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Mình cần hóa đơn mua hàng',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Gửi lại hóa đơn mua hàng giúp mình',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Cho mình xin lại hóa đơn mua hàng',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
+        message: 'Xuất VAT gia hạn phần mềm chưa?',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
         message: 'Mình đặt hàng hôm qua rồi, khi nào giao hàng?',
         intent: 'support' as const,
         tag: 'shipping-question' as const,
@@ -680,6 +715,21 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: null,
       },
       {
+        message: 'When will the order arrive?',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: "Order 12345 hasn't arrived",
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'I just ordered yesterday. Can I change the order?',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
         message: 'I just ordered yesterday. When will the order ship?',
         intent: 'other' as const,
         tag: null,
@@ -797,7 +847,7 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       hasMatchedHelpArticle: false,
       inboundMessages: ['Công ty cần 50 ghế, giá đã gồm VAT chưa?'],
     });
-    expect(leadFormVatQuestion.intent).toBe('sales_lead');
+    expect(leadFormVatQuestion.intent).toBe('pricing_quote');
     expect(leadFormVatQuestion.tier).toBe('hot');
 
     const leadFormInvoiceExportProduct = computeDeterministicLeadTriage({
@@ -1006,12 +1056,14 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Mua 5 cái nhé, lần trước mình mua dùng thích lắm', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Tư vấn giúp mình mẫu mới, mình đã mua tháng trước', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình mua cái này nhớ xuất hóa đơn nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mình muốn mua thêm 5 bộ, mình đã mua 1 bộ rồi', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá, có VAT không?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá 50 ghế, đã gồm VAT chưa?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Em mới mua nhà cần tư vấn nội thất', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã mua tháng trước giờ cần tư vấn mẫu mới', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'I want to order 10 more boxes, I already bought one last month', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'I want to order 10 more boxes, I already ordered one last month', intent: 'sales_lead' as const },
+      { language: 'en' as const, message: 'I want to order 10 more boxes, I already bought one', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'I want to order 5 units. Please ship my order to Hanoi', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Lần trước mua 2 cái, giờ mua 5 cái', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Khách mới mua lần đầu có ưu đãi không?', intent: 'sales_lead' as const },

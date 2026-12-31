@@ -142,6 +142,8 @@ const PRICE_WORD_RE =
   /(?:^|[^\p{L}])(?<!(?:đánh|danh)\s+)giá(?!\s+trị(?=$|[^\p{L}]))(?=$|[^\p{L}])/iu;
 const FOLDED_PRICE_VAT_CLAUSE_RE =
   /(?<!(?:tham|quoc|danh)\s+)\bgia\b(?!\s+(?:dinh|tri)\b).{0,80}\b(?:gom|bao gom|co|chua)\b/i;
+const HAS_VI_DIACRITIC_RE =
+  /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/iu;
 
 const PRICING_RE =
   /\b(bao gia|gia bao nhieu|gia sao|bang gia|chi phi|pricing|price|quote|quotation|cost|discount|chiet khau|combo|goi dich vu)\b/i;
@@ -150,7 +152,7 @@ const PRICING_RE =
 const SALES_LEAD_ACCENTED_RE =
   /(?:^|[^\p{L}])(?:mua(?=$|[^\p{L}])|(?:muốn|muon|cần|can|cho\s+(?:mình|minh|em|tôi|toi|anh|chị|chi))\s+(?:đặt|dat)\s+\d+(?!\d)|(?<!(?:đã|da|mới|moi|vừa|vua)\s+)(?:đặt|dat)\s+(?:thêm|them|lại(?!\s+(?:lịch|lich|mật\s+khẩu|mat\s+khau)(?=$|[^\p{L}]))|luôn|luon)(?!\s+(?:\d+\s+)?(?:\p{L}+\s+){0,2}(?:rồi|roi|xong)(?=$|[^\p{L}])))/iu;
 const SALES_LEAD_FOLDED_RE =
-  /\b(dat hang|chot don|tu van|dang ky(?! bao hanh\b)|book|lich hen|demo|trial|dung thu|order|reorder|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
+  /\b((?<!don )dat hang|chot don|tu van|dang ky(?! bao hanh\b)|book|lich hen|demo|trial|dung thu|order|reorder|buy|purchase|subscribe|hop tac|so luong lon|si|nhap hang)\b/i;
 // Post-purchase wording signals an existing customer rather than a new buying lead.
 // Vietnamese phrases match per clause on NFC text (plus only unambiguous unaccented forms) so
 // "đúng rồi" ("that's right"), "đã nhắn" ("already messaged"), and "mưa rồi" ("it rained") never collide,
@@ -164,7 +166,7 @@ const PAST_PURCHASE_ACCENTED_RE = new RegExp(
   'iu',
 );
 const PAST_PURCHASE_FOLDED_RE =
-  /\b(already (?:bought|purchased|ordered|paid|registered(?! (?:for )?(?:a |the )?(?:demo|trial|consultation|call)\b)|subscribed|booked(?! (?:a |the )?(?:demo|trial|consultation|call)\b)|signed up(?! (?:for )?(?:a |the )?(?:demo|trial|consultation|call)\b))|just (?:bought|purchased|ordered)|(?<!\bbe )(?:bought|purchased|ordered) (?:it|this|that|from|yesterday|last|earlier|already)|placed an order (?:yesterday|last|earlier|already)|(?:where is|track|cancel) (?:my |the )?order\b|(?:status of|has|is) order \d+|my (?:order|purchase)|existing order|previous order|past order|last order|(?:for|with|about) (?:(?:this|the|that) order\b|order (?:#|no\.?|number|id|\d+))|order (?:#\d+|(?:no\.?|number|id) ?#?\d+))\b/i;
+  /\b(already (?:bought|purchased|ordered|paid|registered(?! (?:for )?(?:a |the )?(?:demo|trial|consultation|call)\b)|subscribed|booked(?! (?:a |the )?(?:demo|trial|consultation|call)\b)|signed up(?! (?:for )?(?:a |the )?(?:demo|trial|consultation|call)\b))|just (?:bought|purchased|ordered)|(?<!\bbe )(?:bought|purchased|ordered) (?:it|this|that|from|yesterday|last|earlier|already)|placed an order (?:yesterday|last|earlier|already)|(?:where is|track|cancel|change|check|update|modify|edit) (?:my |the |this |that )?order\b|(?:the|this|that) order (?:arrive|ship|be delivered)\b|order \d+ (?:has|hasn't|hasnt|is|isn't|isnt|was|wasn't|wasnt|not|didn't|didnt|shipped|arrived|delivered|delayed)\b|(?:status of|has|is) order \d+|my (?:order|purchase)|existing order|previous order|past order|last order|(?:for|with|about) (?:(?:this|the|that) order\b|order (?:#|no\.?|number|id|\d+))|order (?:#\d+|(?:no\.?|number|id) ?#?\d+))\b/i;
 // Explicit active or repeat buying intent still counts as sales_lead even alongside usage/account or past-purchase words.
 // Match "mua", "chốt đơn", "đặt mua", "đặt ngay", "đặt luôn", and "đặt lại" on NFC text to guard against "mưa" (rain),
 // "ngày" (date), completed orders ("đã đặt mua thêm", "đặt hàng luôn rồi", "vừa đặt"), "đặt lịch" / "đặt lại lịch",
@@ -203,7 +205,7 @@ const USAGE_ACCOUNT_SUPPORT_FOLDED_RE =
 // Explicit invoice/receipt requests veto generic lead-form submissions without blocking software/hardware product leads
 // or pre-sale capability questions ("có xuất hóa đơn VAT không?").
 const INVOICE_REQUEST_FOLDED_RE =
-  /\b((?:xuat|gui|lay|xin|cap|in) (?:giup |ho |cho )?(?:minh |em |toi |anh |chi )?(?:hoa don|vat)|(?:send|issue|provide|get|give|need) (?:me |us )?(?:an |the |a )?(?:vat )?(?:invoice|receipt))\b/i;
+  /\b((?:xuat|gui|lay|xin|cap|in|can)(?: lai)? (?:giup |ho |cho )?(?:minh |em |toi |anh |chi )?(?:lai )?(?:hoa don|vat)|hoa don (?:mua|dat) hang|(?:send|issue|provide|get|give|need) (?:me |us )?(?:an |the |a )?(?:vat )?(?:invoice|receipt))\b/i;
 const INVOICE_PRODUCT_FOLDED_RE = /\b(phan mem|may in|may pos|giai phap|he thong)\b/i;
 const INVOICE_CAPABILITY_QUESTION_FOLDED_RE = /\bco xuat (?:hoa don|vat)\b/i;
 // General support, logistics, warranty, payment, and invoice words coexist with a sales match when there is no past-purchase signal.
@@ -250,9 +252,14 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       .split(CLAUSE_SPLIT_RE)
       .map((c) => c.trim())
       .filter(Boolean);
+    let msgHasActive = false;
     for (const nc of clauses) {
       const fc = foldVietnamese(nc);
-      if (VAT_TOKEN_RE.test(nc) && FOLDED_PRICE_VAT_CLAUSE_RE.test(fc)) {
+      if (
+        !HAS_VI_DIACRITIC_RE.test(nc) &&
+        VAT_TOKEN_RE.test(nc) &&
+        FOLDED_PRICE_VAT_CLAUSE_RE.test(fc)
+      ) {
         hasPriceWithVat = true;
       }
       const cPast = PAST_PURCHASE_ACCENTED_RE.test(nc) || PAST_PURCHASE_FOLDED_RE.test(fc);
@@ -273,18 +280,22 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
       if (cPast) {
         hasPastPurchase = true;
         lastPastPurchaseIdx = clauseIdx;
-        if (cCompleted) {
-          // Only an explicit non-historical completed-order clause supersedes earlier pre-purchase interest.
+        if (cCompleted && !msgHasActive) {
+          // Only a later message's completed-order clause supersedes earlier pre-purchase interest.
           hasActiveSales = cActive;
           hasNewOrderAfterPastPurchase = false;
           hasQualifyingSalesBeforePast = false;
           hasSalesLeadMessage = cActive;
         } else if (cActive) {
+          msgHasActive = true;
           hasActiveSales = true;
           hasSalesLeadMessage = true;
         }
       } else {
-        if (cActive) hasActiveSales = true;
+        if (cActive) {
+          msgHasActive = true;
+          hasActiveSales = true;
+        }
         if (cSales && (cActive || cNewQty || cPresentItem || (!cInvoiceReq && !cUsage))) {
           hasSalesLeadMessage = true;
         }
