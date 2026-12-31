@@ -30,10 +30,12 @@ import {
   VOUCHER_COMMAND,
   VOUCHER_KIND,
   addCalendarDays,
+  daysInCalendarMonth,
   hasNamePlaceholder,
   onOrAfterWorkingDay,
   pgJsonbByteLength,
   taxDues,
+  validateFlowTriggerConfig,
   zAdsCampaignLaunchPayload,
   zCashVoucherRequest,
   zEInvoiceDraftSave,
@@ -381,7 +383,14 @@ function vietnamDateIso(now: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function vietnamClock(now: Date): { date: string; hour: number; weekday: number; dayOfMonth: number } {
+function vietnamClock(now: Date): {
+  date: string;
+  year: number;
+  month: number;
+  hour: number;
+  weekday: number;
+  dayOfMonth: number;
+} {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Ho_Chi_Minh',
     year: 'numeric',
@@ -399,6 +408,8 @@ function vietnamClock(now: Date): { date: string; hour: number; weekday: number;
   const wkMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
   return {
     date: `${year}-${month}-${day}`,
+    year: Number(year),
+    month: Number(month),
     hour: Number.isFinite(hour) ? hour : 0,
     weekday: wkMap[wkStr] ?? 1,
     dayOfMonth: Number(day),
@@ -5131,6 +5142,11 @@ export const flowCreate = defineCommand({
     if (ctx.actor.type !== 'user') {
       throw new DomainError('FORBIDDEN', 403, 'Only an owner or admin may create a flow');
     }
+    const triggerConfig = input.triggerConfig ?? {};
+    const triggerConfigError = validateFlowTriggerConfig(input.triggerEvent, triggerConfig);
+    if (triggerConfigError) {
+      throw new DomainError('VALIDATION', 422, triggerConfigError);
+    }
     const conditions: FlowConditions = input.conditions ?? { combinator: 'and', rules: [] };
     validateConditionFields(input.triggerEvent, conditions);
     validateStepConditions(input.triggerEvent, input.steps);
@@ -5152,7 +5168,7 @@ export const flowCreate = defineCommand({
         status: 'draft',
         trigger_type: input.triggerType,
         trigger_event: input.triggerEvent,
-        trigger_config: JSON.stringify(input.triggerConfig ?? {}),
+        trigger_config: JSON.stringify(triggerConfig),
         conditions: JSON.stringify(conditions),
         steps: JSON.stringify(input.steps),
         required_modules: derived.requiredModules,
@@ -5209,6 +5225,26 @@ export const flowUpdate = defineCommand({
     }
     if (triggerType === 'event' && isSchedule) {
       throw new DomainError('VALIDATION', 422, 'Event flow requires an event trigger');
+    }
+
+    const triggerEventChanged = triggerEvent !== current.trigger_event;
+    // Never carry over the previous trigger event's stale trigger_config when triggerEvent changes.
+    const nextTriggerConfig =
+      input.triggerConfig !== undefined
+        ? input.triggerConfig
+        : triggerEventChanged
+          ? {}
+          : asRecord(current.trigger_config);
+    if (
+      triggerEventChanged ||
+      input.triggerType !== undefined ||
+      input.triggerConfig !== undefined ||
+      current.status === 'enabled'
+    ) {
+      const triggerConfigError = validateFlowTriggerConfig(triggerEvent, nextTriggerConfig);
+      if (triggerConfigError) {
+        throw new DomainError('VALIDATION', 422, triggerConfigError);
+      }
     }
 
     const conditions =
@@ -5296,10 +5332,7 @@ export const flowUpdate = defineCommand({
         description: input.description !== undefined ? input.description : current.description,
         trigger_type: triggerType,
         trigger_event: triggerEvent,
-        trigger_config:
-          input.triggerConfig !== undefined
-            ? JSON.stringify(input.triggerConfig)
-            : JSON.stringify(asRecord(current.trigger_config)),
+        trigger_config: JSON.stringify(nextTriggerConfig),
         conditions: JSON.stringify(conditions),
         steps: JSON.stringify(steps),
         required_modules: derived.requiredModules,
@@ -5356,6 +5389,14 @@ export const flowEnable = defineCommand({
     }
     if (current.legal_entity_id) {
       await assertLegalEntityExistsAndAccessible(ctx.trx, ctx.orgId, current.legal_entity_id);
+    }
+
+    const triggerConfigError = validateFlowTriggerConfig(
+      current.trigger_event as FlowTriggerEvent,
+      asRecord(current.trigger_config),
+    );
+    if (triggerConfigError) {
+      throw new DomainError('VALIDATION', 422, triggerConfigError);
     }
 
     const parsedSteps = zFlowSteps.safeParse(current.steps);
@@ -11687,9 +11728,16 @@ async function evaluateFlowScheduleCandidates(
       }
 
       case 'schedule.cron': {
-        if (typeof cfg.hour === 'number' && cfg.hour !== clock.hour) break;
+        // Fail closed when a legacy or direct-DB row lacks a valid hour (or violates mutual exclusion).
+        if (validateFlowTriggerConfig('schedule.cron', cfg) !== null) break;
+        const targetHour = cfg.hour as number;
+        if (targetHour !== clock.hour) break;
         if (typeof cfg.weekday === 'number' && cfg.weekday !== clock.weekday) break;
-        if (typeof cfg.dayOfMonth === 'number' && cfg.dayOfMonth !== clock.dayOfMonth) break;
+        if (typeof cfg.dayOfMonth === 'number') {
+          // Clamp days 29..31 to the last calendar day of shorter months so monthly flows run once per month.
+          const effectiveDay = Math.min(cfg.dayOfMonth, daysInCalendarMonth(clock.year, clock.month));
+          if (effectiveDay !== clock.dayOfMonth) break;
+        }
         const windowKey = `${clock.date}T${String(clock.hour).padStart(2, '0')}`;
         const idempotencyKey = `sched:${flow.id}:cron:${windowKey}`;
         if (!(await alreadyHasRun(idempotencyKey))) {
