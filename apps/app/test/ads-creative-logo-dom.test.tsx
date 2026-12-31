@@ -162,7 +162,10 @@ describe('Add logo on a Creative Studio picture (#14089)', () => {
   }
 
   it('saves one copy as a new draft with the same texts, and leaves the picture alone', async () => {
-    const { click } = await mount();
+    const { container, click } = await mount();
+    // The card shows the whole picture, so the logo near its edge can be checked.
+    await waitUntil(() => container.querySelector('img') !== null, 'the preview');
+    expect(container.querySelector('img')!.className).toContain('object-contain');
     await click();
     await waitUntil(() => state.saves.length === 1, 'the copy is saved');
     expect(state.fetched).toEqual(expect.arrayContaining(['picture-file', 'logo-file']));

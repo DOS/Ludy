@@ -182,7 +182,8 @@ export function CreativeFilePreview({
       data-aspect-ratio={aspectRatio ?? '1:1'}
     >
       {url ? (
-        <img src={url} alt={alt} className="h-full w-full object-cover" loading="lazy" />
+        // The whole picture: a frame capped at 240 px would crop a tall one, and with it the logo a person is asked to check (#14089).
+        <img src={url} alt={alt} className={cn('h-full w-full', compact ? 'object-cover' : 'object-contain')} loading="lazy" />
       ) : (
         <span className="px-2 text-center text-xs text-muted-foreground">
           {failed ? t('creative.previewUnavailable', { ratio: aspectRatio ?? '1:1' }) : t('creative.previewLoading')}
