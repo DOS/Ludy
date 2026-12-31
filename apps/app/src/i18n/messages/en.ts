@@ -82925,8 +82925,11 @@ export const en = {
       choosePack: 'Pick from 7 packs',
       openAgentsSettings: 'Open AI Team settings to enable {finance}',
       openProposalInInbox: 'Open draft in Inbox',
-      taintedBadge: 'AI-planned input',
+      taintedBadge: 'AI-generated (review required)',
+      deterministicReviewBadge: 'Rule-based draft (review required)',
       emptyNote: 'No eligible data exists for this period, so no fake audit draft was created.',
+      failedNote: '{count, plural, one {# item failed while staging this draft batch. Please review and try again.} other {# items failed while staging this draft batch. Please review and try again.}}',
+      partialFailedNote: '{count, plural, one {# item failed and was not staged. Review the remaining drafts before trying again.} other {# items failed and were not staged. Review the remaining drafts before trying again.}}',
       summaryLine: '{count} items · Total {amount}',
       noSideEffects: 'Review-only draft requiring human R3 approval; nothing was posted, sent, or transferred.',
       status: {
@@ -82936,6 +82939,7 @@ export const en = {
         prepared: 'Draft staged',
         reused: 'Reused existing draft',
         empty: 'No data',
+        failed: 'Batch failed',
       },
       ai: {
         used: 'AI planned',

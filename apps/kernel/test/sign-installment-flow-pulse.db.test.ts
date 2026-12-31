@@ -851,6 +851,8 @@ suite('Wave 38-4 sign installment due trigger, template and sign_ops_pulse (#137
     expect(capturedDraftReqs).toHaveLength(1);
     expect(capturedDraftReqs[0]?.purpose).toBe('sign_installment_reminder');
     expect(capturedDraftReqs[0]?.facts['installment.amount']).toBe('5000000');
+    expect(capturedDraftReqs[0]?.facts['envelope.status']).toBe('completed');
+    expect(capturedDraftReqs[0]?.sourceText).toContain('Signed contract installment');
     expect(JSON.stringify(capturedDraftReqs[0])).not.toContain('CK-INST');
     expect(JSON.stringify(capturedDraftReqs[0])).not.toContain('SECRET-');
 
