@@ -1205,6 +1205,9 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       'I bought from you last month. Can you issue VAT invoices if we order a new batch?',
       'Do you issue VAT invoices?',
       'Can you provide a VAT invoice?',
+      'Can you provide a VAT invoice, please?',
+      'Can you provide a VAT invoice please?',
+      'Can you provide a VAT invoice\nThanks',
     ]) {
       const res = computeDeterministicLeadTriage({
         language: 'en',
@@ -1232,6 +1235,8 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       'Can you issue a VAT invoice for my purchase?',
       'Can you provide a VAT invoice for my order?',
       'I paid for the chairs. Can you issue a VAT invoice?',
+      'Just paid for the chairs. Can you issue a VAT invoice?',
+      'My payment went through. Can you issue a VAT invoice?',
       'I’ve paid for the chairs. Can you issue a VAT invoice?',
       'I recently bought a chair. Can you provide a VAT invoice?',
       'I bought a chair last week. Can you provide a VAT invoice?',
@@ -1264,6 +1269,21 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(twoMsgPaidThenInvoice.intent).toBe('support');
     expect(twoMsgPaidThenInvoice.tier).not.toBe('hot');
     expect(twoMsgPaidThenInvoice.tags).toContain('payment-invoice');
+
+    const twoMsgCapThenOrderInvoice = computeDeterministicLeadTriage({
+      language: 'en',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: [
+        'Can you provide a VAT invoice if I order?',
+        'Please send me the invoice for order #123',
+      ],
+    });
+    expect(twoMsgCapThenOrderInvoice.intent).toBe('support');
+    expect(twoMsgCapThenOrderInvoice.tier).not.toBe('hot');
+    expect(twoMsgCapThenOrderInvoice.tags).toContain('payment-invoice');
 
     const leadFormPassivePurchased = computeDeterministicLeadTriage({
       language: 'en',

@@ -227,9 +227,9 @@ const VAT_CAPABILITY_QUESTION_ACCENTED_RE =
 const EN_INVOICE_CAPABILITY_CONDITIONAL_RE =
   /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply|give|send|get)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?:\s+for\s+(?:my|our|a|the)\s+(?:company|business))?\s+(?:if|when|before)\s+(?:i|we)\s+(?:order|buy|purchase|place\s+(?:an|my|our)\s+order|subscribe)\b/i;
 const EN_INVOICE_CAPABILITY_BARE_RE =
-  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?!\s+(?:for|to|of|from)\b)(?:\s*\?|\s*$)/i;
+  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?!\s+(?:for|to|of|from)\b)(?:,?\s*(?:please|pls|thanks|thank you))?(?:\s*\?|\s*\n|\s*$)/i;
 const EN_COMPLETED_TXN_FOLDED_RE =
-  /(?<!\bif )\b(?:i|we)(?:['’]ve| have)? (?:just |already |recently )?(?:paid|bought|purchased|ordered|received)\b/i;
+  /(?<!\bif )\b(?:(?:i|we)(?:['’]ve| have)? (?:just |already |recently )?(?:paid|bought|purchased|ordered|received)|(?:just |already |recently )?(?:made|sent|completed) (?:the |a |my |our )?payment|(?:my|our|the) payment (?:went through|is complete|was (?:made|sent|completed)))\b/i;
 
 function hasEnInvoiceCapability(fc: string, allowBare: boolean): boolean {
   return (
@@ -305,20 +305,18 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
     }
   }
 
-  const allowBareEnInvoiceCap = !hasPastPurchase && !EN_COMPLETED_TXN_FOLDED_RE.test(folded);
-  let hasActiveSales = false;
-  let hasRepeatIntent = false;
-  let hasNewOrderAfterPastPurchase = false;
-  let hasQualifyingSalesBeforePast = false;
-  let hasSalesLeadMessage = false;
+  const allowBareEnInvoiceCap =
+    !hasPastPurchase &&
+    !EN_ORDER_COMPLETED_FOLDED_RE.test(folded) &&
+    !EN_COMPLETED_TXN_FOLDED_RE.test(folded);
+  // Pre-compute invoice requests across all messages so cross-message checks are order-independent.
+  const msgIsInvoiceReqFlags: boolean[] = [];
   let hasInvoiceRequest = false;
-  let hasLeadUsageSupport = false;
-  clauseIdx = 0;
   for (let i = 0; i < normalizedMessages.length; i += 1) {
     const nm = normalizedMessages[i]!;
     const fm = foldedMessages[i]!;
     const clauses = clausesPerMessage[i]!;
-    const msgIsInvoiceReq =
+    const isReq =
       (INVOICE_REQUEST_FOLDED_RE.test(fm) || VAT_REQUEST_ACCENTED_RE.test(nm)) &&
       !isInvoiceProductLead(nm, fm) &&
       !INVOICE_CAPABILITY_QUESTION_FOLDED_RE.test(fm) &&
@@ -337,7 +335,22 @@ export function computeDeterministicLeadTriage(input: LeadTriageInput): LeadTria
           );
         })
       );
-    if (msgIsInvoiceReq) hasInvoiceRequest = true;
+    msgIsInvoiceReqFlags.push(isReq);
+    if (isReq) hasInvoiceRequest = true;
+  }
+
+  let hasActiveSales = false;
+  let hasRepeatIntent = false;
+  let hasNewOrderAfterPastPurchase = false;
+  let hasQualifyingSalesBeforePast = false;
+  let hasSalesLeadMessage = false;
+  let hasLeadUsageSupport = false;
+  clauseIdx = 0;
+  for (let i = 0; i < normalizedMessages.length; i += 1) {
+    const nm = normalizedMessages[i]!;
+    const fm = foldedMessages[i]!;
+    const clauses = clausesPerMessage[i]!;
+    const msgIsInvoiceReq = msgIsInvoiceReqFlags[i]!;
     if (USAGE_ACCOUNT_SUPPORT_FOLDED_RE.test(fm) && !INVOICE_PRODUCT_FOLDED_RE.test(fm)) {
       hasLeadUsageSupport = true;
     }
