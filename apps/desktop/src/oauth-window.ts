@@ -519,15 +519,42 @@ export function openOauthWindow(options: OpenOauthWindowOptions): BrowserWindow 
     }
   });
 
-  void oauthWin.loadURL(parsedAuthorize.href).catch((error: unknown) => {
-    // Electron rejects loadURL with ERR_ABORTED (-3) when a JS redirect or user navigation supersedes the first load.
-    if (isAbortLoadError(error)) return;
-    if (settled) return;
-    settled = true;
-    clearIfActive();
-    disposeOauthWindow(oauthWin);
-    options.onCancel();
-  });
+  const startLoad = async (): Promise<void> => {
+    const oauthSession = (oauthWin.webContents as {
+      session?: { clearStorageData?: () => Promise<void> };
+    }).session;
+    if (oauthSession && typeof oauthSession.clearStorageData === 'function') {
+      try {
+        // Clear any prior IdP cookies/storage before each sign-in so sign-out and account switching never reuse a previous user's session.
+        await oauthSession.clearStorageData();
+      } catch {
+        if (settled || activeOauthWindow !== oauthWin) return;
+        settled = true;
+        clearIfActive();
+        disposeOauthWindow(oauthWin);
+        options.onCancel();
+        return;
+      }
+    }
+    if (settled || activeOauthWindow !== oauthWin) return;
+    try {
+      if (oauthWin.isDestroyed()) return;
+    } catch {
+      return;
+    }
+    try {
+      await oauthWin.loadURL(parsedAuthorize.href);
+    } catch (error: unknown) {
+      // Electron rejects loadURL with ERR_ABORTED (-3) when a JS redirect or user navigation supersedes the first load.
+      if (isAbortLoadError(error)) return;
+      if (settled || activeOauthWindow !== oauthWin) return;
+      settled = true;
+      clearIfActive();
+      disposeOauthWindow(oauthWin);
+      options.onCancel();
+    }
+  };
+  void startLoad();
 
   return oauthWin;
 }

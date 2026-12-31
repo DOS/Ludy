@@ -60,6 +60,7 @@ const mockState = vi.hoisted(() => {
       setDevicePermissionHandler: vi.fn((handler: () => boolean) => {
         devicePermissionHandler = handler;
       }),
+      clearStorageData: vi.fn(() => Promise.resolve()),
       checkPermission: () => (permissionCheckHandler ? permissionCheckHandler() : true),
       requestPermission: (permission: string) => {
         let allowed = true;
@@ -526,7 +527,7 @@ describe('Dedicated OAuth window (#14141)', () => {
   });
 
   describe('openOauthWindow security & lifecycle', () => {
-    it('creates a zero-preload, sandboxed window in persist:ludy-auth with stripped Electron UA', () => {
+    it('creates a zero-preload, sandboxed window in persist:ludy-auth with stripped Electron UA', async () => {
       const parent = mockState.createMockWindow() as unknown as BrowserWindow;
       const onCallback = vi.fn();
       const onCancel = vi.fn();
@@ -566,8 +567,16 @@ describe('Dedicated OAuth window (#14141)', () => {
       expect(oauthWin.webContents.session.requestPermission('geolocation')).toBe(false);
       expect(oauthWin.webContents.session.checkDevicePermission()).toBe(false);
 
+      // Clears prior IdP cookies/storage before loading authorizeUrl
+      expect(oauthWin.webContents.session.clearStorageData).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => {
+        expect(oauthWin.loadURL).toHaveBeenCalledWith(authorizeUrl);
+      });
+      const clearOrder = oauthWin.webContents.session.clearStorageData.mock.invocationCallOrder[0] ?? 0;
+      const loadOrder = oauthWin.loadURL.mock.invocationCallOrder[0] ?? 0;
+      expect(clearOrder).toBeLessThan(loadOrder);
+
       expect(isActiveOauthWindowContents(oauthWin.webContents as unknown as WebContents)).toBe(true);
-      expect(oauthWin.loadURL).toHaveBeenCalledWith(authorizeUrl);
 
       // Webview attachment blocked
       const preventWebview = vi.fn();
@@ -678,11 +687,35 @@ describe('Dedicated OAuth window (#14141)', () => {
         onCallback: vi.fn(),
         onCancel: onCancelAbort,
       }) as unknown as MockWindow;
+      await vi.waitFor(() => {
+        expect(abortedWin.loadURL).toHaveBeenCalledTimes(1);
+      });
       await Promise.resolve();
       await Promise.resolve();
       expect(abortedWin.destroy).not.toHaveBeenCalled();
       expect(onCancelAbort).not.toHaveBeenCalled();
       expect(isActiveOauthWindowContents(abortedWin.webContents as unknown as WebContents)).toBe(true);
+
+      // Failure to clear session storage fails closed (does not load authorizeUrl)
+      const onCancelClearFail = vi.fn();
+      mockState.mockBrowserWindow.mockImplementationOnce(function (options?: MockWindowOptions) {
+        const win = mockState.createMockWindow(options);
+        mockState.createdWindows.push(win);
+        win.webContents.session.clearStorageData.mockRejectedValueOnce(new Error('storage clear failed'));
+        return win;
+      });
+      const clearFailedWin = openOauthWindow({
+        parent,
+        authorizeUrl: makeAuthorizeRequestUrl(),
+        allowedOrigin: APP_ORIGIN,
+        onCallback: vi.fn(),
+        onCancel: onCancelClearFail,
+      }) as unknown as MockWindow;
+      await vi.waitFor(() => {
+        expect(onCancelClearFail).toHaveBeenCalledTimes(1);
+      });
+      expect(clearFailedWin.loadURL).not.toHaveBeenCalled();
+      expect(clearFailedWin.destroy).toHaveBeenCalledTimes(1);
 
       // Real load failure closes window and invokes onCancel once
       const onCancelFail = vi.fn();
@@ -890,6 +923,30 @@ describe('Dedicated OAuth window (#14141)', () => {
       workspaceWin.webContents.emit('will-navigate', { preventDefault: vi.fn() }, authorizeUrl);
       await vi.waitFor(() => {
         expect(workspaceWin.loadURL).toHaveBeenCalledWith(`${APP_ORIGIN}/login`);
+      });
+      expect(shell.openExternal).not.toHaveBeenCalled();
+
+      // Stale cached 'disabled' config refreshes on candidate URL after 10s instead of bouncing to Chrome
+      __resetOauthWindowStateForTest();
+      vi.mocked(shell.openExternal).mockClear();
+      workspaceWin.loadURL.mockClear();
+      const baseNow = Date.now() - 15_000;
+      await fetchOauthAuthorizeConfig(API_ORIGIN, APP_ORIGIN, {
+        fetch: vi.fn(() => Promise.resolve(jsonResponse({ signIn: 'password', oauthSignIn: null }))),
+        now: () => baseNow,
+      });
+      globalThis.fetch = vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({
+            signIn: 'oauth',
+            oauthSignIn: { authorizeUrl: IDP_AUTHORIZE_URL },
+          }),
+        ),
+      ) as unknown as typeof globalThis.fetch;
+
+      workspaceWin.webContents.emit('will-navigate', { preventDefault: vi.fn() }, authorizeUrl);
+      await vi.waitFor(() => {
+        expect(mockState.createdWindows).toHaveLength(3);
       });
       expect(shell.openExternal).not.toHaveBeenCalled();
     });

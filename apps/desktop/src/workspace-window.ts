@@ -597,7 +597,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
             ) {
               void fetchOauthAuthorizeConfig(apiOrigin, allowedOrigin, {
                 bypassCooldown: true,
-                ...(trustedAuthorizeUrl !== null ? { refreshOnMismatch: true } : {}),
+                refreshOnMismatch: true,
               }).then((result) => {
                 if (!canInteractWithWorkspace()) return;
                 if (result.status === 'ok' && isMatchingOauthAuthorizeUrl(target.href, result.authorizeUrl, allowedOrigin)) {
