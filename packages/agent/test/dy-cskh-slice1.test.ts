@@ -454,6 +454,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         intent: 'support' as const,
         tag: 'shipping-question' as const,
       },
+      {
+        message: 'Mình vừa đặt hàng, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Mình vừa mua, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
     ];
 
     for (const c of viNonLeads) {
@@ -484,6 +494,30 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(multiMessagePastPurchase.intent).toBe('support');
     expect(multiMessagePastPurchase.tier).not.toBe('hot');
     expect(multiMessagePastPurchase.score).toBeLessThan(70);
+
+    const enquireThenCompleted = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình muốn mua 2 cái', 'Mình đặt hàng rồi, khi nào giao hàng?'],
+    });
+    expect(enquireThenCompleted.intent).toBe('support');
+    expect(enquireThenCompleted.tier).not.toBe('hot');
+
+    const pastThenWarrantyReg = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình đã mua rồi', 'Đăng ký bảo hành giúp mình'],
+    });
+    expect(pastThenWarrantyReg.intent).toBe('support');
+    expect(pastThenWarrantyReg.tier).not.toBe('hot');
+
+    const pastThenArrivalCheck = computeDeterministicLeadTriage({
+      ...base,
+      language: 'en',
+      inboundMessages: ['I just ordered yesterday', 'When will the order arrive?'],
+    });
+    expect(pastThenArrivalCheck.intent).toBe('other');
+    expect(pastThenArrivalCheck.tier).not.toBe('hot');
 
     const enNonLeads = [
       {
@@ -632,6 +666,36 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(leadFormVatQuestion.intent).toBe('sales_lead');
     expect(leadFormVatQuestion.tier).toBe('hot');
 
+    const leadFormInvoiceExportProduct = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Công ty mình cần phần mềm xuất hóa đơn điện tử'],
+    });
+    expect(leadFormInvoiceExportProduct.intent).toBe('sales_lead');
+    expect(leadFormInvoiceExportProduct.tier).toBe('hot');
+
+    const leadFormInvoicePrinter = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Cần máy in hóa đơn'],
+    });
+    expect(leadFormInvoicePrinter.intent).toBe('sales_lead');
+    expect(leadFormInvoicePrinter.tier).toBe('hot');
+
+    const returningCustomerNewOrderActivate = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình đã mua tháng trước', 'Mua 2 tài khoản, kích hoạt giúp mình'],
+    });
+    expect(returningCustomerNewOrderActivate.intent).toBe('sales_lead');
+    expect(returningCustomerNewOrderActivate.tier).toBe('hot');
+
     const returningCustomerNewOrderVi = computeDeterministicLeadTriage({
       ...base,
       language: 'vi',
@@ -694,6 +758,7 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Tư vấn giúp mình trước rồi mới đặt hàng', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã đăng ký tư vấn hôm qua, chưa thấy ai gọi', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã đặt lịch hẹn tư vấn, chưa thấy ai gọi', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mua 2 hộp như lần trước nhé', intent: 'sales_lead' as const },
       { language: 'en' as const, message: 'Can I get a quote for 50 units?', intent: 'pricing_quote' as const },
       { language: 'en' as const, message: 'What is the price including VAT?', intent: 'pricing_quote' as const },
       { language: 'en' as const, message: 'I want to buy 10 units, what is the warranty policy?', intent: 'sales_lead' as const },
