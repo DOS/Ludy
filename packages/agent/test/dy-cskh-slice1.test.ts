@@ -475,6 +475,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: 'shipping-question' as const,
       },
       {
+        message: 'Mình đã đặt thêm 2 cái, khi nào giao hàng?',
+        intent: 'support' as const,
+        tag: 'shipping-question' as const,
+      },
+      {
+        message: 'Mấy hôm nay chưa thấy shop gửi hóa đơn mua hàng cho mình',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
         message: 'Mình đặt hàng hôm qua rồi, khi nào giao hàng?',
         intent: 'support' as const,
         tag: 'shipping-question' as const,
@@ -800,6 +810,16 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
         tag: null,
       },
       {
+        message: 'What is the status of purchase order 12345?',
+        intent: 'other' as const,
+        tag: null,
+      },
+      {
+        message: 'Please send the invoice for purchase order 12345',
+        intent: 'support' as const,
+        tag: 'payment-invoice' as const,
+      },
+      {
         message: 'I just ordered yesterday. When will the order ship?',
         intent: 'other' as const,
         tag: null,
@@ -1054,6 +1074,33 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(leadFormPasswordManager.intent).toBe('sales_lead');
     expect(leadFormPasswordManager.tier).toBe('hot');
 
+    const leadFormInvoiceTime = computeDeterministicLeadTriage({
+      language: 'vi',
+      channelProvider: 'landing_page',
+      conversationKind: 'lead',
+      hasLinkedParty: false,
+      hasMatchedHelpArticle: false,
+      inboundMessages: ['Mấy giờ shop gửi hóa đơn giúp mình?'],
+    });
+    expect(leadFormInvoiceTime.intent).toBe('support');
+    expect(leadFormInvoiceTime.tier).not.toBe('hot');
+
+    const multiMessageAddedThenDelivery = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình muốn mua 2 cái', 'Mình đã đặt thêm 2 cái, khi nào giao hàng?'],
+    });
+    expect(multiMessageAddedThenDelivery.intent).toBe('support');
+    expect(multiMessageAddedThenDelivery.tier).not.toBe('hot');
+
+    const multiMessageFriendBought = computeDeterministicLeadTriage({
+      ...base,
+      language: 'vi',
+      inboundMessages: ['Mình muốn mua 2 cái', 'Bạn mình đã mua rồi, khen lắm'],
+    });
+    expect(multiMessageFriendBought.intent).toBe('sales_lead');
+    expect(multiMessageFriendBought.tier).toBe('hot');
+
     const leadFormInvoicePrinter = computeDeterministicLeadTriage({
       language: 'vi',
       channelProvider: 'landing_page',
@@ -1209,6 +1256,9 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
       { language: 'vi' as const, message: 'Shop tư vấn giúp mình cần vật liệu xây dựng', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã mua tháng trước tư vấn giúp mình mẫu mới', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Mình đã mua tháng trước nay đặt 5 bộ nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Mua lại mẫu lần trước nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Đặt lại mẫu lần trước nhé', intent: 'sales_lead' as const },
+      { language: 'vi' as const, message: 'Tư vấn giúp mình phần mềm quản lý mật khẩu', intent: 'sales_lead' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá, có VAT không?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Cho mình xin giá 50 ghế, đã gồm VAT chưa?', intent: 'pricing_quote' as const },
       { language: 'vi' as const, message: 'Em mới mua nhà cần tư vấn nội thất', intent: 'sales_lead' as const },
