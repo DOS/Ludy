@@ -86,6 +86,12 @@ export function buildMacExtendInfo() {
       'Ludy Desktop sử dụng âm thanh hệ thống Core Audio để ghi âm cuộc họp trực tuyến khi bạn xác nhận bắt đầu ghi.',
     NSScreenCaptureUsageDescription:
       'Ludy Desktop chỉ yêu cầu quyền ghi âm thanh hệ thống khi bạn chọn ghi âm thanh cuộc họp trên macOS (không quay hình màn hình).',
+    CFBundleURLTypes: [
+      {
+        CFBundleURLName: APPLE_BUNDLE_ID,
+        CFBundleURLSchemes: ['vn.ludy.desktop'],
+      },
+    ],
     // Keep App Transport Security strictly enabled; permit plain HTTP only for the local verified staging server on 127.0.0.1.
     NSAppTransportSecurity: {
       NSAllowsArbitraryLoads: false,
