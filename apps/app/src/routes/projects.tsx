@@ -27,7 +27,7 @@ import {
   type TaskChecklistStep,
 } from '@ludy/kernel-contract';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Suspense, lazy, type ReactNode, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
 import { Badge } from '@ludy/ui/components/badge';
@@ -441,6 +441,16 @@ import {
   useProjectNavMode,
   type ProjectViewSelectDetail,
 } from '../lib/project-nav-prefs.ts';
+import {
+  createHoverPrefetchScheduler,
+  normalizeProjectId,
+  prefetchProject,
+  scheduleIdleProjectWarm,
+  selectIdleWarmProjectIds,
+  type HoverPrefetchScheduler,
+} from '../lib/projects-prefetch.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
 import '../styles/projects-motion.css';
 import { runViewTransition } from '../lib/view-transition.ts';
@@ -826,6 +836,168 @@ export function ProjectsPage() {
   const canWrite = query.data?.canWrite ?? portfolioQuery.data?.canWrite ?? false;
   const crmEnabled = useCrmAppEnabled(canWrite && workspaceTab === 'projects');
   const projects = filterProjects(query.data?.projects ?? [], search);
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const visibleProjectIdsRef = useRef<ReadonlySet<string>>(new Set());
+  visibleProjectIdsRef.current = useMemo(() => {
+    const ids = new Set<string>();
+    for (const project of projects) {
+      const normalized = normalizeProjectId(project.id);
+      if (normalized) ids.add(normalized);
+    }
+    return ids;
+  }, [projects]);
+  const pendingPrefetchRef = useRef<{ id: string; org: string; epoch: number } | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+  const listResetKey = `${statusFilter}|${activeGoalFilter ?? ''}|${activeHrOkrFilter ?? ''}|${search.trim()}`;
+
+  const triggerProjectPrefetch = useCallback(
+    (
+      projectId: string,
+      expectedOrg: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      const normalizedId = normalizeProjectId(projectId);
+      if (!normalizedId) return Promise.resolve();
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      return prefetchProject(
+        {
+          queryClient: activeQueryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => {
+            if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+            return captureCurrentOrg();
+          },
+          getQueryOptions: (id) => orpc.projects.get.queryOptions({ input: { id } }),
+          getEpoch: () => getCacheEpoch(activeQueryClient),
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+        },
+        normalizedId,
+      );
+    },
+    [activeQueryClient],
+  );
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((projectId) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.id !== projectId) return;
+      void triggerProjectPrefetch(projectId, pending.org, pending.epoch);
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerProjectPrefetch]);
+
+  const scheduleProjectPrefetch = useCallback(
+    (projectId: string) => {
+      const normalizedId = normalizeProjectId(projectId);
+      if (!normalizedId || !visibleProjectIdsRef.current.has(normalizedId)) return;
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        id: normalizedId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(normalizedId);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelProjectPrefetch = useCallback((projectId?: string) => {
+    const normalizedId = projectId !== undefined ? normalizeProjectId(projectId) : undefined;
+    if (projectId !== undefined && normalizedId === null) return;
+    if (
+      normalizedId === undefined ||
+      pendingPrefetchRef.current === null ||
+      pendingPrefetchRef.current.id === normalizedId
+    ) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(normalizedId ?? undefined);
+  }, []);
+
+  useEffect(() => {
+    pendingPrefetchRef.current = null;
+    prefetchSchedulerRef.current?.cancel();
+  }, [slug, cacheEpoch, workspaceTab, projectsViewMode, listResetKey]);
+
+  const resolveProjectCardFromEvent = (
+    target: EventTarget | null,
+    container: HTMLElement | null,
+  ): { card: HTMLElement; projectId: string } | null => {
+    if (typeof Element === 'undefined' || !(target instanceof Element)) return null;
+    const card = target.closest<HTMLElement>('[data-testid="project-card"][data-project-id]');
+    if (!card || (container !== null && !container.contains(card))) return null;
+    const projectId = normalizeProjectId(card.getAttribute('data-project-id'));
+    if (!projectId || !visibleProjectIdsRef.current.has(projectId)) return null;
+    return { card, projectId };
+  };
+
+  const listReadyForWarm =
+    workspaceTab === 'projects' &&
+    projectsViewMode === 'cards' &&
+    !query.isPending &&
+    !query.isFetching &&
+    !query.error &&
+    Array.isArray(query.data?.projects);
+  const idleWarmIds = useMemo(
+    () =>
+      selectIdleWarmProjectIds(
+        projects.filter((project) => normalizeProjectId(project.id) !== null),
+      ),
+    [projects],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleProjectWarm({
+      projectIds: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) =>
+        triggerProjectPrefetch(targetId, originSlug, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        }),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    listResetKey,
+    idleWarmKey,
+    triggerProjectPrefetch,
+  ]);
+
   const moneyRollups = (query.data?.metaFieldRollups ?? []).filter(
     (rollup) => rollup.fieldType === 'money' && rollup.totalsByCurrency.length > 0,
   );
@@ -1405,7 +1577,47 @@ export function ProjectsPage() {
               {query.data?.truncated && (
                 <p className="text-xs text-muted-foreground">{t('truncated', { count: String(projects.length) })}</p>
               )}
-              <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="projects-list">
+              <ul
+                className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
+                data-testid="projects-list"
+                onPointerOver={(e) => {
+                  if (e.pointerType === 'touch') return;
+                  const found = resolveProjectCardFromEvent(e.target, e.currentTarget);
+                  if (!found) return;
+                  if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.card.contains(e.relatedTarget)) {
+                    return;
+                  }
+                  scheduleProjectPrefetch(found.projectId);
+                }}
+                onPointerOut={(e) => {
+                  const found = resolveProjectCardFromEvent(e.target, e.currentTarget);
+                  if (!found) return;
+                  if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.card.contains(e.relatedTarget)) {
+                    return;
+                  }
+                  cancelProjectPrefetch(found.projectId);
+                }}
+                onPointerLeave={() => cancelProjectPrefetch()}
+                onFocus={(e) => {
+                  const found = resolveProjectCardFromEvent(e.target, e.currentTarget);
+                  if (!found) return;
+                  if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.card.contains(e.relatedTarget)) {
+                    return;
+                  }
+                  scheduleProjectPrefetch(found.projectId);
+                }}
+                onBlur={(e) => {
+                  const found = resolveProjectCardFromEvent(e.target, e.currentTarget);
+                  if (!found) return;
+                  if (typeof Node !== 'undefined' && e.relatedTarget instanceof Node && found.card.contains(e.relatedTarget)) {
+                    return;
+                  }
+                  cancelProjectPrefetch(found.projectId);
+                }}
+                onClickCapture={(e) => {
+                  if (resolveProjectCardFromEvent(e.target, e.currentTarget)) cancelProjectPrefetch();
+                }}
+              >
                 {projects.map((project) => (
                   <ProjectCardItem
                     key={project.id}
