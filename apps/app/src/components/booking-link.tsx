@@ -5,7 +5,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { useTranslations } from 'use-intl';
+import { useLocale, useTranslations } from 'use-intl';
 import type { EventType } from '@ludy/kernel-contract';
 import { Button, buttonVariants } from '@ludy/ui/components/button';
 import { CopyField } from '@ludy/ui/components/copy-field';
@@ -13,7 +13,30 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { orpc } from '../lib/api.ts';
 import { appOrigin, BOOKING_EVENT_TYPES_ID, BOOKING_SETTINGS_ID, bookingLinkOf } from '../lib/booking.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { canNativeShare, shareOrCopy } from '../lib/web-share.ts';
+
+function ShareIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-4 shrink-0"
+    >
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.59 13.51 6.83 3.98" />
+      <path d="m15.41 6.51-6.82 3.98" />
+    </svg>
+  );
+}
 
 /** The booking link of one event type of the org. */
 export const bookingUrlOf = (orgSlug: string, type: Pick<EventType, 'slug'>) => bookingLinkOf(appOrigin(), orgSlug, type.slug);
@@ -102,7 +125,18 @@ export function useBookingLink(slug: string, enabled: boolean): BookingLinkState
 /** The link in a read-only CopyField with "Mở thử"; with several types a picker above it. */
 export function BookingLinkBlock({ link }: { link: BookingLinkState }) {
   const t = useTranslations('bookings.link');
+  const isEn = useLocale() === 'en';
   if (!link.chosen || !link.url) return null;
+  const sharePayload = { title: link.chosen.title, url: link.url };
+  const showNativeShare = canNativeShare(sharePayload);
+  const handleNativeShare = async () => {
+    const result = await shareOrCopy(sharePayload);
+    if (result.outcome === 'copied') {
+      toast(t('copied'));
+    } else if (result.outcome === 'failed' || result.outcome === 'invalid') {
+      toast(isEn ? 'Could not share link' : 'Không chia sẻ được liên kết', 'error');
+    }
+  };
   return (
     <div className="w-full space-y-2" data-testid="booking-link">
       {link.types.length > 1 && (
@@ -127,6 +161,20 @@ export function BookingLinkBlock({ link }: { link: BookingLinkState }) {
           className="min-w-0 w-full sm:min-w-48 sm:flex-1"
         />
         <OpenBookingPageLink url={link.url} label="open" />
+        {showNativeShare && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="min-h-11 sm:min-h-0"
+            onClick={() => void handleNativeShare()}
+            aria-label={isEn ? `Share ${link.chosen.title}` : `Chia sẻ ${link.chosen.title}`}
+            data-testid="booking-link-native-share"
+          >
+            <ShareIcon />
+            {isEn ? 'Share' : 'Chia sẻ'}
+          </Button>
+        )}
       </div>
     </div>
   );

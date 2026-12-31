@@ -29,6 +29,8 @@ const SELLER_TAX_CODE = '0101234564';
 const PREFIX = '010010910';
 const BUYER_TAX_CODE = `${PREFIX}${enterpriseCheckDigit(PREFIX)}`;
 const today = () => new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+// A fixed day inside the 8% reduced-rate period (2025-07-01..2026-12-31) and in the past, matching finance-einvoice-drafts.db.test.ts.
+const IN_PERIOD = '2026-11-03';
 
 class MemoryStore implements BlobStore {
   private readonly blobs = new Map<string, Uint8Array>();
@@ -109,7 +111,7 @@ suite('the notice of an error in the non-core content of an issued sales e-invoi
   const form = (o: Org, email: string | null = null) => ({
     draftId: null,
     legalEntityId: null,
-    date: today(),
+    date: IN_PERIOD,
     seriesId: o.seriesId,
     buyer: { kind: 'business', partyId: null, taxCode: BUYER_TAX_CODE, name: 'Công ty Mua Thử', address: '1 Phố Thử, Hà Nội', email },
     lines: [
