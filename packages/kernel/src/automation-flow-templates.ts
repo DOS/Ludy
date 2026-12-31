@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (33 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (34 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1601,6 +1601,43 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Đối soát lệch số dư TK {{trigger.bankMismatch.accountCode}} ({{trigger.bankMismatch.driftBucketLabel}})',
           description:
             '{{steps.summarize_bank_mismatch.summary}}\nMở Ludy Tài chính (Đối soát ngân hàng) để kiểm tra sao kê ngày {{trigger.bankMismatch.statementDate}}, nguyên nhân gợi ý ({{trigger.bankMismatch.likelyCauseLabel}}) và chứng từ gốc trước khi khóa sổ. Hệ thống không tự động tạo bút toán điều chỉnh hay ghi sổ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'hr_overtime_cap_warning_review',
+    titleVi: 'Cảnh báo trần làm thêm giờ (Điều 107) -> Tạo việc & nhắc nội bộ',
+    titleEn: 'Overtime cap warning (Art. 107) -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ tổng hợp số lượng cảnh báo trần làm thêm giờ theo Bộ luật Lao động 2019 Điều 107 (đạt từ 80% hoặc vượt 40h/tháng, 200h-300h/năm, hoặc >12h/ngày kết hợp ca làm). Chỉ dùng số đếm tổng hợp không chứa dữ liệu cá nhân, tự động loại trừ nhân sự đã xóa; tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự từ chối đơn OT và không tự sửa ca làm.',
+    descriptionEn:
+      'Periodically aggregates Vietnam Labor Code 2019 Art. 107 overtime cap alerts (>=80% or over 40h/month, 200h-300h/year, or >12h/day combined with shift). Uses strictly non-PII aggregate counts and excludes erased employees; creates a content-free R1 internal review task and dispatches a link-only notice. Zero AI calls, zero auto-rejection of OT, and zero shift edits.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.overtime.cap_warning',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_overtime_cap_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát cảnh báo trần làm thêm giờ (Điều 107 BLLĐ)',
+          description:
+            'Có cảnh báo nhân sự sắp chạm hoặc vượt giới hạn làm thêm giờ theo Điều 107 BLLĐ 2019 (tháng/năm/12h ngày). Mở Ludy Nhân sự để kiểm tra chi tiết và chủ động điều phối ca làm hoặc phê duyệt thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ hay số liệu cá nhân; không tự từ chối đơn OT và không tự sửa lịch ca.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

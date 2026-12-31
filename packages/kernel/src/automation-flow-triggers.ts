@@ -470,6 +470,21 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'journey.bucket': { kind: 'string' },
     },
   },
+  'hr.overtime.cap_warning': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'overtime.legalEntityId': { kind: 'string' },
+      'overtime.periodMonth': { kind: 'string' },
+      'overtime.annualCapHours': { kind: 'number' },
+      'overtime.nearMonthlyCount': { kind: 'number' },
+      'overtime.overMonthlyCount': { kind: 'number' },
+      'overtime.nearAnnualCount': { kind: 'number' },
+      'overtime.overAnnualCount': { kind: 'number' },
+      'overtime.overDaily12hCount': { kind: 'number' },
+      'overtime.bucket': { kind: 'string' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -1286,6 +1301,36 @@ export function normalizeTriggerEvent(
         recordId: journeyItemId,
         ids: { journeyItemId, legalEntityId },
         scalars: { journeyKind, milestone, ownerRole, dueOn, daysOverdue, bucket },
+      };
+    }
+    case 'hr.overtime.cap_warning': {
+      // Strictly non-PII aggregate counts per (legalEntityId, periodMonth, bucket) only.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawPeriodMonth = readStr(rawPayload, 'periodMonth', 'period_month');
+      const periodMonth =
+        rawPeriodMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriodMonth) ? rawPeriodMonth : null;
+      const annualCapHours = readNum(rawPayload, 'annualCapHours', 'annual_cap_hours');
+      const nearMonthlyCount = readNum(rawPayload, 'nearMonthlyCount', 'near_monthly_count');
+      const overMonthlyCount = readNum(rawPayload, 'overMonthlyCount', 'over_monthly_count');
+      const nearAnnualCount = readNum(rawPayload, 'nearAnnualCount', 'near_annual_count');
+      const overAnnualCount = readNum(rawPayload, 'overAnnualCount', 'over_annual_count');
+      const overDaily12hCount = readNum(rawPayload, 'overDaily12hCount', 'over_daily_12h_count');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'near' || rawBucket === 'over' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          periodMonth,
+          annualCapHours: annualCapHours === 300 ? 300 : annualCapHours === 200 ? 200 : null,
+          nearMonthlyCount,
+          overMonthlyCount,
+          nearAnnualCount,
+          overAnnualCount,
+          overDaily12hCount,
+          bucket,
+        },
       };
     }
     case 'kernel.conversation.inbound_recorded': {

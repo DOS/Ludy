@@ -7,6 +7,7 @@ import {
   HR_JOURNEY_MILESTONES,
   HR_JOURNEY_OWNER_ROLES,
 } from './hr-journey.ts';
+import { zHrOvertimeAnnualCapHours } from './hr-overtime.ts';
 import { zId } from './schemas.ts';
 
 export const FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
@@ -93,6 +94,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
+  'hr.overtime.cap_warning',
   'schedule.cron',
 ] as const;
 export type FlowScheduleTriggerEvent = (typeof FLOW_SCHEDULE_TRIGGER_EVENTS)[number];
@@ -424,6 +426,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
     { kind: 'integer', key: 'minDaysOverdue', min: 1, max: 89, defaultValue: 1 },
     { kind: 'enum', key: 'journeyKind', values: ['onboarding', 'exit'], optional: true },
   ],
+  'hr.overtime.cap_warning': [],
 };
 
 export function daysInCalendarMonth(year: number, month: number): number {
@@ -868,6 +871,30 @@ export const zHrFlowOverdueJourneyCandidate = z.strictObject({
   bucket: z.enum(HR_JOURNEY_OVERDUE_BUCKETS),
 });
 export type HrFlowOverdueJourneyCandidate = z.infer<typeof zHrFlowOverdueJourneyCandidate>;
+
+export const HR_OVERTIME_CAP_BUCKETS = ['near', 'over'] as const;
+export type HrOvertimeCapBucket = (typeof HR_OVERTIME_CAP_BUCKETS)[number];
+
+export const zHrFlowOvertimeCapWarningsInput = z.strictObject({
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  legalEntityId: zId.nullable().optional(),
+});
+export type HrFlowOvertimeCapWarningsInput = z.input<typeof zHrFlowOvertimeCapWarningsInput>;
+
+// Strictly non-PII aggregate projection for Ludy Flows hr.overtime.cap_warning trigger (#14064).
+// Contains per-entity period counts ONLY (zero employee names, UUIDs, CCCDs, salaries, or individual OT rows).
+export const zHrFlowOvertimeCapWarning = z.strictObject({
+  legalEntityId: zId,
+  periodMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+  annualCapHours: zHrOvertimeAnnualCapHours,
+  nearMonthlyCount: z.number().int().min(0),
+  overMonthlyCount: z.number().int().min(0),
+  nearAnnualCount: z.number().int().min(0),
+  overAnnualCount: z.number().int().min(0),
+  overDaily12hCount: z.number().int().min(0),
+  bucket: z.enum(HR_OVERTIME_CAP_BUCKETS),
+});
+export type HrFlowOvertimeCapWarning = z.infer<typeof zHrFlowOvertimeCapWarning>;
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 

@@ -1501,3 +1501,99 @@ describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#1
     expect(steps.some((s) => /^finance\.(voucher|journal|reverse|bank)/i.test(s.actionType))).toBe(false);
   });
 });
+
+describe('Wave 43-5 PDPL-safe hr.overtime.cap_warning trigger and template (#14064)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000701';
+  const EMP_ID = '00000000-0000-4000-8000-000000000702';
+
+  it('marks hr.overtime.cap_warning confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.overtime.cap_warning'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'overtime.annualCapHours',
+      'overtime.bucket',
+      'overtime.legalEntityId',
+      'overtime.nearAnnualCount',
+      'overtime.nearMonthlyCount',
+      'overtime.overAnnualCount',
+      'overtime.overDaily12hCount',
+      'overtime.overMonthlyCount',
+      'overtime.periodMonth',
+    ]);
+  });
+
+  it('normalizes hr.overtime.cap_warning (snake_case) while stripping employeeId, names, CCCD, salary, and OT rows', () => {
+    const res = normalizeTriggerEvent('hr.overtime.cap_warning', {
+      legal_entity_id: ENTITY_ID,
+      period_month: '2026-12',
+      annual_cap_hours: 200,
+      near_monthly_count: 2,
+      over_monthly_count: 1,
+      near_annual_count: 0,
+      over_annual_count: 0,
+      over_daily_12h_count: 1,
+      bucket: 'over',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      reason: 'Confidential shift note',
+      nationalId: 'REDACTED-NAT-ID',
+      baseWage: '45000000',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.overtime.cap_warning',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        periodMonth: '2026-12',
+        annualCapHours: 200,
+        nearMonthlyCount: 2,
+        overMonthlyCount: 1,
+        nearAnnualCount: 0,
+        overAnnualCount: 0,
+        overDaily12hCount: 1,
+        bucket: 'over',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain(EMP_ID);
+    expect(serialized).not.toContain('Nguyen Van Secret');
+    expect(serialized).not.toContain('Confidential shift note');
+    expect(serialized).not.toContain('REDACTED-NAT-ID');
+    expect(serialized).not.toContain('45000000');
+
+    const invalid = normalizeTriggerEvent('hr.overtime.cap_warning', {
+      legalEntityId: ENTITY_ID,
+      periodMonth: '2026-13',
+      annualCapHours: 500,
+      bucket: 'critical',
+    });
+    expect(invalid.scalars.periodMonth).toBeNull();
+    expect(invalid.scalars.annualCapHours).toBeNull();
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers hr_overtime_cap_warning_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('hr_overtime_cap_warning_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.overtime.cap_warning');
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/\bHỏi\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
