@@ -726,9 +726,11 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
 
   it('keeps visibility locked while saving and lets the author revert after a failed save (#13989, #14074)', async () => {
     const onSaveDraft = vi.fn();
+    // New local drafts start at draftVersion 1 with draftId null, matching the app.
+    const unsavedDraft: MailComposerDraft = { ...SAMPLE_DRAFT, draftId: null, draftVersion: 1 };
     const { container, root } = await renderWithRoot(
       <MailComposer
-        initialDraft={SAMPLE_DRAFT}
+        initialDraft={unsavedDraft}
         shareable
         saving={false}
         onSend={() => undefined}
@@ -742,7 +744,7 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
       clickNode(shareBtn());
       root.render(
         <MailComposer
-          initialDraft={SAMPLE_DRAFT}
+          initialDraft={unsavedDraft}
           shareable
           saving
           onSend={() => undefined}
@@ -764,7 +766,7 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
     await act(async () => {
       root.render(
         <MailComposer
-          initialDraft={SAMPLE_DRAFT}
+          initialDraft={unsavedDraft}
           shareable
           saving={false}
           onSend={() => undefined}
@@ -780,14 +782,21 @@ describe('MailComposer shared-mailbox drafts (#13987)', () => {
     });
     expect(onSaveDraft).toHaveBeenCalledTimes(2);
     expect(onSaveDraft).toHaveBeenLastCalledWith(expect.objectContaining({ visibility: 'author_only' }));
-    // Until the server confirms the revert (new draftVersion), keep badge unconfirmed even when
+    // Until the server confirms the revert, keep badge unconfirmed even when
     // local visibility matches the stale confirmedVisibility (#14074).
     expect(badge()).toBe('Chưa lưu quyền xem');
 
+    // First server save keeps draftVersion at 1 while assigning draftId: must confirm and unlock.
     await act(async () => {
       root.render(
         <MailComposer
-          initialDraft={{ ...SAMPLE_DRAFT, draftVersion: 1, visibility: 'author_only', confirmedVisibility: 'author_only' }}
+          initialDraft={{
+            ...unsavedDraft,
+            draftId: 'draft-1',
+            draftVersion: 1,
+            visibility: 'author_only',
+            confirmedVisibility: 'author_only',
+          }}
           shareable
           saving={false}
           onSend={() => undefined}

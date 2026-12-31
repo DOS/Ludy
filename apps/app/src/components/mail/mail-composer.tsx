@@ -414,15 +414,18 @@ export function MailComposer({
   const [visibility, setVisibility] = useState(initialDraft.visibility);
   const [visibilitySaveInFlight, setVisibilitySaveInFlight] = useState(false);
   const [unconfirmedToggle, setUnconfirmedToggle] = useState<{
+    baseDraftId: string | null;
     baseVersion: number;
     baseConfirmed: MailDraftVisibility;
   } | null>(null);
   const visibilityToggleLockedRef = useRef(false);
   const effectiveConfirmedVisibility = initialDraft.confirmedVisibility ?? 'author_only';
   // A toggle whose save failed or whose response was lost stays unconfirmed even if local visibility
-  // matches a stale confirmedVisibility (#14074).
+  // matches a stale confirmedVisibility (#14074). Comparing draftId too catches a new draft's first
+  // server save, which keeps draftVersion at 1.
   const toggleStillUnconfirmed =
     unconfirmedToggle !== null &&
+    (initialDraft.draftId ?? null) === unconfirmedToggle.baseDraftId &&
     initialDraft.draftVersion === unconfirmedToggle.baseVersion &&
     effectiveConfirmedVisibility === unconfirmedToggle.baseConfirmed;
   // Until the server confirms a change (and any save queued behind an earlier visibility change settles),
@@ -947,6 +950,7 @@ export function MailComposer({
                   visibilityToggleLockedRef.current = true;
                   setVisibilitySaveInFlight(true);
                   setUnconfirmedToggle({
+                    baseDraftId: initialDraft.draftId ?? null,
                     baseVersion: initialDraft.draftVersion,
                     baseConfirmed: effectiveConfirmedVisibility,
                   });
