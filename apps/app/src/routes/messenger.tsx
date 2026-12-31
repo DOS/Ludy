@@ -1039,7 +1039,6 @@ export function MessengerPage() {
         }
         if (
           messagesQuery.dataUpdatedAt === staleUnreadRefreshRef.current.beforeUpdatedAt &&
-          !messagesQuery.isRefetchError &&
           messagesQuery.fetchStatus !== 'paused'
         ) {
           return;
@@ -1062,7 +1061,6 @@ export function MessengerPage() {
     messagesQuery.isFetching,
     messagesQuery.isFetchingNextPage,
     messagesQuery.dataUpdatedAt,
-    messagesQuery.isRefetchError,
     messagesQuery.fetchStatus,
     unreadSnapshot.channelId,
     unreadSnapshot.captured,
@@ -1735,14 +1733,34 @@ export function MessengerPage() {
                         {t('channel.retry')}
                       </Button>
                     </div>
-                  ) : groupedMessages.length === 0 ? (
-                    <div className="flex h-full items-center justify-center p-6 text-center">
-                      <p className="max-w-sm text-sm text-muted-foreground">
-                        {t('channel.noMessages')}
-                      </p>
-                    </div>
                   ) : (
-                    <div className="space-y-4">
+                    <>
+                      {messagesQuery.error ? (
+                        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2">
+                          <ErrorText>{errorMessage(messagesQuery.error)}</ErrorText>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              void (messagesQuery.isFetchNextPageError
+                                ? messagesQuery.fetchNextPage()
+                                : messagesQuery.refetch())
+                            }
+                            className="min-h-11 shrink-0 md:min-h-8"
+                          >
+                            {t('channel.retry')}
+                          </Button>
+                        </div>
+                      ) : null}
+                      {groupedMessages.length === 0 ? (
+                        <div className="flex h-full items-center justify-center p-6 text-center">
+                          <p className="max-w-sm text-sm text-muted-foreground">
+                            {t('channel.noMessages')}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
                       {messagesQuery.hasNextPage ? (
                         <div className="flex justify-center">
                           <Button
@@ -1845,7 +1863,9 @@ export function MessengerPage() {
                           })}
                         </div>
                       ))}
-                    </div>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
 

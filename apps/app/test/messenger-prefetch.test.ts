@@ -339,6 +339,59 @@ describe('prefetchMessengerChannel (#14116)', () => {
     expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
   });
 
+  it('re-invalidates when an already-invalidated single-page cache receives a second invalidation mid-prefetch', async () => {
+    stubBrowserEnv({ hasWindow: true, saveData: false });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = messengerMessageListQueryKey('ch-sse-stale');
+    qc.setQueryData(key, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+    await qc.invalidateQueries({ queryKey: key, exact: true });
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+    let resolveFetch!: (value: MessengerMessageListResult) => void;
+    const fetchPromise = new Promise<MessengerMessageListResult>((resolve) => {
+      resolveFetch = resolve;
+    });
+
+    const prefetchDone = prefetchMessengerChannel(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        currentOrg: 'acme',
+        fetchPage: () => fetchPromise,
+      },
+      'ch-sse-stale',
+    );
+
+    await Promise.resolve();
+    await qc.invalidateQueries({ queryKey: key, exact: true });
+    resolveFetch(EMPTY_PAGE);
+    await prefetchDone;
+
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it('restores invalidation if refetching an already-invalidated single-page cache fails', async () => {
+    stubBrowserEnv({ hasWindow: true, saveData: false });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = messengerMessageListQueryKey('ch-sse-fail');
+    qc.setQueryData(key, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+    await qc.invalidateQueries({ queryKey: key, exact: true });
+
+    await prefetchMessengerChannel(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        currentOrg: 'acme',
+        fetchPage: async () => {
+          throw new Error('500 Boom');
+        },
+      },
+      'ch-sse-fail',
+    );
+
+    expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
   it('silently swallows fetchPage and prefetchInfiniteQuery rejections without retrying', async () => {
     stubBrowserEnv({ hasWindow: true, saveData: false });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0 } } });

@@ -128,11 +128,16 @@ export async function prefetchMessengerChannel(
   if ((existing?.pages?.length ?? 0) > 1) return;
 
   const targetHash = hashKey(queryKey);
-  let invalidatedDuringFetch = false;
   const cache =
     typeof deps.queryClient.getQueryCache === 'function'
       ? deps.queryClient.getQueryCache()
       : undefined;
+  const queryBefore =
+    cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
+  const wasInvalidated = Boolean(queryBefore?.state.isInvalidated);
+  let invalidatedDuringFetch = false;
+  let fetchSucceeded = false;
+
   const unsubscribe =
     cache && typeof cache.subscribe === 'function'
       ? cache.subscribe((event) => {
@@ -150,22 +155,38 @@ export async function prefetchMessengerChannel(
     const existingStaleTime =
       typeof deps.staleTime === 'number' && Number.isFinite(deps.staleTime) ? deps.staleTime : 0;
     const staleTime = Math.max(existingStaleTime, ROUTE_PREFETCH_MIN_STALE_TIME_MS);
-    await deps.queryClient.prefetchInfiniteQuery({
+    const prefetchPromise = deps.queryClient.prefetchInfiniteQuery({
       queryKey,
       initialPageParam: undefined as string | undefined,
       queryFn: () => deps.fetchPage(channelId),
       staleTime,
       retry: false,
     });
+    // In query-core, Query.invalidate() is a no-op when state.isInvalidated is already true.
+    // Clear the flag immediately once our fetch starts so any mid-flight SSE hint still dispatches.
+    const activeQuery =
+      cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
+    if (
+      activeQuery &&
+      activeQuery.state.fetchStatus === 'fetching' &&
+      activeQuery.state.isInvalidated &&
+      typeof activeQuery.setState === 'function'
+    ) {
+      activeQuery.setState({ isInvalidated: false });
+    }
+    await prefetchPromise;
+    const queryAfter =
+      cache && typeof cache.get === 'function' ? cache.get(targetHash) : undefined;
+    fetchSucceeded = queryAfter ? queryAfter.state.status === 'success' : true;
   } catch {
     // Opportunistic prefetch must never break navigation or surface unhandled rejections.
   } finally {
     unsubscribe?.();
   }
 
-  // Re-apply an invalidation (e.g. SSE hint) that arrived while the prefetch was in flight,
+  // Re-apply an invalidation that arrived mid-flight (or restore prior invalidation if the fetch failed),
   // because query completion otherwise clears `isInvalidated` on a potentially stale response.
-  if (invalidatedDuringFetch) {
+  if (invalidatedDuringFetch || (wasInvalidated && !fetchSucceeded)) {
     try {
       await deps.queryClient.invalidateQueries({ queryKey, exact: true });
     } catch {
