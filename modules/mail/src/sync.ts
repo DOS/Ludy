@@ -872,7 +872,9 @@ export const mailSyncApply = defineCommand({
     }
 
     // A draft discarded in a shared mailbox can leave its thread behind (mail.draft.discard). Only the system sees every
-    // draft, so it removes the ones that are really empty. They all keep their Drafts placement.
+    // draft, so it removes the ones that are really empty and reconciles any scrubbed thread whose sole remaining author
+    // holds private draft(s) (or that still has non-private messages). Multi-author private-draft threads stay scrubbed
+    // so RLS keeps every author's draft reachable without leaking metadata (#13741, #13744).
     const emptied = await sql<{ id: string }>`
       SELECT t.id
       FROM ludy_mail.folder f
@@ -884,9 +886,28 @@ export const mailSyncApply = defineCommand({
         AND f.mailbox_id = ${mailbox.id}::uuid
         AND f.kind = 'drafts'
         AND t.message_count = 0
-        AND NOT EXISTS (
-          SELECT 1 FROM ludy_mail.message m
-          WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+          )
+          OR EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+              AND (m.status <> 'draft' OR m.draft_visibility = 'shared')
+          )
+          OR (
+            (
+              SELECT pg_catalog.count(DISTINCT m.draft_author_user_id)
+              FROM ludy_mail.message m
+              WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+            ) = 1
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_mail.message m
+              WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+                AND m.draft_author_user_id IS NULL
+            )
+          )
         )
       LIMIT 50
       FOR UPDATE OF t SKIP LOCKED`.execute(ctx.trx);
