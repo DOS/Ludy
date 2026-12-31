@@ -1,33 +1,35 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// The sub-pages of Settings (ST-1, #3589; the notifications page, #3592; moved into the left sidebar in #4499). Each page is a screen with its own address, drawn in the secondary sidebar by the shell (`SETTINGS_ITEMS` in lib/apps.ts), so a card can be linked and a phone
-// does not scroll a 10000 px page. The first page keeps the address `settings`, which every old link names; the others are `settings/<tab>`.
-// A page holds what fits a screen: at 1440 wide the title and the cards of each stay under 1200 px (e2e/tests/settings-tabs.spec.ts measures them), which is why the merged pages (lean nav F9, #4799) fold their cards into
-// collapsible sections: "Bán hàng" holds the sales process, the quotes and the booking cards, "Tài khoản của tôi" the notification preferences and the security cards. The old addresses of the three pages that were merged
-// (`settings/bookings`, `settings/quotes`, `settings/notifications`) redirect to the page that holds their card, with their #fragment and search. A new card is one entry in the page of its tab.
-export const SETTINGS_TABS = ['org', 'members', 'apps', 'sales', 'accounting', 'connections', 'security', 'data'] as const;
+// The sub-pages of Settings (#3589, #4499, #4799; redesigned to Lark/DingTalk layout in #14097). Each page is a screen with its own address, drawn in the secondary sidebar by the shell (`SETTINGS_ITEMS` in lib/apps.ts),
+// split into Personal (`general`, `notifications`, `security`, `about`) and Organization (`org`, `members`, `sales`, `accounting`, `connections`, `data`). The redundant `settings/apps` tab was removed (redirects to `/apps?manage=1`).
+// At 1440 wide the title and the cards of each stay under 1200 px (e2e/tests/settings-tabs.spec.ts measures them). A new card is one entry in the page of its tab.
+export const SETTINGS_TABS = ['general', 'notifications', 'security', 'about', 'org', 'members', 'sales', 'accounting', 'connections', 'data'] as const;
 export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 // The screen of a tab, under /<slug>/.
 export const SETTINGS_TAB_PATH = {
+  general: 'settings/general',
+  notifications: 'settings/notifications',
+  security: 'settings/security',
+  about: 'settings/about',
   org: 'settings',
   members: 'settings/members',
-  apps: 'settings/apps',
   sales: 'settings/sales',
   accounting: 'settings/accounting',
   connections: 'settings/connections',
-  security: 'settings/security',
   data: 'settings/data',
 } as const satisfies Record<SettingsTab, string>;
 
 // The router's `to` of each tab, for a link.
 export const SETTINGS_TAB_TO = {
+  general: '/$slug/settings/general',
+  notifications: '/$slug/settings/notifications',
+  security: '/$slug/settings/security',
+  about: '/$slug/settings/about',
   org: '/$slug/settings',
   members: '/$slug/settings/members',
-  apps: '/$slug/settings/apps',
   sales: '/$slug/settings/sales',
   accounting: '/$slug/settings/accounting',
   connections: '/$slug/settings/connections',
-  security: '/$slug/settings/security',
   data: '/$slug/settings/data',
 } as const satisfies Record<SettingsTab, string>;
 
@@ -65,6 +67,7 @@ export const SETTINGS_CARD = {
   externalMcpConnectors: 'external-mcp-connectors',
   accountingPartner: 'accounting-partner',
   mailHostedDomains: 'mail-hosted-domains',
+  conversationRetention: 'conversation-retention',
 } as const;
 
 export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
@@ -83,7 +86,7 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.meetingPlatforms]: 'security',
   [SETTINGS_CARD.twoFactor]: 'security',
   [SETTINGS_CARD.sessions]: 'security',
-  [SETTINGS_CARD.profileAvatar]: 'security',
+  [SETTINGS_CARD.profileAvatar]: 'general',
   [SETTINGS_CARD.bookingSettings]: 'sales',
   [SETTINGS_CARD.bookingEventTypes]: 'sales',
   [SETTINGS_CARD.quoteSettings]: 'sales',
@@ -92,17 +95,18 @@ export const CARD_TAB: Readonly<Record<string, SettingsTab>> = {
   [SETTINGS_CARD.crmLoyalty]: 'sales',
   [SETTINGS_CARD.crmReferrals]: 'sales',
   [SETTINGS_CARD.repMailbox]: 'sales',
-  [SETTINGS_CARD.notifications]: 'security',
-  [SETTINGS_CARD.todayMail]: 'security',
+  [SETTINGS_CARD.notifications]: 'notifications',
+  [SETTINGS_CARD.todayMail]: 'notifications',
   [SETTINGS_CARD.signSettings]: 'connections',
   [SETTINGS_CARD.orgApiKeys]: 'connections',
   [SETTINGS_CARD.emailWebhooks]: 'connections',
   [SETTINGS_CARD.externalMcpConnectors]: 'connections',
   [SETTINGS_CARD.accountingPartner]: 'accounting',
   [SETTINGS_CARD.mailHostedDomains]: 'connections',
+  [SETTINGS_CARD.conversationRetention]: 'data',
 };
 
-// Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations) or with
+// Where an old link to the single Settings page belongs now: the address `settings` with a card's #fragment (the booking cards, the quotes, the sales process, the members card, the integrations, notifications, profile avatar) or with
 // `?invite=` (onboarding invites the new client's contact) lands on the tab that holds that card. Null: the link names nothing a tab moved, so the first tab is right.
 export function legacySettingsTab(hash: string, search: { invite?: string | undefined }): SettingsTab | null {
   if (search.invite !== undefined) return 'members';
@@ -114,5 +118,4 @@ export function legacySettingsTab(hash: string, search: { invite?: string | unde
 export const MOVED_SETTINGS_PAGES = {
   'settings/bookings': { tab: 'sales', card: SETTINGS_CARD.bookingSettings },
   'settings/quotes': { tab: 'sales', card: SETTINGS_CARD.quoteSettings },
-  'settings/notifications': { tab: 'security', card: SETTINGS_CARD.notifications },
 } as const satisfies Record<string, { tab: SettingsTab; card: string }>;

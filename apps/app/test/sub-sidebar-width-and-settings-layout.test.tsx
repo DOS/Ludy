@@ -96,8 +96,10 @@ describe('Unified desktop sub-sidebar width and Settings non-clipping (#11740, #
         </IntlProvider>
       </QueryClientProvider>,
     );
-    expect(settingsHtml).toContain('Thành viên và quyền');
-    expect(settingsHtml).toContain('Dữ liệu và xóa tổ chức');
+    expect(settingsHtml).toContain('Thành viên &amp; quyền');
+    expect(settingsHtml).toContain('Dữ liệu &amp; quyền riêng tư');
+    expect(settingsHtml).toContain('Chung &amp; Giao diện');
+    expect(settingsHtml).toContain('Phím tắt &amp; Giới thiệu');
 
     loc.pathname = '/acme/tasks';
     const workHtml = renderToStaticMarkup(

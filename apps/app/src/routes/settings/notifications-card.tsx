@@ -6,6 +6,7 @@ import { useTranslations } from 'use-intl';
 import { MORNING_KIND, SUMMARY_READY_KIND, WEEKLY_KIND } from '@ludy/kernel-contract';
 import { Card } from '@ludy/ui/components/card';
 import { Checkbox } from '@ludy/ui/components/checkbox';
+import { InfoTip } from '../../components/info-tip.tsx';
 import { ErrorText } from '../../components/ui.tsx';
 import { Anchor } from './frame.tsx';
 import { SETTINGS_CARD } from './tabs.ts';
@@ -38,10 +39,12 @@ export function NotificationPreferences() {
   return (
     <>
       <Anchor id={SETTINGS_CARD.notifications}>
-        <Card className="block space-y-3 p-4" data-testid="notification-preferences">
-          <div>
-            <h2 className="text-sm font-medium text-foreground">{t('prefsTitle')}</h2>
-            <p className="text-xs text-subtle-foreground">{t('settingsHint')}</p>
+        <Card className="block space-y-4 p-5" data-testid="notification-preferences">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-sm font-semibold text-foreground">{t('prefsTitle')}</h2>
+            <InfoTip label={t('prefsTitle')}>
+              <p>{t('settingsHint')}</p>
+            </InfoTip>
           </div>
           <fieldset className="space-y-2" disabled={!list.data}>
             <legend className="mb-2 text-sm text-muted-foreground">{t('settings')}</legend>

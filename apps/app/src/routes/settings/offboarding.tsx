@@ -5,6 +5,7 @@ import { useLocale, useTranslations } from 'use-intl';
 import { Button } from '@ludy/ui/components/button';
 import { Card } from '@ludy/ui/components/card';
 import { Input } from '@ludy/ui/components/input';
+import { InfoTip } from '../../components/info-tip.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { CardSkeleton, ErrorText } from '../../components/ui.tsx';
 import { apiFetch, errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
@@ -63,9 +64,13 @@ export function Offboarding({ name, slug }: { name: string; slug: string }) {
   const exported = data.export;
 
   return (
-    <Card className="block p-4">
-      <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
-      <p className="mt-3 text-sm text-muted-foreground">{t('intro')}</p>
+    <Card className="block p-5">
+      <div className="flex items-center gap-1.5">
+        <h2 className="text-sm font-semibold text-foreground">{t('title')}</h2>
+        <InfoTip label={t('title')}>
+          <p>{t('intro')}</p>
+        </InfoTip>
+      </div>
       {data.status === 'offboarding' && (
         <p className="mt-3 text-sm text-warning" role="status">
           {t('offboarding')}

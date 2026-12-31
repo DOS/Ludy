@@ -115,22 +115,26 @@ export function hasAlwaysOnItem(appId: AppId): boolean {
 }
 
 type SettingsPath =
+  | 'settings/general'
+  | 'settings/notifications'
+  | 'settings/security'
+  | 'settings/about'
   | 'settings'
   | 'settings/members'
-  | 'settings/apps'
   | 'settings/sales'
   | 'settings/accounting'
   | 'settings/connections'
-  | 'settings/security'
   | 'settings/data';
 export type SettingsLabel =
+  | 'settingsGeneral'
+  | 'settingsNotifications'
+  | 'settingsSecurity'
+  | 'settingsAbout'
   | 'org'
   | 'settingsMembers'
-  | 'settingsApps'
   | 'settingsSales'
   | 'settingsAccounting'
   | 'settingsConnections'
-  | 'settingsSecurity'
   | 'settingsData';
 export type SettingsGroupId = 'personal' | 'organization';
 export interface SettingsNavItem {
@@ -142,13 +146,15 @@ export interface SettingsNavItem {
 }
 
 const SETTINGS_SUB_PAGES: ReadonlyArray<{ path: SettingsPath; label: SettingsLabel; group: SettingsGroupId }> = [
+  { path: 'settings/general', label: 'settingsGeneral', group: 'personal' },
+  { path: 'settings/notifications', label: 'settingsNotifications', group: 'personal' },
+  { path: 'settings/security', label: 'settingsSecurity', group: 'personal' },
+  { path: 'settings/about', label: 'settingsAbout', group: 'personal' },
   { path: 'settings', label: 'org', group: 'organization' },
   { path: 'settings/members', label: 'settingsMembers', group: 'organization' },
-  { path: 'settings/apps', label: 'settingsApps', group: 'organization' },
   { path: 'settings/sales', label: 'settingsSales', group: 'organization' },
   { path: 'settings/accounting', label: 'settingsAccounting', group: 'organization' },
   { path: 'settings/connections', label: 'settingsConnections', group: 'organization' },
-  { path: 'settings/security', label: 'settingsSecurity', group: 'personal' },
   { path: 'settings/data', label: 'settingsData', group: 'organization' },
 ];
 
@@ -345,8 +351,11 @@ export const NAV_KEYWORDS: Partial<Record<NavMessage, string>> = {
   voucherRecovery: 'phuc hoi chung tu da huy but toan dao recovery voided reversed',
   financeCosting: 'gia thanh bien lai gop loi nhuan mat hang sku khach hang kenh ban costing profitability margin',
   staffAdvances: 'tam ung hoan ung quyet toan chi phi 141 advances expense claims reimbursement',
-  // Settings (lean nav F9, #4799): the account page took in the notification preferences and was named "Bảo mật tài khoản".
-  settingsSecurity: 'bao mat tai khoan thong bao tai khoan cua toi account security notifications',
+  // Settings sub-pages (Lark/DingTalk layout, #14097): Personal (General, Notifications, Security, About) and Organization.
+  settingsGeneral: 'chung giao dien ngon ngu anh dai dien theme dark light language appearance profile avatar',
+  settingsNotifications: 'thong bao email sang tuan push notifications daily brief',
+  settingsSecurity: 'bao mat thiet bi 2fa phien dang nhap security devices sessions',
+  settingsAbout: 'phim tat gioi thieu phien ban dieu khoan shortcuts about version',
   // Việc (lean nav F4, #4794): the two tab names, Cả nhóm and Của tôi, find their screens as well as the old names.
   tasks: 'ca nhom team tasks',
   calendar: 'lich calendar lich hop lich hen agenda schedule thoi khoa bieu',

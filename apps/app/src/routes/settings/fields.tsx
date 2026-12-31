@@ -18,6 +18,7 @@ import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { ORG_COUNTRIES, countryLabel, orgLocaleCopy } from '../../lib/org-locale.ts';
 import { TaxCodeFieldRow, TaxLookupButton, TaxLookupCard, usePartyTaxLookup } from '../../components/tax-lookup-card.tsx';
+import { InfoTip } from '../../components/info-tip.tsx';
 import { StepUpPrompt } from '../../components/two-factor.tsx';
 import { ErrorText, FieldError, fieldControl, LoadError, Spinner, useFieldErrors } from '../../components/ui.tsx';
 import { errorMessage, isStepUpRequired, orpc, queryClient } from '../../lib/api.ts';
@@ -137,7 +138,12 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
   };
   return (
     <div>
-      <dt className="text-subtle-foreground">{t('taxCode')}</dt>
+      <dt className="flex items-center gap-1.5 text-subtle-foreground">
+        <span>{t('taxCode')}</span>
+        <InfoTip label={t('taxCode')}>
+          <p>{t('taxCodeHint')}</p>
+        </InfoTip>
+      </dt>
       {editing ? (
         <form onSubmit={submit} aria-label={t('taxCode')} className="mt-1 flex flex-wrap items-center gap-2">
           <TaxCodeFieldRow lookup={lookup}>
@@ -186,7 +192,6 @@ export function TaxCodeField({ taxCode, canManage, name, address }: { taxCode: s
           {canManage && lookup.canLookup && <TaxLookupButton isPending={lookup.isPending} onClick={lookup.lookUpNow} />}
         </dd>
       )}
-      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('taxCodeHint')}</dd>
       {canManage && (
         <dd>
         <TaxLookupCard
@@ -227,8 +232,11 @@ export function VatFilingPeriodField({ period, canManage }: { period: 'month' | 
   const label = (value: 'month' | 'quarter' | null) => (value === 'month' ? t('vatFilingMonth') : value === 'quarter' ? t('vatFilingQuarter') : t('vatFilingUnset'));
   return (
     <div>
-      <dt className="text-subtle-foreground">
+      <dt className="flex items-center gap-1.5 text-subtle-foreground">
         <label htmlFor={editing ? id : undefined}>{t('vatFilingPeriod')}</label>
+        <InfoTip label={t('vatFilingPeriod')}>
+          <p>{t('vatFilingHint')}</p>
+        </InfoTip>
       </dt>
       {editing ? (
         <dd className="mt-1 flex flex-wrap items-center gap-2">
@@ -266,7 +274,6 @@ export function VatFilingPeriodField({ period, canManage }: { period: 'month' | 
           )}
         </dd>
       )}
-      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('vatFilingHint')}</dd>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );
@@ -324,7 +331,12 @@ export function TaxCalendarField({ canManage }: { canManage: boolean }) {
   const periodLabel = (value: 'month' | 'quarter' | null) => (value === 'month' ? t('vatFilingMonth') : value === 'quarter' ? t('vatFilingQuarter') : t('vatFilingUnset'));
   return (
     <div>
-      <dt className="text-subtle-foreground">{t('taxCalendar')}</dt>
+      <dt className="flex items-center gap-1.5 text-subtle-foreground">
+        <span>{t('taxCalendar')}</span>
+        <InfoTip label={t('taxCalendar')}>
+          <p>{t('taxCalendarHint')}</p>
+        </InfoTip>
+      </dt>
       {editing ? (
         <dd className="mt-1 space-y-2">
           <ul className="space-y-1">
@@ -407,7 +419,6 @@ export function TaxCalendarField({ canManage }: { canManage: boolean }) {
           )}
         </dd>
       )}
-      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('taxCalendarHint')}</dd>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );
@@ -474,7 +485,13 @@ export function ProposalRemindersField({ canManage }: { canManage: boolean }) {
   ] as const satisfies readonly { id: string; field: PolicyField; text: string; options: readonly number[] }[];
   return (
     <div>
-      <dt className="text-subtle-foreground">{t('proposalReminders')}</dt>
+      <dt className="flex items-center gap-1.5 text-subtle-foreground">
+        <span>{t('proposalReminders')}</span>
+        <InfoTip label={t('proposalReminders')}>
+          <p>{t('proposalRemindersHint')}</p>
+          <p className="mt-1">{t('proposalExpiryHint')}</p>
+        </InfoTip>
+      </dt>
       {editing ? (
         <dd className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
           {fields.map((f) => (
@@ -507,8 +524,6 @@ export function ProposalRemindersField({ canManage }: { canManage: boolean }) {
           )}
         </dd>
       )}
-      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('proposalRemindersHint')}</dd>
-      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('proposalExpiryHint')}</dd>
       {expiryTurnedOff && (
         <dd className="mt-1 text-xs text-warning" role="status">
           {t('expiryTurnedOff')}
@@ -597,7 +612,12 @@ export function ContactEmailField({ email, canManage }: { email: string | null; 
   };
   return (
     <div>
-      <dt className="text-subtle-foreground">{t('contactEmail')}</dt>
+      <dt className="flex items-center gap-1.5 text-subtle-foreground">
+        <span>{t('contactEmail')}</span>
+        <InfoTip label={t('contactEmail')}>
+          <p>{t('contactEmailHint')}</p>
+        </InfoTip>
+      </dt>
       {editing ? (
         <form onSubmit={submit} aria-label={t('contactEmail')} className="mt-1 flex flex-wrap items-center gap-2">
           <Input type="email" value={value} onChange={(e) => setValue(e.target.value)} maxLength={320} aria-label={t('contactEmail')} className="min-w-0 basis-full sm:min-w-64 sm:flex-1" />
@@ -627,7 +647,6 @@ export function ContactEmailField({ email, canManage }: { email: string | null; 
           )}
         </dd>
       )}
-      <dd className="mt-1 break-words text-xs text-subtle-foreground">{t('contactEmailHint')}</dd>
       {save.error && <ErrorText>{errorMessage(save.error)}</ErrorText>}
     </div>
   );

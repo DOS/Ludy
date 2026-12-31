@@ -102,7 +102,7 @@ export type QuickStartTarget =
   | '/$slug/social/channels'
   | '/$slug/contacts'
   | '/$slug/sign/envelopes'
-  | '/$slug/settings/apps'
+  | '/$slug/apps'
   | '/$slug/settings/members'
   | '/$slug/notes'
   | '/$slug/deals'
@@ -156,7 +156,7 @@ export function quickStartSteps({
   else add({ id: 'createTask', to: '/$slug/tasks', icon: 'tasks' });
 
   // Step 2: Organization & app/team setup for owners and admins.
-  if (canManage) add({ id: 'configureApps', to: '/$slug/settings/apps', icon: 'settingsApps' });
+  if (canManage) add({ id: 'configureApps', to: '/$slug/apps', icon: 'settingsApps' });
 
   // Step 3 (and fallback fills): First collaboration or secondary enabled app workflow.
   if (has('notes')) add({ id: 'createNote', to: '/$slug/notes', icon: 'notes' });

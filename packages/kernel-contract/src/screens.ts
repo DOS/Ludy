@@ -37,6 +37,7 @@ const KERNEL_SCREENS = {
     // connections tab (the bank feed, the e-invoice provider, the bank account numbers, and eSign setup #4797) where finance or sign runs. Since lean nav F9 (#4799) "Bán hàng" (`settings/sales`) also holds the quotes and the
     // booking cards, and "Tài khoản của tôi" (`settings/security`) the notification preferences: the addresses `settings/bookings`, `settings/quotes` and `settings/notifications` redirect to them (apps/app/src/router.tsx)
     // and are still found with Ctrl K by their old names (the quotes, as before, where crm runs: the quote card is crm's).
+    { path: 'settings/general', find: 'settingsGeneral' },
     { path: 'settings/members', find: 'settingsMembers' },
     { path: 'settings/apps', find: 'settingsApps' },
     { path: 'settings/bookings', find: 'settingsBookings' },
@@ -47,6 +48,7 @@ const KERNEL_SCREENS = {
     { path: 'settings/integrations', find: 'settingsIntegrations' },
     { path: 'settings/notifications', find: 'settingsNotifications' },
     { path: 'settings/security', find: 'settingsSecurity' },
+    { path: 'settings/about', find: 'settingsAbout' },
     { path: 'settings/data', find: 'settingsData' },
     // The audit log (#672): owners and admins only, which the page checks and the server enforces.
     { path: 'audit' },

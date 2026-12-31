@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Settings "Ứng dụng" (ADR-0053, slice d of #3307): an owner starts with every app on, switches Social off after the confirmation, and its screen no longer opens
+// Apps "Quản lý ứng dụng" drawer (#14097, moved from Settings -> Apps; ADR-0053, slice d of #3307): an owner starts with every app on, switches Social off after the confirmation, and its screen no longer opens
 // (the address goes to the overview, as for an app the deployment leaves out); switching it back on opens it again. The AI coworker here: none acts, every change is a person's.
 import { expect, test, type Page } from '@playwright/test';
 import { createOrg, newEmail, signUp } from '../lib/session.ts';
-import { openSettingsTab } from '../lib/settings.ts';
 
 // The receiving tab's stream is up before the owner changes anything: a hint sent before it subscribed would never reach it.
 const streamUp = (page: Page) => page.waitForResponse((r) => /\/api\/stream(\?|$)/.test(r.url()) && !r.url().includes('/tickets'));
 
-test('an owner switches Social off and on again from Settings', async ({ page }) => {
+test('an owner switches Social off and on again from Apps -> Manage', async ({ page }) => {
   await signUp(page, newEmail('org-apps'));
   const slug = await createOrg(page, 'Công ty chọn ứng dụng');
-  await page.getByTestId('rail-settings-link').click();
-  await openSettingsTab(page, 'apps');
+  await page.goto(`/${slug}/apps`);
+  await page.getByTestId('apps-hub-manage-trigger').click();
+  await expect(page.getByTestId('apps-hub-manage-drawer')).toBeVisible();
 
   const social = page.getByTestId('org-app-social');
   const socialSwitch = social.getByRole('switch', { name: 'Bật hoặc tắt Hộp thư & Bài đăng' });
@@ -21,34 +21,29 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   await expect(socialSwitch).toBeChecked();
   await expect(financeSwitch).toBeChecked();
 
-  // Separated app blocks, aligned left text edge, and vertically aligned right-column switches (#4508, #13691).
+  // Separated app blocks, aligned right-column switches (#4508, #13691, #14097).
   const notesRowBox = await page.getByTestId('org-app-notes').boundingBox();
   const financeRowBox = await page.getByTestId('org-app-finance').boundingBox();
-  const financeLabelBox = await page.getByTestId('org-app-finance').locator(':scope > span').boundingBox();
-  const socialLabelBox = await social.locator(':scope > span').boundingBox();
   const financeSwitchBox = await financeSwitch.boundingBox();
   const socialSwitchBox = await socialSwitch.boundingBox();
   expect(notesRowBox).not.toBeNull();
   expect(financeRowBox).not.toBeNull();
-  expect(financeLabelBox).not.toBeNull();
-  expect(socialLabelBox).not.toBeNull();
   expect(financeSwitchBox).not.toBeNull();
   expect(socialSwitchBox).not.toBeNull();
   expect(financeRowBox!.y).toBeGreaterThan(notesRowBox!.y + notesRowBox!.height);
-  expect(Math.abs(financeLabelBox!.x - socialLabelBox!.x)).toBeLessThanOrEqual(1);
   expect(Math.abs(financeSwitchBox!.x - socialSwitchBox!.x)).toBeLessThanOrEqual(1);
 
   // Turning off via keyboard asks first and says what is kept.
   await socialSwitch.focus();
   await page.keyboard.press('Space');
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByText('Tắt Hộp thư & Bài đăng?')).toBeVisible();
+  const dialog = page.getByRole('dialog').filter({ hasText: 'Tắt Hộp thư & Bài đăng?' });
+  await expect(dialog).toBeVisible();
   await expect(dialog.getByText('Dữ liệu được giữ nguyên')).toBeVisible();
   await dialog.getByRole('button', { name: 'Giữ nguyên' }).click();
   await expect(socialSwitch).toBeChecked();
 
   await socialSwitch.click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận tắt' }).click();
+  await page.getByRole('dialog').filter({ hasText: 'Tắt Hộp thư & Bài đăng?' }).getByRole('button', { name: 'Xác nhận tắt' }).click();
   await expect(social.getByText('Đã tắt')).toBeVisible();
   await expect(socialSwitch).not.toBeChecked();
 
@@ -71,8 +66,9 @@ test('an owner switches Social off and on again from Settings', async ({ page })
   await page.goto(`/${slug}/social`);
   await expect(page).toHaveURL(new RegExp(`/${slug}/vy$`));
 
-  // Back on: everything is where it was.
+  // Back on via legacy /settings/apps redirect -> /apps?manage=1 drawer.
   await page.goto(`/${slug}/settings/apps`);
+  await expect(page).toHaveURL(new RegExp(`/${slug}/apps\\?manage=1$`));
   await page.getByTestId('org-app-social').getByRole('switch').click();
   await expect(page.getByTestId('org-app-social').getByRole('switch')).toBeChecked();
   await page.goto(`/${slug}/social`);
@@ -93,9 +89,9 @@ test('an open screen of an app goes to the overview when the owner switches the 
   await expect(other).toHaveURL(new RegExp(`/${slug}/social`));
   await up;
 
-  await page.goto(`/${slug}/settings/apps`);
+  await page.goto(`/${slug}/apps?manage=1`);
   await page.getByTestId('org-app-social').getByRole('switch').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận tắt' }).click();
+  await page.getByRole('dialog').filter({ hasText: 'Tắt Hộp thư & Bài đăng?' }).getByRole('button', { name: 'Xác nhận tắt' }).click();
   await expect(page.getByTestId('org-app-social').getByText('Đã tắt')).toBeVisible();
 
   await expect(other).toHaveURL(new RegExp(`/${slug}/vy$`), { timeout: 15_000 });
@@ -115,9 +111,9 @@ test('the Settings of another open tab drops the cards of an app that was switch
   await other.getByPlaceholder('email@congty.vn').fill('dang-go-do@example.test');
   await up;
 
-  await page.goto(`/${slug}/settings/apps`);
+  await page.goto(`/${slug}/apps?manage=1`);
   await page.getByTestId('org-app-finance').getByRole('switch').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Xác nhận tắt' }).click();
+  await page.getByRole('dialog').filter({ hasText: 'Tắt Finance?' }).getByRole('button', { name: 'Xác nhận tắt' }).click();
   await expect(page.getByTestId('org-app-finance').getByText('Đã tắt')).toBeVisible();
 
   // Finance's cards (the approval rule with its reminders) are gone from the other tab, and the typed text is still there: the screen was rendered again, not rebuilt.

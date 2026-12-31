@@ -290,8 +290,9 @@ function NativeIntegrationCard({
           </Button>
           {item.status === 'module_off' ? (
             <Link
-              to="/$slug/settings/apps"
+              to="/$slug/apps"
               params={{ slug: orgSlug }}
+              search={{ manage: '1' }}
               className={`${buttonVariants({ variant: 'outline', size: 'sm' })} min-h-11`}
             >
               {actionLabel}
@@ -599,8 +600,9 @@ export function SettingsIntegrationsHubPage() {
           activeDrawerItem ? (
             activeDrawerItem.status === 'module_off' ? (
               <Link
-                to="/$slug/settings/apps"
+                to="/$slug/apps"
                 params={{ slug: org.data.slug }}
+                search={{ manage: '1' }}
                 onClick={() => setActiveDrawerItem(null)}
                 className={`${buttonVariants({ variant: 'default', size: 'sm' })} min-h-11`}
               >

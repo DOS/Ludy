@@ -50,8 +50,10 @@ import {
 import { meetingsInstalled } from '../components/linked-meetings.tsx';
 import { PlatformRecordings } from '../components/meeting-recordings.tsx';
 import { ConsentPolicyCard, useConsentPolicy } from '../components/consent-policy.tsx';
+import { GlossaryCard } from '../components/glossary-card.tsx';
 import { MinutesEsignCard } from '../components/minutes-esign.tsx';
 import { MinutesLinkSwitchCard } from '../components/minutes-link.tsx';
+import { MinutesTemplatesCard } from '../components/minutes-templates.tsx';
 import { HrMinutesAttachSwitchCard } from '../components/hr-minutes-attach-switch.tsx';
 import { MeetingHookCard } from '../components/meeting-hook.tsx';
 import { MinutesChannelsCard } from '../components/meeting-chat.tsx';
@@ -1034,7 +1036,24 @@ export function MeetingsPage() {
   const revealedAskRef = useRef(false);
   const askPanelRef = useRef<HTMLDivElement | null>(null);
   const tabsListRef = useRef<HTMLDivElement | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => {
+    try {
+      return new URLSearchParams(initialLocation.search).get('settings') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const routerSearchStr = router?.state.location.searchStr;
+  useEffect(() => {
+    if (!routerSearchStr) return;
+    try {
+      if (new URLSearchParams(routerSearchStr).get('settings') === '1') {
+        setSettingsOpen(true);
+      }
+    } catch {
+      // Ignore malformed search strings.
+    }
+  }, [routerSearchStr]);
   const [hubDialogMode, setHubDialogMode] = useState<HubDialogMode>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
@@ -2432,6 +2451,12 @@ export function MeetingsPage() {
                 <SummaryMailSetting />
                 <RetentionSettingsCard />
                 <ConsentPolicyCard />
+                {(orgQuery.data?.role === 'owner' || orgQuery.data?.role === 'admin') && (
+                  <>
+                    <MinutesTemplatesCard key={`minutes-templates:${slug}`} />
+                    <GlossaryCard key={`glossary:${slug}`} />
+                  </>
+                )}
                 <MinutesEsignCard />
                 <MinutesLinkSwitchCard slug={slug} />
                 <HrMinutesAttachSwitchCard />

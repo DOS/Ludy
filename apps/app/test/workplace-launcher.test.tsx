@@ -312,10 +312,10 @@ describe('WorkplaceLauncher (#13302)', () => {
     });
     expect(body.querySelector('[data-testid="workplace-app-card-finance"]')).not.toBeNull();
 
-    // Admin footer link points to /$slug/settings/apps and closes popover on click.
+    // Admin footer link points to /$slug/apps?manage=1 and closes popover on click.
     const manageLink = body.querySelector('[data-testid="workplace-manage-apps-link"]')!;
     expect(manageLink).not.toBeNull();
-    expect(manageLink.getAttribute('href')).toBe('/acme/settings/apps');
+    expect(manageLink.getAttribute('href')).toBe('/acme/apps?manage=1');
     await act(async () => {
       manageLink.dispatchEvent({ type: 'click', bubbles: true, cancelable: true, button: 0 });
     });
