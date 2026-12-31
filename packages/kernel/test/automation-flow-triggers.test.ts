@@ -9,6 +9,9 @@ import { FLOW_STARTER_TEMPLATE_BY_KEY } from '../src/automation-flow-templates.t
 import {
   FLOW_TRIGGER_SPECS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
+  SIGN_ATTENTION_REASONS,
+  SIGN_STUCK_VIEWED_HOURS,
+  SIGN_STUCK_VIEWED_MS,
   TAX_DEADLINE_BUCKET_KEYS,
   evaluateMonthEndWindow,
   formatMonthEndWindowLabel,
@@ -607,6 +610,22 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
     expect(tpl!.requiredModules).toEqual(['sign']);
     expect(tpl!.hasAiStep).toBe(false);
     expect(tpl!.triggerConfig).toEqual({ lookbackDays: 14 });
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [
+        {
+          kind: 'rule',
+          field: 'envelope.reason',
+          op: 'in',
+          value: ['declined', 'change_request_open'],
+        },
+      ],
+    });
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'].fields;
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'declined']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'change_request_open']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'stuck_viewed']]), allowlist)).toBe(false);
     expect(tpl!.titleVi).not.toMatch(/[\u2013\u2014]/);
     expect(tpl!.titleEn).not.toMatch(/[\u2013\u2014]/);
     expect(tpl!.descriptionVi).not.toMatch(/[\u2013\u2014]/);
@@ -623,6 +642,76 @@ describe('Wave 38-4 sign.installment.due trigger & starter template (#13797)', (
     const taskDesc = String(steps[0]?.config.description ?? '');
     expect(taskDesc).not.toMatch(/comment|clause|author|title/i);
     expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+
+  it('supports stuck_viewed (>=48h) in sign.envelope.attention_needed and registers sign_stuck_viewed_nudge (#14061)', () => {
+    expect(SIGN_STUCK_VIEWED_HOURS).toBe(48);
+    expect(SIGN_STUCK_VIEWED_MS).toBe(48 * 3_600_000);
+    expect(SIGN_ATTENTION_REASONS).toEqual(['declined', 'change_request_open', 'stuck_viewed']);
+
+    const envId = '00000000-0000-4000-8000-000000014061';
+    const ref = normalizeTriggerEvent('sign.envelope.attention_needed', {
+      envelopeId: envId,
+      reason: 'stuck_viewed',
+      openChangeRequestCount: 0,
+      daysSinceEvent: 2.8,
+      bucket: '20261228',
+      sourceKind: 'crm_quote',
+      comment: 'TOXIC-COUNTERPARTY-COMMENT',
+      clauseExcerpt: 'TOXIC-CLAUSE-EXCERPT',
+      authorLabel: 'Evil Corp',
+      title: 'Confidential Title',
+      email: 'bad@example.com',
+    });
+    expect(ref.recordId).toBe(envId);
+    expect(ref.ids).toEqual({ envelopeId: envId });
+    expect(ref.scalars).toEqual({
+      reason: 'stuck_viewed',
+      openChangeRequestCount: 0,
+      daysSinceEvent: 2,
+      bucket: '20261228',
+    });
+
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('sign_stuck_viewed_nudge');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('sign.envelope.attention_needed');
+    expect(tpl!.category).toBe('sales_contracts');
+    expect(tpl!.requiredModules).toEqual(['sign']);
+    expect(tpl!.hasAiStep).toBe(true);
+    expect(tpl!.triggerConfig).toEqual({});
+
+    const allowlist = FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'].fields;
+    expect(validateConditionFields(tpl!.conditions, allowlist)).toBeNull();
+    expect(tpl!.conditions).toEqual({
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'envelope.reason', op: 'eq', value: 'stuck_viewed' }],
+    });
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'stuck_viewed']]), allowlist)).toBe(true);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'declined']]), allowlist)).toBe(false);
+    expect(evaluateFlowConditions(tpl!.conditions, new Map([['envelope.reason', 'change_request_open']]), allowlist)).toBe(false);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/(?:^|[^\p{L}])Hỏi\s+\p{L}+/iu);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.draft',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.purpose).toBe('internal_note');
+    expect(steps[0]?.config.coworkerKey).toBe('gm');
+    expect(String(steps[0]?.config.fallbackSubject ?? '').length).toBeGreaterThan(0);
+    expect(String(steps[0]?.config.fallbackBody ?? '')).toContain('KHÔNG tự động gửi');
+    const taskDesc = String(steps[1]?.config.description ?? '');
+    expect(taskDesc).not.toMatch(/comment|clause|author|title/i);
+    expect(taskDesc).toContain('KHÔNG tự động gửi');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
   });
 });
 

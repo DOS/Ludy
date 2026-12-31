@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (31 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (32 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -787,7 +787,17 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     triggerType: 'schedule',
     triggerEvent: 'sign.envelope.attention_needed',
     triggerConfig: { lookbackDays: 14 },
-    conditions: EMPTY_CONDITIONS,
+    conditions: {
+      combinator: 'and',
+      rules: [
+        {
+          kind: 'rule',
+          field: 'envelope.reason',
+          op: 'in',
+          value: ['declined', 'change_request_open'],
+        },
+      ],
+    },
     requiredModules: ['sign'],
     hasAiStep: false,
     buildSteps: (d) => [
@@ -799,6 +809,64 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Xử lý hồ sơ eSign cần chú ý ({{trigger.envelope.reason}})',
           description:
             'Hồ sơ eSign {{trigger.envelope.id}} (nguồn: {{trigger.envelope.sourceKind}}, lý do: {{trigger.envelope.reason}}, yêu cầu chỉnh sửa đang mở: {{trigger.envelope.openChangeRequestCount}}, mốc: {{trigger.envelope.bucket}}) cần rà soát. Vui lòng mở trực tiếp Ludy eSign để kiểm tra và xử lý thủ công. Không chứa nội dung trao đổi của đối tác và không tự động gửi email hay tin nhắn.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owner',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'sign_stuck_viewed_nudge',
+    titleVi: 'Hồ sơ eSign đã xem >= 48 giờ chưa ký -> Tạo việc & ghi chú nhắc nhẹ',
+    titleEn: 'eSign viewed 48h+ without signing -> Review item & reminder draft',
+    descriptionVi:
+      'Quét hồ sơ eSign đang chờ ký đã được người ký (không phải CC) mở xem từ 48 giờ trở lên mà chưa ký (loại trừ hợp đồng nhân sự, biên bản họp và hồ sơ riêng tư), soạn bản nháp ghi chú nhắc nhẹ (có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát nội bộ (R1) và gửi thông báo chỉ kèm liên kết. Không chứa nội dung trao đổi đối tác và không tự động gửi email/Zalo/SMS.',
+    descriptionEn:
+      'Scan active eSign envelopes where a non-CC signer viewed the document at least 48 hours ago without signing (strictly excluding HR contracts, meeting minutes, and private retained envelopes), stage a polite reminder draft note (metered AI with deterministic AI-off fallback), create an R1 internal follow-up item, and send a link-only notice. Zero untrusted counterparty prose and zero auto-send.',
+    category: 'sales_contracts',
+    triggerType: 'schedule',
+    triggerEvent: 'sign.envelope.attention_needed',
+    triggerConfig: {},
+    conditions: {
+      combinator: 'and',
+      rules: [{ kind: 'rule', field: 'envelope.reason', op: 'eq', value: 'stuck_viewed' }],
+    },
+    requiredModules: ['sign'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'draft_followup_note',
+        kind: 'ai',
+        actionType: 'ai.draft',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'gm',
+          language: 'vi',
+          purpose: 'internal_note',
+          includeSubject: true,
+          forbidNewNumbers: true,
+          fallbackSubject: 'Nhắc nhẹ hồ sơ eSign đã xem chưa ký ({{trigger.envelope.bucket}})',
+          fallbackBody:
+            'Chào anh/chị,\n\nHồ sơ eSign {{trigger.envelope.id}} đã được mở xem hơn 48 giờ ({{trigger.envelope.daysSinceEvent}} ngày kể từ lần xem) nhưng chưa hoàn tất ký. Vui lòng mở trực tiếp Ludy eSign để kiểm tra và chủ động liên hệ nếu đối tác cần hỗ trợ hoặc điều chỉnh thông tin.\n\n(Bản nháp chờ người duyệt và gửi thủ công, KHÔNG tự động gửi.)',
+          instruction:
+            'Soạn ghi chú nhắc nhẹ ngắn gọn, lịch sự bằng tiếng Việt cho hồ sơ eSign đã mở xem >= 48 giờ chưa ký từ siêu dữ liệu không mật. Không bịa số liệu mới, không chứa thông tin đối tác mật và không tự động gửi email hay tin nhắn.',
+        },
+      },
+      {
+        id: 'create_nudge_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Nhắc nhẹ hồ sơ eSign đã xem >= 48 giờ ({{trigger.envelope.bucket}})',
+          description:
+            'Hồ sơ eSign {{trigger.envelope.id}} (nguồn: {{trigger.envelope.sourceKind}}, lý do: {{trigger.envelope.reason}}, số ngày kể từ lần xem: {{trigger.envelope.daysSinceEvent}}, mốc: {{trigger.envelope.bucket}}) đã mở xem >= 48 giờ nhưng chưa ký.\n\nGhi chú nhắc nhẹ (bản nháp chờ người duyệt và gửi thủ công, KHÔNG tự động gửi):\n{{steps.draft_followup_note.subject}}\n{{steps.draft_followup_note.body}}\n\nVui lòng mở trực tiếp Ludy eSign để kiểm tra và xử lý thủ công. Không chứa nội dung trao đổi của đối tác.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

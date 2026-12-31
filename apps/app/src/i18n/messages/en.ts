@@ -1370,7 +1370,7 @@ export const en = {
       crm_deal_stale: 'Stale CRM deal (scheduled)',
       sign_envelope_completed: 'eSign envelope completed',
       sign_envelope_expiring_soon: 'eSign envelope expiring soon (scheduled)',
-      sign_envelope_attention_needed: 'eSign envelope declined or change request open (scheduled)',
+      sign_envelope_attention_needed: 'eSign envelope declined, change request open, or viewed 48h+ without signing (scheduled)',
       sign_obligation_renewal_due: 'Signed contract renewal due (30/14/7d)',
       sign_installment_due: 'eSign installment due / overdue (scheduled)',
       finance_payment_collection_received: 'Payment received',
