@@ -289,7 +289,7 @@ async function buildProbationContractPack(
   // - Cap substantive active term history since the last indefinite contract at 24 rows/employee.
   // - Aggregate future conversion/renewal flags in SQL plus at most 12 future end-date rows/employee.
   // - Check ART20- exceptions via EXISTS (zero non-ART20 issued addendums leave PostgreSQL).
-  // - Count all draft addendums in SQL and return at most HR_VY_OPS_ALERTS_MAX (50) earliest rows.
+  // - Count draft addendums effective on or before horizonEnd in SQL and return at most HR_VY_OPS_ALERTS_MAX (50) earliest rows.
   const todayCal = parseIsoCalendarDate(asOf);
   const horizonEnd = addCalendarDaysIso(asOf, horizonDays) ?? asOf;
   const day30WindowStart = addCalendarDaysIso(asOf, -7) ?? asOf;
@@ -576,6 +576,7 @@ async function buildProbationContractPack(
         AND e.status = 'active'
         AND e.erased_at IS NULL
         AND a.status = 'draft'
+        AND a.effective_on <= ${horizonEnd}::date
         AND ${legalEntityScopeSql('a.legal_entity_id')}
         AND ${legalEntityScopeSql('e.legal_entity_id')}
         ${legalEntityId !== null ? sql`AND a.legal_entity_id = ${legalEntityId}::uuid AND e.legal_entity_id = ${legalEntityId}::uuid` : sql``}

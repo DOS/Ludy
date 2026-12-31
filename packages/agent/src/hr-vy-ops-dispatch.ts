@@ -238,19 +238,25 @@ function extractMonthFromText(normalizedText: string, originalSanitized: string,
   if (viMonth) {
     return resolveRelativeMonth(Number(viMonth[1]), viMonth[2] ? Number(viMonth[2]) : null, todayIso);
   }
-  // Match English months excluding ambiguous "may" unless explicit month context is present on the accented source text.
-  const enMonth = normalizedText.match(
-    /\b(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\b(?:\s+((?:19|20)\d{2}))?/,
+  // Match English months on the accented source text (excluding ambiguous "may") so Vietnamese words
+  // such as "sếp" never collapse to "sep" (September).
+  const accentedText = originalSanitized.normalize('NFC');
+  const enMonth = accentedText.match(
+    /(?<![\p{L}\p{N}\p{M}])(january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?![\p{L}\p{N}\p{M}])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}]))?/iu,
   );
   if (enMonth) {
-    const mNum = EN_MONTH_NAMES[enMonth[1]!];
+    const mNum = EN_MONTH_NAMES[enMonth[1]!.toLowerCase()];
     if (mNum !== undefined) {
       return resolveRelativeMonth(mNum, enMonth[2] ? Number(enMonth[2]) : null, todayIso);
     }
   }
   const explicitMay =
-    originalSanitized.match(/\b(?:in|for|of)\s+may\b(?:\s+((?:19|20)\d{2}))?/i) ??
-    originalSanitized.match(/\bmay\s+((?:19|20)\d{2})\b/i);
+    accentedText.match(
+      /(?<![\p{L}\p{N}\p{M}])(?:in|for|of)\s+may(?![\p{L}\p{N}\p{M}])(?:\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}]))?/iu,
+    ) ??
+    accentedText.match(
+      /(?<![\p{L}\p{N}\p{M}])may\s+((?:19|20)\d{2})(?![\p{L}\p{N}\p{M}])/iu,
+    );
   if (explicitMay) {
     return resolveRelativeMonth(5, explicitMay[1] ? Number(explicitMay[1]) : null, todayIso);
   }

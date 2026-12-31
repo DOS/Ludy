@@ -235,6 +235,29 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(
       deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'payroll close May 2026', language: 'en' }).month,
     ).toBe('2026-05');
+
+    // Vietnamese "sếp" (NFC or NFD) must NOT collapse to English "sep" (September) (#14076).
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Sếp muốn rà soát chốt lương' }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'S\u0065\u0302\u0301p muốn rà soát chốt lương' }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương với sếp tháng 11' }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close Sep', language: 'en' }).month,
+    ).toBe('2026-09');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close Sep 2026', language: 'en' }).month,
+    ).toBe('2026-09');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Payroll close Sept 2026', language: 'en' }).month,
+    ).toBe('2026-09');
+    expect(
+      deterministicHrVyOpsPlanFallback({ ...decFacts, taskText: 'Chốt lương với sếp Sep 2026' }),
+    ).toMatchObject({ kind: 'payroll_close_readiness_pack', month: '2026-09' });
   });
 
   it('refuses model attempts to override deterministic pack or period', async () => {

@@ -213,7 +213,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       ],
     );
 
-    // 60 draft addendums -> exact count 60, alerts capped at 50, truncated true.
+    // 60 draft addendums within 30 days (offsets -5..24, 2 per day) -> exact count 60, alerts capped at 50, truncated true.
+    // Plus 1 far-future addendum (+180 days) that must be excluded on both 7-day and 30-day horizons (#14076).
     for (let i = 0; i < 60; i += 1) {
       await adminPool.query(
         `INSERT INTO ludy_hr.contract_addendum
@@ -225,11 +226,17 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
           entityId,
           empIndef,
           `DRAFT-${String(i + 1).padStart(3, '0')}`,
-          addDaysIso(vnToday, i - 5),
+          addDaysIso(vnToday, (i % 30) - 5),
           owner,
         ],
       );
     }
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contract_addendum
+         (org_id, id, legal_entity_id, employee_id, addendum_number, effective_on, change_summary, status, created_by)
+       VALUES ($1, $2, $3, $4, 'DRAFT-FAR-180', $5, 'Far-future addendum', 'draft', $6)`,
+      [orgId, randomUUID(), entityId, empIndef, addDaysIso(vnToday, 180), owner],
+    );
 
     const readiness = await rt.query<HrVyOpsReadinessResult>(
       HR_VY_OPS_READINESS_QUERY,
@@ -269,6 +276,24 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(result.pack.counts.contractExpiringCount).toBe(1);
       expect(result.pack.alerts.length).toBe(HR_VY_OPS_ALERTS_MAX);
       expect(result.pack.truncated).toBe(true);
+    }
+
+    // Requesting a 7-day horizon excludes addendums effective beyond 7 days (including +180 days) (#14076).
+    const sevenDayResult = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'probation_contract_renewal_pack', horizonDays: 7, stageTasks: false },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-7d-${randomUUID().slice(0, 12)}` },
+    );
+    expect(sevenDayResult.pack.kind).toBe('probation_contract_renewal_pack');
+    if (sevenDayResult.pack.kind === 'probation_contract_renewal_pack') {
+      // Offsets -5..7 inclusive (13 values * 2 = 26); offsets 8..24 and +180 are excluded.
+      expect(sevenDayResult.pack.counts.addendumPendingCount).toBe(26);
+      expect(sevenDayResult.pack.counts.contractExpiredCount).toBe(2);
+      expect(sevenDayResult.pack.counts.contractExpiringCount).toBe(0);
+      const addendumAlerts = sevenDayResult.pack.alerts.filter((a) => a.kind === 'addendum_pending');
+      expect(addendumAlerts).toHaveLength(26);
+      expect(addendumAlerts.every((a) => a.dayBucket === 'overdue' || a.dayBucket === 'd0_7')).toBe(true);
+      expect(sevenDayResult.pack.truncated).toBe(false);
     }
   });
 
