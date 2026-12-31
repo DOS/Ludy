@@ -1,21 +1,56 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Unit tests for Projects hover-intent project prefetch and idle warming (#14127).
+// Unit tests for Projects idle `projects.board` prefetch warming (#14127).
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PROJECTS_IDLE_WARM_FALLBACK_MS,
   PROJECTS_IDLE_WARM_TIMEOUT_MS,
-  createHoverPrefetchScheduler,
-  extractProjectIdFromHref,
+  defaultProjectBoardInput,
   normalizeProjectId,
   prefetchProject,
   scheduleIdleProjectWarm,
   selectIdleWarmProjectIds,
 } from '../src/lib/projects-prefetch.ts';
-import {
-  ROUTE_PREFETCH_DELAY_MS,
-  ROUTE_PREFETCH_MIN_STALE_TIME_MS,
-} from '../src/lib/route-prefetch.ts';
+import { ROUTE_PREFETCH_MIN_STALE_TIME_MS } from '../src/lib/route-prefetch.ts';
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['projects'] }),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (args?: { input?: unknown }) => ({
+            queryKey: [...path, args?.input ?? {}],
+            queryFn: () => Promise.reject(new Error('not fetched in unit test')),
+          });
+        }
+        if (prop === 'mutationOptions') return () => ({ mutationFn: () => Promise.resolve({}) });
+        if (prop === 'call') return () => Promise.resolve({});
+        if (prop === 'key') return () => path;
+        return node([...path, prop]);
+      },
+    });
+  return {
+    clientForOrg: () => node([]),
+    orpc: node([]),
+    queryClient: new QC(),
+    errorMessage: String,
+    getCurrentOrg: () => 'acme',
+  };
+});
+
+vi.mock('@tanstack/react-router', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useParams: () => ({ slug: 'acme', id: '11111111-1111-4111-8111-111111111111' }),
+  useNavigate: () => () => Promise.resolve(),
+  useSearch: () => ({}),
+}));
+
+const { buildProjectBoardInput } = await import('../src/routes/projects.tsx');
 
 function stubBrowserEnv(
   options: {
@@ -31,13 +66,28 @@ function stubBrowserEnv(
   vi.stubGlobal('document', { visibilityState });
 }
 
-function projectQueryKey(id: string) {
-  return [['projects', 'get'], { input: { id }, type: 'query' }] as const;
+function projectBoardQueryKey(projectId: string) {
+  return [['projects', 'board'], { input: defaultProjectBoardInput(projectId), type: 'query' }] as const;
 }
 
 const UUID_A = '11111111-1111-4111-8111-111111111111';
 const UUID_B = '22222222-2222-4222-8222-222222222222';
 const UUID_C = '33333333-3333-4333-8333-333333333333';
+
+describe('defaultProjectBoardInput (#14127)', () => {
+  it('matches ProjectDetailPage default buildProjectBoardInput with lowercase projectId', () => {
+    const defaultDetailInput = buildProjectBoardInput({
+      projectId: UUID_A,
+      positionId: '',
+      includeCancelled: false,
+      cycleFilter: { mode: 'all' },
+      filters: { all: [] },
+      sort: null,
+    });
+
+    expect(defaultProjectBoardInput(UUID_A.toUpperCase())).toEqual(defaultDetailInput);
+  });
+});
 
 describe('normalizeProjectId (#14127)', () => {
   it('accepts valid UUIDs normalized to lowercase and rejects blanks or non-UUIDs', () => {
@@ -81,50 +131,6 @@ describe('selectIdleWarmProjectIds (#14127)', () => {
   });
 });
 
-describe('extractProjectIdFromHref (#14127)', () => {
-  it('extracts lowercased UUID from relative and absolute project detail hrefs', () => {
-    expect(extractProjectIdFromHref(`/acme/projects/${UUID_A.toUpperCase()}`)).toBe(UUID_A);
-    expect(extractProjectIdFromHref(`https://app.ludy.vn/acme/projects/${UUID_B}?tab=board`)).toBe(UUID_B);
-    expect(extractProjectIdFromHref('/acme/projects')).toBeNull();
-    expect(extractProjectIdFromHref('/acme/projects/new')).toBeNull();
-    expect(extractProjectIdFromHref(`/acme/projects/${UUID_A}/settings`)).toBeNull();
-    expect(extractProjectIdFromHref('/acme/notes?note=abc')).toBeNull();
-    expect(extractProjectIdFromHref(null)).toBeNull();
-    expect(extractProjectIdFromHref('')).toBeNull();
-  });
-});
-
-describe('createHoverPrefetchScheduler re-export (#14127)', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('debounces by ROUTE_PREFETCH_DELAY_MS and cancels cleanly on leave or dispose', () => {
-    vi.useFakeTimers();
-    const onTrigger = vi.fn();
-    const scheduler = createHoverPrefetchScheduler(onTrigger);
-
-    scheduler.schedule(UUID_A);
-    vi.advanceTimersByTime(ROUTE_PREFETCH_DELAY_MS - 1);
-    expect(onTrigger).not.toHaveBeenCalled();
-
-    scheduler.cancel(UUID_B);
-    vi.advanceTimersByTime(1);
-    expect(onTrigger).toHaveBeenCalledTimes(1);
-    expect(onTrigger).toHaveBeenCalledWith(UUID_A);
-
-    scheduler.schedule(UUID_B);
-    scheduler.cancel(UUID_B);
-    vi.advanceTimersByTime(200);
-    expect(onTrigger).toHaveBeenCalledTimes(1);
-
-    scheduler.schedule(UUID_C);
-    scheduler.dispose();
-    vi.advanceTimersByTime(200);
-    expect(onTrigger).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('prefetchProject (#14127)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -135,14 +141,14 @@ describe('prefetchProject (#14127)', () => {
     stubBrowserEnv({ hasWindow: false });
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'prefetchQuery');
-    const queryFn = vi.fn().mockResolvedValue({ id: UUID_A });
+    const queryFn = vi.fn().mockResolvedValue({ project: { id: UUID_A } });
 
     await prefetchProject(
       {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -155,14 +161,14 @@ describe('prefetchProject (#14127)', () => {
     stubBrowserEnv();
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'prefetchQuery');
-    const queryFn = vi.fn().mockResolvedValue({ id: UUID_A });
+    const queryFn = vi.fn().mockResolvedValue({ project: { id: UUID_A } });
 
     await prefetchProject(
       {
         queryClient: qc,
         orgSlug: '',
         getCurrentOrg: () => '',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -171,7 +177,7 @@ describe('prefetchProject (#14127)', () => {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'other',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -180,7 +186,7 @@ describe('prefetchProject (#14127)', () => {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => null,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -189,7 +195,7 @@ describe('prefetchProject (#14127)', () => {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       '   ',
     );
@@ -202,14 +208,14 @@ describe('prefetchProject (#14127)', () => {
     stubBrowserEnv({ visibilityState: 'hidden' });
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'prefetchQuery');
-    const queryFn = vi.fn().mockResolvedValue({ id: UUID_A });
+    const queryFn = vi.fn().mockResolvedValue({ project: { id: UUID_A } });
 
     await prefetchProject(
       {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -220,7 +226,7 @@ describe('prefetchProject (#14127)', () => {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
         isVisible: () => false,
       },
       UUID_A,
@@ -234,14 +240,14 @@ describe('prefetchProject (#14127)', () => {
     stubBrowserEnv({ saveData: true });
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'prefetchQuery');
-    const queryFn = vi.fn().mockResolvedValue({ id: UUID_A });
+    const queryFn = vi.fn().mockResolvedValue({ project: { id: UUID_A } });
 
     await prefetchProject(
       {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -252,7 +258,7 @@ describe('prefetchProject (#14127)', () => {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
         isSaveData: () => true,
       },
       UUID_A,
@@ -266,7 +272,7 @@ describe('prefetchProject (#14127)', () => {
     stubBrowserEnv();
     const qc = new QueryClient();
     const spy = vi.spyOn(qc, 'prefetchQuery');
-    const payload = { id: UUID_A, name: 'Alpha' };
+    const payload = { project: { id: UUID_A, name: 'Alpha' } };
     const queryFn = vi.fn().mockResolvedValue(payload);
 
     await prefetchProject(
@@ -275,7 +281,7 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         staleTime: 5_000,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A.toUpperCase(),
     );
@@ -283,12 +289,12 @@ describe('prefetchProject (#14127)', () => {
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({
-        queryKey: projectQueryKey(UUID_A),
+        queryKey: projectBoardQueryKey(UUID_A),
         staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
         retry: expect.any(Function),
       }),
     );
-    expect(qc.getQueryData(projectQueryKey(UUID_A))).toEqual(payload);
+    expect(qc.getQueryData(projectBoardQueryKey(UUID_A))).toEqual(payload);
     expect(queryFn).toHaveBeenCalledTimes(1);
 
     await prefetchProject(
@@ -297,7 +303,7 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         staleTime: 5_000,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -309,7 +315,7 @@ describe('prefetchProject (#14127)', () => {
   it('skips invalidated entries within staleTime only when ignoreInvalidatedWithinStaleTime is true', async () => {
     stubBrowserEnv();
     const qc = new QueryClient();
-    const queryFn = vi.fn().mockResolvedValue({ id: UUID_A, name: 'Cached' });
+    const queryFn = vi.fn().mockResolvedValue({ project: { id: UUID_A, name: 'Cached' } });
     let nowMs = 1_000_000;
 
     await prefetchProject(
@@ -318,14 +324,14 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         now: () => nowMs,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
     expect(queryFn).toHaveBeenCalledTimes(1);
 
-    await qc.invalidateQueries({ queryKey: projectQueryKey(UUID_A), exact: true });
-    const state = qc.getQueryState(projectQueryKey(UUID_A));
+    await qc.invalidateQueries({ queryKey: projectBoardQueryKey(UUID_A), exact: true });
+    const state = qc.getQueryState(projectBoardQueryKey(UUID_A));
     nowMs = (state?.dataUpdatedAt ?? 0) + 1_000;
 
     await prefetchProject(
@@ -335,7 +341,7 @@ describe('prefetchProject (#14127)', () => {
         getCurrentOrg: () => 'acme',
         now: () => nowMs,
         ignoreInvalidatedWithinStaleTime: true,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -347,7 +353,7 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         now: () => nowMs,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -359,24 +365,24 @@ describe('prefetchProject (#14127)', () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
     });
-    const key = projectQueryKey(UUID_A);
+    const key = projectBoardQueryKey(UUID_A);
     let rejectFirst!: (err: Error) => void;
     const queryFn = vi
       .fn()
       .mockImplementationOnce(
         () =>
-          new Promise<{ id: string }>((_resolve, reject) => {
+          new Promise<{ project: { id: string } }>((_resolve, reject) => {
             rejectFirst = reject;
           }),
       )
-      .mockResolvedValueOnce({ id: UUID_A });
+      .mockResolvedValueOnce({ project: { id: UUID_A } });
 
     const prefetchDone = prefetchProject(
       {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -389,32 +395,32 @@ describe('prefetchProject (#14127)', () => {
     unsubscribe();
 
     expect(queryFn).toHaveBeenCalledTimes(2);
-    expect(qc.getQueryData(key)).toEqual({ id: UUID_A });
+    expect(qc.getQueryData(key)).toEqual({ project: { id: UUID_A } });
   });
 
   it('skips when the query is already fetching', async () => {
     stubBrowserEnv();
     const qc = new QueryClient();
-    const key = projectQueryKey(UUID_A);
-    let release!: (value: { id: string }) => void;
+    const key = projectBoardQueryKey(UUID_A);
+    let release!: (value: { project: { id: string } }) => void;
     const inFlight = qc.fetchQuery({
       queryKey: key,
       queryFn: () =>
-        new Promise<{ id: string }>((resolve) => {
+        new Promise<{ project: { id: string } }>((resolve) => {
           release = resolve;
         }),
     });
 
     expect(qc.getQueryState(key)?.fetchStatus).toBe('fetching');
     const spy = vi.spyOn(qc, 'prefetchQuery');
-    const queryFn = vi.fn().mockResolvedValue({ id: UUID_A });
+    const queryFn = vi.fn().mockResolvedValue({ project: { id: UUID_A } });
 
     await prefetchProject(
       {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn }),
       },
       UUID_A,
     );
@@ -422,16 +428,16 @@ describe('prefetchProject (#14127)', () => {
     expect(spy).not.toHaveBeenCalled();
     expect(queryFn).not.toHaveBeenCalled();
 
-    release({ id: UUID_A });
+    release({ project: { id: UUID_A } });
     await inFlight;
   });
 
   it('re-invalidates if an invalidation arrives while prefetch is in flight on the same org', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const key = projectQueryKey(UUID_A);
-    let release!: (value: { id: string }) => void;
-    const promise = new Promise<{ id: string }>((resolve) => {
+    const key = projectBoardQueryKey(UUID_A);
+    let release!: (value: { project: { id: string } }) => void;
+    const promise = new Promise<{ project: { id: string } }>((resolve) => {
       release = resolve;
     });
 
@@ -440,14 +446,14 @@ describe('prefetchProject (#14127)', () => {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn: () => promise }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn: () => promise }),
       },
       UUID_A,
     );
 
     await Promise.resolve();
     await qc.invalidateQueries({ queryKey: key, exact: true });
-    release({ id: UUID_A });
+    release({ project: { id: UUID_A } });
     await prefetchDone;
 
     expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
@@ -456,10 +462,10 @@ describe('prefetchProject (#14127)', () => {
   it('does not re-invalidate when org switches or cache epoch changes mid-flight', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const keyOrg = projectQueryKey(UUID_A);
+    const keyOrg = projectBoardQueryKey(UUID_A);
     let activeOrg = 'acme';
-    let releaseOrg!: (value: { id: string }) => void;
-    const orgPromise = new Promise<{ id: string }>((resolve) => {
+    let releaseOrg!: (value: { project: { id: string } }) => void;
+    const orgPromise = new Promise<{ project: { id: string } }>((resolve) => {
       releaseOrg = resolve;
     });
     const invalidateSpy = vi.spyOn(qc, 'invalidateQueries');
@@ -469,7 +475,7 @@ describe('prefetchProject (#14127)', () => {
         queryClient: qc,
         orgSlug: 'acme',
         getCurrentOrg: () => activeOrg,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn: () => orgPromise }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn: () => orgPromise }),
       },
       UUID_A,
     );
@@ -478,14 +484,14 @@ describe('prefetchProject (#14127)', () => {
     await qc.invalidateQueries({ queryKey: keyOrg, exact: true });
     invalidateSpy.mockClear();
     activeOrg = 'other';
-    releaseOrg({ id: UUID_A });
+    releaseOrg({ project: { id: UUID_A } });
     await orgPrefetchDone;
     expect(invalidateSpy).not.toHaveBeenCalled();
 
-    const keyEpoch = projectQueryKey(UUID_B);
+    const keyEpoch = projectBoardQueryKey(UUID_B);
     let epoch = 1;
-    let releaseEpoch!: (value: { id: string }) => void;
-    const epochPromise = new Promise<{ id: string }>((resolve) => {
+    let releaseEpoch!: (value: { project: { id: string } }) => void;
+    const epochPromise = new Promise<{ project: { id: string } }>((resolve) => {
       releaseEpoch = resolve;
     });
 
@@ -495,7 +501,7 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         getEpoch: () => epoch,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn: () => epochPromise }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn: () => epochPromise }),
       },
       UUID_B,
     );
@@ -504,7 +510,7 @@ describe('prefetchProject (#14127)', () => {
     await qc.invalidateQueries({ queryKey: keyEpoch, exact: true });
     invalidateSpy.mockClear();
     epoch = 2;
-    releaseEpoch({ id: UUID_B });
+    releaseEpoch({ project: { id: UUID_B } });
     await epochPrefetchDone;
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
@@ -522,13 +528,13 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         now: () => nowMs,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn: failingQueryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn: failingQueryFn }),
       },
       UUID_A,
     );
     expect(failingQueryFn).toHaveBeenCalledTimes(1);
 
-    const state = qc.getQueryState(projectQueryKey(UUID_A));
+    const state = qc.getQueryState(projectBoardQueryKey(UUID_A));
     expect(state?.status).toBe('error');
     nowMs = (state?.errorUpdatedAt ?? 0) + 1_000;
 
@@ -538,7 +544,7 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         now: () => nowMs,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn: failingQueryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn: failingQueryFn }),
       },
       UUID_A,
     );
@@ -551,7 +557,7 @@ describe('prefetchProject (#14127)', () => {
         orgSlug: 'acme',
         getCurrentOrg: () => 'acme',
         now: () => nowMs,
-        getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn: failingQueryFn }),
+        getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn: failingQueryFn }),
       },
       UUID_A,
     );
@@ -570,7 +576,7 @@ describe('prefetchProject (#14127)', () => {
           queryClient: qc,
           orgSlug: 'acme',
           getCurrentOrg: () => 'acme',
-          getQueryOptions: (id) => ({ queryKey: projectQueryKey(id), queryFn: failingQueryFn }),
+          getQueryOptions: (id) => ({ queryKey: projectBoardQueryKey(id), queryFn: failingQueryFn }),
         },
         UUID_A,
       ),
@@ -585,8 +591,8 @@ describe('prefetchProject (#14127)', () => {
           orgSlug: 'acme',
           getCurrentOrg: () => 'acme',
           getQueryOptions: (id) => ({
-            queryKey: projectQueryKey(id),
-            queryFn: async () => ({ id }),
+            queryKey: projectBoardQueryKey(id),
+            queryFn: async () => ({ project: { id } }),
           }),
         },
         UUID_B,

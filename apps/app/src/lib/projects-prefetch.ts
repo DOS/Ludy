@@ -1,31 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Hover/focus-intent and idle top-project prefetch helpers for Ludy Projects (#14127).
-// Strictly limited to read-only `projects.get` prefetches with Save-Data, visibility, org, and error-cooldown guards.
+// Idle top-project prefetch helpers for Ludy Projects (#14127).
+// Strictly limited to read-only `projects.board` prefetches matching ProjectDetailPage's default query key
+// and router.tsx's projectDetailRoute loader (hover/focus intent is already handled by router defaultPreload: 'intent').
 import { hashKey, type FetchQueryOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
-import {
-  createHoverPrefetchScheduler,
-  type HoverPrefetchScheduler,
-} from './messenger-prefetch.ts';
 import {
   ROUTE_PREFETCH_MIN_STALE_TIME_MS,
   isSaveDataEnabled,
   prefetchOrgQuery,
 } from './route-prefetch.ts';
 
-export { createHoverPrefetchScheduler, type HoverPrefetchScheduler };
-
 export const PROJECTS_IDLE_WARM_MAX = 2;
 export const PROJECTS_IDLE_WARM_FALLBACK_MS = 300;
 export const PROJECTS_IDLE_WARM_TIMEOUT_MS = 1_500;
 
 const PROJECT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PROJECT_DETAIL_PATH_RE = /^\/[^/]+\/projects\/([^/?#]+)\/?$/;
 
 export function normalizeProjectId(id: string | null | undefined): string | null {
   if (!id) return null;
   const trimmed = id.trim();
   if (!trimmed || !PROJECT_UUID_RE.test(trimmed)) return null;
   return trimmed.toLowerCase();
+}
+
+export function defaultProjectBoardInput(projectId: string): { projectId: string } {
+  return { projectId: projectId.trim().toLowerCase() };
 }
 
 export interface ProjectWarmCandidate {
@@ -51,18 +49,6 @@ export function selectIdleWarmProjectIds(
     if (activeIds.length >= maxCount) break;
   }
   return activeIds;
-}
-
-export function extractProjectIdFromHref(href: string | null | undefined): string | null {
-  if (!href || !href.trim()) return null;
-  try {
-    const url = new URL(href, 'http://localhost');
-    const match = PROJECT_DETAIL_PATH_RE.exec(url.pathname);
-    if (!match?.[1]) return null;
-    return normalizeProjectId(decodeURIComponent(match[1]));
-  } catch {
-    return null;
-  }
 }
 
 export interface PrefetchProjectDeps<
