@@ -65160,12 +65160,17 @@ export const vi = {
     finance: {
       flow: {
         budget_alerts: 'Tìm nhóm chi phí chạm ngưỡng cảnh báo ngân sách cho quy trình tự động',
+        budget_alerts_eval: 'Đánh giá nhóm chi phí chạm ngưỡng cảnh báo ngân sách cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
         overdue_candidates: 'Tìm hóa đơn quá hạn đủ điều kiện quét cho quy trình tự động',
+        overdue_candidates_eval: 'Đánh giá hóa đơn quá hạn đủ điều kiện quét cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
         overdue_payable_candidates: 'Tìm nhóm công nợ phải trả TK 331 quá hạn đủ điều kiện quét cho quy trình tự động',
+        overdue_payable_candidates_eval: 'Đánh giá nhóm công nợ phải trả TK 331 quá hạn cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
         prepare_payment_reminder: 'Chuẩn bị đề xuất nhắc thanh toán quá hạn từ quy trình tự động',
         prepare_voucher: 'Chuẩn bị đề xuất phiếu thu hoặc phiếu chi từ quy trình tự động',
         recurring_candidates: 'Tìm mẫu chi phí định kỳ đến hạn chưa có chứng từ nháp cho quy trình tự động',
+        recurring_candidates_eval: 'Đánh giá mẫu chi phí định kỳ đến hạn cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
         tax_deadline_candidates: 'Tìm nghĩa vụ thuế sắp đến hạn hoặc quá hạn đủ điều kiện quét cho quy trình tự động',
+        tax_deadline_candidates_eval: 'Đánh giá nghĩa vụ thuế sắp đến hạn hoặc quá hạn cho quy trình tự động (truy vấn chỉ đọc hệ thống)',
       },
       debt_offset: { candidates: 'Danh sách ứng viên bù trừ công nợ', propose: 'Lập đề xuất bù trừ công nợ' },
       customs: {
@@ -66678,6 +66683,7 @@ export const vi = {
       flow: {
         lifecycle_candidates: 'Liệt kê ứng viên thử việc và hợp đồng sắp hết hạn (không chứa PII) cho Ludy Flows',
         overdue_journey_candidates: 'Liệt kê ứng viên bước hành trình hội nhập và nghỉ việc đã công bố bị quá hạn (không chứa PII) cho Ludy Flows',
+        overdue_journey_candidates_eval: 'Đánh giá ứng viên bước hành trình hội nhập và nghỉ việc đã công bố bị quá hạn (truy vấn chỉ đọc hệ thống)',
       },
       probation: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo nháp đánh giá thử việc',
@@ -67557,12 +67563,14 @@ export const vi = {
         get: 'Xem chi tiết quy trình tự động',
         install_template: 'Cài đặt mẫu quy trình tự động có sẵn',
         list: 'Xem danh sách quy trình tự động',
+        mark_swept: 'Cập nhật mốc quét lịch trình cho các quy trình tự động đã kiểm tra (hệ thống)',
         pause: 'Tạm dừng quy trình tự động',
         record_ai_step: 'Ghi nhận kết quả bước AI có đo mức dùng của quy trình tự động (hệ thống)',
         runs: {
           list: 'Xem lịch sử lượt chạy quy trình tự động',
         },
         schedule_candidates: 'Đánh giá ứng viên chạy theo lịch cho quy trình tự động (hệ thống)',
+        schedule_candidates_eval: 'Đánh giá ứng viên chạy theo lịch cho quy trình tự động không ghi nhật ký (truy vấn chỉ đọc hệ thống)',
         templates: {
           list: 'Xem danh sách mẫu quy trình tự động có sẵn',
         },

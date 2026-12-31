@@ -65127,12 +65127,17 @@ export const en = {
     finance: {
       flow: {
         budget_alerts: 'Find expense budget categories crossing alert thresholds for an automation flow',
+        budget_alerts_eval: 'Evaluate expense budget threshold alerts for an automation flow (read-only system query)',
         overdue_candidates: 'Find overdue customer invoices eligible for an automation flow sweep',
+        overdue_candidates_eval: 'Evaluate overdue customer invoice candidates for an automation flow (read-only system query)',
         overdue_payable_candidates: 'Find overdue supplier payable (331) buckets eligible for an automation flow sweep',
+        overdue_payable_candidates_eval: 'Evaluate overdue supplier payable (331) buckets for an automation flow (read-only system query)',
         prepare_payment_reminder: 'Prepare an overdue payment reminder proposal from an automation flow',
         prepare_voucher: 'Prepare a cash or bank voucher proposal from an automation flow',
         recurring_candidates: 'Find due recurring fixed-expense templates without active drafts for an automation flow',
+        recurring_candidates_eval: 'Evaluate due recurring fixed-expense templates for an automation flow (read-only system query)',
         tax_deadline_candidates: 'Find approaching or overdue tax deadlines eligible for an automation flow sweep',
+        tax_deadline_candidates_eval: 'Evaluate approaching or overdue tax deadlines for an automation flow (read-only system query)',
       },
       debt_offset: { candidates: 'List debt offset candidates', propose: 'Propose debt offset' },
       customs: {
@@ -66645,6 +66650,7 @@ export const en = {
       flow: {
         lifecycle_candidates: 'List non-PII probation and fixed-term contract candidates for Ludy Flows',
         overdue_journey_candidates: 'List non-PII overdue onboarding and disclosed exit journey candidates for Ludy Flows',
+        overdue_journey_candidates_eval: 'Evaluate non-PII overdue onboarding and disclosed exit journey candidates for Ludy Flows (read-only system query)',
       },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',
@@ -68019,12 +68025,14 @@ export const en = {
         get: 'Read an automation flow',
         install_template: 'Install a curated automation flow starter template',
         list: 'List automation flows',
+        mark_swept: 'Advance the schedule sweep cursor for checked automation flows (system)',
         pause: 'Pause an automation flow',
         record_ai_step: 'Record the metered outcome of a flow AI step (system)',
         runs: {
           list: 'List automation flow execution runs',
         },
         schedule_candidates: 'Evaluate scheduled automation flow candidates (system)',
+        schedule_candidates_eval: 'Evaluate scheduled automation flow candidates without writing audit rows (read-only system query)',
         templates: {
           list: 'List curated automation flow starter templates',
         },

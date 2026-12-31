@@ -184,10 +184,10 @@ import { ownerTaxBriefCommands, ownerTaxBriefQueries } from './owner-tax-brief.t
 import { carryForwardCommands, carryForwardQueries } from './carry-forward.ts';
 import { fctCommands, fctQueries } from './fct.ts';
 import { financeTaxCalendarHubQuery } from './tax-calendar-hub.ts';
-import { taxDeadlineFlowCommands } from './tax-deadline-flow.ts';
+import { taxDeadlineFlowCommands, taxDeadlineFlowQueries } from './tax-deadline-flow.ts';
 export type { FlowTaxDeadlineCandidate } from './tax-deadline-flow.ts';
 export { compactTaxDeadlineRunKey } from './tax-deadline-flow.ts';
-import { payableOverdueFlowCommands } from './payable-overdue-flow.ts';
+import { payableOverdueFlowCommands, payableOverdueFlowQueries } from './payable-overdue-flow.ts';
 export type { FlowOverduePayableCandidate } from './payable-overdue-flow.ts';
 export { compactPayableOverdueRunKey } from './payable-overdue-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
@@ -1008,6 +1008,8 @@ export const financeQueries: FinanceQueryList = [
   financeExpenseVarianceQuery,
   ...expenseBudgetQueries,
   ...recurringExpenseQueries,
+  ...taxDeadlineFlowQueries,
+  ...payableOverdueFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,

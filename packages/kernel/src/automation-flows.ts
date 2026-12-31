@@ -883,7 +883,7 @@ function flowTaxDeadlineFallbackSummary(
 }
 
 async function fetchTaxDeadlineCandidateForDispatch(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'command' | 'run' | 'now'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query' | 'now'>,
   ref: NormalizedTriggerRef,
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
@@ -893,7 +893,7 @@ async function fetchTaxDeadlineCandidateForDispatch(
   if (appRows[0]?.enabled !== true) {
     return 'module_disabled';
   }
-  if (!ctx.command('finance.flow.tax_deadline_candidates')) {
+  if (!ctx.installed('finance')) {
     return 'module_disabled';
   }
   const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
@@ -906,7 +906,7 @@ async function fetchTaxDeadlineCandidateForDispatch(
     typeof ref.scalars.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ref.scalars.dueDate)
       ? ref.scalars.dueDate
       : null;
-  const rows = await ctx.run<FlowTaxDeadlineCandidateShape[]>('finance.flow.tax_deadline_candidates', {
+  const lookup = await ctx.query<FlowTaxDeadlineCandidateShape[]>('finance.flow.tax_deadline_candidates_eval', {
     legalEntityId,
     asOfDate: vietnamDateIso(ctx.now),
     horizonDays: 14,
@@ -917,6 +917,10 @@ async function fetchTaxDeadlineCandidateForDispatch(
     ...(period ? { filterPeriod: period } : {}),
     ...(dueDate ? { filterDueDate: dueDate } : {}),
   });
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const rows = lookup.value;
   if (rows.length === 0) return null;
   if (obligation && period && dueDate) {
     return (
@@ -1003,7 +1007,7 @@ function flowOriginalFlaggedFallbackSummary(
 }
 
 async function fetchPayableOverdueCandidateForDispatch(
-  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'command' | 'run' | 'now'>,
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query' | 'now'>,
   ref: NormalizedTriggerRef,
   actorCtx: AutomationActorContext,
   flowLegalEntityId: string | null,
@@ -1014,7 +1018,7 @@ async function fetchPayableOverdueCandidateForDispatch(
   if (appRows[0]?.enabled !== true) {
     return 'module_disabled';
   }
-  if (!ctx.command('finance.flow.overdue_payable_candidates')) {
+  if (!ctx.installed('finance')) {
     return 'module_disabled';
   }
   const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
@@ -1041,8 +1045,8 @@ async function fetchPayableOverdueCandidateForDispatch(
     triggerConfig.minOverdueDays >= 1
       ? Math.min(Math.floor(triggerConfig.minOverdueDays), 365)
       : 1;
-  const rows = await ctx.run<FlowOverduePayableCandidateShape[]>(
-    'finance.flow.overdue_payable_candidates',
+  const lookup = await ctx.query<FlowOverduePayableCandidateShape[]>(
+    'finance.flow.overdue_payable_candidates_eval',
     {
       legalEntityId,
       asOfDate: vietnamDateIso(ctx.now),
@@ -1052,6 +1056,10 @@ async function fetchPayableOverdueCandidateForDispatch(
       ...(bucket ? { filterBucket: bucket } : {}),
     },
   );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const rows = lookup.value;
   if (rows.length === 0) return null;
   if (bucket) {
     return rows.find((r) => r.hasData && r.bucket === bucket) ?? null;
@@ -10365,95 +10373,119 @@ export interface FlowScheduleCandidatesResult {
   readonly orgActive?: number;
 }
 
-export const flowScheduleCandidates = defineCommand({
-  name: 'kernel.flow.schedule_candidates',
-  input: z.strictObject({
-    flowId: zId,
-    limit: z.number().int().min(1).max(25).default(25),
-  }),
-  risk: 'R1',
-  sideEffect: 'internal',
-  access: 'system',
-  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
-  handler: async (ctx, input): Promise<FlowScheduleCandidatesResult> => {
-    if (ctx.actor.type !== 'system') {
-      throw new DomainError('FORBIDDEN', 403, 'Only the system actor may evaluate flow schedule candidates');
-    }
-    const flow = await ctx.trx
-      .selectFrom('ludy_kernel.automation_flow')
-      .selectAll()
-      .where('org_id', '=', ctx.orgId)
-      .where('id', '=', input.flowId)
-      .executeTakeFirst();
-    if (!flow || flow.status !== 'enabled' || flow.trigger_type !== 'schedule') {
-      return { candidates: [] };
-    }
+export interface FlowScheduleCandidatesEvalResult extends FlowScheduleCandidatesResult {
+  readonly triggerEvent: FlowScheduleTriggerEvent | null;
+  readonly moduleDisabled: boolean;
+  readonly shouldStampSwept: boolean;
+  readonly evaluatedAt: string;
+}
 
-    let offApps: readonly string[] | null = null;
-    let moduleDisabled = false;
-    for (const mod of flow.required_modules) {
-      if (mod === 'kernel') continue;
-      if (ctx.appEnabled) {
-        if (!(await ctx.appEnabled(mod))) {
-          moduleDisabled = true;
-          break;
-        }
-      } else {
-        if (offApps === null) offApps = await offAppsOf(ctx.trx, ctx.orgId);
-        if (!ctx.installed(mod) || offApps.includes(mod)) {
-          moduleDisabled = true;
-          break;
-        }
+export interface FlowMarkSweptResult {
+  readonly updated: number;
+}
+
+const zFlowScheduleCandidatesInput = z.strictObject({
+  flowId: zId,
+  limit: z.number().int().min(1).max(25).default(25),
+});
+
+async function evaluateFlowScheduleCandidates(
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'query' | 'installed' | 'appEnabled'>,
+  input: z.infer<typeof zFlowScheduleCandidatesInput>,
+  now: Date,
+): Promise<FlowScheduleCandidatesEvalResult> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Only the system actor may evaluate flow schedule candidates');
+  }
+  const evaluatedAt = now.toISOString();
+  const flow = await ctx.trx
+    .selectFrom('ludy_kernel.automation_flow')
+    .selectAll()
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', input.flowId)
+    .executeTakeFirst();
+  if (!flow || flow.status !== 'enabled' || flow.trigger_type !== 'schedule') {
+    return {
+      candidates: [],
+      triggerEvent: null,
+      moduleDisabled: false,
+      shouldStampSwept: false,
+      evaluatedAt,
+    };
+  }
+
+  let offApps: readonly string[] | null = null;
+  let moduleDisabled = false;
+  for (const mod of flow.required_modules) {
+    if (mod === 'kernel') continue;
+    if (ctx.appEnabled) {
+      if (!(await ctx.appEnabled(mod))) {
+        moduleDisabled = true;
+        break;
+      }
+    } else {
+      if (offApps === null) offApps = await offAppsOf(ctx.trx, ctx.orgId);
+      if (!ctx.installed(mod) || offApps.includes(mod)) {
+        moduleDisabled = true;
+        break;
       }
     }
-    if (moduleDisabled) {
-      // Advance last_swept_at so flows belonging to orgs with disabled apps rotate to the back
-      // of the bounded cross-org sweep queue instead of starving active orgs.
-      await ctx.trx
-        .updateTable('ludy_kernel.automation_flow')
-        .set({ last_swept_at: ctx.now })
-        .where('org_id', '=', ctx.orgId)
-        .where('id', '=', flow.id)
-        .execute();
-      return { candidates: [] };
-    }
-
-    // Bound candidates to remaining free concurrent active-run slots for the org so runs parked
-    // in waiting_ai never cause excess scheduled candidates to be written as terminal RATE_LIMITED
-    // under the bucket idempotency key and silently dropped.
-    const { rows: activeRows } = await sql<{ org_active: number }>`
-      SELECT count(*)::int AS org_active
-      FROM ludy_kernel.automation_flow_run
-      WHERE org_id = ${ctx.orgId}::uuid
-        AND status IN ('queued', 'running', 'waiting_ai')
-        AND lease_expires_at > ${ctx.now}::timestamptz`.execute(ctx.trx);
-    const orgActive = activeRows[0]?.org_active ?? 0;
-    const availableSlots = Math.max(0, FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgActive);
-    const effectiveLimit = Math.min(input.limit, availableSlots);
-    if (effectiveLimit === 0) {
-      // Do NOT stamp last_swept_at when skipped for org capacity so this flow stays ahead next tick.
-      return { candidates: [], orgActive };
-    }
-
-    const cfg = asRecord(flow.trigger_config);
-    const clock = vietnamClock(ctx.now);
-    const triggerEvent = flow.trigger_event as FlowScheduleTriggerEvent;
-    const candidates: FlowScheduleCandidate[] = [];
-
-    const alreadyHasRun = async (idempotencyKey: string): Promise<boolean> => {
-      const row = await ctx.trx
-        .selectFrom('ludy_kernel.automation_flow_run')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('flow_id', '=', flow.id)
-        .where('idempotency_key', '=', idempotencyKey)
-        .executeTakeFirst();
-      return Boolean(row);
+  }
+  const triggerEvent = flow.trigger_event as FlowScheduleTriggerEvent;
+  if (moduleDisabled) {
+    // Signal callers to advance last_swept_at when rotating so flows belonging to orgs with
+    // disabled apps rotate to the back of the bounded cross-org sweep queue instead of starving active orgs.
+    return {
+      candidates: [],
+      triggerEvent,
+      moduleDisabled: true,
+      shouldStampSwept: true,
+      evaluatedAt,
     };
+  }
 
-    switch (triggerEvent) {
+  // Bound candidates to remaining free concurrent active-run slots for the org so runs parked
+  // in waiting_ai never cause excess scheduled candidates to be written as terminal RATE_LIMITED
+  // under the bucket idempotency key and silently dropped.
+  const { rows: activeRows } = await sql<{ org_active: number }>`
+    SELECT count(*)::int AS org_active
+    FROM ludy_kernel.automation_flow_run
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND status IN ('queued', 'running', 'waiting_ai')
+      AND lease_expires_at > ${now}::timestamptz`.execute(ctx.trx);
+  const orgActive = activeRows[0]?.org_active ?? 0;
+  const availableSlots = Math.max(0, FLOW_LIMITS.MAX_CONCURRENT_ACTIVE_RUNS_PER_ORG - orgActive);
+  const effectiveLimit = Math.min(input.limit, availableSlots);
+  if (effectiveLimit === 0) {
+    // Do NOT stamp last_swept_at when skipped for org capacity so this flow stays ahead next tick.
+    return {
+      candidates: [],
+      orgActive,
+      triggerEvent,
+      moduleDisabled: false,
+      shouldStampSwept: false,
+      evaluatedAt,
+    };
+  }
+
+  const cfg = asRecord(flow.trigger_config);
+  const clock = vietnamClock(now);
+  const candidates: FlowScheduleCandidate[] = [];
+
+  const alreadyHasRun = async (idempotencyKey: string): Promise<boolean> => {
+    const row = await ctx.trx
+      .selectFrom('ludy_kernel.automation_flow_run')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('flow_id', '=', flow.id)
+      .where('idempotency_key', '=', idempotencyKey)
+      .executeTakeFirst();
+    return Boolean(row);
+  };
+
+  switch (triggerEvent) {
       case 'finance.invoice.overdue': {
-        if (!ctx.command('finance.flow.overdue_candidates')) break;
+        if (!ctx.installed('finance')) break;
         const minOverdueDays =
           typeof cfg.minOverdueDays === 'number' && Number.isFinite(cfg.minOverdueDays) && cfg.minOverdueDays >= 1
             ? Math.min(Math.floor(cfg.minOverdueDays), 365)
@@ -10500,7 +10532,7 @@ export const flowScheduleCandidates = defineCommand({
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const overdue = await ctx.run<
+        const overdueLookup = await ctx.query<
           Array<{
             readonly partyId: string;
             readonly legalEntityId: string;
@@ -10511,13 +10543,15 @@ export const flowScheduleCandidates = defineCommand({
             readonly customerTotalDue?: string;
             readonly currency: string;
           }>
-        >('finance.flow.overdue_candidates', {
+        >('finance.flow.overdue_candidates_eval', {
           legalEntityId: flow.legal_entity_id,
           minOverdueDays,
           limit: Math.min(25, effectiveLimit * 5),
           excludePartyEntityKeys,
           excludeRunKeys,
         });
+        if (overdueLookup.status !== 'ok') break;
+        const overdue = overdueLookup.value;
         for (const row of overdue) {
           if (candidates.length >= effectiveLimit) break;
           if (pendingPartySet.has(row.partyId.toLowerCase())) continue;
@@ -10545,7 +10579,7 @@ export const flowScheduleCandidates = defineCommand({
       }
 
       case 'finance.expense_budget.threshold_crossed': {
-        if (!ctx.command('finance.flow.budget_alerts')) break;
+        if (!ctx.installed('finance')) break;
         const minThreshold: 'warning' | 'over' = cfg.minThreshold === 'over' ? 'over' : 'warning';
         const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
         const keyPrefix = `sched:${flow.id}:ba:`;
@@ -10563,7 +10597,7 @@ export const flowScheduleCandidates = defineCommand({
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const alerts = await ctx.run<
+        const alertsLookup = await ctx.query<
           Array<{
             readonly legalEntityId: string;
             readonly month: string;
@@ -10581,12 +10615,14 @@ export const flowScheduleCandidates = defineCommand({
             readonly totalBudget: string;
             readonly totalActual: string;
           }>
-        >('finance.flow.budget_alerts', {
+        >('finance.flow.budget_alerts_eval', {
           legalEntityId: flow.legal_entity_id,
           minThreshold,
           limit: Math.min(25, effectiveLimit * 5),
           excludeRunKeys,
         });
+        if (alertsLookup.status !== 'ok') break;
+        const alerts = alertsLookup.value;
         for (const row of alerts) {
           if (candidates.length >= effectiveLimit) break;
           const idempotencyKey = `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.month}:${row.category}:${row.thresholdBucket}`;
@@ -10617,7 +10653,7 @@ export const flowScheduleCandidates = defineCommand({
       }
 
       case 'finance.recurring_expense.due': {
-        if (!ctx.command('finance.flow.recurring_candidates')) break;
+        if (!ctx.installed('finance')) break;
         const leadDays =
           typeof cfg.leadDays === 'number' && Number.isFinite(cfg.leadDays) && cfg.leadDays >= 0
             ? Math.min(Math.floor(cfg.leadDays), 14)
@@ -10644,7 +10680,7 @@ export const flowScheduleCandidates = defineCommand({
           'partial',
         ]);
         const RETRY_BACKOFF_MS = 24 * 60 * 60 * 1000;
-        const nowMs = ctx.now.getTime();
+        const nowMs = now.getTime();
         for (const runRow of existingRuns) {
           if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
           const tail = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
@@ -10667,20 +10703,22 @@ export const flowScheduleCandidates = defineCommand({
         const enabledSinceDate = flow.enabled_at
           ? vietnamDateIso(flow.enabled_at instanceof Date ? flow.enabled_at : new Date(flow.enabled_at))
           : undefined;
-        const dueItems = await ctx.run<
+        const dueLookup = await ctx.query<
           Array<{
             readonly templateId: string;
             readonly legalEntityId: string;
             readonly month: string;
             readonly voucherDate: string;
           }>
-        >('finance.flow.recurring_candidates', {
+        >('finance.flow.recurring_candidates_eval', {
           legalEntityId: flow.legal_entity_id,
           ...(enabledSinceDate ? { enabledSinceDate } : {}),
           leadDays,
           limit: Math.min(25, effectiveLimit * 5),
           excludeRunKeys,
         });
+        if (dueLookup.status !== 'ok') break;
+        const dueItems = dueLookup.value;
         for (const row of dueItems) {
           if (candidates.length >= effectiveLimit) break;
           const baseKey = `${compactUuid(row.templateId)}:${row.month}`.toLowerCase();
@@ -10725,7 +10763,7 @@ export const flowScheduleCandidates = defineCommand({
         ) {
           break;
         }
-        const todayIso = vietnamDateIso(ctx.now);
+        const todayIso = vietnamDateIso(now);
         const windows = evaluateMonthEndWindow(todayIso, cfg);
         if (windows.length === 0) {
           break;
@@ -10786,7 +10824,7 @@ export const flowScheduleCandidates = defineCommand({
       }
 
       case 'finance.tax_deadline.approaching': {
-        if (!ctx.command('finance.flow.tax_deadline_candidates')) break;
+        if (!ctx.installed('finance')) break;
         const { rows: appRows } = await sql<{ enabled: boolean }>`
           SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
         if (appRows[0]?.enabled !== true) {
@@ -10835,15 +10873,15 @@ export const flowScheduleCandidates = defineCommand({
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const deadlineItems = await ctx.run<FlowTaxDeadlineCandidateShape[]>(
-          'finance.flow.tax_deadline_candidates',
+        const deadlineLookup = await ctx.query<FlowTaxDeadlineCandidateShape[]>(
+          'finance.flow.tax_deadline_candidates_eval',
           {
             ...(flow.legal_entity_id !== null
               ? { legalEntityId: flow.legal_entity_id }
               : targetEntityIds
                 ? { legalEntityIds: targetEntityIds }
                 : {}),
-            asOfDate: vietnamDateIso(ctx.now),
+            asOfDate: vietnamDateIso(now),
             horizonDays,
             limit: Math.min(50, effectiveLimit * 5),
             includeNoData: false,
@@ -10851,6 +10889,8 @@ export const flowScheduleCandidates = defineCommand({
             excludeRunKeys,
           },
         );
+        if (deadlineLookup.status !== 'ok') break;
+        const deadlineItems = deadlineLookup.value;
         for (const row of deadlineItems) {
           if (candidates.length >= effectiveLimit) break;
           if (!row.hasData || !row.runKey || !row.obligation || !row.period || !row.dueDate || !row.bucket) {
@@ -10875,7 +10915,7 @@ export const flowScheduleCandidates = defineCommand({
       }
 
       case 'finance.payable.overdue': {
-        if (!ctx.command('finance.flow.overdue_payable_candidates')) break;
+        if (!ctx.installed('finance')) break;
         const { rows: appRows } = await sql<{ enabled: boolean }>`
           SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
         if (appRows[0]?.enabled !== true) {
@@ -10924,21 +10964,23 @@ export const flowScheduleCandidates = defineCommand({
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const overdueBuckets = await ctx.run<FlowOverduePayableCandidateShape[]>(
-          'finance.flow.overdue_payable_candidates',
+        const overdueBucketsLookup = await ctx.query<FlowOverduePayableCandidateShape[]>(
+          'finance.flow.overdue_payable_candidates_eval',
           {
             ...(flow.legal_entity_id !== null
               ? { legalEntityId: flow.legal_entity_id }
               : targetEntityIds
                 ? { legalEntityIds: targetEntityIds }
                 : {}),
-            asOfDate: vietnamDateIso(ctx.now),
+            asOfDate: vietnamDateIso(now),
             minOverdueDays,
             limit: Math.min(50, effectiveLimit * 5),
             includeNoData: false,
             excludeRunKeys,
           },
         );
+        if (overdueBucketsLookup.status !== 'ok') break;
+        const overdueBuckets = overdueBucketsLookup.value;
         for (const row of overdueBuckets) {
           if (candidates.length >= effectiveLimit) break;
           if (!row.hasData || !row.runKey || !row.bucket) {
@@ -10964,7 +11006,7 @@ export const flowScheduleCandidates = defineCommand({
           typeof cfg.minStaleDays === 'number' && Number.isFinite(cfg.minStaleDays) && cfg.minStaleDays >= 1
             ? Math.min(Math.floor(cfg.minStaleDays), 365)
             : 14;
-        const cutoff = new Date(ctx.now.getTime() - minStaleDays * 86_400_000);
+        const cutoff = new Date(now.getTime() - minStaleDays * 86_400_000);
         const keyPrefix = `sched:${flow.id}:stale:`;
         // Key dedupe by stale episode (deal updated_at) + staleDaysBucket (d14 / d30 / d60) per
         // docs/plan/ludy-flows.md §3.2 and skip deals that already have a pending proposal from this
@@ -10977,8 +11019,8 @@ export const flowScheduleCandidates = defineCommand({
               d.updated_at,
               pg_catalog.to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS') AS episode_key,
               CASE
-                WHEN EXTRACT(EPOCH FROM (${ctx.now}::timestamptz - d.updated_at)) / 86400 >= 60 THEN 'd60'
-                WHEN EXTRACT(EPOCH FROM (${ctx.now}::timestamptz - d.updated_at)) / 86400 >= 30 THEN 'd30'
+                WHEN EXTRACT(EPOCH FROM (${now}::timestamptz - d.updated_at)) / 86400 >= 60 THEN 'd60'
+                WHEN EXTRACT(EPOCH FROM (${now}::timestamptz - d.updated_at)) / 86400 >= 30 THEN 'd30'
                 ELSE 'd14'
               END AS bucket
             FROM ludy_crm.deal d
@@ -11012,7 +11054,7 @@ export const flowScheduleCandidates = defineCommand({
         for (const deal of deals) {
           const staleDays = Math.max(
             minStaleDays,
-            Math.floor((ctx.now.getTime() - new Date(deal.updated_at).getTime()) / 86_400_000),
+            Math.floor((now.getTime() - new Date(deal.updated_at).getTime()) / 86_400_000),
           );
           const idempotencyKey = `${keyPrefix}${deal.id}:${deal.episode_key}:${deal.bucket}`;
           candidates.push({
@@ -11043,7 +11085,7 @@ export const flowScheduleCandidates = defineCommand({
           typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
             ? Math.min(Math.floor(cfg.withinDays), 30)
             : 3;
-        const horizon = new Date(ctx.now.getTime() + withinDays * 86_400_000);
+        const horizon = new Date(now.getTime() + withinDays * 86_400_000);
         const keyPrefix = `sched:${flow.id}:expiring:`;
         // Key dedupe by expiry date + daysLeftBucket (d3 / d1) per docs/plan/ludy-flows.md §3.2 so
         // an expiring envelope fires once per urgency bucket instead of repeating daily.
@@ -11055,7 +11097,7 @@ export const flowScheduleCandidates = defineCommand({
               e.expires_at,
               pg_catalog.to_char(e.expires_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS exp_key,
               CASE
-                WHEN EXTRACT(EPOCH FROM (e.expires_at - ${ctx.now}::timestamptz)) / 86400 <= 1 THEN 'd1'
+                WHEN EXTRACT(EPOCH FROM (e.expires_at - ${now}::timestamptz)) / 86400 <= 1 THEN 'd1'
                 ELSE 'd3'
               END AS bucket
             FROM ludy_sign.envelope e
@@ -11063,7 +11105,7 @@ export const flowScheduleCandidates = defineCommand({
               AND ludy_kernel.org_app_on(e.org_id, 'sign')
               AND e.status IN ('sent', 'in_progress')
               AND e.expires_at IS NOT NULL
-              AND e.expires_at > ${ctx.now}
+              AND e.expires_at > ${now}
               AND e.expires_at <= ${horizon}
               AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
               AND e.retained_org_visible IS DISTINCT FROM false
@@ -11081,7 +11123,7 @@ export const flowScheduleCandidates = defineCommand({
         for (const env of envelopes) {
           const daysUntilExpiry = Math.max(
             0,
-            Math.ceil((new Date(env.expires_at).getTime() - ctx.now.getTime()) / 86_400_000),
+            Math.ceil((new Date(env.expires_at).getTime() - now.getTime()) / 86_400_000),
           );
           const idempotencyKey = `${keyPrefix}${env.id}:${env.exp_key}:${env.bucket}`;
           candidates.push({
@@ -11123,7 +11165,7 @@ export const flowScheduleCandidates = defineCommand({
           typeof cfg.lookbackDays === 'number' && Number.isFinite(cfg.lookbackDays) && cfg.lookbackDays >= 1
             ? Math.min(Math.floor(cfg.lookbackDays), 90)
             : 14;
-        const cutoff = new Date(ctx.now.getTime() - lookbackDays * 86_400_000);
+        const cutoff = new Date(now.getTime() - lookbackDays * 86_400_000);
         const keyPrefix = `sched:${flow.id}:attn:`;
         // Dedupe by (envelopeId, reason, day/revision bucket). For change_request_open, key by
         // MAX(created_at) across ALL change requests (any status) at millisecond precision so
@@ -11190,7 +11232,7 @@ export const flowScheduleCandidates = defineCommand({
         for (const row of attentionRows) {
           const daysSinceEvent = Math.max(
             0,
-            Math.floor((ctx.now.getTime() - new Date(row.event_at).getTime()) / 86_400_000),
+            Math.floor((now.getTime() - new Date(row.event_at).getTime()) / 86_400_000),
           );
           const idempotencyKey = `${keyPrefix}${row.id}:${row.reason}:${row.bucket}`;
           candidates.push({
@@ -11338,7 +11380,7 @@ export const flowScheduleCandidates = defineCommand({
       }
 
       case 'hr.journey.overdue': {
-        if (!ctx.command('hr.flow.overdue_journey_candidates')) break;
+        if (!ctx.installed('hr')) break;
         const { rows: appRows } = await sql<{ enabled: boolean }>`
           SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
         if (appRows[0]?.enabled !== true) break;
@@ -11391,9 +11433,9 @@ export const flowScheduleCandidates = defineCommand({
         let afterDueOn: string | null = null;
         let afterItemId: string | null = null;
         for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
-          const journeyRows: HrFlowOverdueJourneyCandidate[] = await ctx.run<
+          const journeyLookup = await ctx.query<
             HrFlowOverdueJourneyCandidate[]
-          >('hr.flow.overdue_journey_candidates', {
+          >('hr.flow.overdue_journey_candidates_eval', {
             asOfDate: clock.date,
             legalEntityId: flow.legal_entity_id,
             minDaysOverdue,
@@ -11403,6 +11445,8 @@ export const flowScheduleCandidates = defineCommand({
             afterDueOn,
             afterItemId,
           });
+          if (journeyLookup.status !== 'ok') break;
+          const journeyRows: HrFlowOverdueJourneyCandidate[] = journeyLookup.value;
           if (journeyRows.length === 0) break;
 
           const pageEntries = journeyRows
@@ -11482,10 +11526,10 @@ export const flowScheduleCandidates = defineCommand({
               o.envelope_id,
               pg_catalog.to_char(o.expiry_date, 'YYYY-MM-DD') AS expiry_date_iso,
               pg_catalog.to_char(o.expiry_date, 'YYYYMMDD') AS exp_key,
-              (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_left,
+              (o.expiry_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_left,
               CASE
-                WHEN (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
-                WHEN (o.expiry_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 14 THEN 'd14'
+                WHEN (o.expiry_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
+                WHEN (o.expiry_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 14 THEN 'd14'
                 ELSE 'd30'
               END AS bucket
             FROM ludy_sign.envelope_obligation o
@@ -11496,8 +11540,8 @@ export const flowScheduleCandidates = defineCommand({
               AND o.status = 'confirmed'
               AND o.superseded_by_envelope_id IS NULL
               AND o.expiry_date IS NOT NULL
-              AND o.expiry_date >= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
-              AND o.expiry_date <= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+              AND o.expiry_date >= (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+              AND o.expiry_date <= (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
               AND e.status = 'completed'
               AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
               AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
@@ -11588,12 +11632,12 @@ export const flowScheduleCandidates = defineCommand({
               ei.currency,
               pg_catalog.to_char(ei.due_date, 'YYYY-MM-DD') AS due_date_iso,
               pg_catalog.to_char(ei.due_date, 'YYYYMMDD') AS due_key,
-              (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_until_due,
+              (ei.due_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)::int AS days_until_due,
               CASE
-                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) < 0 THEN 'overdue'
-                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) = 0 THEN 'd0'
-                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 3 THEN 'd3'
-                WHEN (ei.due_date - (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
+                WHEN (ei.due_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) < 0 THEN 'overdue'
+                WHEN (ei.due_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) = 0 THEN 'd0'
+                WHEN (ei.due_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 3 THEN 'd3'
+                WHEN (ei.due_date - (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date) <= 7 THEN 'd7'
                 ELSE 'd30'
               END AS bucket
             FROM ludy_sign.envelope_installment ei
@@ -11603,7 +11647,7 @@ export const flowScheduleCandidates = defineCommand({
               AND ludy_kernel.org_app_on(ei.org_id, 'sign')
               AND ei.status = 'pending'
               AND ei.due_date IS NOT NULL
-              AND ei.due_date <= (${ctx.now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
+              AND ei.due_date <= (${now}::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')::date + ${withinDays}::int
               AND e.status IN ('sent', 'in_progress', 'completed')
               AND e.source_kind = ANY(${sql.val([...SIGN_FLOW_ALLOWED_SOURCE_KINDS])}::text[])
               AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
@@ -11664,20 +11708,93 @@ export const flowScheduleCandidates = defineCommand({
       }
     }
 
-    // Advance the fair-rotation cursor for non-cron flows and for cron flows that had nothing due
-    // in this hour. When a due schedule.cron flow returns a candidate, defer stamping last_swept_at
-    // until kernel.flow.dispatch actually records the run so a transient enqueue failure, deadline,
-    // or org concurrency cap never silently drops the hourly/daily/monthly cron run.
-    if (triggerEvent !== 'schedule.cron' || candidates.length === 0) {
+  // Advance the fair-rotation cursor for non-cron flows and for cron flows that had nothing due
+  // in this hour. When a due schedule.cron flow returns a candidate, defer stamping last_swept_at
+  // until kernel.flow.dispatch actually records the run so a transient enqueue failure, deadline,
+  // or org concurrency cap never silently drops the hourly/daily/monthly cron run.
+  return {
+    candidates,
+    orgActive,
+    triggerEvent,
+    moduleDisabled: false,
+    shouldStampSwept: triggerEvent !== 'schedule.cron' || candidates.length === 0,
+    evaluatedAt,
+  };
+}
+
+// Read-only system query used by the 15-minute schedule sweep so empty ticks write zero
+// audit_event rows (#14101). Pair with kernel.flow.mark_swept only when last_swept_at must advance.
+export const flowScheduleCandidatesQuery = defineQuery({
+  name: 'kernel.flow.schedule_candidates_eval',
+  input: zFlowScheduleCandidatesInput,
+  access: 'system',
+  handler: async (ctx, input): Promise<FlowScheduleCandidatesEvalResult> => {
+    const { rows } = await sql<{ now: Date | string }>`SELECT pg_catalog.now() AS now`.execute(ctx.trx);
+    const rawNow = rows[0]?.now;
+    const now = rawNow instanceof Date ? rawNow : rawNow ? new Date(rawNow) : new Date();
+    return evaluateFlowScheduleCandidates(ctx, input, now);
+  },
+});
+
+export const flowScheduleCandidates = defineCommand({
+  name: 'kernel.flow.schedule_candidates',
+  input: zFlowScheduleCandidatesInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  target: (input) => ({ type: 'kernel.automation_flow', id: input.flowId }),
+  handler: async (ctx, input): Promise<FlowScheduleCandidatesResult> => {
+    const evalRes = await evaluateFlowScheduleCandidates(ctx, input, ctx.now);
+    if (evalRes.shouldStampSwept) {
       await ctx.trx
         .updateTable('ludy_kernel.automation_flow')
         .set({ last_swept_at: ctx.now })
         .where('org_id', '=', ctx.orgId)
-        .where('id', '=', flow.id)
+        .where('id', '=', input.flowId)
+        .where('status', '=', 'enabled')
+        .where('trigger_type', '=', 'schedule')
         .execute();
     }
+    return evalRes.orgActive !== undefined
+      ? { candidates: evalRes.candidates, orgActive: evalRes.orgActive }
+      : { candidates: evalRes.candidates };
+  },
+});
 
-    return { candidates, orgActive };
+// Bounded per-org system command advancing last_swept_at for checked scheduled flows (#14101)
+// so fair rotation and hourly cron suppression stay on the single Runtime.execute() write path
+// with at most one audit_event row per org instead of one+ per flow per tick.
+export const flowMarkSwept = defineCommand({
+  name: 'kernel.flow.mark_swept',
+  input: z.strictObject({
+    flowIds: z.array(zId).min(1).max(500),
+    sweptAt: z.iso.datetime({ offset: true }).optional(),
+  }),
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<FlowMarkSweptResult> => {
+    if (ctx.actor.type !== 'system') {
+      throw new DomainError('FORBIDDEN', 403, 'Only the system actor may mark flows swept');
+    }
+    const uniqueFlowIds = [...new Set(input.flowIds)];
+    const nowMs = ctx.now.getTime();
+    const minMs = nowMs - 10 * 60_000;
+    const requestedMs = input.sweptAt ? new Date(input.sweptAt).getTime() : nowMs;
+    const clampedMs = Number.isFinite(requestedMs)
+      ? Math.min(nowMs, Math.max(minMs, requestedMs))
+      : nowMs;
+    const effectiveSweptAt = new Date(clampedMs);
+    const { rows: updated } = await sql<{ id: string }>`
+      UPDATE ludy_kernel.automation_flow
+      SET last_swept_at = GREATEST(COALESCE(last_swept_at, '1970-01-01T00:00:00Z'::timestamptz), ${effectiveSweptAt}::timestamptz)
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND id = ANY(${sql.val(uniqueFlowIds)}::uuid[])
+        AND status = 'enabled'
+        AND trigger_type = 'schedule'
+      RETURNING id`.execute(ctx.trx);
+    ctx.audit({ flow_count: updated.length });
+    return { updated: updated.length };
   },
 });
 
@@ -11970,6 +12087,7 @@ export const automationFlowCommands: CommandDef<any, any>[] = [
   flowAiPreflight,
   flowRecordAiStep,
   flowScheduleCandidates,
+  flowMarkSwept,
   flowInstallTemplate,
 ];
 
@@ -11979,4 +12097,5 @@ export const automationFlowQueries: QueryDef<any, any>[] = [
   flowRunsList,
   flowDryRun,
   flowTemplatesList,
+  flowScheduleCandidatesQuery,
 ];

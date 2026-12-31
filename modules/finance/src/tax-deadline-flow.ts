@@ -23,7 +23,7 @@ import {
   taxDeadlineBucket,
   type TaxDeadlineBucketKey,
 } from '@ludy/kernel';
-import { defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import {
   buildTaxCalendarBriefFacts,
   buildTaxCalendarHub,
@@ -89,7 +89,7 @@ export function compactTaxDeadlineRunKey(
 }
 
 async function entityHasFinanceData(
-  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
   fctAssessments: readonly FctAssessmentCalendarInput[],
 ): Promise<boolean> {
@@ -133,26 +133,28 @@ async function entityHasFinanceData(
   return rows[0]?.has_data === true;
 }
 
-export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
-  name: 'finance.flow.tax_deadline_candidates',
-  input: z.strictObject({
-    legalEntityId: zId.nullable().optional(),
-    legalEntityIds: z.array(zId).max(500).optional(),
-    asOfDate: z.string().regex(DATE_ISO_RE).optional(),
-    horizonDays: z.number().int().min(1).max(14).default(14),
-    limit: z.number().int().min(1).max(50).default(25),
-    includeNoData: z.boolean().default(false),
-    includeReadiness: z.boolean().default(true),
-    excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
-    filterObligation: z.string().max(40).nullable().optional(),
-    filterPeriod: z.string().max(32).nullable().optional(),
-    filterDueDate: z.string().regex(DATE_ISO_RE).nullable().optional(),
-  }),
-  risk: 'R0',
-  sideEffect: 'none',
-  access: 'system',
-  handler: async (ctx, input): Promise<FlowTaxDeadlineCandidate[]> => {
-    const { rows: appRows } = await sql<{ enabled: boolean }>`
+const flowTaxDeadlineCandidatesInput = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  legalEntityIds: z.array(zId).max(500).optional(),
+  asOfDate: z.string().regex(DATE_ISO_RE).optional(),
+  horizonDays: z.number().int().min(1).max(14).default(14),
+  limit: z.number().int().min(1).max(50).default(25),
+  includeNoData: z.boolean().default(false),
+  includeReadiness: z.boolean().default(true),
+  excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
+  filterObligation: z.string().max(40).nullable().optional(),
+  filterPeriod: z.string().max(32).nullable().optional(),
+  filterDueDate: z.string().regex(DATE_ISO_RE).nullable().optional(),
+});
+
+async function findFlowTaxDeadlineCandidates(
+  ctx: QueryContext,
+  input: z.infer<typeof flowTaxDeadlineCandidatesInput>,
+): Promise<FlowTaxDeadlineCandidate[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện việc này');
+  }
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
       SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
     if (appRows[0]?.enabled !== true) {
       return [];
@@ -370,7 +372,25 @@ export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
     }
 
     return results;
-  },
+}
+
+export const financeFlowTaxDeadlineCandidatesCommand = defineCommand({
+  name: 'finance.flow.tax_deadline_candidates',
+  input: flowTaxDeadlineCandidatesInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: findFlowTaxDeadlineCandidates,
+});
+
+// Read-only system query counterpart to finance.flow.tax_deadline_candidates so scheduled sweeps
+// and dispatch hydration never write nested R0 audit_event rows (#14101).
+export const financeFlowTaxDeadlineCandidatesQuery = defineQuery({
+  name: 'finance.flow.tax_deadline_candidates_eval',
+  input: flowTaxDeadlineCandidatesInput,
+  access: 'system',
+  handler: findFlowTaxDeadlineCandidates,
 });
 
 export const taxDeadlineFlowCommands = [financeFlowTaxDeadlineCandidatesCommand];
+export const taxDeadlineFlowQueries = [financeFlowTaxDeadlineCandidatesQuery];

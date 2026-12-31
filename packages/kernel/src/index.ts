@@ -131,6 +131,8 @@ export {
   flowRecordAiStep,
   flowRunsList,
   flowScheduleCandidates,
+  flowScheduleCandidatesQuery,
+  flowMarkSwept,
   flowTemplatesList,
   flowUpdate,
   serializeStepSummary,
@@ -138,9 +140,11 @@ export {
   type FlowAiPreflightRequestPayload,
   type FlowAiPreflightResult,
   type FlowDispatchResult,
+  type FlowMarkSweptResult,
   type FlowPendingAiStep,
   type FlowRecordAiStepResult,
   type FlowScheduleCandidate,
+  type FlowScheduleCandidatesEvalResult,
   type FlowScheduleCandidatesResult,
 } from './automation-flows.ts';
 export {

@@ -661,22 +661,24 @@ function prevMonthYm(periodYm: string): string {
 // Read-only system command invoked by Ludy Flows scheduled sweep to find active recurring fixed-expense
 // templates due for the month that do not yet have a pending/approved/executed draft voucher proposal.
 // Strictly scoped by org_id and legal_entity_id. Never creates vouchers or posts ledger entries.
-export const financeFlowRecurringCandidatesCommand = defineCommand({
-  name: 'finance.flow.recurring_candidates',
-  input: z.strictObject({
-    legalEntityId: zId.nullable().optional(),
-    month: zExpenseBudgetMonth.optional(),
-    asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-    enabledSinceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-    leadDays: z.number().int().min(0).max(14).default(0),
-    limit: z.number().int().min(1).max(50).default(25),
-    excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
-  }),
-  risk: 'R0',
-  sideEffect: 'none',
-  access: 'system',
-  handler: async (ctx, input): Promise<FlowRecurringExpenseCandidate[]> => {
-    const today = input.asOfDate ?? (await databaseToday(ctx.trx));
+const flowRecurringCandidatesInput = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  month: zExpenseBudgetMonth.optional(),
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  enabledSinceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  leadDays: z.number().int().min(0).max(14).default(0),
+  limit: z.number().int().min(1).max(50).default(25),
+  excludeRunKeys: z.array(z.string().max(180)).max(500).default([]),
+});
+
+async function findFlowRecurringCandidates(
+  ctx: QueryContext,
+  input: z.infer<typeof flowRecurringCandidatesInput>,
+): Promise<FlowRecurringExpenseCandidate[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện việc này');
+  }
+  const today = input.asOfDate ?? (await databaseToday(ctx.trx));
     const baseMonth = input.month ?? today.slice(0, 7);
     const cutoffDate = addDaysIso(today, input.leadDays);
     const cutoffMonth = cutoffDate.slice(0, 7);
@@ -798,7 +800,24 @@ export const financeFlowRecurringCandidatesCommand = defineCommand({
     }
 
     return results;
-  },
+}
+
+export const financeFlowRecurringCandidatesCommand = defineCommand({
+  name: 'finance.flow.recurring_candidates',
+  input: flowRecurringCandidatesInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: findFlowRecurringCandidates,
+});
+
+// Read-only system query counterpart to finance.flow.recurring_candidates so scheduled sweeps
+// never write nested R0 audit_event rows (#14101).
+export const financeFlowRecurringCandidatesQuery = defineQuery({
+  name: 'finance.flow.recurring_candidates_eval',
+  input: flowRecurringCandidatesInput,
+  access: 'system',
+  handler: findFlowRecurringCandidates,
 });
 
 export const recurringExpenseCommands = [
@@ -808,4 +827,4 @@ export const recurringExpenseCommands = [
   financeFlowRecurringCandidatesCommand,
 ];
 
-export const recurringExpenseQueries = [financeRecurringExpenseTemplatesListQuery];
+export const recurringExpenseQueries = [financeRecurringExpenseTemplatesListQuery, financeFlowRecurringCandidatesQuery];

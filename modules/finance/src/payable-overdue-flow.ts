@@ -12,7 +12,7 @@ import {
   zId,
 } from '@ludy/kernel-contract';
 import type { PayableOverdueBucketKey } from '@ludy/kernel';
-import { defineCommand, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal, PAYABLE_ACCOUNT } from '@ludy/l10n-vn';
 import { accountFor } from './domain/account-map.ts';
 import { agingBucketOf, buildAging, type AgingInvoice } from './domain/aging.ts';
@@ -64,7 +64,7 @@ export function compactPayableOverdueRunKey(
 }
 
 async function entityHasFinanceData(
-  ctx: Pick<CommandContext, 'trx' | 'orgId'>,
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
   legalEntityId: string,
 ): Promise<boolean> {
   const { rows } = await sql<{ has_data: boolean }>`
@@ -106,23 +106,25 @@ async function entityHasFinanceData(
   return rows[0]?.has_data === true;
 }
 
-export const financeFlowOverduePayableCandidatesCommand = defineCommand({
-  name: 'finance.flow.overdue_payable_candidates',
-  input: z.strictObject({
-    legalEntityId: zId.nullable().optional(),
-    legalEntityIds: z.array(zId).max(500).optional(),
-    asOfDate: z.string().regex(DATE_ISO_RE).optional(),
-    minOverdueDays: z.number().int().min(1).max(365).default(1),
-    limit: z.number().int().min(1).max(50).default(25),
-    includeNoData: z.boolean().default(false),
-    excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
-    filterBucket: z.enum(PRIORITY_BUCKET_ORDER).nullable().optional(),
-  }),
-  risk: 'R0',
-  sideEffect: 'none',
-  access: 'system',
-  handler: async (ctx, input): Promise<FlowOverduePayableCandidate[]> => {
-    const { rows: appRows } = await sql<{ enabled: boolean }>`
+const flowOverduePayableCandidatesInput = z.strictObject({
+  legalEntityId: zId.nullable().optional(),
+  legalEntityIds: z.array(zId).max(500).optional(),
+  asOfDate: z.string().regex(DATE_ISO_RE).optional(),
+  minOverdueDays: z.number().int().min(1).max(365).default(1),
+  limit: z.number().int().min(1).max(50).default(25),
+  includeNoData: z.boolean().default(false),
+  excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
+  filterBucket: z.enum(PRIORITY_BUCKET_ORDER).nullable().optional(),
+});
+
+async function findFlowOverduePayableCandidates(
+  ctx: QueryContext,
+  input: z.infer<typeof flowOverduePayableCandidatesInput>,
+): Promise<FlowOverduePayableCandidate[]> {
+  if (ctx.actor.type !== 'system') {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ hệ thống mới được thực hiện việc này');
+  }
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
       SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
     if (appRows[0]?.enabled !== true) {
       return [];
@@ -325,7 +327,25 @@ export const financeFlowOverduePayableCandidatesCommand = defineCommand({
     }
 
     return results;
-  },
+}
+
+export const financeFlowOverduePayableCandidatesCommand = defineCommand({
+  name: 'finance.flow.overdue_payable_candidates',
+  input: flowOverduePayableCandidatesInput,
+  risk: 'R0',
+  sideEffect: 'none',
+  access: 'system',
+  handler: findFlowOverduePayableCandidates,
+});
+
+// Read-only system query counterpart to finance.flow.overdue_payable_candidates so scheduled sweeps
+// and dispatch hydration never write nested R0 audit_event rows (#14101).
+export const financeFlowOverduePayableCandidatesQuery = defineQuery({
+  name: 'finance.flow.overdue_payable_candidates_eval',
+  input: flowOverduePayableCandidatesInput,
+  access: 'system',
+  handler: findFlowOverduePayableCandidates,
 });
 
 export const payableOverdueFlowCommands = [financeFlowOverduePayableCandidatesCommand];
+export const payableOverdueFlowQueries = [financeFlowOverduePayableCandidatesQuery];
