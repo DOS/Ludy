@@ -77,19 +77,24 @@ suite('Ludy Flows schedule sweep audit reduction (#14101)', () => {
     });
   }
 
+  let supplierSeq = 1;
+
   async function seedPayableInvoice(legalEntityId: string, dueDate: string, total: string): Promise<void> {
     const docId = randomUUID();
     const partyId = randomUUID();
     const fileId = randomUUID();
     const entryId = randomUUID();
+    const seq = supplierSeq;
+    supplierSeq += 1;
+    const taxCode = `010${String(seq).padStart(7, '0')}`;
     const invoiceDate = addCalendarDays(dueDate, -15);
     const sha256 = createHash('sha256').update(`${docId}:po.pdf`).digest('hex');
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, name, kind, tax_code)
-         VALUES ($1, $2, 'Test Supplier Co', 'organization', '0109999999')`,
-        [orgId, partyId],
+         VALUES ($1, $2, $3, 'organization', $4)`,
+        [orgId, partyId, `Test Supplier Co ${seq}`, taxCode],
       );
       await c.query(
         `INSERT INTO ludy_kernel.file (
