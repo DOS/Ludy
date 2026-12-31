@@ -310,6 +310,7 @@ export class LudyMailOutlookConnector {
       expires_in?: number;
       scope?: string;
       error?: string;
+      error_codes?: number[];
     }>(
       'outlook',
       `https://login.microsoftonline.com/${encodeURIComponent(this.tenant)}/oauth2/v2.0/token`,
@@ -323,7 +324,15 @@ export class LudyMailOutlookConnector {
       'Ludy-Mail/1',
     );
     if (res.status < 200 || res.status >= 300 || !res.data?.access_token) {
-      const revoked = res.data?.error === 'invalid_grant';
+      // unauthorized_client occurs when switching OAuth clients (e.g. CRM_* -> MAIL_*): prompt reconnect.
+      // Keep invalid_client and Entra AADSTS700016 (app not found in tenant / operator misconfig) at 503
+      // so a secret rotation or wrong client/tenant setting never expires healthy mailboxes.
+      const isAppNotFound =
+        res.data?.error === 'unauthorized_client' &&
+        Array.isArray(res.data?.error_codes) &&
+        res.data.error_codes.includes(700016);
+      const revoked =
+        res.data?.error === 'invalid_grant' || (res.data?.error === 'unauthorized_client' && !isAppNotFound);
       throw new DomainError('OAUTH_REFRESH_FAILED', revoked ? 401 : 503, 'Microsoft Outlook token refresh failed');
     }
     const expiresAt = res.data.expires_in

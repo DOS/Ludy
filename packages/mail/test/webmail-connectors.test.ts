@@ -1634,4 +1634,51 @@ describe('@ludy/mail webmail connectors', () => {
     const { folders } = await listImapFolders({ plain: [`() "/" "${'\\'.repeat(60_001)}`, '() "\\\\" "INBOX\\\\Sent"'] });
     expect(kindsOf(folders)).toEqual({ 'INBOX\\Sent': 'sent' });
   });
+
+  it('maps unauthorized_client and invalid_grant to 401 while keeping invalid_client and AADSTS700016 at 503 on OAuth refresh (#14073)', async () => {
+    const makeRefreshMock = (status: number, body: Record<string, unknown>) =>
+      (async () => ({
+        status,
+        headers: {},
+        body: Buffer.from(JSON.stringify(body), 'utf8'),
+      })) as never;
+
+    for (const [status, error, expectedStatus] of [
+      [400, 'unauthorized_client', 401],
+      [400, 'invalid_grant', 401],
+      [401, 'invalid_client', 503],
+      [500, 'server_error', 503],
+    ] as const) {
+      const gmail = new LudyMailGmailConnector({
+        clientId: 'gid',
+        clientSecret: 'gsec',
+        requestFn: makeRefreshMock(status, { error }),
+      });
+      await expect(gmail.refreshToken('rt-1')).rejects.toMatchObject({
+        code: 'OAUTH_REFRESH_FAILED',
+        status: expectedStatus,
+      });
+
+      const outlook = new LudyMailOutlookConnector({
+        clientId: 'oid',
+        clientSecret: 'osec',
+        requestFn: makeRefreshMock(status, { error }),
+      });
+      await expect(outlook.refreshToken('rt-1')).rejects.toMatchObject({
+        code: 'OAUTH_REFRESH_FAILED',
+        status: expectedStatus,
+      });
+    }
+
+    // Entra AADSTS700016 (app not found in tenant) is operator misconfiguration and must stay retryable 503.
+    const outlookWrongApp = new LudyMailOutlookConnector({
+      clientId: 'oid',
+      clientSecret: 'osec',
+      requestFn: makeRefreshMock(400, { error: 'unauthorized_client', error_codes: [700016] }),
+    });
+    await expect(outlookWrongApp.refreshToken('rt-1')).rejects.toMatchObject({
+      code: 'OAUTH_REFRESH_FAILED',
+      status: 503,
+    });
+  });
 });

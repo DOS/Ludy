@@ -30,6 +30,8 @@ const SLOW_UPLOAD_BYTES_PER_SECOND = 400 * 1024;
 const uploadTimeMs = (bytes: number) => Math.ceil(bytes / SLOW_UPLOAD_BYTES_PER_SECOND) * 1000;
 // Saving the copy of a sent email (#13942) holds the send worker, so it gets a shorter ceiling.
 const SENT_COPY_CEILING_MS = 60_000;
+// Cap extra wall-clock time added for slow large SMTP uploads above messageTimeoutMs (#14073).
+const MAX_SEND_EXTRA_UPLOAD_MS = 3 * 60_000;
 const DEFAULT_SENT_COPY_RECHECK_MS = 2_000;
 const MAX_SENT_FOLDERS_CHECKED = 3;
 const MAX_LINE_BYTES = 65_536;
@@ -61,7 +63,7 @@ export interface ImapSmtpConnectorOptions {
   timeoutMs?: number;
   /** Per-message timeout in ms for full BODY.PEEK[] downloads and SMTP DATA transmits (default 30,000 ms). */
   messageTimeoutMs?: number;
-  /** Overall wall-clock ceiling in ms for a single syncFolder or sendRaw session (default 120,000 ms). */
+  /** Overall wall-clock ceiling in ms for a single syncFolder or sendRaw session (default 120,000 ms; sendRaw extends up to +180,000 ms for payloads > 400 KiB). */
   syncCeilingMs?: number;
   /** Wait before looking a second time for a copy the server files itself (default 2,000 ms). */
   sentCopyRecheckMs?: number;
@@ -909,8 +911,14 @@ export class LudyMailImapSmtpConnector {
     }
     const recipients = input.recipients.map((rcpt) => assertSmtpEnvelopeAddress(rcpt, 'recipient'));
     const stuffed = dotStuffSmtpBody(input.rawRfc822);
-
-    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const stuffedBytes = Buffer.byteLength(stuffed, 'utf8');
+    const uploadBudgetMs = uploadTimeMs(stuffedBytes);
+    // Keep syncCeilingMs unchanged for small payloads (<= 400 KiB); extend overallDeadline for larger
+    // payloads by the upload time beyond messageTimeoutMs so slow 25 MB (up to ~35 MB base64 MIME)
+    // SMTP sends are not cut short after handshake and RCPT TO round trips (#14073).
+    const extraUploadMs =
+      stuffedBytes > SLOW_UPLOAD_BYTES_PER_SECOND ? Math.max(0, uploadBudgetMs - this.messageTimeoutMs) : 0;
+    const overallDeadline = Date.now() + this.syncCeilingMs + Math.min(extraUploadMs, MAX_SEND_EXTRA_UPLOAD_MS);
     const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
     const socket = await this.connectFn({
@@ -982,7 +990,7 @@ export class LudyMailImapSmtpConnector {
         });
       }
       // overallDeadline still ends it.
-      reader.setOperationTimeout(Math.max(this.messageTimeoutMs, uploadTimeMs(stuffed.length)));
+      reader.setOperationTimeout(Math.max(this.messageTimeoutMs, uploadBudgetMs));
       socket.write(`${stuffed}\r\n.\r\n`);
       const dataDone = await readSmtpResponse(reader);
       if (dataDone.code !== 250) {
