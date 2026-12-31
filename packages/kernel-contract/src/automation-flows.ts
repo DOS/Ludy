@@ -451,10 +451,30 @@ function isIntegerInRange(value: unknown, min: number, max: number): value is nu
   return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
 }
 
-export function validateFlowTriggerConfig(
+export type FlowTriggerConfigErrorCode =
+  | 'cron_unknown_key'
+  | 'cron_hour_required'
+  | 'cron_mutually_exclusive'
+  | 'cron_weekday_range'
+  | 'cron_day_of_month_range'
+  | 'schedule_unknown_key'
+  | 'schedule_integer_range'
+  | 'schedule_enum_invalid';
+
+export interface FlowTriggerConfigError {
+  readonly code: FlowTriggerConfigErrorCode;
+  readonly message: string;
+  readonly key?: string | undefined;
+  readonly min?: number | undefined;
+  readonly max?: number | undefined;
+  readonly values?: string | undefined;
+  readonly triggerEvent?: FlowTriggerEvent | undefined;
+}
+
+export function validateFlowTriggerConfigIssue(
   triggerEvent: FlowTriggerEvent,
   triggerConfig: Readonly<Record<string, unknown>>,
-): string | null {
+): FlowTriggerConfigError | null {
   if (!(FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent)) {
     return null;
   }
@@ -462,22 +482,39 @@ export function validateFlowTriggerConfig(
   if (triggerEvent === 'schedule.cron') {
     for (const [key, value] of Object.entries(triggerConfig)) {
       if (value !== undefined && !CRON_ALLOWED_KEYS.has(key)) {
-        return `Cấu hình lịch chạy định kỳ chứa trường không hợp lệ (${key}).`;
+        return {
+          code: 'cron_unknown_key',
+          key,
+          message: `Cấu hình lịch chạy định kỳ chứa trường không hợp lệ (${key}).`,
+        };
       }
     }
     if (!isIntegerInRange(triggerConfig.hour, 0, 23)) {
-      return 'Lịch chạy định kỳ cần chọn giờ chạy hợp lệ (từ 0 đến 23 giờ).';
+      return {
+        code: 'cron_hour_required',
+        message: 'Lịch chạy định kỳ cần chọn giờ chạy hợp lệ (từ 0 đến 23 giờ).',
+      };
     }
     const hasWeekday = triggerConfig.weekday !== undefined;
     const hasDayOfMonth = triggerConfig.dayOfMonth !== undefined;
     if (hasWeekday && hasDayOfMonth) {
-      return 'Lịch chạy định kỳ chỉ chọn theo thứ trong tuần hoặc theo ngày trong tháng, không chọn đồng thời cả hai.';
+      return {
+        code: 'cron_mutually_exclusive',
+        message:
+          'Lịch chạy định kỳ chỉ chọn theo thứ trong tuần hoặc theo ngày trong tháng, không chọn đồng thời cả hai.',
+      };
     }
     if (hasWeekday && !isIntegerInRange(triggerConfig.weekday, 0, 6)) {
-      return 'Thứ trong tuần phải là số nguyên từ 0 (Chủ nhật) đến 6 (Thứ bảy).';
+      return {
+        code: 'cron_weekday_range',
+        message: 'Thứ trong tuần phải là số nguyên từ 0 (Chủ nhật) đến 6 (Thứ bảy).',
+      };
     }
     if (hasDayOfMonth && !isIntegerInRange(triggerConfig.dayOfMonth, 1, 31)) {
-      return 'Ngày trong tháng phải là số nguyên từ 1 đến 31.';
+      return {
+        code: 'cron_day_of_month_range',
+        message: 'Ngày trong tháng phải là số nguyên từ 1 đến 31.',
+      };
     }
     return null;
   }
@@ -489,28 +526,50 @@ export function validateFlowTriggerConfig(
     if (value === undefined) continue;
     const spec = byKey.get(key);
     if (!spec) {
-      return `Cấu hình kích hoạt chứa trường không hợp lệ (${key}) cho lịch ${triggerEvent}.`;
+      return {
+        code: 'schedule_unknown_key',
+        key,
+        triggerEvent,
+        message: `Cấu hình kích hoạt chứa trường không hợp lệ (${key}) cho lịch ${triggerEvent}.`,
+      };
     }
     if (spec.kind === 'integer') {
       if (!isIntegerInRange(value, spec.min, spec.max)) {
-        return `Giá trị ${key} phải là số nguyên từ ${spec.min} đến ${spec.max}.`;
+        return {
+          code: 'schedule_integer_range',
+          key,
+          min: spec.min,
+          max: spec.max,
+          message: `Giá trị ${key} phải là số nguyên từ ${spec.min} đến ${spec.max}.`,
+        };
       }
     } else if (typeof value !== 'string' || !spec.values.includes(value)) {
-      return `Giá trị ${key} không hợp lệ (chỉ chấp nhận: ${spec.values.join(', ')}).`;
+      return {
+        code: 'schedule_enum_invalid',
+        key,
+        values: spec.values.join(', '),
+        message: `Giá trị ${key} không hợp lệ (chỉ chấp nhận: ${spec.values.join(', ')}).`,
+      };
     }
   }
   return null;
 }
 
-const zTriggerConfig = z
-  .record(z.string(), z.unknown())
-  .default({})
-  .superRefine((cfg, ctx) => {
-    const bytes = pgJsonbByteLength(cfg);
-    if (bytes > FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES) {
-      ctx.addIssue({ code: 'custom', message: `Trigger config exceeds ${FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES} bytes` });
-    }
-  });
+export function validateFlowTriggerConfig(
+  triggerEvent: FlowTriggerEvent,
+  triggerConfig: Readonly<Record<string, unknown>>,
+): string | null {
+  return validateFlowTriggerConfigIssue(triggerEvent, triggerConfig)?.message ?? null;
+}
+
+// Do NOT attach .default({}) inside .optional(): in Zod 4, $ZodOptional executes a defaulted inner
+// schema when the key is absent, which turns omitted triggerConfig into {} and breaks partial updates.
+const zTriggerConfigValue = z.record(z.string(), z.unknown()).superRefine((cfg, ctx) => {
+  const bytes = pgJsonbByteLength(cfg);
+  if (bytes > FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES) {
+    ctx.addIssue({ code: 'custom', message: `Trigger config exceeds ${FLOW_LIMITS.MAX_TRIGGER_CONFIG_BYTES} bytes` });
+  }
+});
 
 const zTemplateKey = z
   .string()
@@ -537,7 +596,7 @@ const zFlowCreateBase = z.strictObject({
   templateKey: zTemplateKey,
   triggerType: z.enum(FLOW_TRIGGER_TYPES),
   triggerEvent: z.enum(FLOW_TRIGGER_EVENTS),
-  triggerConfig: zTriggerConfig.optional(),
+  triggerConfig: zTriggerConfigValue.optional(),
   conditions: zFlowConditions.optional(),
   steps: zFlowSteps,
   legalEntityId: zId.nullable().optional(),
@@ -552,7 +611,7 @@ export const zFlowUpdateInput = z.strictObject({
   description: z.string().trim().max(500).nullable().optional(),
   triggerType: z.enum(FLOW_TRIGGER_TYPES).optional(),
   triggerEvent: z.enum(FLOW_TRIGGER_EVENTS).optional(),
-  triggerConfig: zTriggerConfig.optional(),
+  triggerConfig: zTriggerConfigValue.optional(),
   conditions: zFlowConditions.optional(),
   steps: zFlowSteps.optional(),
   legalEntityId: zId.nullable().optional(),

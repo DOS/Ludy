@@ -1219,6 +1219,16 @@ export const en = {
         invalidList: 'List condition requires 1 to 25 comma-separated values.',
         invalidString: 'Please enter a comparison value for the text condition.',
         stepConfigRequired: 'Step {index, number} is missing required configuration or is incompatible with the selected trigger.',
+        triggerConfig: {
+          cron_unknown_key: 'Recurring schedule contains an invalid field ({key}).',
+          cron_hour_required: 'Recurring schedule requires a valid run hour (0 to 23).',
+          cron_mutually_exclusive: 'Choose either day of week or day of month, not both.',
+          cron_weekday_range: 'Day of week must be between Sunday (0) and Saturday (6).',
+          cron_day_of_month_range: 'Day of month must be an integer from 1 to 31.',
+          schedule_unknown_key: 'Schedule configuration contains an invalid field ({key}).',
+          schedule_integer_range: '{field} must be an integer from {min, number} to {max, number}.',
+          schedule_enum_invalid: '{field} has an invalid value (allowed: {values}).',
+        },
       },
     },
     dryRun: {

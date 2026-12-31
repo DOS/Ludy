@@ -1249,6 +1249,16 @@ export const vi = {
         invalidList: 'Danh sách so sánh cần từ 1 đến 25 giá trị, ngăn cách bởi dấu phẩy.',
         invalidString: 'Vui lòng nhập giá trị so sánh cho điều kiện văn bản.',
         stepConfigRequired: 'Bước {index, number} thiếu thông tin bắt buộc hoặc không tương thích với sự kiện kích hoạt đã chọn.',
+        triggerConfig: {
+          cron_unknown_key: 'Cấu hình lịch chạy định kỳ chứa trường không hợp lệ ({key}).',
+          cron_hour_required: 'Lịch chạy định kỳ cần chọn giờ chạy hợp lệ (từ 0 đến 23 giờ).',
+          cron_mutually_exclusive: 'Lịch chạy định kỳ chỉ chọn theo thứ trong tuần hoặc theo ngày trong tháng, không chọn đồng thời cả hai.',
+          cron_weekday_range: 'Thứ trong tuần phải là số nguyên từ 0 (Chủ nhật) đến 6 (Thứ bảy).',
+          cron_day_of_month_range: 'Ngày trong tháng phải là số nguyên từ 1 đến 31.',
+          schedule_unknown_key: 'Cấu hình kích hoạt chứa trường không hợp lệ ({key}).',
+          schedule_integer_range: '{field} phải là số nguyên từ {min, number} đến {max, number}.',
+          schedule_enum_invalid: '{field} không hợp lệ (chỉ chấp nhận: {values}).',
+        },
       },
     },
     dryRun: {

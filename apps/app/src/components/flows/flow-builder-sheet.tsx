@@ -14,6 +14,7 @@ import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   getDefaultFlowTriggerConfig,
   validateFlowTriggerConfig,
+  validateFlowTriggerConfigIssue,
   zBuiltinProjectTemplateKey,
   type FlowAiUnavailableMode,
   type FlowAllowedAction,
@@ -24,6 +25,7 @@ import {
   type FlowDryRunResult,
   type FlowScheduleTriggerEvent,
   type FlowStep,
+  type FlowTriggerConfigError,
   type FlowTriggerConfigFieldSpec,
   type FlowTriggerEvent,
   type FlowTriggerType,
@@ -206,11 +208,14 @@ export function TriggerConfigFields({
     };
 
     const handleHourChange = (raw: string) => {
-      const next: Record<string, unknown> = { ...triggerConfig };
-      if (raw === '') {
-        delete next.hour;
-      } else {
+      const next: Record<string, unknown> = {};
+      if (raw !== '') {
         next.hour = Number(raw);
+      }
+      if (frequency === 'weekly') {
+        next.weekday = typeof triggerConfig.weekday === 'number' ? triggerConfig.weekday : 1;
+      } else if (frequency === 'monthly') {
+        next.dayOfMonth = typeof triggerConfig.dayOfMonth === 'number' ? triggerConfig.dayOfMonth : 1;
       }
       onChange(next);
     };
@@ -1894,6 +1899,32 @@ export function FlowBuilderSheet({
     }
   }
 
+  function formatTriggerConfigError(issue: FlowTriggerConfigError): string {
+    const fieldLabel = issue.key
+      ? t(`builder.scheduleConfig.fields.${issue.key}` as never)
+      : '';
+    switch (issue.code) {
+      case 'cron_unknown_key':
+      case 'schedule_unknown_key':
+        return t(`builder.errors.triggerConfig.${issue.code}` as never, {
+          key: issue.key ?? '',
+        });
+      case 'schedule_integer_range':
+        return t('builder.errors.triggerConfig.schedule_integer_range', {
+          field: fieldLabel,
+          min: issue.min ?? 0,
+          max: issue.max ?? 0,
+        });
+      case 'schedule_enum_invalid':
+        return t('builder.errors.triggerConfig.schedule_enum_invalid', {
+          field: fieldLabel,
+          values: issue.values ?? '',
+        });
+      default:
+        return t(`builder.errors.triggerConfig.${issue.code}` as never);
+    }
+  }
+
   function handleSubmit() {
     setValidationError(null);
     const trimmedName = name.trim();
@@ -1906,12 +1937,39 @@ export function FlowBuilderSheet({
       return;
     }
     const nextTriggerConfig = canonicalizeTriggerConfig(triggerConfig);
-    const triggerConfigError = validateFlowTriggerConfig(triggerEvent, nextTriggerConfig);
-    if (triggerConfigError) {
-      setValidationError(triggerConfigError);
+    const triggerConfigIssue = validateFlowTriggerConfigIssue(triggerEvent, nextTriggerConfig);
+    if (triggerConfigIssue) {
+      setValidationError(formatTriggerConfigError(triggerConfigIssue));
       return;
     }
-    const parsedConds = parseConditionDrafts(triggerEvent, combinator, conditionDrafts, nestedGroups);
+    // If a linked threshold input was cleared to empty (reverting to default), sync its matching
+    // condition row back to the default so triggerConfig and conditions stay aligned.
+    const linked = (FLOW_SCHEDULE_TRIGGER_EVENTS as readonly string[]).includes(triggerEvent)
+      ? LINKED_THRESHOLD_CONDITION[triggerEvent as FlowScheduleTriggerEvent]
+      : undefined;
+    let effectiveConditionDrafts = conditionDrafts;
+    if (
+      linked &&
+      !Object.prototype.hasOwnProperty.call(nextTriggerConfig, linked.configKey) &&
+      lastSyncedThresholdRef.current !== null &&
+      lastSyncedThresholdRef.current !== linked.defaultValue
+    ) {
+      const prevStr = String(lastSyncedThresholdRef.current);
+      const defaultStr = String(linked.defaultValue);
+      effectiveConditionDrafts = conditionDrafts.map((row) =>
+        row.field === linked.field && row.op === linked.op && row.valueText.trim() === prevStr
+          ? { ...row, valueText: defaultStr }
+          : row,
+      );
+      setConditionDrafts(effectiveConditionDrafts);
+      lastSyncedThresholdRef.current = linked.defaultValue;
+    }
+    const parsedConds = parseConditionDrafts(
+      triggerEvent,
+      combinator,
+      effectiveConditionDrafts,
+      nestedGroups,
+    );
     if (!parsedConds.ok) {
       setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
       return;

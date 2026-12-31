@@ -21,7 +21,7 @@ import {
   type FlowDispatchResult,
   type FlowScheduleCandidatesResult,
 } from '@ludy/kernel';
-import { validateFlowTriggerConfig, type FlowView } from '@ludy/kernel-contract';
+import { validateFlowTriggerConfig, zFlowUpdateInput, type FlowView } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { TEST_MANIFESTS } from './manifests.ts';
 
@@ -43,6 +43,15 @@ describe('validateFlowTriggerConfig unit checks (#14102)', () => {
     for (const tpl of FLOW_STARTER_TEMPLATES) {
       expect(validateFlowTriggerConfig(tpl.triggerEvent, tpl.triggerConfig), tpl.templateKey).toBeNull();
     }
+  });
+
+  it('does not synthesize triggerConfig: {} when omitted in zFlowUpdateInput', () => {
+    const parsed = zFlowUpdateInput.parse({
+      flowId: '01900000-0000-7000-8000-000000000001',
+      name: 'Renamed flow',
+    });
+    expect('triggerConfig' in parsed).toBe(false);
+    expect(parsed.triggerConfig).toBeUndefined();
   });
 
   it('rejects invalid cron and schedule configs with Vietnamese messages', () => {
@@ -71,6 +80,7 @@ suite('Ludy Flows schedule triggerConfig validation & cron timing (#14102)', () 
   let app: Runtime;
   let worker: Runtime;
   let owner = '';
+  let secondAdmin = '';
   let orgId = '';
 
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
@@ -131,7 +141,20 @@ suite('Ludy Flows schedule triggerConfig validation & cron timing (#14102)', () 
       email: 'owner@flows-14102.test',
       name: 'Owner',
     });
+    secondAdmin = await upsertIdentity(appDb, {
+      issuer: 'flows-14102-test',
+      subject: randomUUID(),
+      email: 'admin2@flows-14102.test',
+      name: 'Admin Two',
+    });
     ({ orgId } = await createOrg(app, asUser(owner), 'Flows 14102 Org'));
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')`,
+        [orgId, secondAdmin],
+      );
+    });
   }, 120_000);
 
   afterAll(async () => {
@@ -253,6 +276,58 @@ suite('Ludy Flows schedule triggerConfig validation & cron timing (#14102)', () 
       status: 422,
       message: expect.stringMatching(/0 đến 23/),
     });
+  });
+
+  it('preserves trigger_config and enabled status on name-only updates omitting triggerConfig', async () => {
+    const overdue = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Overdue 30d original',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.invoice.overdue',
+        triggerConfig: { minOverdueDays: 30 },
+        steps: NOTICE_STEP,
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    const renamedOverdue = await app.execute<FlowView>(
+      'kernel.flow.update',
+      { flowId: overdue.id, name: 'Overdue 30d renamed' },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(renamedOverdue.name).toBe('Overdue 30d renamed');
+    expect(renamedOverdue.triggerConfig).toEqual({ minOverdueDays: 30 });
+
+    const cronFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Cron 08:00 original',
+        triggerType: 'schedule',
+        triggerEvent: 'schedule.cron',
+        triggerConfig: { hour: 8 },
+        steps: NOTICE_STEP,
+      },
+      { orgId, actor: asUser(owner) },
+    );
+    const enabledCron = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: cronFlow.id },
+      { orgId, actor: asUser(owner) },
+    );
+    expect(enabledCron.status).toBe('enabled');
+
+    // A name-only update by a second admin must keep { hour: 8 } and must NOT pause the enabled flow.
+    const renamedCron = await app.execute<FlowView>(
+      'kernel.flow.update',
+      { flowId: cronFlow.id, name: 'Cron 08:00 renamed' },
+      { orgId, actor: asUser(secondAdmin) },
+    );
+    expect(renamedCron.name).toBe('Cron 08:00 renamed');
+    expect(renamedCron.triggerConfig).toEqual({ hour: 8 });
+    expect(renamedCron.status).toBe('enabled');
+
+    await app.execute('kernel.flow.archive', { flowId: cronFlow.id }, { orgId, actor: asUser(owner) });
+    await app.execute('kernel.flow.archive', { flowId: overdue.id }, { orgId, actor: asUser(owner) });
   });
 
   it('produces exactly 1 run across 24 hourly ticks for schedule.cron hour: 8 (UTC+7)', async () => {

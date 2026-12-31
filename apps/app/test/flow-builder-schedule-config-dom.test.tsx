@@ -159,11 +159,15 @@ describe('FlowBuilderSheet schedule triggerConfig UI (#14102)', () => {
     await dom.teardownScopedDom();
   });
 
-  async function renderBuilder(flow: FlowView, onSaveUpdate: (patch: FlowUpdateInput) => void) {
+  async function renderBuilder(
+    flow: FlowView,
+    onSaveUpdate: (patch: FlowUpdateInput) => void,
+    locale: 'vi' | 'en' = 'vi',
+  ) {
     await act(async () => {
       root!.render(
         <QueryClientProvider client={qc}>
-          <IntlProvider locale="vi" messages={catalog('vi')} timeZone="Asia/Ho_Chi_Minh">
+          <IntlProvider locale={locale} messages={catalog(locale)} timeZone="Asia/Ho_Chi_Minh">
             <FlowBuilderSheet
               open
               initial={buildInitialStateFromFlow(flow)}
@@ -272,5 +276,25 @@ describe('FlowBuilderSheet schedule triggerConfig UI (#14102)', () => {
 
     expect(saved).toHaveLength(0);
     expect(container.textContent).toMatch(/giờ chạy hợp lệ/);
+  });
+
+  it('shows localized English validation copy when locale is en', async () => {
+    const saved: FlowUpdateInput[] = [];
+    await renderBuilder(
+      makeInvoiceOverdueFlow({
+        triggerEvent: 'schedule.cron',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+      }),
+      (patch) => saved.push(patch),
+      'en',
+    );
+
+    await act(async () => {
+      click(container.querySelector('[data-testid="builder-save-btn"]') as FakeDomNode | null);
+    });
+
+    expect(saved).toHaveLength(0);
+    expect(container.textContent).toContain('Recurring schedule requires a valid run hour (0 to 23).');
   });
 });
