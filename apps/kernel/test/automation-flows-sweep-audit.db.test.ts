@@ -384,6 +384,14 @@ suite('Ludy Flows schedule sweep audit reduction (#14101)', () => {
     await seedPayableInvoice(entity2, addCalendarDays(todayIso, -10), '9000000');
     const [orderedFirst, orderedSecond] = [flow1.id, flow2.id].sort();
     await admin(async (c) => {
+      // Finalize the step 2 waiting_ai run so it no longer consumes a live concurrency slot
+      // while preserving its row/idempotency key for the already-dispatched bucket.
+      await c.query(
+        `UPDATE ludy_kernel.automation_flow_run
+         SET status = 'succeeded', lease_expires_at = NULL, finished_at = pg_catalog.now()
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, dispatched.runId],
+      );
       await c.query(
         `DELETE FROM ludy_kernel.automation_flow_run
          WHERE org_id = $1 AND idempotency_key LIKE 'cap-test:%'`,
