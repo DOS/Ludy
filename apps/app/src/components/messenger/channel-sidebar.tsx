@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Channel, DM, and Object-linked Thread sidebar for Ludy Messenger (#9639, #13395, Refs #9274):
 // DingTalk/Lark-style `Chat v` filter header + single `+` quick-create menu (search unified in GlobalTopBar Cmd+K).
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslations } from 'use-intl';
 import type { MessengerChannelView } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -25,6 +25,10 @@ import {
   partitionChannels,
   type MessengerSidebarFilter,
 } from '../../lib/messenger.ts';
+import {
+  createHoverPrefetchScheduler,
+  type HoverPrefetchScheduler,
+} from '../../lib/messenger-prefetch.ts';
 
 export interface MessengerChannelSidebarProps {
   channels: readonly MessengerChannelView[];
@@ -32,6 +36,7 @@ export interface MessengerChannelSidebarProps {
   activeFilter?: MessengerSidebarFilter | undefined;
   onFilterChange?: ((filter: MessengerSidebarFilter) => void) | undefined;
   onSelectChannel: (channelId: string) => void;
+  onPrefetchChannel?: ((channelId: string) => void) | undefined;
   onOpenCreateChannel: () => void;
   onOpenStartDm: () => void;
   canCreateChannel: boolean;
@@ -50,6 +55,7 @@ export function MessengerChannelSidebar({
   activeFilter: controlledFilter,
   onFilterChange,
   onSelectChannel,
+  onPrefetchChannel,
   onOpenCreateChannel,
   onOpenStartDm,
   canCreateChannel,
@@ -58,6 +64,31 @@ export function MessengerChannelSidebar({
   const t = useTranslations('messenger.sidebar');
   const tc = useTranslations('common');
   const tObj = useTranslations('messenger.objectTypes');
+
+  const onPrefetchChannelRef = useRef(onPrefetchChannel);
+  onPrefetchChannelRef.current = onPrefetchChannel;
+  const selectedChannelIdRef = useRef(selectedChannelId);
+  selectedChannelIdRef.current = selectedChannelId;
+  const schedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((channelId) => {
+      if (channelId !== selectedChannelIdRef.current) {
+        onPrefetchChannelRef.current?.(channelId);
+      }
+    });
+    schedulerRef.current = scheduler;
+    return () => {
+      scheduler.dispose();
+      if (schedulerRef.current === scheduler) {
+        schedulerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    schedulerRef.current?.cancel();
+  }, [selectedChannelId]);
 
   const [internalFilter, setInternalFilter] = useState<MessengerSidebarFilter>('all');
   const currentFilter = controlledFilter ?? internalFilter;
@@ -134,11 +165,29 @@ export function MessengerChannelSidebar({
     const active = channel.id === selectedChannelId;
     const hasUnread = channel.unreadCount > 0;
     const mentionCount = channel.unreadMentionCount ?? 0;
+    const schedulePrefetch = () => {
+      if (!active && onPrefetchChannelRef.current) {
+        schedulerRef.current?.schedule(channel.id);
+      }
+    };
+    const cancelPrefetch = () => {
+      schedulerRef.current?.cancel(channel.id);
+    };
     return (
       <li key={channel.id}>
         <button
           type="button"
-          onClick={() => onSelectChannel(channel.id)}
+          onClick={() => {
+            schedulerRef.current?.cancel();
+            onSelectChannel(channel.id);
+          }}
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'touch') return;
+            schedulePrefetch();
+          }}
+          onPointerLeave={cancelPrefetch}
+          onFocus={schedulePrefetch}
+          onBlur={cancelPrefetch}
           aria-current={active ? 'true' : undefined}
           className={cn(
             'flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none md:min-h-9 md:py-1.5',
