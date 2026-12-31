@@ -227,11 +227,11 @@ const VAT_CAPABILITY_QUESTION_ACCENTED_RE =
 // Restrict the bare (non-conditional) form to habitual "Do you ..." phrasing; ambiguous
 // bare "Can you issue/provide a VAT invoice?" without a pre-purchase condition stays support.
 const EN_INVOICE_CAPABILITY_CONDITIONAL_RE =
-  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply|give|send|get)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?:\s+for\s+(?:my|our|a|the)\s+(?:company|business))?\s+(?:if|when|before)\s+(?:i|we)\s+(?:(?:decide|want|choose)\s+to\s+)?(?:order|buy|purchase|place\s+(?:an|my|our|the)\s+order|subscribe)\b/i;
+  /\b(?:(?:do|can|could|would) you|are you able to) (?:issue|provide|offer|supply|give|send|get)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?(?:invoice|receipt)s?(?:\s+for\s+(?:my|our|a|the)\s+(?:company|business))?\s+(?:if|when|before|once|after)\s+(?:i|we)\s+(?:(?:decide|want|choose)\s+to\s+)?(?:order|buy|purchase|place\s+(?:an|my|our|the)\s+order|subscribe)\b/i;
 const EN_INVOICE_CAPABILITY_BARE_RE =
-  /\bdo you (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?invoices?(?!\s+(?:for|to|of|from)\b)(?:,?\s*(?:please|pls|thanks|thank you))?(?:\s*\?|\s*\n|\s*$)/i;
+  /\bdo you (?:issue|provide|offer|supply)(?: us| me)? (?:(?:a|an) )?(?:vat |tax |e-?)?(?:invoice|receipt)s?(?:\s+(?:for\s+(?:companies|businesses|business customers)|with\s+(?:every|each|all)\s+(?:orders?|purchases?)))?(?!\s+(?:for|to|of|from)\b)(?:,?\s*(?:please|pls|thanks|thank you))?(?:\s*\?|\s*\n|\s*$)/i;
 const EN_COMPLETED_TXN_FOLDED_RE =
-  /(?<!\bif )\b(?:(?:i|we)(?:['’]ve| have)? (?:just |already |recently )?(?:paid|bought|purchased|ordered|received|transferred|wired)|(?:just |already |recently )?(?:made|sent|completed) (?:the |a |my |our )?payment|(?:(?:my|our|the) )?payment (?:went through|(?:is|was|has been) (?:made|sent|completed?|done))|(?:arrived|(?:was|were|been|got) delivered))\b|(?:^|[\n.!?,;]\s*)paid\b/i;
+  /(?<!\bif )\b(?:(?:i|we|(?:my|our|the) (?:company|team|business))(?:['’]ve| have| has)? (?:just |already |recently )?(?:paid|bought|purchased|ordered|received|transferred|wired)|(?:just |already |recently )?(?:made|sent|completed) (?:the |a |my |our )?payment|(?:(?:my|our|the) )?payment (?:went through|(?:(?:is|was|has been) )?(?:made|sent|completed?|done))|(?:arrived|(?:was|were|been|got) delivered))\b|(?:^|[\n.!?,;]\s*)(?:just |already |recently )?(?:paid|bought|purchased|ordered|received|transferred|wired)\b/i;
 
 function hasEnInvoiceCapability(fc: string, allowBare: boolean): boolean {
   return (
