@@ -771,6 +771,7 @@ case "$sub" in
     fi
     ;;
   logs) [ -z "${STUB_WORKER_LOG:-}" ] || echo "$STUB_WORKER_LOG" ;;
+  stop) ;;
   rm) [ -z "${STUB_RM_FAIL:-}" ] || { echo 'rm: stub failure' >&2; exit 1; } ;;
   *)
     echo "stub docker compose: unexpected $sub" >&2

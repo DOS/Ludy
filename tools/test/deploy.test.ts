@@ -4617,7 +4617,8 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         STUB_UP_API_FAIL: '1',
       });
       expect(failedPrimary.status, failedPrimary.out).toBe(1);
-      expect(failedPrimary.out).toContain('leaving healthy standby api-rolling running');
+      expect(failedPrimary.out).toContain('left healthy standby api-rolling running');
+      expect(calls()).toContain('compose stop api');
       expect(calls().some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
 
       // Retrying reload-api while primary is unready and standby is ready preserves standby and recreates primary first.
@@ -4689,8 +4690,9 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         LUDY_READY_TIMEOUT: '0',
       });
       expect(smokeMask.status, smokeMask.out).toBe(3);
-      expect(smokeMask.out).toContain('leaving healthy standby api-rolling running');
+      expect(smokeMask.out).toContain('left healthy standby api-rolling running');
       const sc = rawCalls();
+      expect(sc).toContain('compose stop api');
       expect(sc.some((l) => l.includes('rm --stop --force api-rolling'))).toBe(false);
       // Rollback must stop before downgrading worker while recovered primary is still unready.
       const lastApiWait = sc.findLastIndex((l) => l.includes('compose up --detach --no-build --no-deps --wait --wait-timeout 600 api'));

@@ -4052,7 +4052,7 @@ roll_services() {
       log 'rolling the API'
       roll_api forward || return 1
     fi
-    if [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ] && { ! zero_downtime_enabled || ! has_rolling_service; }; then
+    if [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
       remove_orphan_service api-rolling || return 1
     fi
   else
