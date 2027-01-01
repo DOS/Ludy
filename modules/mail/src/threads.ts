@@ -538,26 +538,36 @@ export async function scrubSharedDraftOnlyThread(
  *   except for non-system callers in a shared mailbox whose thread currently has
  *   private_draft_author_user_id IS NULL, because RLS hides colleagues' private drafts (#13989).
  */
+// A PDPL-erased row detached from its provider id/UID during sync deletion or folder pruning stays in
+// ludy_mail.message only to prevent re-importing unredacted PII if the same email reappears.
+export const NOT_DETACHED_TOMBSTONE = sql<boolean>`NOT (pii_erased_at IS NOT NULL AND provider_uid IS NULL AND provider_message_id IS NULL)`;
+export const NOT_DETACHED_TOMBSTONE_M = sql<boolean>`NOT (m.pii_erased_at IS NOT NULL AND m.provider_uid IS NULL AND m.provider_message_id IS NULL)`;
+
 export async function recomputeThreadMetadata(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'actor'>,
   mailboxId: string,
   threadId: string,
 ): Promise<void> {
   // Compute counts in SQL without pulling 200 KB body_text blobs for every message in long threads.
+  // Exclude detached PDPL erasure tombstones from live counts while tracking them so the parent thread
+  // is scrubbed instead of deleted (ON DELETE CASCADE would otherwise drop the tombstone).
   const counts = await ctx.trx
     .selectFrom('ludy_mail.message')
     .select([
-      sql<number>`pg_catalog.count(*)::int`.as('total_count'),
-      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as(
+      sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE})::int`.as('total_count'),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND (status <> 'draft' OR draft_visibility = 'shared'))::int`.as(
         'shared_count',
       ),
-      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' AND NOT is_read)::int`.as('unread_count'),
-      sql<number>`pg_catalog.count(DISTINCT draft_author_user_id) FILTER (WHERE status = 'draft' AND draft_visibility = 'author_only')::int`.as(
+      sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND status <> 'draft' AND NOT is_read)::int`.as(
+        'unread_count',
+      ),
+      sql<number>`pg_catalog.count(DISTINCT draft_author_user_id) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND status = 'draft' AND draft_visibility = 'author_only')::int`.as(
         'private_author_count',
       ),
-      sql<boolean>`COALESCE(pg_catalog.bool_or(status = 'draft' AND draft_visibility = 'author_only' AND draft_author_user_id IS NULL), false)`.as(
+      sql<boolean>`COALESCE(pg_catalog.bool_or(${NOT_DETACHED_TOMBSTONE} AND status = 'draft' AND draft_visibility = 'author_only' AND draft_author_user_id IS NULL), false)`.as(
         'has_null_private_author',
       ),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE NOT (${NOT_DETACHED_TOMBSTONE}))::int`.as('tombstone_count'),
     ])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
@@ -565,6 +575,7 @@ export async function recomputeThreadMetadata(
     .executeTakeFirst();
 
   const totalCount = counts?.total_count ?? 0;
+  const tombstoneCount = counts?.tombstone_count ?? 0;
   if (totalCount === 0) {
     // A person's count leaves out other members' private drafts, which deleting the thread would delete too (#13741).
     if (ctx.actor.type !== 'system') return;
@@ -576,16 +587,20 @@ export async function recomputeThreadMetadata(
       .where('thread_id', '=', threadId)
       .execute();
     // Preserve empty threads that carry CRM, task, finance, or messenger links so a moved Outlook message
-    // (old folder delta read before new folder delta) keeps its conversation and links intact (#13850).
-    const linked = await ctx.trx
-      .selectFrom('ludy_mail.thread_link')
-      .select('id')
-      .where('org_id', '=', ctx.orgId)
-      .where('mailbox_id', '=', mailboxId)
-      .where('thread_id', '=', threadId)
-      .limit(1)
-      .executeTakeFirst();
-    if (linked) {
+    // (old folder delta read before new folder delta) keeps its conversation and links intact (#13850),
+    // and preserve threads holding a detached PDPL erasure tombstone so ON DELETE CASCADE never drops it.
+    const linked =
+      tombstoneCount === 0
+        ? await ctx.trx
+            .selectFrom('ludy_mail.thread_link')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailboxId)
+            .where('thread_id', '=', threadId)
+            .limit(1)
+            .executeTakeFirst()
+        : undefined;
+    if (linked || tombstoneCount > 0) {
       await ctx.trx
         .updateTable('ludy_mail.thread')
         .set({
@@ -669,7 +684,8 @@ export async function recomputeThreadMetadata(
     ])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
-    .where('thread_id', '=', threadId);
+    .where('thread_id', '=', threadId)
+    .where(NOT_DETACHED_TOMBSTONE);
 
   if (!isPrivateDraftOnly) {
     latestQuery = latestQuery.where((eb) =>
@@ -693,7 +709,8 @@ export async function recomputeThreadMetadata(
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailboxId)
       .where('thread_id', '=', threadId)
-      .where('subject', '<>', '');
+      .where('subject', '<>', '')
+      .where(NOT_DETACHED_TOMBSTONE);
     if (!isPrivateDraftOnly) {
       firstSubjQuery = firstSubjQuery.where((eb) =>
         eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
@@ -712,7 +729,8 @@ export async function recomputeThreadMetadata(
     .select(['from_address', 'from_name', 'to_addresses', 'cc_addresses'])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
-    .where('thread_id', '=', threadId);
+    .where('thread_id', '=', threadId)
+    .where(NOT_DETACHED_TOMBSTONE);
   if (!isPrivateDraftOnly) {
     partQuery = partQuery.where((eb) =>
       eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
@@ -755,7 +773,8 @@ export async function recomputeThreadMetadata(
     ])
     .where('m.org_id', '=', ctx.orgId)
     .where('m.mailbox_id', '=', mailboxId)
-    .where('m.thread_id', '=', threadId);
+    .where('m.thread_id', '=', threadId)
+    .where(NOT_DETACHED_TOMBSTONE_M);
   if (!isPrivateDraftOnly) {
     attQuery = attQuery.where((eb) =>
       eb.or([eb('m.status', '<>', 'draft'), eb('m.draft_visibility', '=', 'shared')]),
@@ -974,6 +993,7 @@ export const mailThreadList = defineQuery({
             WHERE m.org_id = t.org_id
               AND m.mailbox_id = t.mailbox_id
               AND m.thread_id = t.id
+              AND ${NOT_DETACHED_TOMBSTONE_M}
           )
         )`);
       } else if (input.folder === 'drafts') {
@@ -1040,6 +1060,7 @@ export const mailThreadList = defineQuery({
           WHERE m.org_id = t.org_id
             AND m.mailbox_id = t.mailbox_id
             AND m.thread_id = t.id
+            AND ${NOT_DETACHED_TOMBSTONE_M}
         )
       )`);
     }
@@ -1062,6 +1083,7 @@ export const mailThreadList = defineQuery({
           WHERE m.org_id = t.org_id
             AND m.mailbox_id = t.mailbox_id
             AND m.thread_id = t.id
+            AND ${NOT_DETACHED_TOMBSTONE_M}
         )
       )`);
     }
@@ -1216,6 +1238,7 @@ export const mailThreadGet = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', thread.mailbox_id)
       .where('thread_id', '=', thread.id)
+      .where(NOT_DETACHED_TOMBSTONE)
       .orderBy(sql`COALESCE(sent_at, created_at)`, 'asc')
       .orderBy('id', 'asc')
       .execute();

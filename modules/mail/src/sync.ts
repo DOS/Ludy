@@ -17,6 +17,8 @@ import {
 import { DomainError, defineCommand, defineQuery } from '@ludy/kernel-runtime';
 import { isValidRfc5322Email } from './drafts-send.ts';
 import {
+  NOT_DETACHED_TOMBSTONE,
+  NOT_DETACHED_TOMBSTONE_M,
   recomputeThreadMetadata,
   refreshFolderUnreadCounts,
   requireMailboxAccess,
@@ -316,6 +318,7 @@ export const mailSyncApply = defineCommand({
               NOT EXISTS (
                 SELECT 1 FROM ludy_mail.message m
                 WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+                  AND ${NOT_DETACHED_TOMBSTONE_M}
               )
               AND EXISTS (
                 SELECT 1 FROM ludy_mail.thread_link tl
@@ -403,6 +406,7 @@ export const mailSyncApply = defineCommand({
         WHERE m.org_id = ${ctx.orgId}::uuid
           AND m.mailbox_id = ${mailbox.id}::uuid
           AND m.thread_id = ANY(${[...threadIds]}::uuid[])
+          AND ${NOT_DETACHED_TOMBSTONE_M}
           AND NOT EXISTS (
             SELECT 1
             FROM ludy_mail.thread_folder tf
@@ -620,16 +624,54 @@ export const mailSyncApply = defineCommand({
             ]),
           )
           .execute();
+        const erasedToDetach = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select([
+            'id',
+            'thread_id',
+            'folder_id',
+            'provider_message_id',
+            'rfc_message_id',
+            'from_address',
+            'sent_at',
+            'provider_uid',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('folder_id', '=', upsertedFolder.id)
+          .where('provider_uid', 'is not', null)
+          .where('pii_erased_at', 'is not', null)
+          .execute();
+        if (erasedToDetach.length > 0) {
+          await ctx.trx
+            .updateTable('ludy_mail.message')
+            .set({
+              provider_uid: null,
+              provider_message_id: null,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('id', 'in', erasedToDetach.map((r) => r.id))
+            .execute();
+          for (const row of erasedToDetach) {
+            affectedThreads.add(row.thread_id);
+            markPruneCandidate(row.thread_id, row.folder_id);
+            recordRemovedImapRow(row);
+          }
+        }
         const dropped = await ctx.trx
           .deleteFrom('ludy_mail.message')
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', '=', upsertedFolder.id)
           .where('provider_uid', 'is not', null)
-          .returning(['thread_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
+          .where('pii_erased_at', 'is', null)
+          .returning(['thread_id', 'folder_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
           .execute();
         for (const row of dropped) {
           affectedThreads.add(row.thread_id);
+          markPruneCandidate(row.thread_id, row.folder_id);
           recordRemovedImapRow(row);
         }
       }
@@ -943,9 +985,111 @@ export const mailSyncApply = defineCommand({
         }
       }
 
-      // Resolve thread: keep the existing conversation when promoting custom -> Sent (outbound) or
-      // custom -> system folder (inbound) so replies and thread_link rows stay intact (#13850);
-      // then check provider_thread_id, emptied IMAP moved thread key, outbound sentHere, and References.
+      let matchedErasedTombstone = false;
+      // Match PDPL erasure tombstones before inserting any new message (inbound or outbound,
+      // any folder including Spam/Trash, any provider) so a detached or moved erased email
+      // never re-imports unredacted subject, snippet, body, HTML, or attachments.
+      if (!existingMsg && msg.rfcMessageId) {
+        let erasedQuery = ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select([
+            'id',
+            'thread_id',
+            'folder_id',
+            'status',
+            'sent_at',
+            'external_call_key',
+            'pii_erased_at',
+            'provider_uid',
+            'provider_message_id',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('direction', '=', msg.direction)
+          .where('status', '<>', 'draft')
+          .where('rfc_message_id', '=', msg.rfcMessageId)
+          .where('pii_erased_at', 'is not', null);
+        // Only filter on sent_at when the incoming message supplied one (otherwise sentAt defaults to ctx.now).
+        if (msg.sentAt) {
+          erasedQuery = erasedQuery.where((eb) => eb.or([eb('sent_at', '=', sentAt), eb('sent_at', 'is', null)]));
+        }
+        const erasedCandidates = await erasedQuery.limit(5).execute();
+        if (erasedCandidates.length > 0) {
+          const detached = erasedCandidates.find(
+            (r) => r.provider_uid === null && r.provider_message_id === null,
+          );
+          if (detached) {
+            existingMsg = detached;
+            matchedErasedTombstone = true;
+          } else {
+            const kept = erasedCandidates[0]!;
+            const keptUidStr = kept.provider_uid;
+            const keptUidNum = keptUidStr != null ? Number(keptUidStr) : NaN;
+            const keptPfid = folderProviderById.get(kept.folder_id);
+            const keptWasDeleted =
+              keptUidStr != null &&
+              keptPfid !== undefined &&
+              deletedUidByFolder.get(keptPfid)?.has(keptUidStr) === true;
+            if (
+              !keptWasDeleted &&
+              kept.provider_message_id !== msg.providerMessageId &&
+              msg.providerUid != null &&
+              Number.isSafeInteger(msg.providerUid) &&
+              msg.providerUid > 0 &&
+              keptUidStr != null &&
+              Number.isSafeInteger(keptUidNum) &&
+              keptUidNum > 0 &&
+              !(kept.folder_id === primaryFolderId && keptUidStr === String(msg.providerUid))
+            ) {
+              await ctx.trx
+                .insertInto('ludy_mail.imap_duplicate_uid')
+                .values({
+                  org_id: ctx.orgId,
+                  mailbox_id: mailbox.id,
+                  folder_id: primaryFolderId,
+                  duplicate_uid: String(msg.providerUid),
+                  kept_folder_id: kept.folder_id,
+                  kept_uid: keptUidStr,
+                  created_at: ctx.now,
+                  updated_at: ctx.now,
+                })
+                .onConflict((oc) =>
+                  oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
+                    kept_folder_id: kept.folder_id,
+                    kept_uid: keptUidStr,
+                    updated_at: ctx.now,
+                  }),
+                )
+                .execute();
+              if (!isSpamOrTrashKind(primaryKind) && !(await isThreadOnlyInSpamOrTrash(kept.thread_id))) {
+                await ctx.trx
+                  .insertInto('ludy_mail.thread_folder')
+                  .values({
+                    org_id: ctx.orgId,
+                    mailbox_id: mailbox.id,
+                    folder_id: primaryFolderId,
+                    thread_id: kept.thread_id,
+                    last_message_at: kept.sent_at ?? sentAt,
+                  })
+                  .onConflict((oc) =>
+                    oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                      last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+                    }),
+                  )
+                  .execute();
+                affectedThreads.add(kept.thread_id);
+              }
+              continue;
+            }
+            existingMsg = kept;
+            matchedErasedTombstone = true;
+          }
+        }
+      }
+
+      // Resolve thread: keep the existing conversation when matching a PDPL erasure tombstone, promoting
+      // custom -> Sent (outbound) or custom -> system folder (inbound) so replies and thread_link rows stay
+      // intact (#13850); then check provider_thread_id, emptied IMAP moved thread key, outbound sentHere, and References.
       const effectiveExistingKind = existingMsg ? folderKindById.get(existingMsg.folder_id) : undefined;
       const keptWasDeletedForExisting =
         existingMsg?.provider_uid != null &&
@@ -955,8 +1099,10 @@ export const mailSyncApply = defineCommand({
       let threadRow: { id: string } | undefined;
       if (
         existingMsg &&
-        ((matchedByRfcMessageId &&
-          ((effectiveExistingKind === 'custom' && primaryKind === 'sent') || keptWasDeletedForExisting)) ||
+        (matchedErasedTombstone ||
+          existingMsg.pii_erased_at != null ||
+          (matchedByRfcMessageId &&
+            ((effectiveExistingKind === 'custom' && primaryKind === 'sent') || keptWasDeletedForExisting)) ||
           matchedInboundSystemPromotion)
       ) {
         threadRow = { id: existingMsg.thread_id };
@@ -1363,12 +1509,41 @@ export const mailSyncApply = defineCommand({
 
     let deleted = 0;
     if (input.deletedProviderMessageIds.length > 0) {
+      const erasedToDetach = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select(['id', 'thread_id', 'folder_id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('provider_message_id', 'in', input.deletedProviderMessageIds)
+        .where('status', '<>', 'draft')
+        .where('pii_erased_at', 'is not', null)
+        .execute();
+      if (erasedToDetach.length > 0) {
+        await ctx.trx
+          .updateTable('ludy_mail.message')
+          .set({
+            provider_uid: null,
+            provider_message_id: null,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('id', 'in', erasedToDetach.map((r) => r.id))
+          .execute();
+        deleted += erasedToDetach.length;
+        for (const row of erasedToDetach) {
+          affectedThreads.add(row.thread_id);
+          markPruneCandidate(row.thread_id, row.folder_id);
+          pruneCustomIfAllGoneThreads.add(row.thread_id);
+        }
+      }
       const removed = await ctx.trx
         .deleteFrom('ludy_mail.message')
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', 'in', input.deletedProviderMessageIds)
         .where('status', '<>', 'draft')
+        .where('pii_erased_at', 'is', null)
         .returning(['thread_id', 'folder_id'])
         .execute();
       deleted += removed.length;
@@ -1427,6 +1602,45 @@ export const mailSyncApply = defineCommand({
         .where('kept_uid', '=', delUidStr)
         .execute();
 
+      const erasedToDetach = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select([
+          'id',
+          'thread_id',
+          'folder_id',
+          'provider_message_id',
+          'rfc_message_id',
+          'from_address',
+          'sent_at',
+          'provider_uid',
+        ])
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('folder_id', '=', fid)
+        .where('provider_uid', '=', delUidStr)
+        .where('status', '<>', 'draft')
+        .where('pii_erased_at', 'is not', null)
+        .execute();
+      if (erasedToDetach.length > 0) {
+        await ctx.trx
+          .updateTable('ludy_mail.message')
+          .set({
+            provider_uid: null,
+            provider_message_id: null,
+            updated_at: ctx.now,
+          })
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('id', 'in', erasedToDetach.map((r) => r.id))
+          .execute();
+        deleted += erasedToDetach.length;
+        for (const row of erasedToDetach) {
+          affectedThreads.add(row.thread_id);
+          markPruneCandidate(row.thread_id, row.folder_id);
+          pruneCustomIfAllGoneThreads.add(row.thread_id);
+          recordRemovedImapRow(row);
+        }
+      }
       const removed = await ctx.trx
         .deleteFrom('ludy_mail.message')
         .where('org_id', '=', ctx.orgId)
@@ -1434,6 +1648,7 @@ export const mailSyncApply = defineCommand({
         .where('folder_id', '=', fid)
         .where('provider_uid', '=', delUidStr)
         .where('status', '<>', 'draft')
+        .where('pii_erased_at', 'is', null)
         .returning(['thread_id', 'folder_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
         .execute();
       deleted += removed.length;
@@ -1495,12 +1710,73 @@ export const mailSyncApply = defineCommand({
             ]),
           )
           .execute();
+        // Park detached PDPL erasure tombstones on a surviving mailbox folder (without inserting a
+        // thread_folder placement) so deleting the empty custom folder never cascades away the tombstone.
+        const fallbackFolderRes = await sql<{ id: string }>`
+          SELECT f.id
+          FROM ludy_mail.folder f
+          WHERE f.org_id = ${ctx.orgId}::uuid
+            AND f.mailbox_id = ${mailbox.id}::uuid
+            AND f.id <> ALL(${missingFolderIds}::uuid[])
+          ORDER BY
+            CASE f.kind
+              WHEN 'trash' THEN 1
+              WHEN 'archive' THEN 2
+              WHEN 'inbox' THEN 3
+              WHEN 'sent' THEN 4
+              ELSE 5
+            END,
+            f.sort_order ASC,
+            f.id ASC
+          LIMIT 1`.execute(ctx.trx);
+        const fallbackFolderId = fallbackFolderRes.rows[0]?.id ?? null;
+
+        const erasedInMissing = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select([
+            'id',
+            'thread_id',
+            'folder_id',
+            'provider_message_id',
+            'rfc_message_id',
+            'from_address',
+            'sent_at',
+            'provider_uid',
+          ])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('folder_id', 'in', missingFolderIds)
+          .where('status', 'not in', ['draft', 'queued', 'sending', 'ambiguous'])
+          .where('pii_erased_at', 'is not', null)
+          .execute();
+        if (erasedInMissing.length > 0) {
+          await ctx.trx
+            .updateTable('ludy_mail.message')
+            .set({
+              ...(fallbackFolderId ? { folder_id: fallbackFolderId } : {}),
+              provider_uid: null,
+              provider_message_id: null,
+              updated_at: ctx.now,
+            })
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailbox.id)
+            .where('id', 'in', erasedInMissing.map((r) => r.id))
+            .execute();
+          deleted += erasedInMissing.length;
+          for (const row of erasedInMissing) {
+            affectedThreads.add(row.thread_id);
+            markPruneCandidate(row.thread_id, row.folder_id);
+            pruneCustomIfAllGoneThreads.add(row.thread_id);
+            recordRemovedImapRow(row);
+          }
+        }
         const removedFromFolders = await ctx.trx
           .deleteFrom('ludy_mail.message')
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', 'in', missingFolderIds)
           .where('status', 'not in', ['draft', 'queued', 'sending', 'ambiguous'])
+          .where('pii_erased_at', 'is', null)
           .returning(['thread_id', 'folder_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
           .execute();
         deleted += removedFromFolders.length;
@@ -1521,6 +1797,7 @@ export const mailSyncApply = defineCommand({
                 AND m.mailbox_id = tf.mailbox_id
                 AND m.folder_id = tf.folder_id
                 AND m.thread_id = tf.thread_id
+                AND ${NOT_DETACHED_TOMBSTONE_M}
             )
           RETURNING tf.thread_id`.execute(ctx.trx);
         const droppedTfThreadIds = [...new Set(droppedTf.rows.map((r) => r.thread_id))];
@@ -1642,6 +1919,7 @@ export const mailSyncApply = defineCommand({
           .where('mailbox_id', '=', mailbox.id)
           .where('thread_id', '=', target.thread_id)
           .where('id', '<>', target.id)
+          .where(NOT_DETACHED_TOMBSTONE)
           .execute();
 
         // A message keeps one folder only, so the other Gmail labels of its siblings are known from the thread alone:
@@ -1709,6 +1987,7 @@ export const mailSyncApply = defineCommand({
           AND m.mailbox_id = ${mailbox.id}::uuid
           AND m.thread_id = ${threadId}::uuid
           AND m.folder_id = ${folderId}::uuid
+          AND ${NOT_DETACHED_TOMBSTONE_M}
         UNION ALL
         SELECT 1 AS present
         FROM ludy_mail.imap_duplicate_uid d
@@ -1753,6 +2032,7 @@ export const mailSyncApply = defineCommand({
             WHERE m.org_id = tf.org_id
               AND m.mailbox_id = tf.mailbox_id
               AND m.thread_id = tf.thread_id
+              AND ${NOT_DETACHED_TOMBSTONE_M}
           )
           AND NOT EXISTS (
             SELECT 1
@@ -1764,6 +2044,7 @@ export const mailSyncApply = defineCommand({
             WHERE m.org_id = tf.org_id
               AND m.mailbox_id = tf.mailbox_id
               AND m.thread_id = tf.thread_id
+              AND ${NOT_DETACHED_TOMBSTONE_M}
               AND mf.kind NOT IN ('spam', 'trash')
           )`.execute(ctx.trx);
     }
@@ -1787,10 +2068,12 @@ export const mailSyncApply = defineCommand({
           NOT EXISTS (
             SELECT 1 FROM ludy_mail.message m
             WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+              AND ${NOT_DETACHED_TOMBSTONE_M}
           )
           OR EXISTS (
             SELECT 1 FROM ludy_mail.message m
             WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+              AND ${NOT_DETACHED_TOMBSTONE_M}
               AND (m.status <> 'draft' OR m.draft_visibility = 'shared')
           )
           OR (
@@ -1798,10 +2081,12 @@ export const mailSyncApply = defineCommand({
               SELECT pg_catalog.count(DISTINCT m.draft_author_user_id)
               FROM ludy_mail.message m
               WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+                AND ${NOT_DETACHED_TOMBSTONE_M}
             ) = 1
             AND NOT EXISTS (
               SELECT 1 FROM ludy_mail.message m
               WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+                AND ${NOT_DETACHED_TOMBSTONE_M}
                 AND m.draft_author_user_id IS NULL
             )
           )
