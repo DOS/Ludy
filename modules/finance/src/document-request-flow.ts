@@ -182,16 +182,16 @@ async function evaluateEntityDocumentRequestOverdue(
       pg_catalog.count(*) FILTER (WHERE sub.days_overdue BETWEEN 1 AND 3)::text AS bucket_d1_3_count,
       pg_catalog.count(*) FILTER (WHERE sub.days_overdue BETWEEN 4 AND 7)::text AS bucket_d4_7_count,
       pg_catalog.count(*) FILTER (WHERE sub.days_overdue >= 8)::text AS bucket_d8_plus_count,
-      pg_catalog.coalesce(pg_catalog.sum(sub.open_item_count), 0)::text AS open_item_count,
-      pg_catalog.coalesce(pg_catalog.sum(sub.pending_item_count), 0)::text AS pending_item_count,
-      pg_catalog.coalesce(pg_catalog.sum(sub.received_item_count), 0)::text AS received_item_count,
+      COALESCE(pg_catalog.sum(sub.open_item_count), 0)::text AS open_item_count,
+      COALESCE(pg_catalog.sum(sub.pending_item_count), 0)::text AS pending_item_count,
+      COALESCE(pg_catalog.sum(sub.received_item_count), 0)::text AS received_item_count,
       pg_catalog.count(*) FILTER (WHERE sub.has_received_pending_review)::text AS received_pending_review_count,
       pg_catalog.count(*) FILTER (WHERE sub.reminder_due)::text AS reminder_due_count,
       pg_catalog.count(*) FILTER (WHERE sub.has_active_link)::text AS has_active_link_count,
       pg_catalog.count(*) FILTER (WHERE sub.channel = 'email')::text AS channel_email_count,
       pg_catalog.count(*) FILTER (WHERE sub.channel = 'link')::text AS channel_link_count,
       pg_catalog.count(*) FILTER (WHERE sub.channel = 'zalo_copy')::text AS channel_zalo_copy_count,
-      pg_catalog.coalesce(pg_catalog.max(sub.days_overdue), 0)::int AS max_days_overdue,
+      COALESCE(pg_catalog.max(sub.days_overdue), 0)::int AS max_days_overdue,
       pg_catalog.min(sub.due_date)::text AS oldest_due_date
     FROM (
       SELECT

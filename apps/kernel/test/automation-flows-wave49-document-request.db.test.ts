@@ -717,7 +717,7 @@ suite('Ludy Flows Wave 49-1 finance.document_request.overdue (#14334)', () => {
       }
     });
     const ml = await seedBankLine({ orgId: orgMany, legalEntityId: activeEntity, valueDate: addIsoDays(todayIso, -10), position: 1 });
-    await seedDocumentRequest({ orgId: orgMany, legalEntityId: activeEntity, dueDate: addIsoDays(todayIso, -3), createdBy: ownerMany, items: [{ bankLineId: ml, status: 'pending' }] });
+    await seedDocumentRequest({ orgId: orgMany, legalEntityId: activeEntity, dueDate: addIsoDays(todayIso, -2), createdBy: ownerMany, items: [{ bankLineId: ml, status: 'pending' }] });
 
     const manyInstalled = await app.execute<FlowView>(
       'kernel.flow.install_template',
