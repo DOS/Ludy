@@ -2210,7 +2210,7 @@ describe('Wave 47-1 finance.recurring_sales.due trigger & starter template (#142
       einvoiceDraftId: INVOICE_ID,
       buyerName: 'Secret VIP Customer Co',
       buyerTaxCode: '0319998887',
-      buyerEmail: 'vip@secret.vn',
+      buyerEmail: 'vip@example.com',
       lineDescription: 'Confidential Retainer Package',
     });
     expect(res.recordId).toBe(ENTITY_ID);
@@ -2228,7 +2228,7 @@ describe('Wave 47-1 finance.recurring_sales.due trigger & starter template (#142
       INVOICE_ID,
       'Secret VIP Customer Co',
       '0319998887',
-      'vip@secret.vn',
+      'vip@example.com',
       'Confidential Retainer Package',
     ]) {
       expect(serialized).not.toContain(secret);
