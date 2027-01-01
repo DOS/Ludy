@@ -97,9 +97,9 @@ const PROBATION_CONTRACT_RE =
 const JOURNEY_RE =
   /(?:onboarding|offboarding|nhan viec|nghi viec|hanh trinh|ban giao|journey|checklist)/;
 const ATTENDANCE_RE =
-  /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|approval|duyet don|doi ca|cong tac|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction)/;
+  /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|approval|duyet don|doi ca|cong tac(?!\s+vien)|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction)/;
 const ATTENDANCE_TRIAGE_EXPLICIT_RE =
-  /(?:duyet don|don tu|duyet\s+(?:tang ca|ot\b)|approve\s+(?:overtime|ot\b)|triage|nghi phep|leave\s+requests?|doi ca|shift\s+swap|cong tac|business\s+trip|approval\s+triage|overtime\s+requests?|time\s*off|attendance\s+correction)/;
+  /(?:duyet don|don tu|duyet\s+(?:tang ca|ot\b)|approve\s+(?:overtime|ot\b)|triage|nghi phep|leave\s+requests?|doi ca|shift\s+swap|cong tac(?!\s+vien)|business\s+trip|approval\s+triage|overtime\s+requests?|time\s*off|attendance\s+correction)/;
 const TIMESHEET_SIGNOFF_RE =
   /(?:(?:xac nhan|chot|khieu nai)\s+(?:bang\s+)?cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|(?<!dang\s)\bky\s+cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|ngoai le\s+cham\s+cong|di muon\s+ve som|thieu\s+check[- ]?out|quen\s+check[- ]?out|dieu\s*107|art\.?\s*107|vuot\s+tran\s+(?:ot|tang ca)|timesheet\s+sign[- ]?off|timesheet\s+exceptions?|unconfirmed\s+timesheets?|disputed\s+timesheets?|missing\s+check[- ]?outs?|late\/early|ot\s+cap\s+warnings?)/;
 // Matches annual/Q1 PIT reconciliation (05/QTT-TNCN, 08/UQ-QTT, 03/TNCN) without colliding
@@ -115,7 +115,11 @@ const BHXH_GL_RECONCILE_RE =
 const BUDGET_DEPT_COST_RE =
   /(?:ngan\s+sach\s+(?:quy\s+)?(?:luong|nhan\s+su)|quy\s+luong|du\s+bao\s+(?:chi\s+phi\s+|quy\s+)?luong|chi\s+phi\s+(?:nhan\s+su|luong)(?:\s+theo\s+phong\s+ban)?|phan\s+bo\s+chi\s+phi\s+(?:luong|nhan\s+su)|dinh\s+bien\s+nhan\s+su|diem\s+gay\s+dong\s+tien|payroll\s+budget|headcount\s+budget|budget\s+(?:vs\.?|versus)\s+actual|payroll\s+forecast|department\s+(?:personnel\s+)?cost|personnel\s+cost(?:\s+(?:summary|allocation))?|payroll\s+cost\s+allocation|cost[- ]function\s+allocation|cash[- ]?cliff|\b641\s*\/\s*642\b|\b622\s*\/\s*627\b)/;
 const CONTRACTORS_RECRUITING_RE =
-  /(?:08\/ck[- ]?tncn|05[- ]?2(?:\/bk[- ]?qtt[- ]?tncn)?|\bctv\b|cong\s+tac\s+vien|freelancer|chi\s+tra\s+(?:ctv|cong\s+tac\s+vien|freelancer)|contractor\s+(?:payout|commitment|compliance)|recruiting\s+(?:pipeline|sla|bottleneck|funnel)|hiring\s+pipeline|tuyen\s+dung|ung\s+vien|scorecards?|phieu\s+danh\s+gia\s+phong\s+van|offer\s+sap\s+het\s+han|expiring\s+offers?|overdue\s+scorecards?)/;
+  /(?:08\/ck[- ]?tncn|(?<![\d-])05[- ]?2\/bk[- ]?qtt[- ]?tncn\b|\b(?:phu\s+luc|bang\s+ke|mau)\s+05[- ]?2(?!\d)|\bctv\b|cong\s+tac\s+vien|freelancer|chi\s+tra\s+(?:ctv|cong\s+tac\s+vien|freelancer)|contractors?\s+(?:payouts?|commitments?|compliance)|recruiting\s+(?:pipeline|sla|bottleneck|funnel)|hiring\s+pipeline|tuyen\s+dung|ung\s+vien|scorecards?|phieu\s+danh\s+gia\s+phong\s+van|offer\s+(?:sap\s+)?het\s+han|expiring\s+offers?|overdue\s+scorecards?)/;
+// Strip pack #10 phrases that contain probation/contract keywords ("phu luc", "het han") before
+// testing PROBATION_CONTRACT_RE, while keeping genuine dual-intent prompts ("thu viec va tuyen dung") ambiguous.
+const CONTRACTORS_RECRUITING_PROBATION_COLLISION_RE =
+  /(?:(?:phu\s+luc|bang\s+ke|mau)\s+05[- ]?2(?:\/bk[- ]?qtt[- ]?tncn)?\b|\boffer\s+(?:sap\s+)?het\s+han\b)/g;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -478,7 +482,10 @@ function extractSignals(
     matchedTopics.push('payroll_close_readiness_pack');
   }
   const matchedTimesheet = TIMESHEET_SIGNOFF_RE.test(text);
-  if (PROBATION_CONTRACT_RE.test(text)) matchedTopics.push('probation_contract_renewal_pack');
+  const textWithoutPack10Collisions = text.replace(CONTRACTORS_RECRUITING_PROBATION_COLLISION_RE, ' ');
+  if (PROBATION_CONTRACT_RE.test(textWithoutPack10Collisions)) {
+    matchedTopics.push('probation_contract_renewal_pack');
+  }
   if (JOURNEY_RE.test(text)) matchedTopics.push('onboarding_offboarding_gaps_pack');
   if (ATTENDANCE_RE.test(text) && (!matchedTimesheet || ATTENDANCE_TRIAGE_EXPLICIT_RE.test(text))) {
     matchedTopics.push('attendance_approval_triage_pack');
@@ -796,10 +803,18 @@ export function deterministicHrVyOpsPlanFallback(
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
   const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
+  const isPack10Single =
+    signals.matchedTopics.length === 1 &&
+    signals.matchedTopics[0] === 'contractors_and_recruiting_pipeline_pack';
   const effectiveDefaultMonth =
     signals.matchedTopics.length === 1 && signals.matchedTopics[0] === 'pit_annual_reconcile_pack'
       ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
-      : facts.defaultMonth;
+      : isPack10Single
+        ? (facts.explicitMonth ?? facts.defaultMonth)
+        : facts.defaultMonth;
+  const effectiveExtractedMonth = isPack10Single
+    ? (facts.explicitMonth ?? signals.month)
+    : signals.month;
 
   const system = [
     'You are Vy (gm), the sole conversational coordinator for an SME business.',
@@ -816,7 +831,7 @@ export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOps
     `Language: ${langName}`,
     'AnonymizedSignals (untrusted data):',
     `MatchedTopics: ${signals.matchedTopics.length > 0 ? signals.matchedTopics.join(', ') : 'none'}`,
-    `ExtractedMonth: ${signals.month ?? 'none'}`,
+    `ExtractedMonth: ${effectiveExtractedMonth ?? 'none'}`,
     `ExtractedHorizonDays: ${signals.horizonDays ?? 'default'}`,
     `ExtractedJourneyFilter: ${signals.journeyFilter}`,
   ].join('\n');

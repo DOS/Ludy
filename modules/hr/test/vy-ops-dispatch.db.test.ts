@@ -4309,17 +4309,32 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         { actor: asUser(member), orgId, idempotencyKey: `hr-vy-ctv-mem-${randomUUID().slice(0, 8)}` },
       ),
     ).rejects.toMatchObject({ status: 403 });
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
     await expect(
       rt.execute(
         HR_VY_OPS_DISPATCH_COMMAND,
         { kind: 'contractors_and_recruiting_pipeline_pack', month },
         {
-          actor: { ...asUser(owner), mcp: { clientId: 'mcp-1', scopes: ['hr:read'] } } as never,
+          actor: {
+            ...asUser(owner),
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
+          },
           orgId,
           idempotencyKey: `hr-vy-ctv-mcp-${randomUUID().slice(0, 8)}`,
         },
       ),
-    ).rejects.toMatchObject({ status: 403 });
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
     await expect(
       rt.execute(
         HR_VY_OPS_DISPATCH_COMMAND,
@@ -4351,6 +4366,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(resGlobal.pack.contractors.missingCommitment08Count).toBe(0);
       expect(resGlobal.pack.contractors.activeCommitment08Count).toBe(0);
       expect(resGlobal.pack.contractors.missingTaxCodeCount).toBe(1);
+      expect(resGlobal.pack.contractors.qtt052.available).toBe(false);
     }
   });
 });

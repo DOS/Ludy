@@ -3775,11 +3775,11 @@ async function buildContractorsRecruitingPack(
     netAmount: suppressed ? null : formatContractorPackMoney(raw.netSum, currency),
   });
 
-  // Reuse loadQtt052Document with openSealed: false (zero SubjectVault unseals).
+  // Reuse loadQtt052Document with openSealed: false (zero SubjectVault unseals) for VN tenants only.
   // Extract ONLY integer annual readiness counts from summarySheet and immediately discard detailSheet.
   let qtt052 = {
     taxYear,
-    available: true,
+    available: !isGlobalPack,
     contractorCount: 0,
     residentCount: 0,
     nonResidentCount: 0,
@@ -3787,35 +3787,37 @@ async function buildContractorsRecruitingPack(
     approvedOrPaidPayoutCount: 0,
   };
   let qtt052Truncated = false;
-  try {
-    const doc = await loadQtt052Document(
-      ctx,
-      entityId,
-      { name: '', taxCode: null, address: null },
-      taxYear,
-      { openSealed: false },
-    );
-    const summarySheet = doc.sheets.find((s) => s.name === 'Tong hop 05-2');
-    const readCount = (label: string): number => {
-      const rawValue = summarySheet?.rows.find((r) => r.item === label)?.value;
-      const parsed = rawValue !== undefined && /^\d+$/.test(rawValue.trim()) ? Number(rawValue.trim()) : 0;
-      return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
-    };
-    qtt052 = {
-      taxYear,
-      available: true,
-      contractorCount: readCount('Tổng số cá nhân được chi trả trong năm'),
-      residentCount: readCount('Trong đó: cá nhân cư trú (khấu trừ 10% / cam kết 08)'),
-      nonResidentCount: readCount('Trong đó: cá nhân không cư trú (khấu trừ 20%)'),
-      withCommitment08Count: readCount('Số cá nhân có cam kết 08/CK-TNCN'),
-      approvedOrPaidPayoutCount: readCount('Tổng số lượt chi trả đã duyệt hoặc đã chi'),
-    };
-  } catch (err: unknown) {
-    if (err instanceof DomainError && err.code === 'EXPORT_TOO_LARGE') {
-      qtt052 = { ...qtt052, available: false };
-      qtt052Truncated = true;
-    } else {
-      throw err;
+  if (!isGlobalPack) {
+    try {
+      const doc = await loadQtt052Document(
+        ctx,
+        entityId,
+        { name: '', taxCode: null, address: null },
+        taxYear,
+        { openSealed: false },
+      );
+      const summarySheet = doc.sheets.find((s) => s.name === 'Tong hop 05-2');
+      const readCount = (label: string): number => {
+        const rawValue = summarySheet?.rows.find((r) => r.item === label)?.value;
+        const parsed = rawValue !== undefined && /^\d+$/.test(rawValue.trim()) ? Number(rawValue.trim()) : 0;
+        return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+      };
+      qtt052 = {
+        taxYear,
+        available: true,
+        contractorCount: readCount('Tổng số cá nhân được chi trả trong năm'),
+        residentCount: readCount('Trong đó: cá nhân cư trú (khấu trừ 10% / cam kết 08)'),
+        nonResidentCount: readCount('Trong đó: cá nhân không cư trú (khấu trừ 20%)'),
+        withCommitment08Count: readCount('Số cá nhân có cam kết 08/CK-TNCN'),
+        approvedOrPaidPayoutCount: readCount('Tổng số lượt chi trả đã duyệt hoặc đã chi'),
+      };
+    } catch (err: unknown) {
+      if (err instanceof DomainError && err.code === 'EXPORT_TOO_LARGE') {
+        qtt052 = { ...qtt052, available: false };
+        qtt052Truncated = true;
+      } else {
+        throw err;
+      }
     }
   }
 
