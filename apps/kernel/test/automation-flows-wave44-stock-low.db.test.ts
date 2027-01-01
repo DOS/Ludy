@@ -553,14 +553,36 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
       .toISOString()
       .slice(0, 10);
 
+    const midMonthDeferred = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.stock.low',
+        rawPayload: {
+          legalEntityId: entityA1,
+          itemId: warnItem,
+          asOfDate: todayIso,
+          bucket: 'warning',
+        },
+        idempotencyKey: `mid-month-preflight:${randomUUID()}`,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(midMonthDeferred.status).toBe('waiting_ai');
+    expect(midMonthDeferred.runId).toBeTruthy();
+
     const midMonthPreflight = await worker.execute<FlowAiPreflightResult>(
       'kernel.flow.ai_preflight',
       {
-        runId: deferred.runId!,
+        runId: midMonthDeferred.runId!,
         stepIndex: 0,
         rawPayload: {
-          ...critCand.rawPayload,
+          legalEntityId: entityA1,
+          itemId: warnItem,
           asOfDate: sameMonthOtherDay,
+          bucket: 'warning',
         },
       },
       { orgId: orgA, actor: asSystem },
@@ -608,14 +630,36 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
     expect(staleDispatch.status).toBe('blocked');
     expect(staleDispatch.reasonCode).toBe('RECORD_UNREADABLE');
 
+    const staleDeferred = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.stock.low',
+        rawPayload: {
+          legalEntityId: entityA1,
+          itemId: outItem,
+          asOfDate: todayIso,
+          bucket: 'out_of_stock',
+        },
+        idempotencyKey: `stale-month-preflight:${randomUUID()}`,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(staleDeferred.status).toBe('waiting_ai');
+    expect(staleDeferred.runId).toBeTruthy();
+
     const stalePreflight = await worker.execute<FlowAiPreflightResult>(
       'kernel.flow.ai_preflight',
       {
-        runId: deferred.runId!,
+        runId: staleDeferred.runId!,
         stepIndex: 0,
         rawPayload: {
-          ...critCand.rawPayload,
+          legalEntityId: entityA1,
+          itemId: outItem,
           asOfDate: prevMonthDate,
+          bucket: 'out_of_stock',
         },
       },
       { orgId: orgA, actor: asSystem },
@@ -678,7 +722,7 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
            org_id, id, legal_entity_id, code, name, unit, kind, stock_account, trade, active, created_by
          )
          SELECT $1, u.id, $2, u.code, 'Hang ' || u.code, 'cai', 'goods', '156', 'goods', true, $3
-         FROM pg_catalog.unnest($4::uuid[], $5::text[]) AS u(id, code)`,
+         FROM unnest($4::uuid[], $5::text[]) AS u(id, code)`,
         [orgA, entityBulk, ownerA, ids, codes],
       );
 
@@ -714,7 +758,7 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
            org_id, document_id, line_no, description, unit, quantity, amount, debit_account
          )
          SELECT $1, $2, u.ord::int, 'Hang bulk', 'cai', 56, 100, '156'
-         FROM pg_catalog.unnest($3::uuid[]) WITH ORDINALITY AS u(id, ord)`,
+         FROM unnest($3::uuid[]) WITH ORDINALITY AS u(id, ord)`,
         [orgA, buyDoc.id, ids],
       );
       await c.query(
@@ -722,7 +766,7 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
            org_id, document_id, line_no, description, unit, quantity, amount, credit_account
          )
          SELECT $1, $2, u.ord::int, 'Hang bulk', 'cai', 56, 100, '5111'
-         FROM pg_catalog.unnest($3::uuid[]) WITH ORDINALITY AS u(id, ord)`,
+         FROM unnest($3::uuid[]) WITH ORDINALITY AS u(id, ord)`,
         [orgA, sellDoc.id, ids],
       );
       await c.query(
@@ -731,7 +775,7 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
          )
          SELECT $1, $2, u.id, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 58,
                 56, 'document_line', $3, u.ord::int, 1
-         FROM pg_catalog.unnest($4::uuid[]) WITH ORDINALITY AS u(id, ord)`,
+         FROM unnest($4::uuid[]) WITH ORDINALITY AS u(id, ord)`,
         [orgA, entityBulk, buyDoc.id, ids],
       );
       await c.query(
@@ -740,7 +784,7 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
          )
          SELECT $1, $2, u.id, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 10,
                 -56, 'document_line', $3, u.ord::int, 1
-         FROM pg_catalog.unnest($4::uuid[]) WITH ORDINALITY AS u(id, ord)`,
+         FROM unnest($4::uuid[]) WITH ORDINALITY AS u(id, ord)`,
         [orgA, entityBulk, sellDoc.id, ids],
       );
     });
@@ -769,31 +813,31 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
   });
 
   it('does not consume the monthly run key when flow conditions fail before later matching in the same bucket (#14203)', async () => {
-    const entityCond = randomUUID();
-    await admin(async (c) => {
-      await c.query(
-        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
-         VALUES ($1, $2, 'Chi nhanh Cond', 'branch', $3)`,
-        [orgA, entityCond, ownerA],
+    const orgCond = (await createOrg(app, asUser(ownerA), 'Stock Low Cond Org')).orgId;
+    const entityCond = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+        [orgCond],
       );
+      return rows[0]!.id;
     });
-    const supplier = await seedParty(orgA, 'Cond Supplier');
-    const customer = await seedParty(orgA, 'Cond Customer');
+    const supplier = await seedParty(orgCond, 'Cond Supplier');
+    const customer = await seedParty(orgCond, 'Cond Customer');
     const item = await makeItem({
-      orgId: orgA,
+      orgId: orgCond,
       legalEntityId: entityCond,
       owner: ownerA,
       code: 'COND1',
       name: 'Cond Widget',
     });
     // 56 sold over 56 days -> dailyOut = 1; 62 bought - 56 sold = 6 on hand -> coverDays = 6 (bucket: low).
-    await seedDocMove({ orgId: orgA, legalEntityId: entityCond, itemId: item, partyId: supplier, direction: 'purchase', daysAgo: 58, quantity: '62' });
-    await seedDocMove({ orgId: orgA, legalEntityId: entityCond, itemId: item, partyId: customer, direction: 'sale', daysAgo: 10, quantity: '-56' });
+    await seedDocMove({ orgId: orgCond, legalEntityId: entityCond, itemId: item, partyId: supplier, direction: 'purchase', daysAgo: 58, quantity: '62' });
+    await seedDocMove({ orgId: orgCond, legalEntityId: entityCond, itemId: item, partyId: customer, direction: 'sale', daysAgo: 10, quantity: '-56' });
 
     const condFlow = await app.execute<FlowView>(
       'kernel.flow.install_template',
       { templateKey: 'stock_low_reorder_review', enable: true, legalEntityId: entityCond },
-      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+      { orgId: orgCond, actor: asUser(ownerA), idempotencyKey: randomUUID() },
     );
     await app.execute<FlowView>(
       'kernel.flow.update',
@@ -804,24 +848,24 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
           rules: [{ kind: 'rule', field: 'stockLow.coverDays', op: 'lte', value: 5 }],
         },
       },
-      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+      { orgId: orgCond, actor: asUser(ownerA), idempotencyKey: randomUUID() },
     );
 
     // coverDays = 6 fails condition <= 5: sweep suppresses it before creating any run row.
     const beforeSweep = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: condFlow.id, limit: 10 },
-      { orgId: orgA, actor: asSystem },
+      { orgId: orgCond, actor: asSystem },
     );
     expect(beforeSweep.candidates).toEqual([]);
 
     // One more sale drops onHand to 5 and raises sold to 57 (coverDays = floor(5 * 56 / 57) = 4, still bucket 'low' in the same month).
-    await seedDocMove({ orgId: orgA, legalEntityId: entityCond, itemId: item, partyId: customer, direction: 'sale', daysAgo: 1, quantity: '-1' });
+    await seedDocMove({ orgId: orgCond, legalEntityId: entityCond, itemId: item, partyId: customer, direction: 'sale', daysAgo: 1, quantity: '-1' });
 
     const afterSweep = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: condFlow.id, limit: 10 },
-      { orgId: orgA, actor: asSystem },
+      { orgId: orgCond, actor: asSystem },
     );
     expect(afterSweep.candidates).toHaveLength(1);
     expect(afterSweep.candidates[0]?.rawPayload.bucket).toBe('low');
@@ -836,7 +880,7 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
         idempotencyKey: afterSweep.candidates[0]!.idempotencyKey,
         deferAiSteps: false,
       },
-      { orgId: orgA, actor: asSystem },
+      { orgId: orgCond, actor: asSystem },
     );
     expect(res.status).toBe('succeeded');
   });
