@@ -22,6 +22,7 @@ import {
   evaluateMonthEndWindow,
   kernelCommands,
   kernelQueries,
+  monthEndPeriodBounds,
   upsertIdentity,
   type FlowAiPreflightResult,
   type FlowDispatchResult,
@@ -31,6 +32,7 @@ import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   JOURNAL_VOUCHER_KIND,
   fxRevalKey,
+  type FlowDryRunResult,
   type FlowView,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -1147,5 +1149,469 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       { orgId: pagedOrg, actor: asSystem },
     );
     expect(unknownAnchorMulti).toEqual([]);
+  });
+
+  it('batch pre-filters eligible (entity, currency) pairs, excludeRunKeys, standing guards, and pending proposals (#14222)', async () => {
+    const batchOrg = (await createOrg(app, asUser(ownerA), 'FX Reval Batch Prefilter Org')).orgId;
+    const defaultEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+            [batchOrg],
+          )
+        ).rows[0]!.id,
+    );
+    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
+    const balanceAsOf = targetWindow.monthEndDate < todayIso ? targetWindow.monthEndDate : todayIso;
+    const invDate = balanceAsOf;
+    const futureDate = '2099-12-31';
+
+    // Seed 55 entities whose single USD invoice is already excluded via excludeRunKeys, plus
+    // entity #56 with only an ineligible zero-total doc (no journal entry), plus entity #57
+    // with a valid USD invoice, a non-FX-account voucher carrying [fx-reval:...], and a pending proposal.
+    const excludedEntityIds: string[] = [];
+    for (let i = 0; i < 55; i += 1) {
+      excludedEntityIds.push(`10000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`);
+    }
+    const ineligibleEntityId = '20000000-0000-4000-8000-000000000001';
+    const eligibleEntityId = '30000000-0000-4000-8000-000000000001';
+    const siblingEntityId = '30000000-0000-4000-8000-000000000002';
+
+    await admin(async (c) => {
+      const inserts = [
+        ...excludedEntityIds.map(
+          (eid, idx) =>
+            `('${batchOrg}'::uuid, '${eid}'::uuid, 'Excluded ${idx + 1}', 'branch', '${ownerA}'::uuid)`,
+        ),
+        `('${batchOrg}'::uuid, '${ineligibleEntityId}'::uuid, 'Ineligible Entity', 'branch', '${ownerA}'::uuid)`,
+        `('${batchOrg}'::uuid, '${eligibleEntityId}'::uuid, 'Eligible Entity', 'branch', '${ownerA}'::uuid)`,
+        `('${batchOrg}'::uuid, '${siblingEntityId}'::uuid, 'Sibling Entity', 'branch', '${ownerA}'::uuid)`,
+      ];
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ${inserts.join(', ')}`,
+      );
+      const partyId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+         VALUES ($1, $2, 'organization', 'Batch Filter Partner')`,
+        [batchOrg, partyId],
+      );
+      const docValues: string[] = [];
+      const jeValues: string[] = [];
+      const jlValues: string[] = [];
+      for (let i = 0; i < excludedEntityIds.length; i += 1) {
+        const eid = excludedEntityIds[i]!;
+        const docId = randomUUID();
+        const jeId = randomUUID();
+        docValues.push(
+          `('${batchOrg}'::uuid, '${docId}'::uuid, '${partyId}'::uuid, 'C26BP', 'EXC-${i + 1}', '${invDate}'::date, 'USD', 25000::numeric, 'invoice', 100::numeric, 0::numeric, 100::numeric, 2500000::numeric, 0, 2500000::numeric, 'sale', '${eid}'::uuid)`,
+        );
+        jeValues.push(
+          `('${batchOrg}'::uuid, '${jeId}'::uuid, '${invDate}'::date, 'FX exc seed ${i + 1}', 'finance.purchase_document', '${docId}'::uuid, '${eid}'::uuid)`,
+        );
+        jlValues.push(
+          `('${batchOrg}'::uuid, '${jeId}'::uuid, 1, '131', 2500000::numeric, 0, '${partyId}'::uuid, '${eid}'::uuid)`,
+          `('${batchOrg}'::uuid, '${jeId}'::uuid, 2, '5111', 0, 2500000::numeric, NULL, '${eid}'::uuid)`,
+        );
+      }
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+             exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+             subtotal, vat_amount, total, direction, legal_entity_id
+           ) VALUES ${docValues.join(', ')}`,
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES ${jeValues.join(', ')}`,
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES ${jlValues.join(', ')}`,
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const partner = await seedParty(batchOrg, 'Batch Eligible Partner');
+    // Default entity has only a future-dated invoice (invoice_date > asOf) -> pre-filtered out.
+    await seedOpenInvoice({
+      orgId: batchOrg,
+      legalEntityId: defaultEntity,
+      partyId: partner,
+      direction: 'sale',
+      series: 'C26BF',
+      number: 'FUT-1',
+      date: futureDate,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '50',
+      bookTotal: '1250000',
+    });
+    // Ineligible entity has only a zero-book-total purchase_document (paired with a minimal balanced
+    // journal entry to satisfy check_purchase_document_entry and the 2-line / non-zero line triggers)
+    // -> pre-filtered out by d.total > 0.
+    // Note: non-base-currency rows with null exchange_rate are disallowed by schema trigger
+    // purchase_document_foreign_amounts_biu and shape CHECK.
+    await admin(async (c) => {
+      const zroDocId = randomUUID();
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+             exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+             subtotal, vat_amount, total, direction, legal_entity_id
+           ) VALUES (
+             $1, $2, $3, 'C26BF', 'ZRO-1', $4::date, 'EUR',
+             27000::numeric, 'invoice', 10::numeric, 0::numeric, 10::numeric,
+             0::numeric, 0::numeric, 0::numeric, 'sale', $5
+           )`,
+          [batchOrg, zroDocId, partner, invDate, ineligibleEntityId],
+        );
+        const { rows } = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES ($1, $2::date, 'FX zero-total seed ZRO-1', 'finance.purchase_document', $3, $4)
+           RETURNING id`,
+          [batchOrg, invDate, zroDocId, ineligibleEntityId],
+        );
+        const jeId = rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES
+             ($1, $2, 1, '131', 100::numeric, 0, $3, $4),
+             ($1, $2, 2, '5111', 0, 100::numeric, NULL, $4)`,
+          [batchOrg, jeId, partner, ineligibleEntityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    // Eligible entity has a valid USD invoice, a non-FX-account voucher carrying the key tag
+    // (must NOT suppress), and a pending proposal carrying the key tag (hasPendingProposal: true).
+    await seedOpenInvoice({
+      orgId: batchOrg,
+      legalEntityId: eligibleEntityId,
+      partyId: partner,
+      direction: 'sale',
+      series: 'C26BF',
+      number: 'OK-USD-1',
+      date: invDate,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '300',
+      bookTotal: '7500000',
+    });
+    await seedOpenInvoice({
+      orgId: batchOrg,
+      legalEntityId: siblingEntityId,
+      partyId: partner,
+      direction: 'purchase',
+      series: 'C26BF',
+      number: 'OK-EUR-1',
+      date: invDate,
+      currency: 'EUR',
+      exchangeRate: '27000',
+      foreignTotal: '100',
+      bookTotal: '2700000',
+    });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const { rows } = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES ($1, $2::date, $3, 'finance.journal_voucher', $4, $5)
+           RETURNING id`,
+          [batchOrg, targetWindow.monthEndDate, `${fxRevalKey(targetWindow.monthEndDate)} Non-FX tag only`, randomUUID(), eligibleEntityId],
+        );
+        const jeId = rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id
+           ) VALUES
+             ($1, $2, 1, '1111', 100000, 0, $3),
+             ($1, $2, 2, '1121', 0, 100000, $3)`,
+          [batchOrg, jeId, eligibleEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors)
+           VALUES ($1, $2, 'finance.journal_voucher.record', 'pending', 'Pending FX batch', $3::jsonb, ARRAY[$4::uuid], '[]')`,
+          [
+            batchOrg,
+            JOURNAL_VOUCHER_KIND,
+            JSON.stringify({
+              legalEntityId: eligibleEntityId,
+              description: `${fxRevalKey(targetWindow.monthEndDate)} Pending batch check`,
+            }),
+            ownerA,
+          ],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const excludeRunKeys = excludedEntityIds.map((eid) =>
+      compactFxRevaluationRunKey(eid, 'USD', targetWindow.period),
+    );
+    const found = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      {
+        period: targetWindow.period,
+        asOfDate: balanceAsOf,
+        limit: 5,
+        excludeRunKeys,
+      },
+      { orgId: batchOrg, actor: asSystem },
+    );
+    expect(found.map((r) => ({ le: r.legalEntityId, cur: r.currency, pending: r.hasPendingProposal }))).toEqual([
+      { le: eligibleEntityId, cur: 'USD', pending: true },
+      { le: siblingEntityId, cur: 'EUR', pending: false },
+    ]);
+
+    // Single-entity path with filterCurrency ignores excludeRunKeys, while without filterCurrency skips it.
+    const singleExcluded = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      {
+        legalEntityId: excludedEntityIds[0]!,
+        period: targetWindow.period,
+        asOfDate: balanceAsOf,
+        limit: 5,
+        excludeRunKeys: [compactFxRevaluationRunKey(excludedEntityIds[0]!, 'USD', targetWindow.period)],
+      },
+      { orgId: batchOrg, actor: asSystem },
+    );
+    expect(singleExcluded).toEqual([]);
+
+    const singleFiltered = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      {
+        legalEntityId: excludedEntityIds[0]!,
+        period: targetWindow.period,
+        asOfDate: balanceAsOf,
+        limit: 5,
+        filterCurrency: 'USD',
+        excludeRunKeys: [compactFxRevaluationRunKey(excludedEntityIds[0]!, 'USD', targetWindow.period)],
+      },
+      { orgId: batchOrg, actor: asSystem },
+    );
+    expect(singleFiltered.map((r) => r.currency)).toEqual(['USD']);
+  });
+
+  it('previews real caller-scoped FX candidates in kernel.flow.dry_run with zero PII (#14222)', async () => {
+    const dryRunOrg = (await createOrg(app, asUser(ownerA), 'FX Reval Dry Run Org')).orgId;
+    const standingEntity = randomUUID();
+    const activeEntity = await admin(async (c) => {
+      const def = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [dryRunOrg],
+        )
+      ).rows[0]!.id;
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Standing FX Branch', 'branch', $3)`,
+        [dryRunOrg, standingEntity, ownerA],
+      );
+      return def;
+    });
+
+    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
+    const balanceAsOf = targetWindow.monthEndDate < todayIso ? targetWindow.monthEndDate : todayIso;
+    const piiName = 'Cong ty Bi mat FX DryRun';
+    const partyId = await seedParty(dryRunOrg, piiName);
+    const invDocId = await seedOpenInvoice({
+      orgId: dryRunOrg,
+      legalEntityId: activeEntity,
+      partyId,
+      direction: 'sale',
+      series: 'C26DR',
+      number: 'FXDR-SECRET-001',
+      date: balanceAsOf,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '100',
+      bookTotal: '2500000',
+    });
+    await seedOpenInvoice({
+      orgId: dryRunOrg,
+      legalEntityId: activeEntity,
+      partyId,
+      direction: 'purchase',
+      series: 'C26DR',
+      number: 'FXDR-SECRET-002',
+      date: balanceAsOf,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '40',
+      bookTotal: '1000000',
+    });
+    await seedOpenInvoice({
+      orgId: dryRunOrg,
+      legalEntityId: activeEntity,
+      partyId,
+      direction: 'sale',
+      series: 'C26DR',
+      number: 'FXDR-SECRET-003',
+      date: balanceAsOf,
+      currency: 'EUR',
+      exchangeRate: '27000',
+      foreignTotal: '50',
+      bookTotal: '1350000',
+    });
+    // Standing FX revaluation entity must be omitted from dry-run previews.
+    await seedOpenInvoice({
+      orgId: dryRunOrg,
+      legalEntityId: standingEntity,
+      partyId,
+      direction: 'sale',
+      series: 'C26DR',
+      number: 'FXDR-STD-001',
+      date: balanceAsOf,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '200',
+      bookTotal: '5000000',
+    });
+    await seedStandingFxRevalEntry(dryRunOrg, standingEntity, targetWindow.monthEndDate);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1, $2, 'finance.journal_voucher.record', 'pending', 'Dry run pending FX', $3::jsonb, ARRAY[$4::uuid], '[]')`,
+        [
+          dryRunOrg,
+          JOURNAL_VOUCHER_KIND,
+          JSON.stringify({
+            legalEntityId: activeEntity,
+            description: `${fxRevalKey(targetWindow.monthEndDate)} Pending preview`,
+          }),
+          ownerA,
+        ],
+      ),
+    );
+
+    // Draft dry run with explicit wide window returns real EUR + USD aggregates (no PII, standing skipped).
+    const widePreview = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        triggerType: 'schedule',
+        triggerEvent: 'finance.fx.revaluation_due',
+        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'fxReval.itemCount', op: 'gte', value: 2 }],
+        },
+        limit: 10,
+      },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    expect(widePreview.triggerEvent).toBe('finance.fx.revaluation_due');
+    expect(widePreview.checked).toBe(2);
+    expect(widePreview.matched).toBe(1);
+    expect(widePreview.samples.map((s) => ({
+      le: s.summary.legalEntityId,
+      cur: s.summary.currency,
+      matched: s.matched,
+      itemCount: s.summary.itemCount,
+      hasPendingProposal: s.summary.hasPendingProposal,
+    }))).toEqual([
+      { le: activeEntity, cur: 'EUR', matched: false, itemCount: 1, hasPendingProposal: true },
+      { le: activeEntity, cur: 'USD', matched: true, itemCount: 2, hasPendingProposal: true },
+    ]);
+
+    const usdSummary = widePreview.samples.find((s) => s.summary.currency === 'USD')!.summary;
+    expect(usdSummary.arCount).toBe(1);
+    expect(usdSummary.apCount).toBe(1);
+    expect(usdSummary.arForeignTotal).toBe('100');
+    expect(usdSummary.apForeignTotal).toBe('40');
+    expect(usdSummary.arBookTotal).toBe('2500000');
+    expect(usdSummary.apBookTotal).toBe('1000000');
+    expect(usdSummary.exposureBookTotal).toBe('3500000');
+
+    const serialized = JSON.stringify(widePreview);
+    expect(serialized).not.toContain(piiName);
+    expect(serialized).not.toContain(partyId);
+    expect(serialized).not.toContain(invDocId);
+    expect(serialized).not.toContain('FXDR-SECRET-001');
+    expect(serialized).not.toContain(standingEntity);
+
+    // Limit cap is honored strictly.
+    const limitedPreview = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        triggerType: 'schedule',
+        triggerEvent: 'finance.fx.revaluation_due',
+        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        limit: 1,
+      },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    expect(limitedPreview.checked).toBe(1);
+    expect(limitedPreview.samples).toHaveLength(1);
+
+    // Saved-flow dry run without explicit triggerConfig falls back to the current month when outside
+    // the default 5-day window. Compare against savedWindow so this assertion stays date-independent
+    // on days 6-15 when targetWindow (15-day grace) targets the prior month while savedWindow falls
+    // back to the current month (where standingEntity has no standing entry for the new month end).
+    const installed = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fx_revaluation_review', enable: false },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    const savedWindow =
+      evaluateMonthEndWindow(todayIso, { leadDays: 5, graceDaysAfter: 5 })[0] ??
+      monthEndPeriodBounds(todayIso.slice(0, 7), todayIso)!;
+    const savedPreview = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: installed.id, limit: 10 },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    expect(savedPreview.checked).toBe(savedWindow.monthEndDate === targetWindow.monthEndDate ? 2 : 3);
+
+    // Explicit triggerConfig strictly honors the configured month-end window.
+    if (todayIso !== targetWindow.monthEndDate) {
+      const narrowPreview = await app.query<FlowDryRunResult>(
+        'kernel.flow.dry_run',
+        {
+          flowId: installed.id,
+          triggerConfig: { leadDays: 0, graceDaysAfter: 0 },
+          limit: 10,
+        },
+        { orgId: dryRunOrg, actor: asUser(ownerA) },
+      );
+      expect(narrowPreview.checked).toBe(0);
+      expect(narrowPreview.samples).toEqual([]);
+    }
+
+    // Cross-org isolation: ownerB cannot preview orgA/dryRunOrg's entity.
+    await expect(
+      app.query<FlowDryRunResult>(
+        'kernel.flow.dry_run',
+        {
+          triggerType: 'schedule',
+          triggerEvent: 'finance.fx.revaluation_due',
+          legalEntityId: activeEntity,
+          limit: 5,
+        },
+        { orgId: orgB, actor: asUser(ownerB) },
+      ),
+    ).rejects.toThrow();
   });
 });

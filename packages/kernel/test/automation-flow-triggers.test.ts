@@ -2,6 +2,11 @@
 // Unit tests for Ludy Flows outbox trigger normalizers (#13571).
 import { describe, expect, it } from 'vitest';
 import {
+  getDefaultFlowTriggerConfig,
+  validateFlowTriggerConfig,
+  zFlowSteps,
+} from '@ludy/kernel-contract';
+import {
   evaluateFlowConditions,
   validateConditionFields,
 } from '../src/automation-flow-dsl.ts';
@@ -1607,6 +1612,9 @@ describe('Wave 44-5 finance.stock.low trigger & starter template (#14168)', () =
     expect(String(steps[1]?.config.title)).toContain('stockLow.bucketLabel');
     expect(String(steps[1]?.config.description)).toContain('không tự tạo đơn đặt hàng');
     expect(steps.some((s) => /^(finance\.|crm\.|email\.|zalo\.)/i.test(s.actionType))).toBe(false);
+    expect(getDefaultFlowTriggerConfig('finance.stock.low')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.stock.low', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.stock.low', { leadDays: 20 })).toBeNull();
   });
 });
 
@@ -1721,12 +1729,12 @@ describe('Wave 44-1 finance.advance.overdue trigger & starter template (#14164)'
     expect(advanceOverdueBucket(91)).toBe('over_90');
     expect(advanceOverdueBucket(Number.NaN)).toBeNull();
 
-    expect(formatAdvanceOverdueBucketLabel('31_60', 'vi')).toBe('quá hạn 31-60 ngày');
-    expect(formatAdvanceOverdueBucketLabel('61_90', 'vi')).toBe('quá hạn 61-90 ngày');
-    expect(formatAdvanceOverdueBucketLabel('over_90', 'vi')).toBe('quá hạn trên 90 ngày');
-    expect(formatAdvanceOverdueBucketLabel('31_60', 'en')).toBe('31-60 days overdue');
-    expect(formatAdvanceOverdueBucketLabel('61_90', 'en')).toBe('61-90 days overdue');
-    expect(formatAdvanceOverdueBucketLabel('over_90', 'en')).toBe('over 90 days overdue');
+    expect(formatAdvanceOverdueBucketLabel('31_60', 'vi')).toBe('đã mở 31-60 ngày');
+    expect(formatAdvanceOverdueBucketLabel('61_90', 'vi')).toBe('đã mở 61-90 ngày');
+    expect(formatAdvanceOverdueBucketLabel('over_90', 'vi')).toBe('đã mở trên 90 ngày');
+    expect(formatAdvanceOverdueBucketLabel('31_60', 'en')).toBe('open 31-60 days');
+    expect(formatAdvanceOverdueBucketLabel('61_90', 'en')).toBe('open 61-90 days');
+    expect(formatAdvanceOverdueBucketLabel('over_90', 'en')).toBe('open over 90 days');
   });
 
   it('normalizes finance.advance.overdue without trusting caller amounts, employee names, or party UUIDs', () => {
@@ -2002,5 +2010,389 @@ describe('Wave 45-4 PDPL-safe hr.shift.staffing_gap trigger and template (#14191
     expect(String(steps[0]?.config.title)).not.toContain('{{');
     expect(String(steps[0]?.config.description)).not.toContain('{{');
     expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+  });
+});
+
+describe('Wave 46-1 finance.depreciation.due trigger & starter template (#14244)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000951';
+  const ASSET_ID = '00000000-0000-4000-8000-000000000952';
+  const DOC_ID = '00000000-0000-4000-8000-000000000953';
+
+  it('normalizes finance.depreciation.due without trusting caller amounts, counts, asset names, or supplier PII', () => {
+    const res = normalizeTriggerEvent('finance.depreciation.due', {
+      legalEntityId: ENTITY_ID,
+      month: '2026-12',
+      dueCount: 99,
+      dueMonthlyCharge: '888888888',
+      fixedDueMonthlyCharge: '555555555',
+      prepaidDueMonthlyCharge: '333333333',
+      closingNbv: '999999999',
+      assetId: ASSET_ID,
+      assetName: 'Secret MacBook Pro CEO',
+      supplierName: 'Secret Vendor Co',
+      sourceDocumentId: DOC_ID,
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ month: '2026-12' });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '888888888',
+      '555555555',
+      '333333333',
+      '999999999',
+      ASSET_ID,
+      'Secret MacBook Pro',
+      'Secret Vendor',
+      DOC_ID,
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('finance.depreciation.due', {
+      legalEntityId: ENTITY_ID,
+      month: '2026-13',
+    });
+    expect(invalid.scalars).toEqual({ month: null });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.depreciation.due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('depreciation.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /assetName|assetId|supplier|party|document|vendor/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup depreciation_due_review template with AI-off fallback, Vy-only rule, and zero auto-posting', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('depreciation_due_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.depreciation.due');
+    expect(tpl!.triggerConfig).toEqual({ leadDays: 5, graceDaysAfter: 5 });
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('depreciation.month');
+    expect(String(steps[1]?.config.description)).toContain('không tự động ghi sổ');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(steps.some((s) => /^(finance)\.(voucher|journal|reverse|fixed_asset|depreciation)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 46-5 PDPL-safe hr.leave.carryover_expiring trigger and template (#14248)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000961';
+  const EMP_ID = '00000000-0000-4000-8000-000000000962';
+
+  it('marks hr.leave.carryover_expiring confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.leave.carryover_expiring'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'leaveCarryover.bucket',
+      'leaveCarryover.earliestExpiryOn',
+      'leaveCarryover.expiredUnprocessedCount',
+      'leaveCarryover.expiringSoonCount',
+      'leaveCarryover.legalEntityId',
+      'leaveCarryover.toYear',
+      'leaveCarryover.totalAtRiskCount',
+    ]);
+  });
+
+  it('normalizes hr.leave.carryover_expiring (snake_case) while stripping employee PII, salaries, and raw day balances', () => {
+    const res = normalizeTriggerEvent('hr.leave.carryover_expiring', {
+      legal_entity_id: ENTITY_ID,
+      to_year: 2027,
+      expiring_soon_count: 3,
+      expired_unprocessed_count: 1,
+      total_at_risk_count: 4,
+      earliest_expiry_on: '2027-03-31',
+      bucket: 'overdue',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      salary: '25000000',
+      baseWage: '25000000',
+      carriedDays: '5.00',
+      unusedDays: '8.50',
+      remainingCarriedDays: '3.00',
+      payoutAmount: '4807692',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.leave.carryover_expiring',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        toYear: 2027,
+        expiringSoonCount: 3,
+        expiredUnprocessedCount: 1,
+        totalAtRiskCount: 4,
+        earliestExpiryOn: '2027-03-31',
+        bucket: 'overdue',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [EMP_ID, 'Nguyen Van Secret', '25000000', '8.50', '4807692']) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('hr.leave.carryover_expiring', {
+      legalEntityId: ENTITY_ID,
+      toYear: 1999,
+      earliestExpiryOn: '2027-02-30',
+      bucket: 'critical',
+    });
+    expect(invalid.scalars.toYear).toBeNull();
+    expect(invalid.scalars.earliestExpiryOn).toBeNull();
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers leave_carryover_expiring_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('leave_carryover_expiring_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.leave.carryover_expiring');
+    expect(tpl!.triggerConfig).toEqual({ horizonDays: 30 });
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/\bHỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(copy).not.toMatch(/admin-only review task|chỉ cho quản trị viên/i);
+  });
+});
+
+describe('Wave 47-1 finance.recurring_sales.due trigger & starter template (#14271)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000971';
+  const SCHEDULE_ID = '00000000-0000-4000-8000-000000000972';
+  const INVOICE_ID = '00000000-0000-4000-8000-000000000973';
+
+  it('normalizes finance.recurring_sales.due without trusting caller amounts, counts, horizon overrides, customer names, invoice IDs, or line descriptions', () => {
+    const res = normalizeTriggerEvent('finance.recurring_sales.due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      horizonDays: 90,
+      dueTodayCount: 99,
+      dueWithinHorizonCount: 88,
+      dueWithinHorizonTotal: '777777777',
+      unissuedCount: 66,
+      overdueCount: 55,
+      scheduleId: SCHEDULE_ID,
+      einvoiceDraftId: INVOICE_ID,
+      buyerName: 'Secret VIP Customer Co',
+      buyerTaxCode: '0319998887',
+      buyerEmail: 'vip@example.com',
+      lineDescription: 'Confidential Retainer Package',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', bucket: null });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '90',
+      '99',
+      '88',
+      '777777777',
+      '66',
+      '55',
+      SCHEDULE_ID,
+      INVOICE_ID,
+      'Secret VIP Customer Co',
+      '0319998887',
+      'vip@example.com',
+      'Confidential Retainer Package',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('finance.recurring_sales.due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-13-45',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalid.scalars).toEqual({ asOfDate: null, bucket: null });
+
+    const validBucket = normalizeTriggerEvent('finance.recurring_sales.due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      bucket: 'failed_runs',
+    });
+    expect(validBucket.scalars).toEqual({ asOfDate: '2027-01-15', bucket: 'failed_runs' });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.recurring_sales.due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('recurringSales.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /buyer|customer|party|invoiceId|scheduleId|line|description|taxCode|email|address/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup recurring_sales_due_review template with AI-off fallback, Vy-only rule, and zero auto-issue', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('recurring_sales_due_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.recurring_sales.due');
+    expect(tpl!.triggerConfig).toEqual({ horizonDays: 14 });
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('recurringSales.period');
+    expect(String(steps[1]?.config.description)).toContain('không tự động phát hành');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^(finance)\.(einvoice|recurring_sales|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+  });
+});
+
+describe('Wave 47-2 finance.stock_lot.expiring_soon trigger & starter template (#14272)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000981';
+  const LOT_ID = '00000000-0000-4000-8000-000000000982';
+  const ITEM_ID = '00000000-0000-4000-8000-000000000983';
+
+  it('normalizes finance.stock_lot.expiring_soon without trusting caller counts, warnDays, supplier names, lot codes, or internal UUIDs', () => {
+    const res = normalizeTriggerEvent('finance.stock_lot.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      warnDays: 99,
+      expiredCount: 77,
+      expiringCount: 88,
+      totalFlaggedCount: 165,
+      lotId: LOT_ID,
+      itemId: ITEM_ID,
+      lotCode: 'SECRET-LOT-2027A',
+      itemCode: 'SERUM-VIP-01',
+      itemName: 'Secret Clinic Serum',
+      supplierName: 'Secret Pharma Supplier Ltd',
+      amount: '999999999',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', bucket: null });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '77',
+      '88',
+      '165',
+      LOT_ID,
+      ITEM_ID,
+      'SECRET-LOT-2027A',
+      'SERUM-VIP-01',
+      'Secret Clinic Serum',
+      'Secret Pharma Supplier Ltd',
+      '999999999',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.stock_lot.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, bucket: null });
+
+    const validBucket = normalizeTriggerEvent('finance.stock_lot.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      bucket: 'expired',
+    });
+    expect(validBucket.scalars).toEqual({ asOfDate: '2027-01-15', bucket: 'expired' });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.stock_lot.expiring_soon'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('stockLot.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /supplier|party|lotCode|lotId|itemCode|itemName|itemId|amount|totalAmount|totalValue|totalCost|cost|value|price/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup stock_lot_expiring_soon_review template with AI-off fallback, Vy-only rule, and zero auto-writeoff', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('stock_lot_expiring_soon_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.stock_lot.expiring_soon');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('stockLot.period');
+    expect(String(steps[1]?.config.description)).toContain('không tự động xuất hủy');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(stock|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.stock_lot.expiring_soon')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.stock_lot.expiring_soon', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.stock_lot.expiring_soon', { warnDays: 45 })).toBeNull();
   });
 });

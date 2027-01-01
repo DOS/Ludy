@@ -1164,4 +1164,58 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).not.toContain('12500000');
     expect(built.prompt).toContain('pit_annual_reconcile_pack');
   });
+
+  it('routes payroll_budget_and_dept_cost_pack deterministically and keeps dual-intent ambiguous (#14246)', () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra ngân sách quỹ lương tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'payroll_budget_and_dept_cost_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Phân bổ chi phí nhân sự theo phòng ban 641/642 tháng 10/2026',
+      }),
+    ).toMatchObject({ kind: 'payroll_budget_and_dept_cost_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review payroll budget vs actual for 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'payroll_budget_and_dept_cost_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check department personnel cost allocation and 60d cash cliff',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'payroll_budget_and_dept_cost_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương và kiểm tra ngân sách quỹ lương tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Biến động bảng lương và chi phí nhân sự theo phòng ban',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra ngân sách quỹ lương và đối chiếu C12 tháng 2026-11',
+      }).kind,
+    ).toBeNull();
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Ngân sách quỹ lương tháng 2026-11 cho Private Staff Name, 35000000 VND',
+    });
+    expect(built.prompt).not.toContain('Private Staff Name');
+    expect(built.prompt).not.toContain('35000000');
+    expect(built.prompt).toContain('payroll_budget_and_dept_cost_pack');
+  });
 });

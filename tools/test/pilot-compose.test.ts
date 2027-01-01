@@ -26,7 +26,7 @@ interface Service {
   networks?: Record<string, unknown>;
   environment?: Record<string, string | null>;
   volumes?: Array<{ target?: string; read_only?: boolean }>;
-  healthcheck?: { disable?: boolean };
+  healthcheck?: { disable?: boolean; start_period?: string };
   read_only?: boolean;
   cap_drop?: string[];
   security_opt?: string[];
@@ -453,6 +453,8 @@ describe.skipIf(!hasCompose)('compose.pilot.yml', { timeout: 60_000 }, () => {
     expect(targets(standby)).not.toContain('/data/archive');
 
     // Separate loopback port and no `ludy` DNS alias (internal callers always hit primary api).
+    expect(['240s', '4m0s']).toContain(api?.healthcheck?.start_period);
+    expect(['240s', '4m0s']).toContain(standby?.healthcheck?.start_period);
     const standbyPorts = standby?.ports as Array<{ host_ip?: string; published?: string | number; target?: number }> | undefined;
     expect(standbyPorts).toHaveLength(1);
     expect(standbyPorts?.[0]?.host_ip).toBe('127.0.0.1');

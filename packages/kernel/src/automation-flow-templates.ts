@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (38 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (41 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1824,6 +1824,190 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát thiếu nhân sự theo định biên ca trong tuần',
           description:
             'Có ca làm việc trong tuần hiện tại thấp hơn định biên tối thiểu hoặc mục tiêu tại một hoặc nhiều chi nhánh. Mở Ludy Nhân sự (Lịch ca / Thiếu nhân sự chi nhánh) để xem chi tiết và chủ động điều phối nhân sự. Thông báo này không chứa tên nhân viên, mã hồ sơ hay tên chi nhánh; không tự sửa lịch ca và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'leave_carryover_expiring_review',
+    titleVi: 'Phép năm chuyển tiếp sắp hết hạn quý 1 -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'Q1 annual leave carryover expiring soon -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra các bản ghi chuyển phép năm đã chốt sắp đến hạn hết hạn trong quý 1 sau khi trừ số ngày nghỉ phép năm đã duyệt trước hạn. Chỉ dùng số đếm tổng hợp và mức cảnh báo không chứa dữ liệu cá nhân (không chứa tên nhân viên, mã nhân viên, mức lương hay số ngày phép từng người); việc đánh giá dữ liệu chỉ dành cho quản trị viên. Tạo đầu việc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết cho quản trị viên. Không gọi AI, không tự động hết hạn hay chi trả phép, và không gửi tin nhắn ra ngoài.',
+    descriptionEn:
+      'Periodically checks committed annual leave carryover entries approaching Q1 expiry after deducting approved annual leave taken before the expiry month. Uses strictly non-PII aggregate counts and urgency buckets (zero employee names, zero employee UUIDs, zero salaries, zero individual day balances); alert evaluation is restricted to owners and admins. Creates a content-free R1 internal review task and dispatches a link-only notice to owners and admins. Zero AI calls, zero auto-expiry or payout, and zero outbound messages.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.leave.carryover_expiring',
+    triggerConfig: { horizonDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_carryover_expiry_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát phép năm chuyển tiếp sắp hết hạn quý 1',
+          description:
+            'Có bản ghi chuyển phép năm đã chốt còn ngày chưa sử dụng sắp đến hạn hoặc đã quá hạn xử lý. Mở Ludy Nhân sự (Chấm công -> Chuyển phép năm) để rà soát và quyết định thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ, lương hay số ngày phép cá nhân; hệ thống không tự động hết hạn phép, không tự lập chi trả và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'depreciation_due_review',
+    titleVi: 'Khấu hao TSCĐ & phân bổ CCDC đến hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Fixed asset & prepaid depreciation due -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra hàng tháng các tài sản cố định (TK 214/1510) và chi phí trả trước/CCDC (TK 242/1300) đến hạn khấu hao hoặc có cảnh báo bất thường (thiếu thời gian sử dụng, hụt kỳ trước, thanh lý giữa tháng). Hệ thống chỉ tổng hợp số lượng và tổng số tiền (không nêu tên tài sản, mã tài sản hay thông tin nhà cung cấp; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 để kế toán kiểm tra trước khi lập đề xuất duyệt thủ công, và gửi thông báo chỉ kèm liên kết. Không tự động ghi sổ bút toán khấu hao hay gửi ra ngoài.',
+    descriptionEn:
+      'Automatically checks monthly fixed assets (TK 214/1510) and prepaid costs (TK 242/1300) that are due for depreciation or flagged with pre-flight anomalies (missing useful life, prior-month gaps, mid-month disposal). Aggregates counts and totals only (zero asset names, asset IDs, or supplier details; deterministic fallback when AI is off), creates an R1 review task so the accountant can verify before manual approval, and sends a link-only notice. Zero automatic depreciation voucher posting or outbound sends.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.depreciation.due',
+    triggerConfig: { leadDays: 5, graceDaysAfter: 5 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_depreciation_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình khấu hao TSCĐ (TK 214/1510) và phân bổ chi phí trả trước (TK 242/1300) chỉ dựa trên kỳ kế toán, chế độ kế toán và số lượng khoản mục tổng hợp. Tuyệt đối không nêu tên tài sản, mã tài sản, nhà cung cấp, số tiền hay đề xuất tự động ghi sổ.',
+        },
+      },
+      {
+        id: 'create_depreciation_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát khấu hao & phân bổ CCDC kỳ {{trigger.depreciation.month}}',
+          description:
+            '{{steps.summarize_depreciation_due.summary}}\nMở Ludy Tài chính (Tài sản cố định & CCDC -> Khấu hao hàng tháng) để kiểm tra bảng tính trước khi lập đề xuất bút toán chờ phê duyệt thủ công. Hệ thống không tự động ghi sổ bút toán khấu hao.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'recurring_sales_due_review',
+    titleVi: 'Hóa đơn bán hàng định kỳ đến hạn/quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Recurring sales invoices due or overdue -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra các lịch hóa đơn bán hàng định kỳ sắp đến hạn, đến hạn hôm nay, lần chạy lỗi gần đây và hóa đơn nháp chưa phát hành/quá hạn trước kỳ chốt thuế GTGT. Hệ thống chỉ tổng hợp số lượng và tổng số tiền (không nêu tên khách hàng, mã số thuế, mã hóa đơn hay mô tả dòng hàng; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 để kế toán kiểm tra trước khi phát hành thủ công, và gửi thông báo chỉ kèm liên kết. Không tự động phát hành hóa đơn hay gửi ra ngoài.',
+    descriptionEn:
+      'Automatically checks recurring sales invoice schedules due today or within the horizon, recent failed runs, and unissued or overdue draft invoices before the VAT cutoff. Aggregates counts and totals only (zero customer names, tax codes, invoice IDs, or line descriptions; deterministic fallback when AI is off), creates an R1 review task so the accountant can verify before manual issuance, and sends a link-only notice. Zero automatic invoice issuance or outbound sends.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.recurring_sales.due',
+    triggerConfig: { horizonDays: 14 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_recurring_sales_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình hóa đơn bán hàng định kỳ đến hạn hoặc quá hạn trước kỳ chốt thuế GTGT chỉ dựa trên kỳ, mức ưu tiên và số lượng tổng hợp. Tuyệt đối không nêu tên khách hàng, mã số thuế, mã hóa đơn, mô tả dòng hàng, số tiền hay đề xuất tự động phát hành.',
+        },
+      },
+      {
+        id: 'create_recurring_sales_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát hóa đơn bán hàng định kỳ kỳ {{trigger.recurringSales.period}}',
+          description:
+            '{{steps.summarize_recurring_sales_due.summary}}\nMở Ludy Tài chính (Hóa đơn bán hàng định kỳ) để kiểm tra lịch và hóa đơn nháp trước khi phát hành thủ công. Hệ thống không tự động phát hành hóa đơn hay gửi ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'stock_lot_expiring_soon_review',
+    titleVi: 'Lô hàng hết hạn/cận hạn (FEFO) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Expired or expiring inventory lots (FEFO) -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát các lô hàng đã hết hạn và cận hạn sử dụng theo nguyên tắc FEFO cho bán lẻ, F&B, phòng khám và mỹ phẩm. Hệ thống chỉ tổng hợp số lượng lô hết hạn, lô cận hạn và số ngày cảnh báo (không nêu tên nhà cung cấp, mã lô, tên mặt hàng hay mã định danh nội bộ; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động xuất hủy hay điều chỉnh tồn kho.',
+    descriptionEn:
+      'Automatically checks expired and expiring-soon inventory lots under FEFO for retail, F&B, clinic, and cosmetics SMEs. Aggregates expired count, expiring count, and warning days only (zero supplier names, lot codes, item names, or internal UUIDs; deterministic fallback when AI is off), creates an R1 review task, and sends a link-only notice. Zero automatic write-offs or stock mutations.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.stock_lot.expiring_soon',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_stock_lot_expiring',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình lô hàng hết hạn hoặc cận hạn theo nguyên tắc FEFO chỉ dựa trên kỳ, mức ưu tiên, số ngày cảnh báo và số lượng tổng hợp. Tuyệt đối không nêu tên nhà cung cấp, mã lô, tên mặt hàng, mã định danh nội bộ hay đề xuất tự động xuất hủy tồn kho.',
+        },
+      },
+      {
+        id: 'create_stock_lot_expiring_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát lô hàng cận hạn/hết hạn FEFO kỳ {{trigger.stockLot.period}}',
+          description:
+            '{{steps.summarize_stock_lot_expiring.summary}}\nMở Ludy Tài chính (Kho hàng / Lô & hạn sử dụng) để kiểm tra và xử lý theo thứ tự FEFO. Hệ thống không tự động xuất hủy hay điều chỉnh tồn kho.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

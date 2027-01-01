@@ -1044,6 +1044,81 @@ export const dealTitles = defineQuery({
   },
 });
 
+const PARTY_OPEN_DEALS_MAX_PARTIES = 60;
+const PARTY_OPEN_DEALS_MAX_PER_PARTY = 10;
+
+export const partyOpenDeals = defineQuery({
+  name: 'crm.party.open_deals',
+  input: z.strictObject({
+    // Matches mail.cross_app.crm_matches (20 people + 10 companies + 30 duplicates).
+    partyIds: z.array(zId).max(PARTY_OPEN_DEALS_MAX_PARTIES),
+    perPartyLimit: z.number().int().min(1).max(PARTY_OPEN_DEALS_MAX_PER_PARTY).optional(),
+  }),
+  access: ALL,
+  handler: async (
+    ctx,
+    input,
+  ): Promise<
+    Array<{
+      id: string;
+      partyId: string;
+      title: string;
+      stageId: string;
+      stageName: string;
+      stageKind: 'open';
+      pipelineName: string;
+    }>
+  > => {
+    userOf(ctx.actor);
+    const partyIds = [...new Set(input.partyIds)];
+    if (partyIds.length === 0) return [];
+    const perPartyLimit = input.perPartyLimit ?? PARTY_OPEN_DEALS_MAX_PER_PARTY;
+    const { rows } = await sql<{
+      id: string;
+      party_id: string;
+      title: string;
+      stage_id: string;
+      stage_name: string;
+      pipeline_name: string;
+    }>`
+      WITH ranked AS (
+        SELECT
+          d.id,
+          d.party_id,
+          d.title,
+          d.stage_id,
+          s.name AS stage_name,
+          pl.name AS pipeline_name,
+          pg_catalog.row_number() OVER (
+            PARTITION BY d.party_id
+            ORDER BY d.created_at DESC, d.id DESC
+          ) AS rn
+        FROM ludy_crm.deal d
+        JOIN ludy_kernel.party p ON p.org_id = d.org_id AND p.id = d.party_id
+        JOIN ludy_crm.pipeline_stage s ON s.org_id = d.org_id AND s.id = d.stage_id
+        JOIN ludy_crm.pipeline pl ON pl.org_id = s.org_id AND pl.id = s.pipeline_id
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.party_id = ANY(${sql.val(partyIds)}::uuid[])
+          AND p.erased_at IS NULL
+          AND s.kind = 'open'
+      )
+      SELECT id, party_id, title, stage_id, stage_name, pipeline_name
+      FROM ranked
+      WHERE rn <= ${perPartyLimit}::int
+      ORDER BY party_id, rn
+    `.execute(ctx.trx);
+    return rows.map((r) => ({
+      id: r.id,
+      partyId: r.party_id,
+      title: r.title,
+      stageId: r.stage_id,
+      stageName: r.stage_name,
+      stageKind: 'open' as const,
+      pipelineName: r.pipeline_name,
+    }));
+  },
+});
+
 export const partyDeals = defineQuery({
   name: 'crm.party.deals',
   input: zPartyDealsQuery,
@@ -1298,4 +1373,4 @@ export const dealCreateFromLead = defineCommand({
 });
 
 export const dealCommands = [pipelineSetup, dealCreate, dealCreateFromLead, dealUpdate, dealMove, flowMoveDeal, dealDelete];
-export const dealQueries = [pipelineStages, dealGet, dealList, dealTitles, partyDeals, partyConversations, dealConversations, partySearch];
+export const dealQueries = [pipelineStages, dealGet, dealList, dealTitles, partyOpenDeals, partyDeals, partyConversations, dealConversations, partySearch];

@@ -50,6 +50,11 @@ import { DEAD_LETTER_WORK, pruneInboxItems, takeDeadLetter } from './dead-letter
 import { ChatAlertSender } from './chat-alerts.ts';
 import { archiveSource, expandArchive, recordArchiveFailure, type ArchiveSource } from './archive.ts';
 import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.ts';
+import {
+  MAIL_INLINE_RECLASSIFY_SWEEP_MS,
+  reclassifyUnusedMailInlineImages,
+  type MailInlineReclassifyState,
+} from './mail-inline-reclassify.ts';
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { PROJECTS_RETAINER_SWEEP_MS, sweepProjectsRetainerCycles } from './projects-retainer-worker.ts';
@@ -118,6 +123,7 @@ import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts'
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import {
+  createSentCopyScheduler,
   runMailAiTriageJob,
   runMailRevokeJob,
   runMailSendJob,
@@ -571,6 +577,8 @@ const CHANNEL_OPTION_RETRY_LIMIT = 2;
 const CHANNEL_OPTION_WORKERS = 4;
 // Jobs of the live booking check run at once in one worker process (#2172).
 const BOOKING_LIVE_CONCURRENCY = 4;
+// Outbound mail-send jobs run at once in one worker process (#13943).
+const MAIL_SEND_CONCURRENCY = 4;
 
 interface ExtractJob {
   orgId: string;
@@ -5203,6 +5211,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): incremental mailbox sync, crash-safe outbound send, and member-removal credential revocation.
   const mailProviders = deps.channels?.mailProviders;
+  const sentCopyScheduler = ludyMail && mailProviders ? createSentCopyScheduler() : null;
   if (ludyMail && mailProviders) {
     await boss.work<MailSyncJob>(QUEUES.mailSync, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -5219,18 +5228,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       );
     });
     await boss.schedule(QUEUES.mailSync, '*/5 * * * *', { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
-    await boss.work<MailSendJob>(QUEUES.mailSend, { batchSize: 1, includeMetadata: true }, async ([job]) => {
-      if (!job) return;
-      await runMailSendJob(
-        {
-          runtime: deps.runtime,
-          store: deps.store,
-          broker: deps.channels?.broker ?? null,
-          mailProviders,
-        },
-        job.data,
-      );
-    });
+    await boss.work<MailSendJob>(
+      QUEUES.mailSend,
+      { batchSize: 1, localConcurrency: MAIL_SEND_CONCURRENCY, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        await runMailSendJob(
+          {
+            runtime: deps.runtime,
+            store: deps.store,
+            broker: deps.channels?.broker ?? null,
+            mailProviders,
+            ...(sentCopyScheduler ? { scheduleSentCopy: sentCopyScheduler.schedule } : {}),
+          },
+          job.data,
+        );
+      },
+    );
   } else {
     await dropCron(QUEUES.mailSync);
   }
@@ -6914,6 +6928,37 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   };
   const sizeTimer = deps.runtime.installed('social') ? setInterval(() => void sizeSweep(), IMAGE_SIZE_SWEEP_MS) : null;
   if (sizeTimer) void sizeSweep();
+
+  // Reclassify pre-#13671 inline raster attachments whose Content-ID is unused in HTML (#14231): a batch every 10 minutes, a round a day.
+  const mailInlineReclassifyState: MailInlineReclassifyState = {
+    afterMessageId: null,
+    pausedUntil: 0,
+    failures: new Map(),
+  };
+  let mailInlineReclassifying = false;
+  const mailInlineReclassifySweep = async () => {
+    if (mailInlineReclassifying) return;
+    mailInlineReclassifying = true;
+    try {
+      const done = await reclassifyUnusedMailInlineImages(
+        { runtime: deps.runtime, workerDb: deps.workerDb, store: deps.store },
+        mailInlineReclassifyState,
+      );
+      if (done.reclassified > 0 || done.skipped > 0) {
+        console.log(
+          `[mail-inline-reclassify] reclassified ${done.reclassified} attachment(s) in ${done.messages} message(s), skipped ${done.skipped}`,
+        );
+      }
+    } catch (error) {
+      console.error('[mail-inline-reclassify] sweep', error instanceof Error ? error.name : 'unknown');
+    } finally {
+      mailInlineReclassifying = false;
+    }
+  };
+  const mailInlineReclassifyTimer = ludyMail
+    ? setInterval(() => void mailInlineReclassifySweep(), MAIL_INLINE_RECLASSIFY_SWEEP_MS)
+    : null;
+  if (mailInlineReclassifyTimer) void mailInlineReclassifySweep();
 
   // Backfill extracted PDF page text for Contract Vault FTS (#6023): a batch every 10 minutes.
   const vaultBackfillState: SignVaultBackfillState = {
@@ -9569,6 +9614,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);
+    if (mailInlineReclassifyTimer) clearInterval(mailInlineReclassifyTimer);
     if (vaultBackfillTimer) clearInterval(vaultBackfillTimer);
     if (holdTimer) clearInterval(holdTimer);
     if (accountTimer) clearInterval(accountTimer);
@@ -9576,6 +9622,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (lateIdTimer) clearInterval(lateIdTimer);
     await listener.end().catch(() => {});
     await boss.stop({ graceful: true, timeout: 10_000 }).catch(() => {});
+    if (sentCopyScheduler) await sentCopyScheduler.drain(5_000);
     // Waited for 5 s at most after the drain: a stop that cannot reach the database leaves the modules counted, as a
     // death does.
     await Promise.race([lastBeat, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);

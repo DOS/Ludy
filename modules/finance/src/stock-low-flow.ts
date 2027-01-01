@@ -27,8 +27,6 @@ const STOCK_LOW_BUCKET_PRIORITY: Readonly<Record<StockLowBucketKey, number>> = {
   warning: 3,
 };
 
-const STOCK_LOW_SCAN_CAP = 200;
-
 export interface FlowStockLowCandidate {
   readonly legalEntityId: string;
   readonly hasData: boolean;
@@ -47,17 +45,19 @@ export interface FlowStockLowCandidate {
   readonly runKey: string;
 }
 
-// Compact UUID-based run key (<= 89 chars, fitting sched:<flowId>:sl:<runKey> <= 135 <= 160 chars)
+// Compact UUID-based monthly run key (<= 86 chars, fitting sched:<flowId>:sl:<runKey> <= 132 <= 160 chars)
+// so an item remaining low in the same bucket creates at most one review task per month instead of daily repeats,
 // with zero SKU codes, item names, quantities, or supplier details embedded.
 export function compactStockLowRunKey(
   legalEntityId: string,
   itemId: string,
-  asOfDate: string,
+  asOfDateOrPeriodYm: string,
   bucket: StockLowBucketKey,
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
   const compactItem = itemId.replace(/-/g, '').toLowerCase();
-  return `${compactEntity}:${compactItem}:${asOfDate}:${bucket}`;
+  const periodYm = asOfDateOrPeriodYm.slice(0, 7);
+  return `${compactEntity}:${compactItem}:${bucket}:${periodYm}`;
 }
 
 const flowStockLowCandidatesInput = z.strictObject({
@@ -129,16 +129,11 @@ async function findFlowStockLowCandidates(
   const leadDays = input.leadDays ?? (await readStockLeadDays(ctx));
   const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
   const hasExactFilter = Boolean(input.filterItemId || input.filterBucket);
-  const scanLimit = hasExactFilter
-    ? STOCK_LOW_SCAN_CAP
-    : Math.min(
-        STOCK_LOW_SCAN_CAP,
-        Math.max(input.limit, input.limit + Math.min(excludedRunKeys.size, STOCK_LOW_SCAN_CAP)),
-      );
   const results: FlowStockLowCandidate[] = [];
 
   for (const entity of entityIds) {
-    if (results.length >= input.limit) break;
+    const remaining = input.limit - results.length;
+    if (remaining <= 0) break;
 
     const { rows: entityMoves } = await sql<{ has_moves: boolean }>`
       SELECT EXISTS (
@@ -150,32 +145,39 @@ async function findFlowStockLowCandidates(
       continue;
     }
 
-    // Reuse lowStockItems (suppliers: false avoids querying party/purchase_document/stock_warehouse).
+    // Reuse lowStockItems with pre-slice filtering and bucket-priority sorting so orgs with >200
+    // low-stock items still surface eligible items and exact filterItemId matches past index 200.
+    // suppliers: false avoids querying party/purchase_document/stock_warehouse.
     const items = await lowStockItems(ctx, {
       legalEntityId: entity,
       leadDays,
-      limit: scanLimit,
+      today,
+      limit: remaining,
       suppliers: false,
+      filter: (candidate) => {
+        if (input.filterItemId && candidate.itemId !== input.filterItemId) return false;
+        const bucket = stockLowBucket(candidate.coverDays, candidate.onHand);
+        if (input.filterBucket && bucket !== input.filterBucket) return false;
+        if (!hasExactFilter) {
+          const runKey = compactStockLowRunKey(entity, candidate.itemId, today, bucket);
+          if (excludedRunKeys.has(runKey)) return false;
+        }
+        return true;
+      },
+      sort: (a, b) => {
+        const bucketA = stockLowBucket(a.coverDays, a.onHand);
+        const bucketB = stockLowBucket(b.coverDays, b.onHand);
+        const bucketCmp = STOCK_LOW_BUCKET_PRIORITY[bucketA] - STOCK_LOW_BUCKET_PRIORITY[bucketB];
+        if (bucketCmp !== 0) return bucketCmp;
+        if (a.coverDays !== b.coverDays) return a.coverDays - b.coverDays;
+        return a.code.localeCompare(b.code);
+      },
     });
 
-    const ranked = items
-      .map((item) => ({ item, bucket: stockLowBucket(item.coverDays, item.onHand) }))
-      .sort((a, b) => {
-        const bucketCmp = STOCK_LOW_BUCKET_PRIORITY[a.bucket] - STOCK_LOW_BUCKET_PRIORITY[b.bucket];
-        if (bucketCmp !== 0) return bucketCmp;
-        if (a.item.coverDays !== b.item.coverDays) return a.item.coverDays - b.item.coverDays;
-        return a.item.code.localeCompare(b.item.code);
-      });
-
-    for (const { item, bucket } of ranked) {
+    for (const item of items) {
       if (results.length >= input.limit) break;
-      if (input.filterItemId && item.itemId !== input.filterItemId) continue;
-      if (input.filterBucket && bucket !== input.filterBucket) continue;
-
+      const bucket = stockLowBucket(item.coverDays, item.onHand);
       const runKey = compactStockLowRunKey(entity, item.itemId, today, bucket);
-      // Apply excludeRunKeys strictly BEFORE filling input.limit so already-dispatched items
-      // never starve freshly low items on the same or subsequent entities.
-      if (!hasExactFilter && excludedRunKeys.has(runKey)) continue;
 
       results.push({
         legalEntityId: entity,

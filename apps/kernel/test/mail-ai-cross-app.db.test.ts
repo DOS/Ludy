@@ -30,7 +30,7 @@ import type {
   MailThreadDetailView,
   MailThreadLinkView,
 } from '@ludy/kernel-contract';
-import { LocalDiskStore, Runtime, mailKey, type SystemActor } from '@ludy/kernel-runtime';
+import { LocalDiskStore, Runtime, mailKey, type QueryContext, type SystemActor } from '@ludy/kernel-runtime';
 import { crmCommands, crmQueries } from '@ludy/mod-crm';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { MAIL_THREAD_TRIAGE_REQUESTED_EVENT, mailCommands, mailQueries } from '@ludy/mod-mail';
@@ -500,11 +500,11 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(detail.thread.aiTainted).toBe(true);
   });
 
-  it("offers the company's open deals when its employee writes, reads Reply-To and follows merged contacts (#13958)", async () => {
+  it("offers the company's open deals when its employee writes, reads Reply-To, batches deal lookup and skips erased duplicates (#13958, #13960)", async () => {
     const createParty = async (input: Record<string, unknown>) =>
       (await api.execute<{ partyId: string }>('kernel.party.create', input, { actor: asOwner(), orgId })).partyId;
     const createDeal = async (partyId: string, title: string) =>
-      (await api.execute<{ id: string }>('crm.deal.create', { partyId, title, amount: '1000000', expectedClose: null }, { actor: asOwner(), orgId })).id;
+      api.execute<{ id: string; version: number }>('crm.deal.create', { partyId, title, amount: '1000000', expectedClose: null }, { actor: asOwner(), orgId });
 
     const company = await createParty({ kind: 'organization', name: 'An Phat JSC' });
     const companyDuplicate = await createParty({ kind: 'organization', name: 'An Phat (nhap)' });
@@ -513,20 +513,40 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     const formCustomer = await createParty({ kind: 'person', name: 'Khach Web', email: 'web@customer.test' });
     const kept = await createParty({ kind: 'person', name: 'Lan Moi', email: 'lan@new.test' });
     const duplicate = await createParty({ kind: 'person', name: 'Lan Cu', email: 'lan@old.test' });
+    const erasedDuplicate = await createParty({ kind: 'person', name: 'Lan Da Xoa', email: 'lan.erased@old.test' });
     const erased = await createParty({ kind: 'person', name: 'Da Xoa', email: 'erased@anphat.test' });
-    const companyDeal = await createDeal(company, 'Hop dong An Phat');
-    const companyDuplicateDeal = await createDeal(companyDuplicate, 'Bao gia An Phat');
-    const keptDeal = await createDeal(kept, 'Don hang moi');
-    const duplicateDeal = await createDeal(duplicate, 'Don hang cu');
+    const companyDeal = (await createDeal(company, 'Hop dong An Phat')).id;
+    const companyWonDeal = await createDeal(company, 'Hop dong da chot');
+    const companyDuplicateDeal = (await createDeal(companyDuplicate, 'Bao gia An Phat')).id;
+    const keptDeal = (await createDeal(kept, 'Don hang moi')).id;
+    const duplicateDeal = (await createDeal(duplicate, 'Don hang cu')).id;
+    const erasedDuplicateDeal = (await createDeal(erasedDuplicate, 'Don hang da xoa')).id;
+
+    const stages = await api.query<Array<{ id: string; kind: string }>>('crm.stage.list', {}, { actor: asOwner(), orgId });
+    const wonStageId = stages.find((s) => s.kind === 'won')?.id;
+    expect(wonStageId).toBeTruthy();
+    await api.execute(
+      'crm.deal.move',
+      { dealId: companyWonDeal.id, version: companyWonDeal.version, stageId: wonStageId },
+      { actor: asOwner(), orgId },
+    );
+
     await withAdmin(async (c) => {
       await c.query(`UPDATE ludy_kernel.party SET company_id = $2 WHERE org_id = $1 AND id = ANY($3::uuid[])`, [
         orgId,
         company,
         [employee, colleague],
       ]);
-      await c.query(`UPDATE ludy_kernel.party SET duplicate_of = $2 WHERE org_id = $1 AND id = $3`, [orgId, kept, duplicate]);
+      await c.query(`UPDATE ludy_kernel.party SET duplicate_of = $2 WHERE org_id = $1 AND id = ANY($3::uuid[])`, [
+        orgId,
+        kept,
+        [duplicate, erasedDuplicate],
+      ]);
       await c.query(`UPDATE ludy_kernel.party SET duplicate_of = $2 WHERE org_id = $1 AND id = $3`, [orgId, company, companyDuplicate]);
-      await c.query(`UPDATE ludy_kernel.party SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = $2`, [orgId, erased]);
+      await c.query(`UPDATE ludy_kernel.party SET erased_at = pg_catalog.now() WHERE org_id = $1 AND id = ANY($2::uuid[])`, [
+        orgId,
+        [erased, erasedDuplicate],
+      ]);
     });
 
     const message = (key: string, fromAddress: string, extra: Record<string, unknown> = {}) => ({
@@ -556,10 +576,44 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
           message('form', 'noreply@forms.test', { replyToAddresses: [{ email: 'web@customer.test', name: null }] }),
           message('merged', 'lan@old.test'),
           message('kept', 'lan@new.test'),
+          message('erased-dup', 'lan.erased@old.test'),
         ],
       },
       { actor: SYSTEM_SYNC, orgId },
     );
+
+    const dealQueryCalls: string[] = [];
+    const spyCrmQueries = crmQueries.map((q) => {
+      if (q.name === 'crm.party.open_deals' || q.name === 'crm.party.deals' || q.name === 'crm.stage.list') {
+        return {
+          ...q,
+          handler: (ctx: QueryContext, input: unknown) => {
+            dealQueryCalls.push(q.name);
+            return (q.handler as (c: QueryContext, i: unknown) => Promise<unknown>)(ctx, input);
+          },
+        };
+      }
+      return q;
+    });
+    const spyApi = new Runtime(appDb, { manifests: TEST_MANIFESTS, sessions: createSessionStatusSource('off') }).register({
+      commands: [
+        ...kernelCommands,
+        ...financeCommands,
+        ...crmCommands,
+        ...messengerCommands,
+        ...projectsCommands,
+        ...mailCommands,
+      ],
+      queries: [
+        ...kernelQueries({ inboundDomain: null }),
+        ...financeQueries,
+        ...spyCrmQueries,
+        ...messengerQueries,
+        ...projectsQueries,
+        ...mailQueries,
+      ],
+    });
+
     const threadIdOf = (key: string) =>
       withAdmin(async (c) => {
         const { rows } = await c.query<{ id: string }>(
@@ -568,24 +622,61 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
         );
         return rows[0]!.id;
       });
-    const matchesOf = async (key: string) => {
-      const res = await api.query<MailCrossAppCrmMatchesResult>(
-        'mail.cross_app.crm_matches',
-        { threadId: await threadIdOf(key) },
-        { actor: asOwner(), orgId },
+    const rawMatchesOf = (key: string) =>
+      threadIdOf(key).then((threadId) =>
+        spyApi.query<MailCrossAppCrmMatchesResult>('mail.cross_app.crm_matches', { threadId }, { actor: asOwner(), orgId }),
       );
+    const matchesOf = async (key: string) => {
+      const res = await rawMatchesOf(key);
       return res.matches.map((m) => ({ partyId: m.partyId, deals: m.openDeals.map((d) => d.id) }));
     };
 
-    expect(await matchesOf('company')).toEqual([
-      { partyId: colleague, deals: [] },
-      { partyId: employee, deals: [] },
-      { partyId: company, deals: [companyDeal, companyDuplicateDeal] },
+    const companyRes = await rawMatchesOf('company');
+    expect(dealQueryCalls).toEqual(['crm.party.open_deals']);
+    expect(companyRes.matches.map((m) => ({
+      partyId: m.partyId,
+      deals: m.openDeals.map((d) => d.id),
+      via: m.matchedViaContactNames,
+    }))).toEqual([
+      { partyId: colleague, deals: [], via: undefined },
+      { partyId: employee, deals: [], via: undefined },
+      { partyId: company, deals: [companyDeal, companyDuplicateDeal], via: ['Anh Binh', 'Chi Hoa'] },
     ]);
     expect(await matchesOf('form')).toEqual([{ partyId: formCustomer, deals: [] }]);
-    // Whichever address wrote, the kept contact shows the deals of both records.
+    // Whichever non-erased address wrote, the kept contact shows the deals of kept + live duplicate, never the erased duplicate.
     expect(await matchesOf('merged')).toEqual([{ partyId: kept, deals: [keptDeal, duplicateDeal] }]);
     expect(await matchesOf('kept')).toEqual([{ partyId: kept, deals: [keptDeal, duplicateDeal] }]);
+    expect(await matchesOf('erased-dup')).toEqual([]);
+
+    // Direct batched query checks: empty input, open-only, excludes erased duplicate, enforces perPartyLimit newest-first.
+    const limitParty = await createParty({ kind: 'person', name: 'Gioi Han', email: 'limit@anphat.test' });
+    const olderOpenDeal = (await createDeal(limitParty, 'Deal cu')).id;
+    const newerOpenDeal = (await createDeal(limitParty, 'Deal moi')).id;
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.deal SET created_at = pg_catalog.now() - interval '1 hour' WHERE org_id = $1 AND id = $2`,
+        [orgId, olderOpenDeal],
+      );
+    });
+    expect(await api.query('crm.party.open_deals', { partyIds: [] }, { actor: asOwner(), orgId })).toEqual([]);
+    const batched = await api.query<Array<{ id: string; partyId: string; stageKind: string; stageName: string }>>(
+      'crm.party.open_deals',
+      { partyIds: [company, companyDuplicate, kept, duplicate, erasedDuplicate, limitParty], perPartyLimit: 1 },
+      { actor: asOwner(), orgId },
+    );
+    expect(batched.map((d) => d.id).sort()).toEqual(
+      [companyDeal, companyDuplicateDeal, keptDeal, duplicateDeal, newerOpenDeal].sort(),
+    );
+    expect(batched.map((d) => d.id)).not.toContain(olderOpenDeal);
+    expect(batched.map((d) => d.id)).not.toContain(companyWonDeal.id);
+    expect(batched.map((d) => d.id)).not.toContain(erasedDuplicateDeal);
+    expect(batched.every((d) => d.stageKind === 'open' && d.stageName.length > 0)).toBe(true);
+    const batchedTwo = await api.query<Array<{ id: string }>>(
+      'crm.party.open_deals',
+      { partyIds: [limitParty], perPartyLimit: 2 },
+      { actor: asOwner(), orgId },
+    );
+    expect(batchedTwo.map((d) => d.id)).toEqual([newerOpenDeal, olderOpenDeal]);
 
     const linked = await api.execute<MailCrossAppLinkCrmResult>(
       'mail.cross_app.link_crm',

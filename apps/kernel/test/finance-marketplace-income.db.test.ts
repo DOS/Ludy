@@ -396,8 +396,33 @@ suite('marketplace income reports (#2516)', () => {
     await expect(confirm(o, fileId)).rejects.toMatchObject({ code: 'MARKETPLACE_INCOME_UNKNOWN_ORDERS' });
     await addOrders(o, o.b);
     await confirm(o, fileId);
-    const audit = JSON.stringify(await rows('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [o.orgId]));
-    const activity = JSON.stringify(await rows('SELECT * FROM ludy_kernel.activity WHERE org_id = $1', [o.orgId]));
+    // Exclude opaque identifier, hash and timestamp columns so random hex digits (e.g. inside input_sha256)
+    // cannot cause false collisions with numeric amounts, while keeping detail and all other fields intact.
+    const withoutMeta = (list: Record<string, unknown>[], keys: readonly string[]) =>
+      list.map((entry) => Object.fromEntries(Object.entries(entry).filter(([key]) => !keys.includes(key))));
+    const audit = JSON.stringify(
+      withoutMeta(await rows<Record<string, unknown>>('SELECT * FROM ludy_kernel.audit_event WHERE org_id = $1', [o.orgId]), [
+        'id',
+        'org_id',
+        'occurred_at',
+        'actor_id',
+        'command_id',
+        'target_id',
+        'input_sha256',
+        'proposal_id',
+      ]),
+    );
+    const activity = JSON.stringify(
+      withoutMeta(await rows<Record<string, unknown>>('SELECT * FROM ludy_kernel.activity WHERE org_id = $1', [o.orgId]), [
+        'id',
+        'org_id',
+        'occurred_at',
+        'record_id',
+        'actor_id',
+        'agent_id',
+        'legal_entity_id',
+      ]),
+    );
     for (const secret of [o.b, '80500', '45250', '125750', BUYER.name, BUYER.phone, BUYER.email]) {
       expect(audit, `audit holds ${secret}`).not.toContain(secret);
       expect(activity, `activity holds ${secret}`).not.toContain(secret);

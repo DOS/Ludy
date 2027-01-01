@@ -423,6 +423,80 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'fxReval.hasData': { kind: 'boolean' },
     },
   },
+  'finance.depreciation.due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'depreciation.legalEntityId': { kind: 'string' },
+      'depreciation.month': { kind: 'string' },
+      'depreciation.reportingDate': { kind: 'string' },
+      'depreciation.regime': { kind: 'string' },
+      'depreciation.currency': { kind: 'string' },
+      'depreciation.periodLocked': { kind: 'boolean' },
+      'depreciation.canPrepareProposal': { kind: 'boolean' },
+      'depreciation.dueCount': { kind: 'number' },
+      'depreciation.postedCount': { kind: 'number' },
+      'depreciation.fullyAmortizedCount': { kind: 'number' },
+      'depreciation.heldBackCount': { kind: 'number' },
+      'depreciation.fixedAssetDueCount': { kind: 'number' },
+      'depreciation.prepaidDueCount': { kind: 'number' },
+      'depreciation.anomalyCount': { kind: 'number' },
+      'depreciation.blockingAnomalyCount': { kind: 'number' },
+      'depreciation.warningAnomalyCount': { kind: 'number' },
+      'depreciation.dueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.fixedDueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.prepaidDueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.postedThisMonthTotal': { kind: 'decimal' },
+      'depreciation.closingNbv': { kind: 'decimal' },
+      'depreciation.hasAnomalies': { kind: 'boolean' },
+      'depreciation.needsReview': { kind: 'boolean' },
+      'depreciation.truncated': { kind: 'boolean' },
+      'depreciation.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.recurring_sales.due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'recurringSales.legalEntityId': { kind: 'string' },
+      'recurringSales.asOfDate': { kind: 'string' },
+      'recurringSales.period': { kind: 'string' },
+      'recurringSales.horizonDays': { kind: 'number' },
+      'recurringSales.currency': { kind: 'string' },
+      'recurringSales.bucket': { kind: 'string' },
+      'recurringSales.bucketLabel': { kind: 'string' },
+      'recurringSales.activeScheduleCount': { kind: 'number' },
+      'recurringSales.pausedScheduleCount': { kind: 'number' },
+      'recurringSales.endedScheduleCount': { kind: 'number' },
+      'recurringSales.dueTodayCount': { kind: 'number' },
+      'recurringSales.dueWithinHorizonCount': { kind: 'number' },
+      'recurringSales.dueWithinHorizonTotal': { kind: 'decimal' },
+      'recurringSales.unissuedCount': { kind: 'number' },
+      'recurringSales.unissuedTotal': { kind: 'decimal' },
+      'recurringSales.overdueCount': { kind: 'number' },
+      'recurringSales.failedRunCount': { kind: 'number' },
+      'recurringSales.needsReview': { kind: 'boolean' },
+      'recurringSales.truncated': { kind: 'boolean' },
+      'recurringSales.hasData': { kind: 'boolean' },
+    },
+  },
+  'finance.stock_lot.expiring_soon': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'stockLot.legalEntityId': { kind: 'string' },
+      'stockLot.asOfDate': { kind: 'string' },
+      'stockLot.period': { kind: 'string' },
+      'stockLot.warnDays': { kind: 'number' },
+      'stockLot.bucket': { kind: 'string' },
+      'stockLot.bucketLabel': { kind: 'string' },
+      'stockLot.expiredCount': { kind: 'number' },
+      'stockLot.expiringCount': { kind: 'number' },
+      'stockLot.totalFlaggedCount': { kind: 'number' },
+      'stockLot.needsReview': { kind: 'boolean' },
+      'stockLot.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -564,6 +638,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'staffingGap.warnCount': { kind: 'number' },
       'staffingGap.totalGaps': { kind: 'number' },
       'staffingGap.bucket': { kind: 'string' },
+    },
+  },
+  'hr.leave.carryover_expiring': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'leaveCarryover.legalEntityId': { kind: 'string' },
+      'leaveCarryover.toYear': { kind: 'number' },
+      'leaveCarryover.expiringSoonCount': { kind: 'number' },
+      'leaveCarryover.expiredUnprocessedCount': { kind: 'number' },
+      'leaveCarryover.totalAtRiskCount': { kind: 'number' },
+      'leaveCarryover.earliestExpiryOn': { kind: 'string' },
+      'leaveCarryover.bucket': { kind: 'string' },
     },
   },
   'kernel.conversation.inbound_recorded': {
@@ -858,20 +945,20 @@ export function formatAdvanceOverdueBucketLabel(
   if (language === 'en') {
     switch (bucket) {
       case '31_60':
-        return '31-60 days overdue';
+        return 'open 31-60 days';
       case '61_90':
-        return '61-90 days overdue';
+        return 'open 61-90 days';
       case 'over_90':
-        return 'over 90 days overdue';
+        return 'open over 90 days';
     }
   }
   switch (bucket) {
     case '31_60':
-      return 'quá hạn 31-60 ngày';
+      return 'đã mở 31-60 ngày';
     case '61_90':
-      return 'quá hạn 61-90 ngày';
+      return 'đã mở 61-90 ngày';
     case 'over_90':
-      return 'quá hạn trên 90 ngày';
+      return 'đã mở trên 90 ngày';
   }
 }
 
@@ -1354,6 +1441,66 @@ export function normalizeTriggerEvent(
         scalars: { currency, period },
       };
     }
+    case 'finance.depreciation.due': {
+      // Strictly exclude caller-supplied amounts, counts, asset names, asset IDs, supplier PII, or overrides.
+      // Aggregate depreciation facts are always hydrated authoritatively via finance.flow.depreciation_due_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawMonth = readStr(rawPayload, 'month');
+      const month =
+        rawMonth !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth) ? rawMonth : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { month },
+      };
+    }
+    case 'finance.recurring_sales.due': {
+      // Strictly exclude caller-supplied amounts, counts, horizon overrides, customer names, invoice IDs, or line descriptions.
+      // Aggregate recurring sales facts are always hydrated authoritatively via finance.flow.recurring_sales_due_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      const asOfDate =
+        rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)
+          ? rawAsOfDate
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'overdue' ||
+        rawBucket === 'failed_runs' ||
+        rawBucket === 'due_today' ||
+        rawBucket === 'upcoming'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, bucket },
+      };
+    }
+    case 'finance.stock_lot.expiring_soon': {
+      // Strictly exclude caller-supplied counts, warnDays overrides, supplier names, lot codes, item names, or internal lot/item UUIDs.
+      // Aggregate FEFO lot expiry facts are always hydrated authoritatively via finance.flow.stock_lot_expiring_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'expired' || rawBucket === 'expiring' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, bucket },
+      };
+    }
     case 'finance.expense_budget.threshold_crossed': {
       const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
       const month = readStr(rawPayload, 'month', 'periodYm', 'period_ym');
@@ -1611,6 +1758,50 @@ export function normalizeTriggerEvent(
           criticalCount,
           warnCount,
           totalGaps,
+          bucket,
+        },
+      };
+    }
+    case 'hr.leave.carryover_expiring': {
+      // Strictly non-PII aggregate counts per (legalEntityId, toYear, bucket) only.
+      // Strips employee names, employee UUIDs, salaries, and raw individual day balances.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawToYear = readNum(rawPayload, 'toYear', 'to_year');
+      const toYear =
+        rawToYear !== null && Number.isInteger(rawToYear) && rawToYear >= 2000 && rawToYear <= 2101
+          ? rawToYear
+          : null;
+      const expiringSoonCount = readNum(rawPayload, 'expiringSoonCount', 'expiring_soon_count');
+      const expiredUnprocessedCount = readNum(
+        rawPayload,
+        'expiredUnprocessedCount',
+        'expired_unprocessed_count',
+      );
+      const totalAtRiskCount = readNum(rawPayload, 'totalAtRiskCount', 'total_at_risk_count');
+      const rawEarliest = readStr(rawPayload, 'earliestExpiryOn', 'earliest_expiry_on');
+      const earliestExpiryOn = (() => {
+        if (!rawEarliest || !/^\d{4}-\d{2}-\d{2}$/.test(rawEarliest)) return null;
+        const [y, m, d] = rawEarliest.split('-').map(Number);
+        const ms = Date.UTC(y!, m! - 1, d!);
+        return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === rawEarliest
+          ? rawEarliest
+          : null;
+      })();
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd30' || rawBucket === 'd14' || rawBucket === 'd7' || rawBucket === 'overdue'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          toYear,
+          expiringSoonCount,
+          expiredUnprocessedCount,
+          totalAtRiskCount,
+          earliestExpiryOn,
           bucket,
         },
       };

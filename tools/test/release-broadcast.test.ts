@@ -195,6 +195,37 @@ describe('whats-new.ts static parsing and formatting', () => {
     expect(findWhatsNewEntry(entries, 'v0.9.99')).toBeNull();
   });
 
+  it('decodes \\uXXXX escapes and surrogate pairs safely while preserving literal backslashes and rejecting lone surrogates', () => {
+    const escapedWhatsNew = [
+      'export const WHATS_NEW_ENTRIES = [',
+      '  {',
+      "    id: 'v0.3.\\u0031\\u0031\\u0035',",
+      "    version: 'v0.3.115',",
+      "    date: '2027-01-02',",
+      '    title: {',
+      "      vi: 'C\\u1eadp nh\\u1eadt \\uD83D\\uDE80 \\u0027nhanh\\u0027',",
+      '    },',
+      '    highlights: [',
+      "      { vi: 'Literal \\\\u0041 and fallback \\uZZZZ and truncated \\u123' },",
+      "      { vi: 'Lone high \\uD83D and bmp \\uD83D\\u0041 and lone low \\uDE80' },",
+      '    ],',
+      '  },',
+      '];',
+    ].join('\n');
+
+    const [entry] = parseWhatsNewEntries(escapedWhatsNew);
+    expect(entry).toEqual({
+      id: 'v0.3.115',
+      version: 'v0.3.115',
+      date: '2027-01-02',
+      titleVi: "Cập nhật 🚀 'nhanh'",
+      highlightsVi: [
+        'Literal \\u0041 and fallback uZZZZ and truncated u123',
+        'Lone high \uFFFD and bmp \uFFFDA and lone low \uFFFD',
+      ],
+    });
+  });
+
   it('formats Vietnam timezone date correctly across UTC midnight', () => {
     expect(formatVietnamDate(new Date('2026-12-31T18:30:00Z'))).toBe('2027-01-01');
   });

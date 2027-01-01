@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SSR rendering tests for VyLyDraftProposalCard books-health empty state (#14202):
-// distinguishes "no unreviewed findings remaining" from "no unusual entries" when
-// unusualReviewedCount > 0, and limits font-mono strictly to GL account codes.
+// SSR rendering tests for VyLyDraftProposalCard (#14202, #14214):
+// - books-health empty state distinguishes "no unreviewed findings remaining" from "no unusual entries"
+//   when unusualReviewedCount > 0, and limits font-mono strictly to GL account codes.
+// - bad_debt_and_cash_forecast_pack surfaces non-zero excluded AR balances in VI and EN.
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -67,7 +68,7 @@ function makeBooksHealthDraft(overrides: Partial<BooksHealthDraft> = {}): BooksH
   };
 }
 
-function renderCard(locale: 'vi' | 'en', draft: BooksHealthDraft): string {
+function renderCard(locale: 'vi' | 'en', draft: InboxVyLyDraftPreview): string {
   setActiveLocale(locale);
   try {
     return renderToStaticMarkup(
@@ -78,6 +79,53 @@ function renderCard(locale: 'vi' | 'en', draft: BooksHealthDraft): string {
   } finally {
     setActiveLocale('vi');
   }
+}
+
+type BadDebtCashDraft = Extract<InboxVyLyDraftPreview, { draftType: 'bad_debt_and_cash_forecast_pack' }>;
+
+function makeBadDebtCashDraft(overrides: Partial<BadDebtCashDraft> = {}): BadDebtCashDraft {
+  return {
+    draftType: 'bad_debt_and_cash_forecast_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'bdc-pack-01',
+    asOfDate: '2026-10-31',
+    currency: 'VND',
+    regime: 'tt133',
+    badDebt: {
+      expenseAccount: '642',
+      provisionAccount: '2293',
+      ruleSource: 'Circular 48/2019/TT-BTC Art. 6',
+      ruleExpired: false,
+      overdueTotal: '0',
+      undatedReceivables: '0',
+      requiredProvision: '0',
+      bookedProvision: '0',
+      provisionDifference: '0',
+      provisionKind: 'none',
+      truncated: false,
+      buckets: [],
+    },
+    cashForecast: {
+      openingCash: '50000000',
+      day30Balance: '50000000',
+      day60Balance: '50000000',
+      day90Balance: '50000000',
+      lowDate: '2026-11-15',
+      lowBalance: '50000000',
+      shortfallAmount: '0',
+      overdueReceiptsNotCounted: '0',
+      unlinkedReceivablesNotCounted: '0',
+      includeTaxEstimates: true,
+      hasDipAlert: false,
+      truncated: false,
+      shortfallWeeks: [],
+    },
+    reviewBrief: null,
+    totalAmount: '0',
+    itemCount: 0,
+    taintedAiInput: false,
+    ...overrides,
+  };
 }
 
 describe('VyLyDraftProposalCard books-health empty state (#14202)', () => {
@@ -138,5 +186,341 @@ describe('VyLyDraftProposalCard books-health empty state (#14202)', () => {
     );
     expect(html).toContain('<span class="font-mono">1111</span> - Tiền mặt');
     expect(html).not.toContain('font-mono">1111 - Tiền mặt');
+  });
+});
+
+describe('VyLyDraftProposalCard bad-debt & cash excluded balances (#14214)', () => {
+  it('hides excluded-balance warnings when all three amounts are zero (including decimal zero spellings)', () => {
+    const base = makeBadDebtCashDraft();
+    const draft = makeBadDebtCashDraft({
+      badDebt: { ...base.badDebt, undatedReceivables: '0.00' },
+      cashForecast: {
+        ...base.cashForecast,
+        overdueReceiptsNotCounted: '0.0000',
+        unlinkedReceivablesNotCounted: '0',
+      },
+    });
+    for (const locale of ['vi', 'en'] as const) {
+      const html = renderCard(locale, draft);
+      expect(html).not.toContain('data-testid="vy-ly-bad-debt-undated"');
+      expect(html).not.toContain('data-testid="vy-ly-cash-overdue-excluded"');
+      expect(html).not.toContain('data-testid="vy-ly-cash-unlinked-excluded"');
+      expect(html).not.toContain('\u2014');
+      expect(html).not.toMatch(/Hỏi Ly|Ask Ly/i);
+    }
+  });
+
+  it('surfaces non-zero undatedReceivables, overdueReceiptsNotCounted, and unlinkedReceivablesNotCounted in VI and EN', () => {
+    const base = makeBadDebtCashDraft();
+    const draft = makeBadDebtCashDraft({
+      badDebt: { ...base.badDebt, undatedReceivables: '12500000' },
+      cashForecast: {
+        ...base.cashForecast,
+        overdueReceiptsNotCounted: '4500000',
+        unlinkedReceivablesNotCounted: '3200000',
+      },
+    });
+
+    const viHtml = renderCard('vi', draft);
+    expect(viHtml).toContain('data-testid="vy-ly-bad-debt-undated"');
+    expect(viHtml).toContain('phải thu chưa gắn hóa đơn (không có hạn), chưa tính vào bảng tuổi nợ và dự phòng.');
+    expect(viHtml).toContain('data-testid="vy-ly-cash-overdue-excluded"');
+    expect(viHtml).toContain('hóa đơn bán đã quá hạn chưa được tính vào dự báo dòng tiền 13 tuần');
+    expect(viHtml).toContain('data-testid="vy-ly-cash-unlinked-excluded"');
+    expect(viHtml).toContain('dư nợ phải thu chưa gắn với hóa đơn bán nào chưa được tính vào dự báo dòng tiền 13 tuần');
+    expect(viHtml).toContain('12.500.000');
+    expect(viHtml).toContain('4.500.000');
+    expect(viHtml).toContain('3.200.000');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', draft);
+    expect(enHtml).toContain('data-testid="vy-ly-bad-debt-undated"');
+    expect(enHtml).toContain('in receivables has no invoice or due date and is excluded from aging and provision.');
+    expect(enHtml).toContain('data-testid="vy-ly-cash-overdue-excluded"');
+    expect(enHtml).toContain('in overdue sales invoices is excluded from the 13-week cash forecast');
+    expect(enHtml).toContain('data-testid="vy-ly-cash-unlinked-excluded"');
+    expect(enHtml).toContain('in receivables not linked to any sales invoice is excluded from the 13-week cash forecast');
+    expect(enHtml).toContain('12,500,000');
+    expect(enHtml).toContain('4,500,000');
+    expect(enHtml).toContain('3,200,000');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+  });
+});
+
+type CitExpenseDraft = Extract<InboxVyLyDraftPreview, { draftType: 'cit_evidence_and_expense_variance_pack' }>;
+
+function makeCitExpenseDraft(overrides: Partial<CitExpenseDraft> = {}): CitExpenseDraft {
+  return {
+    draftType: 'cit_evidence_and_expense_variance_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'cit-exp-pack-01',
+    period: '2026-Q3',
+    asOfDate: '2026-11-30',
+    currency: 'VND',
+    regime: 'tt133',
+    citEvidence: {
+      monthsCovered: ['2026-07', '2026-08', '2026-09'],
+      scannedDocumentCount: 10,
+      flaggedInvoiceCount: 2,
+      completeInvoiceCount: 1,
+      pendingReviewInvoiceCount: 0,
+      waitingClientInvoiceCount: 0,
+      incompleteInvoiceCount: 1,
+      totalRequiredItems: 3,
+      uploadedItemCount: 2,
+      receivedPendingReviewItemCount: 0,
+      waitingClientItemCount: 0,
+      missingItemCount: 1,
+      totalCitExposure: '5000000',
+      citRate: '0.2',
+      sourceTruncated: false,
+      categories: [{ category: 'non_cash_over_threshold', invoiceCount: 1 }],
+    },
+    expenseVariance: {
+      month: '2026-09',
+      previousMonth: '2026-08',
+      thresholdAmount: '5000000',
+      thresholdPercent: '30',
+      missingPrevious: false,
+      missingAverage: true,
+      moreFlagged: 0,
+      lines: [
+        {
+          accountCode: '6422',
+          accountName: 'Chi phí quản lý doanh nghiệp',
+          amount: '30000000',
+          basisAmount: '10000000',
+          changeAmount: '20000000',
+          percent: '200.0',
+          direction: 'up',
+          against: 'previous',
+          isNew: false,
+          vouchers: 2,
+        },
+      ],
+    },
+    reviewBrief: null,
+    totalAmount: '25000000',
+    itemCount: 3,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard CIT evidence & expense variance (#14245)', () => {
+  it('renders aggregate CIT categories and expense variance lines with mono GL codes only in VI and EN', () => {
+    const viHtml = renderCard('vi', makeCitExpenseDraft());
+    expect(viHtml).toContain('Hồ sơ chứng từ chi phí được trừ TNDN (2026-Q3)');
+    expect(viHtml).toContain('Không dùng tiền mặt ≥ ngưỡng: 1');
+    expect(viHtml).toContain('<span class="font-mono">6422</span> - Chi phí quản lý doanh nghiệp');
+    expect(viHtml).toContain('+200.0%');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeCitExpenseDraft());
+    expect(enHtml).toContain('CIT deductible expense evidence (2026-Q3)');
+    expect(enHtml).toContain('Non-cash &gt;= threshold: 1');
+    expect(enHtml).toContain('<span class="font-mono">6422</span> - Chi phí quản lý doanh nghiệp');
+    expect(enHtml).toContain('+200.0%');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+  });
+
+  it('shows non-VND skip notice and truncated warning instead of clean message', () => {
+    const base = makeCitExpenseDraft();
+    const nonVndHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        currency: 'USD',
+        citEvidence: { ...base.citEvidence, categories: [], scannedDocumentCount: 0, flaggedInvoiceCount: 0, totalCitExposure: '0' },
+      }),
+    );
+    expect(nonVndHtml).toContain('data-testid="vy-ly-cit-skipped-non-vnd"');
+    expect(nonVndHtml).toContain('skipped for USD');
+    expect(nonVndHtml).not.toContain('No purchase invoices require additional CIT evidence');
+
+    const truncHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        citEvidence: { ...base.citEvidence, categories: [], sourceTruncated: true },
+      }),
+    );
+    expect(truncHtml).toContain('No flagged invoices in the scanned slice');
+    expect(truncHtml).not.toContain('No purchase invoices require additional CIT evidence');
+
+    // When both variance comparison bases are missing, never display a false all-clear message.
+    const noBasisHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        expenseVariance: {
+          ...base.expenseVariance,
+          missingPrevious: true,
+          missingAverage: true,
+          lines: [],
+        },
+      }),
+    );
+    expect(noBasisHtml).toContain('data-testid="vy-ly-expense-variance-no-basis"');
+    expect(noBasisHtml).not.toContain('No expense accounts exceeded the variance thresholds');
+
+    const partialBasisHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        expenseVariance: {
+          ...base.expenseVariance,
+          missingPrevious: false,
+          missingAverage: true,
+          lines: [],
+        },
+      }),
+    );
+    expect(partialBasisHtml).toContain('data-testid="vy-ly-expense-variance-partial-basis"');
+  });
+});
+
+type WcInventoryDraft = Extract<InboxVyLyDraftPreview, { draftType: 'working_capital_and_inventory_health_pack' }>;
+
+function makeWcInventoryDraft(overrides: Partial<WcInventoryDraft> = {}): WcInventoryDraft {
+  return {
+    draftType: 'working_capital_and_inventory_health_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'wc-inv-pack-01',
+    period: '2026-Q3',
+    asOfDate: '2026-09-30',
+    currency: 'VND',
+    regime: 'tt133',
+    workingCapital: {
+      periodDays: 92,
+      dsoDays: '46',
+      dpoDays: '30',
+      dioDays: '25',
+      netWorkingCapitalGapDays: '16',
+      cashConversionCycleDays: '41',
+      cccIncludesInventory: true,
+      dpoDenominatorSource: 'cogs',
+      closingAr: '100000000',
+      closingAp: '50000000',
+      arOverdueTotal: '40000000',
+      arOverdueSharePct: '40',
+      apOverdueTotal: '10000000',
+      apOverdueSharePct: '20',
+      concentration: {
+        customerArTop1SharePct: '60',
+        customerArTop3SharePct: '90',
+        customerArFlagReason: 'both',
+        customerArPartyCount: 3,
+        customerRevenueTop1SharePct: '55',
+        customerRevenueTop3SharePct: '88',
+        customerRevenueFlagReason: 'both',
+        customerRevenuePartyCount: 3,
+        supplierApTop1SharePct: '40',
+        supplierApTop3SharePct: '70',
+        supplierApFlagReason: 'none',
+        supplierApPartyCount: 4,
+        anyHighConcentration: true,
+      },
+      watchlist: {
+        totalCount: 2,
+        criticalCount: 1,
+        marginPressureCount: 1,
+        totalOverdue: '40000000',
+        truncated: false,
+      },
+      truncated: false,
+    },
+    inventoryHealth: {
+      costingMethod: 'monthly_weighted_average',
+      glInventoryGross: '80000000',
+      glInventoryNet: '75000000',
+      existingProvision: '5000000',
+      negative2294Anomaly: false,
+      glSubledgerMismatch: true,
+      reconciliationGap156: '1000000',
+      waitingShortage1381: '0',
+      dioDays: '25',
+      positiveSkuCount: 4,
+      positiveStockValue: '79000000',
+      slowDeadTotalCount: 2,
+      slowDeadTotalValue: '15000000',
+      stagnantAndDeadValue: '12000000',
+      dead180PlusValue: '8000000',
+      neverSoldCount: 1,
+      neverSoldValue: '8000000',
+      slow6089Count: 0,
+      slow6089Value: '0',
+      stagnant90179Count: 1,
+      stagnant90179Value: '4000000',
+      dead180PlusCount: 1,
+      cogsHealthStatus: 'warning',
+      negativeStockCount: 0,
+      unpricedCount: 0,
+      estimatedUnderstatedCogs: '0',
+      unpostedProvisionalCogs: '0',
+      unclosedMonthCount: 0,
+      provision: {
+        legalCitationId: 'vn/tt/48-2019-btc/art-4',
+        proposalTag: '[DPHTK:2026-09-30]',
+        hasPendingProposal: true,
+        expenseAccount: '632',
+        provisionAccount: '2294',
+        existingBalance: '5000000',
+        stagnantAndDeadValue: '12000000',
+        dead180PlusValue: '8000000',
+        readyForProposal: false,
+        periodLockedForAsOf: false,
+        hasNegativeStock: false,
+        hasUnpricedMoves: false,
+        hasUnclosedPriorPeriods: false,
+        hasWaitingShortage1381: false,
+        negative2294Anomaly: false,
+      },
+      itemsScanned: 4,
+      itemsTruncated: false,
+    },
+    reviewBrief: null,
+    totalAmount: '55000000',
+    itemCount: 4,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard working capital & inventory health (#14273)', () => {
+  it('renders DSO/DPO/DIO/CCC, top-3 concentration, watchlist, and [DPHTK:] provision totals in VI and EN', () => {
+    const viHtml = renderCard('vi', makeWcInventoryDraft());
+    expect(viHtml).toContain('Vốn lưu động &amp; mức độ tập trung (2026-Q3)');
+    expect(viHtml).toContain('46d');
+    expect(viHtml).toContain('30d');
+    expect(viHtml).toContain('90%');
+    expect(viHtml).toContain('[DPHTK:2026-09-30]');
+    expect(viHtml).toContain('2294');
+    expect(viHtml).toContain('Lệch sổ cái');
+    expect(viHtml).toContain('Có nháp dự phòng chờ duyệt');
+    expect(viHtml).toContain('/$slug/accounting');
+    expect(viHtml).toContain('/$slug/stock');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeWcInventoryDraft());
+    expect(enHtml).toContain('Working capital &amp; concentration (2026-Q3)');
+    expect(enHtml).toContain('High concentration');
+    expect(enHtml).toContain('GL mismatch');
+    expect(enHtml).toContain('Pending provision draft');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    // DIO tile uses workingCapital.dioDays so it stays consistent with CCC (151-157 vs 152/153/155/156).
+    const base = makeWcInventoryDraft();
+    const mismatchDioHtml = renderCard(
+      'en',
+      makeWcInventoryDraft({
+        workingCapital: { ...base.workingCapital, dioDays: '25', cashConversionCycleDays: '41' },
+        inventoryHealth: { ...base.inventoryHealth, dioDays: '19' },
+      }),
+    );
+    expect(mismatchDioHtml).toContain('25d');
+    expect(mismatchDioHtml).not.toContain('19d');
   });
 });

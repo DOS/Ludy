@@ -600,6 +600,8 @@ export function collectReleaseEntries({ releaseNotesMarkdown = '', subjects = []
   return groups;
 }
 
+const HEX4_RE = /^[0-9a-fA-F]{4}$/;
+
 /**
  * Skip a JS/TS string literal starting at `quoteIndex` and return decoded text + end index.
  * @param {string} src
@@ -619,7 +621,31 @@ function readStringLiteral(src, quoteIndex) {
       if (next === 'n') value += '\n';
       else if (next === 'r') value += '\r';
       else if (next === 't') value += '\t';
-      else value += next;
+      else if (next === 'u') {
+        const hex = src.slice(i + 2, i + 6);
+        if (HEX4_RE.test(hex)) {
+          const code = Number.parseInt(hex, 16);
+          if (code >= 0xd800 && code <= 0xdbff) {
+            const lowHex = src[i + 6] === '\\' && src[i + 7] === 'u' ? src.slice(i + 8, i + 12) : '';
+            const low = HEX4_RE.test(lowHex) ? Number.parseInt(lowHex, 16) : -1;
+            if (low >= 0xdc00 && low <= 0xdfff) {
+              value += String.fromCharCode(code, low);
+              i += 12;
+              continue;
+            }
+            // Replace unpaired high surrogate with U+FFFD rather than emitting an ill-formed UTF-16 unit.
+            value += '\uFFFD';
+          } else if (code >= 0xdc00 && code <= 0xdfff) {
+            // Replace unpaired low surrogate with U+FFFD.
+            value += '\uFFFD';
+          } else {
+            value += String.fromCharCode(code);
+          }
+          i += 6;
+          continue;
+        }
+        value += next;
+      } else value += next;
       i += 2;
       continue;
     }

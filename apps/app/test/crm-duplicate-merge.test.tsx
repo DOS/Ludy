@@ -224,6 +224,7 @@ describe('CRM duplicate detection and merge (#13855)', () => {
       ['crm', 'loyalty'],
       ['crm', 'enrichment'],
       ['crm', 'parties'],
+      ['vouchers', 'printPayload'],
     ]);
   });
 

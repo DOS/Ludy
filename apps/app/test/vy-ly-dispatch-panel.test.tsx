@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // SSR rendering tests for VyLyDispatchPanel inside Vy workspace (Wave 40-1, #13966).
 // Confirms DESIGN.md 1.1 compliance (zero "Hoi Ly" / "Ask Ly" buttons, no Ly chat drawer),
-// all 9 packs selectable, unhired/disabled /agents gating, kill-switch notice, and zero em dashes.
+// all 11 packs selectable, unhired/disabled /agents gating, kill-switch notice, and zero em dashes.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -133,7 +133,7 @@ describe('VyLyDispatchPanel (#13966)', () => {
     expect(html).not.toContain('\u2014');
   });
 
-  it('lists all 9 draft-only packs with safety note and zero em dashes in VI and EN', () => {
+  it('lists all 11 draft-only packs with safety note and zero em dashes in VI and EN', () => {
     for (const locale of ['vi', 'en'] as const) {
       const html = renderPanel(locale, {
         defaultOpen: true,

@@ -47,6 +47,7 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'payroll_variance_review_pack',
   'timesheet_signoff_and_exceptions_pack',
   'pit_annual_reconcile_pack',
+  'payroll_budget_and_dept_cost_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -56,7 +57,8 @@ function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
     kind === 'bhxh_gl_reconcile_pack' ||
     kind === 'payroll_variance_review_pack' ||
     kind === 'timesheet_signoff_and_exceptions_pack' ||
-    kind === 'pit_annual_reconcile_pack'
+    kind === 'pit_annual_reconcile_pack' ||
+    kind === 'payroll_budget_and_dept_cost_pack'
   );
 }
 
@@ -108,6 +110,8 @@ const BHXH_GL_ACCOUNT_CODE_RE =
   /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
   /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|doi chieu\s+(?:bang\s+)?luong[^.\n]{0,30}(?:so cai|\bgl\b|bhxh|bhyt|bhtn|kpcd|\bc12\b|\b334\b|\b338[2-6x]?\b|\b3335\b|\b141\b)|(?:bhxh|bhyt|bhtn|kpcd)[^.\n]{0,30}(?:doi chieu|reconcil|so cai|\bgl\b)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
+const BUDGET_DEPT_COST_RE =
+  /(?:ngan\s+sach\s+(?:quy\s+)?(?:luong|nhan\s+su)|quy\s+luong|du\s+bao\s+(?:chi\s+phi\s+|quy\s+)?luong|chi\s+phi\s+(?:nhan\s+su|luong)(?:\s+theo\s+phong\s+ban)?|phan\s+bo\s+chi\s+phi\s+(?:luong|nhan\s+su)|dinh\s+bien\s+nhan\s+su|diem\s+gay\s+dong\s+tien|payroll\s+budget|headcount\s+budget|budget\s+(?:vs\.?|versus)\s+actual|payroll\s+forecast|department\s+(?:personnel\s+)?cost|personnel\s+cost(?:\s+(?:summary|allocation))?|payroll\s+cost\s+allocation|cost[- ]function\s+allocation|cash[- ]?cliff|\b641\s*\/\s*642\b|\b622\s*\/\s*627\b)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -457,12 +461,15 @@ function extractSignals(
       (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text)));
   const matchedVariance =
     PAYROLL_VARIANCE_RE.test(text) && (!matchedBhxhGl || VARIANCE_EXPLICIT_RE.test(text));
-  // Allow "payroll-to-GL reconcile", "doi chieu bang luong voi so cai", and "payroll variance review"
-  // without colliding with PAYROLL_RE, while keeping explicit dual-intent requests ambiguous.
+  const matchedBudgetDeptCost = BUDGET_DEPT_COST_RE.test(text);
+  // Allow "payroll-to-GL reconcile", "doi chieu bang luong voi so cai", "payroll variance review",
+  // and "payroll budget vs actual" / "department cost allocation" without colliding with PAYROLL_RE,
+  // while keeping explicit dual-intent requests ambiguous.
   if (
     PAYROLL_RE.test(text) &&
     (!matchedBhxhGl || PAYROLL_CLOSE_EXPLICIT_RE.test(text)) &&
-    (!matchedVariance || PAYROLL_CLOSE_EXPLICIT_RE.test(text))
+    (!matchedVariance || PAYROLL_CLOSE_EXPLICIT_RE.test(text)) &&
+    (!matchedBudgetDeptCost || PAYROLL_CLOSE_EXPLICIT_RE.test(text))
   ) {
     matchedTopics.push('payroll_close_readiness_pack');
   }
@@ -476,6 +483,7 @@ function extractSignals(
   if (matchedVariance) matchedTopics.push('payroll_variance_review_pack');
   if (matchedTimesheet) matchedTopics.push('timesheet_signoff_and_exceptions_pack');
   if (matchedPitAnnual) matchedTopics.push('pit_annual_reconcile_pack');
+  if (matchedBudgetDeptCost) matchedTopics.push('payroll_budget_and_dept_cost_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -614,7 +622,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 8 PDPL-safe aggregate packs.
+ * into the 9 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -630,7 +638,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 8 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 9 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -735,6 +743,19 @@ export function deterministicHrVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare PDPL-safe annual PIT reconciliation (05/QTT-TNCN) for ${taxYear}; no names, IDs, or individual tax rows leave Ludy and nothing is filed.`
         : `Tổng hợp đối chiếu quyết toán thuế TNCN năm ${taxYear} (05/QTT-TNCN) an toàn PDPL; không gửi tên, CCCD hay dòng thuế cá nhân cho AI và không tự nộp tờ khai.`,
+    };
+  }
+
+  if (kind === 'payroll_budget_and_dept_cost_pack') {
+    const month = facts.explicitMonth ?? signals.month ?? facts.defaultMonth;
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare PDPL-safe payroll budget variance, cash-cliff count, and TT133/TT99 department cost allocation for ${month}; no individual salaries or names leave Ludy.`
+        : `Tổng hợp chênh lệch ngân sách quỹ lương, số mốc đột biến dòng tiền và phân bổ chi phí TT133/TT99 tháng ${month} an toàn PDPL; không gửi lương cá nhân hay tên cho AI.`,
     };
   }
 

@@ -4,9 +4,10 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 8 SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, and annual PIT (05/QTT-TNCN)
-//   reconciliation totals/statuses (with headcount = 1 and complementary suppression),
+// - All 9 SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, annual PIT (05/QTT-TNCN)
+//   reconciliation totals/statuses, and payroll budget vs actual / TT133-TT99 cost-function allocations
+//   (with headcount = 1 and complementary suppression),
 //   and day buckets.
 //   Zero salaries (individual or single-person), zero CCCDs, zero employee names, zero raw employee UUIDs,
 //   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
@@ -15,7 +16,8 @@
 //   and zero undisclosed exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
 // - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, `computeBhxhFundReconcile`,
 //   `computePayrollVarianceCore`, `computeTimesheetPeriodAggregateCore`, `computeAttendanceExceptionWorkbenchData`,
-//   and `computePitAnnualReconcile` / `classifyPitAnnualStatus`
+//   `computePitAnnualReconcile` / `classifyPitAnnualStatus`,
+//   `computeBudgetForecastSnapshot`, and `computeDepartmentCostSummary`
 //   directly (never calls sensitive queries via ctx.query; zero cross-module SQL)
 //   and runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
 //   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
@@ -26,9 +28,11 @@ import { sql } from 'kysely';
 import {
   HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS,
   HR_OT_CAP_WARNING_CODES,
+  HR_PAY_FUNCTIONS,
   HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
   HR_PAYROLL_VARIANCE_REASONS,
   HR_VY_OPS_ALERTS_MAX,
+  HR_VY_OPS_BUDGET_SCOPES_MAX,
   HR_VY_OPS_DISPATCH_KINDS,
   HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX,
   HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX,
@@ -38,9 +42,13 @@ import {
   zHrVyOpsReadinessInput,
   zHrVyOpsReadinessResult,
   type HrAttendanceWorkbenchAnomalyKind,
+  type HrBudgetCliffReasonValue,
+  type HrBudgetScopeVariance,
   type HrContractForm,
   type HrContractType,
+  type HrDepartmentCostResult,
   type HrOtCapWarningCode,
+  type HrPayFunction,
   type HrPayrollBhxhReconcileResult,
   type HrPayrollGlReconcileResult,
   type HrPayrollGuidedStateResult,
@@ -49,6 +57,9 @@ import {
   type HrVyOpsAlertKind,
   type HrVyOpsAttendanceTriagePack,
   type HrVyOpsBhxhGlReconcilePack,
+  type HrVyOpsBudgetCostDeptRow,
+  type HrVyOpsBudgetCostFunctionRow,
+  type HrVyOpsBudgetScopeSummary,
   type HrVyOpsDayBucket,
   type HrVyOpsDispatchInput,
   type HrVyOpsDispatchResult,
@@ -56,6 +67,7 @@ import {
   type HrVyOpsJourneyGapsPack,
   type HrVyOpsLifecycleAlertItem,
   type HrVyOpsPackPayload,
+  type HrVyOpsPayrollBudgetDeptCostPack,
   type HrVyOpsPayrollClosePack,
   type HrVyOpsPayrollVarianceReviewPack,
   type HrVyOpsPitAnnualMonthRow,
@@ -97,8 +109,11 @@ import {
   type ComputedWorkbenchData,
 } from './attendance-workbench.ts';
 import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
+import { computeDepartmentCostSummary } from './department-cost.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
+import { computeBudgetForecastSnapshot, type ComputedBudgetForecastInternal } from './payroll-budget.ts';
+import { monthEnd, monthStart } from './payroll-dates.ts';
 import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { computePayrollVarianceCore, type PayrollVarianceCoreResult } from './payroll-variance.ts';
@@ -110,9 +125,9 @@ import {
 } from './timesheet-signoff.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 8 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu 334/338x/3335/141, C12, biến động lương, xác nhận công/ngoại lệ và quyết toán TNCN 05/QTT-TNCN); không gửi lương cá nhân, CCCD, mã số BHXH niêm phong, tên, ghi chú khiếu nại, dòng thuế cá nhân hay nội dung hợp đồng cho AI.';
+  'Vy sẵn sàng tổng hợp 9 gói vận hành nhân sự an toàn PDPL (chốt lương, HĐ, hành trình, chấm công, BHXH/GL, biến động, bảng công, TNCN năm, ngân sách/chi phí); không gửi PII hay lương cá nhân cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 8 PDPL-safe HR operations packs (including 334/338x/3335/141, C12 reconcile, payroll variance, timesheet signoff/exceptions, and annual PIT 05/QTT-TNCN); zero salaries, IDs, sealed insurance numbers, names, dispute notes, individual tax rows, or contract text are sent to AI.';
+  'Vy is ready to prepare 9 PDPL-safe HR ops packs (payroll close, contracts, journeys, attendance, BHXH/GL, variance, timesheets, annual PIT, budget/dept cost); zero salaries, IDs, names, or contract text leave Ludy.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -1688,27 +1703,47 @@ async function buildTimesheetSignoffExceptionsPack(
       return { acc, headcount, suppressed, blockerScore };
     });
 
-  // Complementary suppression: when exactly one department is suppressed (so org total - visible
-  // departments would reconstruct that solo department's exact counts), also suppress the smallest
-  // visible department(s) before sorting and aliasing D1..Dn. Org-level totals stay intact.
+  // Complementary suppression: ensure org total - visible departments can never isolate a single
+  // department or single employee, even when two or more departments are directly suppressed
+  // (for example, two solo departments where only one has confirmations or observations).
+  // Org-level totals stay intact for human owner/admin callers.
   const directSuppressed = deptRows.filter((r) => r.suppressed);
-  if (directSuppressed.length === 1) {
-    const candidates = deptRows
-      .filter((r) => !r.suppressed)
-      .sort((a, b) => {
-        if (a.headcount !== b.headcount) return a.headcount - b.headcount;
-        if (a.blockerScore !== b.blockerScore) return a.blockerScore - b.blockerScore;
-        if (a.acc.departmentId === null && b.acc.departmentId !== null) return 1;
-        if (a.acc.departmentId !== null && b.acc.departmentId === null) return -1;
-        return compareStrings(a.acc.departmentId ?? '', b.acc.departmentId ?? '');
-      });
+  if (directSuppressed.length > 0) {
     let suppressedCount = directSuppressed.length;
-    let suppressedHeadcount = directSuppressed[0]!.headcount;
-    for (const candidate of candidates) {
-      if (suppressedCount >= 2 && suppressedHeadcount > 1) break;
-      candidate.suppressed = true;
-      suppressedCount += 1;
-      suppressedHeadcount += candidate.headcount;
+    let suppressedHeadcount = directSuppressed.reduce((sum, r) => sum + r.headcount, 0);
+    let suppressedConfirmed = directSuppressed.reduce(
+      (sum, r) => sum + r.acc.confirmedHeadcount,
+      0,
+    );
+    const suppressedObservedEmpIds = new Set<string>();
+    for (const r of directSuppressed) {
+      for (const empId of r.acc.observedEmpIds) suppressedObservedEmpIds.add(empId);
+    }
+
+    const isComplementarySafe = (): boolean =>
+      suppressedCount >= 2 &&
+      suppressedHeadcount > 1 &&
+      suppressedConfirmed !== 1 &&
+      suppressedObservedEmpIds.size !== 1;
+
+    if (!isComplementarySafe()) {
+      const candidates = deptRows
+        .filter((r) => !r.suppressed)
+        .sort((a, b) => {
+          if (a.headcount !== b.headcount) return a.headcount - b.headcount;
+          if (a.blockerScore !== b.blockerScore) return a.blockerScore - b.blockerScore;
+          if (a.acc.departmentId === null && b.acc.departmentId !== null) return 1;
+          if (a.acc.departmentId !== null && b.acc.departmentId === null) return -1;
+          return compareStrings(a.acc.departmentId ?? '', b.acc.departmentId ?? '');
+        });
+      for (const candidate of candidates) {
+        if (isComplementarySafe()) break;
+        candidate.suppressed = true;
+        suppressedCount += 1;
+        suppressedHeadcount += candidate.headcount;
+        suppressedConfirmed += candidate.acc.confirmedHeadcount;
+        for (const empId of candidate.acc.observedEmpIds) suppressedObservedEmpIds.add(empId);
+      }
     }
   }
 
@@ -1761,6 +1796,29 @@ async function buildTimesheetSignoffExceptionsPack(
   // Reuse uncapped non-erased prePayrollReadiness counts for missing checkouts (which also include
   // active employees with stale timesheet_confirmation.missing_checkout_count > 0 that block lock)
   // and geofence/kiosk anomalies. Corrections and OT stay on liveItems to guarantee erased_at IS NULL.
+  // Pending/disputed confirmations belonging to erased employees still block hr.timesheet_period.lock
+  // until the period is locked, so surface only an anonymized count signal with zero PII or details.
+  let retainedLockBlockerCount = 0;
+  if (tsCore.hasPeriod && tsCore.periodStatus !== 'locked') {
+    const { rows: retainedRows } = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS cnt
+      FROM ludy_hr.timesheet_confirmation tc
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = tc.org_id
+        AND e.id = tc.employee_id
+      INNER JOIN ludy_hr.timesheet_period tp
+        ON tp.org_id = tc.org_id
+        AND tp.id = tc.period_id
+      WHERE tc.org_id = ${ctx.orgId}::uuid
+        AND tp.legal_entity_id = ${entityId}::uuid
+        AND tp.month = ${month}
+        AND tc.status IN ('pending', 'disputed')
+        AND e.erased_at IS NOT NULL
+        AND ${legalEntityScopeSql('tp.legal_entity_id')}
+    `.execute(ctx.trx);
+    retainedLockBlockerCount = Number(retainedRows[0]?.cnt ?? 0);
+  }
+
   const effectiveMissingCheckoutCount = wb.result.prePayrollReadiness.missingCheckoutCount;
   const effectiveGeofenceKioskCount = wb.result.prePayrollReadiness.geofenceKioskAnomalyCount;
   const totalBlockers =
@@ -1769,7 +1827,8 @@ async function buildTimesheetSignoffExceptionsPack(
     pendingCorrectionCount +
     pendingOvertimeCount +
     tsCore.counts.disputed +
-    tsCore.counts.pending;
+    tsCore.counts.pending +
+    retainedLockBlockerCount;
 
   // PDPL note: headcount = 1 department buckets are suppressed directly (`suppressed: true`, all
   // breakdown fields null, sorted after unsuppressed departments before aliasing). Org-level
@@ -1797,6 +1856,7 @@ async function buildTimesheetSignoffExceptionsPack(
       pendingCorrectionCount,
       pendingOvertimeCount,
       timesheetDisputeCount,
+      retainedLockBlockerCount,
       lateCount,
       earlyLeaveCount,
       snapshotMissingCheckoutCount,
@@ -2357,6 +2417,1124 @@ async function buildPitAnnualReconcilePack(
   };
 }
 
+const VALID_PAY_FUNCTIONS = new Set<string>(HR_PAY_FUNCTIONS);
+const BUDGET_COST_UNASSIGNED_KEY = '__unassigned__';
+const BUDGET_COST_LOCKED_RUN_STATUSES = ['approved', 'paid', 'closed'] as const;
+
+function unionSetSize<T>(sets: ReadonlyArray<ReadonlySet<T>>): number {
+  const union = new Set<T>();
+  for (const s of sets) {
+    for (const v of s) union.add(v);
+  }
+  return union.size;
+}
+
+interface ComplementarySuppressItem<T> {
+  readonly data: T;
+  readonly headcount: number;
+  readonly rankAmount: string;
+  readonly tieKey: string;
+  readonly isVirtual?: boolean | undefined;
+  readonly contributorSets: ReadonlyArray<ReadonlySet<string>>;
+  suppressed: boolean;
+}
+
+function compareRankAmountsAsc(a: string, b: string): number {
+  return money(a).comparedTo(money(b));
+}
+
+/**
+ * Applies k-anonymity (k >= 2) complementary suppression across a partition, including virtual
+ * unassigned cohorts that are omitted from a visible split list. Ensures no residual subtraction
+ * from the partition total can isolate a single contributor in any dimension, even when >= 2
+ * rows are directly suppressed.
+ */
+function applyComplementarySuppression<T>(
+  items: ComplementarySuppressItem<T>[],
+  dimensionCount: number,
+): { unsafeDimensions: boolean[]; suppressedVisibleCount: number } {
+  const compareKeys = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const directSuppressed = items.filter((item) => item.suppressed);
+  const unsafeDimensions = Array.from({ length: dimensionCount }, () => false);
+
+  if (directSuppressed.length > 0) {
+    const isDimensionSafe = (dim: number, suppressedList: ReadonlyArray<ComplementarySuppressItem<T>>): boolean => {
+      const size = unionSetSize(suppressedList.map((i) => i.contributorSets[dim]!));
+      return size !== 1;
+    };
+
+    const isAllSafe = (): boolean => {
+      const visibleList = items.filter((i) => !i.isVirtual && !i.suppressed);
+      // With zero visible rows, residual subtraction from org totals is impossible.
+      if (visibleList.length === 0) return true;
+      const suppressedList = items.filter((i) => i.suppressed);
+      const headcountSum = suppressedList.reduce((acc, i) => acc + i.headcount, 0);
+      if (headcountSum === 1) return false;
+      for (let dim = 0; dim < dimensionCount; dim += 1) {
+        if (!isDimensionSafe(dim, suppressedList)) return false;
+      }
+      return true;
+    };
+
+    if (!isAllSafe()) {
+      const candidates = items
+        .filter((i) => !i.suppressed && !i.isVirtual)
+        .sort((a, b) => {
+          if (a.headcount !== b.headcount) return a.headcount - b.headcount;
+          const rankCmp = compareRankAmountsAsc(a.rankAmount, b.rankAmount);
+          if (rankCmp !== 0) return rankCmp;
+          return compareKeys(a.tieKey, b.tieKey);
+        });
+      for (const candidate of candidates) {
+        if (isAllSafe()) break;
+        candidate.suppressed = true;
+      }
+    }
+
+    const finalVisible = items.filter((i) => !i.isVirtual && !i.suppressed);
+    if (finalVisible.length > 0) {
+      const finalSuppressed = items.filter((i) => i.suppressed);
+      const finalHeadcountSum = finalSuppressed.reduce((acc, i) => acc + i.headcount, 0);
+      for (let dim = 0; dim < dimensionCount; dim += 1) {
+        if (!isDimensionSafe(dim, finalSuppressed) || finalHeadcountSum === 1) {
+          unsafeDimensions[dim] = true;
+        }
+      }
+    }
+  }
+
+  const suppressedVisibleCount = items.filter((i) => !i.isVirtual && i.suppressed).length;
+  return { unsafeDimensions, suppressedVisibleCount };
+}
+
+function emptyBudgetOrgSummary(
+  status: HrVyOpsPayrollBudgetDeptCostPack['budgetOrg']['status'] = 'no_budget',
+): HrVyOpsPayrollBudgetDeptCostPack['budgetOrg'] {
+  return {
+    hasBudget: false,
+    status,
+    actualSource: null,
+    activeHeadcount: 0,
+    committedOfferCount: 0,
+    approvedHeadcount: 0,
+    budgetCap: null,
+    actualPayroll: null,
+    committedOffers: null,
+    plannedHires: null,
+    actualPlusCommitted: null,
+    totalForecast: null,
+    varianceVsActual: null,
+    varianceVsCommitted: null,
+    varianceVsForecast: null,
+    utilizationActualPct: null,
+    utilizationCommittedPct: null,
+    utilizationForecastPct: null,
+  };
+}
+
+function isNonZeroMoneyString(raw: string | null | undefined): boolean {
+  if (raw === null || raw === undefined || raw.trim() === '') return false;
+  try {
+    return !money(raw).isZero();
+  } catch {
+    return false;
+  }
+}
+
+async function buildPayrollBudgetDeptCostPack(
+  ctx: CommandContext,
+  entityId: string,
+  month: string,
+  budgetComputed: ComputedBudgetForecastInternal | null,
+  costSummary: HrDepartmentCostResult,
+): Promise<HrVyOpsPayrollBudgetDeptCostPack> {
+  const compareKeys = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const currency = budgetComputed?.result.currency ?? 'VND';
+  const monthFirstDay = monthStart(month);
+  const monthLastDay = monthEnd(month);
+  const EMP_QUERY_LIMIT = 2000;
+  const EXPENSE_QUERY_LIMIT = 2000;
+
+  // Query ONLY boolean non-zero flags and IDs inside SQL (zero individual salaries/offers enter JS).
+  // Use bare COALESCE (SQL grammar construct, not a pg_catalog function).
+  // Month-0 budget active employees & offers come straight from budgetComputed so piece_rate,
+  // hourly_rate, raises, and offer deduplication have exact parity with payroll-budget.ts.
+  const [
+    deptMetaRows,
+    budgetRunRows,
+    costEmpRows,
+    costTripRows,
+    costStaffRows,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_hr.department')
+      .select(['id', 'pay_function'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .limit(500)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_run')
+      .select(['id', 'status'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .where('month', '=', month)
+      .limit(50)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id', 'department_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .orderBy('id', 'asc')
+      .limit(EMP_QUERY_LIMIT)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.business_trip_expense')
+      .select([
+        'employee_id',
+        'department_id',
+        sql<string>`SUM(amount)::text`.as('amount_sum'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .where('status', '=', 'approved')
+      .where(sql<boolean>`amount <> 0`)
+      .where((eb) =>
+        eb.or([
+          eb('settlement_month', '=', month),
+          eb.and([
+            eb('settlement_month', 'is', null),
+            eb('expense_on', '>=', monthFirstDay),
+            eb('expense_on', '<=', monthLastDay),
+          ]),
+        ]),
+      )
+      .groupBy(['employee_id', 'department_id'])
+      .having(sql<boolean>`SUM(amount) <> 0`)
+      .limit(EXPENSE_QUERY_LIMIT)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim')
+      .select([
+        'employee_id',
+        'department_id',
+        sql<string>`SUM(amount)::text`.as('amount_sum'),
+      ])
+      .where('org_id', '=', ctx.orgId)
+      .where('legal_entity_id', '=', entityId)
+      .where('status', '=', 'approved')
+      .where(sql<boolean>`amount <> 0`)
+      .where((eb) =>
+        eb.or([
+          eb('settlement_month', '=', month),
+          eb.and([
+            eb('settlement_month', 'is', null),
+            eb('expense_on', '>=', monthFirstDay),
+            eb('expense_on', '<=', monthLastDay),
+          ]),
+        ]),
+      )
+      .groupBy(['employee_id', 'department_id'])
+      .having(sql<boolean>`SUM(amount) <> 0`)
+      .limit(EXPENSE_QUERY_LIMIT)
+      .execute(),
+  ]);
+  const queryHitLimit =
+    costEmpRows.length >= EMP_QUERY_LIMIT ||
+    costTripRows.length >= EXPENSE_QUERY_LIMIT ||
+    costStaffRows.length >= EXPENSE_QUERY_LIMIT;
+
+  const allDeptIds = new Set(deptMetaRows.map((d) => d.id));
+  const deptPayFnById = new Map<string, HrPayFunction>();
+  for (const d of deptMetaRows) {
+    deptPayFnById.set(
+      d.id,
+      VALID_PAY_FUNCTIONS.has(d.pay_function) ? (d.pay_function as HrPayFunction) : 'admin',
+    );
+  }
+
+  const lockedRunIds = budgetRunRows
+    .filter((r) => (BUDGET_COST_LOCKED_RUN_STATUSES as readonly string[]).includes(r.status))
+    .map((r) => r.id);
+
+  // Query aggregated per-employee boolean non-zero flags directly in SQL so offsetting lines
+  // (+X and -X) net to 0 and zero individual salaries ever enter JS.
+  // Dept-cost lines match department-cost.ts (status = 'calculated' AND kind IN ('pay', 'adjustment')).
+  // Budget-actual contributors come straight from budgetComputed.month0RunLineContributors (same
+  // MVCC statement snapshot as actualPayrollVnd, avoiding equal-total READ COMMITTED substitution).
+  const costLineAggRes =
+    lockedRunIds.length === 0
+      ? {
+          rows: [] as Array<{
+            employee_id: string;
+            department_id: string | null;
+            pay_function: string | null;
+            has_non_zero_gross: boolean;
+            has_non_zero_employer_ins: boolean;
+            has_non_zero_union_fee: boolean;
+            has_non_zero_ins_union: boolean;
+            has_non_zero_employer_cost: boolean;
+            gross_sum: string;
+            ins_sum: string;
+            union_sum: string;
+            cost_sum: string;
+          }>,
+        }
+      : await sql<{
+          employee_id: string;
+          department_id: string | null;
+          pay_function: string | null;
+          has_non_zero_gross: boolean;
+          has_non_zero_employer_ins: boolean;
+          has_non_zero_union_fee: boolean;
+          has_non_zero_ins_union: boolean;
+          has_non_zero_employer_cost: boolean;
+          gross_sum: string;
+          ins_sum: string;
+          union_sum: string;
+          cost_sum: string;
+        }>`
+          SELECT
+            pl.employee_id,
+            e.department_id,
+            pe.pay_function,
+            (SUM(COALESCE(pl.gross, 0)) <> 0) AS has_non_zero_gross,
+            (SUM(COALESCE(pl.employer_insurance, 0)) <> 0) AS has_non_zero_employer_ins,
+            (SUM(COALESCE(pl.union_fee, 0)) <> 0) AS has_non_zero_union_fee,
+            (SUM(COALESCE(pl.employer_insurance, 0) + COALESCE(pl.union_fee, 0)) <> 0) AS has_non_zero_ins_union,
+            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0) AS has_non_zero_employer_cost,
+            SUM(COALESCE(pl.gross, 0))::text AS gross_sum,
+            SUM(COALESCE(pl.employer_insurance, 0))::text AS ins_sum,
+            SUM(COALESCE(pl.union_fee, 0))::text AS union_sum,
+            SUM(COALESCE(pl.employer_cost, pl.gross, 0))::text AS cost_sum
+          FROM ludy_hr.payroll_line pl
+          INNER JOIN ludy_hr.payroll_employee e
+            ON e.org_id = pl.org_id
+            AND e.id = pl.employee_id
+          LEFT JOIN ludy_hr.payroll_employment pe
+            ON pe.org_id = pl.org_id
+            AND pe.id = pl.employment_id
+          WHERE pl.org_id = ${ctx.orgId}::uuid
+            AND pl.legal_entity_id = ${entityId}::uuid
+            AND pl.run_id IN (${sql.join(lockedRunIds.map((id) => sql`${id}::uuid`))})
+            AND pl.status = 'calculated'
+            AND pl.kind IN ('pay', 'adjustment')
+          GROUP BY pl.employee_id, e.department_id, pe.pay_function
+        `.execute(ctx.trx);
+
+  const empDeptIdAll = new Map<string, string | null>(costEmpRows.map((e) => [e.id, e.department_id]));
+
+  // ---------------- Part 1: Department Cost (locked runs + approved expenses) ----------------
+  const costLineEmpsByDept = new Map<string, Set<string>>();
+  const costGrossEmpsByDept = new Map<string, Set<string>>();
+  const costInsEmpsByDept = new Map<string, Set<string>>();
+  const costUnionEmpsByDept = new Map<string, Set<string>>();
+  const costTotalEmpsByDept = new Map<string, Set<string>>();
+  const costTripEmpsByDept = new Map<string, Set<string>>();
+  const costLineEmpsByFn = new Map<HrPayFunction, Set<string>>();
+  const costGrossEmpsByFn = new Map<HrPayFunction, Set<string>>();
+  const costInsUnionEmpsByFn = new Map<HrPayFunction, Set<string>>();
+  const costTotalEmpsByFn = new Map<HrPayFunction, Set<string>>();
+  const costDeptFnLineCells = new Map<string, Set<string>>();
+  const costDeptFnGrossCells = new Map<string, Set<string>>();
+  const costDeptFnInsUnionCells = new Map<string, Set<string>>();
+  const costDeptFnInsCells = new Map<string, Set<string>>();
+  const costDeptFnUnionCells = new Map<string, Set<string>>();
+  const costDeptFnTotalCells = new Map<string, Set<string>>();
+  const orgCostLineEmps = new Set<string>();
+  const orgCostGrossEmps = new Set<string>();
+  const orgCostInsEmps = new Set<string>();
+  const orgCostUnionEmps = new Set<string>();
+  const orgCostTotalEmps = new Set<string>();
+  const orgCostTripEmps = new Set<string>();
+
+  const ensureSet = <K>(map: Map<K, Set<string>>, key: K): Set<string> => {
+    let s = map.get(key);
+    if (!s) {
+      s = new Set<string>();
+      map.set(key, s);
+    }
+    return s;
+  };
+
+  // Fail-closed same-snapshot verification & per-level net contribution summing (so offsetting
+  // adjustments across different pay_functions net to 0 at dept and org levels!).
+  let snapCostGross = money(0);
+  let snapCostIns = money(0);
+  let snapCostUnion = money(0);
+  let snapCostEmployer = money(0);
+  let snapTripTotal = money(0);
+  const snapDeptCost = new Map<string, ReturnType<typeof money>>();
+  const snapDeptTrip = new Map<string, ReturnType<typeof money>>();
+  const snapFnCost = new Map<HrPayFunction, ReturnType<typeof money>>();
+
+  type NetAmounts = {
+    gross: ReturnType<typeof money>;
+    ins: ReturnType<typeof money>;
+    union: ReturnType<typeof money>;
+    cost: ReturnType<typeof money>;
+  };
+  const zeroNet = (): NetAmounts => ({
+    gross: money(0),
+    ins: money(0),
+    union: money(0),
+    cost: money(0),
+  });
+  const addNet = (target: NetAmounts, g: ReturnType<typeof money>, i: ReturnType<typeof money>, u: ReturnType<typeof money>, c: ReturnType<typeof money>): void => {
+    target.gross = target.gross.plus(g);
+    target.ins = target.ins.plus(i);
+    target.union = target.union.plus(u);
+    target.cost = target.cost.plus(c);
+  };
+  const orgEmpNet = new Map<string, NetAmounts>();
+  const deptEmpNet = new Map<string, NetAmounts>();
+  const fnEmpNet = new Map<string, NetAmounts>();
+  const cellEmpNet = new Map<string, NetAmounts>();
+
+  for (const row of costLineAggRes.rows) {
+    const deptKey = row.department_id && allDeptIds.has(row.department_id)
+      ? row.department_id
+      : BUDGET_COST_UNASSIGNED_KEY;
+    const rawFn = row.pay_function ?? (row.department_id ? deptPayFnById.get(row.department_id) : undefined);
+    const fn: HrPayFunction = rawFn && VALID_PAY_FUNCTIONS.has(rawFn) ? (rawFn as HrPayFunction) : 'admin';
+    const rowGross = money(row.gross_sum);
+    const rowIns = money(row.ins_sum);
+    const rowUnion = money(row.union_sum);
+    const rowCost = money(row.cost_sum);
+    snapCostGross = snapCostGross.plus(rowGross);
+    snapCostIns = snapCostIns.plus(rowIns);
+    snapCostUnion = snapCostUnion.plus(rowUnion);
+    snapCostEmployer = snapCostEmployer.plus(rowCost);
+    snapDeptCost.set(deptKey, (snapDeptCost.get(deptKey) ?? money(0)).plus(rowCost));
+    snapFnCost.set(fn, (snapFnCost.get(fn) ?? money(0)).plus(rowCost));
+
+    const oKey = row.employee_id;
+    const dKey = `${deptKey}::${row.employee_id}`;
+    const fKey = `${fn}::${row.employee_id}`;
+    const cKey = `${deptKey}::${fn}::${row.employee_id}`;
+    const oAcc = orgEmpNet.get(oKey) ?? zeroNet();
+    addNet(oAcc, rowGross, rowIns, rowUnion, rowCost);
+    orgEmpNet.set(oKey, oAcc);
+    const dAcc = deptEmpNet.get(dKey) ?? zeroNet();
+    addNet(dAcc, rowGross, rowIns, rowUnion, rowCost);
+    deptEmpNet.set(dKey, dAcc);
+    const fAcc = fnEmpNet.get(fKey) ?? zeroNet();
+    addNet(fAcc, rowGross, rowIns, rowUnion, rowCost);
+    fnEmpNet.set(fKey, fAcc);
+    const cAcc = cellEmpNet.get(cKey) ?? zeroNet();
+    addNet(cAcc, rowGross, rowIns, rowUnion, rowCost);
+    cellEmpNet.set(cKey, cAcc);
+
+    ensureSet(costLineEmpsByDept, deptKey).add(row.employee_id);
+    ensureSet(costLineEmpsByFn, fn).add(row.employee_id);
+    ensureSet(costDeptFnLineCells, `${deptKey}::${fn}`).add(row.employee_id);
+    orgCostLineEmps.add(row.employee_id);
+  }
+
+  // Populate non-zero contributor sets strictly from NET sums at each publication level.
+  for (const [empId, net] of orgEmpNet) {
+    if (!net.gross.isZero()) orgCostGrossEmps.add(empId);
+    if (!net.ins.isZero()) orgCostInsEmps.add(empId);
+    if (!net.union.isZero()) orgCostUnionEmps.add(empId);
+    if (!net.cost.isZero()) orgCostTotalEmps.add(empId);
+  }
+  for (const [key, net] of deptEmpNet) {
+    const sep = key.indexOf('::');
+    const deptKey = key.slice(0, sep);
+    const empId = key.slice(sep + 2);
+    if (!net.gross.isZero()) ensureSet(costGrossEmpsByDept, deptKey).add(empId);
+    if (!net.ins.isZero()) ensureSet(costInsEmpsByDept, deptKey).add(empId);
+    if (!net.union.isZero()) ensureSet(costUnionEmpsByDept, deptKey).add(empId);
+    if (!net.cost.isZero()) ensureSet(costTotalEmpsByDept, deptKey).add(empId);
+  }
+  for (const [key, net] of fnEmpNet) {
+    const sep = key.indexOf('::');
+    const fn = key.slice(0, sep) as HrPayFunction;
+    const empId = key.slice(sep + 2);
+    if (!net.gross.isZero()) ensureSet(costGrossEmpsByFn, fn).add(empId);
+    if (!net.ins.plus(net.union).isZero()) ensureSet(costInsUnionEmpsByFn, fn).add(empId);
+    if (!net.cost.isZero()) ensureSet(costTotalEmpsByFn, fn).add(empId);
+  }
+  for (const [key, net] of cellEmpNet) {
+    const p1 = key.indexOf('::');
+    const p2 = key.indexOf('::', p1 + 2);
+    const cellKey = key.slice(0, p2);
+    const empId = key.slice(p2 + 2);
+    if (!net.gross.isZero()) ensureSet(costDeptFnGrossCells, cellKey).add(empId);
+    if (!net.ins.isZero()) ensureSet(costDeptFnInsCells, cellKey).add(empId);
+    if (!net.union.isZero()) ensureSet(costDeptFnUnionCells, cellKey).add(empId);
+    if (!net.ins.plus(net.union).isZero()) ensureSet(costDeptFnInsUnionCells, cellKey).add(empId);
+    if (!net.cost.isZero()) ensureSet(costDeptFnTotalCells, cellKey).add(empId);
+  }
+
+  for (const exp of [...costTripRows, ...costStaffRows]) {
+    const deptKey = exp.department_id && allDeptIds.has(exp.department_id)
+      ? exp.department_id
+      : (empDeptIdAll.get(exp.employee_id) && allDeptIds.has(empDeptIdAll.get(exp.employee_id)!)
+          ? empDeptIdAll.get(exp.employee_id)!
+          : BUDGET_COST_UNASSIGNED_KEY);
+    const amt = money(exp.amount_sum);
+    snapTripTotal = snapTripTotal.plus(amt);
+    snapDeptTrip.set(deptKey, (snapDeptTrip.get(deptKey) ?? money(0)).plus(amt));
+    ensureSet(costTripEmpsByDept, deptKey).add(exp.employee_id);
+    orgCostTripEmps.add(exp.employee_id);
+  }
+
+  const costSnapshotMismatch =
+    !snapCostGross.equals(money(costSummary.totals.grossPay)) ||
+    !snapCostIns.equals(money(costSummary.totals.employerSocialInsurance)) ||
+    !snapCostUnion.equals(money(costSummary.totals.employerUnionFee)) ||
+    !snapCostEmployer.equals(money(costSummary.totals.employerCost)) ||
+    !snapTripTotal.equals(money(costSummary.totals.approvedTripExpenses)) ||
+    costSummary.departments.some((d) => {
+      const key = d.departmentId ?? BUDGET_COST_UNASSIGNED_KEY;
+      return (
+        !(snapDeptCost.get(key) ?? money(0)).equals(money(d.employerCost)) ||
+        !(snapDeptTrip.get(key) ?? money(0)).equals(money(d.approvedTripExpenses))
+      );
+    }) ||
+    costSummary.accountAllocations.some(
+      (a) => !(snapFnCost.get(a.payFunction) ?? money(0)).equals(money(a.totalPersonnelCost)),
+    );
+
+  const costDeptItems: ComplementarySuppressItem<{
+    row: HrDepartmentCostResult['departments'][number];
+    key: string;
+  }>[] = costSummary.departments.map((row) => {
+    const key = row.departmentId ?? BUDGET_COST_UNASSIGNED_KEY;
+    const lineEmps = costLineEmpsByDept.get(key) ?? new Set<string>();
+    const grossEmps = costGrossEmpsByDept.get(key) ?? new Set<string>();
+    const insEmps = costInsEmpsByDept.get(key) ?? new Set<string>();
+    const unionEmps = costUnionEmpsByDept.get(key) ?? new Set<string>();
+    const totalEmps = costTotalEmpsByDept.get(key) ?? new Set<string>();
+    const tripEmps = costTripEmpsByDept.get(key) ?? new Set<string>();
+    const directlySuppressed =
+      row.employeeCount === 1 ||
+      lineEmps.size === 1 ||
+      grossEmps.size === 1 ||
+      insEmps.size === 1 ||
+      unionEmps.size === 1 ||
+      totalEmps.size === 1 ||
+      tripEmps.size === 1;
+    const rankAmount = isNonZeroMoneyString(row.totalPersonnelCost)
+      ? money(row.totalPersonnelCost).abs().toFixed()
+      : '0';
+    return {
+      data: { row, key },
+      headcount: row.employeeCount,
+      rankAmount,
+      tieKey: key,
+      contributorSets: [lineEmps, grossEmps, insEmps, unionEmps, totalEmps, tripEmps],
+      suppressed: directlySuppressed,
+    };
+  });
+
+  const costDeptSup = applyComplementarySuppression(costDeptItems, 6);
+
+  const costFnItems: ComplementarySuppressItem<{
+    row: HrDepartmentCostResult['accountAllocations'][number];
+    employeeCount: number;
+  }>[] = costSummary.accountAllocations.map((row) => {
+    const fn = row.payFunction;
+    const lineEmps = costLineEmpsByFn.get(fn) ?? new Set<string>();
+    const grossEmps = costGrossEmpsByFn.get(fn) ?? new Set<string>();
+    const insUnionEmps = costInsUnionEmpsByFn.get(fn) ?? new Set<string>();
+    const totalEmps = costTotalEmpsByFn.get(fn) ?? new Set<string>();
+    const directlySuppressed =
+      lineEmps.size === 1 ||
+      grossEmps.size === 1 ||
+      insUnionEmps.size === 1 ||
+      totalEmps.size === 1;
+    return {
+      data: { row, employeeCount: lineEmps.size },
+      headcount: lineEmps.size,
+      rankAmount: String(HR_PAY_FUNCTIONS.indexOf(fn)),
+      tieKey: fn,
+      contributorSets: [lineEmps, grossEmps, insUnionEmps, totalEmps],
+      suppressed: directlySuppressed,
+    };
+  });
+
+  const costFnSup = applyComplementarySuppression(costFnItems, 4);
+
+  // Bidirectional joint-cell & single-partition guard for deptCost (runs even when budgetAvailable is false):
+  // keep separate dept x payFunction cell maps per monetary amount so a zero-pay or uninsured
+  // colleague never masks a solo non-zero contributor cell.
+  const hasSoloCell = (map: ReadonlyMap<string, ReadonlySet<string>>): boolean =>
+    [...map.values()].some((s) => s.size === 1);
+  const hasSoloCostDeptFnCell =
+    hasSoloCell(costDeptFnLineCells) ||
+    hasSoloCell(costDeptFnGrossCells) ||
+    hasSoloCell(costDeptFnInsCells) ||
+    hasSoloCell(costDeptFnUnionCells) ||
+    hasSoloCell(costDeptFnInsUnionCells) ||
+    hasSoloCell(costDeptFnTotalCells);
+  if (
+    hasSoloCostDeptFnCell ||
+    costDeptItems.some((i) => i.suppressed) ||
+    costFnItems.some((i) => i.suppressed)
+  ) {
+    for (const item of costFnItems) item.suppressed = true;
+  }
+
+  let tripExpensesSuppressed =
+    costSnapshotMismatch ||
+    orgCostTripEmps.size === 1 ||
+    costDeptSup.unsafeDimensions[5] === true;
+  let costTotalsSuppressed =
+    costSnapshotMismatch ||
+    costSummary.totals.employeeCount === 1 ||
+    orgCostLineEmps.size === 1 ||
+    orgCostGrossEmps.size === 1 ||
+    orgCostInsEmps.size === 1 ||
+    orgCostUnionEmps.size === 1 ||
+    orgCostTotalEmps.size === 1 ||
+    costDeptSup.unsafeDimensions[0] === true ||
+    costDeptSup.unsafeDimensions[1] === true ||
+    costDeptSup.unsafeDimensions[2] === true ||
+    costDeptSup.unsafeDimensions[3] === true ||
+    costDeptSup.unsafeDimensions[4] === true ||
+    costFnSup.unsafeDimensions[0] === true ||
+    costFnSup.unsafeDimensions[1] === true ||
+    costFnSup.unsafeDimensions[2] === true ||
+    costFnSup.unsafeDimensions[3] === true;
+  if (costSnapshotMismatch) {
+    for (const item of costDeptItems) item.suppressed = true;
+    for (const item of costFnItems) item.suppressed = true;
+  }
+
+  // ---------------- Part 2: Budget Forecast (org, departments, branches) ----------------
+  const budgetAvailable = budgetComputed !== null;
+  let budgetTotalsSuppressed = false;
+  let committedOffersSuppressed = false;
+  let budgetOrg = emptyBudgetOrgSummary();
+  let cashCliffsSuppressed = false;
+  let cashCliffCount60d = 0;
+  let cashCliffReasons: HrBudgetCliffReasonValue[] = [];
+  let overBudgetScopeCount = 0;
+  let nearCapScopeCount = 0;
+  let budgetDeptItems: ComplementarySuppressItem<{ split: HrBudgetScopeVariance }>[] = [];
+  let budgetBranchItems: ComplementarySuppressItem<{ split: HrBudgetScopeVariance }>[] = [];
+  let orgBudgetActualEmps = new Set<string>();
+  let orgBudgetOfferCands = new Set<string>();
+
+  if (budgetComputed) {
+    const res = budgetComputed.result;
+    const activeEmpsByDept = new Map<string, Set<string>>();
+    const activeEmpsByBranch = new Map<string, Set<string>>();
+    const wagedEmpsByDept = new Map<string, Set<string>>();
+    const wagedEmpsByBranch = new Map<string, Set<string>>();
+    const actualEmpsByDept = new Map<string, Set<string>>();
+    const actualEmpsByBranch = new Map<string, Set<string>>();
+    const offerCandsByDept = new Map<string, Set<string>>();
+    const offerCandsByBranch = new Map<string, Set<string>>();
+    const budgetDeptBranchWagedCells = new Map<string, Set<string>>();
+    const budgetDeptBranchActualCells = new Map<string, Set<string>>();
+    const budgetBranchOfferCells = new Map<string, Set<string>>();
+    const orgWagedEmps = new Set<string>();
+
+    // Use exact active department & branch sets from budgetComputed so concurrent archival
+    // cannot disagree with res.departmentSplits / res.branchSplits.
+    const budgetActiveDeptIds = new Set(
+      res.departmentSplits.map((s) => s.scopeId).filter((id): id is string => id !== null),
+    );
+    const budgetActiveLocIds = new Set(
+      res.branchSplits.map((s) => s.scopeId).filter((id): id is string => id !== null),
+    );
+
+    // Use exact month-0 non-zero active employees & deduplicated offers from budgetComputed.
+    for (const emp of budgetComputed.month0NonZeroEmployees) {
+      const deptKey = emp.departmentId && budgetActiveDeptIds.has(emp.departmentId)
+        ? emp.departmentId
+        : BUDGET_COST_UNASSIGNED_KEY;
+      const locKey = emp.workLocationId && budgetActiveLocIds.has(emp.workLocationId)
+        ? emp.workLocationId
+        : BUDGET_COST_UNASSIGNED_KEY;
+      orgWagedEmps.add(emp.id);
+      ensureSet(wagedEmpsByDept, deptKey).add(emp.id);
+      ensureSet(wagedEmpsByBranch, locKey).add(emp.id);
+      ensureSet(activeEmpsByDept, deptKey).add(emp.id);
+      ensureSet(activeEmpsByBranch, locKey).add(emp.id);
+      ensureSet(budgetDeptBranchWagedCells, `${deptKey}::${locKey}`).add(emp.id);
+    }
+
+    const orgBurdenIncluded = budgetComputed.scopeEmployerBurdenByKey.get('org:') ?? true;
+    const isRowNonZeroForBurden = (
+      row: { hasNonZeroGross: boolean; hasNonZeroCost: boolean },
+      burdenIncluded: boolean,
+    ): boolean => (burdenIncluded ? row.hasNonZeroCost : row.hasNonZeroGross);
+
+    // Contributors come from the exact same payrollLinesRaw MVCC snapshot that computed
+    // budgetComputed.result actualPayrollVnd totals, closing the READ COMMITTED equal-total
+    // A -> A+B substitution race for both draft_run and locked_run.
+    for (const row of budgetComputed.month0RunLineContributors) {
+      const deptKey = row.departmentId && budgetActiveDeptIds.has(row.departmentId)
+        ? row.departmentId
+        : BUDGET_COST_UNASSIGNED_KEY;
+      const locKey = row.workLocationId && budgetActiveLocIds.has(row.workLocationId)
+        ? row.workLocationId
+        : BUDGET_COST_UNASSIGNED_KEY;
+      const deptBurdenIncluded =
+        deptKey !== BUDGET_COST_UNASSIGNED_KEY
+          ? (budgetComputed.scopeEmployerBurdenByKey.get(`department:${deptKey}`) ?? true)
+          : orgBurdenIncluded;
+      const locBurdenIncluded =
+        locKey !== BUDGET_COST_UNASSIGNED_KEY
+          ? (budgetComputed.scopeEmployerBurdenByKey.get(`work_location:${locKey}`) ?? true)
+          : orgBurdenIncluded;
+      if (isRowNonZeroForBurden(row, orgBurdenIncluded)) {
+        orgBudgetActualEmps.add(row.employeeId);
+      }
+      if (isRowNonZeroForBurden(row, deptBurdenIncluded)) {
+        ensureSet(actualEmpsByDept, deptKey).add(row.employeeId);
+      }
+      if (isRowNonZeroForBurden(row, locBurdenIncluded)) {
+        ensureSet(actualEmpsByBranch, locKey).add(row.employeeId);
+      }
+      if (isRowNonZeroForBurden(row, orgBurdenIncluded)) {
+        ensureSet(budgetDeptBranchActualCells, `${deptKey}::${locKey}`).add(row.employeeId);
+      }
+    }
+
+    for (const offer of budgetComputed.month0NonZeroOffers) {
+      orgBudgetOfferCands.add(offer.id);
+      const deptKey = offer.departmentId && budgetActiveDeptIds.has(offer.departmentId)
+        ? offer.departmentId
+        : BUDGET_COST_UNASSIGNED_KEY;
+      const locKey = offer.workLocationId && budgetActiveLocIds.has(offer.workLocationId)
+        ? offer.workLocationId
+        : BUDGET_COST_UNASSIGNED_KEY;
+      ensureSet(offerCandsByDept, deptKey).add(offer.id);
+      ensureSet(offerCandsByBranch, locKey).add(offer.id);
+      ensureSet(budgetBranchOfferCells, `${deptKey}::${locKey}`).add(offer.id);
+    }
+
+    const useRunActualForOrg = res.currentMonthVariance.actualSource !== 'active_run_rate';
+    if (!useRunActualForOrg) {
+      orgBudgetActualEmps = orgWagedEmps;
+    }
+
+    const buildBudgetScopeItems = (
+      splits: ReadonlyArray<HrBudgetScopeVariance>,
+      activeMap: Map<string, Set<string>>,
+      wagedMap: Map<string, Set<string>>,
+      actualMap: Map<string, Set<string>>,
+      offerMap: Map<string, Set<string>>,
+    ): ComplementarySuppressItem<{ split: HrBudgetScopeVariance }>[] => {
+      // When an org has zero active departments or zero active branches, no split rows are
+      // published, so residual subtraction from org totals is impossible.
+      if (splits.length === 0) return [];
+      const items: ComplementarySuppressItem<{ split: HrBudgetScopeVariance }>[] = splits.map((split) => {
+        const key = split.scopeId ?? BUDGET_COST_UNASSIGNED_KEY;
+        const activeEmps = activeMap.get(key) ?? new Set<string>();
+        const wagedEmps = wagedMap.get(key) ?? new Set<string>();
+        const runActualEmps = actualMap.get(key) ?? new Set<string>();
+        // Use the scope's own source for direct suppression, and the org's source for residual
+        // complementary checks so a fallback run-rate dept missing from a draft run cannot mask
+        // a solo contributor against org.actualPayroll.
+        const ownActualEmps = split.actualSource === 'active_run_rate' ? wagedEmps : runActualEmps;
+        const residualActualEmps = useRunActualForOrg ? runActualEmps : wagedEmps;
+        const offerCands = offerMap.get(key) ?? new Set<string>();
+        const directlySuppressed =
+          split.activeHeadcount === 1 ||
+          split.committedOfferHeadcount === 1 ||
+          activeEmps.size === 1 ||
+          ownActualEmps.size === 1 ||
+          residualActualEmps.size === 1 ||
+          offerCands.size === 1;
+        return {
+          data: { split },
+          headcount: split.activeHeadcount,
+          rankAmount: isNonZeroMoneyString(split.actualPlusCommittedVnd)
+            ? money(split.actualPlusCommittedVnd).abs().toFixed()
+            : '0',
+          tieKey: key,
+          contributorSets: [activeEmps, residualActualEmps, offerCands],
+          suppressed: directlySuppressed,
+        };
+      });
+
+      // Implicit permanently-suppressed unassigned row so unassigned employees omitted from
+      // departmentSplits/branchSplits still trigger complementary suppression against org totals!
+      const unassignedActive = activeMap.get(BUDGET_COST_UNASSIGNED_KEY) ?? new Set<string>();
+      const unassignedActual = useRunActualForOrg
+        ? (actualMap.get(BUDGET_COST_UNASSIGNED_KEY) ?? new Set<string>())
+        : (wagedMap.get(BUDGET_COST_UNASSIGNED_KEY) ?? new Set<string>());
+      const unassignedOffers = offerMap.get(BUDGET_COST_UNASSIGNED_KEY) ?? new Set<string>();
+      if (
+        unassignedActive.size > 0 ||
+        unassignedActual.size > 0 ||
+        unassignedOffers.size > 0
+      ) {
+        items.push({
+          data: { split: res.currentMonthVariance },
+          headcount: unassignedActive.size,
+          rankAmount: '-1',
+          tieKey: BUDGET_COST_UNASSIGNED_KEY,
+          isVirtual: true,
+          contributorSets: [unassignedActive, unassignedActual, unassignedOffers],
+          suppressed: true,
+        });
+      }
+      return items;
+    };
+
+    budgetDeptItems = buildBudgetScopeItems(
+      res.departmentSplits,
+      activeEmpsByDept,
+      wagedEmpsByDept,
+      actualEmpsByDept,
+      offerCandsByDept,
+    );
+    budgetBranchItems = buildBudgetScopeItems(
+      res.branchSplits,
+      activeEmpsByBranch,
+      wagedEmpsByBranch,
+      actualEmpsByBranch,
+      offerCandsByBranch,
+    );
+
+    // Suppress splits when scope employerBurdenIncluded differs from org so (org - scope)
+    // can never expose a single insured employee's employer statutory burden.
+    const deptHasBurdenMismatch = res.departmentSplits.some(
+      (s) =>
+        s.scopeId !== null &&
+        (budgetComputed.scopeEmployerBurdenByKey.get(`department:${s.scopeId}`) ?? true) !==
+          orgBurdenIncluded,
+    );
+    const branchHasBurdenMismatch = res.branchSplits.some(
+      (s) =>
+        s.scopeId !== null &&
+        (budgetComputed.scopeEmployerBurdenByKey.get(`work_location:${s.scopeId}`) ?? true) !==
+          orgBurdenIncluded,
+    );
+    if (deptHasBurdenMismatch) {
+      for (const item of budgetDeptItems) {
+        if (!item.isVirtual) item.suppressed = true;
+      }
+    }
+    if (branchHasBurdenMismatch) {
+      for (const item of budgetBranchItems) {
+        if (!item.isVirtual) item.suppressed = true;
+      }
+    }
+
+    let deptSup = applyComplementarySuppression(budgetDeptItems, 3);
+    const branchSup = applyComplementarySuppression(budgetBranchItems, 3);
+
+    // Cross-source guard: when budget actuals come from locked_run, unify the suppressed
+    // department set across budgetDepartments and deptCost.departments so diverging complement
+    // rankings can never isolate a solo employee via (orgTotal - visibleA - visibleB).
+    if (res.currentMonthVariance.actualSource === 'locked_run') {
+      let changed = true;
+      while (changed) {
+        changed = false;
+        const suppressedDeptKeys = new Set<string>();
+        for (const item of budgetDeptItems) {
+          if (!item.isVirtual && item.suppressed && item.data.split.scopeId) {
+            suppressedDeptKeys.add(item.data.split.scopeId);
+          }
+        }
+        for (const item of costDeptItems) {
+          if (item.suppressed && item.data.row.departmentId) {
+            suppressedDeptKeys.add(item.data.row.departmentId);
+          }
+        }
+        for (const item of budgetDeptItems) {
+          if (!item.isVirtual && !item.suppressed && item.data.split.scopeId && suppressedDeptKeys.has(item.data.split.scopeId)) {
+            item.suppressed = true;
+            changed = true;
+          }
+        }
+        for (const item of costDeptItems) {
+          if (!item.suppressed && item.data.row.departmentId && suppressedDeptKeys.has(item.data.row.departmentId)) {
+            item.suppressed = true;
+            changed = true;
+          }
+        }
+        if (changed) {
+          deptSup = applyComplementarySuppression(budgetDeptItems, 3);
+          const reCostDeptSup = applyComplementarySuppression(costDeptItems, 6);
+          tripExpensesSuppressed =
+            tripExpensesSuppressed || reCostDeptSup.unsafeDimensions[5] === true;
+          costTotalsSuppressed =
+            costTotalsSuppressed ||
+            reCostDeptSup.unsafeDimensions[0] === true ||
+            reCostDeptSup.unsafeDimensions[1] === true ||
+            reCostDeptSup.unsafeDimensions[2] === true ||
+            reCostDeptSup.unsafeDimensions[3] === true ||
+            reCostDeptSup.unsafeDimensions[4] === true;
+        }
+      }
+    }
+
+    // Bidirectional joint-cell & single-partition publishing guard:
+    // suppress ALL secondary partitions (budgetBranches, costFnItems) whenever any joint cell has
+    // size 1 or either partition has any suppressed row (eliminates residual subtraction in both directions).
+    const hasSoloBudgetBranchCostFnCell = (() => {
+      if (res.currentMonthVariance.actualSource !== 'locked_run') return false;
+      const locsByEmp = new Map<string, Set<string>>();
+      for (const row of budgetComputed.month0RunLineContributors) {
+        const locKey = row.workLocationId && budgetActiveLocIds.has(row.workLocationId)
+          ? row.workLocationId
+          : BUDGET_COST_UNASSIGNED_KEY;
+        ensureSet(locsByEmp, row.employeeId).add(locKey);
+      }
+      const grossCells = new Map<string, Set<string>>();
+      const insUnionCells = new Map<string, Set<string>>();
+      const totalCells = new Map<string, Set<string>>();
+      for (const row of costLineAggRes.rows) {
+        const empLocs = locsByEmp.get(row.employee_id);
+        if (!empLocs || empLocs.size === 0) continue;
+        const rawFn = row.pay_function ?? (row.department_id ? deptPayFnById.get(row.department_id) : undefined);
+        const fn: HrPayFunction = rawFn && VALID_PAY_FUNCTIONS.has(rawFn) ? (rawFn as HrPayFunction) : 'admin';
+        for (const locKey of empLocs) {
+          const ck = `${locKey}::${fn}`;
+          if (row.has_non_zero_gross) ensureSet(grossCells, ck).add(row.employee_id);
+          if (row.has_non_zero_ins_union) ensureSet(insUnionCells, ck).add(row.employee_id);
+          if (row.has_non_zero_employer_cost) ensureSet(totalCells, ck).add(row.employee_id);
+        }
+      }
+      return hasSoloCell(grossCells) || hasSoloCell(insUnionCells) || hasSoloCell(totalCells);
+    })();
+    const hasSoloBudgetDeptBranchCell =
+      hasSoloCell(budgetDeptBranchWagedCells) ||
+      hasSoloCell(budgetDeptBranchActualCells) ||
+      hasSoloCell(budgetBranchOfferCells) ||
+      hasSoloBudgetBranchCostFnCell;
+    if (
+      hasSoloBudgetDeptBranchCell ||
+      budgetDeptItems.some((i) => i.suppressed) ||
+      budgetBranchItems.some((i) => i.suppressed)
+    ) {
+      for (const item of budgetBranchItems) {
+        if (!item.isVirtual) item.suppressed = true;
+      }
+    }
+    if (
+      hasSoloCostDeptFnCell ||
+      costDeptItems.some((i) => i.suppressed) ||
+      costFnItems.some((i) => i.suppressed)
+    ) {
+      for (const item of costFnItems) item.suppressed = true;
+    }
+
+    committedOffersSuppressed =
+      res.currentMonthVariance.committedOfferHeadcount === 1 ||
+      orgBudgetOfferCands.size === 1 ||
+      deptSup.unsafeDimensions[2] === true ||
+      branchSup.unsafeDimensions[2] === true;
+
+    budgetTotalsSuppressed =
+      res.currentMonthVariance.activeHeadcount === 1 ||
+      orgBudgetActualEmps.size === 1 ||
+      deptSup.unsafeDimensions[0] === true ||
+      deptSup.unsafeDimensions[1] === true ||
+      branchSup.unsafeDimensions[0] === true ||
+      branchSup.unsafeDimensions[1] === true;
+
+    if (res.currentMonthVariance.actualSource === 'locked_run') {
+      if (costTotalsSuppressed) budgetTotalsSuppressed = true;
+      if (budgetTotalsSuppressed) costTotalsSuppressed = true;
+    }
+
+    const cm = res.currentMonthVariance;
+    const hideOffers = budgetTotalsSuppressed || committedOffersSuppressed;
+    budgetOrg = {
+      hasBudget: cm.budgetCapVnd !== null,
+      // Hide status when actuals or committed offers are suppressed to prevent cap binary-search oracles.
+      status: hideOffers ? 'no_budget' : cm.status,
+      actualSource: cm.actualSource,
+      activeHeadcount: cm.activeHeadcount,
+      committedOfferCount: cm.committedOfferHeadcount,
+      approvedHeadcount: cm.approvedHeadcount,
+      budgetCap: budgetTotalsSuppressed ? null : cm.budgetCapVnd,
+      actualPayroll: budgetTotalsSuppressed ? null : cm.actualPayrollVnd,
+      committedOffers: hideOffers ? null : cm.committedOffersVnd,
+      plannedHires: budgetTotalsSuppressed ? null : cm.plannedHiresVnd,
+      actualPlusCommitted: hideOffers ? null : cm.actualPlusCommittedVnd,
+      totalForecast: hideOffers ? null : cm.totalForecastVnd,
+      varianceVsActual: budgetTotalsSuppressed ? null : cm.varianceVsActualVnd,
+      varianceVsCommitted: hideOffers ? null : cm.varianceVsCommittedVnd,
+      varianceVsForecast: hideOffers ? null : cm.varianceVsForecastVnd,
+      utilizationActualPct: budgetTotalsSuppressed ? null : cm.utilizationActualPct,
+      utilizationCommittedPct: hideOffers ? null : cm.utilizationCommittedPct,
+      utilizationForecastPct: hideOffers ? null : cm.utilizationForecastPct,
+    };
+
+    // Neutralize cash-cliff count and reasons whenever month-0 actuals/offers are suppressed,
+    // orgWagedEmps has size 1 (contract run-rate baseline), or any month in the 60-day horizon
+    // [0..2] has a solo active employee, committed offer, raise (including allowance-driven
+    // scheduledRaises), probation step-up, or exit keyed by distinct person ID. This closes the
+    // 10% threshold binary-search oracle via plannedMonthlyGrossVnd mutations while flagging
+    // cashCliffsSuppressed so UI/summaries never emit a false all-clear.
+    const horizonMonths = res.months.slice(0, 3);
+    const hasSoloHorizonCliffContributor = (() => {
+      if (orgWagedEmps.size === 1) return true;
+      for (const m of horizonMonths) {
+        if (m.activeHeadcount === 1 || m.committedOfferHeadcount === 1) return true;
+      }
+      for (let i = 1; i < horizonMonths.length; i += 1) {
+        const prev = horizonMonths[i - 1]!;
+        const curr = horizonMonths[i]!;
+        if (Math.abs(curr.committedOfferHeadcount - prev.committedOfferHeadcount) === 1) return true;
+        if (Math.abs(curr.activeHeadcount - prev.activeHeadcount) === 1) return true;
+      }
+      for (const ids of budgetComputed.horizonCliffContributorsByMonthKind.values()) {
+        if (ids.size === 1) return true;
+      }
+      for (const ids of budgetComputed.horizonCliffContributorsByKind.values()) {
+        if (ids.size === 1) return true;
+      }
+      return false;
+    })();
+    cashCliffsSuppressed = hideOffers || hasSoloHorizonCliffContributor;
+    if (!cashCliffsSuppressed) {
+      cashCliffCount60d = res.cashCliffs60d.length;
+      const cliffReasonSet = new Set<HrBudgetCliffReasonValue>();
+      for (const marker of res.cashCliffs60d) {
+        for (const reason of marker.reasons) cliffReasonSet.add(reason);
+      }
+      cashCliffReasons = [...cliffReasonSet].sort((a, b) => compareKeys(a, b));
+    }
+
+    // Exclude suppressed scopes (and suppressed org) from alert counts to avoid cap binary-search oracles.
+    const alertStatuses: HrVyOpsPayrollBudgetDeptCostPack['budgetOrg']['status'][] = [];
+    if (!hideOffers) alertStatuses.push(cm.status);
+    for (const item of budgetDeptItems) {
+      if (!item.isVirtual && !item.suppressed) alertStatuses.push(item.data.split.status);
+    }
+    for (const item of budgetBranchItems) {
+      if (!item.isVirtual && !item.suppressed) alertStatuses.push(item.data.split.status);
+    }
+    overBudgetScopeCount = alertStatuses.filter((s) => s === 'over_budget').length;
+    nearCapScopeCount = alertStatuses.filter((s) => s === 'near_cap').length;
+  }
+
+  // Sort unsuppressed before suppressed before aliasing D1..Dn, B1..Bn, C1..Cn.
+  const sortForAlias = <T>(
+    items: ComplementarySuppressItem<T>[],
+  ): ComplementarySuppressItem<T>[] =>
+    items
+      .filter((i) => !i.isVirtual)
+      .sort((a, b) => {
+        if (a.suppressed !== b.suppressed) return a.suppressed ? 1 : -1;
+        if (!a.suppressed) {
+          const rankCmp = compareRankAmountsAsc(b.rankAmount, a.rankAmount);
+          if (rankCmp !== 0) return rankCmp;
+        }
+        if (b.headcount !== a.headcount) return b.headcount - a.headcount;
+        return compareKeys(a.tieKey, b.tieKey);
+      });
+
+  const formatBudgetScope = (
+    prefix: 'D' | 'B',
+    items: ComplementarySuppressItem<{ split: HrBudgetScopeVariance }>[],
+  ): { rows: HrVyOpsBudgetScopeSummary[]; suppressedCount: number; truncated: boolean } => {
+    const ordered = sortForAlias(items);
+    const suppressedCount = ordered.filter((i) => i.suppressed).length;
+    const rows = ordered.slice(0, HR_VY_OPS_BUDGET_SCOPES_MAX).map(({ data: { split }, suppressed }, idx) => ({
+      alias: `${prefix}${idx + 1}`,
+      headcount: split.activeHeadcount,
+      committedOfferCount: split.committedOfferHeadcount,
+      approvedHeadcount: split.approvedHeadcount,
+      hasBudget: split.budgetCapVnd !== null,
+      status: suppressed ? 'no_budget' : split.status,
+      actualSource: split.actualSource,
+      suppressed,
+      budgetCap: suppressed ? null : split.budgetCapVnd,
+      actualPayroll: suppressed ? null : split.actualPayrollVnd,
+      committedOffers: suppressed ? null : split.committedOffersVnd,
+      plannedHires: suppressed ? null : split.plannedHiresVnd,
+      actualPlusCommitted: suppressed ? null : split.actualPlusCommittedVnd,
+      totalForecast: suppressed ? null : split.totalForecastVnd,
+      varianceVsActual: suppressed ? null : split.varianceVsActualVnd,
+      varianceVsCommitted: suppressed ? null : split.varianceVsCommittedVnd,
+      varianceVsForecast: suppressed ? null : split.varianceVsForecastVnd,
+      utilizationActualPct: suppressed ? null : split.utilizationActualPct,
+      utilizationCommittedPct: suppressed ? null : split.utilizationCommittedPct,
+      utilizationForecastPct: suppressed ? null : split.utilizationForecastPct,
+    }));
+    return { rows, suppressedCount, truncated: ordered.length > HR_VY_OPS_BUDGET_SCOPES_MAX };
+  };
+
+  const formattedBudgetDepts = formatBudgetScope('D', budgetDeptItems);
+  const formattedBudgetBranches = formatBudgetScope('B', budgetBranchItems);
+
+  const orderedCostDepts = sortForAlias(costDeptItems);
+  const suppressedCostDeptCount = orderedCostDepts.filter((i) => i.suppressed).length;
+  const formattedCostDepts: HrVyOpsBudgetCostDeptRow[] = orderedCostDepts
+    .slice(0, HR_VY_OPS_BUDGET_SCOPES_MAX)
+    .map(({ data: { row }, suppressed }, idx) => ({
+      alias: `C${idx + 1}`,
+      isUnassigned: row.departmentId === null,
+      employeeCount: row.employeeCount,
+      suppressed,
+      grossPay: suppressed ? null : row.grossPay,
+      employerInsurance: suppressed ? null : row.employerSocialInsurance,
+      employerUnionFee: suppressed ? null : row.employerUnionFee,
+      employerCost: suppressed ? null : row.employerCost,
+      approvedTripExpenses: suppressed ? null : row.approvedTripExpenses,
+      totalPersonnelCost: suppressed ? null : row.totalPersonnelCost,
+    }));
+
+  const suppressedAllocationCount = costFnItems.filter((i) => i.suppressed).length;
+  const formattedAccountAllocations: HrVyOpsBudgetCostFunctionRow[] = costFnItems.map(
+    ({ data: { row, employeeCount }, suppressed }) => ({
+      payFunction: row.payFunction,
+      accountCode: row.accountCode,
+      employeeCount,
+      suppressed,
+      grossPay: suppressed ? null : row.grossPay,
+      employerInsuranceAndUnion: suppressed ? null : row.employerInsuranceAndUnion,
+      totalPersonnelCost: suppressed ? null : row.totalPersonnelCost,
+    }),
+  );
+
+  const hideTripTotals = costTotalsSuppressed || tripExpensesSuppressed;
+  return {
+    kind: 'payroll_budget_and_dept_cost_pack',
+    month,
+    currency,
+    budgetAvailable,
+    budgetTotalsSuppressed,
+    committedOffersSuppressed,
+    budgetOrg,
+    cashCliffsSuppressed,
+    cashCliffCount60d,
+    cashCliffReasons,
+    overBudgetScopeCount,
+    nearCapScopeCount,
+    budgetDepartments: formattedBudgetDepts.rows,
+    budgetBranches: formattedBudgetBranches.rows,
+    suppressedBudgetDepartmentCount: formattedBudgetDepts.suppressedCount,
+    suppressedBudgetBranchCount: formattedBudgetBranches.suppressedCount,
+    deptCost: {
+      payrollRunCount: costSummary.payrollRunCount,
+      hasLockedRun: costSummary.payrollRunCount > 0,
+      totalsSuppressed: costTotalsSuppressed,
+      tripExpensesSuppressed,
+      totalEmployeeCount: costSummary.totals.employeeCount,
+      grossPay: costTotalsSuppressed ? null : costSummary.totals.grossPay,
+      employerInsurance: costTotalsSuppressed ? null : costSummary.totals.employerSocialInsurance,
+      employerUnionFee: costTotalsSuppressed ? null : costSummary.totals.employerUnionFee,
+      employerCost: costTotalsSuppressed ? null : costSummary.totals.employerCost,
+      approvedTripExpenses: hideTripTotals ? null : costSummary.totals.approvedTripExpenses,
+      totalPersonnelCost: hideTripTotals ? null : costSummary.totals.totalPersonnelCost,
+      departments: formattedCostDepts,
+      suppressedDepartmentCount: suppressedCostDeptCount,
+      accountAllocations: formattedAccountAllocations,
+      suppressedAllocationCount,
+    },
+    truncated:
+      queryHitLimit ||
+      formattedBudgetDepts.truncated ||
+      formattedBudgetBranches.truncated ||
+      orderedCostDepts.length > HR_VY_OPS_BUDGET_SCOPES_MAX,
+  };
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -2519,15 +3697,28 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
     }
     case 'timesheet_signoff_and_exceptions_pack': {
       const count = pack.exceptions.totalBlockers;
-      if (count === 0 && pack.exceptions.otCapRiskCount === 0) return [];
-      const hasHigh = pack.signoff.disputed > 0 || pack.exceptions.otCapRiskCount > 0;
+      if (
+        count === 0 &&
+        pack.exceptions.otCapRiskCount === 0 &&
+        pack.exceptions.retainedLockBlockerCount === 0
+      ) {
+        return [];
+      }
+      const hasHigh =
+        pack.signoff.disputed > 0 ||
+        pack.exceptions.otCapRiskCount > 0 ||
+        pack.exceptions.retainedLockBlockerCount > 0;
       return [
         {
           key: 'timesheet.signoff_exceptions_review',
           titleVi: `Rà soát xác nhận công và ngoại lệ tháng ${pack.month} (${count} mục ẩn danh)`,
           titleEn: `Review timesheet signoff and exceptions for ${pack.month} (${count} anonymized items)`,
           priority: hasHigh ? 'high' : 'medium',
-          count: Math.max(count, pack.exceptions.otCapRiskCount),
+          count: Math.max(
+            count,
+            pack.exceptions.otCapRiskCount,
+            pack.exceptions.retainedLockBlockerCount,
+          ),
         },
       ];
     }
@@ -2567,6 +3758,35 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
           titleEn: `Review annual PIT reconciliation for ${pack.taxYear} (${displayCount} anonymized items)`,
           priority: hasHigh ? 'high' : 'medium',
           count: displayCount,
+        },
+      ];
+    }
+    case 'payroll_budget_and_dept_cost_pack': {
+      const issueCount =
+        pack.overBudgetScopeCount + pack.nearCapScopeCount + pack.cashCliffCount60d;
+      if (!pack.budgetAvailable && !pack.deptCost.hasLockedRun) return [];
+      if (issueCount === 0 && pack.budgetAvailable && !pack.cashCliffsSuppressed) return [];
+      // When cliffs are PDPL-suppressed and no unsuppressed scope alerts exist, emit a neutral
+      // review task gated strictly on the suppression flag (never on whether a cliff exists).
+      if (issueCount === 0 && pack.cashCliffsSuppressed) {
+        return [
+          {
+            key: 'budget_cost.review',
+            titleVi: `Rà soát ngân sách lương & phân bổ chi phí tháng ${pack.month} (mốc đột biến ẩn PDPL)`,
+            titleEn: `Review payroll budget and cost allocation for ${pack.month} (cash cliffs suppressed for PDPL)`,
+            priority: 'medium',
+            count: 1,
+          },
+        ];
+      }
+      const count = issueCount > 0 ? issueCount : 1;
+      return [
+        {
+          key: 'budget_cost.review',
+          titleVi: `Rà soát ngân sách lương & phân bổ chi phí tháng ${pack.month} (${count} mục ẩn danh)`,
+          titleEn: `Review payroll budget and cost allocation for ${pack.month} (${count} anonymized items)`,
+          priority: pack.overBudgetScopeCount > 0 ? 'high' : 'medium',
+          count,
         },
       ];
     }
@@ -2678,11 +3898,19 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
         pack.exceptions.snapshotMissingCheckoutCount > 0
           ? ` (snapshot: ${pack.exceptions.snapshotMissingCheckoutCount})`
           : '';
+      const retainedVi =
+        pack.exceptions.retainedLockBlockerCount > 0
+          ? `, ${pack.exceptions.retainedLockBlockerCount} mục chặn chốt từ hồ sơ đã xóa (ẩn danh)`
+          : '';
+      const retainedEn =
+        pack.exceptions.retainedLockBlockerCount > 0
+          ? `, ${pack.exceptions.retainedLockBlockerCount} retained lock blocker(s) from erased record(s)`
+          : '';
       const truncVi = pack.truncated ? ', dữ liệu rút gọn' : '';
       const truncEn = pack.truncated ? ', partial data' : '';
       return {
-        summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out${snapVi}, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL)${truncVi}.`,
-        summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout${snapEn}, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL)${truncEn}.`,
+        summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out${snapVi}, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL)${retainedVi}${truncVi}.`,
+        summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout${snapEn}, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL)${retainedEn}${truncEn}.`,
       };
     }
     case 'pit_annual_reconcile_pack': {
@@ -2705,6 +3933,38 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       return {
         summaryVi: `Quyết toán TNCN ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): đã đối chiếu TK 3335, ${pack.discrepancies.mismatchMonths} tháng lệch/${pack.discrepancies.unpostedMonths} chưa hạch toán/${pack.discrepancies.partialPaymentMonths} nộp một phần, thiếu 03/TNCN: ${pack.checklist.missing03Tncn}, chờ 08/UQ: ${pack.checklist.pendingAuth}${supVi}.`,
         summaryEn: `Annual PIT reconcile ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): GL 3335 reconciled, ${pack.discrepancies.mismatchMonths} mismatch/${pack.discrepancies.unpostedMonths} unposted/${pack.discrepancies.partialPaymentMonths} partial months, missing 03/TNCN: ${pack.checklist.missing03Tncn}, pending 08/UQ: ${pack.checklist.pendingAuth}${supEn}.`,
+      };
+    }
+    case 'payroll_budget_and_dept_cost_pack': {
+      const suppressedTotal =
+        pack.suppressedBudgetDepartmentCount +
+        pack.suppressedBudgetBranchCount +
+        pack.deptCost.suppressedDepartmentCount;
+      const supVi =
+        pack.budgetTotalsSuppressed || pack.deptCost.totalsSuppressed || suppressedTotal > 0
+          ? `, ẩn ${suppressedTotal} phạm vi (PDPL)`
+          : '';
+      const supEn =
+        pack.budgetTotalsSuppressed || pack.deptCost.totalsSuppressed || suppressedTotal > 0
+          ? `, ${suppressedTotal} scope(s) suppressed (PDPL)`
+          : '';
+      if (!pack.budgetAvailable) {
+        return {
+          summaryVi: `Ngân sách & chi phí phòng ban ${pack.month}: chưa có bộ quy tắc dự báo cho tháng này, ${pack.deptCost.payrollRunCount} kỳ lương đã chốt${supVi}.`,
+          summaryEn: `Budget & dept cost ${pack.month}: forecast rules unavailable for this month, ${pack.deptCost.payrollRunCount} locked run(s)${supEn}.`,
+        };
+      }
+      const statusTag =
+        pack.budgetTotalsSuppressed || pack.committedOffersSuppressed ? '' : ` (${pack.budgetOrg.status})`;
+      const cliffVi = pack.cashCliffsSuppressed
+        ? 'mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)'
+        : `${pack.cashCliffCount60d} mốc đột biến dòng tiền 60 ngày`;
+      const cliffEn = pack.cashCliffsSuppressed
+        ? '60d cash cliffs: suppressed (PDPL)'
+        : `${pack.cashCliffCount60d} 60d cash cliff(s)`;
+      return {
+        summaryVi: `Ngân sách & chi phí phòng ban ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} phạm vi vượt hạn mức, ${pack.nearCapScopeCount} gần trần, ${cliffVi}, ${pack.deptCost.payrollRunCount} kỳ lương đã chốt${supVi}.`,
+        summaryEn: `Budget & dept cost ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} over-budget scope(s), ${pack.nearCapScopeCount} near cap, ${cliffEn}, ${pack.deptCost.payrollRunCount} locked run(s)${supEn}.`,
       };
     }
   }
@@ -2850,6 +4110,47 @@ export const hrVyOpsDispatch = defineCommand({
         });
         effectiveLegalEntityId = core.legalEntityId;
         pack = await buildPitAnnualReconcilePack(ctx, core.legalEntityId, taxYear, core);
+        break;
+      }
+      case 'payroll_budget_and_dept_cost_pack': {
+        const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
+        effectiveLegalEntityId = entity.id;
+        let budgetComputed: ComputedBudgetForecastInternal | null = null;
+        try {
+          budgetComputed = await computeBudgetForecastSnapshot(ctx, {
+            legalEntityId: entity.id,
+            startMonth: month,
+            horizonMonths: 3,
+            includeTetAccrual: true,
+            includeUnionFee: true,
+            includePendingOffers: true,
+            includePlannedHeadcount: true,
+            skipFinanceBridge: true,
+          });
+        } catch (err: unknown) {
+          if (err instanceof DomainError && err.code === 'HR_BUDGET_RULE_UNAVAILABLE') {
+            budgetComputed = null;
+          } else {
+            throw err;
+          }
+        }
+        const { summary: costSummary } = await computeDepartmentCostSummary(
+          ctx,
+          {
+            legalEntityId: entity.id,
+            fromMonth: month,
+            toMonth: month,
+            includeDraftRuns: false,
+          },
+          { lang: input.language },
+        );
+        pack = await buildPayrollBudgetDeptCostPack(
+          ctx,
+          entity.id,
+          month,
+          budgetComputed,
+          costSummary,
+        );
         break;
       }
     }

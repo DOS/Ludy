@@ -91,6 +91,8 @@ vi.mock('../src/lib/api.ts', async () => {
                       'stuck_signers_and_installments_pack',
                       'obligations_and_milestones_pack',
                       'bulk_velocity_and_deposit_health_pack',
+                      'dossier_readiness_and_playbook_pack',
+                      'approvals_redlines_and_kyc_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -253,6 +255,8 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
 
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-obligations_and_milestones_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-bulk_velocity_and_deposit_health_pack"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sign-ops-pack-dossier_readiness_and_playbook_pack"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sign-ops-pack-approvals_redlines_and_kyc_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-result"]')).not.toBeNull();
     expect(announcement.textContent).toContain(truncatedInstallmentsResult.summaryVi);
     expect(announcement.textContent).toContain('lược bỏ');
@@ -267,5 +271,197 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     expect(container.querySelector('[data-testid="vy-sign-ops-truncated-note"]')).toBeNull();
     expect(announcement.textContent).toContain(truncatedInstallmentsResult.summaryVi);
     expect(announcement.textContent).not.toContain('lược bỏ');
+  });
+
+  it('renders anonymized dossier attention aliases and sends windowDays=90 for Pack #6 (#14247)', async () => {
+    const dossierResult: SignVyOpsDispatchResult = {
+      kind: 'dossier_readiness_and_playbook_pack',
+      asOf: '2026-12-30',
+      pack: {
+        kind: 'dossier_readiness_and_playbook_pack',
+        windowDays: 90,
+        dossier: {
+          scannedCount: 2,
+          readyCount: 0,
+          incompleteCount: 1,
+          attentionCount: 1,
+          taxMatrixApplicableCount: 2,
+          taxMatrixCompleteCount: 0,
+          missingPieceCounts: { contract: 0, acceptance: 1, invoice: 2, bankProof: 2 },
+          issueCounts: {
+            notCompleted: 0,
+            notSealed: 0,
+            missingContractValue: 0,
+            formulaValueMismatch: 1,
+            kycMissing: 0,
+            kycPending: 0,
+            kycMismatch: 0,
+            kycNeedsReview: 0,
+            missingFollowupTermination: 0,
+            depositMissingProof: 0,
+            coreEvidenceRestricted: 0,
+          },
+          attentionAliases: [
+            {
+              alias: 'S1',
+              readinessStatus: 'attention',
+              missingPieces: ['invoice', 'bank_proof'],
+              highestPlaybookSeverity: 'critical',
+            },
+          ],
+          truncated: false,
+        },
+        playbook: {
+          checkedFreshEnvelopesCount: 1,
+          envelopesWithRiskFindingsCount: 1,
+          riskFindingCounts: { critical: 1, warn: 0, info: 0 },
+          failFindingCount: 1,
+          warnFindingCount: 0,
+          unknownFindingCount: 0,
+          truncated: false,
+        },
+        truncated: false,
+      },
+      draftTasks: [],
+      stagedTaskIds: [],
+      summaryVi: 'Hồ sơ kiểm toán & Playbook (90 ngày): 0/2 đủ 4 chứng từ.',
+      summaryEn: 'Audit dossier & Playbook (90d): 0/2 complete 4-piece dossiers.',
+      rationale: null,
+      ai: 'off',
+      fallback: false,
+      tainted: false,
+      requiresHumanApproval: true,
+      autoSent: 0,
+      autoSigned: 0,
+      tokensMinted: 0,
+    };
+
+    mockState.dispatchHandler.mockResolvedValueOnce(dossierResult);
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VySignOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-sign-ops-pack-dossier_readiness_and_playbook_pack"]')!;
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-sign-ops-run-selected"]')!);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls[0]).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+    });
+    expect(container.textContent).toContain('S1:');
+    expect(container.textContent).toContain('Hóa đơn');
+    expect(container.textContent).toContain('Nghiêm trọng');
+    expect(container.textContent).not.toContain('Hỏi ');
+  });
+
+  it('renders anonymized pre-send approval/redline/KYC alias badges with windowDays=30 for Pack #7 (#14275)', async () => {
+    const preSendResult: SignVyOpsDispatchResult = {
+      kind: 'approvals_redlines_and_kyc_pack',
+      asOf: '2026-12-30',
+      pack: {
+        kind: 'approvals_redlines_and_kyc_pack',
+        windowDays: 30,
+        approvals: {
+          pendingEnvelopesCount: 1,
+          changesRequestedEnvelopesCount: 1,
+          pendingStepsCount: 1,
+          waitingStepsCount: 1,
+          stalledOver48hEnvelopesCount: 1,
+          stalledOver72hEnvelopesCount: 0,
+          maxPendingHours: 55,
+          truncated: false,
+        },
+        redlines: {
+          envelopesWithOpenRedlinesCount: 1,
+          openRequestsCount: 2,
+          addressedRequestsCount: 1,
+          dismissedRequestsCount: 0,
+          oldestOpenHours: 36,
+          truncated: false,
+        },
+        kyc: {
+          envelopesWithOpenKycCount: 1,
+          pendingChecksCount: 0,
+          matchedChecksCount: 2,
+          mismatchChecksCount: 1,
+          needsReviewChecksCount: 0,
+          truncated: false,
+        },
+        attentionAliases: [
+          {
+            alias: 'S1',
+            blockers: ['kyc_mismatch', 'approval_pending_stalled'],
+            ageBucket: 'h48_72',
+          },
+        ],
+        truncated: false,
+      },
+      draftTasks: [],
+      stagedTaskIds: [],
+      summaryVi: 'Duyệt nội bộ, sửa điều khoản & KYC (30 ngày): 1 hồ sơ chờ duyệt.',
+      summaryEn: 'Approvals, redlines & KYC (30d): 1 pending approval.',
+      rationale: null,
+      ai: 'off',
+      fallback: false,
+      tainted: false,
+      requiresHumanApproval: true,
+      autoSent: 0,
+      autoSigned: 0,
+      tokensMinted: 0,
+    };
+
+    mockState.dispatchHandler.mockResolvedValueOnce(preSendResult);
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VySignOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-sign-ops-pack-approvals_redlines_and_kyc_pack"]')!;
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-sign-ops-run-selected"]')!);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls[0]).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+    });
+    expect(container.textContent).toContain('S1:');
+    expect(container.textContent).toContain('KYC lệch');
+    expect(container.textContent).toContain('Duyệt nội bộ kẹt >48h');
+    expect(container.textContent).toContain('48-72 giờ');
+    expect(container.textContent).not.toContain('Hỏi ');
   });
 });

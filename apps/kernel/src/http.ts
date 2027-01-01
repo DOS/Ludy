@@ -1036,6 +1036,9 @@ export interface HttpDeps {
   oauth?: OauthServer;
   // /readyz fails while a live worker runs a build older than this one (#1952, plan §3.5); off for the "all" process.
   workerBuildCheck?: boolean;
+  // When true (standalone api role behind Caddy, #14147), /healthz returns 503 until readiness passes once, then
+  // latches 200 in memory so steady-state health checks stay lightweight with zero DB queries.
+  healthzGateReady?: boolean;
   runtime: Runtime;
   store: BlobStore;
   broker?: CredentialBroker;
@@ -2335,20 +2338,24 @@ export function createHttpApp(deps: HttpDeps) {
   // their preflights are answered here, before the rate limit and the session check (a preflight carries no token).
   app.use('*', corsMiddleware(config.CORS_ALLOWED_ORIGINS));
 
-  app.get('/healthz', (c) => c.json({ ok: true }));
-  app.get('/readyz', async (c) => {
+  const HEALTHZ_PROBE_TIMEOUT_MS = 2_000;
+  type ReadinessResult =
+    | { ready: true }
+    | { ready: false; reason: 'database' | 'schema' | 'jobs_schema' | 'auth_grants' | 'worker_build' };
+
+  const checkReadiness = async (): Promise<ReadinessResult> => {
     const client = await deps.pool.connect().catch(() => null);
-    if (!client) return c.json({ ready: false, reason: 'database' }, 503);
+    if (!client) return { ready: false, reason: 'database' };
     try {
       const missing = await schemaMissing(client, config.MIGRATIONS_DIR);
-      if (missing.length > 0) return c.json({ ready: false, reason: 'schema' }, 503);
+      if (missing.length > 0) return { ready: false, reason: 'schema' };
       // The vendored ludy_jobs schema must be the version this pg-boss release expects (External-tenant gate T6).
       const jobs = await client.query<{ version: number | null }>('SELECT ludy_kernel.jobs_schema_version() AS version');
-      if (jobs.rows[0]?.version !== pgBossSchemaVersion()) return c.json({ ready: false, reason: 'jobs_schema' }, 503);
+      if (jobs.rows[0]?.version !== pgBossSchemaVersion()) return { ready: false, reason: 'jobs_schema' };
       // The session check fails closed until it can read Supabase Auth's tables (ADR-0028).
       if (config.AUTH_SESSION_CHECK === 'db') {
         const { rows } = await client.query<{ ok: boolean }>('SELECT ludy_kernel.auth_grants_ready() AS ok');
-        if (!rows[0]?.ok) return c.json({ ready: false, reason: 'auth_grants' }, 503);
+        if (!rows[0]?.ok) return { ready: false, reason: 'auth_grants' };
       }
       // Worker build >= API build (#1952, plan §3.5): the deploy rolls the workers out first and back last, and this API
       // takes no traffic while a live worker (a beat in the last 90 seconds) runs an older build, or one of unknown
@@ -2357,14 +2364,52 @@ export function createHttpApp(deps: HttpDeps) {
       // and readiness must not flap on a worker's restart.
       if (deps.workerBuildCheck && config.LUDY_BUILD_TIME) {
         const { rows } = await client.query<{ older: number }>('SELECT older FROM ludy_kernel.worker_build_lag($1::timestamptz)', [config.LUDY_BUILD_TIME]);
-        if ((rows[0]?.older ?? 0) > 0) return c.json({ ready: false, reason: 'worker_build' }, 503);
+        if ((rows[0]?.older ?? 0) > 0) return { ready: false, reason: 'worker_build' };
       }
-      return c.json({ ready: true });
+      return { ready: true };
     } catch {
-      return c.json({ ready: false, reason: 'database' }, 503);
+      return { ready: false, reason: 'database' };
     } finally {
       client.release();
     }
+  };
+
+  let initialReady = !deps.healthzGateReady;
+  let initialReadyProbe: Promise<ReadinessResult> | null = null;
+  // Keep at most one cold-start readiness check in flight so repeated 2s Caddy probes never exhaust the DB pool.
+  // Each HTTP request races its own 2s deadline against that single probe and returns 503 if it has not settled yet.
+  const probeInitialReadiness = (): Promise<ReadinessResult> => {
+    if (!initialReadyProbe) {
+      const currentProbe = checkReadiness()
+        .then((result) => {
+          if (result.ready) initialReady = true;
+          return result;
+        })
+        .finally(() => {
+          if (initialReadyProbe === currentProbe) initialReadyProbe = null;
+        });
+      initialReadyProbe = currentProbe;
+    }
+    const probe = initialReadyProbe;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<ReadinessResult>((resolve) => {
+      timer = setTimeout(() => resolve({ ready: false, reason: 'database' }), HEALTHZ_PROBE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    return Promise.race([probe, deadline]).finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+  };
+
+  app.get('/healthz', async (c) => {
+    if (initialReady) return c.json({ ok: true });
+    const result = await probeInitialReadiness();
+    return result.ready ? c.json({ ok: true }) : c.json({ ok: false }, 503);
+  });
+  app.get('/readyz', async (c) => {
+    const result = await checkReadiness();
+    if (result.ready) initialReady = true;
+    return result.ready ? c.json({ ready: true }) : c.json({ ready: false, reason: result.reason }, 503);
   });
 
   // The build and the committed migrations missing from the ledger (#892, plan §4.11), for the deploy's smoke test.

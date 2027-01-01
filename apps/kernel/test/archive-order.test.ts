@@ -62,4 +62,19 @@ describe('portalZipScope', () => {
     expect(portalZipScope('hd-not-a-portal-zip.zip', 'receipt-1.png')).toBeNull();
     expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/nested.zip/receipt.jpg')).toBeNull();
   });
+
+  it('normalizes ., .. and repeated separators before matching parent portal ZIP segments (#14222)', () => {
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/../other.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/..\\other.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/img/../../other.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/../nested.zip/receipt.jpg')).toBeNull();
+    expect(portalZipScope('outer.zip', '../hd-0101234564-C26TAB-9101.zip/logo.png')).toBeNull();
+    expect(portalZipScope('hd-0101234564-C26TAB-9101.zip', 'hd-0101234564-C26TAB-9101.zip/../../evil.png')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/')).toBeNull();
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/sub/../logo.png')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'a/./hd-0101234564-C26TAB-9101.zip/./img/../logo.png')).toBe('a/hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/nested.zip/../logo.png')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('outer.zip', 'hd-0101234564-C26TAB-9101.zip/../hd-0101234564-C26TAB-9101.zip/invoice.xml')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('hd-0101234564-C26TAB-9101.zip', 'dir/../invoice.xml')).toBe('');
+  });
 });
