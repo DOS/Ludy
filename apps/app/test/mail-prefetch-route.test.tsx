@@ -523,12 +523,15 @@ describe('MailPage prefetch wiring and MailThreadList handlers (#14292)', () => 
     expect(countCalls(T_3)).toBe(1);
 
     // Defer threadList polls so isFetching: true and isFetching: false commit in separate acts.
+    // Because @tanstack/react-query is imported before fake DOM installation in this Node test
+    // file, module-level isServer is true and refetchInterval timers do not auto-start; drive
+    // each 10s poll explicitly with refetchQueries while advancing fake timers past TTL.
     apiMockState.deferThreadList = true;
-    // Advance across multiple 10s background threadList polls beyond MAIL_PREFETCH_TTL_MS.
     const pollTicks = Math.ceil(MAIL_PREFETCH_TTL_MS / 10_000) + 1;
     for (let i = 0; i < pollTicks; i += 1) {
       await act(async () => {
         vi.advanceTimersByTime(10_000);
+        void mockQueryClient.refetchQueries({ queryKey: ['mail', 'threadList'] });
         await flush();
       });
       await act(async () => {
@@ -552,10 +555,13 @@ describe('MailPage prefetch wiring and MailThreadList handlers (#14292)', () => 
     ];
     await act(async () => {
       vi.advanceTimersByTime(10_000);
+      void mockQueryClient.refetchQueries({ queryKey: ['mail', 'threadList'] });
       await flush();
     });
     await act(async () => {
-      for (const resolve of apiMockState.pendingThreadListResolvers.splice(0)) resolve();
+      const resolvers = apiMockState.pendingThreadListResolvers.splice(0);
+      expect(resolvers.length).toBeGreaterThan(0);
+      for (const resolve of resolvers) resolve();
       await flush();
     });
     expect(idleCallbacks.length).toBeGreaterThan(0);

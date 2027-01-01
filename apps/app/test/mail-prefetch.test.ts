@@ -559,10 +559,11 @@ describe('prefetchMailThread (#14292)', () => {
       getQueryOptions: makeOpts,
     };
 
-    const observer = new QueryObserver(qc, makeOpts(T_1));
+    // Prefetch T_1 first so it enters state.lru, then attach an observer without triggering a refetch.
+    await prefetchMailThread(deps, makeTarget({ threadId: T_1 }));
+    const observer = new QueryObserver(qc, { ...makeOpts(T_1), staleTime: Infinity });
     const unsub = observer.subscribe(() => undefined);
     try {
-      await prefetchMailThread(deps, makeTarget({ threadId: T_1 }));
       await prefetchMailThread(deps, makeTarget({ threadId: T_2 }));
       await prefetchMailThread(deps, makeTarget({ threadId: T_3 }));
 
@@ -597,11 +598,12 @@ describe('prefetchMailThread (#14292)', () => {
 
     // T_1 is prefetched by user-1 (expires at 10_000 + TTL).
     await prefetchMailThread({ ...baseDeps, userId: 'user-1' }, makeTarget({ threadId: T_1 }));
-    // T_2 is prefetched by user-1 and remains observed.
-    const observer = new QueryObserver(qc, makeOpts(T_2));
+    // T_2 is prefetched first so it enters state.lru, then observed with staleTime: Infinity so
+    // expiry hits the !hasObservers guard rather than the dataUpdatedAt refresh guard.
+    await prefetchMailThread({ ...baseDeps, userId: 'user-1' }, makeTarget({ threadId: T_2 }));
+    const observer = new QueryObserver(qc, { ...makeOpts(T_2), staleTime: Infinity });
     const unsub = observer.subscribe(() => undefined);
     try {
-      await prefetchMailThread({ ...baseDeps, userId: 'user-1' }, makeTarget({ threadId: T_2 }));
       // T_3 is prefetched by user-1 and has no observer (should be evicted once expired).
       await prefetchMailThread({ ...baseDeps, userId: 'user-1' }, makeTarget({ threadId: T_3 }));
 
