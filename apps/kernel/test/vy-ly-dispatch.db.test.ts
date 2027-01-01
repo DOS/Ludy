@@ -1578,7 +1578,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
         },
         { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
       ),
-    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
 
     // Current/ongoing month is rejected (ended-month only for unusual entries, Asia/Ho_Chi_Minh matches databaseToday).
     const currentMonth = await admin(
