@@ -1208,6 +1208,13 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       ),
     ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
 
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
+
     await expect(
       rt.execute(
         HR_VY_OPS_DISPATCH_COMMAND,
@@ -1215,7 +1222,13 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         {
           actor: {
             ...asUser(owner),
-            mcp: { grantId: randomUUID(), clientId: 'c-1', clientName: 'MCP', scopes: ['ludy.read'], kind: 'company' as const },
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
           },
           orgId,
           idempotencyKey: `hr-vy-ts-mcp-${randomUUID().slice(0, 8)}`,
