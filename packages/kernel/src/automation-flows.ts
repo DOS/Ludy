@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
-import { Decimal, computeLineTotals, money, reducedRateApplies } from '@ludy/l10n-vn';
+import { Decimal, computeLineTotals, money, reducedRateApplies, type DecimalValue } from '@ludy/l10n-vn';
 import {
   ADS_CAMPAIGN_LAUNCH_KIND,
   COWORKER_BY_MODULE,
@@ -17,6 +17,7 @@ import {
   FLOW_PROPOSAL_ACTIONS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   HR_APPROVAL_REQUEST_KINDS,
+  JOURNAL_VOUCHER_KIND,
   MARKETPLACE_PAYOUT_COMMAND,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
@@ -31,6 +32,7 @@ import {
   VOUCHER_KIND,
   addCalendarDays,
   daysInCalendarMonth,
+  fxRevalKey,
   hasNamePlaceholder,
   pgJsonbByteLength,
   validateFlowTriggerConfig,
@@ -74,6 +76,7 @@ import {
   type FlowTriggerEvent,
   type FlowTriggerType,
   type FlowView,
+  type FxRevaluation,
   type HrFlowLifecycleCandidate,
   type HrFlowOverdueJourneyCandidate,
   type HrFlowOvertimeCapWarning,
@@ -10736,6 +10739,267 @@ async function loadDryRunSamples(
               isFirstWindowForPeriod: isFirstWindow,
             },
           });
+        }
+      }
+      return out;
+    }
+
+    case 'finance.fx.revaluation_due': {
+      // Read-only, caller-scoped preview (RLS + ctx_le_scope() + bounded LIMIT) reusing finance.fx.revaluation
+      // (access: ALL) so Flow Builder previews real currency aggregates without calling the system-only *_eval query.
+      if (ctx.actor.type !== 'user') {
+        return [];
+      }
+      if (!ctx.installed('finance')) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) {
+        return [];
+      }
+      const todayIso = vietnamDateIso(new Date());
+      const activeWindows = evaluateMonthEndWindow(todayIso, triggerConfig);
+      const currentBounds = monthEndPeriodBounds(todayIso.slice(0, 7), todayIso);
+      const targetWindows =
+        activeWindows.length > 0
+          ? activeWindows
+          : explicitTriggerConfig
+            ? []
+            : currentBounds
+              ? [currentBounds]
+              : [];
+      if (targetWindows.length === 0) {
+        return [];
+      }
+      const tenantRow = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['base_currency'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      const bookCurrency = (tenantRow?.base_currency ?? 'VND').trim().toUpperCase();
+      const maxAsOf = targetWindows.reduce((acc, w) => {
+        const d = w.monthEndDate < todayIso ? w.monthEndDate : todayIso;
+        return d > acc ? d : acc;
+      }, '0000-01-01');
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`le.id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const entityScanLimit = Math.min(Math.max(limit * 5, 25), 50);
+      const { rows: entities } = await sql<{ id: string }>`
+        SELECT le.id
+        FROM ludy_kernel.legal_entity le
+        WHERE le.org_id = ${ctx.orgId}::uuid
+          AND ${entityClause}
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_finance.purchase_document d
+            WHERE d.org_id = le.org_id
+              AND d.legal_entity_id = le.id
+              AND d.invoice_date <= ${maxAsOf}::date
+              AND d.exchange_rate IS NOT NULL
+              AND d.foreign_total IS NOT NULL
+              AND d.foreign_total > 0
+              AND d.total > 0
+              AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
+              AND pg_catalog.upper(pg_catalog.btrim(d.currency)) ~ '^[A-Z]{3}$'
+          )
+        ORDER BY le.is_default DESC, le.id ASC
+        LIMIT ${entityScanLimit}`.execute(ctx.trx);
+      if (entities.length === 0) {
+        return [];
+      }
+
+      const entityIds = entities.map((e) => e.id);
+      const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
+      for (const w of targetWindows) {
+        if (out.length >= limit) return out;
+        const reportingDate = w.monthEndDate;
+        const asOfDate = reportingDate < todayIso ? reportingDate : todayIso;
+        const revalKey = fxRevalKey(reportingDate);
+        const [standingRes, pendingRes] = await Promise.all([
+          sql<{ legal_entity_id: string }>`
+            SELECT DISTINCT e.legal_entity_id
+            FROM ludy_finance.journal_entry e
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.legal_entity_id = ANY(${sql.val(entityIds)}::uuid[])
+              AND e.source_type = 'finance.journal_voucher'
+              AND e.reverses_entry_id IS NULL
+              AND pg_catalog.strpos(e.description, ${revalKey}) > 0
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ludy_finance.journal_entry r
+                WHERE r.org_id = e.org_id
+                  AND r.reverses_entry_id = e.id
+                  AND r.entry_date <= ${reportingDate}::date
+              )`.execute(ctx.trx),
+          sql<{ legal_entity_id: string }>`
+            SELECT DISTINCT payload->>'legalEntityId' AS legal_entity_id
+            FROM ludy_kernel.proposal
+            WHERE org_id = ${ctx.orgId}::uuid
+              AND kind = ${JOURNAL_VOUCHER_KIND}
+              AND status IN ('pending', 'approved')
+              AND payload->>'legalEntityId' = ANY(${sql.val(entityIds)}::text[])
+              AND pg_catalog.strpos(payload->>'description', ${revalKey}) > 0`.execute(ctx.trx),
+        ]);
+        const potentialStanding = new Set(standingRes.rows.map((r) => r.legal_entity_id));
+        const pendingProposals = new Set(pendingRes.rows.map((r) => r.legal_entity_id));
+
+        for (const ent of entities) {
+          if (out.length >= limit) return out;
+          const res = await ctx.query<FxRevaluation>('finance.fx.revaluation', {
+            asOf: asOfDate,
+            legalEntityId: ent.id,
+            rates: [],
+            items: [],
+            excludedDocumentIds: [],
+          });
+          if (res.status !== 'ok') continue;
+          const worksheet = res.value;
+          if (potentialStanding.has(ent.id)) {
+            const acctFilter =
+              worksheet.destination === 'intl_direct'
+                ? sql`(
+                    (l.account_code COLLATE pg_catalog.ucs_basic >= '3300' AND l.account_code COLLATE pg_catalog.ucs_basic < '3301' AND l.account_code LIKE '3300%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '7050' AND l.account_code COLLATE pg_catalog.ucs_basic < '7051' AND l.account_code LIKE '7050%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '7150' AND l.account_code COLLATE pg_catalog.ucs_basic < '7151' AND l.account_code LIKE '7150%')
+                  )`
+                : sql`(
+                    (l.account_code COLLATE pg_catalog.ucs_basic >= '413' AND l.account_code COLLATE pg_catalog.ucs_basic < '414' AND l.account_code LIKE '413%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '515' AND l.account_code COLLATE pg_catalog.ucs_basic < '516' AND l.account_code LIKE '515%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '635' AND l.account_code COLLATE pg_catalog.ucs_basic < '636' AND l.account_code LIKE '635%')
+                  )`;
+            const { rows: standingCheck } = await sql<{ exists: boolean }>`
+              SELECT EXISTS (
+                SELECT 1
+                FROM ludy_finance.journal_entry e
+                WHERE e.org_id = ${ctx.orgId}::uuid
+                  AND e.legal_entity_id = ${ent.id}::uuid
+                  AND e.source_type = 'finance.journal_voucher'
+                  AND e.reverses_entry_id IS NULL
+                  AND pg_catalog.strpos(e.description, ${revalKey}) > 0
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM ludy_finance.journal_entry r
+                    WHERE r.org_id = e.org_id
+                      AND r.reverses_entry_id = e.id
+                      AND r.entry_date <= ${reportingDate}::date
+                  )
+                  AND EXISTS (
+                    SELECT 1
+                    FROM ludy_finance.journal_line l
+                    WHERE l.org_id = e.org_id
+                      AND l.legal_entity_id = e.legal_entity_id
+                      AND l.entry_id = e.id
+                      AND ${acctFilter}
+                  )
+              ) AS exists`.execute(ctx.trx);
+            if (standingCheck[0]?.exists === true) continue;
+          }
+
+          const currencyAgg = new Map<
+            string,
+            {
+              arCount: number;
+              apCount: number;
+              arForeignTotal: DecimalValue;
+              apForeignTotal: DecimalValue;
+              arBookTotal: DecimalValue;
+              apBookTotal: DecimalValue;
+            }
+          >();
+          // Strictly discard documentId, partyId, and label so zero PII enters dry-run previews.
+          for (const row of worksheet.rows) {
+            if (row.excluded || row.source !== 'invoice') continue;
+            const cur = row.currency.trim().toUpperCase();
+            if (!/^[A-Z]{3}$/.test(cur) || cur === bookCurrency) continue;
+            let agg = currencyAgg.get(cur);
+            if (!agg) {
+              agg = {
+                arCount: 0,
+                apCount: 0,
+                arForeignTotal: money(0),
+                apForeignTotal: money(0),
+                arBookTotal: money(0),
+                apBookTotal: money(0),
+              };
+              currencyAgg.set(cur, agg);
+            }
+            if (row.side === 'asset') {
+              agg.arCount += 1;
+              agg.arForeignTotal = agg.arForeignTotal.plus(money(row.foreignBalance));
+              agg.arBookTotal = agg.arBookTotal.plus(money(row.bookVnd));
+            } else {
+              agg.apCount += 1;
+              agg.apForeignTotal = agg.apForeignTotal.plus(money(row.foreignBalance));
+              agg.apBookTotal = agg.apBookTotal.plus(money(row.bookVnd));
+            }
+          }
+          if (currencyAgg.size === 0) continue;
+
+          const hasPendingProposal = pendingProposals.has(ent.id);
+          const destinationLabel = formatFxRevaluationDestinationLabel(worksheet.destination, 'vi');
+          const fmt = (v: DecimalValue): string => (v.isZero() ? '0' : v.toFixed());
+          for (const currency of [...currencyAgg.keys()].sort()) {
+            if (out.length >= limit) return out;
+            const agg = currencyAgg.get(currency)!;
+            const itemCount = agg.arCount + agg.apCount;
+            if (itemCount === 0) continue;
+            const arForeignTotal = fmt(agg.arForeignTotal);
+            const apForeignTotal = fmt(agg.apForeignTotal);
+            const arBookTotal = fmt(agg.arBookTotal);
+            const apBookTotal = fmt(agg.apBookTotal);
+            const exposureBookTotal = fmt(agg.arBookTotal.plus(agg.apBookTotal));
+            out.push({
+              recordId: ent.id,
+              values: {
+                'fxReval.legalEntityId': ent.id,
+                'fxReval.asOfDate': asOfDate,
+                'fxReval.reportingDate': reportingDate,
+                'fxReval.period': w.period,
+                'fxReval.regime': worksheet.regime,
+                'fxReval.destination': worksheet.destination,
+                'fxReval.destinationLabel': destinationLabel,
+                'fxReval.currency': currency,
+                'fxReval.bookCurrency': bookCurrency,
+                'fxReval.itemCount': itemCount,
+                'fxReval.arCount': agg.arCount,
+                'fxReval.apCount': agg.apCount,
+                'fxReval.arForeignTotal': arForeignTotal,
+                'fxReval.apForeignTotal': apForeignTotal,
+                'fxReval.arBookTotal': arBookTotal,
+                'fxReval.apBookTotal': apBookTotal,
+                'fxReval.exposureBookTotal': exposureBookTotal,
+                'fxReval.hasPendingProposal': hasPendingProposal,
+                'fxReval.truncated': worksheet.truncated,
+                'fxReval.hasData': true,
+              },
+              summary: {
+                legalEntityId: ent.id,
+                hasData: true,
+                status: 'active',
+                asOfDate,
+                reportingDate,
+                period: w.period,
+                regime: worksheet.regime,
+                destination: worksheet.destination,
+                destinationLabel,
+                currency,
+                bookCurrency,
+                itemCount,
+                arCount: agg.arCount,
+                apCount: agg.apCount,
+                arForeignTotal,
+                apForeignTotal,
+                arBookTotal,
+                apBookTotal,
+                exposureBookTotal,
+                hasPendingProposal,
+                truncated: worksheet.truncated,
+              },
+            });
+          }
         }
       }
       return out;
