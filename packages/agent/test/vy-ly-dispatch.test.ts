@@ -2487,6 +2487,76 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }
     }
 
+    // Bare year-only requests (without "năm") ask for clarification on both AI-off and AI-on paths.
+    for (const taskText of [
+      'CIT evidence for 2025',
+      'Kiểm tra chứng từ TNDN 2025',
+      'Kiểm tra chứng từ TNDN năm ngoái',
+      'CIT evidence last year',
+    ]) {
+      const language = taskText.startsWith('CIT') ? 'en' : 'vi';
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          language,
+          todayIso: '2027-01-15',
+          defaultMonth: '2027-01',
+          taskText,
+        }).kind,
+        taskText,
+      ).toBeNull();
+      expect(
+        validateVyLyDispatchPlanOutput(
+          {
+            kind: 'cit_evidence_and_expense_variance_pack',
+            month: '2026-12',
+            stage: null,
+            readTools: ['ly_expense_variance'],
+            rationale: 'Prepare CIT evidence brief for 2026-12.',
+          },
+          { ...FACTS, language, todayIso: '2027-01-15', defaultMonth: '2027-01', taskText },
+        ),
+        taskText,
+      ).toEqual({ kind: 'none', reason: 'ambiguous_month' });
+    }
+
+    // Unrelated decree/deadline years must not make an explicit period ambiguous.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN tháng 10/2026 theo Nghị định 320/2025',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for October 2026, due January 20, 2027',
+      }).month,
+    ).toBe('2026-10');
+
+    // Comparison baseline clauses ("so với", "với tháng ...") extract only the target period.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'So sánh chi phí tháng 10/2026 với tháng 9/2026',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Biến động chi phí quý 3/2026 so với quý 2/2026',
+      }).month,
+    ).toBe('2026-Q3');
+
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
     const okQuarter = validateVyLyDispatchPlanOutput(
       {

@@ -677,16 +677,44 @@ function extractCitExpensePeriodCandidates(
     }
   };
 
+  // Strip deadline dates and comparison baseline clauses ("so với tháng 9/2026", "vs Q2 2026", "compared to ...")
+  // before extracting the target reporting period.
+  const baselineClauseRe =
+    /\b(?:so\s+voi|compared\s+(?:to|with)|vs\.?)\s+(?:(?:(?:thang|quy|quarter|q)\s*(?:[1-4]|iv|iii|ii|i|\d{1,2})(?:\s*(?:[/-]|nam|of|,)\s*(?:\d{2,4})|\s+\(?\d{4}\)?)?)|(?:20\d{2}-(?:0[1-9]|1[0-2]|q[1-4]))|(?:(?:0?[1-9]|1[0-2])\/20\d{2})|(?:(?:thang|quy)\s+(?:truoc|nay|vua\s+roi))|(?:(?:last|previous|this|current)\s+(?:month|quarter)))\b/gi;
+  const rawBaselineClauseRe = new RegExp(
+    baselineClauseRe.source
+      .replace(/so\\s\+voi/g, 'so\\s+(?:với|voi)')
+      .replace(/thang/g, '(?:tháng|thang)')
+      .replace(/quy/g, '(?:quý|quy)')
+      .replace(/nam/g, '(?:năm|nam)')
+      .replace(/truoc/g, '(?:trước|truoc)')
+      .replace(/nay/g, '(?:này|nay)')
+      .replace(/vua/g, '(?:vừa|vua)')
+      .replace(/roi/g, '(?:rồi|roi)'),
+    baselineClauseRe.flags,
+  );
+  const stripCompareWith = (s: string, re: RegExp) => {
+    let out = s.replace(re, ' ');
+    if (/\bso\s+(?:sánh|sanh)\b/i.test(out)) {
+      out = out.replace(
+        /\b(?:với|voi)\s+(?:(?:(?:tháng|thang|quý|quy|quarter|q)\s*(?:[1-4]|iv|iii|ii|i|\d{1,2})(?:\s*(?:[/-]|năm|nam|of|,)\s*(?:\d{2,4})|\s+\(?\d{4}\)?)?)|(?:20\d{2}-(?:0[1-9]|1[0-2]|q[1-4]))|(?:(?:0?[1-9]|1[0-2])\/20\d{2})|(?:(?:tháng|thang|quý|quy)\s+(?:trước|truoc|này|nay|vừa\s+rồi|vua\s+roi))|(?:(?:last|previous|this|current)\s+(?:month|quarter)))\b/gi,
+        ' ',
+      );
+    }
+    return out;
+  };
+  let rawRemainder = stripCompareWith(rawLower, rawBaselineClauseRe);
+  let remainder = stripDeadlineDates(stripCompareWith(text, baselineClauseRe));
+
   // Detect coordinated quarter lists (e.g. "quý 3 và 4 năm 2026", "Q3 & Q4 2026") before single-quarter stripping.
   const coordinatedQuarters =
     /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s*(?:,|va|and|&|-|\/|den|to)\s*(?:(?:quarter|q|quy)\s*)?([1-4]|iv|iii|ii|i)(?![a-z0-9])/i.test(
-      text,
+      remainder,
     );
 
   // Track raw diacritic-preserving quarter mentions so common Vietnamese words
   // ("theo quy định", "quy trình", "quỹ", "quý công ty") are never misread as quarters.
-  let rawRemainder = rawLower;
-  let remainder = text;
+  let hasYearlessQuarter = false;
   const stripBoth = (re: RegExp, onMatch: (...args: string[]) => void) => {
     remainder = remainder.replace(re, (...args) => {
       onMatch(...(args.slice(0, -2) as string[]));
@@ -753,6 +781,7 @@ function extractCitExpensePeriodCandidates(
   });
   // 6. Yearless quarters (quý 4, Q4, quarter 2) -> most recent ENDED quarter with that number.
   stripBoth(/\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)(?![a-z0-9])/gi, (_m, qRaw) => {
+    hasYearlessQuarter = true;
     const q = parseQuarterNumber(qRaw!);
     if (q === null) {
       outOfRangeYear = true;
@@ -797,10 +826,11 @@ function extractCitExpensePeriodCandidates(
     /\b(?:20\d{2}|nam\s+(?:nay|ngoai|truoc)|this\s+year|last\s+year)\b/i.test(withoutConsumedDates);
 
   const total = quarters.length + validMonths.length;
-  const bareYearMention = total === 0 && /\b(?:nam|year|fy)\s*20\d{2}\b/i.test(remainder);
+  const bareYearMention = total === 0 && strayYearToken;
+  const hasYearlessMonth =
+    currentYearMonths.length + resolvedMonths.explicitMonths.length < validMonths.length;
   const hasStrayYearWithYearless =
-    strayYearToken &&
-    (quarters.length > 0 || currentYearMonths.length < validMonths.length);
+    strayYearToken && (hasYearlessQuarter || hasYearlessMonth);
   if (
     coordinatedQuarters ||
     unparsedQuarterMention ||

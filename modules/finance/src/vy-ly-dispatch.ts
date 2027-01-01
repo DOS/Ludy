@@ -2904,12 +2904,14 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
       string,
       Awaited<ReturnType<typeof evaluateCitExpenseEvidencePeriod>>['invoices'][number]
     >();
+    let perMonthScannedSum = 0;
     for (const month of months) {
       const cit = await evaluateCitExpenseEvidencePeriod(queryCtx, {
         month,
         legalEntityId,
       });
       citRate = cit.summary.citRate;
+      perMonthScannedSum += cit.summary.scannedDocumentCount;
       sourceTruncated = sourceTruncated || cit.sourceTruncated || cit.summary.sourceTruncated;
       for (const inv of cit.invoices) {
         // An invoice dated in another month of the same quarter belongs to its own invoice month
@@ -2982,10 +2984,10 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
           WHERE v.org_id = d.org_id AND v.document_id = d.id
         )`.execute(ctx.trx);
     const rawQuarterScanned = Number(qScanRes.rows[0]?.n ?? 0);
-    // Match each monthly scan's CIT_EVIDENCE_SCAN_DOC_LIMIT cap so truncated quarters never claim
-    // more evaluated invoices than the per-month scans can inspect.
+    // When truncated, bound by the sum of each monthly scan's own evaluated count (each capped at
+    // CIT_EVIDENCE_SCAN_DOC_LIMIT) so skewed quarters never overstate evaluated documents.
     scannedDocumentCount = sourceTruncated
-      ? Math.min(rawQuarterScanned, months.length * 1000)
+      ? Math.min(rawQuarterScanned, perMonthScannedSum)
       : rawQuarterScanned;
     flaggedInvoiceCount = uniqueInvoices.size;
     for (const row of uniqueInvoices.values()) {
