@@ -26,6 +26,7 @@ import {
 import type { AgentRisk, AgentScope, Database, MemberRole, OrgCoworkerKey } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type Actor, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { readAiMeterStatus, type BillingSnapshotPort } from './ai-budget.ts';
+import { vyLyDraftTitleForRole } from './vy-ly-draft-redaction.ts';
 import {
   approvalPolicies,
   liveApprovalCommands,
@@ -650,7 +651,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
           id: p.id,
           kind: p.kind,
           command: p.command,
-          title: p.title,
+          title: vyLyDraftTitleForRole(p.kind, p.title, ctx.role),
           revision: p.revision,
           status: p.status,
           legalEntityId: p.legal_entity_id,
@@ -787,7 +788,7 @@ export function buildAgentProfileQuery(options: AgentProfileQueryOptions = {}) {
           category: 'proposal',
           kind: p.kind,
           status: p.status,
-          summary: p.title,
+          summary: vyLyDraftTitleForRole(p.kind, p.title, ctx.role),
           occurredAt: p.occurred_at.toISOString(),
           subjectType: 'proposal',
           subjectId: p.id,

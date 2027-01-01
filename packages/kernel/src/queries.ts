@@ -126,6 +126,11 @@ import { automationFlowQueries } from './automation-flows.ts';
 import { vyActivityQueries } from './vy-activity.ts';
 import { vyChannelQueries } from './vy-channels.ts';
 import { vyRoutineQueries } from './vy-routines.ts';
+import {
+  VY_LY_DRAFT_REDACTED_TITLE,
+  isRedactedVyLyDraft as isRedactedVyLyDraftForRole,
+  isVyLyDraftAdmin,
+} from './vy-ly-draft-redaction.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
@@ -275,13 +280,6 @@ function parseVyLyDraft(kind: string, raw: unknown): VyLyDraftAckPayload | null 
   if (kind !== VY_LY_DRAFT_PROPOSAL_KIND) return null;
   const result = zVyLyDraftAckPayload.safeParse(raw);
   return result.success ? result.data : null;
-}
-
-// Non-owner/admin callers never see aggregate counts, monetary totals, or draft payloads of Vy -> Ly packs (#14310).
-const VY_LY_DRAFT_REDACTED_TITLE = 'Vy -> Ly: Bản nháp rà soát (chỉ chủ sở hữu hoặc quản trị viên)';
-
-function isVyLyDraftAdmin(role: MemberRole | null | undefined): boolean {
-  return role === 'owner' || role === 'admin';
 }
 
 // The stored signature status of an invoice proposal (#674), or null when it has none or holds anything else.
@@ -753,9 +751,8 @@ export const inboxList = defineQuery({
         ruleIds: preparedRules[idx]?.learnedRuleIds ?? [],
       })),
     );
-    const isAdmin = isVyLyDraftAdmin(ctx.role);
     return rows.map((row, idx) => {
-      const isRedactedVyLyDraft = row.kind === VY_LY_DRAFT_PROPOSAL_KIND && !isAdmin;
+      const isRedactedVyLyDraft = isRedactedVyLyDraftForRole(row.kind, ctx.role);
       const ruleInfo = preparedRules[idx] ?? { learnedRuleIds: [], otherRuleLines: 0 };
       const title = isRedactedVyLyDraft ? VY_LY_DRAFT_REDACTED_TITLE : row.title;
       const total = isRedactedVyLyDraft ? null : (row.total && zMoney.safeParse(row.total).success ? row.total : null);

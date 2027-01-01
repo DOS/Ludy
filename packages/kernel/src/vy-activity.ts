@@ -10,6 +10,7 @@
 // directly; steps with actor_type = 'agent' are recorded by worker/system contexts on the agent's behalf.
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { vyLyDraftTitleForRole } from './vy-ly-draft-redaction.ts';
 import {
   COWORKER_BY_MODULE,
   COWORKER_ROSTER,
@@ -964,7 +965,7 @@ export const vyActivityList = defineQuery({
         subjectId: p.id,
         group,
         lifecycleStatus,
-        title: p.title,
+        title: vyLyDraftTitleForRole(p.kind, p.title, ctx.role),
         coworkerKey,
         coworkerName: resolveCoworkerName(coworkerKey, roster),
         severity: p.failedChecks > 0 ? 'block' : 'warn',
@@ -991,7 +992,7 @@ export const vyActivityList = defineQuery({
         subjectId: p.id,
         group,
         lifecycleStatus,
-        title: p.title,
+        title: vyLyDraftTitleForRole(p.kind, p.title, ctx.role),
         coworkerKey,
         coworkerName: resolveCoworkerName(coworkerKey, roster),
         severity: null,
@@ -1739,7 +1740,7 @@ export const vyActivityDetail = defineQuery({
         .innerJoin('ludy_kernel.proposal as p', (j) =>
           j.onRef('p.org_id', '=', 'rp.org_id').onRef('p.id', '=', 'rp.proposal_id'),
         )
-        .select(['p.id', 'p.title'])
+        .select(['p.id', 'p.kind', 'p.title'])
         .where('rp.org_id', '=', ctx.orgId)
         .where('rp.routine_run_id', '=', run.id)
         .orderBy('rp.created_at', 'asc')
@@ -1765,7 +1766,7 @@ export const vyActivityDetail = defineQuery({
       for (const prop of linkedProposals) {
         sourceRecords.push({
           id: prop.id,
-          label: truncateSummary(prop.title),
+          label: truncateSummary(vyLyDraftTitleForRole(prop.kind, prop.title, ctx.role)),
           kind: 'proposal',
           href: `/inbox/${encodeURIComponent(prop.id)}`,
         });

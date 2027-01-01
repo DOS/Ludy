@@ -25,9 +25,12 @@ import {
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_READINESS_QUERY,
   zInboxVyLyDraftPreview,
+  type AgentProfile,
   type InboxDetail,
   type InboxItem,
+  type VyActivityListResult,
   type VyLyDispatchResult,
+  type VyOutputsListResult,
   type VyLyReadinessResult,
 } from '@ludy/kernel-contract';
 import {
@@ -265,6 +268,27 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(detail.total).toBeNull();
     expect(detail.issueDate).toBeNull();
     expect(detail.confidenceReasons ?? []).not.toContain('high_value_amount');
+
+    const profile = await rt.query<AgentProfile>(
+      'kernel.agent.profile.get',
+      { coworkerKey: 'finance' },
+      { actor: asUser(nonAdminId), orgId },
+    );
+    for (const p of profile.pendingProposals.filter((row) => row.id === proposalId)) {
+      expect(p.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    }
+    for (const a of profile.activity.filter((row) => row.subjectType === 'proposal' && row.subjectId === proposalId)) {
+      expect(a.summary).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    }
+
+    const outputs = await rt.query<VyOutputsListResult>(
+      'kernel.vy.outputs.list',
+      {},
+      { actor: asUser(nonAdminId), orgId },
+    );
+    for (const o of outputs.items.filter((row) => row.proposalId === proposalId)) {
+      expect(o.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    }
 
     if (privilegedId) {
       const privListed = await rt.query<InboxItem[]>(
@@ -639,8 +663,22 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     await rt.execute(
       'kernel.proposal.approve',
       { id: ackProposalId, revision: 1 },
-      { actor: asMfa(ownerA), orgId: orgA, idempotencyKey: randomUUID() },
+      { actor: asMfa(adminA), orgId: orgA, idempotencyKey: randomUUID() },
     );
+
+    // Decided Vy -> Ly drafts remain redacted in vy.activity.list for non-admins (#14310).
+    for (const nonAdminId of [memberA, viewerA]) {
+      const activity = await rt.query<VyActivityListResult>(
+        'kernel.vy.activity.list',
+        {},
+        { actor: asUser(nonAdminId), orgId: orgA },
+      );
+      const decidedRow = activity.items.find((row) => row.proposalId === ackProposalId);
+      if (decidedRow) {
+        expect(decidedRow.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+        expect(decidedRow.title).not.toMatch(/\d/);
+      }
+    }
 
     expect(await countRows('ludy_finance.journal_entry', orgA)).toBe(beforeJournal);
     expect(await countRows('ludy_finance.payment_reminder_log', orgA)).toBe(beforeReminders);
