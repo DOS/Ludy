@@ -62,6 +62,7 @@ export function VyLyDraftProposalCard({
   const isBooksHealth = draft.draftType === 'books_health_and_unusual_entries_pack';
   const isBadDebtCash = draft.draftType === 'bad_debt_and_cash_forecast_pack';
   const isCitExpense = draft.draftType === 'cit_evidence_and_expense_variance_pack';
+  const isWcInventory = draft.draftType === 'working_capital_and_inventory_health_pack';
 
   const sourceLabel = isAr
     ? t('vyLyDraftArCardSource')
@@ -79,7 +80,9 @@ export function VyLyDraftProposalCard({
                 ? t('vyLyDraftBadDebtCashCardSource')
                 : isCitExpense
                   ? t('vyLyDraftCitExpenseCardSource')
-                  : t('vyLyDraftRecurringCardSource');
+                  : isWcInventory
+                    ? t('vyLyDraftWcInventoryCardSource')
+                    : t('vyLyDraftRecurringCardSource');
   const noSideEffectsLabel = isAr
     ? t('vyLyDraftArNoSideEffects')
     : isAp
@@ -96,7 +99,9 @@ export function VyLyDraftProposalCard({
                 ? t('vyLyDraftBadDebtCashNoSideEffects')
                 : isCitExpense
                   ? t('vyLyDraftCitExpenseNoSideEffects')
-                  : t('vyLyDraftRecurringNoSideEffects');
+                  : isWcInventory
+                    ? t('vyLyDraftWcInventoryNoSideEffects')
+                    : t('vyLyDraftRecurringNoSideEffects');
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="vy-ly-draft-proposal-card">
@@ -148,7 +153,9 @@ export function VyLyDraftProposalCard({
                     ? t('vyLyDraftBadDebtExposureLabel')
                     : isCitExpense
                       ? t('vyLyDraftCitExpenseExposureLabel')
-                      : t('vyLyDraftTotalAmount')}
+                      : isWcInventory
+                        ? t('vyLyDraftWcInventoryExposureLabel')
+                        : t('vyLyDraftTotalAmount')}
           </dt>
           <dd className="mt-1 text-base font-semibold text-foreground tabular-nums">
             {isTaxRisk
@@ -174,7 +181,9 @@ export function VyLyDraftProposalCard({
                     ? t('vyLyDraftBadDebtAccountsLabel')
                     : isCitExpense
                       ? t('vyLyDraftPeriodLabel')
-                      : isRecurring
+                      : isWcInventory
+                        ? t('vyLyDraftPeriodLabel')
+                        : isRecurring
                     ? t('vyLyDraftMonthLabel')
                     : isVatTie
                       ? t('vyLyDraftPeriodLabel')
@@ -193,7 +202,9 @@ export function VyLyDraftProposalCard({
                     ? `${ACCOUNTING_STANDARD_META[draft.regime].shortLabel} · ${draft.badDebt.provisionAccount}/${draft.badDebt.expenseAccount}`
                     : isCitExpense
                       ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
-                      : isRecurring
+                      : isWcInventory
+                        ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
+                        : isRecurring
                     ? draft.month
                     : isVatTie
                       ? draft.period
@@ -1003,6 +1014,140 @@ export function VyLyDraftProposalCard({
         </div>
       )}
 
+      {isWcInventory && (
+        <div className="space-y-3" data-testid="vy-ly-wc-inventory-section">
+          {draft.reviewBrief && (
+            <p className="text-xs text-muted-foreground">{draft.reviewBrief}</p>
+          )}
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftWcHeading', { period: draft.period })}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {draft.workingCapital.concentration.anyHighConcentration && (
+                  <Badge variant="warning">{t('vyLyDraftWcHighConcentrationBadge')}</Badge>
+                )}
+                {draft.workingCapital.truncated && (
+                  <Badge variant="warning">{t('vyLyDraftWcTruncated')}</Badge>
+                )}
+              </div>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcDsoLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.workingCapital.dsoDays !== null ? `${draft.workingCapital.dsoDays}d` : '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcDpoLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.workingCapital.dpoDays !== null ? `${draft.workingCapital.dpoDays}d` : '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcDioLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {(draft.inventoryHealth.dioDays ?? draft.workingCapital.dioDays) !== null
+                    ? `${draft.inventoryHealth.dioDays ?? draft.workingCapital.dioDays}d`
+                    : '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcCccLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.workingCapital.cashConversionCycleDays !== null
+                    ? `${draft.workingCapital.cashConversionCycleDays}d`
+                    : '-'}
+                </dd>
+              </div>
+            </dl>
+            <dl className="grid gap-3 border-t pt-2 sm:grid-cols-4">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcTop3ArLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.workingCapital.concentration.customerArTop3SharePct}%
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcTop3ApLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.workingCapital.concentration.supplierApTop3SharePct}%
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcWatchlistLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.workingCapital.watchlist.totalCount} ({draft.workingCapital.watchlist.criticalCount})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftWcOverdueArLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.workingCapital.arOverdueTotal, draft.currency)}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftInvHeading', { tag: draft.inventoryHealth.provision.proposalTag })}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {draft.inventoryHealth.glSubledgerMismatch && (
+                  <Badge variant="warning">{t('vyLyDraftInvMismatchBadge')}</Badge>
+                )}
+                {draft.inventoryHealth.provision.hasPendingProposal && (
+                  <Badge variant="outline">{t('vyLyDraftInvPendingProposalBadge')}</Badge>
+                )}
+                {draft.inventoryHealth.itemsTruncated && (
+                  <Badge variant="warning">{t('vyLyDraftInvTruncated')}</Badge>
+                )}
+              </div>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftInvSlowDeadLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.inventoryHealth.slowDeadTotalCount} · {f.money(draft.inventoryHealth.slowDeadTotalValue, draft.currency)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftInvDead180Label')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.inventoryHealth.dead180PlusCount} · {f.money(draft.inventoryHealth.dead180PlusValue, draft.currency)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">
+                  {t('vyLyDraftInvProvisionLabel', { account: draft.inventoryHealth.provision.provisionAccount })}
+                </dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.inventoryHealth.provision.existingBalance, draft.currency)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftInvAnomaliesLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.inventoryHealth.negativeStockCount}/{draft.inventoryHealth.unpricedCount}
+                </dd>
+              </div>
+            </dl>
+            <p className="text-subtle-foreground">
+              {draft.inventoryHealth.provision.readyForProposal
+                ? t('vyLyDraftInvProvisionReady', {
+                    expense: draft.inventoryHealth.provision.expenseAccount,
+                    provision: draft.inventoryHealth.provision.provisionAccount,
+                  })
+                : t('vyLyDraftInvProvisionBlocked')}
+            </p>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground font-mono">
           {t('vyLyDraftDispatchKey')}: {draft.dispatchKey}
@@ -1062,13 +1207,22 @@ export function VyLyDraftProposalCard({
             {t('vyLyDraftOpenBankScreen')}
           </Link>
         )}
-        {(isBooksHealth || isBadDebtCash || isCitExpense) && (
+        {(isBooksHealth || isBadDebtCash || isCitExpense || isWcInventory) && (
           <Link
             to="/$slug/accounting"
             params={{ slug }}
             className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t('vyLyDraftOpenAccountingScreen')}
+          </Link>
+        )}
+        {isWcInventory && (
+          <Link
+            to="/$slug/stock"
+            params={{ slug }}
+            className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('vyLyDraftOpenStockScreen')}
           </Link>
         )}
       </div>

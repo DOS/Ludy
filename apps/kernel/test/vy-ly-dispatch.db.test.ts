@@ -2685,4 +2685,388 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
     expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
   });
+
+  it('Wave 47-3: dispatches working_capital_and_inventory_health_pack with DSO/DPO, top-3 concentration, watchlist, slow-moving/provision [DPHTK:], zero PII, auth/cross-org/cross-entity/kill-switch safety, and zero side effects (#14273)', async () => {
+    const owner = await person('w47-owner');
+    const member = await person('w47-member');
+    const accountant = await person('w47-acct');
+    const otherOwner = await person('w47-other-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `W47Org ${randomUUID().slice(0, 6)}`);
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), `W47Other ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
+        [orgId, member, accountant],
+      ),
+    );
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const branchEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'Branch W47', 'branch', $2) RETURNING id`,
+            [orgId, owner],
+          )
+        ).rows[0]!.id,
+    );
+    const otherEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [otherOrgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    await rt.execute(
+      'kernel.member.role.assign',
+      {
+        userId: accountant,
+        roleKey: 'finance.entity_chief_accountant',
+        legalEntityId: branchEntityId,
+      },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const dbToday = await admin(
+      async (c) => (await c.query<{ d: string }>(`SELECT CURRENT_DATE::text AS d`)).rows[0]!.d,
+    );
+    const shiftDays = (iso: string, days: number) => {
+      const dt = new Date(`${iso}T00:00:00Z`);
+      dt.setUTCDate(dt.getUTCDate() + days);
+      return dt.toISOString().slice(0, 10);
+    };
+    const currentMonth = dbToday.slice(0, 7);
+    const prevMonthDate = shiftDays(`${currentMonth}-01`, -15);
+    const prevMonth = prevMonthDate.slice(0, 7);
+    const oldReceiptDate = shiftDays(dbToday, -200);
+    const overdueSaleDate = shiftDays(dbToday, -90);
+    const overdueDueDate = shiftDays(dbToday, -60);
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'working_capital_and_inventory_health_pack',
+          period: prevMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w47-wc-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+
+    // Ordinary member rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'working_capital_and_inventory_health_pack',
+          period: prevMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w47-wc-member-01',
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-entity accountant blocked (LEGAL_ENTITY_NOT_ALLOWED on unassigned, FORBIDDEN on assigned).
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'working_capital_and_inventory_health_pack',
+          period: prevMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w47-wc-xent-0001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'working_capital_and_inventory_health_pack',
+          period: prevMonth,
+          legalEntityId: branchEntityId,
+          idempotencyKey: 'w47-wc-acct-0001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-org entity blocked.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'working_capital_and_inventory_health_pack',
+          period: prevMonth,
+          legalEntityId: otherEntityId,
+          idempotencyKey: 'w47-wc-xorg-0001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    // Empty org returns status 'empty' with zero proposals.
+    const emptyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        period: currentMonth,
+        legalEntityId: entityId,
+        idempotencyKey: 'w47-wc-empty-0001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyRes.status).toBe('empty');
+    expect(emptyRes.createdProposalIds).toEqual([]);
+    expect(emptyRes.totalAmount).toBe('0');
+
+    // Seed confidential customer, supplier, overdue AR, open AP, dead stock SKU (200d old), and TK 2294 provision.
+    const secretCustomerName = 'VIP Secret Customer Co W47';
+    const secretCustomerTax = '0311122233';
+    const secretSupplierName = 'Secret Vendor Holdings W47';
+    const secretSkuCode = 'SKU-SECRET-99';
+    const secretSkuName = 'Confidential Flagship Hardware';
+    const customerId = randomUUID();
+    const supplierId = randomUUID();
+    const itemId = randomUUID();
+    const saleDocId = randomUUID();
+    const purchaseDocId = randomUUID();
+
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
+         VALUES ($1, $2, 'organization', $3, $4, $5),
+                ($1, $6, 'organization', $7, '0314455667', $8)`,
+        [
+          orgId,
+          customerId,
+          secretCustomerName,
+          secretCustomerTax,
+          `w47-c-${customerId.slice(0, 6)}@example.test`,
+          supplierId,
+          secretSupplierName,
+          `w47-s-${supplierId.slice(0, 6)}@example.test`,
+        ],
+      );
+      // Overdue AR sale invoice (100,000,000 VND)
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, due_date, currency, subtotal, vat_amount, total, direction)
+         VALUES ($1, $2, $3, $4, 'C26TAA', 'INV-W47-SALE', $5::date, $6::date, 'VND', 100000000::numeric, 0, 100000000::numeric, 'sale')`,
+        [orgId, saleDocId, entityId, customerId, overdueSaleDate, overdueDueDate],
+      );
+      const saleEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Secret AR sale W47', 'finance.purchase_document', $5)`,
+        [orgId, saleEntryId, entityId, overdueSaleDate, saleDocId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 100000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '511', 0, 100000000::numeric, NULL, $4)`,
+        [orgId, saleEntryId, customerId, entityId],
+      );
+      await syncPeriodBalanceDelta(c, orgId, saleEntryId);
+
+      // Open AP purchase invoice (50,000,000 VND)
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction)
+         VALUES ($1, $2, $3, $4, 'BILL-W47-AP', $5::date, 'VND', 50000000::numeric, 0, 50000000::numeric, 'purchase')`,
+        [orgId, purchaseDocId, entityId, supplierId, prevMonthDate],
+      );
+      const apEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Secret AP bill W47', 'finance.purchase_document', $5)`,
+        [orgId, apEntryId, entityId, prevMonthDate, purchaseDocId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '156', 50000000::numeric, 0, NULL, $4),
+                ($1, $2, 2, '331', 0, 50000000::numeric, $3, $4)`,
+        [orgId, apEntryId, supplierId, entityId],
+      );
+      await syncPeriodBalanceDelta(c, orgId, apEntryId);
+
+      // Existing TK 2294 inventory provision (5,000,000 VND)
+      const provEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Prior provision W47', 'finance.journal_voucher', $5)`,
+        [orgId, provEntryId, entityId, prevMonthDate, randomUUID()],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '632', 5000000::numeric, 0, NULL, $3),
+                ($1, $2, 2, '2294', 0, 5000000::numeric, NULL, $3)`,
+        [orgId, provEntryId, entityId],
+      );
+      await syncPeriodBalanceDelta(c, orgId, provEntryId);
+
+      // Dead stock SKU (received 200 days ago, never sold, value 20,000,000 VND)
+      await c.query(
+        `INSERT INTO ludy_finance.stock_item (org_id, id, legal_entity_id, code, name, unit, stock_account)
+         VALUES ($1, $2, $3, $4, $5, 'pcs', '156')`,
+        [orgId, itemId, entityId, secretSkuCode, secretSkuName],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (org_id, legal_entity_id, item_id, move_date, quantity, source_type, amount)
+         VALUES ($1, $2, $3, $4::date, 10, 'manual', 20000000::numeric)`,
+        [orgId, entityId, itemId, oldReceiptDate],
+      );
+      await c.query('COMMIT');
+    });
+
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
+    const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
+    const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
+
+    const res = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        asOfDate: dbToday,
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w47-wc-active-001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(res.status).toBe('prepared');
+    expect(res.createdProposalIds).toHaveLength(1);
+    expect(res.postedEntriesCreated).toBe(0);
+    expect(res.outboundSendsCreated).toBe(0);
+    expect(res.bankTransfersCreated).toBe(0);
+
+    const detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(detail.vyLyDraft?.draftType).toBe('working_capital_and_inventory_health_pack');
+    const serialized = JSON.stringify(detail.vyLyDraft);
+    expect(serialized).not.toContain(secretCustomerName);
+    expect(serialized).not.toContain(secretCustomerTax);
+    expect(serialized).not.toContain(secretSupplierName);
+    expect(serialized).not.toContain(secretSkuCode);
+    expect(serialized).not.toContain(secretSkuName);
+    expect(serialized).not.toContain(customerId);
+    expect(serialized).not.toContain(supplierId);
+    expect(serialized).not.toContain(itemId);
+
+    if (detail.vyLyDraft?.draftType === 'working_capital_and_inventory_health_pack') {
+      expect(detail.vyLyDraft.workingCapital.closingAr).toBe('100000000');
+      expect(detail.vyLyDraft.workingCapital.closingAp).toBe('50000000');
+      expect(detail.vyLyDraft.workingCapital.arOverdueTotal).toBe('100000000');
+      expect(detail.vyLyDraft.workingCapital.concentration.customerArTop3SharePct).toBe('100.00');
+      expect(detail.vyLyDraft.workingCapital.concentration.supplierApTop3SharePct).toBe('100.00');
+      expect(detail.vyLyDraft.workingCapital.watchlist.totalCount).toBe(1);
+      expect(detail.vyLyDraft.inventoryHealth.dead180PlusCount).toBe(1);
+      expect(detail.vyLyDraft.inventoryHealth.dead180PlusValue).toBe('20000000');
+      expect(detail.vyLyDraft.inventoryHealth.slowDeadTotalValue).toBe('20000000');
+      expect(detail.vyLyDraft.inventoryHealth.provision.proposalTag).toBe(`[DPHTK:${dbToday}]`);
+      expect(detail.vyLyDraft.inventoryHealth.provision.existingBalance).toBe('5000000');
+      expect(detail.vyLyDraft.inventoryHealth.provision.provisionAccount).toBe('2294');
+      expect(detail.vyLyDraft.totalAmount).toBe('120000000');
+      expect(res.totalAmount).toBe('120000000');
+    }
+
+    // Member cannot read vyLyDraft preview.
+    const memberDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(member), orgId },
+    );
+    expect(memberDetail.vyLyDraft).toBeNull();
+
+    // Idempotent replay reuses the existing proposal.
+    const replay = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        asOfDate: dbToday,
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w47-wc-active-001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(replay.status).toBe('reused');
+    expect(replay.reusedProposalIds).toEqual(res.createdProposalIds);
+
+    // Kill switch skips AI while routing deterministically.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'finance', 'wave47-test', $2)`,
+        [orgId, owner],
+      ),
+    );
+    const killOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: {
+          query: (name, qInput) => rt.query(name, qInput, { actor: asUser(owner), orgId }),
+          execute: (name, cInput, key) =>
+            rt.execute(name, cInput, { actor: asUser(owner), orgId, idempotencyKey: key ?? randomUUID() }),
+        },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => {
+          throw new Error('AI generator must not run when kill switch is engaged');
+        },
+      },
+      {
+        taskText: 'Báo cáo vốn lưu động DSO DPO và hàng tồn chậm luân chuyển',
+        idempotencyKey: 'w47-wc-killsw-01',
+        legalEntityId: entityId,
+        todayIso: dbToday,
+        defaultMonth: currentMonth,
+      },
+    );
+    expect(killOut.status).toBe('prepared');
+    expect(killOut.dispatched).toBe(true);
+    expect(killOut.ai).toBe('off');
+    if (killOut.dispatched) {
+      expect(killOut.killSwitched).toBe(true);
+      expect(killOut.result.kind).toBe('working_capital_and_inventory_health_pack');
+      expect(killOut.result.postedEntriesCreated).toBe(0);
+      expect(killOut.result.outboundSendsCreated).toBe(0);
+      expect(killOut.result.bankTransfersCreated).toBe(0);
+    }
+
+    // Zero writes to journal_entry or cash_voucher.
+    expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
+    expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
+  });
 });

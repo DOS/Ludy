@@ -28,7 +28,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 10 draft-only dispatch kinds', () => {
+  it('supports strictly the 11 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
@@ -40,6 +40,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       'books_health_and_unusual_entries_pack',
       'bad_debt_and_cash_forecast_pack',
       'cit_evidence_and_expense_variance_pack',
+      'working_capital_and_inventory_health_pack',
     ]);
   });
 
@@ -986,6 +987,51 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         kind: 'cit_evidence_and_expense_variance_pack',
         period: '2100-01',
         idempotencyKey: 'dispatch-cit-hash-02',
+      }).success,
+    ).toBe(false);
+
+    const wcVi = zVyLyDispatchInput.parse({
+      kind: 'working_capital_and_inventory_health_pack',
+      period: '2026-Q3',
+      idempotencyKey: 'dispatch-wc-hash-01',
+    });
+    const wcEn = zVyLyDispatchInput.parse({
+      kind: 'working_capital_and_inventory_health_pack',
+      period: '2026-Q3',
+      lang: 'en',
+      idempotencyKey: 'dispatch-wc-hash-01',
+    });
+    const wcMonth = zVyLyDispatchInput.parse({
+      kind: 'working_capital_and_inventory_health_pack',
+      period: '2026-09',
+      idempotencyKey: 'dispatch-wc-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, wcVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, wcEn),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, wcVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, wcMonth),
+    );
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026',
+        idempotencyKey: 'dispatch-wc-year-01',
+      }).success,
+    ).toBe(true);
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2100-01',
+        idempotencyKey: 'dispatch-wc-bad-01',
+      }).success,
+    ).toBe(false);
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026-Q3',
+        autoPost: true,
+        idempotencyKey: 'dispatch-wc-bad-02',
       }).success,
     ).toBe(false);
   });

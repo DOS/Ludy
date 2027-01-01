@@ -2901,4 +2901,141 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'cit-pack-key-001',
     );
   });
+
+  it('Wave 47-3: routes working_capital_and_inventory_health_pack deterministically with AI off (VI/EN), guards collisions, and validates period/top-3 rationale (#14273)', async () => {
+    const baseFacts = {
+      language: 'vi' as const,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      currency: 'VND',
+    };
+
+    const viQuarterly = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Lập báo cáo vốn lưu động DSO DPO và sức khỏe tồn kho quý 3/2026',
+    });
+    expect(viQuarterly.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(viQuarterly.month).toBe('2026-Q3');
+    expect(viQuarterly.readTools).toEqual(['ly_receivables_aging', 'ly_payables_open']);
+
+    const viLive = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Kiểm tra hàng tồn kho chậm luân chuyển, top 3 công nợ và dự phòng 2294 theo Thông tư 48/2019/TT-BTC',
+    });
+    expect(viLive.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(viLive.month).toBeNull();
+
+    const viYearly = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Báo cáo vốn lưu động năm 2026 theo Thông tư 48/2019/TT-BTC',
+    });
+    expect(viYearly.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(viYearly.month).toBe('2026');
+
+    const enRoute = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Prepare working capital DSO/DPO, top-3 concentration, and slow-moving inventory health briefing for 2026-11',
+    });
+    expect(enRoute.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(enRoute.month).toBe('2026-11');
+
+    // Ambiguous multi-period returns null.
+    const ambiguous = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Working capital and inventory health for Q2 and Q3 2026',
+    });
+    expect(ambiguous.kind).toBeNull();
+
+    // Collision guard with month-end close returns null.
+    const closeCollision = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Chốt sổ cuối tháng và báo cáo vốn lưu động DSO DPO',
+    });
+    expect(closeCollision.kind).toBeNull();
+
+    // Adjacent packs remain isolated.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 10/2026',
+      }).kind,
+    ).toBe('books_health_and_unusual_entries_pack');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Dự phòng nợ xấu 2293 và dự báo dòng tiền 13 tuần',
+      }).kind,
+    ).toBe('bad_debt_and_cash_forecast_pack');
+
+    // AI validator accepts "3" in rationale for top-3 concentration and YYYY bare year.
+    const validated = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        month: '2026',
+        stage: null,
+        readTools: ['ly_receivables_aging', 'ly_payables_open'],
+        rationale: 'Prepare review-only working capital (DSO/DPO, top-3 concentration) and inventory health brief for 2026.',
+      },
+      { ...baseFacts, language: 'en', taskText: 'Working capital and inventory health for 2026' },
+    );
+    expect(validated.kind).toBe('ok');
+    if (validated.kind === 'ok') {
+      expect(validated.plan.kind).toBe('working_capital_and_inventory_health_pack');
+      expect(validated.plan.month).toBe('2026');
+    }
+
+    // Orchestrator dispatches live without period (passes asOfDate) and runs read prechecks.
+    const executeReadTool = vi.fn(async () => ({ ok: true }));
+    const execute = vi.fn(async () => ({
+      kind: 'working_capital_and_inventory_health_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'wc-inv-key-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 3,
+      totalAmount: '55000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true,
+    }));
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool,
+        config: null,
+      },
+      {
+        taskText: 'Báo cáo vốn lưu động DSO DPO và hàng tồn chậm luân chuyển',
+        idempotencyKey: 'wc-inv-key-0001',
+        language: 'vi',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        runReadPrecheck: true,
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.ai).toBe('off');
+    expect(executeReadTool).toHaveBeenCalledWith('ly_receivables_aging', {});
+    expect(executeReadTool).toHaveBeenCalledWith('ly_payables_open', {});
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        asOfDate: '2027-01-01',
+      }),
+      'wc-inv-key-0001',
+    );
+  });
 });
