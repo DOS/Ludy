@@ -1295,13 +1295,19 @@ export class LudyMailOutlookConnector {
     const destinationId = moveTo
       ? (wellKnownDest[moveTo.providerFolderId] ?? moveTo.providerFolderId)
       : null;
-    const hasMetadataPatch = request.isRead != null || request.isFlagged != null;
     const movedMessages: WebmailWritebackMovedMessage[] = [];
+    let hasDeferredMessages = false;
 
     for (const msg of request.messages) {
-      if (!msg.providerMessageId) continue;
+      if (!msg.providerMessageId) {
+        hasDeferredMessages = true;
+        continue;
+      }
       // Skip unreconciled outbound RFC 5322 Message-ID placeholders until Sent sync stores the Graph ID.
-      if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) continue;
+      if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) {
+        hasDeferredMessages = true;
+        continue;
+      }
       let currentId = msg.providerMessageId;
 
       const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
@@ -1395,6 +1401,9 @@ export class LudyMailOutlookConnector {
       }
     }
 
-    return { movedMessages };
+    return {
+      movedMessages,
+      ...(hasDeferredMessages ? { hasDeferredMessages: true } : {}),
+    };
   }
 }

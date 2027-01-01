@@ -152,11 +152,11 @@ export interface WebmailWritebackMessage {
   rfcMessageId?: string | null;
   eligibleForMove?: boolean;
   eligibleForRead?: boolean;
-  duplicateUids?: readonly Array<{
+  duplicateUids?: readonly {
     providerFolderId: string;
     uid: number;
     expectedUidvalidity?: number | null;
-  }>;
+  }[];
 }
 
 export interface WebmailWritebackMoveTarget {
@@ -182,6 +182,7 @@ export interface WebmailWritebackMovedMessage {
 
 export interface WebmailWritebackResult {
   movedMessages: WebmailWritebackMovedMessage[];
+  hasDeferredMessages?: boolean;
 }
 
 /**

@@ -1142,7 +1142,19 @@ export class LudyMailImapSmtpConnector {
           return result;
         } catch (error) {
           dropConnection(false);
-          if (reused && !isImapAuthError(error) && Date.now() < overallDeadline && !(error instanceof DomainError && error.details?.permanent === true)) {
+          // Do not retry the whole request on a fresh socket after partial moves succeeded:
+          // surface error.details.movedMessages so the worker persists confirmed destination UIDs first.
+          const hasPartialMoved =
+            error instanceof DomainError &&
+            Array.isArray(error.details?.movedMessages) &&
+            error.details.movedMessages.length > 0;
+          if (
+            reused &&
+            !hasPartialMoved &&
+            !isImapAuthError(error) &&
+            Date.now() < overallDeadline &&
+            !(error instanceof DomainError && error.details?.permanent === true)
+          ) {
             const fresh = await ensureConnection(overallDeadline);
             try {
               const result = await this.applyThreadChangesOnConnection(
@@ -2061,8 +2073,10 @@ export class LudyMailImapSmtpConnector {
     }
 
     const byFolder = new Map<string, WebmailWritebackRequest['messages'][number][]>();
+    let hasDeferredMessages = false;
     for (const msg of request.messages) {
       if (msg.providerUid == null || !Number.isSafeInteger(msg.providerUid) || msg.providerUid <= 0) {
+        hasDeferredMessages = true;
         continue;
       }
       assertNoControlChars(msg.providerFolderId, 'IMAP source folder');
@@ -2353,7 +2367,10 @@ export class LudyMailImapSmtpConnector {
       }
     }
 
-    return { movedMessages };
+    return {
+      movedMessages,
+      ...(hasDeferredMessages ? { hasDeferredMessages: true } : {}),
+    };
   }
 
   /** SMTP does not guarantee idempotent sent-folder lookup; worker must mark crashed sends ambiguous. */

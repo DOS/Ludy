@@ -866,7 +866,7 @@ export const mailSyncApply = defineCommand({
 
       let existingMsg = await ctx.trx
         .selectFrom('ludy_mail.message')
-        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+        .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('provider_message_id', '=', msg.providerMessageId)
@@ -878,7 +878,7 @@ export const mailSyncApply = defineCommand({
       if (!existingMsg && msg.direction === 'outbound' && msg.rfcMessageId) {
         existingMsg = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
+          .select(['id', 'thread_id', 'folder_id', 'status', 'sent_at', 'created_at', 'external_call_key', 'pii_erased_at', 'provider_uid'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('status', 'in', ['queued', 'sending', 'ambiguous', 'sent'])
@@ -906,6 +906,7 @@ export const mailSyncApply = defineCommand({
             'm.folder_id',
             'm.status',
             'm.sent_at',
+            'm.created_at',
             'm.external_call_key',
             'm.pii_erased_at',
             'm.provider_uid',
@@ -1023,6 +1024,7 @@ export const mailSyncApply = defineCommand({
             'folder_id',
             'status',
             'sent_at',
+            'created_at',
             'external_call_key',
             'pii_erased_at',
             'provider_uid',
@@ -1140,6 +1142,7 @@ export const mailSyncApply = defineCommand({
             'subject',
             'body_text',
             'sent_at',
+            'created_at',
             'external_call_key',
             'pii_erased_at',
             'provider_uid',
@@ -1472,13 +1475,15 @@ export const mailSyncApply = defineCommand({
           existingMsg.status === 'ambiguous' ||
           (matchedErasedTombstone && existingMsg.status === 'failed');
         const wasPiiErased = existingMsg.pii_erased_at != null;
+        const suppressReadForUpsert =
+          pendingState.read && (pendingState.readAt === null || existingMsg.created_at <= pendingState.readAt);
         await ctx.trx
           .updateTable('ludy_mail.message')
           .set({
             thread_id: threadRow.id,
             folder_id: primaryFolderId,
             provider_message_id: msg.providerMessageId,
-            ...(pendingState.read ? {} : { is_read: msg.isRead }),
+            ...(suppressReadForUpsert ? {} : { is_read: msg.isRead }),
             provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
             // Never restore sanitized_html_key or remote-image flags on a PDPL-erased message.
             // Never clear stored HTML when a headers-only stub (e.g. > 25 MiB) or placeholder arrives without HTML (#13943).
@@ -2776,6 +2781,7 @@ export const mailSyncWritebackAck = defineCommand({
       .selectFrom('ludy_mail.thread')
       .select([
         'id',
+        'provider_thread_id',
         'writeback_gen',
         'pending_move_folder_id',
         'pending_move_gen',
@@ -2815,6 +2821,7 @@ export const mailSyncWritebackAck = defineCommand({
       Number(thread.pending_flag_gen) === input.appliedFlagGen;
 
     let updatedMessages = 0;
+    let threadProviderId = thread.provider_thread_id;
     // Always persist provider-confirmed message folder/ID/UID changes even if a newer user move superseded
     // appliedMoveGen, so the follow-up move uses the provider's current message ID and folder (#13642).
     if (input.movedFolderId && input.movedMessages.length > 0) {
@@ -2830,7 +2837,7 @@ export const mailSyncWritebackAck = defineCommand({
         for (const moved of input.movedMessages) {
           const existing = await ctx.trx
             .selectFrom('ludy_mail.message')
-            .select(['id', 'folder_id', 'provider_message_id', 'provider_uid'])
+            .select(['id', 'folder_id', 'provider_message_id', 'provider_uid', 'rfc_message_id', 'from_address'])
             .where('org_id', '=', ctx.orgId)
             .where('mailbox_id', '=', input.mailboxId)
             .where('thread_id', '=', input.threadId)
@@ -2898,6 +2905,40 @@ export const mailSyncWritebackAck = defineCommand({
             .where('org_id', '=', ctx.orgId)
             .where('id', '=', existing.id)
             .execute();
+
+          // Rekey single-root IMAP threads when the root message moves so the next folder sync keeps
+          // the moved message attached to the same thread (preserving CRM/task links and AI data) (#13642).
+          if (
+            patch.provider_message_id &&
+            existing.provider_message_id &&
+            threadProviderId.startsWith('imap:') &&
+            threadProviderId === existing.provider_message_id
+          ) {
+            const nextThreadKey =
+              existing.rfc_message_id && existing.from_address
+                ? imapMovedThreadKey(existing.rfc_message_id, existing.from_address)
+                : patch.provider_message_id.slice(0, 256);
+            if (nextThreadKey !== threadProviderId) {
+              const rekeyed = await sql<{ id: string }>`
+                UPDATE ludy_mail.thread t
+                SET provider_thread_id = ${nextThreadKey},
+                    updated_at = ${ctx.now}
+                WHERE t.org_id = ${ctx.orgId}::uuid
+                  AND t.mailbox_id = ${input.mailboxId}::uuid
+                  AND t.id = ${input.threadId}::uuid
+                  AND t.provider_thread_id = ${threadProviderId}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ludy_mail.thread t2
+                    WHERE t2.org_id = t.org_id
+                      AND t2.mailbox_id = t.mailbox_id
+                      AND t2.provider_thread_id = ${nextThreadKey}
+                  )
+                RETURNING t.id`.execute(ctx.trx);
+              if (rekeyed.rows.length > 0) {
+                threadProviderId = nextThreadKey;
+              }
+            }
+          }
 
           if (
             existing.provider_uid != null &&
@@ -3089,7 +3130,7 @@ export const mailSyncWritebackFail = defineCommand({
               pending_move_remove_labels: [],
             }
           : {}),
-        ...(clearRead ? { pending_read: null, pending_read_gen: null } : {}),
+        ...(clearRead ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
         ...(clearFlag ? { pending_flag: null, pending_flag_gen: null } : {}),
         writeback_lease_until: null,
         writeback_attempts: giveUp && !stillPending ? 0 : attempts,

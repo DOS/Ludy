@@ -4785,4 +4785,212 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       },
     });
   });
+
+  it('defers flag ack on non-final page move-only failure and backs off deferred provider IDs (#13642)', async () => {
+    const executed: Array<{ cmd: string; input: Record<string, unknown> }> = [];
+    const cursor = { createdAt: '2026-10-20T00:00:00.000Z', id: '00000000-0000-4000-8000-000000000399' };
+    const claimedItems = [
+      {
+        threadId: '00000000-0000-4000-8000-000000000111',
+        writebackGen: 2,
+        providerThreadId: 'imap:INBOX:77:11',
+        pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+        pendingMoveGen: 2,
+        targetFolderKind: 'archive',
+        targetProviderFolderId: 'Archive',
+        targetFolderMissing: false,
+        removeProviderFolderIds: [],
+        pendingRead: true,
+        pendingReadGen: 1,
+        pendingFlag: true,
+        pendingFlagGen: 1,
+        attempts: 0,
+        hasMoreMessages: true,
+        nextMessageCursor: cursor,
+        messages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000311',
+            folderId: '00000000-0000-4000-8000-000000000200',
+            folderKind: 'inbox',
+            providerFolderId: 'INBOX',
+            providerMessageId: 'imap:INBOX:77:11',
+            providerUid: 11,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<m11@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+            duplicateUids: [],
+          },
+        ],
+      },
+      {
+        threadId: '00000000-0000-4000-8000-000000000112',
+        writebackGen: 1,
+        providerThreadId: 'imap:INBOX:77:12',
+        pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+        pendingMoveGen: 1,
+        targetFolderKind: 'archive',
+        targetProviderFolderId: 'Archive',
+        targetFolderMissing: false,
+        removeProviderFolderIds: [],
+        pendingRead: null,
+        pendingReadGen: null,
+        pendingFlag: null,
+        pendingFlagGen: null,
+        attempts: 0,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000312',
+            folderId: '00000000-0000-4000-8000-000000000200',
+            folderKind: 'inbox',
+            providerFolderId: 'INBOX',
+            providerMessageId: 'imap:INBOX:77:12',
+            providerUid: 12,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<m12@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+            duplicateUids: [],
+          },
+        ],
+      },
+    ];
+    let claimIdx = 0;
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const secret = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+    const sealed = broker.seal(JSON.stringify(secret), mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'));
+    const makeRuntime = () =>
+      ({
+        appOn: async () => true,
+        query: async (name: string) => {
+          if (name === 'mail.mailbox.worker_context') {
+            return {
+              mailboxId: MAILBOX_ID,
+              scope: 'private',
+              ownerUserId: null,
+              provider: 'imap_smtp',
+              emailAddress: 'u@example.com',
+              status: 'active',
+              syncCursor: null,
+              lastSyncedAt: null,
+              imapHost: 'imap.example.com',
+              imapPort: 993,
+              smtpHost: 'smtp.example.com',
+              smtpPort: 465,
+              credential: {
+                keyId: sealed.keyId,
+                envelope: sealed.envelope.toString('base64'),
+                tokenExpiresAt: null,
+              },
+            } satisfies MailMailboxWorkerContextView;
+          }
+          return null;
+        },
+        execute: async (cmd: string, input: Record<string, unknown>) => {
+          if (cmd === 'mail.sync.writeback_claim') {
+            const next = claimIdx < claimedItems.length ? [claimedItems[claimIdx++]!] : [];
+            return { items: next };
+          }
+          executed.push({ cmd, input });
+          return {};
+        },
+      }) as unknown as Runtime;
+
+    let wbCalls = 0;
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      openSyncSession() {
+        return {
+          async listFoldersDetailed() {
+            return { folders: [], foldersComplete: true };
+          },
+          async syncFolder() {
+            throw new Error('should not sync');
+          },
+          async applyThreadChanges() {
+            wbCalls += 1;
+            if (wbCalls === 1) {
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'move failed after flags', {
+                permanent: false,
+                failedMoveOnly: true,
+                flagsApplied: true,
+                movedMessages: [
+                  {
+                    messageId: '00000000-0000-4000-8000-000000000311',
+                    providerUid: 88,
+                    destinationUidvalidity: '77',
+                  },
+                ],
+              });
+            }
+            return {
+              movedMessages: [],
+              hasDeferredMessages: true,
+            };
+          },
+          async close() {},
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: makeRuntime(),
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID, writebackOnly: true },
+    );
+
+    expect(wbCalls).toBe(2);
+    expect(executed[0]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000111',
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+        movedFolderId: '00000000-0000-4000-8000-000000000201',
+        movedMessages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000311',
+            providerUid: 88,
+            providerMessageId: 'imap:Archive:77:88',
+          },
+        ],
+      },
+    });
+    expect(executed[1]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000111',
+        errorCode: 'MAILBOX_WRITEBACK_FAILED',
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    expect(executed[2]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000112',
+        appliedMoveGen: null,
+        appliedReadGen: null,
+        appliedFlagGen: null,
+      },
+    });
+    expect(executed[3]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        threadId: '00000000-0000-4000-8000-000000000112',
+        errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
+        permanent: false,
+        appliedMoveGen: 1,
+      },
+    });
+  });
 });

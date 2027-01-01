@@ -1144,6 +1144,7 @@ async function flushPendingWritebacks(args: {
           };
         });
 
+      const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
       try {
         let result: WebmailWritebackResult;
         if (ctx.provider === 'gmail') {
@@ -1182,27 +1183,39 @@ async function flushPendingWritebacks(args: {
         }
 
         const movedMessages = mapMoved(result.movedMessages);
-        const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
+        const deferred = result.hasDeferredMessages === true;
+        const deferAck = incompleteMove || deferred;
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
           expectedWritebackGen: item.writebackGen,
-          appliedMoveGen: incompleteMove ? null : item.pendingMoveGen,
+          appliedMoveGen: deferAck ? null : item.pendingMoveGen,
           movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
           movedMessages,
-          appliedReadGen: incompleteMove ? null : item.pendingReadGen,
-          appliedFlagGen: incompleteMove ? null : item.pendingFlagGen,
-          nextMessageCursor: incompleteMove ? item.nextMessageCursor : null,
+          appliedReadGen: deferAck ? null : item.pendingReadGen,
+          appliedFlagGen: deferAck ? null : item.pendingFlagGen,
+          ...(deferred ? {} : { nextMessageCursor: incompleteMove ? item.nextMessageCursor : null }),
         });
+        if (deferred) {
+          await executeWithCredential('mail.sync.writeback_fail', {
+            mailboxId,
+            threadId: item.threadId,
+            errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
+            permanent: false,
+            appliedMoveGen: item.pendingMoveGen,
+            appliedReadGen: item.pendingReadGen,
+            appliedFlagGen: item.pendingFlagGen,
+          }).catch(() => undefined);
+        }
       } catch (error) {
         const failedMoveOnly = error instanceof DomainError && error.details?.failedMoveOnly === true;
         const flagsApplied = error instanceof DomainError && error.details?.flagsApplied === true;
-        // Persist any partial message moves (and applied flags on move-only failures) confirmed before the error.
+        // Persist any partial message moves (and applied flags on final-page move-only failures) confirmed before the error.
         const partialMoved =
           error instanceof DomainError && Array.isArray(error.details?.movedMessages)
             ? (error.details.movedMessages as WebmailWritebackResult['movedMessages'])
             : [];
-        if (partialMoved.length > 0 || (failedMoveOnly && flagsApplied)) {
+        if (partialMoved.length > 0 || (failedMoveOnly && flagsApplied && !incompleteMove)) {
           await executeWithCredential('mail.sync.writeback_ack', {
             mailboxId,
             threadId: item.threadId,
@@ -1210,8 +1223,8 @@ async function flushPendingWritebacks(args: {
             appliedMoveGen: null,
             movedFolderId: partialMoved.length > 0 && moveTo !== null ? item.pendingMoveFolderId : null,
             movedMessages: partialMoved.length > 0 ? mapMoved(partialMoved) : [],
-            appliedReadGen: failedMoveOnly && flagsApplied ? item.pendingReadGen : null,
-            appliedFlagGen: failedMoveOnly && flagsApplied ? item.pendingFlagGen : null,
+            appliedReadGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingReadGen : null,
+            appliedFlagGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingFlagGen : null,
           }).catch(() => undefined);
         }
 

@@ -2143,6 +2143,7 @@ describe('@ludy/mail webmail connectors', () => {
       body: { destinationId: 'deleted-id' },
     });
     expect(outlookRes.movedMessages).toEqual([{ messageId: 'm1', providerMessageId: 'om1-moved' }]);
+    expect(outlookRes.hasDeferredMessages).toBe(true);
 
     // 3. IMAP UID MOVE with UIDVALIDITY check + COPYUID parsing (RFC 6851)
     const moveCommands: string[] = [];
