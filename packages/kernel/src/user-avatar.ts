@@ -3,6 +3,7 @@
 // Avatars are stored as isolated 'user_avatar' rows in ludy_kernel.file (never raw bytes in user_account,
 // never sent to Finance extraction) and referenced from ludy_kernel.tenant_member.avatar_file_id with a
 // composite FK (org_id, avatar_file_id) -> ludy_kernel.file (org_id, id).
+import { sql } from 'kysely';
 import { z } from 'zod';
 import { MAX_USER_AVATAR_BYTES, USER_AVATAR_TYPES, zId } from '@ludy/kernel-contract';
 import {
@@ -12,7 +13,9 @@ import {
   defineCommand,
   defineQuery,
   fileKey,
+  type CommandContext,
 } from '@ludy/kernel-runtime';
+import { acquireAdvisoryXactLock, advisoryLockKey } from './advisory-lock.ts';
 import { releaseOrgStorageReservation } from './billing-quotas.ts';
 import {
   DEFAULT_UPLOAD_BYTES_PER_DAY,
@@ -77,6 +80,88 @@ export function admitAvatarUploadCommand(
 
 export const admitAvatarUpload = admitAvatarUploadCommand();
 
+// Deletes a superseded user_avatar row from ludy_kernel.file once no longer referenced, matching the
+// zero-migration unlinkPosPreviewFileIfUnreferenced pattern (packages/kernel/src/channels.ts).
+// Deleting the row frees org_active_storage_bytes() immediately and lets sweepOrgOrphanBlobs remove
+// the unreferenced org/<org_id>/<sha256> blob after ORG_ORPHAN_MAX_AGE_HOURS via org_referenced_blobs.
+// (original_deleted_at is worker/system-only under file_original_guard.)
+async function reclaimSupersededAvatarFile(
+  trx: CommandContext['trx'],
+  orgId: string,
+  userId: string,
+  previousFileId: string,
+): Promise<boolean> {
+  await sql`SAVEPOINT avatar_file_reclaim`.execute(trx);
+  try {
+    const locked = await sql<{ id: string }>`
+      SELECT f.id
+        FROM ludy_kernel.file f
+       WHERE f.org_id = ${orgId}::uuid
+         AND f.id = ${previousFileId}::uuid
+         AND f.source = 'user_avatar'
+         AND f.created_by = ${userId}::uuid
+         AND f.held_until IS NULL
+         AND f.erased_at IS NULL
+         AND f.inbound_message_id IS NULL
+         AND f.promoted_at IS NULL
+         AND f.upload_entity_id IS NULL
+         AND NOT EXISTS (
+           SELECT 1
+             FROM ludy_kernel.tenant_member m
+            WHERE m.org_id = f.org_id
+              AND m.avatar_file_id = f.id
+         )
+         AND NOT EXISTS (
+           SELECT 1
+             FROM ludy_kernel.extraction x
+            WHERE x.org_id = f.org_id
+              AND x.file_id = f.id
+         )
+         FOR UPDATE OF f SKIP LOCKED
+    `.execute(trx);
+    const row = locked.rows[0];
+    if (!row) {
+      await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
+      return false;
+    }
+    const deleted = await sql<{ id: string }>`
+      DELETE FROM ludy_kernel.file f
+       WHERE f.org_id = ${orgId}::uuid
+         AND f.id = ${row.id}::uuid
+         AND f.source = 'user_avatar'
+         AND f.created_by = ${userId}::uuid
+         AND f.held_until IS NULL
+         AND f.erased_at IS NULL
+         AND f.inbound_message_id IS NULL
+         AND f.promoted_at IS NULL
+         AND f.upload_entity_id IS NULL
+         AND NOT EXISTS (
+           SELECT 1
+             FROM ludy_kernel.tenant_member m
+            WHERE m.org_id = f.org_id
+              AND m.avatar_file_id = f.id
+         )
+         AND NOT EXISTS (
+           SELECT 1
+             FROM ludy_kernel.extraction x
+            WHERE x.org_id = f.org_id
+              AND x.file_id = f.id
+         )
+       RETURNING f.id
+    `.execute(trx);
+    await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
+    return deleted.rows.length > 0;
+  } catch (error) {
+    await sql`ROLLBACK TO SAVEPOINT avatar_file_reclaim`.execute(trx);
+    await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
+    // Keep the row intact if another table still holds a RESTRICT/NO ACTION FK to it.
+    if ((error as { code?: string } | null)?.code === '23503') {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export const setMyAvatar = defineCommand({
   name: 'kernel.member.avatar.set',
   input: zSetMyAvatarInput,
@@ -100,6 +185,10 @@ export const setMyAvatar = defineCommand({
     }
 
     const userId = ctx.actor.userId;
+    await acquireAdvisoryXactLock(
+      ctx.trx,
+      advisoryLockKey('ludy.user_avatar', ctx.orgId.toLowerCase(), userId.toLowerCase()),
+    );
     const inserted = await ctx.trx
       .insertInto('ludy_kernel.file')
       .values({
@@ -170,7 +259,20 @@ export const setMyAvatar = defineCommand({
       .where('user_id', '=', userId)
       .execute();
 
-    ctx.audit({ target_user: userId, previous_file_id: member.avatar_file_id, file_id: fileId });
+    const previousFileId = member.avatar_file_id;
+    let previousFileReclaimed = false;
+    if (previousFileId !== null && previousFileId !== fileId) {
+      previousFileReclaimed = await reclaimSupersededAvatarFile(ctx.trx, ctx.orgId, userId, previousFileId);
+    }
+
+    ctx.audit({
+      target_user: userId,
+      previous_file_id: previousFileId,
+      file_id: fileId,
+      ...(previousFileId !== null && previousFileId !== fileId
+        ? { previous_file_reclaimed: previousFileReclaimed }
+        : {}),
+    });
     return { userId, avatarFileId: fileId };
   },
 });
@@ -192,6 +294,10 @@ export const clearMyAvatar = defineCommand({
     }
 
     const userId = ctx.actor.userId;
+    await acquireAdvisoryXactLock(
+      ctx.trx,
+      advisoryLockKey('ludy.user_avatar', ctx.orgId.toLowerCase(), userId.toLowerCase()),
+    );
     const member = await ctx.trx
       .selectFrom('ludy_kernel.tenant_member')
       .select(['avatar_file_id'])
@@ -204,19 +310,23 @@ export const clearMyAvatar = defineCommand({
       throw new DomainError('NOT_A_MEMBER', 403, 'Bạn không phải thành viên của tổ chức này');
     }
 
-    if (member.avatar_file_id !== null) {
+    const previousFileId = member.avatar_file_id;
+    let previousFileReclaimed = false;
+    if (previousFileId !== null) {
       await ctx.trx
         .updateTable('ludy_kernel.tenant_member')
         .set({ avatar_file_id: null })
         .where('org_id', '=', ctx.orgId)
         .where('user_id', '=', userId)
         .execute();
+      previousFileReclaimed = await reclaimSupersededAvatarFile(ctx.trx, ctx.orgId, userId, previousFileId);
     }
 
     ctx.audit({
       target_user: userId,
-      previous_file_id: member.avatar_file_id,
-      changed: member.avatar_file_id !== null,
+      previous_file_id: previousFileId,
+      changed: previousFileId !== null,
+      ...(previousFileId !== null ? { previous_file_reclaimed: previousFileReclaimed } : {}),
     });
     return { userId, avatarFileId: null };
   },
