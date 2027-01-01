@@ -68,7 +68,8 @@ const RENEWAL_EXPIRY_RE =
 const POST_SEAL_RE =
   /(?:sau niem phong|niem phong|ban giao|post[- ]?seal|handoff|xuat hoa don hop dong|kickoff du an|dong bo crm|sealed)/;
 const STUCK_INSTALLMENTS_RE =
-  /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|installment|nhac thanh toan|qua han thanh toan)/;
+  /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|moc thanh toan|installment(?:\s+milestones?)?|payment\s+milestones?|nhac thanh toan|qua han thanh toan)/;
+const PAYMENT_MILESTONE_PHRASE_RE = /\b(?:payment|installment)\s+milestones?\b|moc\s+thanh\s+toan/g;
 const OBLIGATIONS_MILESTONES_RE =
   /(?:nghia vu|de xuat cho duyet|pending proposal|obligation|milestone)/;
 
@@ -189,7 +190,10 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (RENEWAL_EXPIRY_RE.test(text)) matchedTopics.push('renewal_and_expiry_pack');
   if (POST_SEAL_RE.test(text)) matchedTopics.push('post_seal_handoff_pack');
   if (STUCK_INSTALLMENTS_RE.test(text)) matchedTopics.push('stuck_signers_and_installments_pack');
-  if (OBLIGATIONS_MILESTONES_RE.test(text)) matchedTopics.push('obligations_and_milestones_pack');
+  const textWithoutPaymentMilestones = text.replace(PAYMENT_MILESTONE_PHRASE_RE, ' ');
+  if (OBLIGATIONS_MILESTONES_RE.test(textWithoutPaymentMilestones)) {
+    matchedTopics.push('obligations_and_milestones_pack');
+  }
 
   return {
     matchedTopics,

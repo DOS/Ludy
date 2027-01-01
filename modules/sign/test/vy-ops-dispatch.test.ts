@@ -507,6 +507,49 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
     }
   });
 
+  it('counts deterministic proposed rows with proposal_json = null using row contract_value (#14167)', async () => {
+    const { trx } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('ctx_le_scope')) {
+        return { rows: [{ whole_org: true }] };
+      }
+      if (compiled.sql.includes('envelope_obligation') && compiled.parameters.includes('proposed')) {
+        return {
+          rows: [
+            {
+              proposal_json: null,
+              contract_value: '45000000.0000',
+              currency: 'VND',
+              obligations_json: [],
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+      kind: 'obligations_and_milestones_pack',
+      windowDays: 30,
+      horizonDays: 30,
+      stageTasks: false,
+      language: 'en',
+      taintedAiInput: false,
+    });
+    expect(res.pack.kind).toBe('obligations_and_milestones_pack');
+    if (res.pack.kind === 'obligations_and_milestones_pack') {
+      expect(res.pack.counts.pendingProposalsCount).toBe(1);
+      expect(res.pack.counts.proposedMilestonesCount).toBe(0);
+      expect(res.pack.totalsByCurrency).toEqual([
+        { currency: 'VND', proposedTotal: '45000000', dueMilestoneContractTotal: '0' },
+      ]);
+    }
+    expect(res.summaryEn).not.toContain('AI proposals');
+    expect(res.summaryVi).not.toContain('đề xuất AI');
+    expect(res.draftTasks[0]?.titleEn).toBe('Review 1 pending obligation proposal(s)');
+  });
+
   it('fails closed with branch_scope_sealed_closed when ctx_le_scope does not include *', async () => {
     const { trx } = createFakeTrx((compiled) => {
       if (compiled.sql.includes('ctx_le_scope')) {

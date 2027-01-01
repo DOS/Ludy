@@ -1001,8 +1001,8 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       if (pack.counts.pendingProposalsCount > 0) {
         tasks.push({
           key: 'sign.obligation_proposals_review',
-          titleVi: `Duyệt ${pack.counts.pendingProposalsCount} đề xuất nghĩa vụ hợp đồng do AI gợi ý`,
-          titleEn: `Review ${pack.counts.pendingProposalsCount} pending AI obligation proposal(s)`,
+          titleVi: `Duyệt ${pack.counts.pendingProposalsCount} đề xuất nghĩa vụ hợp đồng đang chờ`,
+          titleEn: `Review ${pack.counts.pendingProposalsCount} pending obligation proposal(s)`,
           priority: 'medium',
           count: pack.counts.pendingProposalsCount,
         });
@@ -1052,8 +1052,8 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       const dueWindowSuffixEn =
         pack.horizonDays === 7 ? '' : ` (${pack.counts.dueSoon7dMilestonesCount} within 7d)`;
       return {
-        summaryVi: `Nghĩa vụ & mốc hợp đồng (${pack.horizonDays} ngày): ${pack.counts.pendingProposalsCount} đề xuất AI chờ duyệt (${pack.counts.proposedMilestonesCount} mốc gợi ý), ${pack.counts.overdueMilestonesCount} mốc quá hạn và ${pack.counts.dueInHorizonMilestonesCount} mốc sắp đến hạn (${pack.horizonDays} ngày${dueWindowSuffixVi}) trên ${pack.counts.envelopesWithDueMilestonesCount} hồ sơ.`,
-        summaryEn: `Obligations & milestones (${pack.horizonDays}d): ${pack.counts.pendingProposalsCount} pending AI proposals (${pack.counts.proposedMilestonesCount} suggested milestones), ${pack.counts.overdueMilestonesCount} overdue and ${pack.counts.dueInHorizonMilestonesCount} due in ${pack.horizonDays}d${dueWindowSuffixEn} across ${pack.counts.envelopesWithDueMilestonesCount} envelopes.`,
+        summaryVi: `Nghĩa vụ & mốc hợp đồng (${pack.horizonDays} ngày): ${pack.counts.pendingProposalsCount} đề xuất chờ duyệt (${pack.counts.proposedMilestonesCount} mốc gợi ý), ${pack.counts.overdueMilestonesCount} mốc quá hạn và ${pack.counts.dueInHorizonMilestonesCount} mốc sắp đến hạn (${pack.horizonDays} ngày${dueWindowSuffixVi}) trên ${pack.counts.envelopesWithDueMilestonesCount} hồ sơ.`,
+        summaryEn: `Obligations & milestones (${pack.horizonDays}d): ${pack.counts.pendingProposalsCount} pending proposals (${pack.counts.proposedMilestonesCount} suggested milestones), ${pack.counts.overdueMilestonesCount} overdue and ${pack.counts.dueInHorizonMilestonesCount} due in ${pack.horizonDays}d${dueWindowSuffixEn} across ${pack.counts.envelopesWithDueMilestonesCount} envelopes.`,
       };
     }
   }

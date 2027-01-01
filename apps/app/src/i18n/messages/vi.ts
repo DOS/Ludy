@@ -83434,7 +83434,7 @@ export const vi = {
         },
         obligations_and_milestones_pack: {
           title: 'Nghĩa vụ & mốc hợp đồng',
-          hint: 'Đề xuất AI chờ duyệt & mốc nghĩa vụ sắp/quá hạn',
+          hint: 'Đề xuất chờ duyệt & mốc nghĩa vụ sắp/quá hạn',
         },
       },
       aiStates: {

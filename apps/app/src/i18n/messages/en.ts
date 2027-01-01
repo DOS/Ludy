@@ -83428,7 +83428,7 @@ export const en = {
         },
         obligations_and_milestones_pack: {
           title: 'Obligations & milestones',
-          hint: 'Pending AI proposals & due or overdue obligation milestones',
+          hint: 'Pending proposals & due or overdue obligation milestones',
         },
       },
       aiStates: {
