@@ -48,6 +48,16 @@ describe('upload type detection', () => {
     expect(sniffType(text('<!-- comment -->\n<!DOCTYPE html>\n<html></html>'))).toBeNull();
     expect(sniffType(text('<!--><html></html>'))).toBeNull();
     expect(sniffType(text('<!---><html></html>'))).toBeNull();
+    expect(sniffType(text('<!-- comment --!><html></html>'))).toBeNull();
+    expect(sniffType(text('<!-- a --!><html></html><!-- b -->'))).toBeNull();
+    expect(sniffType(text('<!-- a --> <!-- b --!> <!doctype html>'))).toBeNull();
+    expect(sniffType(text('<!----!><html></html>'))).toBeNull();
+    expect(sniffType(text('<!-- a ---!><svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull();
+    expect(sniffType(text('<!-- --!><?xml version="1.0"?><svg/>'))).toBeNull();
+    expect(sniffType(text('<!-- comment --!><script>alert(1)</script>'))).toBeNull();
+    expect(sniffType(text(`${'<!----!>'.repeat(5000)}<html></html>`))).toBeNull();
+    expect(sniffType(text('<!-- a --!><HDon/>'))).toBe('application/xml');
+    expect(sniffType(text('<!---!><html></html>'))).toBe('application/xml');
     expect(sniffType(text('<svg xmlns="http://www.w3.org/2000/svg"><text>x</text></svg>'))).toBeNull();
     expect(sniffType(text('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>'))).toBeNull();
     expect(sniffType(text('<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg/>'))).toBeNull();

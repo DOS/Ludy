@@ -16,6 +16,10 @@ import {
   sanitizeDraftNote,
   type LyFinanceQueryRunner,
 } from '../src/index.ts';
+import {
+  formatCitExpenseActivityMessage,
+  formatCitExpenseProposalTitle,
+} from '../src/vy-ly-dispatch.ts';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const ENTITY_ID = '22222222-2222-4222-8222-222222222222';
@@ -28,7 +32,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 9 draft-only dispatch kinds', () => {
+  it('supports strictly the 11 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
@@ -39,6 +43,8 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       'bank_unmatched_triage_pack',
       'books_health_and_unusual_entries_pack',
       'bad_debt_and_cash_forecast_pack',
+      'cit_evidence_and_expense_variance_pack',
+      'working_capital_and_inventory_health_pack',
     ]);
   });
 
@@ -623,6 +629,167 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       bankTransferAllowed: true,
     });
     expect(badBadDebtCashTransfer.success).toBe(false);
+
+    const validCitExpense = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'cit_evidence_and_expense_variance_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-cit-01',
+      dispatchRequestHash: '2'.repeat(64),
+      period: '2026-Q3',
+      asOfDate: '2026-11-30',
+      currency: 'VND',
+      regime: 'tt133',
+      citEvidence: {
+        monthsCovered: ['2026-07', '2026-08', '2026-09'],
+        scannedDocumentCount: 12,
+        flaggedInvoiceCount: 3,
+        completeInvoiceCount: 1,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 0,
+        incompleteInvoiceCount: 2,
+        totalRequiredItems: 5,
+        uploadedItemCount: 2,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 0,
+        missingItemCount: 3,
+        totalCitExposure: '5000000',
+        citRate: '0.2',
+        sourceTruncated: false,
+        categories: [{ category: 'non_cash_over_threshold', invoiceCount: 2 }],
+      },
+      expenseVariance: {
+        month: '2026-09',
+        previousMonth: '2026-08',
+        thresholdAmount: '5000000',
+        thresholdPercent: '30',
+        missingPrevious: false,
+        missingAverage: true,
+        moreFlagged: 0,
+        lines: [
+          {
+            accountCode: '6422',
+            accountName: 'Chi phí quản lý doanh nghiệp',
+            amount: '30000000',
+            basisAmount: '10000000',
+            changeAmount: '20000000',
+            percent: '200.0',
+            direction: 'up',
+            against: 'previous',
+            isNew: false,
+            vouchers: 2,
+          },
+        ],
+      },
+      reviewBrief: 'TT133 (2026-Q3): aggregate CIT evidence and variance brief',
+      totalAmount: '25000000',
+      itemCount: 4,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: false,
+    });
+    expect(validCitExpense.success).toBe(true);
+
+    const badCitExpense = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'cit_evidence_and_expense_variance_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-cit-01',
+      dispatchRequestHash: '2'.repeat(64),
+      period: '2000-01',
+      asOfDate: '2000-02-01',
+      currency: 'VND',
+      regime: 'tt133',
+      citEvidence: {
+        monthsCovered: ['2000-01'],
+        scannedDocumentCount: 0,
+        flaggedInvoiceCount: 0,
+        completeInvoiceCount: 0,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 0,
+        incompleteInvoiceCount: 0,
+        totalRequiredItems: 0,
+        uploadedItemCount: 0,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 0,
+        missingItemCount: 0,
+        totalCitExposure: '0',
+        citRate: '0.2',
+        sourceTruncated: false,
+        categories: [],
+      },
+      expenseVariance: {
+        month: '2000-01',
+        previousMonth: '1999-12',
+        thresholdAmount: '5000000',
+        thresholdPercent: '30',
+        missingPrevious: true,
+        missingAverage: true,
+        moreFlagged: 0,
+        lines: [],
+      },
+      reviewBrief: null,
+      totalAmount: '0',
+      itemCount: 0,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: true,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: false,
+    });
+    expect(badCitExpense.success).toBe(false);
+
+    // 2000-01 with previousMonth 1999-12 must parse cleanly when side-effect flags are false.
+    const validJan2000 = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'cit_evidence_and_expense_variance_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-cit-2k',
+      dispatchRequestHash: '2'.repeat(64),
+      period: '2000-01',
+      asOfDate: '2000-02-01',
+      currency: 'VND',
+      regime: 'tt133',
+      citEvidence: {
+        monthsCovered: ['2000-01'],
+        scannedDocumentCount: 0,
+        flaggedInvoiceCount: 0,
+        completeInvoiceCount: 0,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 0,
+        incompleteInvoiceCount: 0,
+        totalRequiredItems: 0,
+        uploadedItemCount: 0,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 0,
+        missingItemCount: 0,
+        totalCitExposure: '0',
+        citRate: '0.2',
+        sourceTruncated: false,
+        categories: [],
+      },
+      expenseVariance: {
+        month: '2000-01',
+        previousMonth: '1999-12',
+        thresholdAmount: '5000000',
+        thresholdPercent: '30',
+        missingPrevious: true,
+        missingAverage: true,
+        moreFlagged: 0,
+        lines: [],
+      },
+      reviewBrief: null,
+      totalAmount: '0',
+      itemCount: 0,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: false,
+    });
+    expect(validJan2000.success).toBe(true);
   });
 
   it('computes deterministic order-independent request hashes and detects payload changes', () => {
@@ -794,6 +961,83 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         idempotencyKey: 'dispatch-bdc-hash-02',
       }).success,
     ).toBe(false);
+
+    const citVi = zVyLyDispatchInput.parse({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      period: '2026-10',
+      lang: 'vi',
+      idempotencyKey: 'dispatch-cit-hash-01',
+    });
+    const citEn = zVyLyDispatchInput.parse({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      period: '2026-10',
+      lang: 'en',
+      idempotencyKey: 'dispatch-cit-hash-01',
+    });
+    const citQ3 = zVyLyDispatchInput.parse({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      period: '2026-Q3',
+      lang: 'vi',
+      idempotencyKey: 'dispatch-cit-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, citVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, citEn),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, citVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, citQ3),
+    );
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: '2100-01',
+        idempotencyKey: 'dispatch-cit-hash-02',
+      }).success,
+    ).toBe(false);
+
+    const wcVi = zVyLyDispatchInput.parse({
+      kind: 'working_capital_and_inventory_health_pack',
+      period: '2026-Q3',
+      idempotencyKey: 'dispatch-wc-hash-01',
+    });
+    const wcEn = zVyLyDispatchInput.parse({
+      kind: 'working_capital_and_inventory_health_pack',
+      period: '2026-Q3',
+      lang: 'en',
+      idempotencyKey: 'dispatch-wc-hash-01',
+    });
+    const wcMonth = zVyLyDispatchInput.parse({
+      kind: 'working_capital_and_inventory_health_pack',
+      period: '2026-09',
+      idempotencyKey: 'dispatch-wc-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, wcVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, wcEn),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, wcVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, wcMonth),
+    );
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026',
+        idempotencyKey: 'dispatch-wc-year-01',
+      }).success,
+    ).toBe(true);
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2100-01',
+        idempotencyKey: 'dispatch-wc-bad-01',
+      }).success,
+    ).toBe(false);
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026-Q3',
+        autoPost: true,
+        idempotencyKey: 'dispatch-wc-bad-02',
+      }).success,
+    ).toBe(false);
   });
 
   it('sanitizes draft notes by stripping HTML, stealth controls, and em dashes', () => {
@@ -892,5 +1136,34 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         { actor: USER_ACTOR, orgId: ORG_ID },
       ),
     ).rejects.toMatchObject({ code: 'LY_TOOL_NOT_ALLOWED', status: 400 });
+  });
+
+  it('Wave 47-6: cites varianceMonth explicitly on quarterly CIT proposal titles and activity logs (#14276)', () => {
+    const quarterlyTitle = formatCitExpenseProposalTitle({
+      period: '2026-Q3',
+      varianceMonth: '2026-09',
+      flaggedInvoiceCount: 4,
+      totalCitExposure: '12500000',
+      currency: 'VND',
+      varianceLineCount: 2,
+    });
+    expect(quarterlyTitle).toContain('kỳ 2026-Q3');
+    expect(quarterlyTitle).toContain('biến động chi phí tháng 2026-09');
+    expect(quarterlyTitle.length).toBeLessThanOrEqual(300);
+
+    const monthlyTitle = formatCitExpenseProposalTitle({
+      period: '2026-10',
+      varianceMonth: '2026-10',
+      flaggedInvoiceCount: 1,
+      totalCitExposure: '500000',
+      currency: 'VND',
+      varianceLineCount: 1,
+    });
+    expect(monthlyTitle).toContain('biến động chi phí kỳ 2026-10');
+    expect(monthlyTitle).not.toContain('tháng 2026-10');
+
+    expect(formatCitExpenseActivityMessage('2026-Q3', '2026-09')).toContain('kỳ 2026-Q3');
+    expect(formatCitExpenseActivityMessage('2026-Q3', '2026-09')).toContain('tháng 2026-09');
+    expect(formatCitExpenseActivityMessage('2026-10', '2026-10')).toContain('kỳ 2026-10');
   });
 });

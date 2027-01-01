@@ -56,6 +56,8 @@ import {
 import { pendingInteraction, rememberInteraction, wellFormedUid } from './lib/oauth-consent.ts';
 import { legacySettingsTab, MOVED_SETTINGS_PAGES, SETTINGS_CARD, SETTINGS_TAB_TO } from './routes/settings/tabs.ts';
 import { inboxCountsInput, parseConversationInboxSearch } from './lib/conversation-inbox.ts';
+import { defaultInboxGetInput, normalizeInboxUuid } from './lib/inbox-prefetch.ts';
+import { defaultVoucherGetInput, normalizeVoucherUuid } from './lib/vouchers-prefetch.ts';
 import { OCCASION_IDS } from './lib/social-occasions.ts';
 import { parsePlanSearch } from './lib/social-plan-export.ts';
 import { parseSocialSearch } from './lib/social.ts';
@@ -1375,7 +1377,17 @@ export const inboxRoute = createRoute({
   },
   component: InboxPage,
 });
-export const inboxDetailRoute = createRoute({ getParentRoute: () => orgRoute, path: 'inbox/$id', component: InboxDetailPage });
+export const inboxDetailRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'inbox/$id',
+  loader: ({ params }) => {
+    const id = normalizeInboxUuid(params.id);
+    if (id) {
+      prefetchActiveOrg(params.slug, orpc.inbox.get.queryOptions({ input: defaultInboxGetInput(id) }));
+    }
+  },
+  component: InboxDetailPage,
+});
 const intakeRoute = createRoute({ getParentRoute: () => orgRoute, path: 'intake', component: IntakePage });
 // ?q= starts the documents and vendors filters, and ?from=&to= sets the journal's range: where the command palette's
 // search results go (#673).
@@ -1624,7 +1636,17 @@ const journalRoute = createRoute({ getParentRoute: () => orgRoute, path: 'journa
 // Cash and bank vouchers (issue #327); ?type=&from=&to= keep the list's filters (#1513).
 const vouchersRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers', validateSearch: parseVouchersSearch, component: VouchersPage });
 // The print view of one posted cash voucher (#6814): a sibling of the list, so it is not drawn inside it; the shell around it hides itself when printing.
-const voucherPrintRoute = createRoute({ getParentRoute: () => orgRoute, path: 'vouchers/$id/print', component: VoucherPrintPage });
+export const voucherPrintRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: 'vouchers/$id/print',
+  loader: ({ params }) => {
+    const id = normalizeVoucherUuid(params.id);
+    if (id) {
+      prefetchActiveOrg(params.slug, orpc.vouchers.get.queryOptions({ input: defaultVoucherGetInput(id) }));
+    }
+  },
+  component: VoucherPrintPage,
+});
 // The register of fixed assets and prepaid costs (issue #919); optional ?period=YYYY-MM&guard=open deep-links the TT45 guard (#10817).
 const fixedAssetsRoute = createRoute({
   getParentRoute: () => orgRoute,

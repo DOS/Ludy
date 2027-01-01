@@ -16,6 +16,7 @@ import {
 import {
   CredentialVault,
   DomainError,
+  EgressError,
   generateVaultKey,
   parseVaultKey,
   type BlobStore,
@@ -36,7 +37,7 @@ import {
   sanitizeThreadingHeader,
   type DigestMessageRow,
 } from '@ludy/mod-mail';
-import { runMailSendJob, runMailSyncJob, type MailProvidersBundle } from '../src/mail-worker.ts';
+import { createSentCopyScheduler, runMailSendJob, runMailSyncJob, type MailProvidersBundle } from '../src/mail-worker.ts';
 
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const MAILBOX_ID = '00000000-0000-4000-8000-000000000002';
@@ -2487,5 +2488,1123 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     const removed = resolveRemovedFolderIds(['Label_1', 'Label_missing', 'Label_2', 'Label_missing'], folderIdByProvider);
     expect([...removed]).toEqual(['folder-vip', 'folder-urgent']);
     expect(removed.has(undefined as unknown as string)).toBe(false);
+  });
+
+  it('passes pendingDeletedProviderUids on non-final flushes during multi-flush IMAP sync (#13943)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'user@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const calls: MailSyncApplyInput[] = [];
+
+    const ctxView: MailMailboxWorkerContextView = {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider: 'imap_smtp',
+      status: 'active',
+      emailAddress: 'user@example.com',
+      imapHost: 'imap.example.com',
+      imapPort: 993,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 587,
+      syncCursor: null,
+      lastSyncedAt: null,
+      credential: {
+        keyId: sealed.keyId,
+        envelope: sealed.envelope.toString('base64'),
+        tokenExpiresAt: null,
+      },
+    };
+
+    const upserts = Array.from({ length: 51 }, (_, idx) => ({
+      providerMessageId: `imap:Sent:9:${10 + idx}`,
+      providerThreadId: `imap-msg:m${idx}@example.com`,
+      providerFolderIds: ['Sent'],
+      providerUid: 10 + idx,
+      rawRfc822: Buffer.from(`Message-ID: <m${idx}@example.com>\r\n\r\nhi`, 'utf8'),
+      isRead: true,
+      isFlagged: false,
+      direction: 'outbound' as const,
+    }));
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async verifyAndListFolders() {
+        return [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 }];
+      },
+      async syncFolder() {
+        return {
+          state: { providerFolderId: 'Sent', uidvalidity: 9, uidnext: 100, highestmodseq: null, uidvalidityReset: false },
+          upserts,
+          deletedUids: [3],
+          flagUpdates: [],
+          nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return ctxView;
+        if (name === 'mail.sync.imap_state') {
+          return {
+            folders: [
+              {
+                folderId: '00000000-0000-4000-8000-000000000010',
+                providerFolderId: 'Sent',
+                kind: 'sent',
+                imapUidvalidity: 9,
+                imapUidnext: 100,
+                imapHighestmodseq: null,
+                knownUids: [3],
+              },
+            ],
+          };
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        calls.push(zMailSyncApplyInput.parse(input));
+        return { mailboxId: MAILBOX_ID, upserted: input.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.messages).toHaveLength(50);
+    expect(calls[0]!.deletedProviderUids).toEqual([]);
+    expect(calls[0]!.pendingDeletedProviderUids).toEqual([{ providerFolderId: 'Sent', uid: 3 }]);
+    expect(calls[1]!.messages).toHaveLength(1);
+    expect(calls[1]!.deletedProviderUids).toEqual([{ providerFolderId: 'Sent', uid: 3 }]);
+  });
+
+  it('runs slow IMAP Sent copies off the mail-send slot, isolates hosts, falls back inline on burst, and logs shutdown drops (#13943)', async () => {
+    const started: string[] = [];
+    const resolvers = new Map<string, () => void>();
+    const makeTask = (label: string) => () =>
+      new Promise<void>((resolve) => {
+        started.push(label);
+        resolvers.set(label, resolve);
+      });
+
+    const scheduler = createSentCopyScheduler({
+      maxConcurrent: 2,
+      maxPending: 2,
+      maxPendingPerHost: 2,
+      maxPendingBytes: 100,
+    });
+
+    // Two different hosts run in parallel immediately.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm1', estimatedBytes: 10, save: makeTask('a1') })).toBe(true);
+    expect(scheduler.schedule({ hostKey: 'fast-b.test', messageId: 'm2', estimatedBytes: 10, save: makeTask('b1') })).toBe(true);
+    expect(started).toEqual(['a1', 'b1']);
+
+    // Second copy for the same host queues behind a1 instead of consuming the other slot or racing on the host.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm3', estimatedBytes: 10, save: makeTask('a2') })).toBe(true);
+    expect(started).toEqual(['a1', 'b1']);
+
+    // Backlog byte cap rejects oversized pending work so runMailSendJob falls back inline.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm4', estimatedBytes: 200, save: makeTask('a3') })).toBe(false);
+
+    // Completing a1 starts a2 automatically.
+    resolvers.get('a1')!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toEqual(['a1', 'b1', 'a2']);
+
+    // Queue one more copy and verify drain logs dropped queued messageId.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'drop-12345678', estimatedBytes: 10, save: makeTask('a4') })).toBe(true);
+    const warnings: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+    try {
+      resolvers.get('b1')!();
+      resolvers.get('a2')!();
+      await scheduler.drain(1_000);
+    } finally {
+      console.warn = origWarn;
+    }
+    expect(warnings.some((line) => line.includes('drop-123') && line.includes('SHUTDOWN'))).toBe(true);
+
+    // runMailSendJob resolves immediately without waiting for saveSentCopy when scheduleSentCopy accepts,
+    // and falls back inline (never dropping the copy) when scheduleSentCopy returns false.
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'u@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const ctxView: MailMailboxWorkerContextView = {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider: 'imap_smtp',
+      status: 'active',
+      emailAddress: 'u@example.com',
+      imapHost: 'imap.slow.test',
+      imapPort: 993,
+      smtpHost: 'smtp.slow.test',
+      smtpPort: 587,
+      syncCursor: null,
+      lastSyncedAt: null,
+      credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+    };
+    const beginSendPlan: MailMessageBeginSendResult = {
+      action: 'send',
+      messageId: MESSAGE_ID,
+      mailboxId: MAILBOX_ID,
+      threadId: THREAD_ID,
+      externalCallKey: 'ext-key-13943',
+      sendAttempt: 1,
+      rfcMessageId: '<m-13943@example.com>',
+      providerThreadId: null,
+      fromAddress: 'u@example.com',
+      fromName: 'User',
+      toAddresses: [{ email: 'to@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Hello',
+      bodyText: 'Body',
+      sanitizedHtmlKey: null,
+      inReplyTo: null,
+      referencesIds: [],
+      attachments: [],
+    };
+    let copyFinished = false;
+    let releaseCopy!: () => void;
+    const deferredCopy = new Promise<void>((resolve) => {
+      releaseCopy = resolve;
+    });
+    const scheduled: Array<() => Promise<void>> = [];
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async sendRaw() {
+        return { providerMessageId: 'smtp-13943', providerThreadId: null };
+      },
+      async saveSentCopy() {
+        await deferredCopy;
+        copyFinished = true;
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const sendRuntime = {
+      async appOn() {
+        return true;
+      },
+      async query() {
+        return ctxView;
+      },
+      async execute(name: string) {
+        if (name === 'mail.message.begin_send') return beginSendPlan;
+        if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+        throw new Error(`unexpected execute ${name}`);
+      },
+    } as unknown as Runtime;
+
+    await runMailSendJob(
+      {
+        runtime: sendRuntime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+        scheduleSentCopy(req) {
+          expect(req.hostKey).toBe('imap.slow.test');
+          scheduled.push(req.save);
+          return true;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+
+    expect(scheduled).toHaveLength(1);
+    expect(copyFinished).toBe(false);
+    const running = scheduled[0]!();
+    releaseCopy();
+    await running;
+    expect(copyFinished).toBe(true);
+
+    // Deferred copy re-checks mailbox liveness and skips saveSentCopy if the mailbox disconnected while queued.
+    let disconnectedCopyCalls = 0;
+    let currentStatus: 'active' | 'disconnected' = 'active';
+    const disconnectedScheduled: Array<() => Promise<void>> = [];
+    await runMailSendJob(
+      {
+        runtime: {
+          async appOn() {
+            return true;
+          },
+          async query() {
+            return { ...ctxView, status: currentStatus };
+          },
+          async execute(name: string) {
+            if (name === 'mail.message.begin_send') return beginSendPlan;
+            if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+            throw new Error(`unexpected execute ${name}`);
+          },
+        } as unknown as Runtime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: {
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async sendRaw() {
+              return { providerMessageId: 'smtp-13943-d', providerThreadId: null };
+            },
+            async saveSentCopy() {
+              disconnectedCopyCalls += 1;
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        scheduleSentCopy(req) {
+          disconnectedScheduled.push(req.save);
+          return true;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+    currentStatus = 'disconnected';
+    await disconnectedScheduled[0]!();
+    expect(disconnectedCopyCalls).toBe(0);
+
+    // Fallback path when scheduler returns false: saveSentCopy runs inline so no copy is dropped.
+    let inlineCopyCalls = 0;
+    await runMailSendJob(
+      {
+        runtime: sendRuntime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: {
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async sendRaw() {
+              return { providerMessageId: 'smtp-13943-b', providerThreadId: null };
+            },
+            async saveSentCopy() {
+              inlineCopyCalls += 1;
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        scheduleSentCopy() {
+          return false;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+    expect(inlineCopyCalls).toBe(1);
+  });
+
+  it('syncs IMAP user folders in bounded rotating batches after system folders, skips EXAMINE failures, and prunes stale cursor keys (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    let savedCursor: string | null = JSON.stringify({
+      v: 1,
+      flagOffsets: { INBOX: 0, DeletedFolder: 42 },
+    });
+    const customFlagsSeen = new Map<string, boolean | undefined>();
+    const pass1: string[] = [];
+    const pass2: string[] = [];
+    let currentLog = pass1;
+
+    const customFolders = Array.from({ length: 12 }, (_, i) => ({
+      providerFolderId: `Projects/P${i}`,
+      name: `Projects/P${i}`,
+      kind: 'custom' as const,
+      sortOrder: 100 + i,
+    }));
+
+    const ctxView = (): MailMailboxWorkerContextView => ({
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: null,
+      provider: 'imap_smtp',
+      emailAddress: 'inbox@example.com',
+      status: 'active',
+      syncCursor: savedCursor,
+      lastSyncedAt: null,
+      imapHost: 'imap.example.com',
+      imapPort: 993,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 587,
+      credential: {
+        keyId: sealed.keyId,
+        envelope: sealed.envelope.toString('base64'),
+        tokenExpiresAt: null,
+      },
+    });
+
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') return ctxView();
+        if (name === 'mail.sync.imap_state') return { folders: [] };
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        const parsed = zMailSyncApplyInput.parse(input);
+        if (parsed.nextCursor !== undefined) savedCursor = parsed.nextCursor;
+        return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async verifyAndListFolders() {
+        return [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+          { providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 },
+          ...customFolders,
+        ];
+      },
+      async syncFolder(
+        _cfg: unknown,
+        _sec: unknown,
+        folderName: string,
+        _state: unknown,
+        opts?: { isCustomFolder?: boolean },
+      ) {
+        currentLog.push(folderName);
+        customFlagsSeen.set(folderName, opts?.isCustomFolder);
+        if (folderName === 'Projects/P3') {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP EXAMINE failed for Projects/P3', {
+            examineFailed: true,
+          });
+        }
+        return {
+          state: {
+            providerFolderId: folderName,
+            uidvalidity: 10,
+            uidnext: 2,
+            highestmodseq: null,
+            uidvalidityReset: false,
+          },
+          upserts: [],
+          deletedUids: [],
+          flagUpdates: [],
+          nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const deps = {
+      workerDb: {} as Db,
+      runtime,
+      store: makeMemoryStore(),
+      extract: makeExtractStub(),
+      broker,
+      mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+      imapMailboxSyncBudgetMs: 5_000,
+      imapMinFolderSliceMs: 15,
+    };
+
+    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
+    expect(pass1).toEqual([
+      'INBOX',
+      'Sent',
+      ...Array.from({ length: 10 }, (_, i) => `Projects/P${i}`),
+    ]);
+    expect(customFlagsSeen.get('INBOX')).toBe(false);
+    expect(customFlagsSeen.get('Projects/P0')).toBe(true);
+    const cursorAfterPass1 = JSON.parse(savedCursor ?? '{}') as {
+      customFolderOffset?: number;
+      flagOffsets?: Record<string, number>;
+    };
+    expect(cursorAfterPass1.customFolderOffset).toBe(10);
+    expect(cursorAfterPass1.flagOffsets).not.toHaveProperty('DeletedFolder');
+
+    currentLog = pass2;
+    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
+    // Pass 2 still reads INBOX & Sent first, then resumes custom folders at P10 (wrapping around cleanly, capped at 10).
+    expect(pass2.slice(0, 4)).toEqual(['INBOX', 'Sent', 'Projects/P10', 'Projects/P11']);
+    expect(pass2).toHaveLength(12);
+  });
+
+  it('passes pendingDeletedProviderMessageIds on non-final flushes and prunes custom folders only when foldersComplete is true (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({
+        kind: 'oauth',
+        accessToken: 'tok',
+        refreshToken: null,
+        scopes: ['Mail.ReadWrite'],
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'outlook'),
+    );
+
+    const runCase = async (foldersComplete: boolean) => {
+      const calls: MailSyncApplyInput[] = [];
+      const upserts = Array.from({ length: 51 }, (_, idx) => ({
+        providerMessageId: `om-new-${idx}`,
+        providerThreadId: `conv-${idx}`,
+        providerFolderIds: ['Archive'],
+        rawRfc822: Buffer.from(`Message-ID: <m-${idx}@example.com>\r\n\r\nhello`, 'utf8'),
+        isRead: false,
+        isFlagged: false,
+        direction: 'inbound' as const,
+      }));
+      const runtime = {
+        async appOn() {
+          return true;
+        },
+        async query(name: string) {
+          if (name === 'mail.mailbox.worker_context') {
+            return {
+              mailboxId: MAILBOX_ID,
+              scope: 'private',
+              ownerUserId: null,
+              provider: 'outlook',
+              emailAddress: 'u@example.com',
+              status: 'active',
+              syncCursor: null,
+              lastSyncedAt: null,
+              imapHost: null,
+              imapPort: null,
+              smtpHost: null,
+              smtpPort: null,
+              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+            } satisfies MailMailboxWorkerContextView;
+          }
+          if (name === 'mail.sync.outlook_state') {
+            return { syncCursor: null, lastSyncedAt: null, folders: [] };
+          }
+          throw new Error(`unexpected query ${name}`);
+        },
+        async execute(name: string, input: MailSyncApplyInput) {
+          expect(name).toBe('mail.sync.apply');
+          calls.push(zMailSyncApplyInput.parse(input));
+          return { mailboxId: MAILBOX_ID, upserted: input.messages.length, deleted: 0, flagUpdated: 0 };
+        },
+      } as unknown as Runtime;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: makeExtractStub(),
+          broker,
+          mailProviders: {
+            imapSmtp: {} as LudyMailImapSmtpConnector,
+            sandbox: new LudyMailSandboxConnector(),
+            outlook: {
+              provider: 'outlook' as const,
+              async syncIncremental() {
+                return {
+                  folders: [
+                    { providerFolderId: 'inbox-1', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+                    { providerFolderId: 'Archive', name: 'Archive', kind: 'archive' as const, sortOrder: 40 },
+                    { providerFolderId: 'deleted-sub', name: 'Deleted/Old', kind: 'custom' as const, sortOrder: 100 },
+                  ],
+                  foldersComplete,
+                  skippedProviderFolderIds: ['deleted-sub'],
+                  upserts,
+                  deletedProviderMessageIds: ['om-old-0'],
+                  flagUpdates: [],
+                  nextCursor: '{"v":1}',
+                };
+              },
+            } as unknown as NonNullable<MailProvidersBundle['outlook']>,
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+      return calls;
+    };
+
+    const completeCalls = await runCase(true);
+    expect(completeCalls.length).toBe(2);
+    expect(completeCalls[0]?.pendingDeletedProviderMessageIds).toEqual(['om-old-0']);
+    expect(completeCalls[0]?.pruneMissingCustomFolders).toBeUndefined();
+    expect(completeCalls[1]?.deletedProviderMessageIds).toEqual(['om-old-0']);
+    expect(completeCalls[1]?.pruneMissingCustomFolders).toBe(true);
+    expect(completeCalls[1]?.presentProviderFolderIds).toEqual(['inbox-1', 'Archive']);
+
+    const incompleteCalls = await runCase(false);
+    expect(incompleteCalls.length).toBe(2);
+    expect(incompleteCalls[1]?.pruneMissingCustomFolders).toBeUndefined();
+    expect(incompleteCalls[1]?.presentProviderFolderIds).toEqual([]);
+  });
+
+  it('skips IMAP custom folders that fail UID SEARCH, overflow, or time out before the shared deadline without blocking later folders (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    let savedCursor: string | null = null;
+    const synced: string[] = [];
+
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') {
+          return {
+            mailboxId: MAILBOX_ID,
+            scope: 'private',
+            ownerUserId: null,
+            provider: 'imap_smtp',
+            emailAddress: 'inbox@example.com',
+            status: 'active',
+            syncCursor: savedCursor,
+            lastSyncedAt: null,
+            imapHost: 'imap.example.com',
+            imapPort: 993,
+            smtpHost: 'smtp.example.com',
+            smtpPort: 587,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+          } satisfies MailMailboxWorkerContextView;
+        }
+        if (name === 'mail.sync.imap_state') return { folders: [] };
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        const parsed = zMailSyncApplyInput.parse(input);
+        if (parsed.nextCursor !== undefined) savedCursor = parsed.nextCursor;
+        return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async verifyAndListFolders() {
+        return [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+          { providerFolderId: 'BadSearch', name: 'BadSearch', kind: 'custom' as const, sortOrder: 100 },
+          { providerFolderId: 'BadOverflow', name: 'BadOverflow', kind: 'custom' as const, sortOrder: 101 },
+          { providerFolderId: 'BadTimeout', name: 'BadTimeout', kind: 'custom' as const, sortOrder: 102 },
+          { providerFolderId: 'BadClosed', name: 'BadClosed', kind: 'custom' as const, sortOrder: 103 },
+          { providerFolderId: 'BadReset', name: 'BadReset', kind: 'custom' as const, sortOrder: 104 },
+          { providerFolderId: 'GoodAfter', name: 'GoodAfter', kind: 'custom' as const, sortOrder: 105 },
+        ];
+      },
+      async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+        synced.push(folderName);
+        if (folderName === 'BadSearch') {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP UID SEARCH failed');
+        }
+        if (folderName === 'BadOverflow') {
+          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP SEARCH exceeded message limit');
+        }
+        if (folderName === 'BadTimeout') {
+          throw new EgressError('timeout', 'per-folder timeout before mailbox deadline');
+        }
+        if (folderName === 'BadClosed') {
+          throw new DomainError('MAILBOX_CONNECTION_CLOSED', 503, 'Mail server closed connection unexpectedly');
+        }
+        if (folderName === 'BadReset') {
+          const err = new Error('read ECONNRESET') as NodeJS.ErrnoException;
+          err.code = 'ECONNRESET';
+          throw err;
+        }
+        return {
+          state: {
+            providerFolderId: folderName,
+            uidvalidity: 10,
+            uidnext: 2,
+            highestmodseq: null,
+            uidvalidityReset: false,
+          },
+          upserts: [],
+          deletedUids: [],
+          flagUpdates: [],
+          nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+        imapMailboxSyncBudgetMs: 30_000,
+        imapMinFolderSliceMs: 15,
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(synced).toEqual(['INBOX', 'BadSearch', 'BadOverflow', 'BadTimeout', 'BadClosed', 'BadReset', 'GoodAfter']);
+  });
+
+  it('prunes missing IMAP custom folders before syncing remaining folders only when listing is complete (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+
+    const runCase = async (foldersComplete: boolean) => {
+      const events: string[] = [];
+      const runtime = {
+        async appOn() {
+          return true;
+        },
+        async query(name: string) {
+          if (name === 'mail.mailbox.worker_context') {
+            return {
+              mailboxId: MAILBOX_ID,
+              scope: 'private',
+              ownerUserId: null,
+              provider: 'imap_smtp',
+              emailAddress: 'inbox@example.com',
+              status: 'active',
+              syncCursor: null,
+              lastSyncedAt: null,
+              imapHost: 'imap.example.com',
+              imapPort: 993,
+              smtpHost: 'smtp.example.com',
+              smtpPort: 587,
+              credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+            } satisfies MailMailboxWorkerContextView;
+          }
+          if (name === 'mail.sync.imap_state') {
+            return {
+              folders: [
+                {
+                  folderId: '00000000-0000-4000-8000-000000000011',
+                  providerFolderId: 'INBOX',
+                  kind: 'inbox',
+                  imapUidvalidity: 1,
+                  imapUidnext: 2,
+                  imapHighestmodseq: null,
+                  knownUids: [],
+                },
+                {
+                  folderId: '00000000-0000-4000-8000-000000000012',
+                  providerFolderId: 'OldName',
+                  kind: 'custom',
+                  imapUidvalidity: 1,
+                  imapUidnext: 2,
+                  imapHighestmodseq: null,
+                  knownUids: [],
+                },
+              ],
+            } satisfies MailSyncImapStateView;
+          }
+          throw new Error(`unexpected query ${name}`);
+        },
+        async execute(name: string, input: MailSyncApplyInput) {
+          expect(name).toBe('mail.sync.apply');
+          const parsed = zMailSyncApplyInput.parse(input);
+          if (parsed.pruneMissingCustomFolders) {
+            events.push(`prune:${parsed.presentProviderFolderIds.join(',')}`);
+          } else {
+            events.push(`sync:${parsed.folders.map((f) => f.providerFolderId).join(',')}`);
+          }
+          return { mailboxId: MAILBOX_ID, upserted: 0, deleted: 0, flagUpdated: 0 };
+        },
+      } as unknown as Runtime;
+
+      await runMailSyncJob(
+        {
+          workerDb: {} as Db,
+          runtime,
+          store: makeMemoryStore(),
+          extract: makeExtractStub(),
+          broker,
+          mailProviders: {
+            sandbox: new LudyMailSandboxConnector(),
+            imapSmtp: {
+              provider: 'imap_smtp' as const,
+              async verifyAndListFoldersDetailed() {
+                return {
+                  folders: [
+                    { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+                    { providerFolderId: 'NewName', name: 'NewName', kind: 'custom' as const, sortOrder: 100 },
+                  ],
+                  foldersComplete,
+                };
+              },
+              async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+                events.push(`fetch:${folderName}`);
+                return {
+                  state: { providerFolderId: folderName, uidvalidity: 1, uidnext: 2, highestmodseq: null, uidvalidityReset: false },
+                  upserts: [],
+                  deletedUids: [],
+                  flagUpdates: [],
+                  nextFlagSweepOffset: 0,
+                  nextCondstoreAfterUid: 0,
+                  nextCondstoreTargetModseq: null,
+                  hasMore: false,
+                };
+              },
+            } as unknown as LudyMailImapSmtpConnector,
+          },
+        },
+        { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+      );
+      return events;
+    };
+
+    expect(await runCase(true)).toEqual([
+      'prune:INBOX,NewName',
+      'fetch:INBOX',
+      'sync:INBOX',
+      'fetch:NewName',
+      'sync:NewName',
+    ]);
+    expect(await runCase(false)).toEqual([
+      'fetch:INBOX',
+      'sync:INBOX',
+      'fetch:NewName',
+      'sync:NewName',
+    ]);
+  });
+
+  it('does not mark mailbox needs_reauth on transient 503 MAILBOX_AUTH_FAILED greeting during custom folder sync (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const statuses: Array<string | undefined> = [];
+    const synced: string[] = [];
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: {
+          async appOn() {
+            return true;
+          },
+          async query(name: string) {
+            if (name === 'mail.mailbox.worker_context') {
+              return {
+                mailboxId: MAILBOX_ID,
+                scope: 'private',
+                ownerUserId: null,
+                provider: 'imap_smtp',
+                emailAddress: 'inbox@example.com',
+                status: 'active',
+                syncCursor: null,
+                lastSyncedAt: null,
+                imapHost: 'imap.example.com',
+                imapPort: 993,
+                smtpHost: 'smtp.example.com',
+                smtpPort: 587,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+              } satisfies MailMailboxWorkerContextView;
+            }
+            if (name === 'mail.sync.imap_state') return { folders: [] };
+            throw new Error(`unexpected query ${name}`);
+          },
+          async execute(name: string, input: MailSyncApplyInput) {
+            expect(name).toBe('mail.sync.apply');
+            statuses.push(input.mailboxStatus);
+            return { mailboxId: MAILBOX_ID, upserted: 0, deleted: 0, flagUpdated: 0 };
+          },
+        } as unknown as Runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          sandbox: new LudyMailSandboxConnector(),
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async verifyAndListFolders() {
+              return [
+                { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+                { providerFolderId: 'Projects/A', name: 'Projects/A', kind: 'custom' as const, sortOrder: 100 },
+                { providerFolderId: 'Projects/B', name: 'Projects/B', kind: 'custom' as const, sortOrder: 101 },
+              ];
+            },
+            async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+              synced.push(folderName);
+              if (folderName === 'Projects/A') {
+                throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
+              }
+              return {
+                state: { providerFolderId: folderName, uidvalidity: 1, uidnext: 2, highestmodseq: null, uidvalidityReset: false },
+                upserts: [],
+                deletedUids: [],
+                flagUpdates: [],
+                nextFlagSweepOffset: 0,
+                nextCondstoreAfterUid: 0,
+                nextCondstoreTargetModseq: null,
+                hasMore: false,
+              };
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+        },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(synced).toEqual(['INBOX', 'Projects/A']);
+    expect(statuses).not.toContain('needs_reauth');
+  });
+
+  it('does not mark mailbox needs_reauth on 401 login NO throttle during custom folder sync after INBOX succeeded (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const statuses: Array<string | undefined> = [];
+    const synced: string[] = [];
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: {
+          async appOn() {
+            return true;
+          },
+          async query(name: string) {
+            if (name === 'mail.mailbox.worker_context') {
+              return {
+                mailboxId: MAILBOX_ID,
+                scope: 'private',
+                ownerUserId: null,
+                provider: 'imap_smtp',
+                emailAddress: 'inbox@example.com',
+                status: 'active',
+                syncCursor: null,
+                lastSyncedAt: null,
+                imapHost: 'imap.example.com',
+                imapPort: 993,
+                smtpHost: 'smtp.example.com',
+                smtpPort: 587,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+              } satisfies MailMailboxWorkerContextView;
+            }
+            if (name === 'mail.sync.imap_state') return { folders: [] };
+            throw new Error(`unexpected query ${name}`);
+          },
+          async execute(name: string, input: MailSyncApplyInput) {
+            expect(name).toBe('mail.sync.apply');
+            statuses.push(input.mailboxStatus);
+            return { mailboxId: MAILBOX_ID, upserted: 0, deleted: 0, flagUpdated: 0 };
+          },
+        } as unknown as Runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          sandbox: new LudyMailSandboxConnector(),
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async verifyAndListFolders() {
+              return [
+                { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+                { providerFolderId: 'Projects/A', name: 'Projects/A', kind: 'custom' as const, sortOrder: 100 },
+                { providerFolderId: 'Projects/B', name: 'Projects/B', kind: 'custom' as const, sortOrder: 101 },
+              ];
+            },
+            async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+              synced.push(folderName);
+              if (folderName === 'Projects/A') {
+                throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
+              }
+              return {
+                state: { providerFolderId: folderName, uidvalidity: 1, uidnext: 2, highestmodseq: null, uidvalidityReset: false },
+                upserts: [],
+                deletedUids: [],
+                flagUpdates: [],
+                nextFlagSweepOffset: 0,
+                nextCondstoreAfterUid: 0,
+                nextCondstoreTargetModseq: null,
+                hasMore: false,
+              };
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+        },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(synced).toEqual(['INBOX', 'Projects/A']);
+    expect(statuses).not.toContain('needs_reauth');
+  });
+
+  it('binds deferred IMAP Sent copy jobs to the original mailbox identity while allowing password rotation (#13943)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealCred = (username: string, password: string) => {
+      const sealed = broker.seal(
+        JSON.stringify({ kind: 'imap_smtp', username, password }),
+        mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+      );
+      return { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null };
+    };
+    const baseCtx: MailMailboxWorkerContextView = {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: '00000000-0000-4000-8000-000000000099',
+      provider: 'imap_smtp',
+      status: 'active',
+      emailAddress: 'alice@example.com',
+      imapHost: 'imap.shared.test',
+      imapPort: 993,
+      smtpHost: 'smtp.shared.test',
+      smtpPort: 587,
+      syncCursor: null,
+      lastSyncedAt: null,
+      credential: sealCred('alice@example.com', 'old-secret'),
+    };
+    const beginSendPlan: MailMessageBeginSendResult = {
+      action: 'send',
+      messageId: MESSAGE_ID,
+      mailboxId: MAILBOX_ID,
+      threadId: THREAD_ID,
+      externalCallKey: 'ext-key-13943-id',
+      sendAttempt: 1,
+      rfcMessageId: '<m-13943-id@example.com>',
+      providerThreadId: null,
+      fromAddress: 'alice@example.com',
+      fromName: 'Alice',
+      toAddresses: [{ email: 'to@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Identity check',
+      bodyText: 'Body',
+      sanitizedHtmlKey: null,
+      inReplyTo: null,
+      referencesIds: [],
+      attachments: [],
+    };
+
+    const runScenario = async (mutatedCtx: MailMailboxWorkerContextView) => {
+      let currentCtx: MailMailboxWorkerContextView = baseCtx;
+      const savedSecrets: Array<{ username: string; password: string }> = [];
+      const scheduled: Array<() => Promise<void>> = [];
+      const warnings: string[] = [];
+      const origWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '));
+      };
+      try {
+        await runMailSendJob(
+          {
+            runtime: {
+              async appOn() {
+                return true;
+              },
+              async query() {
+                return currentCtx;
+              },
+              async execute(name: string) {
+                if (name === 'mail.message.begin_send') return beginSendPlan;
+                if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+                throw new Error(`unexpected execute ${name}`);
+              },
+            } as unknown as Runtime,
+            store: makeMemoryStore(),
+            broker,
+            mailProviders: {
+              imapSmtp: {
+                provider: 'imap_smtp' as const,
+                async sendRaw() {
+                  return { providerMessageId: 'smtp-13943-id', providerThreadId: null };
+                },
+                async saveSentCopy(_cfg: unknown, sec: { username: string; password: string }) {
+                  savedSecrets.push({ username: sec.username, password: sec.password });
+                },
+              } as unknown as LudyMailImapSmtpConnector,
+              sandbox: new LudyMailSandboxConnector(),
+            },
+            scheduleSentCopy(req) {
+              scheduled.push(req.save);
+              return true;
+            },
+          },
+          { orgId: ORG_ID, messageId: MESSAGE_ID },
+        );
+        expect(scheduled).toHaveLength(1);
+        currentCtx = mutatedCtx;
+        await scheduled[0]!();
+      } finally {
+        console.warn = origWarn;
+      }
+      return { savedSecrets, warnings };
+    };
+
+    // Valid password rotation: same username, emailAddress, ownerUserId, scope -> uses fresh password.
+    const rotated = await runScenario({
+      ...baseCtx,
+      credential: sealCred('alice@example.com', 'rotated-secret'),
+    });
+    expect(rotated.savedSecrets).toEqual([{ username: 'alice@example.com', password: 'rotated-secret' }]);
+    expect(rotated.warnings).toHaveLength(0);
+
+    // Different IMAP username on the same mailboxId/host/port/emailAddress -> skipped without logging secrets.
+    const changedUsername = await runScenario({
+      ...baseCtx,
+      credential: sealCred('bob@example.com', 'bob-secret'),
+    });
+    expect(changedUsername.savedSecrets).toHaveLength(0);
+    expect(changedUsername.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+    expect(changedUsername.warnings.every((line) => !line.includes('bob') && !line.includes('secret'))).toBe(true);
+
+    // Case-only username change -> skipped because exact IMAP username comparison is required.
+    const caseChangedUsername = await runScenario({
+      ...baseCtx,
+      credential: sealCred('Alice@example.com', 'old-secret'),
+    });
+    expect(caseChangedUsername.savedSecrets).toHaveLength(0);
+    expect(caseChangedUsername.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+
+    // Changed emailAddress on the same mailboxId/host/port/username -> skipped without logging secrets.
+    const changedEmail = await runScenario({
+      ...baseCtx,
+      emailAddress: 'bob@example.com',
+    });
+    expect(changedEmail.savedSecrets).toHaveLength(0);
+    expect(changedEmail.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+    expect(changedEmail.warnings.every((line) => !line.includes('bob') && !line.includes('alice'))).toBe(true);
+
+    // Changed ownerUserId or scope on the same mailboxId -> skipped.
+    const changedOwner = await runScenario({
+      ...baseCtx,
+      ownerUserId: '00000000-0000-4000-8000-000000000088',
+    });
+    expect(changedOwner.savedSecrets).toHaveLength(0);
+    expect(changedOwner.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+
+    const changedScope = await runScenario({
+      ...baseCtx,
+      scope: 'shared',
+    });
+    expect(changedScope.savedSecrets).toHaveLength(0);
+    expect(changedScope.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
   });
 });

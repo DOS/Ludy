@@ -498,6 +498,7 @@ export interface LudyKernelSchema {
 export interface LudyMailSchema {
   'ludy_mail.folder': MailFolderTable;
   'ludy_mail.hosted_domain': MailHostedDomainTable;
+  'ludy_mail.imap_duplicate_uid': MailImapDuplicateUidTable;
   'ludy_mail.mailbox_account': MailMailboxAccountTable;
   'ludy_mail.mailbox_member': MailMailboxMemberTable;
   'ludy_mail.message': MailMessageTable;
@@ -9886,6 +9887,19 @@ export interface MailHostedDomainTable {
   ownership_lost_since: ColumnType<Date | null, Date | string | null, Date | string | null>;
   claim_release_started_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   claim_release_deleting_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+}
+
+/** ludy_mail.imap_duplicate_uid */
+export interface MailImapDuplicateUidTable {
+  org_id: ColumnType<string, string, NotGranted>;
+  id: ColumnType<string, string | undefined, NotGranted>;
+  mailbox_id: ColumnType<string, string, NotGranted>;
+  folder_id: ColumnType<string, string, NotGranted>;
+  duplicate_uid: ColumnType<string, string, NotGranted>;
+  kept_folder_id: string;
+  kept_uid: string;
+  created_at: ColumnType<Date, Date | string | undefined, NotGranted>;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
 /** ludy_mail.mailbox_account */

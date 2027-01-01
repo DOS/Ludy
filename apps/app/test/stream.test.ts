@@ -836,6 +836,42 @@ describe('createHintBatcher', () => {
     expect(qc.getQueryState(otherPartyKey)?.isInvalidated).toBe(false);
   });
 
+  it('invalidates vouchers.printPayload on journal_entry and crm_party hints only (#14242)', async () => {
+    for (const hint of [
+      { type: 'journal_entry' as const, id: ENTRY },
+      { type: 'crm_party' as const, id: CONTACT },
+      { type: 'crm_party' as const, id: STREAM_HINT_MANY_ID },
+      { type: 'crm_deal' as const, id: DEAL },
+      { type: 'social_post' as const, id: SOCIAL },
+    ]) {
+      const qc = new QueryClient();
+      const printPayloadKey = orpc.vouchers.printPayload.queryKey({ input: { id: P1 } });
+      const meKey = orpc.me.get.queryKey();
+      qc.setQueryData(printPayloadKey, {} as never);
+      qc.setQueryData(meKey, {} as never);
+
+      await invalidateHint(qc, hint);
+      const expected = hint.type === 'journal_entry' || hint.type === 'crm_party';
+      expect(qc.getQueryState(printPayloadKey)?.isInvalidated, `${hint.type} vouchers.printPayload`).toBe(expected);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${hint.type} me`).toBe(false);
+    }
+  });
+
+  it('document: invalidates only the matching vouchers.printPayload for purchase_document and purchase_document_void hints (#14262)', async () => {
+    const qc = new QueryClient();
+    const targetKey = orpc.vouchers.printPayload.queryKey({ input: { id: DOC } });
+    const otherKey = orpc.vouchers.printPayload.queryKey({ input: { id: P2 } });
+    const meKey = orpc.me.get.queryKey();
+    qc.setQueryData(targetKey, {} as never);
+    qc.setQueryData(otherKey, {} as never);
+    qc.setQueryData(meKey, {} as never);
+
+    await invalidateHint(qc, { type: 'document', id: DOC });
+    expect(qc.getQueryState(targetKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(meKey)?.isInvalidated).toBe(false);
+  });
+
   it('invalidates calendar.unifiedRange on todo, social_post, and org_apps hints (#13243)', async () => {
     for (const hint of [
       { type: 'todo' as const, id: P1 },

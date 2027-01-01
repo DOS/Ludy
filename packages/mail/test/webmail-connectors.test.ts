@@ -92,12 +92,34 @@ describe('@ludy/mail webmail connectors', () => {
     expect(gUrl.searchParams.get('scope')).toContain('gmail.modify');
     expect(gUrl.searchParams.get('scope')).toContain('gmail.send');
     expect(gUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(gUrl.searchParams.get('login_hint')).toBeNull();
+
+    const gHintUrl = new URL(
+      gmail.authorizeUrl({
+        state: 'st1',
+        redirectUri: 'https://app.ludy.vn/cb',
+        codeChallenge: 'ch1',
+        loginHint: ' sales@example.com ',
+      }),
+    );
+    expect(gHintUrl.searchParams.get('login_hint')).toBe('sales@example.com');
 
     const outlook = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', tenant: 'common' });
     const oUrl = new URL(outlook.authorizeUrl({ state: 'st2', redirectUri: 'https://app.ludy.vn/cb', codeChallenge: 'ch2' }));
     expect(oUrl.origin).toBe('https://login.microsoftonline.com');
     expect(oUrl.searchParams.get('scope')).toContain('Mail.ReadWrite');
     expect(oUrl.searchParams.get('scope')).toContain('Mail.Send');
+    expect(oUrl.searchParams.get('login_hint')).toBeNull();
+
+    const oHintUrl = new URL(
+      outlook.authorizeUrl({
+        state: 'st2',
+        redirectUri: 'https://app.ludy.vn/cb',
+        codeChallenge: 'ch2',
+        loginHint: ' team@example.com ',
+      }),
+    );
+    expect(oHintUrl.searchParams.get('login_hint')).toBe('team@example.com');
   });
 
   it('refuses IMAP/SMTP connections to private IPs and cleartext ports (143, 25)', async () => {
@@ -1633,6 +1655,102 @@ describe('@ludy/mail webmail connectors', () => {
   it('skips a malformed LIST answer without heavy backtracking (#13790)', async () => {
     const { folders } = await listImapFolders({ plain: [`() "/" "${'\\'.repeat(60_001)}`, '() "\\\\" "INBOX\\\\Sent"'] });
     expect(kindsOf(folders)).toEqual({ 'INBOX\\Sent': 'sent' });
+  });
+
+  it('excludes virtual IMAP folders flagged \\All, \\Flagged, or \\Important from custom sync (#13850)', async () => {
+    const { folders } = await listImapFolders({
+      capability: 'IMAP4rev1 SPECIAL-USE',
+      extended: [
+        '(\\HasNoChildren) "/" INBOX',
+        '(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"',
+        '(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"',
+        '(\\HasNoChildren \\Flagged) "/" "[Gmail]/Starred"',
+        '(\\HasNoChildren \\Important) "/" "[Gmail]/Important"',
+        '(\\HasNoChildren) "/" "Projects/Alpha"',
+      ],
+    });
+    expect(folders.map((folder) => [folder.providerFolderId, folder.kind])).toEqual([
+      ['INBOX', 'inbox'],
+      ['[Gmail]/Sent Mail', 'sent'],
+      ['Projects/Alpha', 'custom'],
+    ]);
+  });
+
+  it('reports foldersComplete accurately from verifyAndListFoldersDetailed (#13850)', async () => {
+    const runDetailed = async (lines: string[]) => {
+      const { socket } = createMockImapSocket((line, emit) => {
+        const [tag = '', cmd = ''] = line.split(' ');
+        if (cmd === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK\r\n`);
+        else if (cmd === 'LOGIN') emit(`${tag} OK\r\n`);
+        else if (cmd === 'LIST') {
+          emit(`${lines.map((row) => `* LIST ${row}\r\n`).join('')}${tag} OK\r\n`);
+        }
+      });
+      const connector = new LudyMailImapSmtpConnector({ connectFn: (async () => socket) as never, timeoutMs: 2000 });
+      return connector.verifyAndListFoldersDetailed(
+        { imapHost: 'imap.example.com', imapPort: 993, smtpHost: 'smtp.example.com', smtpPort: 587 },
+        { kind: 'imap_smtp', username: 'u@example.com', password: 'pw' },
+      );
+    };
+
+    const complete = await runDetailed([
+      '(\\HasNoChildren) "/" INBOX',
+      '(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"',
+      '(\\HasNoChildren) "/" "Projects/Alpha"',
+    ]);
+    expect(complete.foldersComplete).toBe(true);
+
+    const malformed = await runDetailed([
+      '(\\HasNoChildren) "/" INBOX',
+      'UNPARSEABLE GARBAGE LINE',
+    ]);
+    expect(malformed.foldersComplete).toBe(false);
+
+    const literal = await runDetailed([
+      '(\\HasNoChildren) "/" INBOX',
+      '(\\HasNoChildren) "/" {12}',
+    ]);
+    expect(literal.foldersComplete).toBe(false);
+    expect(literal.folders.map((f) => f.providerFolderId)).toEqual(['INBOX']);
+
+    const noInbox = await runDetailed(['(\\HasNoChildren) "/" "Projects/Alpha"']);
+    expect(noInbox.foldersComplete).toBe(false);
+  });
+
+  it('omits IMAP subfolders under Trash, Spam, and Drafts (including \\Noselect parents) regardless of LIST order (#13850)', async () => {
+    const slash = await listImapFolders({
+      capability: 'IMAP4rev1 SPECIAL-USE',
+      extended: [
+        '(\\HasNoChildren) "/" "Trash/Old Project"',
+        '(\\HasNoChildren) "/" "Drafts/Work"',
+        '(\\HasNoChildren) "/" "Spam/Sub"',
+        '(\\Noselect \\Trash) "/" "Trash"',
+        '(\\HasNoChildren \\Drafts) "/" "Drafts"',
+        '(\\HasNoChildren \\Junk) "/" "Spam"',
+        '(\\HasNoChildren) "/" INBOX',
+        '(\\HasNoChildren) "/" "Projects/Live"',
+      ],
+    });
+    expect(slash.folders.map((f) => [f.providerFolderId, f.kind])).toEqual([
+      ['INBOX', 'inbox'],
+      ['Drafts', 'drafts'],
+      ['Spam', 'spam'],
+      ['Projects/Live', 'custom'],
+    ]);
+
+    const dot = await listImapFolders({
+      plain: [
+        '() "." "INBOX.Trash.Old"',
+        '() "." "INBOX.Trash"',
+        '() "." "INBOX.Projects.Live"',
+        '() "." "INBOX"',
+      ],
+    });
+    expect(dot.folders.map((f) => [f.providerFolderId, f.kind])).toEqual([
+      ['INBOX', 'inbox'],
+      ['INBOX.Trash', 'trash'],
+      ['INBOX.Projects.Live', 'custom'],
+    ]);
   });
 
   it('maps unauthorized_client and invalid_grant to 401 while keeping invalid_client and AADSTS700016 at 503 on OAuth refresh (#14073)', async () => {

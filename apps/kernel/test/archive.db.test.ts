@@ -662,29 +662,22 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
     const singleImgOpened = await expandArchive({ runtime: workerRuntime, store, extract }, orgA, singleImgSource!);
     expect(singleImgOpened.fileIds).toHaveLength(1);
 
-    // 4. Nested inner ZIP entries (as produced by #13830) in an emailed archive: side HTML and images appearing before
-    // the XML are rejected and do not consume MAX_EMAIL_ARCHIVE_DOCUMENTS; a photo-only inner ZIP keeps its image.
-    const makeEntry = (name: string, data: Uint8Array) => ({
-      name,
-      sizeBytes: data.byteLength,
-      content: Buffer.from(data).toString('base64'),
-      rejected: null,
-    });
-    const innerEntries = Array.from({ length: MAX_EMAIL_ARCHIVE_DOCUMENTS }, (_, i) => {
+    // 4. `.zip`-named folder entries (matching the flattened shape expected from #13830) packed in a real outer ZIP
+    // and opened through apps/extract/src/zip.ts in an emailed archive: side HTML and images appearing before the XML
+    // are rejected and do not consume MAX_EMAIL_ARCHIVE_DOCUMENTS; a photo-only `.zip`-named folder keeps its image
+    // when slots remain.
+    const innerZipEntries: ZipEntrySpec[] = Array.from({ length: MAX_EMAIL_ARCHIVE_DOCUMENTS }, (_, i) => {
       const prefix = `hd-0101234564-C26TAB-${141600 + i}.zip`;
       return [
-        makeEntry(`${prefix}/invoice.html`, html),
-        makeEntry(`${prefix}/img/logo.png`, Uint8Array.from([...png, 10 + i])),
-        makeEntry(`${prefix}/invoice.xml`, new TextEncoder().encode(invoiceXml(141600 + i))),
+        { name: `${prefix}/invoice.html`, data: html },
+        { name: `${prefix}/img/logo.png`, data: Uint8Array.from([...png, 10 + i]) },
+        { name: `${prefix}/invoice.xml`, data: invoiceXml(141600 + i) },
       ];
     }).flat();
-    innerEntries.push(makeEntry('photos.zip/receipt-inner.jpg', Uint8Array.from([...jpg, 99])));
+    innerZipEntries.push({ name: 'photos.zip/receipt-inner.jpg', data: Uint8Array.from([...jpg, 99]) });
 
-    const stubExtract: ExtractClient = {
-      extract: async () => ({ ok: true, kind: 'zip', archive: { entries: innerEntries } }),
-    } as unknown as ExtractClient;
     const token = await admin(async (c) => (await c.query<{ t: string }>('SELECT inbound_token AS t FROM ludy_kernel.tenant WHERE org_id = $1', [orgA])).rows[0]?.t);
-    const emailOuterBytes = buildZip([{ name: 'placeholder.xml', data: invoiceXml(141599) }]);
+    const emailOuterBytes = buildZip(innerZipEntries);
     const mime = [
       'From: Nha cung cap <hoadon@vendor.example>',
       `To: ${token}@in.test`,
@@ -712,7 +705,7 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
     if (!('fileIds' in received)) throw new Error('the message was not filed');
     const emailOuterId = received.fileIds[0] as string;
     const emailSource = await archiveSource(workerRuntime, orgA, emailOuterId);
-    const emailOpened = await expandArchive({ runtime: workerRuntime, store, extract: stubExtract }, orgA, emailSource!);
+    const emailOpened = await expandArchive({ runtime: workerRuntime, store, extract }, orgA, emailSource!);
     expect(emailOpened.fileIds).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS);
     const [emailBatch] = await batch([emailOuterId]);
     expect(emailBatch?.entries?.filter((e) => e.name.endsWith('/invoice.xml') && e.outcome === 'stored')).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS);
@@ -722,31 +715,55 @@ suite('bulk intake of a ZIP archive on PostgreSQL (issue #314)', () => {
     // being dropped as a side image.
     expect(emailBatch?.entries?.find((e) => e.name === 'photos.zip/receipt-inner.jpg')).toMatchObject({ outcome: 'rejected', reason: 'email_limit' });
 
-    // 5. Same nested structure plus a mixed non-portal inner ZIP (XML + receipt photo) in a non-email upload keeps
-    // both photos.zip/receipt-inner.jpg and mixed-folder.zip/receipt-mixed.jpg while dropping portal side HTML/images.
-    const mixedUploadEntries = [
-      ...innerEntries,
-      makeEntry('mixed-folder.zip/hd-mixed-inner.xml', new TextEncoder().encode(invoiceXml(141700))),
-      makeEntry('mixed-folder.zip/receipt-mixed.jpg', Uint8Array.from([...jpg, 98])),
-    ];
-    const mixedUploadExtract: ExtractClient = {
-      extract: async () => ({ ok: true, kind: 'zip', archive: { entries: mixedUploadEntries } }),
-    } as unknown as ExtractClient;
-    const uploadOuterBytes = new Uint8Array(Buffer.from(`PK\u0005\u0006 upload portal zip test ${Date.now()}`));
-    const uploadOuterSha = sha256Hex(uploadOuterBytes);
-    const uploadOuterKey = fileKey(orgA, uploadOuterSha);
-    const uploadOuterGen = await store.put(uploadOuterKey, uploadOuterBytes);
-    const { fileId: uploadOuterId } = await runtime.execute<{ fileId: string }>(
-      'kernel.file.ingest',
-      { filename: 'thang-10-nested.zip', contentType: 'application/zip', sizeBytes: uploadOuterBytes.byteLength, sha256: uploadOuterSha, storageKey: uploadOuterKey, generation: uploadOuterGen, source: 'upload' },
-      { actor: asUser(owner), orgId: orgA },
+    // 5. Same real outer ZIP structure plus a mixed non-portal `.zip`-named folder (XML + receipt photo) in a
+    // non-email upload keeps both photos.zip/receipt-inner.jpg and mixed-folder.zip/receipt-mixed.jpg while dropping
+    // portal side HTML/images.
+    const uploadOuterId = await uploadZip(
+      [
+        ...innerZipEntries,
+        { name: 'mixed-folder.zip/hd-mixed-inner.xml', data: invoiceXml(141700) },
+        { name: 'mixed-folder.zip/receipt-mixed.jpg', data: Uint8Array.from([...jpg, 98]) },
+      ],
+      'thang-10-nested.zip',
     );
     const uploadSource = await archiveSource(workerRuntime, orgA, uploadOuterId);
-    const uploadOpened = await expandArchive({ runtime: workerRuntime, store, extract: mixedUploadExtract }, orgA, uploadSource!);
+    const uploadOpened = await expandArchive({ runtime: workerRuntime, store, extract }, orgA, uploadSource!);
     expect(uploadOpened.fileIds).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS + 3);
     const [uploadBatch] = await batch([uploadOuterId]);
     expect(uploadBatch?.entries?.find((e) => e.name === 'photos.zip/receipt-inner.jpg')).toMatchObject({ outcome: 'stored', reason: null });
     expect(uploadBatch?.entries?.find((e) => e.name === 'mixed-folder.zip/hd-mixed-inner.xml')).toMatchObject({ outcome: 'stored', reason: null });
     expect(uploadBatch?.entries?.find((e) => e.name === 'mixed-folder.zip/receipt-mixed.jpg')).toMatchObject({ outcome: 'stored', reason: null });
+    expect(uploadBatch?.entries?.filter((e) => e.name.endsWith('/invoice.html') && e.outcome === 'rejected' && e.reason === 'unsupported_type')).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS);
+    expect(uploadBatch?.entries?.filter((e) => e.name.endsWith('/img/logo.png') && e.outcome === 'rejected' && e.reason === 'unsupported_type')).toHaveLength(MAX_EMAIL_ARCHIVE_DOCUMENTS);
+
+    // 6. Real nested ZIP file entries vs `.zip`-named folder entries through apps/extract/src/zip.ts: actual nested
+    // archives (by extension or content signature) are still rejected as nested_archive without unpacking, while a
+    // `.zip`-named folder entry keeps only its invoice XML and drops side HTML/images.
+    const realInnerZip = buildZip([
+      { name: 'invoice.html', data: html },
+      { name: 'img/logo.png', data: png },
+      { name: 'invoice.xml', data: invoiceXml(141800) },
+    ]);
+    const nestedVsFolderId = await uploadZip(
+      [
+        { name: 'hd-0101234564-C26TAB-141800.zip', data: realInnerZip },
+        { name: 'disguised-bundle.xml', data: realInnerZip, method: 'store' },
+        { name: 'hd-0101234564-C26TAB-141801.zip/invoice.html', data: html },
+        { name: 'hd-0101234564-C26TAB-141801.zip/img/logo.png', data: Uint8Array.from([...png, 99]) },
+        { name: 'hd-0101234564-C26TAB-141801.zip/invoice.xml', data: invoiceXml(141801) },
+      ],
+      'nested-vs-folder.zip',
+    );
+    const nestedVsFolderSource = await archiveSource(workerRuntime, orgA, nestedVsFolderId);
+    const nestedVsFolderOpened = await expandArchive({ runtime: workerRuntime, store, extract }, orgA, nestedVsFolderSource!);
+    expect(nestedVsFolderOpened.fileIds).toHaveLength(1);
+    const [nestedVsFolderBatch] = await batch([nestedVsFolderId]);
+    expect(nestedVsFolderBatch?.entries?.map((e) => [e.name, e.outcome, e.reason])).toEqual([
+      ['hd-0101234564-C26TAB-141800.zip', 'rejected', 'nested_archive'],
+      ['disguised-bundle.xml', 'rejected', 'nested_archive'],
+      ['hd-0101234564-C26TAB-141801.zip/invoice.html', 'rejected', 'unsupported_type'],
+      ['hd-0101234564-C26TAB-141801.zip/img/logo.png', 'rejected', 'unsupported_type'],
+      ['hd-0101234564-C26TAB-141801.zip/invoice.xml', 'stored', null],
+    ]);
   });
 });

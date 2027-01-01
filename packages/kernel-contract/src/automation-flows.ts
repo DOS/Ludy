@@ -9,7 +9,7 @@ import {
 } from './hr-journey.ts';
 import { zHrOvertimeAnnualCapHours } from './hr-overtime.ts';
 import { zId } from './schemas.ts';
-import { STOCK_LEAD_DAYS_DEFAULT, STOCK_LEAD_DAYS_MAX } from './stock.ts';
+import { STOCK_EXPIRY_WARN_DAYS_MAX, STOCK_LEAD_DAYS_MAX } from './stock.ts';
 
 export const FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
 export type FlowStatus = (typeof FLOW_STATUSES)[number];
@@ -95,11 +95,15 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.tax_deadline.approaching',
   'finance.stock.low',
   'finance.fx.revaluation_due',
+  'finance.depreciation.due',
+  'finance.recurring_sales.due',
+  'finance.stock_lot.expiring_soon',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
   'hr.overtime.cap_warning',
   'hr.shift.staffing_gap',
+  'hr.leave.carryover_expiring',
   'schedule.cron',
 ] as const;
 export type FlowScheduleTriggerEvent = (typeof FLOW_SCHEDULE_TRIGGER_EVENTS)[number];
@@ -394,7 +398,7 @@ export type FlowTriggerConfigFieldSpec =
       readonly key: string;
       readonly min: number;
       readonly max: number;
-      readonly defaultValue: number;
+      readonly defaultValue?: number | undefined;
       readonly optional?: boolean | undefined;
     }
   | {
@@ -432,13 +436,28 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
       key: 'leadDays',
       min: 1,
       max: STOCK_LEAD_DAYS_MAX,
-      defaultValue: STOCK_LEAD_DAYS_DEFAULT,
       optional: true,
     },
   ],
   'finance.fx.revaluation_due': [
     { kind: 'integer', key: 'leadDays', min: 0, max: 15, defaultValue: 5 },
     { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
+  ],
+  'finance.depreciation.due': [
+    { kind: 'integer', key: 'leadDays', min: 0, max: 15, defaultValue: 5 },
+    { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
+  ],
+  'finance.recurring_sales.due': [
+    { kind: 'integer', key: 'horizonDays', min: 1, max: 90, defaultValue: 14 },
+  ],
+  'finance.stock_lot.expiring_soon': [
+    {
+      kind: 'integer',
+      key: 'warnDays',
+      min: 1,
+      max: STOCK_EXPIRY_WARN_DAYS_MAX,
+      optional: true,
+    },
   ],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
@@ -448,6 +467,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
   ],
   'hr.overtime.cap_warning': [],
   'hr.shift.staffing_gap': [],
+  'hr.leave.carryover_expiring': [{ kind: 'integer', key: 'horizonDays', min: 1, max: 30, defaultValue: 30 }],
 };
 
 export function daysInCalendarMonth(year: number, month: number): number {
@@ -940,6 +960,31 @@ export const zHrFlowShiftStaffingGap = z.strictObject({
   bucket: z.enum(HR_SHIFT_STAFFING_GAP_BUCKETS),
 });
 export type HrFlowShiftStaffingGap = z.infer<typeof zHrFlowShiftStaffingGap>;
+
+export const HR_LEAVE_CARRYOVER_EXPIRY_BUCKETS = ['d30', 'd14', 'd7', 'overdue'] as const;
+export type HrLeaveCarryoverExpiryBucket = (typeof HR_LEAVE_CARRYOVER_EXPIRY_BUCKETS)[number];
+
+export const zHrFlowLeaveCarryoverExpiringInput = z.strictObject({
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  horizonDays: z.number().int().min(1).max(30).optional().default(30),
+  legalEntityId: zId.nullable().optional(),
+  toYear: z.number().int().min(2000).max(2101).nullable().optional(),
+});
+export type HrFlowLeaveCarryoverExpiringInput = z.input<typeof zHrFlowLeaveCarryoverExpiringInput>;
+
+// Strictly non-PII aggregate projection for Ludy Flows hr.leave.carryover_expiring trigger (#14248).
+// Contains per-(legalEntityId, toYear) aggregate counts, earliest expiry date, and bucket ONLY
+// (zero employee names, zero employee UUIDs, zero salaries, and zero raw individual day balances).
+export const zHrFlowLeaveCarryoverExpiring = z.strictObject({
+  legalEntityId: zId,
+  toYear: z.number().int().min(2000).max(2101),
+  expiringSoonCount: z.number().int().min(0),
+  expiredUnprocessedCount: z.number().int().min(0),
+  totalAtRiskCount: z.number().int().min(0),
+  earliestExpiryOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  bucket: z.enum(HR_LEAVE_CARRYOVER_EXPIRY_BUCKETS),
+});
+export type HrFlowLeaveCarryoverExpiring = z.infer<typeof zHrFlowLeaveCarryoverExpiring>;
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 

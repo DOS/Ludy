@@ -1,6 +1,6 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FocusEvent, type PointerEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { ADVANCE_REFUND_KIND, ADVANCE_REQUEST_KIND, EXPENSE_CLAIM_KIND, JOURNAL_VOUCHER_KIND } from '@ludy/kernel-contract';
 import { Button } from '@ludy/ui/components/button';
@@ -25,6 +25,21 @@ import { ProposalGroups } from '../components/proposal-groups.tsx';
 import { StepUpPrompt, TwoFactorOffer } from '../components/two-factor.tsx';
 import { CardSkeleton, DataTable, Empty, ErrorText, LoadError, PageHeader, Spinner, TableSkeleton } from '../components/ui.tsx';
 import { client, errorMessage, isStepUpRequired, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultInboxGetInput,
+  inboxHoverKey,
+  normalizeInboxUuid,
+  prefetchInboxDetail,
+  scheduleIdleInboxWarm,
+  selectIdleWarmInboxTargets,
+  type HoverPrefetchScheduler,
+  type InboxWarmTarget,
+} from '../lib/inbox-prefetch.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { listedEntity } from '../lib/legal-entity-choice.ts';
 import { cleanGroups } from '../lib/proposal-groups.ts';
 import { INBOX_SPLIT_UP, SM_UP, useMediaQuery } from '../lib/media.ts';
@@ -84,6 +99,15 @@ interface BulkRun {
 
 // One proposal as the Inbox lists it.
 type InboxItem = Awaited<ReturnType<typeof client.inbox.list>>[number];
+
+function isFocusMovingWithin(e: FocusEvent<HTMLAnchorElement>): boolean {
+  return (
+    typeof Node !== 'undefined' &&
+    e.relatedTarget instanceof Node &&
+    typeof e.currentTarget.contains === 'function' &&
+    e.currentTarget.contains(e.relatedTarget)
+  );
+}
 
 function InboxBulkActionBar({
   chosenCount,
@@ -365,8 +389,226 @@ export function InboxPage() {
   const bulkError = bulk && !bulk.sending && !bulk.stopped ? bulk.progress.error : null;
   const bulkFinished = bulk && !bulk.sending && (bulk.stopped || bulk.progress.next === bulk.batches.length);
   const bulkApproved = bulk?.progress.results.filter((r) => r.outcome === 'approved').length ?? 0;
-  const bulkRefused = bulk?.progress.results.flatMap((r) => (r.outcome === 'refused' ? [r] : [])) ?? [];
+  const bulkResults = bulk?.progress.results;
+  const bulkRefused = useMemo(
+    () => bulkResults?.flatMap((r) => (r.outcome === 'refused' ? [r] : [])) ?? [],
+    [bulkResults],
+  );
   const bulkNotSent = bulk ? bulk.total - bulk.progress.results.length : 0;
+
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const orgMatchesSlugRef = useRef(orgMatchesSlug);
+  orgMatchesSlugRef.current = orgMatchesSlug;
+
+  const visibleItemsById = useMemo(() => {
+    const map = new Map<string, InboxItem>();
+    for (const item of listed) {
+      const normalized = normalizeInboxUuid(item.id);
+      if (normalized && !map.has(normalized)) map.set(normalized, item);
+    }
+    return map;
+  }, [listed]);
+  const visibleItemsByIdRef = useRef<ReadonlyMap<string, InboxItem>>(visibleItemsById);
+  visibleItemsByIdRef.current = visibleItemsById;
+
+  const refusedItemIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of bulkRefused) {
+      const normalized = normalizeInboxUuid(entry.id);
+      if (normalized) set.add(normalized);
+    }
+    return set;
+  }, [bulkRefused]);
+  const refusedItemIdsRef = useRef<ReadonlySet<string>>(refusedItemIds);
+  refusedItemIdsRef.current = refusedItemIds;
+
+  type PendingHoverPrefetch = { key: string; id: string; org: string; epoch: number };
+  const pendingPrefetchRef = useRef<PendingHoverPrefetch | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const buildGuardDeps = useCallback(
+    (expectedOrg: string, expectedEpoch: number) => ({
+      queryClient: activeQueryClient,
+      orgSlug: expectedOrg,
+      getCurrentOrg: () => {
+        if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+        return captureCurrentOrg();
+      },
+      isCancelled: () => {
+        if (activeSlugRef.current !== expectedOrg) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return true;
+        return captureCurrentOrg() !== expectedOrg;
+      },
+      getEpoch: () => getCacheEpoch(activeQueryClient),
+    }),
+    [activeQueryClient],
+  );
+
+  const triggerInboxPrefetch = useCallback(
+    (target: InboxWarmTarget, expectedOrg: string, expectedEpoch: number) => {
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (!orgMatchesSlugRef.current) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      const baseDeps = buildGuardDeps(expectedOrg, expectedEpoch);
+      return prefetchInboxDetail(
+        {
+          ...baseDeps,
+          getQueryOptions: (id) =>
+            orpc.inbox.get.queryOptions({ input: defaultInboxGetInput(id) }),
+          expectedVersion: target.revision,
+          expectedStatus: target.status,
+        },
+        target.id,
+      );
+    },
+    [activeQueryClient, buildGuardDeps],
+  );
+
+  const warmFilterKey = JSON.stringify({
+    slug,
+    tab,
+    unclassifiedFilter,
+    activeConfidenceFilter,
+    activeFlowFilter,
+  });
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((key) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.key !== key) return;
+      const item = visibleItemsByIdRef.current.get(pending.id);
+      if (!item && !refusedItemIdsRef.current.has(pending.id)) return;
+      void triggerInboxPrefetch(
+        {
+          id: pending.id,
+          revision: item?.revision,
+          status: item?.status,
+        },
+        pending.org,
+        pending.epoch,
+      );
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerInboxPrefetch]);
+
+  useEffect(() => {
+    return () => {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    };
+  }, [slug, cacheEpoch, warmFilterKey]);
+
+  const scheduleInboxPrefetch = useCallback(
+    (id: string) => {
+      if (!orgMatchesSlugRef.current) return;
+      const key = inboxHoverKey(id);
+      const normalizedId = normalizeInboxUuid(id);
+      if (
+        !key ||
+        !normalizedId ||
+        (!visibleItemsByIdRef.current.has(normalizedId) && !refusedItemIdsRef.current.has(normalizedId))
+      ) {
+        return;
+      }
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        key,
+        id: normalizedId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(key);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelInboxPrefetch = useCallback((id?: string) => {
+    const key = id !== undefined ? inboxHoverKey(id) : undefined;
+    if (id !== undefined && !key) return;
+    if (key === undefined || pendingPrefetchRef.current?.key === key) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(key ?? undefined);
+  }, []);
+
+  const inboxLinkHandlers = (id: string) => ({
+    onPointerEnter: (e: PointerEvent<HTMLAnchorElement>) => {
+      if (e.pointerType === 'touch') return;
+      scheduleInboxPrefetch(id);
+    },
+    onPointerLeave: () => cancelInboxPrefetch(id),
+    onFocus: (e: FocusEvent<HTMLAnchorElement>) => {
+      if (isFocusMovingWithin(e)) return;
+      scheduleInboxPrefetch(id);
+    },
+    onBlur: (e: FocusEvent<HTMLAnchorElement>) => {
+      if (isFocusMovingWithin(e)) return;
+      cancelInboxPrefetch(id);
+    },
+  });
+
+  const listReadyForWarm =
+    orgMatchesSlug &&
+    !listQuery.isPending &&
+    !listQuery.isFetching &&
+    !listQuery.isPlaceholderData &&
+    !listQuery.error &&
+    listed.length > 0;
+  const idleWarmTargets = useMemo(() => selectIdleWarmInboxTargets(listed), [listed]);
+  const idleWarmKey = idleWarmTargets
+    .map((target) => `${target.id}@${target.revision ?? ''}:${target.status ?? ''}`)
+    .join(',');
+  const idleWarmTargetsRef = useRef(idleWarmTargets);
+  idleWarmTargetsRef.current = idleWarmTargets;
+
+  // Idle-warm `inbox.get` for up to 2 visible proposals using the exact query options
+  // read by ProposalDetail / InboxDetailPage, skipping hidden tabs, Save-Data, and invalidated entries.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmTargetsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleInboxWarm({
+      targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (target) => triggerInboxPrefetch(target, originSlug, originEpoch),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+    triggerInboxPrefetch,
+  ]);
 
   const wide = useMediaQuery(SM_UP);
   const split = useMediaQuery(INBOX_SPLIT_UP);
@@ -640,8 +882,10 @@ export function InboxPage() {
                       <li key={r.id}>
                         <Link
                           to="/$slug/inbox/$id"
-                          params={{ slug, id: r.id }}
+                          params={{ slug, id: normalizeInboxUuid(r.id) ?? r.id }}
+                          preload={false}
                           className="inline-flex items-center rounded-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
+                          {...inboxLinkHandlers(r.id)}
                         >
                           {bulk.names[r.id] ?? r.id}
                         </Link>
@@ -948,8 +1192,10 @@ export function InboxPage() {
                                   data-proposal-link
                                   data-proposal-id={item.id}
                                   to="/$slug/inbox/$id"
-                                  params={{ slug, id: item.id }}
+                                  params={{ slug, id: normalizeInboxUuid(item.id) ?? item.id }}
+                                  preload={false}
                                   className="rounded-sm font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  {...inboxLinkHandlers(item.id)}
                                 >
                                 {proposalName(item)}
                               </Link>
@@ -1034,8 +1280,10 @@ export function InboxPage() {
                         data-proposal-link
                         data-proposal-id={item.id}
                         to="/$slug/inbox/$id"
-                        params={{ slug, id: item.id }}
+                        params={{ slug, id: normalizeInboxUuid(item.id) ?? item.id }}
+                        preload={false}
                         className="rounded-sm font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        {...inboxLinkHandlers(item.id)}
                       >
                         {proposalName(item)}
                       </Link>
@@ -1069,8 +1317,10 @@ export function InboxPage() {
                           data-proposal-link
                           data-proposal-id={item.id}
                           to="/$slug/inbox/$id"
-                          params={{ slug, id: item.id }}
+                          params={{ slug, id: normalizeInboxUuid(item.id) ?? item.id }}
+                          preload={false}
                           className="inline-flex min-h-11 min-w-0 items-center rounded-sm font-medium text-foreground hover:text-link focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          {...inboxLinkHandlers(item.id)}
                         >
                           {proposalName(item)}
                         </Link>

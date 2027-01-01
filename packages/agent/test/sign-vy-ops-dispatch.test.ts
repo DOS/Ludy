@@ -58,7 +58,7 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(built.prompt).toContain('renewal_and_expiry_pack');
   });
 
-  it('routes all 5 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+  it('routes all 7 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
     expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
       kind: 'renewal_and_expiry_pack',
       horizonDays: 30,
@@ -141,6 +141,35 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
         language: 'en',
       }).kind,
     ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payment-milestone reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Installment-milestone reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Milestone-payment reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Milestone-installment reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(hasSingleSignVyOpsTopic('Payment-milestone reminders')).toBe(true);
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
@@ -238,10 +267,312 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(hasSingleSignVyOpsTopic('Tỷ lệ ký khi gửi hàng loạt')).toBe(true);
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỉ lệ ký khi gửi hàng loạt trong 90 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 90,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký của lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký theo lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký của các lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt và người ký kẹt quá 48 giờ',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt và nhắc đợt thanh toán',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt và hợp đồng sắp gia hạn',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt, và tỷ lệ ký quá 48 giờ',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký và tiền cọc VietQR',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký trong 30 ngày',
+        language: 'vi',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check renewals and VietQR deposits together',
         language: 'en',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check quarterly audit dossier readiness and Playbook risk findings',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát bộ chứng từ kiểm toán thuế quý và cảnh báo Playbook',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check dossier readiness for the last 30 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát bộ chứng từ kiểm toán trong vòng 30 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra bộ quy tắc trong 30 ngày qua',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check audit dossier readiness and renewals together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát hồ sơ chờ duyệt nội bộ, sửa điều khoản và KYC trong 90 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check stalled internal approvals and open clause redlines',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check KYC checks and pending counterparty change requests',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check pending approvals and renewals together',
+        language: 'en',
+      }).kind,
+    ).toBe('renewal_and_expiry_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát duyệt nội bộ và KYC trong vòng 90 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt nội bộ kẹt quá 48 giờ',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check internal approvals stalled over 48h',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check internal approvals stalled over 48 hours',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hồ sơ nào chưa KYC?',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hồ sơ kiểm toán chưa KYC',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra tỷ lệ KYC, tốc độ KYC và thời gian KYC',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check internal approvals and stuck signers over 48h',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check audit dossier readiness and missing KYC',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check audit dossier readiness and internal approvals',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check internal approvals and renewals together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(hasSingleSignVyOpsTopic('Check stalled internal approvals and KYC')).toBe(true);
+    expect(hasSingleSignVyOpsTopic('Check audit dossier readiness and Playbook risks')).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check signing velocity and deposit health')).toBe(true);
     expect(hasSingleSignVyOpsTopic(FACTS.taskText)).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check renewals and post-seal handoffs together')).toBe(false);

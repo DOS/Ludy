@@ -19,13 +19,15 @@ import { errorMessage, orpc, queryClient } from '../lib/api.ts';
 import { parentChoices, parentName } from '../lib/legal-entities.ts';
 
 // The shell's switcher lists the entities with books (bookEntities.list), so an added or renamed one shows there too;
-// the org's own name (me.get, org.get) follows the default entity's (#1317).
+// the org's own name (me.get, org.get) follows the default entity's (#1317), and printable voucher sheets embed the
+// entity's name and tax code (#14242).
 const refresh = () =>
   Promise.all([
     queryClient.invalidateQueries({ queryKey: orpc.legalEntities.list.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.bookEntities.list.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.me.get.key() }),
     queryClient.invalidateQueries({ queryKey: orpc.org.get.key() }),
+    queryClient.invalidateQueries({ queryKey: orpc.vouchers.printPayload.key() }),
   ]);
 
 interface Draft {

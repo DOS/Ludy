@@ -26,7 +26,11 @@ import {
   zSignVyOpsDispatchResult,
   zSignVyOpsReadinessInput,
   zSignVyOpsReadinessResult,
+  type SignDossierEnvelopeReadiness,
+  type SignDossierTaxAuditPiece,
+  type SignPlaybookSeverityContract,
   type SignVyOpsAlertKind,
+  type SignVyOpsApprovalsRedlinesAndKycPack,
   type SignVyOpsBulkVelocityAndDepositHealthPack,
   type SignVyOpsCurrencyTotals,
   type SignVyOpsDayBucket,
@@ -34,11 +38,17 @@ import {
   type SignVyOpsDepositCurrencyTotals,
   type SignVyOpsDispatchInput,
   type SignVyOpsDispatchResult,
+  type SignVyOpsDossierAlertItem,
+  type SignVyOpsDossierReadinessAndPlaybookPack,
+  type SignVyOpsDossierSeverity,
   type SignVyOpsDraftTaskSpec,
   type SignVyOpsObligationCurrencyTotals,
   type SignVyOpsObligationsAndMilestonesPack,
   type SignVyOpsPackPayload,
   type SignVyOpsPostSealHandoffPack,
+  type SignVyOpsPreSendAgeBucket,
+  type SignVyOpsPreSendAlertItem,
+  type SignVyOpsPreSendBlockerKind,
   type SignVyOpsReadinessInput,
   type SignVyOpsReadinessResult,
   type SignVyOpsRenewalAlertItem,
@@ -54,8 +64,18 @@ import {
 } from '@ludy/kernel-runtime';
 import { computeSignAnalyticsSummary } from './analytics.ts';
 import { trimDepositDecimalString } from './deposit.ts';
+import {
+  CONTRACT_TITLE_PREFIX_RE,
+  classifyTaxAttachmentEvidence,
+  computeDossierReadiness,
+  computeTaxAuditMatrix,
+  filterReadableSignFileIds,
+  isAcceptanceEnvelopeTitle,
+  normalizeLabelText,
+} from './dossier.ts';
 import { assertAllowedFlowSourceKind } from './flow-draft.ts';
 import { addDaysIso, dayEpochDays, parseStoredObligationItems, parseStoredProposal } from './obligations.ts';
+import { loadFreshPlaybookFindingsByEnvelope } from './playbook.ts';
 import { inferDeterministicContractDirection } from './post-seal.ts';
 import {
   SIGN_STUCK_VIEWED_HOURS,
@@ -87,12 +107,17 @@ const INSTALLMENT_SCAN_LIMIT = 500;
 const OBLIGATIONS_SCAN_LIMIT = 500;
 const BULK_VELOCITY_SCAN_LIMIT = 2000;
 const DEPOSIT_SCAN_LIMIT = 500;
+const DOSSIER_SCAN_LIMIT = 500;
+const APPROVAL_SCAN_LIMIT = 500;
+const APPROVAL_STEP_SCAN_LIMIT = 2500;
+const REDLINE_SCAN_LIMIT = 1000;
+const KYC_SCAN_LIMIT = 1000;
 const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 5 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
+  'Vy sẵn sàng tổng hợp 7 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
 const SIGN_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 5 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
+  'Vy is ready to prepare 7 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
 const SIGN_READINESS_HINT_OFF_VI =
   'Ứng dụng Ký kết (eSign) hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const SIGN_READINESS_HINT_OFF_EN =
@@ -763,6 +788,7 @@ async function buildObligationsAndMilestonesPack(
         join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
       )
       .select([
+        'o.status',
         'o.proposal_json',
         'o.contract_value',
         'o.currency',
@@ -772,7 +798,15 @@ async function buildObligationsAndMilestonesPack(
       ])
       .where('o.org_id', '=', ctx.orgId)
       .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
-      .where('o.status', '=', 'proposed')
+      .where((eb) =>
+        eb.or([
+          eb('o.status', '=', 'proposed'),
+          eb.and([
+            eb('o.status', '=', 'confirmed'),
+            eb('o.proposal_json', 'is not', null),
+          ]),
+        ]),
+      )
       .where('o.superseded_by_envelope_id', 'is', null)
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
@@ -841,15 +875,22 @@ async function buildObligationsAndMilestonesPack(
 
   for (const row of proposedRows.slice(0, OBLIGATIONS_SCAN_LIMIT)) {
     if (isConfidentialEnvelopeRow(row)) continue;
+    // Defense-in-depth: skip confirmed records that have no valid pending re-proposal payload.
+    const isConfirmedReproposal = row.status === 'confirmed';
+    const proposal = parseStoredProposal(row.proposal_json);
+    if (isConfirmedReproposal && proposal === null) continue;
     pendingProposalsCount += 1;
 
-    const proposal = parseStoredProposal(row.proposal_json);
     const storedItems = parseStoredObligationItems(row.obligations_json);
     proposedMilestonesCount +=
-      proposal && proposal.obligations.length > 0 ? proposal.obligations.length : storedItems.length;
+      proposal && proposal.obligations.length > 0
+        ? proposal.obligations.length
+        : isConfirmedReproposal
+          ? 0
+          : storedItems.length;
 
     const proposalValue = proposal?.contractValue ?? null;
-    const rawValue = proposalValue ?? row.contract_value;
+    const rawValue = proposalValue ?? (isConfirmedReproposal ? null : row.contract_value);
     const rawCurrency =
       proposal !== null && proposal.contractValue !== null ? proposal.currency : row.currency;
     const amt = safeNonNegativeDecimal(rawValue);
@@ -1164,6 +1205,1470 @@ async function buildBulkVelocityAndDepositHealthPack(
   };
 }
 
+function toIsoOrNull(raw: Date | string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
+const PLAYBOOK_SEVERITY_RANK: Readonly<Record<SignVyOpsDossierSeverity, number>> = {
+  critical: 0,
+  warn: 1,
+  info: 2,
+  none: 3,
+};
+
+const READINESS_STATUS_RANK: Readonly<Record<'attention' | 'incomplete' | 'ready', number>> = {
+  attention: 0,
+  incomplete: 1,
+  ready: 2,
+};
+
+async function buildDossierReadinessAndPlaybookPack(
+  ctx: CommandContext,
+  asOf: string,
+  windowDays: 30 | 90,
+): Promise<SignVyOpsDossierReadinessAndPlaybookPack> {
+  const windowStartYmd = addDaysIso(asOf, -windowDays);
+
+  const rawEnvRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select([
+      'e.id',
+      'e.title',
+      'e.status',
+      'e.seal_status',
+      'e.source_kind',
+      'e.source_file_id',
+      'e.sealed_file_id',
+      'e.certificate_file_id',
+      'e.source_sha256',
+      'e.parent_envelope_id',
+      'e.relationship_kind',
+      'e.sent_at',
+      'e.completed_at',
+      'e.retained_org_visible',
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where(
+      sql<boolean>`(COALESCE(e.completed_at, e.sent_at, e.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date >= ${windowStartYmd}::date`,
+    )
+    .orderBy(sql`COALESCE(e.completed_at, e.sent_at, e.created_at) DESC`)
+    .orderBy('e.id', 'asc')
+    .limit(DOSSIER_SCAN_LIMIT + 1)
+    .execute();
+
+  const envScanTruncated = rawEnvRows.length > DOSSIER_SCAN_LIMIT;
+  let dossierTruncated = envScanTruncated;
+  const safeEnvRows = rawEnvRows
+    .slice(0, DOSSIER_SCAN_LIMIT)
+    .filter((row) => !isConfidentialEnvelopeRow(row));
+
+  const emptyMissingPieces = {
+    contract: 0,
+    acceptance: 0,
+    invoice: 0,
+    bankProof: 0,
+  };
+  const emptyIssues = {
+    notCompleted: 0,
+    notSealed: 0,
+    missingContractValue: 0,
+    formulaValueMismatch: 0,
+    kycMissing: 0,
+    kycPending: 0,
+    kycMismatch: 0,
+    kycNeedsReview: 0,
+    missingFollowupTermination: 0,
+    depositMissingProof: 0,
+    coreEvidenceRestricted: 0,
+  };
+  const emptyPlaybook = {
+    checkedFreshEnvelopesCount: 0,
+    envelopesWithRiskFindingsCount: 0,
+    riskFindingCounts: {
+      critical: 0,
+      warn: 0,
+      info: 0,
+    },
+    failFindingCount: 0,
+    warnFindingCount: 0,
+    unknownFindingCount: 0,
+    truncated: false,
+  };
+
+  if (safeEnvRows.length === 0) {
+    return {
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays,
+      dossier: {
+        scannedCount: 0,
+        readyCount: 0,
+        incompleteCount: 0,
+        attentionCount: 0,
+        taxMatrixApplicableCount: 0,
+        taxMatrixCompleteCount: 0,
+        missingPieceCounts: emptyMissingPieces,
+        issueCounts: emptyIssues,
+        attentionAliases: [],
+        truncated: dossierTruncated,
+      },
+      playbook: emptyPlaybook,
+      truncated: dossierTruncated,
+    };
+  }
+
+  const safeEnvIds = safeEnvRows.map((row) => row.id);
+  const safeEnvIdSet = new Set(safeEnvIds);
+  const parentIdsToCheck = [
+    ...new Set(
+      safeEnvRows
+        .filter((row) => Boolean(row.parent_envelope_id))
+        .map((row) => row.parent_envelope_id!),
+    ),
+  ];
+
+  const [
+    obligationRows,
+    fieldRows,
+    kycRows,
+    childFollowupRows,
+    parentEnvelopeRows,
+    parentDocRows,
+    depositRows,
+    postSealRows,
+    paidInstallmentRows,
+    docRows,
+    playbookRows,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_obligation as o')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+      )
+      .select([
+        'o.envelope_id',
+        'o.status',
+        'o.counterparty_tax_code',
+        'o.contract_value',
+        'o.currency',
+        'o.effective_date',
+        'o.expiry_date',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('o.org_id', '=', ctx.orgId)
+      .where('o.envelope_id', 'in', safeEnvIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.field as f')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
+      )
+      .select([
+        'f.id',
+        'f.envelope_id',
+        'f.field_type',
+        'f.field_key',
+        'f.label',
+        'f.value_text',
+        'f.attachment_file_id',
+        'f.attachment_filename',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('f.org_id', '=', ctx.orgId)
+      .where('f.envelope_id', 'in', safeEnvIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('f.page_number', 'asc')
+      .orderBy('f.created_at', 'asc')
+      .orderBy('f.id', 'asc')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.kyc_check as kc')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+      )
+      .select([
+        'kc.envelope_id',
+        'kc.field_id',
+        'kc.file_id',
+        'kc.status',
+        'kc.findings_json',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('kc.org_id', '=', ctx.orgId)
+      .where('kc.envelope_id', 'in', safeEnvIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select([
+        'e.id',
+        'e.parent_envelope_id',
+        'e.relationship_kind',
+        'e.status',
+        'e.seal_status',
+        'e.title',
+        'e.source_kind',
+        'e.retained_org_visible',
+        'e.source_file_id',
+        'e.sealed_file_id',
+        'e.certificate_file_id',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.parent_envelope_id', 'in', safeEnvIds)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .where((eb) =>
+        eb.or([
+          eb.and([
+            eb('e.relationship_kind', '=', 'termination'),
+            eb('e.status', '=', 'completed'),
+          ]),
+          eb('e.relationship_kind', '=', 'addendum'),
+        ]),
+      )
+      .execute(),
+    parentIdsToCheck.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_sign.envelope as e')
+          .select([
+            'e.id',
+            'e.parent_envelope_id',
+            'e.relationship_kind',
+            'e.status',
+            'e.seal_status',
+            'e.source_kind',
+            'e.retained_org_visible',
+            'e.source_file_id',
+            'e.sealed_file_id',
+            'e.certificate_file_id',
+          ])
+          .where('e.org_id', '=', ctx.orgId)
+          .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+          .where('e.id', 'in', parentIdsToCheck)
+          .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+          .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+          .execute()
+      : Promise.resolve([]),
+    parentIdsToCheck.length > 0
+      ? ctx.trx
+          .selectFrom('ludy_sign.envelope_document as ed')
+          .innerJoin('ludy_sign.envelope as e', (join) =>
+            join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+          )
+          .select(['ed.envelope_id', 'ed.file_id', 'e.source_kind', 'e.retained_org_visible'])
+          .where('ed.org_id', '=', ctx.orgId)
+          .where('ed.envelope_id', 'in', parentIdsToCheck)
+          .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+          .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+          .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+          .execute()
+      : Promise.resolve([]),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_deposit as ed')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+      )
+      .select([
+        'ed.envelope_id',
+        'ed.amount',
+        'ed.currency',
+        'ed.signer_proof_file_id',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('ed.org_id', '=', ctx.orgId)
+      .where('ed.envelope_id', 'in', safeEnvIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_post_seal_state as ps')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ps.org_id').onRef('e.id', '=', 'ps.envelope_id'),
+      )
+      .select([
+        'ps.envelope_id',
+        'ps.sales_invoice_draft_id',
+        'ps.expense_bill_ref_id',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('ps.org_id', '=', ctx.orgId)
+      .where('ps.envelope_id', 'in', safeEnvIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_installment as ei')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+      )
+      .select(['ei.envelope_id', 'e.source_kind', 'e.retained_org_visible'])
+      .where('ei.org_id', '=', ctx.orgId)
+      .where('ei.envelope_id', 'in', safeEnvIds)
+      .where('ei.status', '=', 'paid')
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_document as ed')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+      )
+      .select([
+        'ed.envelope_id',
+        'ed.doc_index',
+        'ed.file_id',
+        'ed.source_sha256',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('ed.org_id', '=', ctx.orgId)
+      .where('ed.envelope_id', 'in', safeEnvIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('ed.doc_index', 'asc')
+      .orderBy('ed.id', 'asc')
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.playbook_check as pc')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'pc.org_id').onRef('e.id', '=', 'pc.envelope_id'),
+      )
+      .select([
+        'pc.envelope_id',
+        'pc.source_sha256',
+        'pc.findings_json',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('pc.org_id', '=', ctx.orgId)
+      .where('pc.envelope_id', 'in', safeEnvIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('pc.updated_at', 'desc')
+      .orderBy('pc.id', 'asc')
+      .execute(),
+  ]);
+
+  const safeObligations = obligationRows.filter((row) => !isConfidentialEnvelopeRow(row));
+  const obligationByEnv = new Map(safeObligations.map((row) => [row.envelope_id, row]));
+
+  const safeFields = fieldRows.filter((row) => !isConfidentialEnvelopeRow(row));
+  const fieldsByEnv = new Map<string, typeof safeFields>();
+  const currentAttachmentByFieldId = new Map<string, string>();
+  for (const f of safeFields) {
+    const arr = fieldsByEnv.get(f.envelope_id) ?? [];
+    arr.push(f);
+    fieldsByEnv.set(f.envelope_id, arr);
+    if (f.field_type === 'attachment' && f.attachment_file_id) {
+      currentAttachmentByFieldId.set(f.id, f.attachment_file_id);
+    }
+  }
+
+  const activeKycChecks = kycRows.filter(
+    (k) => !isConfidentialEnvelopeRow(k) && currentAttachmentByFieldId.get(k.field_id) === k.file_id,
+  );
+
+  const followupParents = new Set<string>();
+  const childAcceptanceCandidates: Array<{
+    rootParentId: string;
+    id: string;
+    source_file_id: string | null;
+    sealed_file_id: string | null;
+    certificate_file_id: string | null;
+  }> = [];
+  const revisionSeedParentById = new Map<string, string>();
+
+  for (const child of childFollowupRows) {
+    if (isConfidentialEnvelopeRow(child)) continue;
+    if (!child.parent_envelope_id || !safeEnvIdSet.has(child.parent_envelope_id)) continue;
+    const isSealedChild =
+      child.source_kind === 'external_archived' || child.seal_status === 'sealed';
+    if (child.relationship_kind === 'termination') {
+      followupParents.add(child.parent_envelope_id);
+      if (isSealedChild) {
+        childAcceptanceCandidates.push({
+          rootParentId: child.parent_envelope_id,
+          id: child.id,
+          source_file_id: child.source_file_id,
+          sealed_file_id: child.sealed_file_id,
+          certificate_file_id: child.certificate_file_id,
+        });
+      }
+    } else if (
+      child.relationship_kind === 'addendum' &&
+      !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(child.title)) &&
+      isAcceptanceEnvelopeTitle(child.title)
+    ) {
+      if (child.status === 'completed' && isSealedChild) {
+        childAcceptanceCandidates.push({
+          rootParentId: child.parent_envelope_id,
+          id: child.id,
+          source_file_id: child.source_file_id,
+          sealed_file_id: child.sealed_file_id,
+          certificate_file_id: child.certificate_file_id,
+        });
+      }
+      revisionSeedParentById.set(child.id, child.parent_envelope_id);
+    }
+  }
+
+  // Follow up to 3 bounded non-confidential revision hops from acceptance addenda.
+  let revFrontier = new Map(revisionSeedParentById);
+  const seenRevIds = new Set(revFrontier.keys());
+  for (let depth = 0; depth < 3 && revFrontier.size > 0; depth += 1) {
+    const revRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select([
+        'e.id',
+        'e.parent_envelope_id',
+        'e.status',
+        'e.seal_status',
+        'e.title',
+        'e.source_kind',
+        'e.retained_org_visible',
+        'e.source_file_id',
+        'e.sealed_file_id',
+        'e.certificate_file_id',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.parent_envelope_id', 'in', [...revFrontier.keys()])
+      .where('e.relationship_kind', '=', 'revision')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute();
+    const nextFrontier = new Map<string, string>();
+    for (const rev of revRows) {
+      if (isConfidentialEnvelopeRow(rev)) continue;
+      if (!rev.parent_envelope_id || seenRevIds.has(rev.id)) continue;
+      const rootParentId = revFrontier.get(rev.parent_envelope_id);
+      if (!rootParentId) continue;
+      seenRevIds.add(rev.id);
+      if (
+        rev.status === 'completed' &&
+        (rev.source_kind === 'external_archived' || rev.seal_status === 'sealed') &&
+        !CONTRACT_TITLE_PREFIX_RE.test(normalizeLabelText(rev.title)) &&
+        isAcceptanceEnvelopeTitle(rev.title)
+      ) {
+        childAcceptanceCandidates.push({
+          rootParentId,
+          id: rev.id,
+          source_file_id: rev.source_file_id,
+          sealed_file_id: rev.sealed_file_id,
+          certificate_file_id: rev.certificate_file_id,
+        });
+      }
+      nextFrontier.set(rev.id, rootParentId);
+    }
+    revFrontier = nextFrontier;
+  }
+
+  const childAcceptanceIds = childAcceptanceCandidates.map((c) => c.id);
+  const childDocs =
+    childAcceptanceIds.length > 0
+      ? await ctx.trx
+          .selectFrom('ludy_sign.envelope_document as ed')
+          .innerJoin('ludy_sign.envelope as e', (join) =>
+            join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+          )
+          .select(['ed.envelope_id', 'ed.file_id', 'e.source_kind', 'e.retained_org_visible'])
+          .where('ed.org_id', '=', ctx.orgId)
+          .where('ed.envelope_id', 'in', childAcceptanceIds)
+          .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+          .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+          .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+          .execute()
+      : [];
+  const childDocsByEnv = new Map<string, string[]>();
+  for (const cd of childDocs) {
+    if (isConfidentialEnvelopeRow(cd)) continue;
+    const arr = childDocsByEnv.get(cd.envelope_id) ?? [];
+    arr.push(cd.file_id);
+    childDocsByEnv.set(cd.envelope_id, arr);
+  }
+
+  const safeParents = parentEnvelopeRows.filter((row) => !isConfidentialEnvelopeRow(row));
+  const allParentRows = new Map(safeParents.map((p) => [p.id, p]));
+  let ancestorFrontier = new Set<string>();
+  for (const p of safeParents) {
+    if (
+      (p.relationship_kind === 'revision' || p.relationship_kind === 'addendum') &&
+      p.parent_envelope_id &&
+      !allParentRows.has(p.parent_envelope_id)
+    ) {
+      ancestorFrontier.add(p.parent_envelope_id);
+    }
+  }
+  const extraParentDocs: Array<{
+    envelope_id: string;
+    file_id: string;
+    source_kind: string;
+    retained_org_visible: boolean | null;
+  }> = [];
+  for (let depth = 0; depth < 3 && ancestorFrontier.size > 0; depth += 1) {
+    const ancestorIds = [...ancestorFrontier];
+    const [ancRows, ancDocs] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_sign.envelope as e')
+        .select([
+          'e.id',
+          'e.parent_envelope_id',
+          'e.relationship_kind',
+          'e.status',
+          'e.seal_status',
+          'e.source_kind',
+          'e.retained_org_visible',
+          'e.source_file_id',
+          'e.sealed_file_id',
+          'e.certificate_file_id',
+        ])
+        .where('e.org_id', '=', ctx.orgId)
+        .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+        .where('e.id', 'in', ancestorIds)
+        .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+        .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_sign.envelope_document as ed')
+        .innerJoin('ludy_sign.envelope as e', (join) =>
+          join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+        )
+        .select(['ed.envelope_id', 'ed.file_id', 'e.source_kind', 'e.retained_org_visible'])
+        .where('ed.org_id', '=', ctx.orgId)
+        .where('ed.envelope_id', 'in', ancestorIds)
+        .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+        .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+        .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+        .execute(),
+    ]);
+    extraParentDocs.push(...ancDocs);
+    const nextAncestorFrontier = new Set<string>();
+    for (const anc of ancRows) {
+      if (isConfidentialEnvelopeRow(anc)) continue;
+      allParentRows.set(anc.id, anc);
+      if (
+        (anc.relationship_kind === 'revision' || anc.relationship_kind === 'addendum') &&
+        anc.parent_envelope_id &&
+        !allParentRows.has(anc.parent_envelope_id)
+      ) {
+        nextAncestorFrontier.add(anc.parent_envelope_id);
+      }
+    }
+    ancestorFrontier = nextAncestorFrontier;
+  }
+
+  // Deduplicate and batch ludy_sign.can_read_sign_file in one unnest query via filterReadableSignFileIds,
+  // checking only files that can affect readiness, tax-audit matrix, KYC, or parent/child lineage.
+  // We never skip can_read_sign_file for owners/admins because erased meeting minutes, orphaned
+  // attachments, and files shared with confidential envelopes remain blocked inside the SQL guard.
+  const completedSealedParentIds = new Set<string>();
+  for (const parent of allParentRows.values()) {
+    if (
+      parent.status === 'completed' &&
+      (parent.source_kind === 'external_archived' || parent.seal_status === 'sealed')
+    ) {
+      completedSealedParentIds.add(parent.id);
+    }
+  }
+  const parentDocsByEnv = new Map<string, string[]>();
+  const collectedIds: string[] = [];
+  for (const pd of [...parentDocRows, ...extraParentDocs]) {
+    if (isConfidentialEnvelopeRow(pd) || !allParentRows.has(pd.envelope_id)) continue;
+    const arr = parentDocsByEnv.get(pd.envelope_id) ?? [];
+    arr.push(pd.file_id);
+    parentDocsByEnv.set(pd.envelope_id, arr);
+    if (completedSealedParentIds.has(pd.envelope_id)) {
+      collectedIds.push(pd.file_id);
+    }
+  }
+  for (const parent of allParentRows.values()) {
+    if (!completedSealedParentIds.has(parent.id)) continue;
+    const pDocs = parentDocsByEnv.get(parent.id) ?? [];
+    if (pDocs.length === 0 && parent.source_file_id) collectedIds.push(parent.source_file_id);
+    if (parent.sealed_file_id) collectedIds.push(parent.sealed_file_id);
+    if (parent.certificate_file_id) collectedIds.push(parent.certificate_file_id);
+  }
+
+  const depositByEnv = new Map(
+    depositRows.filter((row) => !isConfidentialEnvelopeRow(row)).map((row) => [row.envelope_id, row]),
+  );
+  const postSealByEnv = new Map(
+    postSealRows.filter((row) => !isConfidentialEnvelopeRow(row)).map((row) => [row.envelope_id, row]),
+  );
+  const paidInstallmentEnvs = new Set(
+    paidInstallmentRows
+      .filter((row) => !isConfidentialEnvelopeRow(row))
+      .map((row) => row.envelope_id),
+  );
+  const safeDocs = docRows.filter((row) => !isConfidentialEnvelopeRow(row));
+  const docsByEnv = new Map<string, typeof safeDocs>();
+  const primaryDocShaByEnv = new Map<string, string>();
+  for (const d of safeDocs) {
+    const arr = docsByEnv.get(d.envelope_id) ?? [];
+    arr.push(d);
+    docsByEnv.set(d.envelope_id, arr);
+    if (!primaryDocShaByEnv.has(d.envelope_id) && d.source_sha256) {
+      primaryDocShaByEnv.set(d.envelope_id, d.source_sha256);
+    }
+  }
+
+  for (const env of safeEnvRows) {
+    const envDocs = docsByEnv.get(env.id) ?? [];
+    if (envDocs.length === 0 && env.source_file_id) collectedIds.push(env.source_file_id);
+    if (env.sealed_file_id) collectedIds.push(env.sealed_file_id);
+    if (env.certificate_file_id) collectedIds.push(env.certificate_file_id);
+    for (const doc of envDocs) {
+      collectedIds.push(doc.file_id);
+    }
+    const dep = depositByEnv.get(env.id);
+    if (dep?.signer_proof_file_id) collectedIds.push(dep.signer_proof_file_id);
+    for (const fld of fieldsByEnv.get(env.id) ?? []) {
+      if (fld.field_type === 'attachment' && fld.attachment_file_id) {
+        const cls = classifyTaxAttachmentEvidence(fld.label, fld.attachment_filename);
+        if (cls.isInvoice || cls.isBankProof) {
+          collectedIds.push(fld.attachment_file_id);
+        }
+      }
+    }
+  }
+  for (const k of activeKycChecks) {
+    collectedIds.push(k.file_id);
+  }
+  for (const cd of childDocs) {
+    if (isConfidentialEnvelopeRow(cd)) continue;
+    collectedIds.push(cd.file_id);
+  }
+  for (const child of childAcceptanceCandidates) {
+    const cDocs = childDocsByEnv.get(child.id) ?? [];
+    if (cDocs.length === 0 && child.source_file_id) collectedIds.push(child.source_file_id);
+    if (child.sealed_file_id) collectedIds.push(child.sealed_file_id);
+    if (child.certificate_file_id) collectedIds.push(child.certificate_file_id);
+  }
+
+  const uniqueFileIds = [...new Set(collectedIds.filter(Boolean))];
+  const readableIds =
+    uniqueFileIds.length > 0 ? await filterReadableSignFileIds(ctx.trx, uniqueFileIds) : new Set<string>();
+  let ownedReadableIds = readableIds;
+  if (readableIds.size > 0) {
+    const ownedFileRows = await ctx.trx
+      .selectFrom('ludy_kernel.file')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', [...readableIds])
+      .execute();
+    ownedReadableIds = new Set(ownedFileRows.map((row) => row.id));
+  }
+
+  const signedSealedParentIds = new Set<string>();
+  for (const parent of allParentRows.values()) {
+    const isCompletedSealed =
+      parent.status === 'completed' &&
+      (parent.source_kind === 'external_archived' || parent.seal_status === 'sealed');
+    if (!isCompletedSealed) continue;
+    const pDocs = parentDocsByEnv.get(parent.id) ?? [];
+    const pCoreIds = [
+      ...(parent.sealed_file_id ? [parent.sealed_file_id] : []),
+      ...(parent.certificate_file_id ? [parent.certificate_file_id] : []),
+      ...(pDocs.length > 0 ? pDocs : parent.source_file_id ? [parent.source_file_id] : []),
+    ];
+    const hasMissingParentSource = pDocs.length === 0 && !parent.source_file_id;
+    if (!hasMissingParentSource && pCoreIds.every((id) => ownedReadableIds.has(id))) {
+      signedSealedParentIds.add(parent.id);
+    }
+  }
+
+  const resolveRootContractId = (startParentId: string): string => {
+    let currId = startParentId;
+    const visited = new Set<string>();
+    for (let group = 0; group < 2; group += 1) {
+      let firstCompletedInRun: string | null = null;
+      let runOriginId = currId;
+      while (!visited.has(currId) && visited.size < 6) {
+        visited.add(currId);
+        runOriginId = currId;
+        const row = allParentRows.get(currId);
+        if (!row) return currId;
+        if (firstCompletedInRun === null && row.status === 'completed') {
+          firstCompletedInRun = row.id;
+        }
+        if (row.relationship_kind === 'revision' && row.parent_envelope_id) {
+          currId = row.parent_envelope_id;
+          continue;
+        }
+        break;
+      }
+      const originRow = allParentRows.get(runOriginId);
+      if (
+        originRow &&
+        originRow.relationship_kind === 'addendum' &&
+        originRow.parent_envelope_id
+      ) {
+        currId = originRow.parent_envelope_id;
+        continue;
+      }
+      return firstCompletedInRun ?? runOriginId;
+    }
+    return currId;
+  };
+
+  const acceptanceParents = new Set<string>();
+  for (const child of childAcceptanceCandidates) {
+    const cDocs = childDocsByEnv.get(child.id) ?? [];
+    const cCoreIds = [
+      ...(child.sealed_file_id ? [child.sealed_file_id] : []),
+      ...(child.certificate_file_id ? [child.certificate_file_id] : []),
+      ...(cDocs.length > 0 ? cDocs : child.source_file_id ? [child.source_file_id] : []),
+    ];
+    const hasMissingChildSource = cDocs.length === 0 && !child.source_file_id;
+    if (!hasMissingChildSource && cCoreIds.every((id) => ownedReadableIds.has(id))) {
+      acceptanceParents.add(child.rootParentId);
+    }
+  }
+
+  const kycByEnv = new Map<string, typeof activeKycChecks>();
+  for (const k of activeKycChecks) {
+    if (!ownedReadableIds.has(k.file_id)) continue;
+    const arr = kycByEnv.get(k.envelope_id) ?? [];
+    arr.push(k);
+    kycByEnv.set(k.envelope_id, arr);
+  }
+
+  // Deduplicate playbook checks to the newest row per safe envelope and verify active rule freshness.
+  const sourceShaByEnv = new Map(
+    safeEnvRows.map((env) => [env.id, primaryDocShaByEnv.get(env.id) ?? env.source_sha256]),
+  );
+  const playbookChecksInput: Array<{
+    envelope_id: string;
+    source_sha256: string;
+    findings_json: unknown;
+    current_sha256: string;
+  }> = [];
+  const seenPlaybookEnvIds = new Set<string>();
+  for (const row of playbookRows) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    if (!safeEnvIdSet.has(row.envelope_id) || seenPlaybookEnvIds.has(row.envelope_id)) continue;
+    seenPlaybookEnvIds.add(row.envelope_id);
+    playbookChecksInput.push({
+      envelope_id: row.envelope_id,
+      source_sha256: row.source_sha256,
+      findings_json: row.findings_json,
+      current_sha256: sourceShaByEnv.get(row.envelope_id) ?? '',
+    });
+  }
+  const freshPlaybookByEnv = await loadFreshPlaybookFindingsByEnvelope(
+    ctx.trx,
+    ctx.orgId,
+    playbookChecksInput,
+  );
+
+  let checkedFreshEnvelopesCount = 0;
+  let envelopesWithRiskFindingsCount = 0;
+  const riskFindingCounts: Record<SignPlaybookSeverityContract, number> = {
+    critical: 0,
+    warn: 0,
+    info: 0,
+  };
+  let failFindingCount = 0;
+  let warnFindingCount = 0;
+  let unknownFindingCount = 0;
+  const highestSeverityByEnv = new Map<string, SignVyOpsDossierSeverity>();
+
+  for (const [envId, findings] of freshPlaybookByEnv.entries()) {
+    checkedFreshEnvelopesCount += 1;
+    let hasRisk = false;
+    let highest: SignVyOpsDossierSeverity = 'none';
+    for (const f of findings) {
+      if (f.verdict === 'fail') {
+        failFindingCount += 1;
+        hasRisk = true;
+        riskFindingCounts[f.severity] += 1;
+        if (PLAYBOOK_SEVERITY_RANK[f.severity] < PLAYBOOK_SEVERITY_RANK[highest]) {
+          highest = f.severity;
+        }
+      } else if (f.verdict === 'warn') {
+        warnFindingCount += 1;
+        hasRisk = true;
+        riskFindingCounts[f.severity] += 1;
+        if (PLAYBOOK_SEVERITY_RANK[f.severity] < PLAYBOOK_SEVERITY_RANK[highest]) {
+          highest = f.severity;
+        }
+      } else if (f.verdict === 'unknown') {
+        unknownFindingCount += 1;
+      }
+    }
+    if (hasRisk) {
+      envelopesWithRiskFindingsCount += 1;
+    }
+    highestSeverityByEnv.set(envId, highest);
+  }
+
+  let readyCount = 0;
+  let incompleteCount = 0;
+  let attentionCount = 0;
+  let taxMatrixApplicableCount = 0;
+  let taxMatrixCompleteCount = 0;
+  const missingPieceCounts = { ...emptyMissingPieces };
+  const issueCounts = { ...emptyIssues };
+
+  const rawAlerts: Array<{
+    readinessStatus: 'ready' | 'incomplete' | 'attention';
+    missingPieces: SignDossierTaxAuditPiece[];
+    highestPlaybookSeverity: SignVyOpsDossierSeverity;
+  }> = [];
+
+  for (const env of safeEnvRows) {
+    const envFields = fieldsByEnv.get(env.id) ?? [];
+    const ob = obligationByEnv.get(env.id);
+    const dep = depositByEnv.get(env.id);
+    const postSeal = postSealByEnv.get(env.id);
+    const docs = docsByEnv.get(env.id) ?? [];
+
+    const readableAttachments = envFields.filter(
+      (f) =>
+        f.field_type === 'attachment' &&
+        Boolean(f.attachment_file_id) &&
+        ownedReadableIds.has(f.attachment_file_id!),
+    );
+    const hasReadableInvoiceAttachment = readableAttachments.some(
+      (f) => classifyTaxAttachmentEvidence(f.label, f.attachment_filename).isInvoice,
+    );
+    const hasReadableBankProofAttachment = readableAttachments.some(
+      (f) => classifyTaxAttachmentEvidence(f.label, f.attachment_filename).isBankProof,
+    );
+    const hasReadableDepositProof = Boolean(
+      dep?.signer_proof_file_id && ownedReadableIds.has(dep.signer_proof_file_id),
+    );
+
+    const hasMissingCoreSource = docs.length === 0 && !env.source_file_id;
+    const coreFileIds = [
+      ...(env.sealed_file_id ? [env.sealed_file_id] : []),
+      ...(env.certificate_file_id ? [env.certificate_file_id] : []),
+      ...(docs.length > 0 ? docs.map((d) => d.file_id) : env.source_file_id ? [env.source_file_id] : []),
+    ];
+    const restrictedCoreFiles =
+      hasMissingCoreSource || coreFileIds.some((id) => !ownedReadableIds.has(id));
+
+    const envStatus = env.status as SignDossierEnvelopeReadiness['status'];
+    const envSealStatus = env.seal_status as SignDossierEnvelopeReadiness['sealStatus'];
+    const hasChildFollowup = followupParents.has(env.id);
+    const hasChildAcceptance = acceptanceParents.has(env.id);
+    const hasSignedSealedParent = env.parent_envelope_id
+      ? signedSealedParentIds.has(resolveRootContractId(env.parent_envelope_id))
+      : false;
+    const postSealState = postSeal
+      ? {
+          salesInvoiceDraftId: postSeal.sales_invoice_draft_id,
+          expenseBillRefId: postSeal.expense_bill_ref_id,
+        }
+      : null;
+    const hasPaidInstallment = paidInstallmentEnvs.has(env.id);
+
+    const readiness = computeDossierReadiness({
+      envelopeId: env.id,
+      title: env.title,
+      status: envStatus,
+      sealStatus: envSealStatus,
+      certificateCode: null,
+      sourceKind: env.source_kind,
+      parentEnvelopeId: env.parent_envelope_id,
+      relationshipKind: env.relationship_kind,
+      sentAt: toIsoOrNull(env.sent_at),
+      completedAt: toIsoOrNull(env.completed_at),
+      obligation: ob
+        ? {
+            status: ob.status,
+            counterpartyName: null,
+            counterpartyTaxCode: ob.counterparty_tax_code,
+            contractValue:
+              ob.contract_value !== null && ob.contract_value !== undefined
+                ? String(ob.contract_value)
+                : null,
+            currency: ob.currency,
+            effectiveDate: dateYmdOf(ob.effective_date),
+            expiryDate: dateYmdOf(ob.expiry_date),
+          }
+        : null,
+      formulaFields: envFields
+        .filter((f) => f.field_type === 'formula')
+        .map((f) => ({ fieldKey: f.field_key, label: f.label, valueText: f.value_text })),
+      taxCodeFields: envFields
+        .filter((f) => f.field_type === 'text' || f.field_type === 'number')
+        .map((f) => ({ fieldKey: f.field_key, label: f.label, valueText: f.value_text })),
+      kycChecks: (kycByEnv.get(env.id) ?? []).map((k) => ({
+        status: k.status,
+        findingsJson: k.findings_json,
+      })),
+      hasChildFollowup,
+      hasChildAcceptance,
+      hasSignedSealedParent,
+      postSealState,
+      hasReadableInvoiceAttachment,
+      hasReadableDepositProof,
+      hasPaidInstallment,
+      hasReadableBankProofAttachment,
+      deposit: dep
+        ? {
+            memoToken: '',
+            amount: dep.amount !== null && dep.amount !== undefined ? String(dep.amount) : null,
+            currency: dep.currency,
+            signerProofFileId: dep.signer_proof_file_id,
+          }
+        : null,
+      restrictedCoreFiles,
+    });
+
+    const taxMatrix =
+      readiness.taxAuditMatrix ??
+      computeTaxAuditMatrix({
+        sourceKind: env.source_kind,
+        title: env.title,
+        status: envStatus,
+        sealStatus: envSealStatus,
+        restrictedCoreFiles,
+        parentEnvelopeId: env.parent_envelope_id,
+        hasSignedSealedParent,
+        relationshipKind: env.relationship_kind,
+        hasChildAcceptance,
+        postSealState,
+        hasReadableInvoiceAttachment,
+        hasReadableDepositProof,
+        hasPaidInstallment,
+        hasReadableBankProofAttachment,
+      });
+
+    if (readiness.readinessStatus === 'ready') readyCount += 1;
+    else if (readiness.readinessStatus === 'attention') attentionCount += 1;
+    else incompleteCount += 1;
+
+    if (taxMatrix.applicable) {
+      taxMatrixApplicableCount += 1;
+      if (taxMatrix.isComplete) taxMatrixCompleteCount += 1;
+      for (const piece of taxMatrix.missingPieces) {
+        if (piece === 'contract') missingPieceCounts.contract += 1;
+        else if (piece === 'acceptance') missingPieceCounts.acceptance += 1;
+        else if (piece === 'invoice') missingPieceCounts.invoice += 1;
+        else if (piece === 'bank_proof') missingPieceCounts.bankProof += 1;
+      }
+    }
+
+    for (const issue of readiness.issues) {
+      switch (issue.code) {
+        case 'not_completed':
+          issueCounts.notCompleted += 1;
+          break;
+        case 'not_sealed':
+          issueCounts.notSealed += 1;
+          break;
+        case 'missing_contract_value':
+          issueCounts.missingContractValue += 1;
+          break;
+        case 'formula_value_mismatch':
+          issueCounts.formulaValueMismatch += 1;
+          break;
+        case 'kyc_missing':
+          issueCounts.kycMissing += 1;
+          break;
+        case 'kyc_pending':
+          issueCounts.kycPending += 1;
+          break;
+        case 'kyc_mismatch':
+          issueCounts.kycMismatch += 1;
+          break;
+        case 'kyc_needs_review':
+          issueCounts.kycNeedsReview += 1;
+          break;
+        case 'missing_followup_termination':
+          issueCounts.missingFollowupTermination += 1;
+          break;
+        case 'deposit_missing_proof':
+          issueCounts.depositMissingProof += 1;
+          break;
+        case 'core_evidence_restricted':
+          issueCounts.coreEvidenceRestricted += 1;
+          break;
+      }
+    }
+
+    const highestPlaybookSeverity = highestSeverityByEnv.get(env.id) ?? 'none';
+    if (readiness.readinessStatus !== 'ready' || highestPlaybookSeverity !== 'none') {
+      rawAlerts.push({
+        readinessStatus: readiness.readinessStatus,
+        missingPieces: taxMatrix.applicable ? [...taxMatrix.missingPieces] : [],
+        highestPlaybookSeverity,
+      });
+    }
+  }
+
+  rawAlerts.sort((a, b) => {
+    const rCmp = READINESS_STATUS_RANK[a.readinessStatus] - READINESS_STATUS_RANK[b.readinessStatus];
+    if (rCmp !== 0) return rCmp;
+    const sCmp =
+      PLAYBOOK_SEVERITY_RANK[a.highestPlaybookSeverity] -
+      PLAYBOOK_SEVERITY_RANK[b.highestPlaybookSeverity];
+    if (sCmp !== 0) return sCmp;
+    return b.missingPieces.length - a.missingPieces.length;
+  });
+
+  if (rawAlerts.length > SIGN_VY_OPS_ALERTS_MAX) {
+    dossierTruncated = true;
+  }
+
+  const attentionAliases: SignVyOpsDossierAlertItem[] = rawAlerts
+    .slice(0, SIGN_VY_OPS_ALERTS_MAX)
+    .map((item, idx) => ({
+      alias: `S${idx + 1}`,
+      readinessStatus: item.readinessStatus,
+      missingPieces: item.missingPieces,
+      highestPlaybookSeverity: item.highestPlaybookSeverity,
+    }));
+
+  const playbookTruncated = envScanTruncated;
+
+  return {
+    kind: 'dossier_readiness_and_playbook_pack',
+    windowDays,
+    dossier: {
+      scannedCount: safeEnvRows.length,
+      readyCount,
+      incompleteCount,
+      attentionCount,
+      taxMatrixApplicableCount,
+      taxMatrixCompleteCount,
+      missingPieceCounts,
+      issueCounts,
+      attentionAliases,
+      truncated: dossierTruncated,
+    },
+    playbook: {
+      checkedFreshEnvelopesCount,
+      envelopesWithRiskFindingsCount,
+      riskFindingCounts,
+      failFindingCount,
+      warnFindingCount,
+      unknownFindingCount,
+      truncated: playbookTruncated,
+    },
+    truncated: dossierTruncated || playbookTruncated,
+  };
+}
+
+const PRE_SEND_BLOCKER_RANK: Readonly<Record<SignVyOpsPreSendBlockerKind, number>> = {
+  kyc_mismatch: 0,
+  approval_changes_requested: 1,
+  approval_pending_stalled: 2,
+  redlines_open: 3,
+  kyc_needs_review: 4,
+  kyc_pending: 5,
+};
+
+function preSendAgeBucketOf(ageHours: number): SignVyOpsPreSendAgeBucket {
+  if (ageHours < 24) return 'lt_24h';
+  if (ageHours < SIGN_STUCK_VIEWED_HOURS) return 'h24_48';
+  if (ageHours < EXPIRING_SOON_URGENT_HOURS) return 'h48_72';
+  if (ageHours < 24 * 8) return 'd3_7';
+  return 'd8_plus';
+}
+
+function ageHoursSince(raw: Date | string | null | undefined, nowMs: number): number {
+  if (raw === null || raw === undefined) return 0;
+  const ms = new Date(raw).getTime();
+  if (!Number.isFinite(ms) || ms >= nowMs) return 0;
+  return Math.floor((nowMs - ms) / 3_600_000);
+}
+
+async function buildApprovalsRedlinesAndKycPack(
+  ctx: CommandContext,
+  windowDays: 30 | 90,
+  now: Date,
+): Promise<SignVyOpsApprovalsRedlinesAndKycPack> {
+  const nowMs = now.getTime();
+  const windowStart = new Date(nowMs - windowDays * 86_400_000);
+
+  const [
+    approvalEnvRows,
+    redlineOpenRows,
+    redlineResolvedCountRows,
+    kycOpenRows,
+    kycMatchedCountRows,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select([
+        'e.id',
+        'e.approval_status',
+        'e.approval_round',
+        'e.approval_requested_at',
+        'e.approval_decided_at',
+        'e.created_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'draft')
+      .where('e.approval_status', 'in', ['pending', 'changes_requested'])
+      .where('e.approval_round', '>', 0)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy(sql`COALESCE(e.approval_requested_at, e.created_at) ASC`)
+      .orderBy('e.id', 'asc')
+      .limit(APPROVAL_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_change_request as r')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
+      )
+      .select([
+        'r.envelope_id',
+        'r.status',
+        'r.created_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('r.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('r.status', '=', 'open')
+      .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('r.created_at', 'asc')
+      .orderBy('r.id', 'asc')
+      .limit(REDLINE_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_change_request as r')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
+      )
+      .select([
+        'r.status',
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
+      .where('r.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('r.status', 'in', ['addressed', 'dismissed'])
+      .where(sql<boolean>`COALESCE(r.resolved_at, r.updated_at) >= ${windowStart}`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .groupBy(['r.status', 'e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.kyc_check as kc')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+      )
+      .innerJoin('ludy_sign.field as f', (join) =>
+        join
+          .onRef('f.org_id', '=', 'kc.org_id')
+          .onRef('f.envelope_id', '=', 'kc.envelope_id')
+          .onRef('f.id', '=', 'kc.field_id')
+          .on('f.field_type', '=', 'attachment')
+          .onRef('f.attachment_file_id', '=', 'kc.file_id')
+          .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
+      )
+      .select([
+        'kc.envelope_id',
+        'kc.status',
+        'kc.checked_at',
+        'kc.updated_at',
+        'kc.created_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('kc.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('kc.status', 'in', ['pending', 'mismatch', 'needs_review'])
+      .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy(sql`COALESCE(kc.checked_at, kc.updated_at, kc.created_at) ASC`)
+      .orderBy('kc.id', 'asc')
+      .limit(KYC_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.kyc_check as kc')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+      )
+      .innerJoin('ludy_sign.field as f', (join) =>
+        join
+          .onRef('f.org_id', '=', 'kc.org_id')
+          .onRef('f.envelope_id', '=', 'kc.envelope_id')
+          .onRef('f.id', '=', 'kc.field_id')
+          .on('f.field_type', '=', 'attachment')
+          .onRef('f.attachment_file_id', '=', 'kc.file_id')
+          .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
+      )
+      .select([
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
+      .where('kc.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('kc.status', '=', 'matched')
+      .where(sql<boolean>`COALESCE(kc.checked_at, kc.updated_at) >= ${windowStart}`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .groupBy(['e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+  ]);
+
+  let approvalsTruncated = approvalEnvRows.length > APPROVAL_SCAN_LIMIT;
+  const safeApprovalEnvs = approvalEnvRows
+    .slice(0, APPROVAL_SCAN_LIMIT)
+    .filter((row) => !isConfidentialEnvelopeRow(row));
+  const safeApprovalEnvByRound = new Map<string, number>();
+  for (const row of safeApprovalEnvs) {
+    safeApprovalEnvByRound.set(row.id, row.approval_round);
+  }
+
+  const pendingApprovalEnvIds = safeApprovalEnvs
+    .filter((row) => row.approval_status === 'pending')
+    .map((row) => row.id);
+  let approvalStepsTruncated = false;
+  let pendingStepsCount = 0;
+  let waitingStepsCount = 0;
+  const oldestPendingStepAtByEnv = new Map<string, number>();
+  if (pendingApprovalEnvIds.length > 0) {
+    const stepRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope_approval_step as s')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 's.org_id').onRef('e.id', '=', 's.envelope_id'),
+      )
+      .select([
+        's.envelope_id',
+        's.round',
+        's.status',
+        's.updated_at',
+        'e.approval_round',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('s.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('s.envelope_id', 'in', pendingApprovalEnvIds)
+      .where('s.round', '>', 0)
+      .where(sql<boolean>`s.round = e.approval_round`)
+      .where('s.status', 'in', ['pending', 'waiting'])
+      .where('e.status', '=', 'draft')
+      .where('e.approval_status', '=', 'pending')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .limit(APPROVAL_STEP_SCAN_LIMIT + 1)
+      .execute();
+    approvalStepsTruncated = stepRows.length > APPROVAL_STEP_SCAN_LIMIT;
+    for (const step of stepRows.slice(0, APPROVAL_STEP_SCAN_LIMIT)) {
+      if (isConfidentialEnvelopeRow(step)) continue;
+      if (safeApprovalEnvByRound.get(step.envelope_id) !== step.round) continue;
+      if (step.status === 'pending') {
+        pendingStepsCount += 1;
+        const stepMs = new Date(step.updated_at).getTime();
+        if (Number.isFinite(stepMs)) {
+          const prev = oldestPendingStepAtByEnv.get(step.envelope_id);
+          if (prev === undefined || stepMs < prev) {
+            oldestPendingStepAtByEnv.set(step.envelope_id, stepMs);
+          }
+        }
+      } else if (step.status === 'waiting') {
+        waitingStepsCount += 1;
+      }
+    }
+  }
+  approvalsTruncated = approvalsTruncated || approvalStepsTruncated;
+
+  const blockersByEnv = new Map<
+    string,
+    { blockers: Set<SignVyOpsPreSendBlockerKind>; maxAgeHours: number }
+  >();
+  const recordBlocker = (
+    envId: string,
+    blocker: SignVyOpsPreSendBlockerKind,
+    ageHours: number,
+  ): void => {
+    const existing = blockersByEnv.get(envId);
+    if (existing) {
+      existing.blockers.add(blocker);
+      if (ageHours > existing.maxAgeHours) existing.maxAgeHours = ageHours;
+    } else {
+      blockersByEnv.set(envId, { blockers: new Set([blocker]), maxAgeHours: ageHours });
+    }
+  };
+
+  let pendingEnvelopesCount = 0;
+  let changesRequestedEnvelopesCount = 0;
+  let stalledOver48hEnvelopesCount = 0;
+  let stalledOver72hEnvelopesCount = 0;
+  let maxPendingHours: number | null = null;
+
+  for (const row of safeApprovalEnvs) {
+    if (row.approval_status === 'pending') {
+      const activeStepMs = oldestPendingStepAtByEnv.get(row.id);
+      const ageHours =
+        activeStepMs !== undefined
+          ? ageHoursSince(new Date(activeStepMs), nowMs)
+          : ageHoursSince(row.approval_requested_at ?? row.created_at, nowMs);
+      pendingEnvelopesCount += 1;
+      if (maxPendingHours === null || ageHours > maxPendingHours) {
+        maxPendingHours = ageHours;
+      }
+      if (ageHours >= SIGN_STUCK_VIEWED_HOURS) {
+        stalledOver48hEnvelopesCount += 1;
+        recordBlocker(row.id, 'approval_pending_stalled', ageHours);
+      }
+      if (ageHours >= EXPIRING_SOON_URGENT_HOURS) {
+        stalledOver72hEnvelopesCount += 1;
+      }
+    } else if (row.approval_status === 'changes_requested') {
+      const ageHours = ageHoursSince(
+        row.approval_decided_at ?? row.approval_requested_at ?? row.created_at,
+        nowMs,
+      );
+      changesRequestedEnvelopesCount += 1;
+      recordBlocker(row.id, 'approval_changes_requested', ageHours);
+    }
+  }
+
+  const redlinesTruncated = redlineOpenRows.length > REDLINE_SCAN_LIMIT;
+  const openRedlineEnvIds = new Set<string>();
+  let openRequestsCount = 0;
+  let oldestOpenHours: number | null = null;
+  for (const row of redlineOpenRows.slice(0, REDLINE_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    openRequestsCount += 1;
+    openRedlineEnvIds.add(row.envelope_id);
+    const ageHours = ageHoursSince(row.created_at, nowMs);
+    if (oldestOpenHours === null || ageHours > oldestOpenHours) {
+      oldestOpenHours = ageHours;
+    }
+    recordBlocker(row.envelope_id, 'redlines_open', ageHours);
+  }
+
+  let addressedRequestsCount = 0;
+  let dismissedRequestsCount = 0;
+  for (const row of redlineResolvedCountRows) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    const cnt = Number(row.cnt ?? 0);
+    if (!Number.isFinite(cnt) || cnt < 0) continue;
+    if (row.status === 'addressed') addressedRequestsCount += cnt;
+    else if (row.status === 'dismissed') dismissedRequestsCount += cnt;
+  }
+
+  const kycTruncated = kycOpenRows.length > KYC_SCAN_LIMIT;
+  const openKycEnvIds = new Set<string>();
+  let pendingChecksCount = 0;
+  let mismatchChecksCount = 0;
+  let needsReviewChecksCount = 0;
+  for (const row of kycOpenRows.slice(0, KYC_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    openKycEnvIds.add(row.envelope_id);
+    const ageHours = ageHoursSince(row.checked_at ?? row.updated_at ?? row.created_at, nowMs);
+    if (row.status === 'mismatch') {
+      mismatchChecksCount += 1;
+      recordBlocker(row.envelope_id, 'kyc_mismatch', ageHours);
+    } else if (row.status === 'needs_review') {
+      needsReviewChecksCount += 1;
+      recordBlocker(row.envelope_id, 'kyc_needs_review', ageHours);
+    } else if (row.status === 'pending') {
+      pendingChecksCount += 1;
+      recordBlocker(row.envelope_id, 'kyc_pending', ageHours);
+    }
+  }
+
+  let matchedChecksCount = 0;
+  for (const row of kycMatchedCountRows) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    const cnt = Number(row.cnt ?? 0);
+    if (Number.isFinite(cnt) && cnt > 0) matchedChecksCount += cnt;
+  }
+
+  const rawAlerts = [...blockersByEnv.values()].map((entry) => {
+    const blockers = [...entry.blockers].sort(
+      (a, b) => PRE_SEND_BLOCKER_RANK[a] - PRE_SEND_BLOCKER_RANK[b],
+    );
+    return {
+      blockers,
+      bestRank: PRE_SEND_BLOCKER_RANK[blockers[0]!],
+      maxAgeHours: entry.maxAgeHours,
+    };
+  });
+  rawAlerts.sort((a, b) => {
+    if (a.bestRank !== b.bestRank) return a.bestRank - b.bestRank;
+    if (b.maxAgeHours !== a.maxAgeHours) return b.maxAgeHours - a.maxAgeHours;
+    return b.blockers.length - a.blockers.length;
+  });
+
+  const alertsTruncated = rawAlerts.length > SIGN_VY_OPS_ALERTS_MAX;
+  const attentionAliases: SignVyOpsPreSendAlertItem[] = rawAlerts
+    .slice(0, SIGN_VY_OPS_ALERTS_MAX)
+    .map((item, idx) => ({
+      alias: `S${idx + 1}`,
+      blockers: item.blockers,
+      ageBucket: preSendAgeBucketOf(item.maxAgeHours),
+    }));
+
+  const anyTruncated = approvalsTruncated || redlinesTruncated || kycTruncated || alertsTruncated;
+
+  return {
+    kind: 'approvals_redlines_and_kyc_pack',
+    windowDays,
+    approvals: {
+      pendingEnvelopesCount,
+      changesRequestedEnvelopesCount,
+      pendingStepsCount,
+      waitingStepsCount,
+      stalledOver48hEnvelopesCount,
+      stalledOver72hEnvelopesCount,
+      maxPendingHours,
+      truncated: approvalsTruncated,
+    },
+    redlines: {
+      envelopesWithOpenRedlinesCount: openRedlineEnvIds.size,
+      openRequestsCount,
+      addressedRequestsCount,
+      dismissedRequestsCount,
+      oldestOpenHours,
+      truncated: redlinesTruncated,
+    },
+    kyc: {
+      envelopesWithOpenKycCount: openKycEnvIds.size,
+      pendingChecksCount,
+      matchedChecksCount,
+      mismatchChecksCount,
+      needsReviewChecksCount,
+      truncated: kycTruncated,
+    },
+    attentionAliases,
+    truncated: anyTruncated,
+  };
+}
+
 function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
@@ -1285,6 +2790,77 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       }
       return tasks;
     }
+    case 'dossier_readiness_and_playbook_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      if (pack.playbook.envelopesWithRiskFindingsCount > 0) {
+        tasks.push({
+          key: 'sign.playbook_risk_review',
+          titleVi: `Rà soát ${pack.playbook.envelopesWithRiskFindingsCount} hồ sơ có cảnh báo Playbook (${pack.playbook.riskFindingCounts.critical} nghiêm trọng, ${pack.playbook.riskFindingCounts.warn} cảnh báo)`,
+          titleEn: `Review ${pack.playbook.envelopesWithRiskFindingsCount} envelope(s) with Playbook risk findings (${pack.playbook.riskFindingCounts.critical} critical, ${pack.playbook.riskFindingCounts.warn} warn)`,
+          priority: pack.playbook.riskFindingCounts.critical > 0 ? 'high' : 'medium',
+          count: pack.playbook.envelopesWithRiskFindingsCount,
+        });
+      }
+      const dossierGapCount = pack.dossier.attentionCount + pack.dossier.incompleteCount;
+      if (dossierGapCount > 0) {
+        tasks.push({
+          key: 'sign.dossier_readiness_review',
+          titleVi: `Bổ sung bộ chứng từ kiểm toán thuế (${dossierGapCount} hồ sơ chưa đủ trong ${pack.windowDays} ngày)`,
+          titleEn: `Complete tax audit dossier evidence (${dossierGapCount} incomplete envelope(s) in ${pack.windowDays}d)`,
+          priority:
+            pack.dossier.attentionCount > 0 ||
+            pack.dossier.issueCounts.formulaValueMismatch > 0 ||
+            pack.dossier.issueCounts.kycMismatch > 0
+              ? 'high'
+              : 'medium',
+          count: dossierGapCount,
+        });
+      }
+      return tasks;
+    }
+    case 'approvals_redlines_and_kyc_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      const approvalBlockerCount =
+        pack.approvals.stalledOver48hEnvelopesCount + pack.approvals.changesRequestedEnvelopesCount;
+      if (approvalBlockerCount > 0) {
+        tasks.push({
+          key: 'sign.approvals_review',
+          titleVi: `Xử lý ${approvalBlockerCount} hồ sơ phê duyệt nội bộ kẹt hoặc cần chỉnh sửa`,
+          titleEn: `Review ${approvalBlockerCount} stalled or changes-requested internal approval(s)`,
+          priority:
+            pack.approvals.changesRequestedEnvelopesCount > 0 ||
+            pack.approvals.stalledOver72hEnvelopesCount > 0
+              ? 'high'
+              : 'medium',
+          count: approvalBlockerCount,
+        });
+      }
+      if (pack.redlines.envelopesWithOpenRedlinesCount > 0) {
+        tasks.push({
+          key: 'sign.redlines_review',
+          titleVi: `Giải quyết ${pack.redlines.openRequestsCount} yêu cầu sửa điều khoản đang mở (${pack.redlines.envelopesWithOpenRedlinesCount} hồ sơ)`,
+          titleEn: `Resolve ${pack.redlines.openRequestsCount} open clause redline(s) across ${pack.redlines.envelopesWithOpenRedlinesCount} envelope(s)`,
+          priority:
+            pack.redlines.oldestOpenHours !== null &&
+            pack.redlines.oldestOpenHours >= SIGN_STUCK_VIEWED_HOURS
+              ? 'high'
+              : 'medium',
+          count: pack.redlines.openRequestsCount,
+        });
+      }
+      const kycOpenCount =
+        pack.kyc.mismatchChecksCount + pack.kyc.needsReviewChecksCount + pack.kyc.pendingChecksCount;
+      if (kycOpenCount > 0) {
+        tasks.push({
+          key: 'sign.kyc_checks_review',
+          titleVi: `Đối soát ${kycOpenCount} kiểm tra KYC (${pack.kyc.mismatchChecksCount} lệch, ${pack.kyc.needsReviewChecksCount} cần xem, ${pack.kyc.pendingChecksCount} chờ)`,
+          titleEn: `Review ${kycOpenCount} KYC check(s) (${pack.kyc.mismatchChecksCount} mismatch, ${pack.kyc.needsReviewChecksCount} needs review, ${pack.kyc.pendingChecksCount} pending)`,
+          priority: pack.kyc.mismatchChecksCount > 0 ? 'high' : 'medium',
+          count: kycOpenCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -1330,6 +2906,23 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       return {
         summaryVi: `Tốc độ ký & cọc VietQR (${pack.windowDays} ngày): ${pack.velocity.completedCount}/${pack.velocity.sentCount} hoàn tất (${rateVi}, trung vị ${medVi}; lô hàng loạt ${pack.velocity.bulkCompletedCount}/${pack.velocity.bulkSentCount}); ${pack.deposits.frozenUnmatchedCount} khoản cọc chưa khớp (${pack.deposits.overdueCount} quá hạn, ${pack.deposits.dueSoon7dCount} trong 7 ngày, ${pack.deposits.withProofCount} có chứng từ).`,
         summaryEn: `Signing velocity & VietQR deposits (${pack.windowDays}d): ${pack.velocity.completedCount}/${pack.velocity.sentCount} completed (${rateEn}, median ${medEn}; bulk ${pack.velocity.bulkCompletedCount}/${pack.velocity.bulkSentCount}); ${pack.deposits.frozenUnmatchedCount} unmatched frozen deposits (${pack.deposits.overdueCount} overdue, ${pack.deposits.dueSoon7dCount} due in 7d, ${pack.deposits.withProofCount} with proof).`,
+      };
+    }
+    case 'dossier_readiness_and_playbook_pack': {
+      const m = pack.dossier.missingPieceCounts;
+      const r = pack.playbook.riskFindingCounts;
+      return {
+        summaryVi: `Hồ sơ kiểm toán & Playbook (${pack.windowDays} ngày): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} đủ 4 chứng từ (thiếu HĐ ${m.contract}, nghiệm thu ${m.acceptance}, hóa đơn ${m.invoice} [cần đối chiếu thủ công], UNC/CK ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} hồ sơ còn hiệu lực, ${pack.playbook.envelopesWithRiskFindingsCount} hồ sơ có rủi ro (${r.critical} nghiêm trọng, ${r.warn} cảnh báo, ${r.info} thông tin).`,
+        summaryEn: `Audit dossier & Playbook (${pack.windowDays}d): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} complete 4-piece dossiers (missing contract ${m.contract}, acceptance ${m.acceptance}, invoice ${m.invoice} [manual verification required], bank proof ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} fresh-checked, ${pack.playbook.envelopesWithRiskFindingsCount} with risks (${r.critical} critical, ${r.warn} warn, ${r.info} info).`,
+      };
+    }
+    case 'approvals_redlines_and_kyc_pack': {
+      const a = pack.approvals;
+      const r = pack.redlines;
+      const k = pack.kyc;
+      return {
+        summaryVi: `Duyệt nội bộ, sửa điều khoản & KYC (${pack.windowDays} ngày): ${a.pendingEnvelopesCount} hồ sơ chờ duyệt (${a.stalledOver48hEnvelopesCount} kẹt >48h, ${a.changesRequestedEnvelopesCount} cần sửa); ${r.openRequestsCount} yêu cầu sửa điều khoản đang mở (${r.envelopesWithOpenRedlinesCount} hồ sơ); KYC ${k.mismatchChecksCount} lệch, ${k.needsReviewChecksCount} cần xem, ${k.pendingChecksCount} chờ.`,
+        summaryEn: `Approvals, redlines & KYC (${pack.windowDays}d): ${a.pendingEnvelopesCount} pending approvals (${a.stalledOver48hEnvelopesCount} stalled >48h, ${a.changesRequestedEnvelopesCount} changes requested); ${r.openRequestsCount} open redlines (${r.envelopesWithOpenRedlinesCount} envelopes); KYC ${k.mismatchChecksCount} mismatch, ${k.needsReviewChecksCount} needs review, ${k.pendingChecksCount} pending.`,
       };
     }
   }
@@ -1379,6 +2972,8 @@ export const signVyOpsDispatch = defineCommand({
 
     const now = new Date();
     const asOf = vietnamToday(now);
+    const windowDays: 30 | 90 =
+      input.windowDays ?? (input.kind === 'dossier_readiness_and_playbook_pack' ? 90 : 30);
 
     let pack: SignVyOpsPackPayload;
     switch (input.kind) {
@@ -1389,13 +2984,19 @@ export const signVyOpsDispatch = defineCommand({
         pack = await buildPostSealHandoffPack(ctx);
         break;
       case 'stuck_signers_and_installments_pack':
-        pack = await buildStuckSignersAndInstallmentsPack(ctx, asOf, input.windowDays, input.horizonDays, now);
+        pack = await buildStuckSignersAndInstallmentsPack(ctx, asOf, windowDays, input.horizonDays, now);
         break;
       case 'obligations_and_milestones_pack':
         pack = await buildObligationsAndMilestonesPack(ctx, asOf, input.horizonDays);
         break;
       case 'bulk_velocity_and_deposit_health_pack':
-        pack = await buildBulkVelocityAndDepositHealthPack(ctx, asOf, input.windowDays, input.horizonDays, now);
+        pack = await buildBulkVelocityAndDepositHealthPack(ctx, asOf, windowDays, input.horizonDays, now);
+        break;
+      case 'dossier_readiness_and_playbook_pack':
+        pack = await buildDossierReadinessAndPlaybookPack(ctx, asOf, windowDays);
+        break;
+      case 'approvals_redlines_and_kyc_pack':
+        pack = await buildApprovalsRedlinesAndKycPack(ctx, windowDays, now);
         break;
     }
 

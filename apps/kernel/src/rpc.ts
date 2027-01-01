@@ -13,6 +13,7 @@ import {
   type MailAttachmentView,
   type MailDraftAttachResult,
   type MailMailboxMemberView,
+  type MailMailboxReconnectCredentialContextView,
   type MailMailboxView,
   type MessengerCoworkerDispatchView,
   type MessengerIncomingWebhookRecord,
@@ -1013,11 +1014,12 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { mailCredentialBinding } from '@ludy/mail';
+import { hasControlChar, mailCredentialBinding, zWebmailImapSmtpSecret, type WebmailImapSmtpConfig } from '@ludy/mail';
 import type { MailProvidersBundle } from './mail-worker.ts';
-import { BlobIntegrityError, BlobNotFoundError, DomainError, egressFetch, fileKey, hasFreshMfa, mailKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
+import { BlobIntegrityError, BlobNotFoundError, DomainError, EgressError, egressFetch, fileKey, hasFreshMfa, mailKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
+import { MailImapLoginBudget } from './mail-imap-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
 import { OAuthPendingSelectionStore, type SealedPendingAccount } from './oauth-pending-selection.ts';
 import { actorOf, type AuthUser } from './auth.ts';
@@ -1891,6 +1893,7 @@ export function createRpcHandler(
   }) => { previewUrl: string; expiresInSeconds: number },
 ) {
   const os = implement(contract).$context<RpcContext>();
+  const mailImapLogins = new MailImapLoginBudget();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
     new DraftBudget({ perUserPerMinute, perOrgPerMinute, replicas: apiReplicas });
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
@@ -25499,11 +25502,25 @@ export function createRpcHandler(
       ),
       mailboxConnectImap: os.mail.mailboxConnectImap.handler(({ context, input }) =>
         inMail(context, async (orgId, actor) => {
+          if (!(await runtime.appOn(orgId, 'mail', { fresh: true }))) {
+            throw new DomainError('MODULE_OFF', 404, 'Ứng dụng Mail hiện đang tắt trong tổ chức này');
+          }
+          const { role } = await resolveMembership(runtime, context.user, context.orgSlug);
+          if (role === 'viewer') {
+            throw new DomainError('FORBIDDEN', 403, 'Vai trò chỉ xem không thể kết nối hộp thư');
+          }
+          const { idempotencyKey, scope, username, password, ...rest } = input;
+          if (scope === 'shared' && role !== 'owner' && role !== 'admin') {
+            throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hoặc quản trị viên mới kết nối hộp thư chung');
+          }
           const broker = channels?.broker;
           if (!broker || broker.id === 'none') {
             throw new DomainError('BROKER_NOT_CONFIGURED', 503, 'Chưa cấu hình khóa mã hóa thông tin kết nối');
           }
-          const { idempotencyKey, scope, username, password, ...rest } = input;
+          const imapConnector = channels?.mailProviders?.imapSmtp;
+          if (!imapConnector) {
+            throw new DomainError('MAILBOX_PROVIDER_DISABLED', 503, 'Kết nối IMAP/SMTP hiện chưa sẵn sàng trên máy chủ');
+          }
           const existingList = await runtime.query<{ mailboxes: MailMailboxView[] }>(
             'mail.mailbox.list',
             { scope, includeDisconnected: false },
@@ -25517,9 +25534,137 @@ export function createRpcHandler(
               m.emailAddress.toLowerCase() === normalizedEmail &&
               (scope === 'shared' || m.ownerUserId === actor.userId),
           );
+          if (existing?.status === 'disconnecting') {
+            throw new DomainError('MAILBOX_DISCONNECTING', 409, 'Hộp thư đang ngắt kết nối; vui lòng thử lại sau vài giây');
+          }
           const mailboxId = existing?.id ?? randomUUID();
+          const providedUsername = username?.trim() || undefined;
+          let effectiveUsername: string;
+          let preservedSmtpUsername: string | undefined;
+          if (providedUsername) {
+            effectiveUsername = providedUsername;
+          } else {
+            if (!existing) {
+              throw new DomainError('VALIDATION', 422, 'Vui lòng nhập tên đăng nhập IMAP/SMTP');
+            }
+            const targetImapHost = rest.imapHost.trim().toLowerCase();
+            const targetSmtpHost = rest.smtpHost.trim().toLowerCase();
+            const savedImapHost = existing.imapHost?.trim().toLowerCase();
+            const savedSmtpHost = existing.smtpHost?.trim().toLowerCase();
+            if (
+              !savedImapHost ||
+              !savedSmtpHost ||
+              targetImapHost !== savedImapHost ||
+              rest.imapPort !== existing.imapPort ||
+              targetSmtpHost !== savedSmtpHost ||
+              rest.smtpPort !== existing.smtpPort
+            ) {
+              throw new DomainError(
+                'VALIDATION',
+                422,
+                'Bạn đã đổi máy chủ hoặc cổng. Vui lòng nhập lại tên đăng nhập IMAP/SMTP.',
+              );
+            }
+            const sealedCtx = await runtime.query<MailMailboxReconnectCredentialContextView | null>(
+              'mail.mailbox.reconnect_credential_context',
+              { mailboxId: existing.id },
+              { actor, orgId },
+            );
+            if (!sealedCtx) {
+              throw new DomainError('VALIDATION', 422, 'Không tìm thấy tên đăng nhập đã lưu; vui lòng nhập lại tên đăng nhập');
+            }
+            let prevSecret;
+            try {
+              const plain = broker.open(
+                { keyId: sealedCtx.keyId, envelope: Buffer.from(sealedCtx.envelope, 'base64') },
+                mailCredentialBinding(orgId, existing.id, 'imap_smtp'),
+              );
+              prevSecret = zWebmailImapSmtpSecret.parse(JSON.parse(plain));
+            } catch {
+              throw new DomainError('VALIDATION', 422, 'Không đọc được tên đăng nhập đã lưu; vui lòng nhập lại tên đăng nhập');
+            }
+            effectiveUsername = prevSecret.username;
+            preservedSmtpUsername = prevSecret.smtpUsername;
+          }
+          const imapConfig: WebmailImapSmtpConfig = {
+            imapHost: rest.imapHost.trim(),
+            imapPort: rest.imapPort,
+            smtpHost: rest.smtpHost.trim(),
+            smtpPort: rest.smtpPort,
+          };
+          const secret = {
+            kind: 'imap_smtp' as const,
+            username: effectiveUsername,
+            password,
+            ...(preservedSmtpUsername ? { smtpUsername: preservedSmtpUsername } : {}),
+          };
+          if (
+            hasControlChar(effectiveUsername) ||
+            hasControlChar(password) ||
+            (preservedSmtpUsername !== undefined && hasControlChar(preservedSmtpUsername))
+          ) {
+            throw new DomainError(
+              'VALIDATION',
+              422,
+              'Tên đăng nhập hoặc mật khẩu chứa ký tự điều khiển không hợp lệ.',
+            );
+          }
+          const imapTargets = [
+            `${imapConfig.imapHost}:${effectiveUsername}`,
+            `${imapConfig.smtpHost}:${preservedSmtpUsername ?? effectiveUsername}`,
+          ];
+          const loginTicket = mailImapLogins.take(orgId, actor.userId, imapTargets);
+          if (!loginTicket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              'Đã thử đăng nhập IMAP/SMTP quá nhiều lần trong phút này. Vui lòng đợi một lát rồi thử lại.',
+              { retryAfterSeconds: loginTicket.retryAfterSeconds },
+            );
+          }
+          const verifyDeadlineMs = Date.now() + 30_000;
+          try {
+            await imapConnector.verifyAndListFolders(imapConfig, secret, { deadlineMs: verifyDeadlineMs });
+            await imapConnector.verifySmtp(imapConfig, secret, { deadlineMs: verifyDeadlineMs });
+          } catch (error) {
+            if (error instanceof EgressError) {
+              if (error.code === 'blocked' || error.code === 'invalid_url') {
+                throw new DomainError('MAILBOX_HOST_BLOCKED', 422, 'Địa chỉ máy chủ IMAP hoặc SMTP không hợp lệ hoặc bị chặn');
+              }
+              throw new DomainError(
+                'MAILBOX_CONNECT_FAILED',
+                503,
+                'Không kết nối được máy chủ IMAP hoặc SMTP. Vui lòng kiểm tra địa chỉ máy chủ và thử lại.',
+              );
+            }
+            if (error instanceof DomainError) {
+              if (error.code === 'MAILBOX_AUTH_FAILED' && error.status === 401) {
+                // Return 422 (never 401): @ludy/client treats HTTP 401 as an expired Ludy session and logs the user out.
+                throw new DomainError(
+                  'MAILBOX_AUTH_FAILED',
+                  422,
+                  'Không đăng nhập được máy chủ IMAP hoặc SMTP. Vui lòng kiểm tra tên đăng nhập và mật khẩu.',
+                );
+              }
+              if (error.code === 'MAILBOX_PORT_BLOCKED') {
+                throw error;
+              }
+              if (error.code === 'MAILBOX_PROTOCOL_INVALID' && error.status === 400) {
+                throw new DomainError(
+                  'VALIDATION',
+                  422,
+                  'Tên đăng nhập hoặc mật khẩu chứa ký tự điều khiển không hợp lệ.',
+                );
+              }
+            }
+            throw new DomainError(
+              'MAILBOX_CONNECT_FAILED',
+              503,
+              'Không kết nối được máy chủ IMAP hoặc SMTP. Vui lòng kiểm tra địa chỉ máy chủ và thử lại.',
+            );
+          }
           const sealed = broker.seal(
-            JSON.stringify({ kind: 'imap_smtp', username, password }),
+            JSON.stringify(secret),
             mailCredentialBinding(orgId, mailboxId, 'imap_smtp'),
           );
           const cmdName = scope === 'shared' ? 'mail.mailbox.connect_shared' : 'mail.mailbox.connect';
@@ -25527,6 +25672,8 @@ export function createRpcHandler(
             cmdName,
             {
               ...rest,
+              imapHost: imapConfig.imapHost,
+              smtpHost: imapConfig.smtpHost,
               mailboxId,
               provider: 'imap_smtp',
               credential: {
@@ -25551,6 +25698,26 @@ export function createRpcHandler(
           if (!broker || broker.id === 'none' || !channels?.publicUrl || !connector) {
             throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Kết nối OAuth hộp thư chưa được bật trên máy chủ');
           }
+          let reconnectTarget: MailMailboxView | null = null;
+          if (input.mailboxId) {
+            reconnectTarget = await runtime.query<MailMailboxView>(
+              'mail.mailbox.get',
+              { mailboxId: input.mailboxId },
+              { actor, orgId },
+            );
+            if (reconnectTarget.status === 'disconnected') {
+              throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
+            }
+            if (reconnectTarget.status === 'disconnecting') {
+              throw new DomainError('MAILBOX_DISCONNECTING', 409, 'Hộp thư đang ngắt kết nối; vui lòng thử lại sau vài giây');
+            }
+            if (reconnectTarget.provider !== input.provider || reconnectTarget.scope !== input.scope) {
+              throw new DomainError('MAILBOX_ID_MISMATCH', 409, 'Hộp thư cần kết nối lại không khớp nhà cung cấp hoặc phạm vi');
+            }
+            if (reconnectTarget.scope === 'private' && reconnectTarget.callerRole !== 'owner') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hộp thư cá nhân mới có thể kết nối lại');
+            }
+          }
           const attempt = newOAuthAttempt(true);
           if (!attempt.codeVerifier || !attempt.codeChallenge) {
             throw new DomainError('INTERNAL', 500, 'Không thể khởi tạo khóa PKCE cho phiên kết nối');
@@ -25572,12 +25739,14 @@ export function createRpcHandler(
             userId: actor.userId,
             returnOrigin: resolveAllowedReturnOrigin(context.requestOrigin, allowedOAuthAppOrigins, canonicalOAuthAppOrigin),
             mailScope: input.scope,
+            ...(reconnectTarget ? { mailMailboxId: reconnectTarget.id } : {}),
           });
           const redirectUri = `${channels.publicUrl.replace(/\/$/, '')}/mail/oauth/${input.provider}/callback`;
           const authorizeUrl = connector.authorizeUrl({
             state: attempt.state,
             redirectUri,
             codeChallenge: attempt.codeChallenge,
+            ...(reconnectTarget ? { loginHint: reconnectTarget.emailAddress } : {}),
           });
           return { authorizeUrl, state: attempt.state };
         }),
@@ -25594,10 +25763,12 @@ export function createRpcHandler(
           if (!broker || broker.id === 'none' || !channels?.publicUrl || !connector) {
             throw new DomainError('MAILBOX_PROVIDER_DISABLED', 404, 'Kết nối OAuth hộp thư chưa được bật trên máy chủ');
           }
+          const mailOAuthProvider = input.provider === 'gmail' ? 'mail_gmail' : 'mail_outlook';
+          const attemptMeta = await findChannelOAuthAttemptMeta(runtime, input.state);
           const { codeVerifier } = await runtime.execute<{ codeVerifier: string | null }>(
             'kernel.channel.oauth_consume',
             {
-              provider: input.provider === 'gmail' ? 'mail_gmail' : 'mail_outlook',
+              provider: mailOAuthProvider,
               stateHash: oauthStateHash(input.state),
             },
             { actor, orgId },
@@ -25606,25 +25777,72 @@ export function createRpcHandler(
           if (!codeVerifier) {
             throw new DomainError('OAUTH_STATE_INVALID', 400, 'Thiếu khóa PKCE cho phiên kết nối');
           }
+          if (typeof runtime.orgless === 'function' && !attemptMeta) {
+            throw new DomainError('OAUTH_STATE_INVALID', 400, 'Phiên kết nối không hợp lệ hoặc đã hết hạn');
+          }
+          if (attemptMeta) {
+            if (attemptMeta.orgId !== orgId || attemptMeta.userId !== actor.userId || attemptMeta.provider !== mailOAuthProvider) {
+              throw new DomainError('OAUTH_STATE_INVALID', 400, 'Phiên kết nối không hợp lệ');
+            }
+            if (attemptMeta.mailScope && attemptMeta.mailScope !== input.scope) {
+              throw new DomainError('OAUTH_STATE_INVALID', 400, 'Phạm vi hộp thư không khớp với phiên kết nối');
+            }
+          }
+          const expectedMailboxId = attemptMeta?.mailMailboxId;
+          let expectedMailbox: MailMailboxView | null = null;
+          if (expectedMailboxId) {
+            expectedMailbox = await runtime.query<MailMailboxView>(
+              'mail.mailbox.get',
+              { mailboxId: expectedMailboxId },
+              { actor, orgId },
+            );
+            if (expectedMailbox.status === 'disconnected') {
+              throw new DomainError('MAILBOX_NOT_FOUND', 404, 'Không tìm thấy hộp thư');
+            }
+            if (expectedMailbox.status === 'disconnecting') {
+              throw new DomainError('MAILBOX_DISCONNECTING', 409, 'Hộp thư đang ngắt kết nối; vui lòng thử lại sau vài giây');
+            }
+            if (expectedMailbox.provider !== input.provider || expectedMailbox.scope !== input.scope) {
+              throw new DomainError('MAILBOX_ID_MISMATCH', 409, 'Hộp thư cần kết nối lại không khớp nhà cung cấp hoặc phạm vi');
+            }
+            if (expectedMailbox.scope === 'private' && expectedMailbox.callerRole !== 'owner') {
+              throw new DomainError('FORBIDDEN', 403, 'Chỉ chủ sở hữu hộp thư cá nhân mới có thể kết nối lại');
+            }
+          }
           const redirectUri = `${channels.publicUrl.replace(/\/$/, '')}/mail/oauth/${input.provider}/callback`;
           const account = await connector.exchangeCode({
             code: input.code,
             redirectUri,
             codeVerifier,
           });
-          const existingList = await runtime.query<{ mailboxes: MailMailboxView[] }>(
-            'mail.mailbox.list',
-            { scope: input.scope, includeDisconnected: false },
-            { actor, orgId },
-          );
           const normalizedEmail = account.emailAddress.trim().toLowerCase();
-          const existing = existingList.mailboxes.find(
-            (m) =>
-              m.scope === input.scope &&
-              m.provider === input.provider &&
-              m.emailAddress.toLowerCase() === normalizedEmail &&
-              (input.scope === 'shared' || m.ownerUserId === actor.userId),
-          );
+          let existing: MailMailboxView | undefined;
+          if (expectedMailbox) {
+            if (normalizedEmail !== expectedMailbox.emailAddress.trim().toLowerCase()) {
+              // Do not revoke the mismatched account's token: Google revokes the whole OAuth client grant,
+              // which would break that account if it is already connected in this org, another org, or CRM.
+              // Simply discard the unsaved token and refuse the reconnect.
+              throw new DomainError(
+                'MAILBOX_EMAIL_MISMATCH',
+                409,
+                'Tài khoản vừa đăng nhập không khớp với địa chỉ hộp thư đang kết nối lại. Vui lòng chọn đúng tài khoản.',
+              );
+            }
+            existing = expectedMailbox;
+          } else {
+            const existingList = await runtime.query<{ mailboxes: MailMailboxView[] }>(
+              'mail.mailbox.list',
+              { scope: input.scope, includeDisconnected: false },
+              { actor, orgId },
+            );
+            existing = existingList.mailboxes.find(
+              (m) =>
+                m.scope === input.scope &&
+                m.provider === input.provider &&
+                m.emailAddress.toLowerCase() === normalizedEmail &&
+                (input.scope === 'shared' || m.ownerUserId === actor.userId),
+            );
+          }
           const mailboxId = existing?.id ?? randomUUID();
           const sealed = broker.seal(
             JSON.stringify(account.secret),

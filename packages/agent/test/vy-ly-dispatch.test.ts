@@ -2053,6 +2053,82 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(enCloseWinsOverCashForecast.kind).toBe('month_end_close_pack');
     expect(enCloseWinsOverCashForecast.month).toBe('2026-12');
 
+    // "khó đối chiếu" (hard to reconcile) must stay routed to bank_unmatched_triage_pack, not bad debt.
+    const hardToReconcileBank = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Phân loại sao kê khó đối chiếu',
+    });
+    expect(hardToReconcileBank.kind).toBe('bank_unmatched_triage_pack');
+
+    const hardToReconcileDoubleSpace = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Phân loại sao kê khó đối  chiếu',
+    });
+    expect(hardToReconcileDoubleSpace.kind).toBe('bank_unmatched_triage_pack');
+
+    const hardToReconcileSoat = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Phân loại sao kê khó đối soát',
+    });
+    expect(hardToReconcileSoat.kind).toBe('bank_unmatched_triage_pack');
+
+    const genuineDoubtfulDebt = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát khoản phải thu khó đòi cuối tháng',
+    });
+    expect(genuineDoubtfulDebt.kind).toBe('bad_debt_and_cash_forecast_pack');
+
+    const genuineDoubtfulDebtThisAfternoon = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát khoản phải thu khó đòi chiều nay',
+    });
+    expect(genuineDoubtfulDebtThisAfternoon.kind).toBe('bad_debt_and_cash_forecast_pack');
+
+    // Non-close Vietnamese homophones ("hợp đồng ký", "hoạt động kỳ", "chốt số dự phòng") stay on bad-debt pack.
+    for (const taskText of [
+      'Kiểm tra nợ xấu các hợp đồng ký năm ngoái',
+      'Thiếu hụt tiền mặt từ hoạt động kỳ này',
+      'Chốt số dự phòng nợ xấu',
+    ]) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).toBe('bad_debt_and_cash_forecast_pack');
+    }
+
+    // Combining explicit month-end close phrasing with bad-debt terms asks for clarification (null).
+    for (const [language, taskText] of [
+      ['vi', 'Chốt sổ tháng 12 và kiểm tra nợ xấu'],
+      ['vi', 'Đóng kỳ kế toán tháng 12 và dự phòng nợ xấu'],
+      ['en', 'Close month-end 2026-12 and check bad debt'],
+      ['en', 'Run month-end close pack and doubtful debt provision'],
+      ['en', 'Run month-end closing and check bad debt'],
+      ['en', 'Close December books and check bad debt'],
+      ['en', 'Close the December month-end and review doubtful debt'],
+    ] as const) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).toBeNull();
+    }
+
     // Figure "13" is accepted in AI rationale only for bad_debt_and_cash_forecast_pack.
     const valid13 = validateVyLyDispatchPlanOutput(
       {
@@ -2162,5 +2238,1188 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(killOut.status).toBe('prepared');
     expect(killOut.ai).toBe('off');
     expect(explainCashForecast).not.toHaveBeenCalled();
+  });
+
+  it('Wave 46-2: routes cit_evidence_and_expense_variance_pack deterministically with AI off (monthly & quarterly), guards collisions, and validates period (#14245)', async () => {
+    const viMonthly = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra chứng từ TNDN và biến động chi phí tháng 10/2026',
+    });
+    expect(viMonthly.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viMonthly.month).toBe('2026-10');
+    expect(viMonthly.readTools).toEqual(['ly_expense_variance']);
+
+    const viQuarterly = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát hồ sơ chi phí được trừ TNDN quý 3/2026',
+    });
+    expect(viQuarterly.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viQuarterly.month).toBe('2026-Q3');
+
+    const viNoPeriod = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra chứng từ TNDN',
+    });
+    expect(viNoPeriod.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viNoPeriod.month).toBe('2026-12');
+
+    const enRoute = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Prepare CIT evidence and top expense variance for 2026-Q4',
+    });
+    expect(enRoute.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(enRoute.month).toBe('2026-Q4');
+
+    // Recurring expense variance phrase must keep routing to Pack #5.
+    const recurringWins = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Biến động chi phí định kỳ tháng 10/2026',
+    });
+    expect(recurringWins.kind).toBe('recurring_expense_draft_pack');
+
+    // Ambiguous multiple months ask for clarification (null).
+    const multiMonth = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra biến động chi phí tháng 9 và tháng 10 năm 2026',
+    });
+    expect(multiMonth.kind).toBeNull();
+
+    // Yearless quarter in Feb 2027 must pick the most recent ENDED quarter (2026-Q4, not 2027-Q4).
+    const yearlessQ4Feb = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-02-15',
+      defaultMonth: '2027-02',
+      taskText: 'Rà soát chứng từ TNDN quý 4',
+    });
+    expect(yearlessQ4Feb.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(yearlessQ4Feb.month).toBe('2026-Q4');
+
+    // Multi-quarter request asks for clarification instead of silently picking the first quarter.
+    const multiQuarter = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra biến động chi phí quý 2/2026 và quý 3/2026',
+    });
+    expect(multiQuarter.kind).toBeNull();
+
+    // Explicit month-end close combined with expense comparison asks for clarification.
+    const closeAndVariance = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Khóa sổ tháng 10/2026 và so sánh chi phí',
+    });
+    expect(closeAndVariance.kind).toBeNull();
+
+    // Extended quarter wordings: "quarter 3/2026", Roman numerals, "quý trước", "last quarter".
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for quarter 3/2026',
+      }).month,
+    ).toBe('2026-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát chứng từ TNDN quý III/2026',
+      }).month,
+    ).toBe('2026-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN quý trước',
+      }).month,
+    ).toBe('2026-Q4');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-04-15',
+        defaultMonth: '2027-04',
+        taskText: 'CIT evidence for last quarter',
+      }).month,
+    ).toBe('2027-Q1');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN quý X',
+      }).kind,
+    ).toBeNull();
+
+    // Vietnamese homonyms ("theo quy định", "quy trình", "quỹ", "quý công ty") must NOT be misread as quarters.
+    for (const taskText of [
+      'Kiểm tra chứng từ TNDN theo quy định tháng 10/2026',
+      'Rà soát chứng từ TNDN theo quy trình kế toán tháng 10/2026',
+      'Kiểm tra chứng từ TNDN và biến động chi phí quỹ tháng 10/2026',
+      'Báo cáo chứng từ TNDN của quý công ty tháng 10/2026',
+    ]) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).toBe('cit_evidence_and_expense_variance_pack');
+      expect(res.month, taskText).toBe('2026-10');
+    }
+
+    // Compact 2-digit year and relative previous year quarters keep their explicit year.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát chứng từ TNDN quý 3/25',
+      }).month,
+    ).toBe('2025-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText: 'Rà soát chứng từ TNDN quý 3 năm ngoái',
+      }).month,
+    ).toBe('2025-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText: 'CIT evidence for Q3 last year',
+      }).month,
+    ).toBe('2025-Q3');
+    const validatorLastYear = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-Q3.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText: 'CIT evidence for Q3 last year',
+      },
+    );
+    expect(validatorLastYear.kind).toBe('ok');
+    if (validatorLastYear.kind === 'ok') {
+      expect(validatorLastYear.plan.month).toBe('2025-Q3');
+    }
+
+    // Bare year, coordinated quarter list, and unended current month return clarification (null).
+    for (const taskText of [
+      'Kiểm tra chứng từ TNDN năm 2026',
+      'Kiểm tra biến động chi phí quý 3 và 4 năm 2026',
+      'Biến động chi phí tháng này',
+      'Rà soát chứng từ TNDN quý 4 năm nay',
+      'CIT evidence for Q4 this year',
+      'Kiểm tra biến động chi phí tháng 12 năm nay',
+    ]) {
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          language: taskText.startsWith('CIT') ? 'en' : 'vi',
+          todayIso: '2026-11-30',
+          defaultMonth: '2026-11',
+          taskText,
+        }).kind,
+        taskText,
+      ).toBeNull();
+    }
+
+    // Year-first, "of", comma, and parenthesised quarter wordings preserve explicit year 2025.
+    for (const taskText of [
+      'Rà soát chứng từ TNDN năm 2025 quý 3',
+      'CIT evidence for 2025 Q3',
+      'CIT evidence for Q3 of 2025',
+      'Rà soát chứng từ TNDN quý 3, 2025',
+      'Rà soát chứng từ TNDN quý 3 (2025)',
+    ]) {
+      const language = taskText.startsWith('CIT') ? 'en' : 'vi';
+      const fb = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText,
+      });
+      expect(fb.month, taskText).toBe('2025-Q3');
+      const val = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          month: '2026-Q3',
+          stage: null,
+          readTools: ['ly_expense_variance'],
+          rationale: 'Prepare CIT evidence brief for 2026-Q3.',
+        },
+        { ...FACTS, language, todayIso: '2026-11-30', defaultMonth: '2026-11', taskText },
+      );
+      expect(val.kind, taskText).toBe('ok');
+      if (val.kind === 'ok') {
+        expect(val.plan.month, taskText).toBe('2025-Q3');
+      }
+    }
+
+    // Bare year-only requests (without "năm") ask for clarification on both AI-off and AI-on paths.
+    for (const taskText of [
+      'CIT evidence for 2025',
+      'Kiểm tra chứng từ TNDN 2025',
+      'Kiểm tra chứng từ TNDN năm ngoái',
+      'CIT evidence last year',
+    ]) {
+      const language = taskText.startsWith('CIT') ? 'en' : 'vi';
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          language,
+          todayIso: '2027-01-15',
+          defaultMonth: '2027-01',
+          taskText,
+        }).kind,
+        taskText,
+      ).toBeNull();
+      expect(
+        validateVyLyDispatchPlanOutput(
+          {
+            kind: 'cit_evidence_and_expense_variance_pack',
+            month: '2026-12',
+            stage: null,
+            readTools: ['ly_expense_variance'],
+            rationale: 'Prepare CIT evidence brief for 2026-12.',
+          },
+          { ...FACTS, language, todayIso: '2027-01-15', defaultMonth: '2027-01', taskText },
+        ),
+        taskText,
+      ).toEqual({ kind: 'none', reason: 'ambiguous_month' });
+    }
+
+    // Unrelated decree/deadline years must not make an explicit period ambiguous.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN tháng 10/2026 theo Nghị định 320/2025',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for October 2026, due January 20, 2027',
+      }).month,
+    ).toBe('2026-10');
+
+    // Comparison baseline clauses ("so với", "với tháng ...") extract only the target period.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'So sánh chi phí tháng 10/2026 với tháng 9/2026',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Biến động chi phí quý 3/2026 so với quý 2/2026',
+      }).month,
+    ).toBe('2026-Q3');
+
+    // Year-over-year relative-year baselines must NOT bleed into the target period.
+    for (const [language, todayIso, taskText, expected] of [
+      ['vi', '2026-12-15', 'Biến động chi phí tháng 10 so với tháng 10 năm ngoái', '2026-10'],
+      ['en', '2026-12-15', 'Expense variance Q3 vs Q3 last year', '2026-Q3'],
+      ['vi', '2027-01-15', 'So sánh chi phí tháng 11 với tháng 10 năm nay', '2026-11'],
+      ['en', '2027-01-15', 'Expense variance for October 2026 vs September 2026', '2026-10'],
+    ] as const) {
+      const fb = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso,
+        defaultMonth: todayIso.slice(0, 7),
+        taskText,
+      });
+      expect(fb.month, taskText).toBe(expected);
+      const val = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          month: '2025-10',
+          stage: null,
+          readTools: ['ly_expense_variance'],
+          rationale: 'Prepare CIT evidence brief for 2025-10.',
+        },
+        { ...FACTS, language, todayIso, defaultMonth: todayIso.slice(0, 7), taskText },
+      );
+      expect(val.kind, taskText).toBe('ok');
+      if (val.kind === 'ok') {
+        expect(val.plan.month, taskText).toBe(expected);
+      }
+    }
+
+    // Rolling-average baselines ("so với trung bình 3 tháng trước") are ignored, not read as target months.
+    const avgNoPeriod = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-15',
+      defaultMonth: '2027-01',
+      taskText: 'Biến động chi phí so với trung bình 3 tháng trước',
+    });
+    expect(avgNoPeriod.month).toBe('2026-12');
+    const avgNoPeriodVal = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-12.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Biến động chi phí so với trung bình 3 tháng trước',
+      },
+    );
+    expect(avgNoPeriodVal.kind).toBe('ok');
+    if (avgNoPeriodVal.kind === 'ok') {
+      expect(avgNoPeriodVal.plan.month).toBe('2026-12');
+    }
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Biến động chi phí tháng 10/2026 so với trung bình 3 tháng trước',
+      }).month,
+    ).toBe('2026-10');
+
+    // Legal citations with 1-12 decree numbers are not misread as months.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN theo Nghị định 12/2015/NĐ-CP',
+      }).month,
+    ).toBe('2026-12');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN tháng 10/2026 theo Nghị định 12/2015/NĐ-CP',
+      }).month,
+    ).toBe('2026-10');
+
+    // In VI mode, unparsed English month names leave a stray year and ask for clarification.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'vi',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for October 2026',
+      }).kind,
+    ).toBeNull();
+
+    // Bare N-month-ago baselines and YoY "cùng kỳ năm ngoái" / "same quarter last year" baselines are stripped.
+    for (const [language, taskText, expected] of [
+      ['vi', 'Biến động chi phí so với 3 tháng trước', '2026-12'],
+      ['en', 'Expense variance vs 3 months ago', '2026-12'],
+      ['vi', 'Biến động chi phí tháng 10/2026 so với 3 tháng trước', '2026-10'],
+      ['vi', 'Biến động chi phí tháng 10 so với cùng kỳ năm ngoái', '2026-10'],
+      ['en', 'Expense variance Q3 2026 vs same quarter last year', '2026-Q3'],
+    ] as const) {
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          language,
+          todayIso: '2027-01-15',
+          defaultMonth: '2027-01',
+          taskText,
+        }).month,
+        taskText,
+      ).toBe(expected);
+      const val = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          month: expected,
+          stage: null,
+          readTools: ['ly_expense_variance'],
+          rationale: `Prepare CIT evidence brief for ${expected}.`,
+        },
+        { ...FACTS, language, todayIso: '2027-01-15', defaultMonth: '2027-01', taskText },
+      );
+      expect(val.kind, taskText).toBe('ok');
+      if (val.kind === 'ok') expect(val.plan.month, taskText).toBe(expected);
+    }
+
+    // Rationale mentioning a different period than the dispatched month is regenerated.
+    const mismatchedRationale = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-01.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence',
+      },
+    );
+    expect(mismatchedRationale.kind).toBe('ok');
+    if (mismatchedRationale.kind === 'ok') {
+      expect(mismatchedRationale.plan.month).toBe('2026-12');
+      expect(mismatchedRationale.plan.rationale).toContain('2026-12');
+      expect(mismatchedRationale.plan.rationale).not.toContain('2027-01');
+    }
+
+    // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
+    const okQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence and expense variance brief for 2026-Q3.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-01', defaultMonth: '2027-01' },
+    );
+    expect(okQuarter.kind).toBe('ok');
+
+    // Enforce task period over AI null, mismatched ended month, or wrong unended AI month.
+    const aiNullTaskQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2026-Q3',
+      },
+    );
+    expect(aiNullTaskQuarter.kind).toBe('ok');
+    if (aiNullTaskQuarter.kind === 'ok') {
+      expect(aiNullTaskQuarter.plan.month).toBe('2026-Q3');
+    }
+
+    const aiMismatchTaskQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-09',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-09.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2026-Q3',
+      },
+    );
+    expect(aiMismatchTaskQuarter.kind).toBe('ok');
+    if (aiMismatchTaskQuarter.kind === 'ok') {
+      expect(aiMismatchTaskQuarter.plan.month).toBe('2026-Q3');
+    }
+
+    const aiAmbiguousMultiQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q2',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-Q2.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra biến động chi phí quý 2/2026 và quý 3/2026',
+      },
+    );
+    expect(aiAmbiguousMultiQuarter).toEqual({ kind: 'none', reason: 'ambiguous_month' });
+
+    const aiWrongUnendedTaskEnded = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-01.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2026-10',
+      },
+    );
+    expect(aiWrongUnendedTaskEnded.kind).toBe('ok');
+    if (aiWrongUnendedTaskEnded.kind === 'ok') {
+      expect(aiWrongUnendedTaskEnded.plan.month).toBe('2026-10');
+    }
+
+    // When task names no period and AI returns the unended current month/quarter, validator clamps to LastEndedMonth.
+    const clampedMonth = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-01.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-15', defaultMonth: '2027-01', taskText: 'Check CIT evidence' },
+    );
+    expect(clampedMonth.kind).toBe('ok');
+    if (clampedMonth.kind === 'ok') {
+      expect(clampedMonth.plan.month).toBe('2026-12');
+    }
+
+    // When task explicitly names an unended current quarter, validator returns clarification (none / unended_period).
+    const unendedQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2027-Q1',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-Q1.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2027-Q1',
+      },
+    );
+    expect(unendedQuarter).toEqual({ kind: 'none', reason: 'unended_period' });
+
+    const refused2100 = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2100-01',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-01', defaultMonth: '2027-01' },
+    );
+    expect(refused2100).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    // Orchestrator dispatches cleanly with AI off and runs ly_expense_variance precheck on quarter end month (2026-09).
+    const executeReadTool = vi.fn(async () => ({ lines: [] }));
+    const execute = vi.fn(async () => ({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'cit-pack-key-001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 2,
+      totalAmount: '25000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    }));
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool,
+        config: null,
+      },
+      {
+        taskText: 'Kiểm tra chứng từ TNDN quý 3/2026',
+        idempotencyKey: 'cit-pack-key-001',
+        language: 'vi',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        runReadPrecheck: true,
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.ai).toBe('off');
+    expect(executeReadTool).toHaveBeenCalledWith('ly_expense_variance', { month: '2026-09' });
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: '2026-Q3',
+      }),
+      'cit-pack-key-001',
+    );
+  });
+
+  it('Wave 47-3: routes working_capital_and_inventory_health_pack deterministically with AI off (VI/EN), guards collisions, and validates period/top-3 rationale (#14273)', async () => {
+    const baseFacts = {
+      language: 'vi' as const,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      currency: 'VND',
+    };
+
+    const viQuarterly = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Lập báo cáo vốn lưu động DSO DPO và sức khỏe tồn kho quý 3/2026',
+    });
+    expect(viQuarterly.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(viQuarterly.month).toBe('2026-Q3');
+    expect(viQuarterly.readTools).toEqual(['ly_receivables_aging', 'ly_payables_open']);
+
+    const viLive = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Kiểm tra hàng tồn kho chậm luân chuyển, top 3 công nợ và dự phòng 2294 theo Thông tư 48/2019/TT-BTC',
+    });
+    expect(viLive.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(viLive.month).toBeNull();
+
+    const viYearly = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Báo cáo vốn lưu động năm 2026 theo Thông tư 48/2019/TT-BTC',
+    });
+    expect(viYearly.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(viYearly.month).toBe('2026');
+
+    const enRoute = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Prepare working capital DSO/DPO, top-3 concentration, and slow-moving inventory health briefing for 2026-11',
+    });
+    expect(enRoute.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(enRoute.month).toBe('2026-11');
+
+    // Mid-quarter yearless quarter resolves to the current started quarter (NOT prior year).
+    const midQuarterFacts = {
+      language: 'vi' as const,
+      todayIso: '2026-11-15',
+      defaultMonth: '2026-11',
+      currency: 'VND',
+    };
+    const currentQuarterVi = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động quý 4',
+    });
+    expect(currentQuarterVi.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(currentQuarterVi.month).toBe('2026-Q4');
+
+    const currentQuarterAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        month: '2026-Q4',
+        stage: null,
+        readTools: ['ly_receivables_aging', 'ly_payables_open'],
+        rationale: 'Prepare review-only working capital (top-3 concentration) and inventory health brief for 2026-Q4.',
+      },
+      { ...midQuarterFacts, language: 'en', taskText: 'Working capital Q4' },
+    );
+    expect(currentQuarterAi.kind).toBe('ok');
+    if (currentQuarterAi.kind === 'ok') {
+      expect(currentQuarterAi.plan.month).toBe('2026-Q4');
+    }
+
+    // Relative-year phrases map cleanly to current / previous year.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        taskText: 'Báo cáo vốn lưu động năm nay',
+      }).month,
+    ).toBe('2026');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        taskText: 'Báo cáo vốn lưu động năm ngoái',
+      }).month,
+    ).toBe('2025');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        language: 'en',
+        taskText: 'Working capital this year',
+      }).month,
+    ).toBe('2026');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        language: 'en',
+        taskText: 'Working capital may tighten in 2026',
+      }).month,
+    ).toBe('2026');
+
+    // Compact legal citation (TT48/2019/TT-BTC) must never leak 2019 as reporting period.
+    const compactCitation = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động theo TT48/2019/TT-BTC',
+    });
+    expect(compactCitation.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(compactCitation.month).toBeNull();
+
+    const compactCitationYear = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động năm 2026 theo TT48/2019/TT-BTC',
+    });
+    expect(compactCitationYear.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(compactCitationYear.month).toBe('2026');
+
+    const compactCitationAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        month: '2026',
+        stage: null,
+        readTools: ['ly_receivables_aging', 'ly_payables_open'],
+        rationale: 'Prepare review-only working capital (top-3 concentration) and inventory health brief for 2026.',
+      },
+      { ...midQuarterFacts, language: 'en', taskText: 'Working capital for 2026 per TT48/2019/TT-BTC' },
+    );
+    expect(compactCitationAi.kind).toBe('ok');
+    if (compactCitationAi.kind === 'ok') {
+      expect(compactCitationAi.plan.month).toBe('2026');
+    }
+
+    // Comparison baseline year is stripped cleanly before year extraction.
+    const vsLastYear = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động năm nay so với năm ngoái',
+    });
+    expect(vsLastYear.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(vsLastYear.month).toBe('2026');
+
+    // Future period not yet started returns null clarification.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        language: 'en',
+        taskText: 'Working capital for 2099-Q4',
+      }).kind,
+    ).toBeNull();
+
+    // Bare next fiscal year (e.g. FY2027 with March/June year-end in Nov 2026) defers to server.
+    const nextFiscalYear = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      language: 'en',
+      taskText: 'Working capital for 2027',
+    });
+    expect(nextFiscalYear.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(nextFiscalYear.month).toBe('2027');
+
+    // Dual customer + supplier wording routes to Pack #11 instead of generic AP/AR conflict.
+    const bothSides = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Báo cáo vốn lưu động, top 3 khách hàng và nhà cung cấp',
+    });
+    expect(bothSides.kind).toBe('working_capital_and_inventory_health_pack');
+
+    // Ambiguous multi-period returns null.
+    const ambiguous = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Working capital and inventory health for Q2 and Q3 2026',
+    });
+    expect(ambiguous.kind).toBeNull();
+
+    // Collision guard with month-end close returns null.
+    const closeCollision = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Chốt sổ cuối tháng và báo cáo vốn lưu động DSO DPO',
+    });
+    expect(closeCollision.kind).toBeNull();
+
+    // Adjacent packs remain isolated.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 10/2026',
+      }).kind,
+    ).toBe('books_health_and_unusual_entries_pack');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Dự phòng nợ xấu 2293 và dự báo dòng tiền 13 tuần',
+      }).kind,
+    ).toBe('bad_debt_and_cash_forecast_pack');
+
+    // AI validator accepts "3" in rationale for top-3 concentration and YYYY bare year.
+    const validated = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        month: '2026',
+        stage: null,
+        readTools: ['ly_receivables_aging', 'ly_payables_open'],
+        rationale: 'Prepare review-only working capital (DSO/DPO, top-3 concentration) and inventory health brief for 2026.',
+      },
+      { ...baseFacts, language: 'en', taskText: 'Working capital and inventory health for 2026' },
+    );
+    expect(validated.kind).toBe('ok');
+    if (validated.kind === 'ok') {
+      expect(validated.plan.kind).toBe('working_capital_and_inventory_health_pack');
+      expect(validated.plan.month).toBe('2026');
+    }
+
+    // Orchestrator dispatches live without period (passes asOfDate) and runs read prechecks.
+    const executeReadTool = vi.fn(async () => ({ ok: true }));
+    const execute = vi.fn(async () => ({
+      kind: 'working_capital_and_inventory_health_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'wc-inv-key-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 3,
+      totalAmount: '55000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true,
+    }));
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool,
+        config: null,
+      },
+      {
+        taskText: 'Báo cáo vốn lưu động DSO DPO và hàng tồn chậm luân chuyển',
+        idempotencyKey: 'wc-inv-key-0001',
+        language: 'vi',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        runReadPrecheck: true,
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.ai).toBe('off');
+    expect(executeReadTool).toHaveBeenCalledWith('ly_receivables_aging', {});
+    expect(executeReadTool).toHaveBeenCalledWith('ly_payables_open', {});
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        asOfDate: '2027-01-01',
+      }),
+      'wc-inv-key-0001',
+    );
+
+    // Explicit YYYY-MM-DD as-of date is preserved instead of snapping to month-end period.
+    execute.mockClear();
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool,
+        config: null,
+      },
+      {
+        taskText: 'Working capital and inventory health as of 2026-11-15',
+        idempotencyKey: 'wc-inv-asof-0001',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        asOfDate: '2026-11-15',
+      }),
+      'wc-inv-asof-0001',
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.not.objectContaining({ period: expect.anything() }),
+      'wc-inv-asof-0001',
+    );
+  });
+
+  it('Wave 47-6: guards CIT Pack #10 against sequenced AP actions, cites varianceMonth for quarterly rationales, and strips deadline dates from WC asOfDate (#14276)', async () => {
+    // 1. Sequenced AP actions must NOT route to Pack #10 (VI & EN, including close wording).
+    for (const [language, taskText] of [
+      ['vi', 'Kiểm tra chứng từ TNDN rồi thanh toán cho nhà cung cấp'],
+      ['vi', 'Rà soát chi phí được trừ sau đó thanh toán cho nhà cung cấp'],
+      ['en', 'Review CIT evidence then pay suppliers'],
+      ['en', 'Check expense variance then pay the vendors'],
+      ['en', 'Close books and check CIT evidence then pay suppliers'],
+      ['en', 'Close month-end books and check CIT evidence then pay suppliers'],
+    ] as const) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).not.toBe('cit_evidence_and_expense_variance_pack');
+      expect(res.kind, taskText).toBe('ap_payout_batch_draft');
+    }
+
+    // 2. Quarterly CIT rationales explicitly reference varianceMonth (last month of the quarter) in VI & EN.
+    const viQuarter = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát chứng từ TNDN quý 3/2026',
+    });
+    expect(viQuarter.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viQuarter.month).toBe('2026-Q3');
+    expect(viQuarter.rationale).toContain('2026-Q3');
+    expect(viQuarter.rationale).toContain('2026-09');
+
+    const enQuarter = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Prepare CIT evidence and expense variance for 2026-Q3',
+    });
+    expect(enQuarter.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(enQuarter.month).toBe('2026-Q3');
+    expect(enQuarter.rationale).toContain('2026-Q3');
+    expect(enQuarter.rationale).toContain('2026-09');
+
+    // Monthly rationale stays scoped to the single month.
+    const enMonth = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Prepare CIT evidence for 2026-10',
+    });
+    expect(enMonth.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(enMonth.month).toBe('2026-10');
+    expect(enMonth.rationale).toContain('2026-10');
+
+    // 3. AI validator accepts quarterly rationale citing varianceMonth (2026-09) and replaces mismatched months (2026-08).
+    const okQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-09.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(okQuarterlyAi.kind).toBe('ok');
+    if (okQuarterlyAi.kind === 'ok') {
+      expect(okQuarterlyAi.plan.month).toBe('2026-Q3');
+      expect(okQuarterlyAi.plan.rationale).toContain('2026-09');
+    }
+
+    const badQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-12.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(badQuarterlyAi.kind).toBe('ok');
+    if (badQuarterlyAi.kind === 'ok') {
+      expect(badQuarterlyAi.plan.month).toBe('2026-Q3');
+      expect(badQuarterlyAi.plan.rationale).toContain('2026-09');
+      expect(badQuarterlyAi.plan.rationale).not.toContain('2026-12');
+    }
+
+    const unsafeQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-08.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(unsafeQuarterlyAi).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    const partialDateQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-09-15.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(partialDateQuarterlyAi.kind).toBe('ok');
+    if (partialDateQuarterlyAi.kind === 'ok') {
+      expect(partialDateQuarterlyAi.plan.rationale).not.toContain('2026-09-15');
+      expect(partialDateQuarterlyAi.plan.rationale).toContain('2026-09');
+    }
+
+    // 4. Deferred PR #14280 P2: deadline dates matching a selected month do NOT hijack WC asOfDate.
+    const execute = vi.fn(async () => ({
+      kind: 'working_capital_and_inventory_health_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'wc-inv-deadline-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '1000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true,
+    }));
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Working capital for November 2026, deadline 2026-11-15',
+        idempotencyKey: 'wc-inv-deadline-0001',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026-11',
+      }),
+      'wc-inv-deadline-0001',
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.not.objectContaining({ asOfDate: expect.anything() }),
+      'wc-inv-deadline-0001',
+    );
+
+    execute.mockClear();
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Báo cáo vốn lưu động tháng 11/2026, hạn nộp 2026-11-15',
+        idempotencyKey: 'wc-inv-deadline-vi-01',
+        language: 'vi',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026-11',
+      }),
+      'wc-inv-deadline-vi-01',
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.not.objectContaining({ asOfDate: expect.anything() }),
+      'wc-inv-deadline-vi-01',
+    );
   });
 });

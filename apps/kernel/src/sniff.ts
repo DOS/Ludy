@@ -41,13 +41,15 @@ export const isCsvName = (name: string): boolean => /\.csv$/i.test(name.trim());
 const HTML_OR_SVG_ROOT = /^<!doctype\s+(?:html|svg)(?=[\s/>]|$)|^<(?:[a-z_][a-z0-9_.-]*:)?(?:html|svg|script)(?=[\s/>]|$)/i;
 const UTF8_LOSSY = new TextDecoder('utf-8', { fatal: false });
 
-// Skips leading whitespace, XML comments (including HTML5 abrupt <!--> / <!--->) and processing instructions in a
-// capped window (CSV_WINDOW), and reports whether the root markup token is HTML, XHTML, SVG or a script tag (#14157).
-// Bounded linear scan, no catastrophic backtracking.
+// Skips leading whitespace, XML comments (including HTML5 abrupt <!--> / <!---> and --!> closers) and processing
+// instructions in a capped window (CSV_WINDOW), and reports whether the root markup token is HTML, XHTML, SVG or a
+// script tag (#14157). Bounded linear scan, no catastrophic backtracking.
 function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
   const end = Math.min(bytes.length, start + CSV_WINDOW);
   const text = UTF8_LOSSY.decode(bytes.subarray(start, end));
   let i = 0;
+  let nextNormal = -2;
+  let nextBang = -2;
   while (i < text.length) {
     while (i < text.length && ' \t\n\r\f\ufeff'.includes(text[i] ?? '')) i += 1;
     if (text.startsWith('<!-->', i)) {
@@ -59,9 +61,15 @@ function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
       continue;
     }
     if (text.startsWith('<!--', i)) {
-      const close = text.indexOf('-->', i + 4);
-      if (close < 0) return false;
-      i = close + 3;
+      const from = i + 4;
+      if (nextNormal !== -1 && nextNormal < from) nextNormal = text.indexOf('-->', from);
+      if (nextBang !== -1 && nextBang < from) nextBang = text.indexOf('--!>', from);
+      if (nextNormal < 0 && nextBang < 0) return false;
+      if (nextBang >= 0 && (nextNormal < 0 || nextBang < nextNormal)) {
+        i = nextBang + 4;
+      } else {
+        i = nextNormal + 3;
+      }
       continue;
     }
     if (text.startsWith('<?', i)) {

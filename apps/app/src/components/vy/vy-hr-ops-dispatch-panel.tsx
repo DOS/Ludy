@@ -11,6 +11,7 @@ import {
   type HrVyOpsBhxhGlReconcilePack,
   type HrVyOpsDispatchKind,
   type HrVyOpsDispatchResult,
+  type HrVyOpsPayrollBudgetDeptCostPack,
   type HrVyOpsPayrollVarianceReviewPack,
   type HrVyOpsPitAnnualReconcilePack,
   type HrVyOpsTimesheetSignoffExceptionsPack,
@@ -40,6 +41,7 @@ const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
   payroll_variance_review_pack: '/$slug/hr/payroll',
   timesheet_signoff_and_exceptions_pack: '/$slug/hr/attendance',
   pit_annual_reconcile_pack: '/$slug/hr/payroll',
+  payroll_budget_and_dept_cost_pack: '/$slug/hr/payroll',
 };
 
 function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
@@ -400,6 +402,108 @@ function PitAnnualReconcileBadges({ pack }: { pack: HrVyOpsPitAnnualReconcilePac
   );
 }
 
+function BudgetDeptCostBadges({ pack }: { pack: HrVyOpsPayrollBudgetDeptCostPack }) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  return (
+    <div
+      role="group"
+      aria-label={t('budgetCost.badgesLabel')}
+      data-testid="vy-hr-ops-budget-cost-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      {!pack.budgetAvailable ? (
+        <Badge variant="warning">{t('budgetCost.budgetUnavailable')}</Badge>
+      ) : pack.budgetTotalsSuppressed ? (
+        <Badge variant="warning">{t('budgetCost.totalsSuppressed')}</Badge>
+      ) : (
+        <>
+          <Badge
+            variant={
+              pack.budgetOrg.status === 'over_budget'
+                ? 'destructive'
+                : pack.budgetOrg.status === 'near_cap'
+                  ? 'warning'
+                  : 'outline'
+            }
+          >
+            {t('budgetCost.statusBadge', {
+              status: t(`budgetCost.statuses.${pack.budgetOrg.status}`),
+            })}
+          </Badge>
+          {pack.budgetOrg.varianceVsActual !== null ? (
+            <Badge variant="outline" className="tabular-nums">
+              {t('budgetCost.varianceBadge', {
+                amount: formatSignedDecimal(pack.budgetOrg.varianceVsActual),
+                currency: pack.currency,
+              })}
+            </Badge>
+          ) : null}
+        </>
+      )}
+      {pack.budgetAvailable && pack.committedOffersSuppressed ? (
+        <Badge variant="secondary">{t('budgetCost.offersSuppressed')}</Badge>
+      ) : null}
+      {pack.budgetAvailable ? (
+        pack.cashCliffsSuppressed ? (
+          <Badge variant="secondary">{t('budgetCost.cashCliffSuppressed')}</Badge>
+        ) : (
+          <Badge variant={pack.cashCliffCount60d > 0 ? 'warning' : 'outline'} className="tabular-nums">
+            {t('budgetCost.cashCliffBadge', { count: String(pack.cashCliffCount60d) })}
+          </Badge>
+        )
+      ) : null}
+      {pack.budgetAvailable && (pack.overBudgetScopeCount > 0 || pack.nearCapScopeCount > 0) ? (
+        <Badge variant={pack.overBudgetScopeCount > 0 ? 'destructive' : 'warning'} className="tabular-nums">
+          {t('budgetCost.scopesAlertBadge', {
+            over: String(pack.overBudgetScopeCount),
+            near: String(pack.nearCapScopeCount),
+          })}
+        </Badge>
+      ) : null}
+      {pack.deptCost.totalsSuppressed ? (
+        <Badge variant="warning">{t('budgetCost.costTotalsSuppressed')}</Badge>
+      ) : pack.deptCost.hasLockedRun && pack.deptCost.employerCost !== null ? (
+        <Badge variant="outline" className="tabular-nums">
+          {t('budgetCost.employerCostBadge', {
+            amount: pack.deptCost.employerCost,
+            currency: pack.currency,
+          })}
+        </Badge>
+      ) : (
+        <Badge variant="secondary">{t('budgetCost.noLockedRun')}</Badge>
+      )}
+      {pack.deptCost.accountAllocations.map((fn) => (
+        <Badge
+          key={fn.payFunction}
+          variant={fn.suppressed ? 'secondary' : 'outline'}
+          className="tabular-nums"
+        >
+          {fn.suppressed || fn.totalPersonnelCost === null
+            ? t('budgetCost.fnSuppressed', { code: fn.accountCode })
+            : t('budgetCost.fnCost', {
+                code: fn.accountCode,
+                amount: fn.totalPersonnelCost,
+              })}
+        </Badge>
+      ))}
+      {pack.suppressedBudgetDepartmentCount + pack.suppressedBudgetBranchCount + pack.deptCost.suppressedDepartmentCount > 0 ? (
+        <Badge variant="secondary" className="tabular-nums">
+          {t('budgetCost.suppressedScopesBadge', {
+            count: String(
+              pack.suppressedBudgetDepartmentCount +
+                pack.suppressedBudgetBranchCount +
+                pack.deptCost.suppressedDepartmentCount,
+            ),
+          })}
+        </Badge>
+      ) : null}
+      {pack.truncated ? (
+        <Badge variant="secondary">{t('budgetCost.truncatedBadge')}</Badge>
+      ) : null}
+    </div>
+  );
+}
+
 export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatchPanelProps) {
   const t = useTranslations('vyWorkspace.hrOpsDispatch');
   const { locale } = useLocaleSetting();
@@ -647,6 +751,10 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.pack.kind === 'pit_annual_reconcile_pack' ? (
                 <PitAnnualReconcileBadges pack={lastResult.pack} />
+              ) : null}
+
+              {lastResult.pack.kind === 'payroll_budget_and_dept_cost_pack' ? (
+                <BudgetDeptCostBadges pack={lastResult.pack} />
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (

@@ -13,6 +13,8 @@ import {
   zMailAttachmentView,
   zMailFolderListInput,
   zMailFolderView,
+  zMailInlineImageReclassifyInput,
+  zMailInlineImageReclassifyResult,
   zMailMessagePreviewSourceInput,
   zMailMessagePreviewSourceView,
   zMailMessageView,
@@ -31,6 +33,7 @@ import {
   type MailAttachmentView,
   type MailFolderKind,
   type MailFolderView,
+  type MailInlineImageReclassifyResult,
   type MailMailboxScope,
   type MailMailboxStatus,
   type MailMemberRole,
@@ -535,26 +538,38 @@ export async function scrubSharedDraftOnlyThread(
  *   except for non-system callers in a shared mailbox whose thread currently has
  *   private_draft_author_user_id IS NULL, because RLS hides colleagues' private drafts (#13989).
  */
+// A PDPL-erased synced row detached from its provider id/UID during sync deletion or folder pruning
+// stays in ludy_mail.message only to prevent re-importing unredacted PII if the same email reappears.
+// Restrict to status IN ('received', 'sent') so local erased drafts, queued, sending, ambiguous, and
+// failed rows (which legitimately lack provider_uid/provider_message_id) remain visible and editable.
+export const NOT_DETACHED_TOMBSTONE = sql<boolean>`NOT (pii_erased_at IS NOT NULL AND provider_uid IS NULL AND provider_message_id IS NULL AND status IN ('received', 'sent'))`;
+export const NOT_DETACHED_TOMBSTONE_M = sql<boolean>`NOT (m.pii_erased_at IS NOT NULL AND m.provider_uid IS NULL AND m.provider_message_id IS NULL AND m.status IN ('received', 'sent'))`;
+
 export async function recomputeThreadMetadata(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'actor'>,
   mailboxId: string,
   threadId: string,
 ): Promise<void> {
   // Compute counts in SQL without pulling 200 KB body_text blobs for every message in long threads.
+  // Exclude detached PDPL erasure tombstones from live counts while tracking them so the parent thread
+  // is scrubbed instead of deleted (ON DELETE CASCADE would otherwise drop the tombstone).
   const counts = await ctx.trx
     .selectFrom('ludy_mail.message')
     .select([
-      sql<number>`pg_catalog.count(*)::int`.as('total_count'),
-      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' OR draft_visibility = 'shared')::int`.as(
+      sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE})::int`.as('total_count'),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND (status <> 'draft' OR draft_visibility = 'shared'))::int`.as(
         'shared_count',
       ),
-      sql<number>`pg_catalog.count(*) FILTER (WHERE status <> 'draft' AND NOT is_read)::int`.as('unread_count'),
-      sql<number>`pg_catalog.count(DISTINCT draft_author_user_id) FILTER (WHERE status = 'draft' AND draft_visibility = 'author_only')::int`.as(
+      sql<number>`pg_catalog.count(*) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND status <> 'draft' AND NOT is_read)::int`.as(
+        'unread_count',
+      ),
+      sql<number>`pg_catalog.count(DISTINCT draft_author_user_id) FILTER (WHERE ${NOT_DETACHED_TOMBSTONE} AND status = 'draft' AND draft_visibility = 'author_only')::int`.as(
         'private_author_count',
       ),
-      sql<boolean>`COALESCE(pg_catalog.bool_or(status = 'draft' AND draft_visibility = 'author_only' AND draft_author_user_id IS NULL), false)`.as(
+      sql<boolean>`COALESCE(pg_catalog.bool_or(${NOT_DETACHED_TOMBSTONE} AND status = 'draft' AND draft_visibility = 'author_only' AND draft_author_user_id IS NULL), false)`.as(
         'has_null_private_author',
       ),
+      sql<number>`pg_catalog.count(*) FILTER (WHERE NOT (${NOT_DETACHED_TOMBSTONE}))::int`.as('tombstone_count'),
     ])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
@@ -562,16 +577,56 @@ export async function recomputeThreadMetadata(
     .executeTakeFirst();
 
   const totalCount = counts?.total_count ?? 0;
+  const tombstoneCount = counts?.tombstone_count ?? 0;
   if (totalCount === 0) {
     // A person's count leaves out other members' private drafts, which deleting the thread would delete too (#13741).
     if (ctx.actor.type !== 'system') return;
-    // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): prune empty thread & links.
+    // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): remove folder placements so the thread leaves every list.
     await ctx.trx
       .deleteFrom('ludy_mail.thread_folder')
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailboxId)
       .where('thread_id', '=', threadId)
       .execute();
+    // Preserve empty threads that carry CRM, task, finance, or messenger links so a moved Outlook message
+    // (old folder delta read before new folder delta) keeps its conversation and links intact (#13850),
+    // and preserve threads holding a detached PDPL erasure tombstone so ON DELETE CASCADE never drops it.
+    const linked =
+      tombstoneCount === 0
+        ? await ctx.trx
+            .selectFrom('ludy_mail.thread_link')
+            .select('id')
+            .where('org_id', '=', ctx.orgId)
+            .where('mailbox_id', '=', mailboxId)
+            .where('thread_id', '=', threadId)
+            .limit(1)
+            .executeTakeFirst()
+        : undefined;
+    if (linked || tombstoneCount > 0) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({
+          subject: '',
+          snippet: '',
+          participants: '[]',
+          message_count: 0,
+          unread_count: 0,
+          is_flagged: false,
+          has_attachments: false,
+          has_invoice_candidate: false,
+          ai_summary: null,
+          ai_category: null,
+          ai_action_items: null,
+          ai_tainted: false,
+          ai_updated_at: null,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailboxId)
+        .where('id', '=', threadId)
+        .execute();
+      return;
+    }
     await ctx.trx
       .deleteFrom('ludy_mail.thread')
       .where('org_id', '=', ctx.orgId)
@@ -631,7 +686,8 @@ export async function recomputeThreadMetadata(
     ])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
-    .where('thread_id', '=', threadId);
+    .where('thread_id', '=', threadId)
+    .where(NOT_DETACHED_TOMBSTONE);
 
   if (!isPrivateDraftOnly) {
     latestQuery = latestQuery.where((eb) =>
@@ -655,7 +711,8 @@ export async function recomputeThreadMetadata(
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailboxId)
       .where('thread_id', '=', threadId)
-      .where('subject', '<>', '');
+      .where('subject', '<>', '')
+      .where(NOT_DETACHED_TOMBSTONE);
     if (!isPrivateDraftOnly) {
       firstSubjQuery = firstSubjQuery.where((eb) =>
         eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
@@ -674,7 +731,8 @@ export async function recomputeThreadMetadata(
     .select(['from_address', 'from_name', 'to_addresses', 'cc_addresses'])
     .where('org_id', '=', ctx.orgId)
     .where('mailbox_id', '=', mailboxId)
-    .where('thread_id', '=', threadId);
+    .where('thread_id', '=', threadId)
+    .where(NOT_DETACHED_TOMBSTONE);
   if (!isPrivateDraftOnly) {
     partQuery = partQuery.where((eb) =>
       eb.or([eb('status', '<>', 'draft'), eb('draft_visibility', '=', 'shared')]),
@@ -717,7 +775,8 @@ export async function recomputeThreadMetadata(
     ])
     .where('m.org_id', '=', ctx.orgId)
     .where('m.mailbox_id', '=', mailboxId)
-    .where('m.thread_id', '=', threadId);
+    .where('m.thread_id', '=', threadId)
+    .where(NOT_DETACHED_TOMBSTONE_M);
   if (!isPrivateDraftOnly) {
     attQuery = attQuery.where((eb) =>
       eb.or([eb('m.status', '<>', 'draft'), eb('m.draft_visibility', '=', 'shared')]),
@@ -936,6 +995,7 @@ export const mailThreadList = defineQuery({
             WHERE m.org_id = t.org_id
               AND m.mailbox_id = t.mailbox_id
               AND m.thread_id = t.id
+              AND ${NOT_DETACHED_TOMBSTONE_M}
           )
         )`);
       } else if (input.folder === 'drafts') {
@@ -993,6 +1053,18 @@ export const mailThreadList = defineQuery({
             AND f.kind = ${folderKind}
         )`);
       }
+    } else {
+      // Never show empty preserved linked threads (or draft-only shells invisible to the caller) in unfiltered lists (#13850).
+      q = q.where(sql<boolean>`(
+        t.message_count > 0
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.message m
+          WHERE m.org_id = t.org_id
+            AND m.mailbox_id = t.mailbox_id
+            AND m.thread_id = t.id
+            AND ${NOT_DETACHED_TOMBSTONE_M}
+        )
+      )`);
     }
 
     if (input.unreadOnly) {
@@ -1013,6 +1085,7 @@ export const mailThreadList = defineQuery({
           WHERE m.org_id = t.org_id
             AND m.mailbox_id = t.mailbox_id
             AND m.thread_id = t.id
+            AND ${NOT_DETACHED_TOMBSTONE_M}
         )
       )`);
     }
@@ -1059,6 +1132,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
+          AND ${NOT_DETACHED_TOMBSTONE_M}
           ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
           AND (
             m.from_address ILIKE ${senderPattern} ESCAPE '\\'
@@ -1087,6 +1161,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
+          AND ${NOT_DETACHED_TOMBSTONE_M}
           AND m.search_tsv @@ ${mailSearchQuery(search)}
           ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
       )`);
@@ -1167,6 +1242,7 @@ export const mailThreadGet = defineQuery({
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', thread.mailbox_id)
       .where('thread_id', '=', thread.id)
+      .where(NOT_DETACHED_TOMBSTONE)
       .orderBy(sql`COALESCE(sent_at, created_at)`, 'asc')
       .orderBy('id', 'asc')
       .execute();
@@ -1218,6 +1294,7 @@ export const mailMessagePreviewSource = defineQuery({
       .select(['id', 'mailbox_id', 'sanitized_html_key', 'body_text', 'has_remote_images'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
+      .where(NOT_DETACHED_TOMBSTONE)
       .executeTakeFirst();
 
     if (!msg) {
@@ -1545,6 +1622,7 @@ export const mailAttachmentList = defineQuery({
       ])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.mailbox_id', '=', input.mailboxId)
+      .where(NOT_DETACHED_TOMBSTONE_M)
       .where(listedAsFile)
       .where((eb) =>
         eb.or([
@@ -1639,6 +1717,7 @@ export const mailAttachmentGet = defineQuery({
       ])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.id', '=', input.attachmentId)
+      .where(NOT_DETACHED_TOMBSTONE_M)
       .executeTakeFirst();
 
     if (!row) {
@@ -1656,6 +1735,109 @@ export const mailAttachmentGet = defineQuery({
   },
 });
 
+/**
+ * Reclassifies inline raster attachment rows whose Content-ID is unused in the message's sanitized HTML
+ * back to normal listed files and recomputes thread.has_attachments (#14231, Refs #13355).
+ * Idempotent and restricted to system workers; never modifies draft or PDPL-erased messages.
+ */
+export const mailAttachmentReclassifyInline = defineCommand({
+  name: 'mail.attachment.reclassify_inline',
+  input: zMailInlineImageReclassifyInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailInlineImageReclassifyResult> => {
+    requireSystemMailActor(ctx);
+
+    // Lock in the same hierarchy as mail.sync.apply and mail.thread.mark_read (mailbox -> thread -> message)
+    // so recomputeThreadMetadata cannot overwrite concurrent sync updates or deadlock (40P01).
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!mailbox) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const msgRef = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select('thread_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+
+    if (!msgRef) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', msgRef.thread_id)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!thread) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['id', 'thread_id', 'sanitized_html_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.messageId)
+      .where('thread_id', '=', thread.id)
+      .where('status', 'in', ['received', 'sent'])
+      .where('pii_erased_at', 'is', null)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!msg) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+    if ((msg.sanitized_html_key ?? null) !== input.expectedSanitizedHtmlKey) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: msg.thread_id });
+    }
+
+    const uniqueIds = [...new Set(input.attachmentIds)];
+    const updated = await ctx.trx
+      .updateTable('ludy_mail.message_attachment')
+      .set({ is_inline: false })
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('message_id', '=', input.messageId)
+      .where('id', 'in', uniqueIds)
+      .where('is_inline', '=', true)
+      .where('content_id', 'is not', null)
+      .where(sql<boolean>`pg_catalog.lower(content_type) IN (${sql.join([...MAIL_INLINE_PICTURE_TYPES])})`)
+      .returning('id')
+      .execute();
+
+    if (updated.length > 0) {
+      await recomputeThreadMetadata(ctx, input.mailboxId, msg.thread_id);
+      ctx.audit({
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+        threadId: msg.thread_id,
+        updatedCount: updated.length,
+      });
+    }
+
+    return zMailInlineImageReclassifyResult.parse({
+      updatedCount: updated.length,
+      threadId: msg.thread_id,
+    });
+  },
+});
+
 export const threadQueries = [
   mailFolderList,
   mailThreadList,
@@ -1664,4 +1846,10 @@ export const threadQueries = [
   mailAttachmentList,
   mailAttachmentGet,
 ] as const;
-export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadSetImportant, mailThreadMove] as const;
+export const threadCommands = [
+  mailThreadMarkRead,
+  mailThreadSetFlagged,
+  mailThreadSetImportant,
+  mailThreadMove,
+  mailAttachmentReclassifyInline,
+] as const;

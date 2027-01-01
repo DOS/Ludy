@@ -3252,14 +3252,14 @@ check_new_storage_layout() {
 
 # Aborts rollback cleanly: restores host Compose snapshot and .env undo state before failing closed (#3972).
 abort_rollback_pre_services() {
-  local previous="$1" current="$2" summary="$3" msg="$4"
+  local previous="$1" current="$2" summary="$3" msg="$4" code="${5:-$EXIT_FAILED}"
   restore_pre_activate "$current" || true
   if ! undo_env_restore; then
     record "rollback to $previous failed: $summary, and putting $ENV_FILE back failed"
     die "$EXIT_ROLLBACK_FAILED" "$msg, and putting $ENV_FILE back failed: the instance needs an operator"
   fi
   record "rollback to $previous failed: $summary"
-  die "$EXIT_FAILED" "$msg"
+  die "$code" "$msg"
 }
 
 # Checks rollback target preserves DB mount / PGDATA and persistent /data/* continuity without exiting on failure (#3972).
@@ -3681,36 +3681,192 @@ setting_value_nonempty() {
 }
 
 zero_downtime_upstream_includes_port() {
-  local upstream="$1" port="$2" tok=''
+  local upstream="$1" port="$2" tok='' matched=0
   local -a toks=()
+  [[ "$upstream" != *$'\n'* && "$upstream" != *$'\r'* ]] || return 1
   [[ "$port" =~ ^[0-9]+$ ]] || return 1
   port=$((10#$port))
   read -ra toks <<<"$upstream"
   for tok in "${toks[@]+"${toks[@]}"}"; do
     tok="${tok#http://}"
     case "$tok" in
-      "127.0.0.1:$port" | "localhost:$port" | "[::1]:$port") return 0 ;;
+      "127.0.0.1:$port") matched=1 ;;
+      "localhost:$port" | "[::1]:$port" | "0.0.0.0:$port" | "[::]:$port") return 1 ;;
     esac
+  done
+  ((matched == 1))
+}
+
+# Enforces IPv4 loopback address parity with docker-compose.yml / compose.pilot.yml bindings and deploy.sh probes (#14147):
+# every token in LUDY_UPSTREAM must be canonical `127.0.0.1:<port>` (optional `http://` prefix) matching either primary
+# or standby port, and both distinct ports must appear. Rejects newlines/CRs so `read -ra` cannot truncate trailing entries.
+zero_downtime_upstream_valid() {
+  local upstream="$1" primary_port="$2" rolling_port="$3" tok='' hp_port='' p_num r_num
+  local -a toks=()
+  [ -n "$upstream" ] || return 1
+  [[ "$upstream" != *$'\n'* && "$upstream" != *$'\r'* ]] || return 1
+  valid_port "$primary_port" || return 1
+  valid_port "$rolling_port" || return 1
+  p_num=$((10#$primary_port))
+  r_num=$((10#$rolling_port))
+  ((p_num != r_num)) || return 1
+  read -ra toks <<<"$upstream"
+  ((${#toks[@]} > 0)) || return 1
+  for tok in "${toks[@]}"; do
+    tok="${tok#http://}"
+    if [[ ! "$tok" =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ ]]; then
+      return 1
+    fi
+    hp_port="${BASH_REMATCH[1]}"
+    valid_port "$hp_port" || return 1
+    ((hp_port == p_num || hp_port == r_num)) || return 1
+  done
+  zero_downtime_upstream_includes_port "$upstream" "$p_num" &&
+    zero_downtime_upstream_includes_port "$upstream" "$r_num"
+}
+
+LUDY_UPSTREAM_VALUE=''
+# Reads LUDY_UPSTREAM with shell-env precedence and full Compose dotenv parsing (multiline quotes, quoted '#',
+# variable interpolation, and preserved trailing newlines). Sets LUDY_UPSTREAM_VALUE and returns:
+#   0 = parsed (empty or non-empty)
+#   1 = failed to parse $ENV_FILE (caller must fail closed instead of treating as unset)
+read_ludy_upstream() {
+  local raw='' rc=0
+  LUDY_UPSTREAM_VALUE=''
+  if [ -n "${LUDY_UPSTREAM+x}" ]; then
+    LUDY_UPSTREAM_VALUE="$LUDY_UPSTREAM"
+    return 0
+  fi
+  if [ -n "$ENV_FILE" ] && [ -f "$ENV_FILE" ]; then
+    raw="$(deploy_dotenv_eval_key "$ENV_FILE" LUDY_UPSTREAM 1 2>/dev/null && printf x)" || rc=$?
+    if ((rc != 0)); then
+      return 1
+    fi
+    LUDY_UPSTREAM_VALUE="${raw%x}"
+  fi
+  return 0
+}
+
+rolling_upstream_configured() {
+  local upstream='' tok=''
+  local -a toks=()
+  read_ludy_upstream || return 0
+  upstream="$LUDY_UPSTREAM_VALUE"
+  [ -n "$upstream" ] || return 1
+  if [[ "$upstream" == *$'\n'* || "$upstream" == *$'\r'* ]]; then
+    return 0
+  fi
+  read -ra toks <<<"$upstream"
+  ((${#toks[@]} > 1)) && return 0
+  for tok in "${toks[@]+"${toks[@]}"}"; do
+    # Caddy expands port ranges (e.g. 127.0.0.1:8080-8081) into multiple upstreams from one token.
+    if [[ "$tok" =~ :[0-9]+-[0-9]+([^0-9]|$) ]]; then
+      return 0
+    fi
   done
   return 1
 }
 
+# Returns 0 when an unprivileged host-local process cannot bind the given loopback port (#14147),
+# 1 when Linux exposes net.ipv4.ip_unprivileged_port_start <= port (unreserved, even for port < 1024 since Linux
+# allows lowering the threshold to 0), and 2 when the threshold cannot be determined.
+# Note: net.ipv4.ip_local_reserved_ports only blocks ephemeral allocation, not explicit bind().
+standby_port_is_reserved() {
+  local port="$1" start=''
+  valid_port "$port" || return 1
+  port=$((10#$port))
+  if command -v sysctl >/dev/null 2>&1; then
+    start="$(sysctl -n net.ipv4.ip_unprivileged_port_start 2>/dev/null || true)"
+    if [[ "$start" =~ ^[0-9]+$ ]]; then
+      ((10#$start > port))
+      return $?
+    fi
+  fi
+  if [ -r /proc/sys/net/ipv4/ip_unprivileged_port_start ]; then
+    read -r start </proc/sys/net/ipv4/ip_unprivileged_port_start || return 2
+    if [[ "$start" =~ ^[0-9]+$ ]]; then
+      ((10#$start > port))
+      return $?
+    fi
+  fi
+  return 2
+}
+
+# Verifies both primary and standby loopback ports are reserved against unprivileged host-local binds (#14147).
+# Fails closed on Linux when unreserved OR when net.ipv4.ip_unprivileged_port_start cannot be read.
+check_rolling_ports_reserved() {
+  local primary_port="$1" rolling_port="$2" p_num r_num need_start port rc label
+  valid_port "$primary_port" || {
+    err 'PORT must be a port between 1 and 65535'
+    return 1
+  }
+  valid_port "$rolling_port" || {
+    err 'API_ROLLING_PORT must be a port between 1 and 65535'
+    return 1
+  }
+  p_num=$((10#$primary_port))
+  r_num=$((10#$rolling_port))
+  need_start=$((p_num > r_num ? p_num + 1 : r_num + 1))
+  for label in "primary:$p_num" "standby:$r_num"; do
+    port="${label#*:}"
+    label="${label%%:*}"
+    rc=0
+    standby_port_is_reserved "$port" || rc=$?
+    if ((rc == 1)); then
+      err "$label port 127.0.0.1:$port is not reserved against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start <= $port); reserve both ports with net.ipv4.ip_unprivileged_port_start=$need_start in /etc/sysctl.d/90-ludy-loopback.conf and run 'sudo sysctl --system'"
+      return 1
+    elif ((rc == 2)) && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+      err "cannot verify net.ipv4.ip_unprivileged_port_start for $label port 127.0.0.1:$port on Linux; failing closed until sysctl / procfs is readable"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Tri-state check for whether an `api-rolling` container is currently running (#14147):
+#   0 = confirmed running, 1 = confirmed not running, 2 = cannot verify (Docker error).
+# Falls back to Docker Compose labels when the active release's compose files do not define api-rolling (e.g. during
+# recovery back to a legacy release after primary api failed).
+rolling_standby_running() {
+  local running_svcs='' proj='' ps_out='' id='' oneoff=''
+  if has_rolling_service; then
+    running_svcs="$(dc_rolling ps --status running --services 2>/dev/null)" || return 2
+    grep -qx api-rolling <<<"$running_svcs"
+    return $?
+  fi
+  proj="$(compose_project 2>/dev/null)" || return 2
+  [ -n "$proj" ] || return 2
+  ps_out="$(docker ps \
+    --filter status=running \
+    --filter "label=com.docker.compose.project=$proj" \
+    --filter label=com.docker.compose.service=api-rolling \
+    --format '{{.ID}} {{.Label "com.docker.compose.oneoff"}}' 2>/dev/null)" || return 2
+  while read -r id oneoff; do
+    [ "${oneoff,,}" = true ] && continue
+    if [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+      return 0
+    fi
+  done <<<"$ps_out"
+  return 1
+}
+
 zero_downtime_enabled() {
-  local flag='' upstream='' rolling_port='' primary_port=''
+  local cfg="${1:-}" flag='' upstream='' rolling_port='' primary_port=''
   flag="$(setting_value LUDY_ZERO_DOWNTIME '')"
   case "${flag,,}" in
     1 | true | yes | on) return 0 ;;
     0 | false | no | off) return 1 ;;
   esac
-  upstream="$(setting_value LUDY_UPSTREAM '')"
+  read_ludy_upstream || return 1
+  upstream="$LUDY_UPSTREAM_VALUE"
   [ -n "$upstream" ] || return 1
   rolling_port="$(setting_value_nonempty API_ROLLING_PORT 8081)"
-  valid_port "$rolling_port" || return 1
-  primary_port="$(primary_api_port)"
-  valid_port "$primary_port" || return 1
-  ((10#$rolling_port != 10#$primary_port)) || return 1
-  zero_downtime_upstream_includes_port "$upstream" "$primary_port" &&
-    zero_downtime_upstream_includes_port "$upstream" "$rolling_port"
+  if [ -n "$cfg" ]; then
+    primary_port="$(target_primary_api_port "$cfg")"
+  else
+    primary_port="$(primary_api_port)"
+  fi
+  zero_downtime_upstream_valid "$upstream" "$primary_port" "$rolling_port"
 }
 
 has_rolling_service() {
@@ -3721,6 +3877,92 @@ has_rolling_service() {
   fi
   svcs="$(dc_rolling config --services 2>/dev/null)" || return 1
   grep -qx api-rolling <<<"$svcs"
+}
+
+# Extracts the published host port targeting container port $target_port for service $target_svc from resolved Compose YAML.
+compose_service_published_port() {
+  local cfg="$1" target_svc="$2" target_port="${3:-8080}"
+  local line='' section='' cur_svc='' in_ports=0 item_published='' item_target='' pub='' tgt=''
+  local short_re='^[[:space:]]*-[[:space:]]*["'\'']?([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]|localhost)?:?([0-9]+):([0-9]+)(/[a-z]+)?["'\'']?[[:space:]]*$'
+  local pub_re='^[[:space:]]*published:[[:space:]]*["'\'']?([0-9]+)["'\'']?[[:space:]]*$'
+  local tgt_re='^[[:space:]]*target:[[:space:]]*["'\'']?([0-9]+)["'\'']?[[:space:]]*$'
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ ^([a-zA-Z0-9_-]+):([[:space:]]*.*)?$ ]]; then
+      if [ "$in_ports" = 1 ] && [ -n "$item_published" ] && [ "$item_target" = "$target_port" ] && valid_port "$item_published"; then
+        printf '%s' "$item_published"
+        return 0
+      fi
+      section="${BASH_REMATCH[1]}"
+      cur_svc=''; in_ports=0; item_published=''; item_target=''
+      continue
+    fi
+    [ "$section" = services ] || continue
+    if [[ "$line" =~ ^[[:space:]]{2}([a-zA-Z0-9_.-]+):[[:space:]]*$ ]]; then
+      if [ "$in_ports" = 1 ] && [ -n "$item_published" ] && [ "$item_target" = "$target_port" ] && valid_port "$item_published"; then
+        printf '%s' "$item_published"
+        return 0
+      fi
+      cur_svc="${BASH_REMATCH[1]}"
+      in_ports=0; item_published=''; item_target=''
+      continue
+    fi
+    [ "$cur_svc" = "$target_svc" ] || continue
+    if [[ "$line" =~ ^[[:space:]]{4}ports:[[:space:]]*$ ]]; then
+      in_ports=1; item_published=''; item_target=''
+      continue
+    elif [[ "$line" =~ ^[[:space:]]{4}[a-zA-Z0-9_-]+: ]]; then
+      if [ "$in_ports" = 1 ] && [ -n "$item_published" ] && [ "$item_target" = "$target_port" ] && valid_port "$item_published"; then
+        printf '%s' "$item_published"
+        return 0
+      fi
+      in_ports=0; item_published=''; item_target=''
+      continue
+    fi
+    [ "$in_ports" = 1 ] || continue
+    if [[ "$line" =~ $short_re ]]; then
+      pub="${BASH_REMATCH[2]}"
+      tgt="${BASH_REMATCH[3]}"
+      if [ "$tgt" = "$target_port" ] && valid_port "$pub"; then
+        printf '%s' "$pub"
+        return 0
+      fi
+      continue
+    fi
+    if [[ "$line" =~ ^[[:space:]]*-[[:space:]]*(.*)$ ]]; then
+      if [ -n "$item_published" ] && [ "$item_target" = "$target_port" ] && valid_port "$item_published"; then
+        printf '%s' "$item_published"
+        return 0
+      fi
+      item_published=''; item_target=''
+      line="${BASH_REMATCH[1]}"
+    fi
+    if [[ "$line" =~ $pub_re ]]; then
+      item_published="${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ $tgt_re ]]; then
+      item_target="${BASH_REMATCH[1]}"
+    fi
+  done <<<"$cfg"
+  if [ "$in_ports" = 1 ] && [ -n "$item_published" ] && [ "$item_target" = "$target_port" ] && valid_port "$item_published"; then
+    printf '%s' "$item_published"
+    return 0
+  fi
+  return 1
+}
+
+# Resolves the target release's primary API host port from PORT or resolved Compose YAML (never from the old container).
+target_primary_api_port() {
+  local cfg="${1:-}" p=''
+  p="$(setting_value_nonempty PORT '')"
+  if [ -n "$p" ]; then
+    printf '%s' "$p"
+    return 0
+  fi
+  if [ -n "$cfg" ] && p="$(compose_service_published_port "$cfg" api 8080)" && valid_port "$p"; then
+    printf '%s' "$p"
+    return 0
+  fi
+  printf '8080'
 }
 
 primary_api_port() {
@@ -3850,7 +4092,11 @@ roll_api_rolling() {
     err 'API_ROLLING_PORT must be a port between 1 and 65535'
     return 1
   }
-  primary_port="$(primary_api_port)"
+  if [ -n "$cfg" ]; then
+    primary_port="$(target_primary_api_port "$cfg")"
+  else
+    primary_port="$(primary_api_port)"
+  fi
   valid_port "$primary_port" || {
     err 'PORT must be a port between 1 and 65535'
     return 1
@@ -3875,21 +4121,31 @@ roll_api_rolling() {
     proj="$(compose_project_from_yaml "$cfg" 2>/dev/null || true)"
   fi
   verify_rolling_parity "$cfg" "$expected_image" "${proj:-ludy}" || return 1
-  upstream="$(setting_value LUDY_UPSTREAM '')"
-  if ! zero_downtime_upstream_includes_port "$upstream" "$rolling_port"; then
-    log "WARNING: LUDY_UPSTREAM does not list standby 127.0.0.1:$((10#$rolling_port)); Caddy will only route to primary until updated and recreated"
+  check_rolling_ports_reserved "$primary_port" "$rolling_port" || return 1
+  if ! read_ludy_upstream; then
+    err "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation)"
+    return 1
+  fi
+  upstream="$LUDY_UPSTREAM_VALUE"
+  if ! zero_downtime_upstream_valid "$upstream" "$primary_port" "$rolling_port"; then
+    log "WARNING: LUDY_UPSTREAM does not list IPv4 loopback 127.0.0.1:$((10#$primary_port)) and 127.0.0.1:$((10#$rolling_port)) only; Caddy will not safely fail over until updated and recreated"
   fi
   local rolling_url="http://127.0.0.1:$((10#$rolling_port))"
   local primary_url="http://127.0.0.1:$((10#$primary_port))"
 
   # Helper invoked when primary `api` fails /readyz while standby is healthy: Caddy probes /healthz with
   # `lb_policy first`, so stop the unready-but-listening primary so Caddy actually routes to the healthy standby.
+  # Never trust /readyz on the standby port unless the api-rolling container itself is running (#14147).
   _keep_standby_serving_primary_failed() {
-    local msg="$1"
-    if smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
+    local msg="$1" standby_rc=0
+    rolling_standby_running || standby_rc=$?
+    if ((standby_rc == 0)) && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
       dc stop api >/dev/null 2>&1 || true
       err "$msg; stopped unready primary api and left healthy standby api-rolling running so live traffic keeps serving"
       ROLLING_STANDBY_SERVING=1
+    elif ((standby_rc == 2)); then
+      err "$msg; could not verify standby api-rolling container state (left both untouched for operator inspection)"
+      ROLLING_STANDBY_SERVING=0
     else
       err "$msg; standby api-rolling is also unready (left both untouched for operator inspection)"
       ROLLING_STANDBY_SERVING=0
@@ -3898,7 +4154,13 @@ roll_api_rolling() {
     ROLLING_PRIMARY_TOUCHED=0
   }
 
-  if ! smoke_body "$primary_url/readyz" '"ready":true' 2>/dev/null && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
+  local reuse_rc=0
+  rolling_standby_running || reuse_rc=$?
+  if ((reuse_rc == 2)); then
+    err 'cannot verify running status of standby api-rolling; aborting before touching primary api'
+    return 1
+  fi
+  if ((reuse_rc == 0)) && ! smoke_body "$primary_url/readyz" '"ready":true' 2>/dev/null && smoke_body "$rolling_url/readyz" '"ready":true' 2>/dev/null; then
     reuse_standby=1
     log "zero-downtime API reload: primary $primary_url is unready while standby $rolling_url is ready; preserving standby and recreating primary first"
   fi
@@ -3948,7 +4210,7 @@ roll_api_rolling() {
 }
 
 roll_api() {
-  local direction="${1:-forward}"
+  local direction="${1:-forward}" target_cfg="${2:-}"
   if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
     log 'rolling primary api while existing standby api-rolling continues serving live traffic'
     up api || return 1
@@ -3964,9 +4226,13 @@ roll_api() {
     if ! wait_ready "$rec_primary_url"; then
       rec_rolling_port="$(setting_value_nonempty API_ROLLING_PORT 8081)"
       rec_rolling_url="http://127.0.0.1:$((10#$rec_rolling_port))"
-      if valid_port "$rec_rolling_port" && smoke_body "$rec_rolling_url/readyz" '"ready":true' 2>/dev/null; then
+      local rec_standby_rc=0
+      rolling_standby_running || rec_standby_rc=$?
+      if valid_port "$rec_rolling_port" && ((rec_standby_rc == 0)) && smoke_body "$rec_rolling_url/readyz" '"ready":true' 2>/dev/null; then
         dc stop api >/dev/null 2>&1 || true
         err 'recovered primary api did not become ready on loopback; stopped unready primary api and left healthy standby api-rolling running'
+      elif ((rec_standby_rc == 2)); then
+        err 'recovered primary api did not become ready on loopback; could not verify standby api-rolling container state (left both untouched for operator inspection)'
       else
         err 'recovered primary api did not become ready on loopback; standby api-rolling is also unready (left both untouched for operator inspection)'
       fi
@@ -3980,27 +4246,43 @@ roll_api() {
     stop_api_rolling || return 1
     return 0
   fi
-  if zero_downtime_enabled; then
+  if zero_downtime_enabled "$target_cfg"; then
     local z_upstream='' z_primary='' z_rolling=''
-    z_upstream="$(setting_value LUDY_UPSTREAM '')"
-    z_primary="$(primary_api_port)"
+    if ! read_ludy_upstream; then
+      err "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation)"
+      return 1
+    fi
+    z_upstream="$LUDY_UPSTREAM_VALUE"
+    if [ -n "$target_cfg" ]; then
+      z_primary="$(target_primary_api_port "$target_cfg")"
+    else
+      z_primary="$(primary_api_port)"
+    fi
     z_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
-    if ! valid_port "$z_primary" || ! valid_port "$z_rolling" || ((10#$z_primary == 10#$z_rolling)) ||
-      ! zero_downtime_upstream_includes_port "$z_upstream" "$z_primary" ||
-      ! zero_downtime_upstream_includes_port "$z_upstream" "$z_rolling"; then
-      log 'zero-downtime requested, but LUDY_UPSTREAM does not list both primary and standby ports; falling back to standard api restart (brief downtime)'
+    if ! zero_downtime_upstream_valid "$z_upstream" "$z_primary" "$z_rolling"; then
+      log 'zero-downtime requested, but LUDY_UPSTREAM does not match IPv4 loopback primary and standby ports only (127.0.0.1:<PORT> and 127.0.0.1:<API_ROLLING_PORT>); falling back to standard api restart (brief downtime)'
       up api
       return $?
     fi
     if has_rolling_service; then
-      if roll_api_rolling; then
+      if roll_api_rolling "${LUDY_IMAGE:-}" "$target_cfg"; then
         return 0
       fi
       if [ "${ROLLING_RECOVERY:-0}" = 1 ] && [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
-        local fb_primary='' fb_rolling=''
-        fb_primary="$(primary_api_port)"
+        local fb_primary='' fb_rolling='' fb_standby_rc=0
+        if [ -n "$target_cfg" ]; then
+          fb_primary="$(target_primary_api_port "$target_cfg")"
+        else
+          fb_primary="$(primary_api_port)"
+        fi
         fb_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+        rolling_standby_running || fb_standby_rc=$?
+        if ((fb_standby_rc == 2)); then
+          err 'recovery fallback: cannot verify standby api-rolling container state; refusing to force-recreate or stop standby'
+          return 1
+        fi
         if valid_port "$fb_primary" && valid_port "$fb_rolling" &&
+          ((fb_standby_rc == 0)) &&
           ! smoke_body "http://127.0.0.1:$((10#$fb_primary))/readyz" '"ready":true' 2>/dev/null &&
           smoke_body "http://127.0.0.1:$((10#$fb_rolling))/readyz" '"ready":true' 2>/dev/null; then
           log 'recovery fallback: primary is unready while standby is ready; keeping standby running until recovered primary passes loopback /readyz'
@@ -4030,7 +4312,21 @@ roll_services() {
     all_in_one=crove
     other_all_in_one=ludy
   fi
+  local target_cfg=''
   load_services || return 1
+  # Fail before starting auth, running auth-grants, removing sandboxes, or recreating Caddy if ports are unreserved (#14147).
+  if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
+    if ! target_cfg="$(dc_rolling config 2>/dev/null)"; then
+      err 'cannot resolve compose configuration (rolling profile) before rolling services'
+      return 1
+    fi
+    if zero_downtime_enabled "$target_cfg" || rolling_upstream_configured; then
+      local pre_primary='' pre_rolling=''
+      pre_primary="$(target_primary_api_port "$target_cfg")"
+      pre_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+      check_rolling_ports_reserved "$pre_primary" "$pre_rolling" || return 1
+    fi
+  fi
   mapfile -t infra < <(infra_services)
   if has_service auth; then
     log 'starting Supabase Auth (it migrates its own schema before it is healthy)'
@@ -4058,12 +4354,12 @@ roll_services() {
     remove_orphan_service "$other_all_in_one" || return 1
     if [ "$direction" = back ]; then
       log 'rolling the API (toward an older build: the API before the worker)'
-      roll_api back || return 1
+      roll_api back "$target_cfg" || return 1
       roll_worker || return 1
     else
       roll_worker || return 1
       log 'rolling the API'
-      roll_api forward || return 1
+      roll_api forward "$target_cfg" || return 1
     fi
     if [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
       remove_orphan_service api-rolling || return 1
@@ -6542,6 +6838,46 @@ do_deploy() {
     done <<<"$app_specs"
   done
 
+  # Validate multi-upstream LUDY_UPSTREAM and check loopback port reservation BEFORE starting db, running migrations, or recreating Caddy (#14147).
+  if zero_downtime_enabled "$new_config" || rolling_upstream_configured; then
+    local deploy_primary='' deploy_rolling='' deploy_upstream=''
+    deploy_primary="$(target_primary_api_port "$new_config")"
+    deploy_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    if rolling_upstream_configured; then
+      if ! read_ludy_upstream; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: unparseable LUDY_UPSTREAM"
+        die "$EXIT_USAGE" "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation); nothing running was changed"
+      fi
+      deploy_upstream="$LUDY_UPSTREAM_VALUE"
+      if ! valid_port "$deploy_primary"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid PORT"
+        die "$EXIT_USAGE" 'PORT must be a port between 1 and 65535; nothing running was changed'
+      fi
+      if ! valid_port "$deploy_rolling"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid API_ROLLING_PORT"
+        die "$EXIT_USAGE" 'API_ROLLING_PORT must be a port between 1 and 65535; nothing running was changed'
+      fi
+      if ((10#$deploy_primary == 10#$deploy_rolling)); then
+        restore_pre_activate "$current"
+        record "deploy $name failed: PORT equals API_ROLLING_PORT"
+        die "$EXIT_USAGE" 'API_ROLLING_PORT must differ from primary API PORT; nothing running was changed'
+      fi
+      if ! zero_downtime_upstream_valid "$deploy_upstream" "$deploy_primary" "$deploy_rolling"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid multi-upstream LUDY_UPSTREAM"
+        die "$EXIT_USAGE" "deploy requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$deploy_primary)) and 127.0.0.1:$((10#$deploy_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first); nothing running was changed"
+      fi
+    fi
+    if ! check_rolling_ports_reserved "$deploy_primary" "$deploy_rolling"; then
+      restore_pre_activate "$current"
+      record "deploy $name failed: loopback upstream ports not reserved"
+      die "$EXIT_USAGE" 'cannot deploy with multi-upstream LUDY_UPSTREAM or LUDY_ZERO_DOWNTIME=1 until both PORT and API_ROLLING_PORT are reserved (see above); nothing running was changed'
+    fi
+  fi
+
   clear_pre_activate_snap
   log 'starting the database'
   if ! up db; then
@@ -6838,6 +7174,51 @@ do_rollback() {
   fi
   verify_rollback_storage "$rb_config" "${rb_proj:-ludy}" "$prev_img" "$previous" "$current" \
     "$cur_db_specs" "$cur_pgdata_sub" "$cur_files_specs" "$cur_keys_specs" "$cur_archive_specs"
+  # Validate multi-upstream LUDY_UPSTREAM and fail before clearing pre-activate snapshot or touching auth/sandboxes/Caddy if loopback ports are unreserved (#14147).
+  if zero_downtime_enabled "$rb_config" || rolling_upstream_configured; then
+    local rb_primary='' rb_rolling='' rb_upstream=''
+    rb_primary="$(target_primary_api_port "$rb_config")"
+    rb_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    if rolling_upstream_configured; then
+      if ! read_ludy_upstream; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'unparseable LUDY_UPSTREAM' \
+          "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation); nothing running was changed" \
+          "$EXIT_USAGE"
+      fi
+      rb_upstream="$LUDY_UPSTREAM_VALUE"
+      if ! valid_port "$rb_primary"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid PORT' \
+          'PORT must be a port between 1 and 65535; nothing running was changed' \
+          "$EXIT_USAGE"
+      fi
+      if ! valid_port "$rb_rolling"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid API_ROLLING_PORT' \
+          'API_ROLLING_PORT must be a port between 1 and 65535; nothing running was changed' \
+          "$EXIT_USAGE"
+      fi
+      if ((10#$rb_primary == 10#$rb_rolling)); then
+        abort_rollback_pre_services "$previous" "$current" \
+          'PORT equals API_ROLLING_PORT' \
+          'API_ROLLING_PORT must differ from primary API PORT; nothing running was changed' \
+          "$EXIT_USAGE"
+      fi
+      if ! zero_downtime_upstream_valid "$rb_upstream" "$rb_primary" "$rb_rolling"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid multi-upstream LUDY_UPSTREAM' \
+          "rollback to $previous requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$rb_primary)) and 127.0.0.1:$((10#$rb_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first); nothing running was changed" \
+          "$EXIT_USAGE"
+      fi
+    fi
+    if ! check_rolling_ports_reserved "$rb_primary" "$rb_rolling"; then
+      abort_rollback_pre_services "$previous" "$current" \
+        'loopback upstream ports not reserved' \
+        "cannot roll back to $previous with multi-upstream LUDY_UPSTREAM or LUDY_ZERO_DOWNTIME=1 until both PORT and API_ROLLING_PORT are reserved (see above); nothing running was changed" \
+        "$EXIT_USAGE"
+    fi
+  fi
   clear_pre_activate_snap
   if ! roll_services "$(direction_to "$previous" "$current")"; then
     RECOVER_FAILED_CONFIG="$rb_config"
@@ -6896,16 +7277,17 @@ do_reload_api() {
   fi
   verify_rolling_parity "$reload_cfg" "$LUDY_IMAGE" "${reload_proj:-ludy}" || die "$EXIT_USAGE" 'api and api-rolling image/mount/env parity check failed (see above)'
   local reload_primary='' reload_rolling='' reload_upstream=''
-  reload_primary="$(primary_api_port)"
+  reload_primary="$(target_primary_api_port "$reload_cfg")"
   reload_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
   valid_port "$reload_primary" || die "$EXIT_USAGE" 'PORT must be a port between 1 and 65535'
   valid_port "$reload_rolling" || die "$EXIT_USAGE" 'API_ROLLING_PORT must be a port between 1 and 65535'
   ((10#$reload_primary != 10#$reload_rolling)) || die "$EXIT_USAGE" 'API_ROLLING_PORT must differ from primary API PORT'
-  reload_upstream="$(setting_value LUDY_UPSTREAM '')"
-  if ! zero_downtime_upstream_includes_port "$reload_upstream" "$reload_primary" ||
-    ! zero_downtime_upstream_includes_port "$reload_upstream" "$reload_rolling"; then
-    die "$EXIT_USAGE" "reload-api requires LUDY_UPSTREAM to list both 127.0.0.1:$((10#$reload_primary)) and 127.0.0.1:$((10#$reload_rolling)) (update .env and recreate Caddy first)"
+  read_ludy_upstream || die "$EXIT_USAGE" "cannot parse LUDY_UPSTREAM from $ENV_FILE (check quoting and interpolation)"
+  reload_upstream="$LUDY_UPSTREAM_VALUE"
+  if ! zero_downtime_upstream_valid "$reload_upstream" "$reload_primary" "$reload_rolling"; then
+    die "$EXIT_USAGE" "reload-api requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$reload_primary)) and 127.0.0.1:$((10#$reload_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first)"
   fi
+  check_rolling_ports_reserved "$reload_primary" "$reload_rolling" || die "$EXIT_USAGE" 'loopback upstream port reservation check failed (see above)'
   if ! roll_api_rolling "$LUDY_IMAGE" "$reload_cfg" "${reload_proj:-ludy}"; then
     record 'reload-api failed'
     if [ "${ROLLING_STANDBY_SERVING:-0}" = 1 ]; then
@@ -6913,7 +7295,7 @@ do_reload_api() {
     fi
     die "$EXIT_FAILED" 'zero-downtime api reload failed'
   fi
-  primary_port="$(primary_api_port)"
+  primary_port="$reload_primary"
   url="http://127.0.0.1:$((10#$primary_port))"
   if ! smoke "$url" '' "$ACTIVE_BUILD"; then
     record 'reload-api smoke failed'

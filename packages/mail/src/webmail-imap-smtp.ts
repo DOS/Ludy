@@ -452,6 +452,10 @@ const IMAP_SPECIAL_USE_KINDS: ReadonlyMap<string, ImapSystemFolderKind> = new Ma
   ['\\trash', 'trash'],
 ]);
 
+// RFC 6154 virtual/aggregate folder flags (e.g. [Gmail]/All Mail, [Gmail]/Starred, [Gmail]/Important).
+// Syncing these as custom folders would duplicate messages across threads and trigger redundant triage (#13850).
+const IMAP_VIRTUAL_FOLDER_FLAGS: ReadonlySet<string> = new Set(['\\all', '\\flagged', '\\important']);
+
 // Names servers and mail programs give their system folders when they send no special-use attribute:
 // lowercase, NFC, English and Vietnamese (both spellings of "xóa").
 const IMAP_SYSTEM_FOLDER_NAMES: ReadonlyMap<string, ImapSystemFolderKind> = new Map(
@@ -540,7 +544,8 @@ function parseImapListLine(line: string): { flags: Set<string>; delimiter: strin
   if (!match) return null;
   const unquote = (value: string) => value.replace(/\\(["\\])/g, '$1');
   const name = match[3] !== undefined ? unquote(match[3]) : (match[4] ?? '');
-  if (!name) return null;
+  // Reject unquoted IMAP literal length prefixes (e.g. `{12}` or `{12+}`) so the listing is treated as incomplete (#13850).
+  if (!name || (match[3] === undefined && /^\{\d+\+?\}$/.test(name))) return null;
   return {
     flags: new Set((match[1] ?? '').toLowerCase().split(/\s+/).filter(Boolean)),
     delimiter: match[2] ? unquote(match[2]) : null,
@@ -552,24 +557,59 @@ function parseImapListLine(line: string): { flags: Set<string>; delimiter: strin
  * Turns LIST answers into folders, surest match of each kind first. The sync worker reads only the first few
  * system folders, so a second "sent" or "spam" folder is sorted after every kind's first one, never before.
  */
-function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSummary[] {
-  const found: Array<ImapFolderMatch & { wireName: string; name: string }> = [];
-  for (const line of listLines) {
-    if (found.length >= MAX_LIST_FOLDERS) break;
-    const parsed = parseImapListLine(line);
-    if (!parsed || parsed.flags.has('\\noselect') || parsed.flags.has('\\nonexistent')) continue;
-    const name = decodeImapFolderName(parsed.name);
-    found.push({ wireName: parsed.name, name, ...classifyImapFolder(parsed.flags, name, parsed.delimiter) });
-  }
+const IMAP_SKIPPED_SUBTREE_KINDS: ReadonlySet<WebmailFolderKind> = new Set(['trash', 'spam', 'drafts']);
 
-  const firstOfKind = new Map<WebmailFolderKind, (typeof found)[number]>();
-  for (const folder of found) {
+function buildImapFolderSummariesWithCompleteness(listLines: readonly string[]): {
+  folders: WebmailFolderSummary[];
+  foldersComplete: boolean;
+} {
+  const found: Array<ImapFolderMatch & { wireName: string; name: string }> = [];
+  const skippedPrefixes: string[] = [];
+  let foldersComplete = true;
+  let listLineCount = 0;
+  for (const line of listLines) {
+    if (/^\* LIST\b/i.test(line)) listLineCount += 1;
+    const parsed = parseImapListLine(line);
+    if (!parsed) {
+      if (/^\* LIST\b/i.test(line)) foldersComplete = false;
+      continue;
+    }
+    const name = decodeImapFolderName(parsed.name);
+    const cls = classifyImapFolder(parsed.flags, name, parsed.delimiter);
+    // Track Trash/Spam/Drafts prefixes (including \Noselect parents) regardless of LIST order so
+    // subfolders moved under Trash/Spam/Drafts are never imported as live user folders (#13850).
+    if (parsed.delimiter && IMAP_SKIPPED_SUBTREE_KINDS.has(cls.kind)) {
+      skippedPrefixes.push(`${parsed.name.toLowerCase()}${parsed.delimiter.toLowerCase()}`);
+    }
+    if (parsed.flags.has('\\noselect') || parsed.flags.has('\\nonexistent')) continue;
+    if (cls.kind === 'custom' && [...parsed.flags].some((flag) => IMAP_VIRTUAL_FOLDER_FLAGS.has(flag))) {
+      continue;
+    }
+    if (found.length >= MAX_LIST_FOLDERS) {
+      foldersComplete = false;
+      break;
+    }
+    found.push({ wireName: parsed.name, name, ...cls });
+  }
+  if (listLineCount === 0) foldersComplete = false;
+
+  const visible =
+    skippedPrefixes.length === 0
+      ? found
+      : found.filter((folder) => {
+          if (folder.kind !== 'custom') return true;
+          const wireLower = folder.wireName.toLowerCase();
+          return !skippedPrefixes.some((prefix) => wireLower.startsWith(prefix));
+        });
+
+  const firstOfKind = new Map<WebmailFolderKind, (typeof visible)[number]>();
+  for (const folder of visible) {
     const first = firstOfKind.get(folder.kind);
     if (!first || folder.rank < first.rank) firstOfKind.set(folder.kind, folder);
   }
 
   let customSort = 100;
-  return found
+  const folders = visible
     .map((folder) => {
       let sortOrder: number;
       if (folder.kind === 'custom') sortOrder = customSort++;
@@ -588,6 +628,11 @@ function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSu
       };
     })
     .sort((a, b) => a.sortOrder - b.sortOrder);
+
+  return {
+    folders,
+    foldersComplete: foldersComplete && folders.some((f) => f.kind === 'inbox'),
+  };
 }
 
 function dotStuffSmtpBody(rawRfc822: string): string {
@@ -691,11 +736,11 @@ export class LudyMailImapSmtpConnector {
   }
 
   /** Reads the greeting, logs in and lists the folders on an open IMAP connection (tags A001 to A004). */
-  private async loginAndListFolders(
+  private async loginAndListFoldersDetailed(
     socket: tls.TLSSocket,
     reader: LineSocketReader,
     secret: WebmailImapSmtpSecret,
-  ): Promise<WebmailFolderSummary[]> {
+  ): Promise<{ folders: WebmailFolderSummary[]; foldersComplete: boolean }> {
     const greeting = await reader.nextLine();
     if (!greeting.toUpperCase().startsWith('* OK')) {
       throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
@@ -730,45 +775,69 @@ export class LudyMailImapSmtpConnector {
       }
       listLines = list.untagged;
     }
-    return buildImapFolderSummaries(listLines);
+    return buildImapFolderSummariesWithCompleteness(listLines);
   }
 
-  /** Verifies IMAP credentials over DNS-pinned IMAPS 993 and returns discovered mailbox folders. */
-  async verifyAndListFolders(
-    config: WebmailImapSmtpConfig,
+  private async loginAndListFolders(
+    socket: tls.TLSSocket,
+    reader: LineSocketReader,
     secret: WebmailImapSmtpSecret,
   ): Promise<WebmailFolderSummary[]> {
+    return (await this.loginAndListFoldersDetailed(socket, reader, secret)).folders;
+  }
+
+  /** Verifies IMAP credentials over DNS-pinned IMAPS 993 and returns discovered mailbox folders plus listing completeness (#13850). */
+  async verifyAndListFoldersDetailed(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    options?: { deadlineMs?: number },
+  ): Promise<{ folders: WebmailFolderSummary[]; foldersComplete: boolean }> {
     this.assertConfig(config);
     assertNoControlChars(secret.username, 'IMAP username');
     assertNoControlChars(secret.password, 'IMAP password');
 
+    const overallDeadline = options?.deadlineMs ?? Date.now() + this.syncCeilingMs;
+    const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const socket = await this.connectFn({
       host: config.imapHost,
       port: config.imapPort,
       mode: 'implicit',
-      timeoutMs: this.timeoutMs,
+      timeoutMs: connectTimeoutMs,
       ...this.tlsTestOverrides,
     });
-    const reader = new LineSocketReader(socket, this.timeoutMs);
+    const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
     try {
-      const folders = await this.loginAndListFolders(socket, reader, secret);
+      const result = await this.loginAndListFoldersDetailed(socket, reader, secret);
       socket.write('A005 LOGOUT\r\n');
-      return folders;
+      return result;
     } finally {
       reader.dispose();
       socket.destroy();
     }
   }
 
+  /** Verifies IMAP credentials over DNS-pinned IMAPS 993 and returns discovered mailbox folders. */
+  async verifyAndListFolders(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    options?: { deadlineMs?: number },
+  ): Promise<WebmailFolderSummary[]> {
+    return (await this.verifyAndListFoldersDetailed(config, secret, options)).folders;
+  }
+
   /** Verifies SMTP credentials over DNS-pinned SMTPS 465 or STARTTLS 587. */
-  async verifySmtp(config: WebmailImapSmtpConfig, secret: WebmailImapSmtpSecret): Promise<void> {
+  async verifySmtp(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    options?: { deadlineMs?: number },
+  ): Promise<void> {
     this.assertConfig(config);
     const user = secret.smtpUsername ?? secret.username;
     const pass = secret.smtpPassword ?? secret.password;
     assertNoControlChars(user, 'SMTP username');
     assertNoControlChars(pass, 'SMTP password');
 
-    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const overallDeadline = options?.deadlineMs ?? Date.now() + this.syncCeilingMs;
     const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
     const socket = await this.connectFn({
@@ -1031,7 +1100,13 @@ export class LudyMailImapSmtpConnector {
       condstoreAfterUid?: number;
       condstoreTargetModseq?: string | null;
     },
-    opts?: { maxMessages?: number; maxRawBytes?: number; isSentFolder?: boolean; syncCeilingMs?: number },
+    opts?: {
+      maxMessages?: number;
+      maxRawBytes?: number;
+      isSentFolder?: boolean;
+      isCustomFolder?: boolean;
+      syncCeilingMs?: number;
+    },
   ): Promise<{
     state: WebmailFolderSyncState;
     upserts: WebmailSyncedRawMessage[];
@@ -1092,7 +1167,9 @@ export class LudyMailImapSmtpConnector {
       socket.write(`${examineTag} EXAMINE ${escapeImapQuoted(folderName)}${examineSuffix}\r\n`);
       const examineRes = await readImapTagged(reader, examineTag);
       if (examineRes.status !== 'OK') {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `IMAP EXAMINE failed for ${folderName}`);
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `IMAP EXAMINE failed for ${folderName}`, {
+          examineFailed: true,
+        });
       }
 
       let existsCount: number | null = null;
@@ -1469,7 +1546,7 @@ export class LudyMailImapSmtpConnector {
             isRead,
             isFlagged,
             internalDate,
-            direction: opts?.isSentFolder ? 'outbound' : 'inbound',
+            ...(opts?.isCustomFolder ? {} : { direction: opts?.isSentFolder ? 'outbound' : 'inbound' }),
           });
         } else if (rawBytes) {
           accumulatedRawBytes += rawBytes.byteLength;
@@ -1482,7 +1559,7 @@ export class LudyMailImapSmtpConnector {
             isRead,
             isFlagged,
             internalDate,
-            direction: opts?.isSentFolder ? 'outbound' : 'inbound',
+            ...(opts?.isCustomFolder ? {} : { direction: opts?.isSentFolder ? 'outbound' : 'inbound' }),
           });
         }
 

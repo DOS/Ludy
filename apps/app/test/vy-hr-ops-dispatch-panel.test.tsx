@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   zHrVyOpsDispatchKey,
   type HrVyOpsDispatchResult,
+  type HrVyOpsPayrollBudgetDeptCostPack,
   type HrVyOpsPayrollVarianceReviewPack,
   type HrVyOpsPitAnnualReconcilePack,
   type HrVyOpsTimesheetSignoffExceptionsPack,
@@ -101,6 +102,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'payroll_variance_review_pack',
                       'timesheet_signoff_and_exceptions_pack',
                       'pit_annual_reconcile_pack',
+                      'payroll_budget_and_dept_cost_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -585,6 +587,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
         pendingCorrectionCount: 0,
         pendingOvertimeCount: 1,
         timesheetDisputeCount: 2,
+        retainedLockBlockerCount: 0,
         lateCount: 3,
         earlyLeaveCount: 1,
         snapshotMissingCheckoutCount: 1,
@@ -818,5 +821,189 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(unsuppressedBadges!.textContent).toContain('2026: Khớp');
     expect(unsuppressedBadges!.textContent).toContain('Thuế TNCN dự kiến: 5000000');
     expect(unsuppressedBadges!.textContent).not.toContain('Ẩn tổng năm');
+  });
+
+  it('selects and renders PDPL-safe badges for payroll_budget_and_dept_cost_pack with suppression and zero Hoi Uy buttons', async () => {
+    const budgetSuppressedPack: HrVyOpsPayrollBudgetDeptCostPack = {
+      kind: 'payroll_budget_and_dept_cost_pack',
+      month: '2026-10',
+      currency: 'VND',
+      budgetAvailable: true,
+      budgetTotalsSuppressed: true,
+      committedOffersSuppressed: true,
+      budgetOrg: {
+        hasBudget: true,
+        status: 'over_budget',
+        actualSource: 'locked_run',
+        activeHeadcount: 2,
+        committedOfferCount: 1,
+        approvedHeadcount: 2,
+        budgetCap: '50000000',
+        actualPayroll: null,
+        committedOffers: null,
+        plannedHires: '0',
+        actualPlusCommitted: null,
+        totalForecast: null,
+        varianceVsActual: null,
+        varianceVsCommitted: null,
+        varianceVsForecast: null,
+        utilizationActualPct: null,
+        utilizationCommittedPct: null,
+        utilizationForecastPct: null,
+      },
+      cashCliffsSuppressed: true,
+      cashCliffCount60d: 0,
+      cashCliffReasons: [],
+      overBudgetScopeCount: 1,
+      nearCapScopeCount: 0,
+      budgetDepartments: [],
+      budgetBranches: [],
+      suppressedBudgetDepartmentCount: 2,
+      suppressedBudgetBranchCount: 0,
+      deptCost: {
+        payrollRunCount: 1,
+        hasLockedRun: true,
+        totalsSuppressed: true,
+        tripExpensesSuppressed: true,
+        totalEmployeeCount: 2,
+        grossPay: null,
+        employerInsurance: null,
+        employerUnionFee: null,
+        employerCost: null,
+        approvedTripExpenses: null,
+        totalPersonnelCost: null,
+        departments: [],
+        suppressedDepartmentCount: 2,
+        accountAllocations: [
+          {
+            payFunction: 'sales',
+            accountCode: 'TT133: 6421 / TT99: 6411',
+            employeeCount: 1,
+            suppressed: true,
+            grossPay: null,
+            employerInsuranceAndUnion: null,
+            totalPersonnelCost: null,
+          },
+        ],
+        suppressedAllocationCount: 1,
+      },
+      truncated: false,
+    };
+    const budgetSuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'payroll_budget_and_dept_cost_pack',
+      pack: budgetSuppressedPack,
+      summaryVi: 'Ngân sách & chi phí phòng ban 2026-10 (over_budget)',
+      summaryEn: 'Budget & dept cost 2026-10 (over_budget)',
+    };
+    const budgetUnsuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'payroll_budget_and_dept_cost_pack',
+      pack: {
+        ...budgetSuppressedPack,
+        budgetTotalsSuppressed: false,
+        committedOffersSuppressed: false,
+        suppressedBudgetDepartmentCount: 0,
+        budgetOrg: {
+          ...budgetSuppressedPack.budgetOrg,
+          status: 'within_budget',
+          actualPayroll: '120000000',
+          committedOffers: '0',
+          actualPlusCommitted: '120000000',
+          totalForecast: '120000000',
+          varianceVsActual: '80000000',
+          varianceVsCommitted: '80000000',
+          varianceVsForecast: '80000000',
+          utilizationActualPct: '60.00',
+          utilizationCommittedPct: '60.00',
+          utilizationForecastPct: '60.00',
+        },
+        overBudgetScopeCount: 0,
+        cashCliffsSuppressed: false,
+        cashCliffCount60d: 1,
+        cashCliffReasons: ['planned_hires'],
+        deptCost: {
+          ...budgetSuppressedPack.deptCost,
+          totalsSuppressed: false,
+          tripExpensesSuppressed: false,
+          grossPay: '100000000',
+          employerInsurance: '18000000',
+          employerUnionFee: '2000000',
+          employerCost: '120000000',
+          approvedTripExpenses: '0',
+          totalPersonnelCost: '120000000',
+          suppressedDepartmentCount: 0,
+          accountAllocations: [
+            {
+              payFunction: 'admin',
+              accountCode: 'TT133: 6422 / TT99: 6421',
+              employeeCount: 3,
+              suppressed: false,
+              grossPay: '100000000',
+              employerInsuranceAndUnion: '20000000',
+              totalPersonnelCost: '120000000',
+            },
+          ],
+          suppressedAllocationCount: 0,
+        },
+      },
+      summaryVi: 'Ngân sách & chi phí phòng ban 2026-10 (within_budget)',
+      summaryEn: 'Budget & dept cost 2026-10 (within_budget)',
+    };
+    mockState.dispatchHandler
+      .mockResolvedValueOnce(budgetSuppressedResult)
+      .mockResolvedValueOnce(budgetUnsuppressedResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-payroll_budget_and_dept_cost_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('payroll_budget_and_dept_cost_pack');
+    const suppressedBadges = container.querySelector('[data-testid="vy-hr-ops-budget-cost-badges"]');
+    expect(suppressedBadges).not.toBeNull();
+    expect(suppressedBadges!.textContent).toContain('Ẩn tổng ngân sách (bảo vệ PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Ẩn tổng offer đã cam kết (bảo vệ PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Mốc đột biến 60 ngày: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).not.toContain('Mốc đột biến 60 ngày: 0');
+    expect(suppressedBadges!.textContent).toContain('Ẩn tổng chi phí phòng ban (bảo vệ PDPL)');
+    expect(suppressedBadges!.textContent).toContain('TT133: 6421 / TT99: 6411: ẩn (bảo vệ PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Ẩn phạm vi (PDPL): 4');
+    expect(container.textContent).not.toContain('Hỏi Ly');
+    expect(container.textContent).not.toContain('Hỏi Uy');
+
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-budget-cost-badges"]');
+    expect(unsuppressedBadges!.textContent).toContain('Mốc đột biến 60 ngày: 1');
+    expect(unsuppressedBadges!.textContent).toContain('Ngân sách: Trong hạn mức');
+    expect(unsuppressedBadges!.textContent).toContain('Chênh lệch: +80000000 VND');
+    expect(unsuppressedBadges!.textContent).toContain('Chi phí lương đã chốt: 120000000 VND');
+    expect(unsuppressedBadges!.textContent).toContain('TT133: 6422 / TT99: 6421: 120000000');
   });
 });
