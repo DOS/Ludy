@@ -384,6 +384,12 @@ const MESSAGE_COLUMNS = [
   'hidden_at', 'hidden_by', 'auto_hidden_reason', 'hide_request', 'hide_attempt', 'hide_error_code', 'hide_uncertain', 'hide_uncertain_at', 'hide_observed_at', 'hide_settled_at', 'hide_requested_at', 'hide_event_id', 'hide_active_calls', 'hide_overlap_attempt', 'hide_rejected', 'hide_call_seq', 'hide_contradicted', 'hide_call_started_at', 'hide_settled_call_started_at', 'platform_removed_at', 'is_auto_reply', 'auto_reply_kind', 'template_kind', 'attachments', 'send_error_code',
 ] as const;
 
+// Serializes removal notices in ingest with outbound reply_record ID registration per channel so an early
+// secondary-part removal tombstone and reply_record never commit without scrubbing the outbound message (#13889).
+async function lockRemovalSync(ctx: CommandContext, connectionId: string): Promise<void> {
+  await sql`SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(${`ludy.conversation.removal:${ctx.orgId}:${connectionId}`}, 0))`.execute(ctx.trx);
+}
+
 async function lockMessage(ctx: CommandContext, messageId: string): Promise<MessageRow> {
   const row = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
@@ -1064,6 +1070,9 @@ async function ingestEvents(
   const newMsgSet = new Set<number>();
   const missingIgnoredSet = new Set<number>();
   if (eligibleEvents.length > 0) {
+    if (eligibleEvents.some(({ event }) => event.removed)) {
+      await lockRemovalSync(ctx, connectionId);
+    }
     let commentAutoHideOn = false;
     let commentAutoDmOn = false;
     if (observedTs === null && (connection.provider === 'facebook_page' || connection.provider === 'instagram')) {
@@ -6338,6 +6347,7 @@ export const conversationReplyRecord = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
       .executeTakeFirst();
+    if (own && input.result.kind !== 'rejected') await lockRemovalSync(ctx, own.channel_connection_id);
     const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
     let psidIdentity: { id: string; party_id: string | null } | undefined;
@@ -6441,12 +6451,19 @@ export const conversationReplyRecord = defineCommand({
       if (result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
         const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
         const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+        const earlyRemoved = await hasEarlyRemovalForIds(partialIds);
         await ctx.trx
           .updateTable('ludy_kernel.conversation_message')
-          .set({ send_state: 'failed', send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
+          .set({
+            send_state: 'failed',
+            send_error_code: failure,
+            ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}),
+            ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
+          })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', message.id)
           .execute();
+        if (earlyRemoved) await scrubEarlyRemovedMessage();
         await ctx.trx
           .updateTable('ludy_kernel.external_call')
           .set({ state: 'ambiguous', error_kind: 'unknown', error_code: failure, updated_at: ctx.now })
@@ -6484,12 +6501,18 @@ export const conversationReplyRecord = defineCommand({
     if (message.send_state === 'unknown' && result.kind === 'unknown' && typeof result.code === 'string' && result.code.endsWith('_PARTIAL_MEDIA')) {
       const failure = code(result.code, 'UNKNOWN_PARTIAL_MEDIA');
       const partialIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+      const earlyRemoved = await hasEarlyRemovalForIds(partialIds);
       await ctx.trx
         .updateTable('ludy_kernel.conversation_message')
-        .set({ send_error_code: failure, ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}) })
+        .set({
+          send_error_code: failure,
+          ...(partialIds.length > 0 ? { external_message_ids: partialIds } : {}),
+          ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
+        })
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', message.id)
         .execute();
+      if (earlyRemoved) await scrubEarlyRemovedMessage();
       return { state: 'unknown' };
     }
     // A worker slower than the stale limit may answer after its message was marked unclear: an accepted answer for the current call
@@ -6589,16 +6612,19 @@ export const conversationReplyRecord = defineCommand({
       return { state: 'failed' };
     }
     const unknownIds = result.externalIds ? [...new Set(result.externalIds)].slice(0, 6) : [];
+    const earlyRemoved = await hasEarlyRemovalForIds(unknownIds);
     await ctx.trx
       .updateTable('ludy_kernel.conversation_message')
       .set({
         send_state: 'unknown',
         send_error_code: code(result.code, 'UNKNOWN'),
         ...(unknownIds.length > 0 ? { external_message_ids: unknownIds } : {}),
+        ...(earlyRemoved ? { body: '', attachments: sql`'{}'::uuid[]`, platform_removed_at: ctx.now } : {}),
       })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', message.id)
       .execute();
+    if (earlyRemoved) await scrubEarlyRemovedMessage();
     await call({ state: 'ambiguous', error_kind: 'unknown', error_code: code(result.code, 'unknown') });
     return { state: 'unknown' };
   },

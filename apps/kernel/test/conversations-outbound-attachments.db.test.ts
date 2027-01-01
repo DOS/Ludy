@@ -536,6 +536,74 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
       );
       expect(att.rows).toEqual([]);
     });
+
+    // Early removal tombstone arriving before reply_record returns *_PARTIAL_MEDIA (unknown) also scrubs the outbound reply.
+    const partialRmThread = await seedOrgAndThread('telegram', 'direct');
+    const partialRmImg = await stageFile({
+      orgId: partialRmThread.orgId,
+      convId: partialRmThread.convId,
+      connectionId: partialRmThread.connectionId,
+      kind: 'direct',
+      uploadedBy: partialRmThread.owner,
+      fileName: 'partial-early-rm.png',
+    });
+    const partialRmReply = await rt.execute<{ messageId: string }>(
+      'kernel.conversation.reply',
+      { conversationId: partialRmThread.convId, body: 'Partial secret', attachmentIds: [partialRmImg.id], lastSeenSeq: 1 },
+      { actor: asUser(partialRmThread.owner), orgId: partialRmThread.orgId },
+    );
+    const partialRmBegin = await workerRt.execute<{ action: string; callKey?: string }>(
+      'kernel.conversation.reply_begin',
+      { messageId: partialRmReply.messageId },
+      { actor: SYSTEM, orgId: partialRmThread.orgId },
+    );
+    expect(partialRmBegin.action).toBe('call');
+    await workerRt.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: partialRmThread.connectionId,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'partial-early-rm-thread',
+            messageId: 'partial.part1',
+            direction: 'in',
+            contact: { id: 'cust-partial-early' },
+            text: '',
+            removed: true,
+            at: new Date().toISOString(),
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: partialRmThread.orgId },
+    );
+    await workerRt.execute(
+      'kernel.conversation.reply_record',
+      {
+        messageId: partialRmReply.messageId,
+        callKey: partialRmBegin.callKey!,
+        result: { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA', externalIds: ['partial.part1'] },
+      },
+      { actor: SYSTEM, orgId: partialRmThread.orgId },
+    );
+    await admin(async (c) => {
+      const msg = await c.query<{ send_state: string; send_error_code: string; body: string; attachments: string[]; platform_removed_at: Date | null }>(
+        `SELECT send_state, send_error_code, body, attachments, platform_removed_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+        [partialRmThread.orgId, partialRmReply.messageId],
+      );
+      expect(msg.rows[0]).toMatchObject({
+        send_state: 'unknown',
+        send_error_code: 'TELEGRAM_PARTIAL_MEDIA',
+        body: '',
+        attachments: [],
+        platform_removed_at: expect.any(Date),
+      });
+      const att = await c.query(
+        `SELECT id FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND message_id = $2`,
+        [partialRmThread.orgId, partialRmReply.messageId],
+      );
+      expect(att.rows).toEqual([]);
+    });
   });
 
   it('fails closed in reply_begin without external_call when any confirmed attachment is erased, non-stored, or invalid (#13812)', async () => {
