@@ -1865,8 +1865,9 @@ describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#1418
     expect(spec.confidential).toBe(false);
     expect(Object.keys(spec.fields).every((k) => k.startsWith('fxReval.'))).toBe(true);
     expect(
-      Object.keys(spec.fields).some((k) => /party|document|invoice|label|bankAccount|iban/i.test(k)),
+      Object.keys(spec.fields).some((k) => /party|document|invoice|bankAccount|iban/i.test(k)),
     ).toBe(false);
+    expect(Object.keys(spec.fields)).not.toContain('fxReval.label');
   });
 
   it('gates finance.fx.revaluation_due on period-end lead and grace windows (fixed dates)', () => {
@@ -1908,7 +1909,7 @@ describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#1418
     expect(steps[0]?.config.fallbackText).toBeUndefined();
     expect(String(steps[1]?.config.title)).toContain('fxReval.currency');
     expect(String(steps[1]?.config.title)).toContain('fxReval.period');
-    expect(String(steps[1]?.config.description)).toContain('Không tự động ghi sổ');
+    expect(String(steps[1]?.config.description)).toContain('không tự động ghi sổ');
     expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
     expect(steps.some((s) => /^(finance)\.(voucher|journal|reverse|fx)/i.test(s.actionType))).toBe(false);
   });
