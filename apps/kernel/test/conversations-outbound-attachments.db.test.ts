@@ -387,8 +387,13 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
     });
 
     // event.removed targeting a secondary ID in external_message_ids scrubs body, attachments, and conversation_attachment (#13889),
-    // for both direction='out' echoes and direction='in' removals (Telegram deleted_business_messages shape).
-    for (const direction of ['out', 'in'] as const) {
+    // for direction='out' echoes, direction='in' removals (Telegram deleted_business_messages shape), and k1-tombstone contacts
+    // (verifying the needRows pre-filter also matches external_message_ids).
+    for (const { direction, contactId } of [
+      { direction: 'out' as const, contactId: 'cust-rm' },
+      { direction: 'in' as const, contactId: 'cust-rm' },
+      { direction: 'in' as const, contactId: `erased:k1:${'a'.repeat(64)}` },
+    ]) {
       const rmThread = await seedOrgAndThread(direction === 'out' ? 'facebook_page' : 'telegram', 'direct');
       const rmImg = await stageFile({
         orgId: rmThread.orgId,
@@ -430,7 +435,7 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
               threadId: 'ignored-thread',
               messageId: part2,
               direction,
-              contact: { id: 'cust-rm' },
+              contact: { id: contactId },
               text: '',
               removed: true,
               at: new Date().toISOString(),
@@ -463,7 +468,7 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
               threadId: 'ignored-thread',
               messageId: part2,
               direction,
-              contact: { id: 'cust-rm' },
+              contact: { id: contactId },
               text: '',
               removed: true,
               at: new Date().toISOString(),

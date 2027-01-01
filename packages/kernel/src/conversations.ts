@@ -1196,10 +1196,23 @@ async function ingestEvents(
           pg_catalog.unnest(${qTombKey}::boolean[]),
           pg_catalog.unnest(${qCanReemitComment}::boolean[])
         ) AS r(idx, msg_id, is_removed, is_edited, txt, hidden_mode, has_attach, has_mail_images, is_hidden_only, is_tomb_key, can_reemit_comment)
-        LEFT JOIN ludy_kernel.conversation_message m
-          ON m.org_id = ${ctx.orgId}::uuid
-         AND m.channel_connection_id = ${connectionId}::uuid
-         AND m.external_message_id = r.msg_id
+        LEFT JOIN LATERAL (
+          SELECT cm.*
+          FROM ludy_kernel.conversation_message cm
+          WHERE cm.org_id = ${ctx.orgId}::uuid
+            AND cm.channel_connection_id = ${connectionId}::uuid
+            AND cm.external_message_id = r.msg_id
+          UNION ALL
+          SELECT cm.*
+          FROM ludy_kernel.conversation_message cm
+          WHERE r.is_removed
+            AND cm.org_id = ${ctx.orgId}::uuid
+            AND cm.channel_connection_id = ${connectionId}::uuid
+            AND pg_catalog.cardinality(cm.external_message_ids) > 0
+            AND cm.external_message_ids @> ARRAY[r.msg_id]::text[]
+            AND cm.external_message_id IS DISTINCT FROM r.msg_id
+          LIMIT 1
+        ) m ON true
         LEFT JOIN ludy_kernel.conversation_identity i
           ON i.org_id = m.org_id AND i.id = m.author_identity_id
         LEFT JOIN ludy_kernel.conversation c
@@ -6347,9 +6360,9 @@ export const conversationReplyRecord = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
       .executeTakeFirst();
-    if (own && input.result.kind !== 'rejected') await lockRemovalSync(ctx, own.channel_connection_id);
     const ownChannel = own ? await youtubeQuotaRow(ctx, own.channel_connection_id, false) : undefined;
     if (own && ownChannel?.provider === 'youtube') await youtubeQuotaRow(ctx, own.channel_connection_id, true);
+    if (own && input.result.kind !== 'rejected') await lockRemovalSync(ctx, own.channel_connection_id);
     let psidIdentity: { id: string; party_id: string | null } | undefined;
     let privateConv: ConversationRow | undefined;
     if (
