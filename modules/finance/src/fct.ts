@@ -52,8 +52,8 @@ type Ctx = Pick<QueryContext, 'trx' | 'orgId'>;
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const MANAGERS: readonly MemberRole[] = ['owner', 'admin'];
-const FCT_ASSESSMENT_LIMIT = 500;
-const FCT_CANDIDATE_LIMIT = 200;
+export const FCT_ASSESSMENT_LIMIT = 500;
+export const FCT_CANDIDATE_LIMIT = 200;
 
 const FCT_EXPORT_FORMATS = ['xlsx', 'htkk_01ntnn_xml'] as const;
 
@@ -178,7 +178,7 @@ async function loadAssessmentViewById(ctx: Ctx, id: string): Promise<FctAssessme
   return row ? formatAssessmentRow(row) : null;
 }
 
-async function loadFctPeriodReport(ctx: Ctx, periodRaw: string, legalEntityId: string): Promise<FctPeriodReportContract> {
+export async function loadFctPeriodReport(ctx: Ctx, periodRaw: string, legalEntityId: string): Promise<FctPeriodReportContract> {
   const period = vatPeriod(periodRaw);
   const rows = await ctx.trx
     .selectFrom('ludy_finance.fct_assessment as a')

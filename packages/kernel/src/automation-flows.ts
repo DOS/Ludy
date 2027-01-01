@@ -2025,6 +2025,150 @@ async function fetchStockLotExpiringCandidateForDispatch(
   return row;
 }
 
+interface FlowFctUnassessedDueEntryShape {
+  readonly period: string;
+  readonly bucket: 'unassessed' | 'draft_assessments' | 'missing_receipt';
+  readonly unassessedCount: number;
+  readonly unassessedTotalVnd: string;
+  readonly draftCount: number;
+  readonly postedCount: number;
+  readonly voidedCount: number;
+  readonly assessmentCount: number;
+  readonly assessedBaseVnd: string;
+  readonly citAmountVnd: string;
+  readonly vatAmountVnd: string;
+  readonly totalTaxVnd: string;
+  readonly filingLifecycle: 'not_filed' | 'receipt_stored';
+  readonly hasReceipt: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
+interface FlowFctUnassessedDueCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly currency: string;
+  readonly liabilityAccount: string;
+  readonly bucket: 'unassessed' | 'draft_assessments' | 'missing_receipt';
+  readonly matchingBuckets?: readonly ('unassessed' | 'draft_assessments' | 'missing_receipt')[];
+  readonly matchingEntries?: readonly FlowFctUnassessedDueEntryShape[];
+  readonly unassessedCount: number;
+  readonly unassessedTotalVnd: string;
+  readonly draftCount: number;
+  readonly postedCount: number;
+  readonly voidedCount: number;
+  readonly assessmentCount: number;
+  readonly assessedBaseVnd: string;
+  readonly citAmountVnd: string;
+  readonly vatAmountVnd: string;
+  readonly totalTaxVnd: string;
+  readonly filingLifecycle: 'not_filed' | 'receipt_stored';
+  readonly hasReceipt: boolean;
+  readonly needsReview: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
+function flowFctUnassessedBucketLabel(bucket: string, language: 'vi' | 'en' = 'vi'): string {
+  if (language === 'en') {
+    if (bucket === 'unassessed') return 'unassessed foreign invoices';
+    if (bucket === 'draft_assessments') return 'draft assessments awaiting posting';
+    return 'missing 01/NTNN filing receipt';
+  }
+  if (bucket === 'unassessed') return 'hóa đơn ngoại tệ chưa tính thuế';
+  if (bucket === 'draft_assessments') return 'bản tính nháp chờ hạch toán';
+  return 'thiếu biên lai nộp tờ khai 01/NTNN';
+}
+
+function flowFctUnassessedFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const period = String(triggerMap.get('fct.period') ?? '');
+  const asOfDate = String(triggerMap.get('fct.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('fct.bucket') ?? 'unassessed');
+  const bucketLabel = flowFctUnassessedBucketLabel(bucket, language);
+  const unassessedCount = Number(triggerMap.get('fct.unassessedCount') ?? 0);
+  const draftCount = Number(triggerMap.get('fct.draftCount') ?? 0);
+  const postedCount = Number(triggerMap.get('fct.postedCount') ?? 0);
+  const hasReceipt = triggerMap.get('fct.hasReceipt') === true;
+  const truncated = triggerMap.get('fct.truncated') === true;
+  const liabilityAccount = String(triggerMap.get('fct.liabilityAccount') ?? '33382');
+  if (language === 'en') {
+    const receiptText = hasReceipt ? 'receipt stored' : 'missing 01/NTNN receipt';
+    const truncNote = truncated ? ' Scan capped.' : '';
+    return `FCT 01/NTNN ${period} (${bucketLabel}, as of ${asOfDate}): ${unassessedCount} unassessed, ${draftCount} drafts, ${postedCount} posted (TK ${liabilityAccount}), ${receiptText}.${truncNote} Zero PII or totals; review before manual R3 posting or filing.`;
+  }
+  const receiptText = hasReceipt ? 'đã lưu biên lai' : 'chưa có biên lai 01/NTNN';
+  const truncNote = truncated ? ' Đã chạm giới hạn đọc.' : '';
+  return `Thuế nhà thầu 01/NTNN ${period} (${bucketLabel}, chốt ${asOfDate}): ${unassessedCount} chưa tính, ${draftCount} nháp, ${postedCount} đã ghi sổ (TK ${liabilityAccount}), ${receiptText}.${truncNote} Không PII hay số tiền; kiểm tra trước khi trình duyệt TK 33382 hay nộp tờ khai.`;
+}
+
+async function fetchFctUnassessedCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowFctUnassessedDueCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  const asOfDate =
+    rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)
+      ? rawAsOfDate
+      : null;
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'unassessed' ||
+    rawBucket === 'draft_assessments' ||
+    rawBucket === 'missing_receipt'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowFctUnassessedDueCandidateShape[]>(
+    'finance.flow.fct_unassessed_candidates_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
     ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
@@ -4292,6 +4436,7 @@ async function hydrateTriggerSnapshot(
     readonly depreciationDueCandidate?: FlowDepreciationDueCandidateShape | null | 'module_disabled';
     readonly recurringSalesDueCandidate?: FlowRecurringSalesDueCandidateShape | null | 'module_disabled';
     readonly stockLotExpiringCandidate?: FlowStockLotExpiringCandidateShape | null | 'module_disabled';
+    readonly fctUnassessedCandidate?: FlowFctUnassessedDueCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -5828,6 +5973,57 @@ async function hydrateTriggerSnapshot(
       values['stockLot.totalFlaggedCount'] = candidate.totalFlaggedCount;
       values['stockLot.needsReview'] = candidate.needsReview;
       values['stockLot.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.fct.unassessed_due': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.fctUnassessedCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate FCT counts and canonical decimal.js VND totals (zero supplier names, tax codes, invoice IDs, or free text).
+      values['fct.legalEntityId'] = candidate.legalEntityId;
+      values['fct.asOfDate'] = candidate.asOfDate;
+      values['fct.period'] = candidate.period;
+      values['fct.currency'] = candidate.currency;
+      values['fct.liabilityAccount'] = candidate.liabilityAccount;
+      values['fct.bucket'] = candidate.bucket;
+      values['fct.bucketLabel'] = flowFctUnassessedBucketLabel(candidate.bucket, 'vi');
+      values['fct.unassessedCount'] = candidate.unassessedCount;
+      values['fct.unassessedTotalVnd'] = candidate.unassessedTotalVnd;
+      values['fct.draftCount'] = candidate.draftCount;
+      values['fct.postedCount'] = candidate.postedCount;
+      values['fct.voidedCount'] = candidate.voidedCount;
+      values['fct.assessmentCount'] = candidate.assessmentCount;
+      values['fct.assessedBaseVnd'] = candidate.assessedBaseVnd;
+      values['fct.citAmountVnd'] = candidate.citAmountVnd;
+      values['fct.vatAmountVnd'] = candidate.vatAmountVnd;
+      values['fct.totalTaxVnd'] = candidate.totalTaxVnd;
+      values['fct.filingLifecycle'] = candidate.filingLifecycle;
+      values['fct.hasReceipt'] = candidate.hasReceipt;
+      values['fct.needsReview'] = candidate.needsReview;
+      values['fct.truncated'] = candidate.truncated;
+      values['fct.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -8071,6 +8267,15 @@ export const flowDispatch = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const fctUnassessedCandidate =
+      input.triggerEventType === 'finance.fct.unassessed_due'
+        ? await fetchFctUnassessedCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -8092,6 +8297,7 @@ export const flowDispatch = defineCommand({
         ...(depreciationDueCandidate !== undefined ? { depreciationDueCandidate } : {}),
         ...(recurringSalesDueCandidate !== undefined ? { recurringSalesDueCandidate } : {}),
         ...(stockLotExpiringCandidate !== undefined ? { stockLotExpiringCandidate } : {}),
+        ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -8493,6 +8699,9 @@ export const flowDispatch = defineCommand({
           const isStockLotExpiringReview =
             input.triggerEventType === 'finance.stock_lot.expiring_soon' &&
             step.actionType === 'ai.summarize';
+          const isFctUnassessedReview =
+            input.triggerEventType === 'finance.fct.unassessed_due' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -8541,9 +8750,11 @@ export const flowDispatch = defineCommand({
                                 ? flowRecurringSalesDueFallbackSummary(triggerMap, fallbackLang)
                                 : isStockLotExpiringReview
                                   ? flowStockLotExpiringFallbackSummary(triggerMap, fallbackLang)
-                                  : signStuckFallback
-                                    ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                                    : 'Ludy Flow deterministic fallback';
+                                  : isFctUnassessedReview
+                                    ? flowFctUnassessedFallbackSummary(triggerMap, fallbackLang)
+                                    : signStuckFallback
+                                      ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                                      : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -8562,7 +8773,8 @@ export const flowDispatch = defineCommand({
             isFxRevaluationReview ||
             isDepreciationDueReview ||
             isRecurringSalesDueReview ||
-            isStockLotExpiringReview
+            isStockLotExpiringReview ||
+            isFctUnassessedReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -12381,6 +12593,32 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `FEFO inventory lot expiry review (period=${String(hydratedValues['stockLot.period'] ?? '')}, asOfDate=${String(hydratedValues['stockLot.asOfDate'] ?? '')}, warnDays=${String(hydratedValues['stockLot.warnDays'] ?? 30)}, bucket=${String(hydratedValues['stockLot.bucket'] ?? '')}): expiredCount=${String(hydratedValues['stockLot.expiredCount'] ?? 0)}, expiringCount=${String(hydratedValues['stockLot.expiringCount'] ?? 0)}. Zero supplier names, lot codes, item names, internal UUIDs, or monetary totals provided. Human reviews under FEFO in Ludy Finance; zero auto-writeoff or stock mutations.`;
+  } else if (triggerEvent === 'finance.fct.unassessed_due') {
+    // Strict allowlist: keep only non-PII, non-amount summary metadata (excludes legalEntityId, all monetary totals, and any future fields).
+    const allowedFctKeys = new Set([
+      'fct.asOfDate',
+      'fct.period',
+      'fct.currency',
+      'fct.liabilityAccount',
+      'fct.bucket',
+      'fct.bucketLabel',
+      'fct.unassessedCount',
+      'fct.draftCount',
+      'fct.postedCount',
+      'fct.voidedCount',
+      'fct.assessmentCount',
+      'fct.filingLifecycle',
+      'fct.hasReceipt',
+      'fct.needsReview',
+      'fct.truncated',
+      'fct.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedFctKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `FCT Circular 103/2014 Form 01/NTNN review (period=${String(hydratedValues['fct.period'] ?? '')}, asOfDate=${String(hydratedValues['fct.asOfDate'] ?? '')}, bucket=${String(hydratedValues['fct.bucket'] ?? '')}, liabilityAccount=${String(hydratedValues['fct.liabilityAccount'] ?? '33382')}, filingLifecycle=${String(hydratedValues['fct.filingLifecycle'] ?? 'not_filed')}): unassessedCount=${String(hydratedValues['fct.unassessedCount'] ?? 0)}, draftCount=${String(hydratedValues['fct.draftCount'] ?? 0)}, postedCount=${String(hydratedValues['fct.postedCount'] ?? 0)}, truncated=${String(hydratedValues['fct.truncated'] === true)}. Zero supplier names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and approves R3 posting in Ludy Finance; zero auto-posting or auto-filing.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -12802,6 +13040,15 @@ export const flowAiPreflight = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const fctUnassessedCandidate =
+      triggerEvent === 'finance.fct.unassessed_due'
+        ? await fetchFctUnassessedCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -12823,6 +13070,7 @@ export const flowAiPreflight = defineCommand({
         ...(depreciationDueCandidate !== undefined ? { depreciationDueCandidate } : {}),
         ...(recurringSalesDueCandidate !== undefined ? { recurringSalesDueCandidate } : {}),
         ...(stockLotExpiringCandidate !== undefined ? { stockLotExpiringCandidate } : {}),
+        ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -12881,6 +13129,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.depreciation.due' &&
       triggerEvent !== 'finance.recurring_sales.due' &&
       triggerEvent !== 'finance.stock_lot.expiring_soon' &&
+      triggerEvent !== 'finance.fct.unassessed_due' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
@@ -12954,7 +13203,9 @@ export const flowAiPreflight = defineCommand({
                             ? flowRecurringSalesDueFallbackSummary(snapshot.trigger, language)
                             : triggerEvent === 'finance.stock_lot.expiring_soon'
                               ? flowStockLotExpiringFallbackSummary(snapshot.trigger, language)
-                              : undefined;
+                              : triggerEvent === 'finance.fct.unassessed_due'
+                                ? flowFctUnassessedFallbackSummary(snapshot.trigger, language)
+                                : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
@@ -12964,7 +13215,8 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.fx.revaluation_due' ||
           triggerEvent === 'finance.depreciation.due' ||
           triggerEvent === 'finance.recurring_sales.due' ||
-          triggerEvent === 'finance.stock_lot.expiring_soon'
+          triggerEvent === 'finance.stock_lot.expiring_soon' ||
+          triggerEvent === 'finance.fct.unassessed_due'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -15023,6 +15275,171 @@ async function evaluateFlowScheduleCandidates(
 
           if (lotRows.length < pageSize) break;
           const last: FlowStockLotExpiringCandidateShape = lotRows[lotRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.fct.unassessed_due': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:fct:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowFctUnassessedDueCandidateShape[]> =
+            await ctx.query<FlowFctUnassessedDueCandidateShape[]>(
+              'finance.flow.fct_unassessed_candidates_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const fctRows: FlowFctUnassessedDueCandidateShape[] = lookup.value;
+          if (fctRows.length === 0) break;
+
+          for (const row of fctRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded (period, bucket) entry in priority
+            // order so a rejected higher-priority period/bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14297).
+            const candidateEntries: readonly FlowFctUnassessedDueEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      unassessedCount: row.unassessedCount,
+                      unassessedTotalVnd: row.unassessedTotalVnd,
+                      draftCount: row.draftCount,
+                      postedCount: row.postedCount,
+                      voidedCount: row.voidedCount,
+                      assessmentCount: row.assessmentCount,
+                      assessedBaseVnd: row.assessedBaseVnd,
+                      citAmountVnd: row.citAmountVnd,
+                      vatAmountVnd: row.vatAmountVnd,
+                      totalTaxVnd: row.totalTaxVnd,
+                      filingLifecycle: row.filingLifecycle,
+                      hasReceipt: row.hasReceipt,
+                      truncated: row.truncated,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['fct.legalEntityId', row.legalEntityId],
+                ['fct.asOfDate', row.asOfDate],
+                ['fct.period', entry.period],
+                ['fct.currency', row.currency],
+                ['fct.liabilityAccount', row.liabilityAccount],
+                ['fct.bucket', entry.bucket],
+                ['fct.bucketLabel', flowFctUnassessedBucketLabel(entry.bucket, 'vi')],
+                ['fct.unassessedCount', entry.unassessedCount],
+                ['fct.unassessedTotalVnd', entry.unassessedTotalVnd],
+                ['fct.draftCount', entry.draftCount],
+                ['fct.postedCount', entry.postedCount],
+                ['fct.voidedCount', entry.voidedCount],
+                ['fct.assessmentCount', entry.assessmentCount],
+                ['fct.assessedBaseVnd', entry.assessedBaseVnd],
+                ['fct.citAmountVnd', entry.citAmountVnd],
+                ['fct.vatAmountVnd', entry.vatAmountVnd],
+                ['fct.totalTaxVnd', entry.totalTaxVnd],
+                ['fct.filingLifecycle', entry.filingLifecycle],
+                ['fct.hasReceipt', entry.hasReceipt],
+                ['fct.needsReview', row.needsReview],
+                ['fct.truncated', entry.truncated],
+                ['fct.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.fct.unassessed_due'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.fct.unassessed_due',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (fctRows.length < pageSize) break;
+          const last: FlowFctUnassessedDueCandidateShape = fctRows[fctRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;
