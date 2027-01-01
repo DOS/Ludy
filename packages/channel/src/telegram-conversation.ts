@@ -433,6 +433,7 @@ export class TelegramConversations implements ConversationAdapter {
     const externalIds: string[] = [];
     const sendDeadline = this.now() + 480_000; // Keep total multi-part upload time under the 10-minute stale-send limit.
     const textAsCaption = hasText && input.text.length <= 1024;
+    const isMultiPart = (hasText && !textAsCaption ? 1 : 0) + attachments.length > 1;
     if (hasText && !textAsCaption) {
       await pace();
       try {
@@ -441,7 +442,9 @@ export class TelegramConversations implements ConversationAdapter {
         if (!id) return { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' };
         externalIds.push(messageKey(input.threadId, id));
       } catch (error) {
-        return replyFailure(error);
+        const failure = replyFailure(error);
+        if (failure.kind === 'unknown') return { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' };
+        return failure;
       }
     }
     for (let i = 0; i < attachments.length; i++) {
@@ -467,14 +470,18 @@ export class TelegramConversations implements ConversationAdapter {
       try {
         const sent = await uploadClient.call<{ message_id?: unknown }>(s.botToken, method, args, files);
         const id = idText(sent?.message_id);
-        if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
+        if (!id) {
+          return externalIds.length > 0
+            ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA', externalIds }
+            : { kind: 'unknown', code: isMultiPart ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID' };
+        }
         externalIds.push(messageKey(input.threadId, id));
       } catch (error) {
         if (externalIds.length > 0) {
           return { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA', externalIds };
         }
         const failure = replyFailure(error);
-        if (failure.kind === 'unknown' && attachments.length > 1) {
+        if (failure.kind === 'unknown' && isMultiPart) {
           return { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' };
         }
         return failure;

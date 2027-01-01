@@ -957,13 +957,39 @@ describe('outbound multi-part media replies (#13889)', () => {
       kind: 'unknown',
       code: 'TELEGRAM_PARTIAL_MEDIA',
     });
+
+    // Long text (> 1024 chars) + 1 attachment sends text as a separate sendMessage first.
+    const longText = 'a'.repeat(1025);
+    const longTextTimeout = new TelegramConversations({ fetch: multipartBot([new Error('timeout')]), sleep: async () => undefined });
+    expect(await longTextTimeout.reply(reply({ text: longText, attachments: [photo('1.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'TELEGRAM_PARTIAL_MEDIA',
+    });
+    const longText5xx = new TelegramConversations({ fetch: multipartBot([fail(502, 'Bad Gateway')]), sleep: async () => undefined });
+    expect(await longText5xx.reply(reply({ text: longText, attachments: [photo('1.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'TELEGRAM_PARTIAL_MEDIA',
+    });
+
+    // Missing message_id on part 1 of a multi-part reply is also ambiguous across parts.
+    const noIdMulti = new TelegramConversations({ fetch: multipartBot([ok({})]), sleep: async () => undefined });
+    expect(await noIdMulti.reply(reply({ attachments: [photo('1.png'), photo('2.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'TELEGRAM_PARTIAL_MEDIA',
+    });
   });
 
-  it('preserves NETWORK on single-attachment timeout, definite rejection on part 1, and externalIds on part 2 failure', async () => {
+  it('preserves NETWORK and TELEGRAM_NO_MESSAGE_ID on single-attachment replies, definite rejection on part 1, and externalIds on part 2 failure', async () => {
     const singleAdapter = new TelegramConversations({ fetch: multipartBot([new Error('timeout')]), sleep: async () => undefined });
     expect(await singleAdapter.reply(reply({ attachments: [photo('only.png')] }))).toEqual({
       kind: 'unknown',
       code: 'NETWORK',
+    });
+
+    const singleNoId = new TelegramConversations({ fetch: multipartBot([ok({})]), sleep: async () => undefined });
+    expect(await singleNoId.reply(reply({ attachments: [photo('only.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'TELEGRAM_NO_MESSAGE_ID',
     });
 
     const rejectedAdapter = new TelegramConversations({ fetch: multipartBot([fail(403, 'Forbidden: bot was blocked by the user')]), sleep: async () => undefined });

@@ -673,15 +673,22 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
     expect(appAttRes.rows[0]?.wrong_tok).toBeNull();
 
     // #13889: hidden message, erased identity/party, unentitled runtime, disabled widget, social app off, and platform_removed_at all fail closed.
+    const readAtt = async () =>
+      (
+        await appPool.query<{ row: unknown }>(
+          `SELECT ludy_kernel.web_chat_attachment_get($1, $2, $3::uuid) AS row`,
+          [wA.widgetKey, tokAHash, webChatAttId],
+        )
+      ).rows[0]?.row;
+
     await withAdmin((c) =>
       c.query(`UPDATE ludy_kernel.conversation_message SET hidden_at = now() WHERE org_id = $1 AND id = $2`, [orgA.orgId, webChatOutMsgId]),
     );
-    expect(
-      (await appPool.query<{ row: unknown }>(`SELECT ludy_kernel.web_chat_attachment_get($1, $2, $3::uuid) AS row`, [wA.widgetKey, tokAHash, webChatAttId])).rows[0]?.row,
-    ).toBeNull();
+    expect(await readAtt()).toBeNull();
     await withAdmin((c) =>
       c.query(`UPDATE ludy_kernel.conversation_message SET hidden_at = NULL WHERE org_id = $1 AND id = $2`, [orgA.orgId, webChatOutMsgId]),
     );
+    expect(await readAtt()).toMatchObject({ id: webChatAttId });
 
     await withAdmin(async (c) => {
       const convMeta = await c.query<{ identity_id: string | null }>(
@@ -690,22 +697,16 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       );
       const identityId = convMeta.rows[0]!.identity_id!;
       await c.query(`UPDATE ludy_kernel.conversation_identity SET erased_at = now() WHERE org_id = $1 AND id = $2`, [orgA.orgId, identityId]);
-      const erasedIdRes = await appPool.query<{ row: unknown }>(
-        `SELECT ludy_kernel.web_chat_attachment_get($1, $2, $3::uuid) AS row`,
-        [wA.widgetKey, tokAHash, webChatAttId],
-      );
-      expect(erasedIdRes.rows[0]?.row).toBeNull();
+      expect(await readAtt()).toBeNull();
       await c.query(`UPDATE ludy_kernel.conversation_identity SET erased_at = NULL WHERE org_id = $1 AND id = $2`, [orgA.orgId, identityId]);
+      expect(await readAtt()).toMatchObject({ id: webChatAttId });
 
       await c.query(`UPDATE ludy_kernel.party SET erased_at = now() WHERE org_id = $1 AND id = $2`, [orgA.orgId, partyA.partyId]);
       await c.query(`UPDATE ludy_kernel.conversation_identity SET party_id = $3 WHERE org_id = $1 AND id = $2`, [orgA.orgId, identityId, partyA.partyId]);
-      const erasedPartyRes = await appPool.query<{ row: unknown }>(
-        `SELECT ludy_kernel.web_chat_attachment_get($1, $2, $3::uuid) AS row`,
-        [wA.widgetKey, tokAHash, webChatAttId],
-      );
-      expect(erasedPartyRes.rows[0]?.row).toBeNull();
+      expect(await readAtt()).toBeNull();
       await c.query(`UPDATE ludy_kernel.conversation_identity SET party_id = NULL WHERE org_id = $1 AND id = $2`, [orgA.orgId, identityId]);
       await c.query(`UPDATE ludy_kernel.party SET erased_at = NULL WHERE org_id = $1 AND id = $2`, [orgA.orgId, partyA.partyId]);
+      expect(await readAtt()).toMatchObject({ id: webChatAttId });
     });
 
     const unentitledRt = new Runtime(appDb, {
@@ -726,9 +727,7 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
     ).toBe(404);
 
     await rt.execute('kernel.web_chat.save', { enabled: false }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
-    expect(
-      (await appPool.query<{ row: unknown }>(`SELECT ludy_kernel.web_chat_attachment_get($1, $2, $3::uuid) AS row`, [wA.widgetKey, tokAHash, webChatAttId])).rows[0]?.row,
-    ).toBeNull();
+    expect(await readAtt()).toBeNull();
     expect(
       (
         await app.request(`/api/web-chat/attachments/${webChatAttId}`, {
@@ -739,10 +738,9 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
     ).toBe(404);
 
     await rt.execute('kernel.web_chat.save', { enabled: true }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    expect(await readAtt()).toMatchObject({ id: webChatAttId });
     await rt.execute('kernel.org.set_app', { module: 'social', enabled: false }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
-    expect(
-      (await appPool.query<{ row: unknown }>(`SELECT ludy_kernel.web_chat_attachment_get($1, $2, $3::uuid) AS row`, [wA.widgetKey, tokAHash, webChatAttId])).rows[0]?.row,
-    ).toBeNull();
+    expect(await readAtt()).toBeNull();
     expect(
       (
         await app.request(`/api/web-chat/attachments/${webChatAttId}`, {
@@ -752,14 +750,13 @@ suite('website live chat widget public edge & DB security invariants (#12307)', 
       ).status,
     ).toBe(404);
     await rt.execute('kernel.org.set_app', { module: 'social', enabled: true }, { actor: asUser(orgA.owner), orgId: orgA.orgId });
+    expect(await readAtt()).toMatchObject({ id: webChatAttId });
 
     // platform_removed_at is one-way under conversation_message_update_guard, so check it last before org_purge.
     await withAdmin((c) =>
       c.query(`UPDATE ludy_kernel.conversation_message SET body = '', attachments = '{}'::uuid[], platform_removed_at = now() WHERE org_id = $1 AND id = $2`, [orgA.orgId, webChatOutMsgId]),
     );
-    expect(
-      (await appPool.query<{ row: unknown }>(`SELECT ludy_kernel.web_chat_attachment_get($1, $2, $3::uuid) AS row`, [wA.widgetKey, tokAHash, webChatAttId])).rows[0]?.row,
-    ).toBeNull();
+    expect(await readAtt()).toBeNull();
 
     // Verify org_purge removes Org A's web_chat_widget and web_chat_session while leaving Org B intact.
     await withAdmin(async (c) => {

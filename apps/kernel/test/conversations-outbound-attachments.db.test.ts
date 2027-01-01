@@ -474,6 +474,68 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
       );
       expect(rmAgain).toEqual({ stored: 0, duplicates: 1, ignored: 0 });
     }
+
+    // Early removal tombstone arriving before reply_record saves external_message_ids still scrubs the outbound reply.
+    const earlyThread = await seedOrgAndThread('facebook_page', 'direct');
+    const earlyImg = await stageFile({
+      orgId: earlyThread.orgId,
+      convId: earlyThread.convId,
+      connectionId: earlyThread.connectionId,
+      kind: 'direct',
+      uploadedBy: earlyThread.owner,
+      fileName: 'early-rm.png',
+    });
+    const earlyReply = await rt.execute<{ messageId: string }>(
+      'kernel.conversation.reply',
+      { conversationId: earlyThread.convId, body: 'Early secret', attachmentIds: [earlyImg.id], lastSeenSeq: 1 },
+      { actor: asUser(earlyThread.owner), orgId: earlyThread.orgId },
+    );
+    const earlyBegin = await workerRt.execute<{ action: string; callKey?: string }>(
+      'kernel.conversation.reply_begin',
+      { messageId: earlyReply.messageId },
+      { actor: SYSTEM, orgId: earlyThread.orgId },
+    );
+    expect(earlyBegin.action).toBe('call');
+    await workerRt.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: earlyThread.connectionId,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'early-rm-thread',
+            messageId: 'early.part2',
+            direction: 'out',
+            contact: { id: 'cust-early' },
+            text: '',
+            removed: true,
+            at: new Date().toISOString(),
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: earlyThread.orgId },
+    );
+    await workerRt.execute(
+      'kernel.conversation.reply_record',
+      {
+        messageId: earlyReply.messageId,
+        callKey: earlyBegin.callKey!,
+        result: { kind: 'accepted', externalId: 'early.part1', externalIds: ['early.part1', 'early.part2'] },
+      },
+      { actor: SYSTEM, orgId: earlyThread.orgId },
+    );
+    await admin(async (c) => {
+      const msg = await c.query<{ body: string; attachments: string[]; platform_removed_at: Date | null }>(
+        `SELECT body, attachments, platform_removed_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+        [earlyThread.orgId, earlyReply.messageId],
+      );
+      expect(msg.rows[0]).toMatchObject({ body: '', attachments: [], platform_removed_at: expect.any(Date) });
+      const att = await c.query(
+        `SELECT id FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND message_id = $2`,
+        [earlyThread.orgId, earlyReply.messageId],
+      );
+      expect(att.rows).toEqual([]);
+    });
   });
 
   it('fails closed in reply_begin without external_call when any confirmed attachment is erased, non-stored, or invalid (#13812)', async () => {
