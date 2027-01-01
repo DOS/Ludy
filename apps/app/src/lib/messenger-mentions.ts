@@ -830,7 +830,7 @@ export function coworkerAvatarTone(key: MessengerCoworkerKey): string {
     case 'finance':
       return 'border-proposal/40 bg-proposal/15 text-proposal';
     case 'marketing':
-      return 'border-primary/40 bg-primary/15 text-primary';
+      return 'border-primary/40 bg-primary/15 text-link';
     case 'sales':
       return 'border-success/40 bg-success/15 text-success';
   }
