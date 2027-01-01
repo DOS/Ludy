@@ -689,7 +689,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(ownerDecidedRow!.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
 
     // kernel.task.get redacts linked Vy -> Ly proposal title for non-admins (#14310).
-    const linkedTask = await rt.execute<{ id: string }>(
+    const linkedTask = await rt.execute<{ taskId: string }>(
       'kernel.task.create',
       { title: 'Review draft', assigneePositionId: null, proposalId: ackProposalId },
       { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
@@ -697,7 +697,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     for (const nonAdminId of [memberA, viewerA]) {
       const taskView = await rt.query<{ proposal: { id: string; title: string } | null }>(
         'kernel.task.get',
-        { id: linkedTask.id },
+        { id: linkedTask.taskId },
         { actor: asUser(nonAdminId), orgId: orgA },
       );
       expect(taskView.proposal?.id).toBe(ackProposalId);
@@ -705,7 +705,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     }
     const ownerTaskView = await rt.query<{ proposal: { id: string; title: string } | null }>(
       'kernel.task.get',
-      { id: linkedTask.id },
+      { id: linkedTask.taskId },
       { actor: asUser(ownerA), orgId: orgA },
     );
     expect(ownerTaskView.proposal?.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
