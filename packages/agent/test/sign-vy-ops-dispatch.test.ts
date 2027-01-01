@@ -623,6 +623,56 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
       }).kind,
     ).toBeNull();
     expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra yêu cầu ký các hợp đồng',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tổng hợp yêu cầu ký các hợp đồng sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'renewal_and_expiry_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra yêu cầu ký cả hai bên',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra sức khỏe CA',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'ca_webhooks_and_turnaround_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra CA, webhook và tốc độ ký 30 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'ca_webhooks_and_turnaround_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra CA và cọc VietQR',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
       sanitizeSignVyOpsTaskText('Check webhook_secret and ca_secret for vnpt_smartca'),
     ).not.toContain('webhook_secret');
     expect(

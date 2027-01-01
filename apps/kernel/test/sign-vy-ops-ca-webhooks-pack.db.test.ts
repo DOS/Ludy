@@ -384,7 +384,7 @@ suite('sign.vy_ops.dispatch ca_webhooks_and_turnaround_health_pack DB integratio
       `INSERT INTO ludy_sign.ca_signing_request (
          org_id, envelope_id, ca_connection_id, provider, idempotency_key, digest_sha256, cert_ref, status, error_code, created_at, updated_at, signed_at
        ) VALUES
-         ($1, $2, $3, 'sandbox', $4, $5, 'CERT-REF-SECRET-1', 'pending', NULL, $6, $6, NULL),
+         ($1, $2, $3, 'sandbox', $4, $5, 'CERT-REF-SECRET-1', 'pending', NULL, $6, now(), NULL),
          ($1, $7, $3, 'sandbox', $8, $9, 'CERT-REF-SECRET-1', 'signed', NULL, $10, $10, $10),
          ($1, $2, $11, 'vnpt_smartca', $12, $13, 'CERT-REF-SECRET-2', 'failed', 'RAW-PROVIDER-ERR-TOKEN-999', $14, $14, NULL),
          ($1, $15, $3, 'sandbox', $16, $17, 'CERT-REF-SECRET-1', 'failed', 'HR-RAW-ERR', $14, $14, NULL),
@@ -579,8 +579,9 @@ suite('sign.vy_ops.dispatch ca_webhooks_and_turnaround_health_pack DB integratio
     );
     if (res90.pack.kind === 'ca_webhooks_and_turnaround_health_pack') {
       expect(res90.pack.ca.requests.rejectedCount).toBe(1);
-      expect(res90.pack.webhooks.failedCount).toBe(5);
-      expect(res90.pack.webhooks.httpStatusBuckets.s5xx).toBe(2);
+      // Webhook delivery aggregation is capped at 30 days to match webhook_record retention.
+      expect(res90.pack.webhooks.failedCount).toBe(4);
+      expect(res90.pack.webhooks.httpStatusBuckets.s5xx).toBe(1);
     }
 
     const serialized = JSON.stringify({ res30, res90 });

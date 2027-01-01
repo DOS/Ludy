@@ -2681,6 +2681,8 @@ async function buildCaWebhooksAndTurnaroundHealthPack(
 ): Promise<SignVyOpsCaWebhooksAndTurnaroundHealthPack> {
   const nowMs = now.getTime();
   const windowStart = new Date(nowMs - windowDays * 86_400_000);
+  // webhook_record prunes settled deliveries older than 30 days, so webhook delivery aggregation is capped at 30d.
+  const webhookWindowStart = new Date(nowMs - Math.min(windowDays, 30) * 86_400_000);
   const stuckCutoff = new Date(nowMs - SIGN_STUCK_VIEWED_MS);
   const liveCaEnabled = isSignLiveCaEnabled();
 
@@ -2877,7 +2879,8 @@ async function buildCaWebhooksAndTurnaroundHealthPack(
     if (isConfidentialEnvelopeRow(row)) continue;
     if (row.status === 'pending') {
       caPendingCount += 1;
-      const ageHours = ageHoursSince(row.updated_at ?? row.created_at, nowMs);
+      // Measure stall age from created_at because lost_answer polling updates updated_at on every retry.
+      const ageHours = ageHoursSince(row.created_at, nowMs);
       if (caMaxPendingHours === null || ageHours > caMaxPendingHours) {
         caMaxPendingHours = ageHours;
       }
@@ -2913,7 +2916,14 @@ async function buildCaWebhooksAndTurnaroundHealthPack(
     }
   }
 
-  const deliveriesTruncated = webhookDeliveryRowsResult.rows.length >= WEBHOOK_DELIVERY_SCAN_LIMIT;
+  const oldestDeliveryMs = webhookDeliveryRowsResult.rows.reduce<number | null>((min, row) => {
+    const ms = row.created_at ? new Date(row.created_at).getTime() : Number.NaN;
+    if (!Number.isFinite(ms)) return min;
+    return min === null || ms < min ? ms : min;
+  }, null);
+  const deliveriesTruncated =
+    webhookDeliveryRowsResult.rows.length >= WEBHOOK_DELIVERY_SCAN_LIMIT &&
+    (oldestDeliveryMs === null || oldestDeliveryMs >= webhookWindowStart.getTime());
   let queuedCount = 0;
   let sentCount = 0;
   let failedCount = 0;
@@ -2931,7 +2941,7 @@ async function buildCaWebhooksAndTurnaroundHealthPack(
       continue;
     }
     const createdMs = row.created_at ? new Date(row.created_at).getTime() : Number.NaN;
-    if (!Number.isFinite(createdMs) || createdMs < windowStart.getTime()) continue;
+    if (!Number.isFinite(createdMs) || createdMs < webhookWindowStart.getTime()) continue;
     if (row.status === 'sent') {
       sentCount += 1;
     } else if (row.status === 'dropped') {
@@ -3265,10 +3275,16 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
           ? pack.webhooks.endpointsWithFailuresCount
           : 0);
       if (whIssueCount > 0) {
+        const onlyConsecutiveFailures =
+          pack.webhooks.pausedFailingEndpointsCount === 0 && pack.webhooks.failedCount === 0;
         tasks.push({
           key: 'sign.webhook_failures_review',
-          titleVi: `Rà soát lỗi webhook (${pack.webhooks.pausedFailingEndpointsCount} endpoint tạm dừng, ${pack.webhooks.failedCount} lượt giao lỗi trong ${pack.windowDays} ngày)`,
-          titleEn: `Review webhook failures (${pack.webhooks.pausedFailingEndpointsCount} paused endpoint(s), ${pack.webhooks.failedCount} failed deliveries in ${pack.windowDays}d)`,
+          titleVi: onlyConsecutiveFailures
+            ? `Rà soát lỗi webhook (${pack.webhooks.endpointsWithFailuresCount} endpoint có lỗi liên tiếp)`
+            : `Rà soát lỗi webhook (${pack.webhooks.pausedFailingEndpointsCount} endpoint tạm dừng, ${pack.webhooks.failedCount} lượt giao lỗi trong 30 ngày)`,
+          titleEn: onlyConsecutiveFailures
+            ? `Review webhook failures (${pack.webhooks.endpointsWithFailuresCount} endpoint(s) with consecutive failures)`
+            : `Review webhook failures (${pack.webhooks.pausedFailingEndpointsCount} paused endpoint(s), ${pack.webhooks.failedCount} failed deliveries in 30d)`,
           priority:
             pack.webhooks.pausedFailingEndpointsCount > 0 || pack.webhooks.httpStatusBuckets.s5xx > 0
               ? 'high'
@@ -3368,8 +3384,8 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       const gateVi = ca.liveCaEnabled ? 'CA công khai mở' : 'CA công khai chờ #62';
       const gateEn = ca.liveCaEnabled ? 'live CA open' : 'live CA gated #62';
       return {
-        summaryVi: `CA, webhook & tốc độ ký (${pack.windowDays} ngày): CA ${ca.connections.activeCount}/${ca.connections.totalCount} hoạt động (${ca.connections.failingTestCount} lỗi test, ${ca.requests.pendingCount} chờ/${ca.requests.stalledOver48hCount} >48h, ${gateVi}); Webhook ${wh.failedCount} lỗi (4xx:${b.s4xx}, 429:${b.s429}, 5xx:${b.s5xx}, mạng:${b.otherOrNetwork}; ${wh.pausedFailingEndpointsCount} tạm dừng); Hoàn tất 30n ${r30Vi} (${m30Vi}), 90n ${r90Vi} (${m90Vi}).`,
-        summaryEn: `CA, webhooks & turnaround (${pack.windowDays}d): CA ${ca.connections.activeCount}/${ca.connections.totalCount} active (${ca.connections.failingTestCount} failing test, ${ca.requests.pendingCount} pending/${ca.requests.stalledOver48hCount} >48h, ${gateEn}); Webhooks ${wh.failedCount} failed (4xx:${b.s4xx}, 429:${b.s429}, 5xx:${b.s5xx}, net:${b.otherOrNetwork}; ${wh.pausedFailingEndpointsCount} paused); Completion 30d ${r30En} (${m30En}), 90d ${r90En} (${m90En}).`,
+        summaryVi: `CA, webhook & tốc độ ký (CA ${pack.windowDays}n, WH 30n): CA ${ca.connections.activeCount}/${ca.connections.totalCount} hoạt động (${ca.connections.failingTestCount} lỗi test, ${ca.requests.pendingCount} chờ/${ca.requests.stalledOver48hCount} >48h, ${gateVi}); Webhook 30n ${wh.failedCount} lỗi (4xx:${b.s4xx}, 429:${b.s429}, 5xx:${b.s5xx}, mạng:${b.otherOrNetwork}; ${wh.pausedFailingEndpointsCount} tạm dừng); Hoàn tất 30n ${r30Vi} (${m30Vi}), 90n ${r90Vi} (${m90Vi}).`,
+        summaryEn: `CA, webhooks & turnaround (CA ${pack.windowDays}d, WH 30d): CA ${ca.connections.activeCount}/${ca.connections.totalCount} active (${ca.connections.failingTestCount} failing test, ${ca.requests.pendingCount} pending/${ca.requests.stalledOver48hCount} >48h, ${gateEn}); Webhooks 30d ${wh.failedCount} failed (4xx:${b.s4xx}, 429:${b.s429}, 5xx:${b.s5xx}, net:${b.otherOrNetwork}; ${wh.pausedFailingEndpointsCount} paused); Completion 30d ${r30En} (${m30En}), 90d ${r90En} (${m90En}).`,
       };
     }
   }
