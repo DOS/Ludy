@@ -1244,7 +1244,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterMultiFlush.rows[0]!.provider_uid).toBe('8');
     expect(afterMultiFlush.rows[0]!.pii_erased_at).not.toBeNull();
 
-    // Flag update targeting a duplicate UID (Sent Items UID 7) propagates to the kept message row (Sent UID 8).
+    // Flag update targeting a duplicate UID (Sent Items UID 7) propagates true values to the kept message row
+    // (Sent UID 8), while false values from a duplicate copy never clear flags set on the kept copy.
     await withAdmin((c) =>
       c.query('UPDATE ludy_mail.message SET is_read = false WHERE org_id = $1 AND id = $2', [orgId, draft.message.id]),
     );
@@ -1254,17 +1255,23 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         mailboxId: box.id,
         folders: [],
         messages: [],
-        flagUpdates: [{ providerFolderId: 'Sent Items', providerUid: 7, isRead: true }],
+        flagUpdates: [
+          { providerFolderId: 'Sent', providerUid: 8, isRead: true, isFlagged: true },
+          { providerFolderId: 'Sent Items', providerUid: 7, isRead: false, isFlagged: false },
+        ],
       },
       syncSys,
     );
     const afterFlag = await withAdmin((c) =>
-      c.query<{ is_read: boolean }>('SELECT is_read FROM ludy_mail.message WHERE org_id = $1 AND id = $2', [
-        orgId,
-        draft.message.id,
-      ]),
+      c.query<{ is_read: boolean; is_flagged: boolean }>(
+        `SELECT m.is_read, t.is_flagged
+           FROM ludy_mail.message m
+           JOIN ludy_mail.thread t ON t.org_id = m.org_id AND t.id = m.thread_id
+          WHERE m.org_id = $1 AND m.id = $2`,
+        [orgId, draft.message.id],
+      ),
     );
-    expect(afterFlag.rows[0]!.is_read).toBe(true);
+    expect(afterFlag.rows[0]).toEqual({ is_read: true, is_flagged: true });
 
     // UIDVALIDITY reset on Sent promotes the PDPL-erased row onto the surviving cross-folder alias
     // (Sent Items UID 7) before dropping old-epoch Sent UIDs, so erased data cannot resurrect.

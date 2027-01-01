@@ -1014,6 +1014,7 @@ export const mailSyncApply = defineCommand({
     let flagUpdated = 0;
     for (const upd of input.flagUpdates) {
       let target: { id: string; thread_id: string } | undefined;
+      let resolvedViaDuplicateAlias = false;
       if (upd.providerMessageId) {
         target = await ctx.trx
           .selectFrom('ludy_mail.message')
@@ -1051,25 +1052,33 @@ export const mailSyncApply = defineCommand({
                 .where('folder_id', '=', alias.kept_folder_id)
                 .where('provider_uid', '=', alias.kept_uid)
                 .executeTakeFirst();
+              if (target) resolvedViaDuplicateAlias = true;
             }
           }
         }
       }
       if (!target) continue;
 
-      if (upd.isRead !== undefined) {
+      // On non-CONDSTORE servers, sweeps send absolute false values for untouched duplicate copies;
+      // let only the kept UID clear is_read or is_flagged while allowing duplicates to set true (#13943).
+      const nextIsRead =
+        upd.isRead !== undefined && (!resolvedViaDuplicateAlias || upd.isRead) ? upd.isRead : undefined;
+      const nextIsFlagged =
+        upd.isFlagged !== undefined && (!resolvedViaDuplicateAlias || upd.isFlagged) ? upd.isFlagged : undefined;
+
+      if (nextIsRead !== undefined) {
         await ctx.trx
           .updateTable('ludy_mail.message')
-          .set({ is_read: upd.isRead, updated_at: ctx.now })
+          .set({ is_read: nextIsRead, updated_at: ctx.now })
           .where('org_id', '=', ctx.orgId)
           .where('id', '=', target.id)
           .execute();
       }
-      if (upd.isFlagged !== undefined || upd.labels !== undefined) {
+      if (nextIsFlagged !== undefined || upd.labels !== undefined) {
         await ctx.trx
           .updateTable('ludy_mail.thread')
           .set({
-            ...(upd.isFlagged !== undefined ? { is_flagged: upd.isFlagged } : {}),
+            ...(nextIsFlagged !== undefined ? { is_flagged: nextIsFlagged } : {}),
             ...(upd.labels !== undefined ? { labels: upd.labels.slice(0, 50) } : {}),
             updated_at: ctx.now,
           })
