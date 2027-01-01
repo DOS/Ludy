@@ -34,6 +34,15 @@ export function defaultSalesOrderGetInput(orderId: string): { orderId: string } 
 
 export interface SalesOrderWarmCandidate {
   readonly id: string;
+  readonly dealId?: string | null | undefined;
+  readonly conversationId?: string | null | undefined;
+}
+
+/** True only when clicking the sales order row opens the inline detail dialog on SalesOrdersPage. */
+export function opensOrderDetailDialog(
+  order: Pick<SalesOrderWarmCandidate, 'dealId' | 'conversationId'>,
+): boolean {
+  return !order.dealId && !order.conversationId;
 }
 
 export function selectIdleWarmSalesOrderIds(
@@ -45,7 +54,7 @@ export function selectIdleWarmSalesOrderIds(
   const seen = new Set<string>();
 
   for (const item of items) {
-    if (!item) continue;
+    if (!item || !opensOrderDetailDialog(item)) continue;
     const id = normalizeSalesOrderId(item.id);
     if (!id || seen.has(id)) continue;
     seen.add(id);
@@ -74,6 +83,7 @@ export interface PrefetchSalesOrderDeps<
   staleTime?: number | undefined;
   now?: (() => number) | undefined;
   getEpoch?: (() => number) | undefined;
+  expectedVersion?: number | undefined;
   ignoreInvalidatedWithinStaleTime?: boolean | undefined;
 }
 
@@ -124,9 +134,20 @@ export async function prefetchSalesOrder<
     typeof deps.queryClient.getQueryState === 'function'
       ? deps.queryClient.getQueryState<TQueryFnData, TError>(queryKey)
       : undefined;
+  const cachedVersion =
+    state?.data && typeof state.data === 'object'
+      ? (state.data as { version?: unknown }).version
+      : undefined;
+  const versionMismatch =
+    state?.status === 'success' &&
+    state.data !== undefined &&
+    deps.expectedVersion !== undefined &&
+    typeof cachedVersion === 'number' &&
+    cachedVersion !== deps.expectedVersion;
   if (state?.fetchStatus === 'fetching') return;
   if (
     state?.status === 'success' &&
+    !versionMismatch &&
     (!state.isInvalidated || deps.ignoreInvalidatedWithinStaleTime === true) &&
     state.data !== undefined &&
     nowMs - state.dataUpdatedAt < staleTime
@@ -141,6 +162,15 @@ export async function prefetchSalesOrder<
     nowMs - state.errorUpdatedAt < staleTime
   ) {
     return;
+  }
+
+  if (versionMismatch) {
+    try {
+      // Mark the outdated cached version invalidated so prefetchOrgQuery refetches even within staleTime.
+      await deps.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+    } catch {
+      // Opportunistic prefetch must never break navigation or surface unhandled rejections.
+    }
   }
 
   const targetHash = hashKey(queryKey);

@@ -11,6 +11,7 @@ import {
   createHoverPrefetchScheduler,
   defaultSalesOrderGetInput,
   normalizeSalesOrderId,
+  opensOrderDetailDialog,
   prefetchSalesOrder,
   scheduleIdleSalesOrderWarm,
   selectIdleWarmSalesOrderIds,
@@ -77,8 +78,15 @@ describe('normalizeSalesOrderId and selectIdleWarmSalesOrderIds (#14186)', () =>
     expect(normalizeSalesOrderId(null)).toBeNull();
   });
 
-  it('caps idle warming at top 2 unique valid orders in visible order', () => {
+  it('caps idle warming at top 2 unique valid direct orders, skipping deal-linked and chat-linked rows', () => {
+    expect(opensOrderDetailDialog({})).toBe(true);
+    expect(opensOrderDetailDialog({ dealId: null, conversationId: null })).toBe(true);
+    expect(opensOrderDetailDialog({ dealId: ORDER_A, conversationId: null })).toBe(false);
+    expect(opensOrderDetailDialog({ dealId: null, conversationId: ORDER_B })).toBe(false);
+
     const items = [
+      { id: ORDER_A, dealId: 'deal-1' },
+      { id: ORDER_B, conversationId: 'conv-1' },
       { id: 'not-a-uuid' },
       { id: ORDER_A.toUpperCase() },
       { id: ORDER_A },
@@ -456,6 +464,61 @@ describe('prefetchSalesOrder (#14186)', () => {
     resolveOther({ id: ORDER_B });
     await otherPending;
     expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it('refetches within staleTime when expectedVersion differs from cached detail version', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient();
+    let version = 1;
+    const queryFn = vi.fn(async () => ({ id: ORDER_A, version }));
+    let nowMs = 3_000_000;
+
+    await prefetchSalesOrder(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        expectedVersion: 1,
+        now: () => nowMs,
+        getQueryOptions: (id) => ({ queryKey: salesOrderQueryKey(id), queryFn }),
+      },
+      ORDER_A,
+    );
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    const state = qc.getQueryState(salesOrderQueryKey(ORDER_A));
+    nowMs = (state?.dataUpdatedAt ?? 0) + 1_000;
+
+    // Matching version still skips within staleTime.
+    await prefetchSalesOrder(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        expectedVersion: 1,
+        now: () => nowMs,
+        getQueryOptions: (id) => ({ queryKey: salesOrderQueryKey(id), queryFn }),
+      },
+      ORDER_A,
+    );
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    // Newer row version bypasses staleTime (even with ignoreInvalidatedWithinStaleTime) and updates cache.
+    version = 2;
+    await prefetchSalesOrder(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        expectedVersion: 2,
+        ignoreInvalidatedWithinStaleTime: true,
+        now: () => nowMs,
+        getQueryOptions: (id) => ({ queryKey: salesOrderQueryKey(id), queryFn }),
+      },
+      ORDER_A,
+    );
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryData(salesOrderQueryKey(ORDER_A))).toEqual({ id: ORDER_A, version: 2 });
   });
 
   it('swallows synchronous throws from option builders', async () => {
