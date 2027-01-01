@@ -3052,9 +3052,9 @@ export const emailGuardResume = defineCommand({
       .executeTakeFirstOrThrow()) as MarketingSettingRow;
 
     // Bounded recovery for any legacy or rolling-deploy guard-paused sequence enrollments
-    // (last 14 days, no active or newer enrollment, active approved sequence with remaining
-    // steps, contact still non-erased and subscribed). Spread over 1..60 min so dispatch
-    // re-runs full live consent, suppression, reply, and cap checks (#13305).
+    // (last 14 days, active tenant with email app enabled, no active or newer enrollment,
+    // active approved sequence with remaining steps, contact still non-erased and subscribed).
+    // Spread over 1..60 min so dispatch re-runs full live consent, suppression, reply, and cap checks (#13305, #13350).
     const { rows: recoveredRows } = await sql<{ id: string }>`
       WITH candidates AS (
         SELECT DISTINCT ON (e.sequence_id, e.contact_point_id)
@@ -3063,6 +3063,9 @@ export const emailGuardResume = defineCommand({
         JOIN ludy_email.sequence s
           ON s.org_id = e.org_id
          AND s.id = e.sequence_id
+        JOIN ludy_kernel.tenant t
+          ON t.org_id = e.org_id
+         AND t.status = 'active'
         JOIN ludy_kernel.contact_point cp
           ON cp.org_id = e.org_id
          AND cp.id = e.contact_point_id
@@ -3077,6 +3080,7 @@ export const emailGuardResume = defineCommand({
           AND COALESCE(e.stopped_at, e.updated_at) >= ${ctx.now}::timestamptz - interval '14 days'
           AND s.status = 'active'
           AND s.approved_content_hash IS NOT NULL
+          AND ludy_kernel.org_app_on(e.org_id, 'email')
           AND EXISTS (
             SELECT 1
               FROM ludy_email.sequence_step st
@@ -3113,6 +3117,7 @@ export const emailGuardResume = defineCommand({
         FROM candidates c
        WHERE e.org_id = ${ctx.orgId}::uuid
          AND e.id = c.id
+         AND e.status = 'paused'
       RETURNING e.id`.execute(ctx.trx);
 
     const setting = settingView(updated);
