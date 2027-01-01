@@ -760,6 +760,8 @@ export const zMailSyncImapStateView = z.strictObject({
       folderId: zId,
       providerFolderId: z.string(),
       kind: zMailFolderKind,
+      name: z.string().optional(),
+      sortOrder: z.number().int().optional(),
       imapUidvalidity: z.number().int().nullable(),
       imapUidnext: z.number().int().nullable(),
       imapHighestmodseq: z.string().nullable(),

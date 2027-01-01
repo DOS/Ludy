@@ -115,7 +115,7 @@ export const mailSyncImapState = defineQuery({
 
     const folders = await ctx.trx
       .selectFrom('ludy_mail.folder')
-      .select(['id', 'provider_folder_id', 'kind', 'imap_uidvalidity', 'imap_uidnext', 'imap_highestmodseq'])
+      .select(['id', 'provider_folder_id', 'kind', 'name', 'sort_order', 'imap_uidvalidity', 'imap_uidnext', 'imap_highestmodseq'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .orderBy('sort_order', 'asc')
@@ -165,6 +165,8 @@ export const mailSyncImapState = defineQuery({
         folderId: f.id,
         providerFolderId: f.provider_folder_id,
         kind: f.kind,
+        name: f.name,
+        sortOrder: f.sort_order,
         imapUidvalidity: f.imap_uidvalidity != null ? Number(f.imap_uidvalidity) : null,
         imapUidnext: f.imap_uidnext != null ? Number(f.imap_uidnext) : null,
         imapHighestmodseq: f.imap_highestmodseq != null ? String(f.imap_highestmodseq) : null,
@@ -264,16 +266,29 @@ export const mailSyncApply = defineCommand({
     const folderUidvalidityById = new Map<string, string | null>();
     const existingFolders = await ctx.trx
       .selectFrom('ludy_mail.folder')
-      .select(['id', 'provider_folder_id', 'kind', 'imap_uidvalidity'])
+      .select([
+        'id',
+        'provider_folder_id',
+        'kind',
+        'name',
+        'sort_order',
+        'imap_uidvalidity',
+        'imap_uidnext',
+        'imap_highestmodseq',
+        'delta_link',
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailbox.id)
       .execute();
+    const existingFolderByProvider = new Map<string, (typeof existingFolders)[number]>();
     for (const f of existingFolders) {
       folderIdByProvider.set(f.provider_folder_id, f.id);
       folderProviderById.set(f.id, f.provider_folder_id);
       folderKindById.set(f.id, f.kind);
       folderUidvalidityById.set(f.id, f.imap_uidvalidity != null ? String(f.imap_uidvalidity) : null);
+      existingFolderByProvider.set(f.provider_folder_id, f);
     }
+    let folderStructureChanged = false;
 
     const affectedThreads = new Set<string>();
     const newlySyncedInboundThreads = new Set<string>();
@@ -588,18 +603,60 @@ export const mailSyncApply = defineCommand({
     };
 
     for (const folder of input.folders) {
+      const normalizedProviderId = folder.providerFolderId.slice(0, 256);
+      const normalizedName = folder.name.slice(0, 200);
+      const nextUidvalidity =
+        folder.imapUidvalidity !== undefined
+          ? folder.imapUidvalidity != null
+            ? String(folder.imapUidvalidity)
+            : null
+          : undefined;
+      const nextUidnext =
+        folder.imapUidnext !== undefined
+          ? folder.imapUidnext != null
+            ? String(folder.imapUidnext)
+            : null
+          : undefined;
+      const nextHighestmodseq = folder.imapHighestmodseq;
+      const nextDeltaLink = folder.deltaLink;
+      const existing = existingFolderByProvider.get(normalizedProviderId);
+      const existingUidvalidity =
+        existing?.imap_uidvalidity != null ? String(existing.imap_uidvalidity) : null;
+      const existingUidnext =
+        existing?.imap_uidnext != null ? String(existing.imap_uidnext) : null;
+      const metadataChanged =
+        !existing ||
+        existing.kind !== folder.kind ||
+        existing.name !== normalizedName ||
+        existing.sort_order !== folder.sortOrder ||
+        folder.uidvalidityReset === true;
+      const watermarkChanged =
+        !existing ||
+        (nextUidvalidity !== undefined && existingUidvalidity !== nextUidvalidity) ||
+        (nextUidnext !== undefined && existingUidnext !== nextUidnext) ||
+        (nextHighestmodseq !== undefined && existing.imap_highestmodseq !== nextHighestmodseq) ||
+        (nextDeltaLink !== undefined && existing.delta_link !== nextDeltaLink);
+
+      if (metadataChanged) {
+        folderStructureChanged = true;
+      }
+      if (existing && !metadataChanged && !watermarkChanged) {
+        folderIdByProvider.set(folder.providerFolderId, existing.id);
+        continue;
+      }
+
       const upsertedFolder = await ctx.trx
         .insertInto('ludy_mail.folder')
         .values({
           org_id: ctx.orgId,
           mailbox_id: mailbox.id,
           kind: folder.kind,
-          name: folder.name.slice(0, 200),
-          provider_folder_id: folder.providerFolderId.slice(0, 256),
-          imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null,
-          imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null,
-          imap_highestmodseq: folder.imapHighestmodseq ?? null,
-          delta_link: folder.deltaLink ?? null,
+          name: normalizedName,
+          provider_folder_id: normalizedProviderId,
+          imap_uidvalidity: nextUidvalidity ?? null,
+          imap_uidnext: nextUidnext ?? null,
+          imap_highestmodseq: nextHighestmodseq ?? null,
+          delta_link: nextDeltaLink ?? null,
           sort_order: folder.sortOrder,
           created_at: ctx.now,
           updated_at: ctx.now,
@@ -607,16 +664,12 @@ export const mailSyncApply = defineCommand({
         .onConflict((oc) =>
           oc.columns(['org_id', 'mailbox_id', 'provider_folder_id']).doUpdateSet({
             kind: folder.kind,
-            name: folder.name.slice(0, 200),
+            name: normalizedName,
             sort_order: folder.sortOrder,
-            ...(folder.imapUidvalidity !== undefined
-              ? { imap_uidvalidity: folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null }
-              : {}),
-            ...(folder.imapUidnext !== undefined
-              ? { imap_uidnext: folder.imapUidnext != null ? String(folder.imapUidnext) : null }
-              : {}),
-            ...(folder.imapHighestmodseq !== undefined ? { imap_highestmodseq: folder.imapHighestmodseq } : {}),
-            ...(folder.deltaLink !== undefined ? { delta_link: folder.deltaLink } : {}),
+            ...(nextUidvalidity !== undefined ? { imap_uidvalidity: nextUidvalidity } : {}),
+            ...(nextUidnext !== undefined ? { imap_uidnext: nextUidnext } : {}),
+            ...(nextHighestmodseq !== undefined ? { imap_highestmodseq: nextHighestmodseq } : {}),
+            ...(nextDeltaLink !== undefined ? { delta_link: nextDeltaLink } : {}),
             updated_at: ctx.now,
           }),
         )
@@ -626,9 +679,20 @@ export const mailSyncApply = defineCommand({
       folderIdByProvider.set(folder.providerFolderId, upsertedFolder.id);
       folderProviderById.set(upsertedFolder.id, folder.providerFolderId);
       folderKindById.set(upsertedFolder.id, folder.kind);
-      if (folder.imapUidvalidity !== undefined) {
-        folderUidvalidityById.set(upsertedFolder.id, folder.imapUidvalidity != null ? String(folder.imapUidvalidity) : null);
+      if (nextUidvalidity !== undefined) {
+        folderUidvalidityById.set(upsertedFolder.id, nextUidvalidity);
       }
+      existingFolderByProvider.set(normalizedProviderId, {
+        id: upsertedFolder.id,
+        provider_folder_id: normalizedProviderId,
+        kind: folder.kind,
+        name: normalizedName,
+        sort_order: folder.sortOrder,
+        imap_uidvalidity: nextUidvalidity !== undefined ? nextUidvalidity : (existing?.imap_uidvalidity ?? null),
+        imap_uidnext: nextUidnext !== undefined ? nextUidnext : (existing?.imap_uidnext ?? null),
+        imap_highestmodseq: nextHighestmodseq !== undefined ? nextHighestmodseq : (existing?.imap_highestmodseq ?? null),
+        delta_link: nextDeltaLink !== undefined ? nextDeltaLink : (existing?.delta_link ?? null),
+      });
 
       // On IMAP UIDVALIDITY reset, first promote kept messages that still have a surviving alias in another
       // folder so PDPL erasure flags, stored HTML, and links survive; then drop remaining old-epoch aliases and UIDs.
@@ -2208,7 +2272,7 @@ export const mailSyncApply = defineCommand({
     for (const threadId of affectedThreads) {
       await recomputeThreadMetadata(ctx, mailbox.id, threadId);
     }
-    if (affectedThreads.size > 0 || input.folders.length > 0 || prunedFolderCount > 0) {
+    if (affectedThreads.size > 0 || folderStructureChanged || prunedFolderCount > 0) {
       await refreshFolderUnreadCounts(ctx, mailbox.id);
     }
 
