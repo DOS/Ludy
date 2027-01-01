@@ -2999,7 +2999,19 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     });
 
     const createBudgetCaseOrg = async (name: string) => {
-      const { orgId } = await createOrg(rt, asUser(owner), name);
+      const caseOwner = await upsertIdentity(db, {
+        issuer: 'hr-vy-14246',
+        subject: `case-owner-${randomUUID()}`,
+        email: `case-owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+        name: null,
+      });
+      const { orgId } = await createOrg(rt, asUser(caseOwner), name);
+      await adminPool.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')
+         ON CONFLICT DO NOTHING`,
+        [orgId, owner],
+      );
       const entityId = (
         await adminPool.query<{ id: string }>(
           `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
