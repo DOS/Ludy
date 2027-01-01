@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { createLudyClient } from '@ludy/client';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bumpCacheEpoch, getCacheEpoch } from '../src/lib/cache-epoch.ts';
 import {
@@ -190,6 +190,7 @@ describe('UUID normalization, scope keys, connection checks, and idle target sel
 
 describe('prefetchMailThread (#14292)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     invalidateAllMailPrefetch();
     vi.unstubAllGlobals();
   });
@@ -699,6 +700,150 @@ describe('prefetchMailThread (#14292)', () => {
   it('keeps constants bounded and sensible', () => {
     expect(MAIL_PREFETCH_MAX_ENTRIES).toBeGreaterThan(0);
     expect(MAIL_PREFETCH_TTL_MS).toBeGreaterThanOrEqual(30_000);
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      const targetA = makeTarget({ threadId: T_1 });
+      const key = mailThreadQueryKey(T_1);
+      qc.setQueryData(key, {
+        thread: {
+          id: T_1,
+          mailboxId: MB_A,
+          unreadCount: 1,
+          isFlagged: false,
+          isImportant: false,
+          messageCount: 2,
+          lastMessageAt: '2026-12-20T10:00:00.000Z',
+          updatedAt: '2026-12-20T10:00:00.000Z',
+        },
+        messages: [],
+      });
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchMailThread(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          userId: 'u1',
+          mailboxId: MB_A,
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => getCacheEpoch(qc),
+          getQueryOptions: (threadId: string) => ({
+            queryKey: mailThreadQueryKey(threadId),
+            queryFn: async () => {
+              fetchCalls += 1;
+              return { thread: { id: T_1, mailboxId: MB_A }, messages: [] };
+            },
+          }),
+        },
+        targetA,
+      );
+
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      const targetB = makeTarget({ threadId: T_2 });
+      const keyCancel = mailThreadQueryKey(T_2);
+      qc.setQueryData(keyCancel, {
+        thread: {
+          id: T_2,
+          mailboxId: MB_A,
+          unreadCount: 1,
+          isFlagged: false,
+          isImportant: false,
+          messageCount: 2,
+          lastMessageAt: '2026-12-20T10:00:00.000Z',
+          updatedAt: '2026-12-20T10:00:00.000Z',
+        },
+        messages: [],
+      });
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchMailThread(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          userId: 'u1',
+          mailboxId: MB_A,
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => getCacheEpoch(qc),
+          getQueryOptions: (threadId: string) => ({
+            queryKey: mailThreadQueryKey(threadId),
+            queryFn: async () => ({ thread: { id: T_2, mailboxId: MB_A }, messages: [] }),
+          }),
+        },
+        targetB,
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+
+      // Directly exercise the dataUpdateCount > dataUpdateCountBefore guard and restore branch
+      // when prefetchQuery settles with status 'success', isInvalidated false, and unchanged dataUpdateCount.
+      onlineManager.setOnline(true);
+      const targetC = makeTarget({ threadId: T_3 });
+      const keyNoOp = mailThreadQueryKey(T_3);
+      qc.setQueryData(keyNoOp, {
+        thread: {
+          id: T_3,
+          mailboxId: MB_A,
+          unreadCount: 1,
+          isFlagged: false,
+          isImportant: false,
+          messageCount: 2,
+          lastMessageAt: '2026-12-20T10:00:00.000Z',
+          updatedAt: '2026-12-20T10:00:00.000Z',
+        },
+        messages: [],
+      });
+      await qc.invalidateQueries({ queryKey: keyNoOp, exact: true });
+      const dataUpdateCountBefore = qc.getQueryState(keyNoOp)?.dataUpdateCount ?? 0;
+      const prefetchSpy = vi.spyOn(qc, 'prefetchQuery').mockImplementationOnce(async () => {
+        qc.getQueryCache().find({ queryKey: keyNoOp, exact: true })?.setState({ isInvalidated: false });
+      });
+      try {
+        await prefetchMailThread(
+          {
+            queryClient: qc,
+            orgSlug: 'acme',
+            userId: 'u1',
+            mailboxId: MB_A,
+            getCurrentOrg: () => 'acme',
+            getEpoch: () => getCacheEpoch(qc),
+            getQueryOptions: (threadId: string) => ({
+              queryKey: mailThreadQueryKey(threadId),
+              queryFn: async () => ({ thread: { id: T_3, mailboxId: MB_A }, messages: [] }),
+            }),
+          },
+          targetC,
+        );
+      } finally {
+        prefetchSpy.mockRestore();
+      }
+      expect(qc.getQueryState(keyNoOp)?.status).toBe('success');
+      expect(qc.getQueryState(keyNoOp)?.dataUpdateCount).toBe(dataUpdateCountBefore);
+      expect(qc.getQueryState(keyNoOp)?.isInvalidated).toBe(true);
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
   });
 });
 
