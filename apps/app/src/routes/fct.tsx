@@ -157,17 +157,22 @@ export function FctPage() {
   const [month, setMonth] = useState<number>(effectiveInitial.month);
   const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(effectiveInitial.quarter);
   const [activeTab, setActiveTab] = useUrlTab(FCT_TABS, 'assessments');
+  const [seenSearchTab, setSeenSearchTab] = useState<FctTab | undefined>(search.tab);
+  const [localTabOverride, setLocalTabOverride] = useState<FctTab | null>(null);
+  if (seenSearchTab !== search.tab) {
+    setSeenSearchTab(search.tab);
+    setLocalTabOverride(null);
+  }
 
-  // Sync period state synchronously when ?period= changes across SPA navigations (#14316).
+  // Sync period state synchronously when ?period= changes (including clearing to default on Back/sidebar nav) (#14316).
   const [seenSearchPeriod, setSeenSearchPeriod] = useState<string | undefined>(search.period);
   if (seenSearchPeriod !== search.period) {
     setSeenSearchPeriod(search.period);
-    if (urlPeriod) {
-      setPeriodKind(urlPeriod.kind);
-      setYear(urlPeriod.year);
-      setMonth(urlPeriod.month);
-      setQuarter(urlPeriod.quarter);
-    }
+    const next = urlPeriod ?? initial;
+    setPeriodKind(next.kind);
+    setYear(next.year);
+    setMonth(next.month);
+    setQuarter(next.quarter);
   }
 
   const period = useMemo(
@@ -175,7 +180,17 @@ export function FctPage() {
     [periodKind, year, month, quarter],
   );
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
-  const preservedTab: FctTab = activeTab !== 'assessments' ? activeTab : (search.tab ?? 'assessments');
+  const preservedTab: FctTab = localTabOverride ?? (activeTab !== 'assessments' ? activeTab : (search.tab ?? 'assessments'));
+  const handleTabChange = (next: FctTab) => {
+    setLocalTabOverride(next);
+    setActiveTab(next);
+    void navigate({
+      to: '/$slug/accounting/fct',
+      params: { slug },
+      search: { ...fctSearch(period, defaultPeriodKey, next), ...pendingEntity },
+      replace: true,
+    });
+  };
   const applyPeriod = (
     nextKind: 'month' | 'quarter',
     nextYear: number,
@@ -1123,7 +1138,7 @@ export function FctPage() {
             />
           </StatStrip>
 
-          <Tabs value={activeTab} onValueChange={(next) => setActiveTab(next as FctTab)} className="space-y-4">
+          <Tabs value={activeTab} onValueChange={(next) => handleTabChange(next as FctTab)} className="space-y-4">
             <TabsList className="w-full justify-start overflow-x-auto">
               <TabsTrigger value="assessments" className="min-h-11 focus-visible:ring-2 focus-visible:ring-ring" data-testid="fct-tab-assessments">
                 {t('tabs.assessments')}

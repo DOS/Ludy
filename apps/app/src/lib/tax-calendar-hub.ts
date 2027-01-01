@@ -15,20 +15,20 @@ import {
 } from '@ludy/kernel-contract';
 import { readSearch, type Defined } from './search.ts';
 
-const zTaxCalendarSearch = z.object({
-  period: zVatPeriod.optional().catch(undefined),
-  legalEntityId: zId.transform((value) => value.toLowerCase()).optional().catch(undefined),
-});
-export type TaxCalendarSearch = Defined<z.output<typeof zTaxCalendarSearch>>;
-export const parseTaxCalendarSearch = (search: Record<string, unknown>): TaxCalendarSearch =>
-  readSearch(zTaxCalendarSearch, search);
-
 // Extract a valid hub year (2020..2100, matching zTaxCalendarHubInput.year) from a YYYY-MM or YYYY-Q[1-4] period key.
 export function parseTaxCalendarPeriodYear(period: string | undefined): number | null {
   if (!period || !VAT_PERIOD_PATTERN.test(period)) return null;
   const year = Number(period.slice(0, 4));
   return Number.isInteger(year) && year >= 2020 && year <= 2100 ? year : null;
 }
+
+const zTaxCalendarSearch = z.object({
+  period: zVatPeriod.refine((value) => parseTaxCalendarPeriodYear(value) !== null).optional().catch(undefined),
+  legalEntityId: zId.transform((value) => value.toLowerCase()).optional().catch(undefined),
+});
+export type TaxCalendarSearch = Defined<z.output<typeof zTaxCalendarSearch>>;
+export const parseTaxCalendarSearch = (search: Record<string, unknown>): TaxCalendarSearch =>
+  readSearch(zTaxCalendarSearch, search);
 
 export const TAX_CALENDAR_FILTERS = ['all', 'open', 'overdue', 'due_10d', 'fct', 'archived'] as const;
 export type TaxCalendarFilter = (typeof TAX_CALENDAR_FILTERS)[number];

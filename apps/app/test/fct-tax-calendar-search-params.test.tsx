@@ -358,6 +358,7 @@ describe('FCT & Tax Calendar search param validators (#14316)', () => {
       legalEntityId: ENTITY_B,
     });
     expect(parseTaxCalendarSearch({ period: '2026-13', legalEntityId: 'bad' })).toEqual({});
+    expect(parseTaxCalendarSearch({ period: '2019-Q4' })).toEqual({});
 
     expect(parseTaxCalendarPeriodYear('2026-Q4')).toBe(2026);
     expect(parseTaxCalendarPeriodYear('2020-01')).toBe(2020);
@@ -448,6 +449,45 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
     expect(router.state.location.pathname).toBe('/acme/accounting/fct');
     expect(router.state.location.search).toEqual({ period: '2026-Q4', tab: 'filing' });
 
+    // SPA navigation to another ?period= syncs state; navigating to bare route resets to default period.
+    const def = defaultFctPeriod(vietnamToday());
+    const defKey = formatFctPeriodKey(def.kind, def.year, def.month, def.quarter);
+    state.fctQueries.length = 0;
+    await act(async () => {
+      await router.navigate({ to: '/$slug/accounting/fct', params: { slug: 'acme' }, search: { period: '2025-Q2' } });
+    });
+    expect(state.fctQueries.some((q) => q.period === '2025-Q2')).toBe(true);
+
+    state.fctQueries.length = 0;
+    await act(async () => {
+      await router.navigate({ to: '/$slug/accounting/fct', params: { slug: 'acme' }, search: {} });
+    });
+    expect(state.fctQueries.some((q) => q.period === defKey)).toBe(true);
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('strips unauthorized legalEntityId on mounted FctPage without calling keepEntity', async () => {
+    dom.installScopedDom();
+    const router = buildTestRouter(`/acme/accounting/fct?period=2026-Q4&legalEntityId=${ENTITY_UNAUTH}`);
+    await router.load();
+    const container = new FakeDomNode('div');
+    const root = createRoot(container as unknown as Element);
+
+    await act(async () => {
+      root.render(<RouterProvider router={router} />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(state.keepEntityCalls).toEqual([]);
+    expect(state.fctQueries.some((q) => q.legalEntityId === ENTITY_UNAUTH)).toBe(false);
+    expect(router.state.location.search).toEqual({ period: '2026-Q4' });
+
     await act(async () => {
       root.unmount();
     });
@@ -501,6 +541,19 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
 
     expect(state.keepEntityCalls).toEqual([{ slug: 'acme', id: ENTITY_B }]);
     expect(router.state.location.search).toEqual({ period: '2026-Q4' });
+
+    // SPA navigation to another ?period= updates year; navigating to bare route resets to 90d horizon.
+    state.taxCalendarQueries.length = 0;
+    await act(async () => {
+      await router.navigate({ to: '/$slug/accounting/tax-calendar', params: { slug: 'acme' }, search: { period: '2025-Q2' } });
+    });
+    expect(state.taxCalendarQueries.some((q) => q.horizon === 'year' && q.year === 2025)).toBe(true);
+
+    state.taxCalendarQueries.length = 0;
+    await act(async () => {
+      await router.navigate({ to: '/$slug/accounting/tax-calendar', params: { slug: 'acme' }, search: {} });
+    });
+    expect(state.taxCalendarQueries.some((q) => q.horizon === '90d')).toBe(true);
 
     await act(async () => {
       root.unmount();

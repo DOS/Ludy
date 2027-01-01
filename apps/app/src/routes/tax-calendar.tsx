@@ -438,12 +438,20 @@ export function TaxCalendarPage() {
   const [filter, setFilter] = useState<TaxCalendarFilter>('all');
 
   // Sync horizon and year synchronously when ?period= changes across SPA navigations (#14316).
+  // Distinguish local clearPeriodSearch() (e.g. changing year dropdown) from external navigation to bare route.
   const [seenSearchPeriod, setSeenSearchPeriod] = useState<string | undefined>(search.period);
+  const [localPeriodCleared, setLocalPeriodCleared] = useState(false);
   if (seenSearchPeriod !== search.period) {
     setSeenSearchPeriod(search.period);
     if (urlPeriodYear !== null) {
+      setLocalPeriodCleared(false);
       setHorizon('year');
       setYear(urlPeriodYear);
+    } else if (localPeriodCleared) {
+      setLocalPeriodCleared(false);
+    } else {
+      setHorizon('90d');
+      setYear(defaultYearOptions[1] ?? 2026);
     }
   }
 
@@ -455,6 +463,7 @@ export function TaxCalendarPage() {
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
   const clearPeriodSearch = () => {
     if (!search.period) return;
+    setLocalPeriodCleared(true);
     void navigate({
       to: '/$slug/accounting/tax-calendar',
       params: { slug },
