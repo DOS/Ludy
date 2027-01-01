@@ -83055,6 +83055,7 @@ export const vi = {
         taskRequired: 'Vui lòng mô tả ngắn công việc cần giao.',
         invalidMonth: 'Vui lòng nhập tháng đúng dạng YYYY-MM.',
         invalidVatPeriod: 'Vui lòng nhập kỳ GTGT dạng YYYY-MM hoặc YYYY-Qn.',
+        invalidCitExpensePeriod: 'Vui lòng nhập kỳ đã kết thúc dạng YYYY-MM hoặc YYYY-Qn (2000-2099).',
         invalidDate: 'Vui lòng chọn ngày hợp lệ (YYYY-MM-DD).',
         invalidBankAccount: 'Mã tài khoản gồm 3 đến 10 chữ số, tùy chọn hậu tố sau dấu chấm (ví dụ 1121 hoặc 1121.VCB).',
       },

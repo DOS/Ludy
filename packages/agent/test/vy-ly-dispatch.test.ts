@@ -2297,6 +2297,34 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     });
     expect(multiMonth.kind).toBeNull();
 
+    // Yearless quarter in Feb 2027 must pick the most recent ENDED quarter (2026-Q4, not 2027-Q4).
+    const yearlessQ4Feb = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-02-15',
+      defaultMonth: '2027-02',
+      taskText: 'Rà soát chứng từ TNDN quý 4',
+    });
+    expect(yearlessQ4Feb.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(yearlessQ4Feb.month).toBe('2026-Q4');
+
+    // Multi-quarter request asks for clarification instead of silently picking the first quarter.
+    const multiQuarter = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra biến động chi phí quý 2/2026 và quý 3/2026',
+    });
+    expect(multiQuarter.kind).toBeNull();
+
+    // Explicit month-end close combined with expense comparison asks for clarification.
+    const closeAndVariance = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Khóa sổ tháng 10/2026 và so sánh chi phí',
+    });
+    expect(closeAndVariance.kind).toBeNull();
+
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
     const okQuarter = validateVyLyDispatchPlanOutput(
       {
@@ -2310,6 +2338,41 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     );
     expect(okQuarter.kind).toBe('ok');
 
+    // When task names no period and AI returns the unended current month/quarter, validator clamps to LastEndedMonth.
+    const clampedMonth = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-01.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-15', defaultMonth: '2027-01', taskText: 'Check CIT evidence' },
+    );
+    expect(clampedMonth.kind).toBe('ok');
+    if (clampedMonth.kind === 'ok') {
+      expect(clampedMonth.plan.month).toBe('2026-12');
+    }
+
+    // When task explicitly names an unended current quarter, validator returns clarification (none / unended_period).
+    const unendedQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2027-Q1',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-Q1.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2027-Q1',
+      },
+    );
+    expect(unendedQuarter).toEqual({ kind: 'none', reason: 'unended_period' });
+
     const refused2100 = validateVyLyDispatchPlanOutput(
       {
         kind: 'cit_evidence_and_expense_variance_pack',
@@ -2322,7 +2385,8 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     );
     expect(refused2100).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
 
-    // Orchestrator dispatches cleanly with AI off (kill-switched or no config).
+    // Orchestrator dispatches cleanly with AI off and runs ly_expense_variance precheck on quarter end month (2026-09).
+    const executeReadTool = vi.fn(async () => ({ lines: [] }));
     const execute = vi.fn(async () => ({
       kind: 'cit_evidence_and_expense_variance_pack',
       status: 'prepared',
@@ -2348,6 +2412,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
           async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
           execute,
         ),
+        executeReadTool,
         config: null,
       },
       {
@@ -2356,10 +2421,12 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
         language: 'vi',
         todayIso: '2027-01-01',
         defaultMonth: '2027-01',
+        runReadPrecheck: true,
       },
     );
     expect(out.status).toBe('prepared');
     expect(out.ai).toBe('off');
+    expect(executeReadTool).toHaveBeenCalledWith('ly_expense_variance', { month: '2026-09' });
     expect(execute).toHaveBeenCalledWith(
       'finance.vy_ly.dispatch',
       expect.objectContaining({

@@ -2495,22 +2495,83 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(replay.status).toBe('reused');
     expect(replay.reusedProposalIds).toEqual(res.createdProposalIds);
 
-    // Quarterly period covers 3 months (empty when no entries in endedQuarter, proving quarter expansion works cleanly).
+    // Quarterly period deduplicates cross-period invoices dated in month 1 and posted in month 2.
+    const { orgId: qOrgId } = await createOrg(rt, asUser(owner), `W46QOrg ${randomUUID().slice(0, 6)}`);
+    await setLyEntitlement(qOrgId, 'active', true);
+    const qEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [qOrgId],
+          )
+        ).rows[0]!.id,
+    );
+    const qYear = Number(currentMonth.slice(0, 4)) - 1;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const qVendorId = randomUUID();
+      const qDocId = randomUUID();
+      const qEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'organization', 'Cross Period Supplier Q', $3)`,
+        [qOrgId, qVendorId, `q-${qVendorId.slice(0, 8)}@example.test`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, payment_method)
+         VALUES ($1, $2, $3, $4, 'C26TQP', 'QP-CROSS-1', $5::date, 'VND', 25000000::numeric, 0, 25000000::numeric, 'purchase', 'cash')`,
+        [qOrgId, qDocId, qEntityId, qVendorId, `${qYear}-10-15`],
+      );
+      // Posted in month 2 of the same quarter (2026-11) while invoice_date is month 1 (2026-10).
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Cross period entry Q', 'finance.purchase_document', $5)`,
+        [qOrgId, qEntryId, qEntityId, `${qYear}-11-10`, qDocId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '1561', 25000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '331', 0, 25000000::numeric, $3, $4)`,
+        [qOrgId, qEntryId, qVendorId, qEntityId],
+      );
+      await syncPeriodBalanceDelta(c, qOrgId, qEntryId);
+      await c.query('COMMIT');
+    });
     const qRes = await rt.execute<VyLyDispatchResult>(
       VY_LY_DISPATCH_COMMAND,
       {
         kind: 'cit_evidence_and_expense_variance_pack',
         period: endedQuarter,
-        legalEntityId: entityId,
+        legalEntityId: qEntityId,
         lang: 'en',
         idempotencyKey: 'cit-quarter-01',
       },
-      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      { actor: asUser(owner), orgId: qOrgId, idempotencyKey: randomUUID() },
     );
-    expect(['empty', 'prepared']).toContain(qRes.status);
-    expect(qRes.postedEntriesCreated).toBe(0);
-    expect(qRes.outboundSendsCreated).toBe(0);
-    expect(qRes.bankTransfersCreated).toBe(0);
+    expect(qRes.status).toBe('prepared');
+    const qDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: qRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId: qOrgId },
+    );
+    expect(qDetail.vyLyDraft?.draftType).toBe('cit_evidence_and_expense_variance_pack');
+    if (qDetail.vyLyDraft?.draftType === 'cit_evidence_and_expense_variance_pack') {
+      const toMicros = (s: string) => {
+        const [i, f = ''] = s.split('.');
+        return BigInt(i! + f.padEnd(6, '0').slice(0, 6));
+      };
+      const expectedQExposure = ((25_000_000n * toMicros(qDetail.vyLyDraft.citEvidence.citRate)) + 500_000n) / 1_000_000n;
+      expect(qDetail.vyLyDraft.citEvidence.monthsCovered).toEqual([
+        `${qYear}-10`,
+        `${qYear}-11`,
+        `${qYear}-12`,
+      ]);
+      expect(qDetail.vyLyDraft.citEvidence.scannedDocumentCount).toBe(1);
+      expect(qDetail.vyLyDraft.citEvidence.flaggedInvoiceCount).toBe(1);
+      expect(qDetail.vyLyDraft.citEvidence.totalCitExposure).toBe(expectedQExposure.toString());
+      expect(qDetail.vyLyDraft.expenseVariance.month).toBe(`${qYear}-12`);
+    }
 
     // Kill switch skips AI while routing deterministically.
     await admin((c) =>

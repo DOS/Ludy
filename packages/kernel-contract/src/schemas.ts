@@ -1828,7 +1828,7 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     }),
     expenseVariance: z.object({
       month: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/),
-      previousMonth: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/),
+      previousMonth: z.string().regex(/^(?:1999|20\d{2})-(?:0[1-9]|1[0-2])$/),
       thresholdAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
       thresholdPercent: z.string().regex(/^\d{1,3}(?:\.\d{1,2})?$/),
       missingPrevious: z.boolean(),

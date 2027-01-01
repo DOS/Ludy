@@ -278,7 +278,7 @@ export function VyLyDispatchPanel({
     } else if (selectedKind === 'cit_evidence_and_expense_variance_pack') {
       const normalizedPeriod = citExpensePeriod.trim().toUpperCase();
       if (!CIT_EXPENSE_PERIOD_RE.test(normalizedPeriod)) {
-        setValidationError(t('errors.invalidVatPeriod'));
+        setValidationError(t('errors.invalidCitExpensePeriod'));
         return;
       }
       explicitRequest = {

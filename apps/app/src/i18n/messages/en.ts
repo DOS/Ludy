@@ -83049,6 +83049,7 @@ export const en = {
         taskRequired: 'Please enter a short task description.',
         invalidMonth: 'Please enter a valid month as YYYY-MM.',
         invalidVatPeriod: 'Please enter a VAT period as YYYY-MM or YYYY-Qn.',
+        invalidCitExpensePeriod: 'Please enter an ended period as YYYY-MM or YYYY-Qn (2000-2099).',
         invalidDate: 'Please choose a valid date (YYYY-MM-DD).',
         invalidBankAccount: 'Account code must be 3 to 10 digits, optionally followed by a dot and uppercase tag (for example 1121 or 1121.VCB).',
       },

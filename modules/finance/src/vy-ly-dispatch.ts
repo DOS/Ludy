@@ -2845,15 +2845,18 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
   const { months, varianceMonth } = expandCitExpensePeriodMonths(input.period);
 
   // Run financeExpenseVariance first so unended periods fail fast with MONTH_NOT_ENDED (422)
-  // before running up to 3 CIT evidence scans.
+  // before running up to 3 CIT evidence scans. Keep all awaits sequential on ctx.trx (single pg.Client).
   const variance = await financeExpenseVariance(queryCtx, {
     month: varianceMonth,
     legalEntityId,
   });
-  const [locale, dbToday] = await Promise.all([orgLocale(ctx), databaseToday(ctx.trx)]);
+  const locale = await orgLocale(ctx);
+  const dbToday = await databaseToday(ctx.trx);
   const currency = locale.baseCurrency.trim().toUpperCase();
+  const isVndBook = currency === 'VND';
 
-  // Sequential evaluation on ctx.trx (single pg.Client must never queue concurrent queries).
+  // Vietnamese CIT deductibility rules (roundVnd / Decree 320) apply strictly to VND books;
+  // for non-VND Global entities, skip the Vietnamese CIT scan so currencies are never mixed.
   let scannedDocumentCount = 0;
   let flaggedInvoiceCount = 0;
   let completeInvoiceCount = 0;
@@ -2870,30 +2873,124 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
   let sourceTruncated = false;
   const categoryCounts = new Map<VyLyCitEvidenceCategoryCountItem['category'], number>();
 
-  for (const month of months) {
+  if (isVndBook && months.length === 1) {
     const cit = await evaluateCitExpenseEvidencePeriod(queryCtx, {
-      month,
+      month: months[0]!,
       legalEntityId,
     });
     const s = cit.summary;
-    scannedDocumentCount += s.scannedDocumentCount;
-    flaggedInvoiceCount += s.flaggedInvoiceCount;
-    completeInvoiceCount += s.completeInvoiceCount;
-    pendingReviewInvoiceCount += s.pendingReviewInvoiceCount;
-    waitingClientInvoiceCount += s.waitingClientInvoiceCount;
-    incompleteInvoiceCount += s.incompleteInvoiceCount;
-    totalRequiredItems += s.totalRequiredItems;
-    uploadedItemCount += s.uploadedItemCount;
-    receivedPendingReviewItemCount += s.receivedPendingReviewItemCount;
-    waitingClientItemCount += s.waitingClientItemCount;
-    missingItemCount += s.missingItemCount;
-    totalCitExposureDec = totalCitExposureDec.plus(money(s.totalCitExposureVnd));
+    scannedDocumentCount = s.scannedDocumentCount;
+    flaggedInvoiceCount = s.flaggedInvoiceCount;
+    completeInvoiceCount = s.completeInvoiceCount;
+    pendingReviewInvoiceCount = s.pendingReviewInvoiceCount;
+    waitingClientInvoiceCount = s.waitingClientInvoiceCount;
+    incompleteInvoiceCount = s.incompleteInvoiceCount;
+    totalRequiredItems = s.totalRequiredItems;
+    uploadedItemCount = s.uploadedItemCount;
+    receivedPendingReviewItemCount = s.receivedPendingReviewItemCount;
+    waitingClientItemCount = s.waitingClientItemCount;
+    missingItemCount = s.missingItemCount;
+    totalCitExposureDec = money(s.totalCitExposureVnd);
     citRate = s.citRate;
-    sourceTruncated = sourceTruncated || cit.sourceTruncated || s.sourceTruncated;
+    sourceTruncated = cit.sourceTruncated || s.sourceTruncated;
     for (const cat of CIT_EVIDENCE_CATEGORY_VALUES) {
       const count = s.byCategory[cat];
-      if (count > 0) {
-        categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + count);
+      if (count > 0) categoryCounts.set(cat, count);
+    }
+  } else if (isVndBook && months.length > 1) {
+    // Quarterly scan: deduplicate flagged invoices by documentId so an invoice dated in month 1
+    // and posted in month 2 of the same quarter is counted exactly once.
+    const uniqueInvoices = new Map<
+      string,
+      Awaited<ReturnType<typeof evaluateCitExpenseEvidencePeriod>>['invoices'][number]
+    >();
+    for (const month of months) {
+      const cit = await evaluateCitExpenseEvidencePeriod(queryCtx, {
+        month,
+        legalEntityId,
+      });
+      citRate = cit.summary.citRate;
+      sourceTruncated = sourceTruncated || cit.sourceTruncated || cit.summary.sourceTruncated;
+      for (const inv of cit.invoices) {
+        if (!uniqueInvoices.has(inv.documentId)) {
+          uniqueInvoices.set(inv.documentId, inv);
+        }
+      }
+    }
+    const qFrom = monthBounds(months[0]!).from;
+    const qLast = monthBounds(months[months.length - 1]!).last;
+    const qScanRes = await sql<{ n: string }>`
+      WITH in_period_ids AS (
+        SELECT d.id
+        FROM ludy_finance.purchase_document d
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.direction = 'purchase'
+          AND d.invoice_date >= ${qFrom}::date
+          AND d.invoice_date <= ${qLast}::date
+          AND d.legal_entity_id = ${legalEntityId}::uuid
+      ),
+      cross_period_candidates AS MATERIALIZED (
+        SELECT d.id, e.id AS entry_id, e.source_id, e.source_revision
+        FROM ludy_finance.journal_entry e
+        JOIN ludy_finance.purchase_document d
+          ON d.org_id = e.org_id
+         AND d.id = e.source_id
+         AND d.legal_entity_id = e.legal_entity_id
+         AND d.direction = 'purchase'
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.legal_entity_id = ${legalEntityId}::uuid
+          AND e.source_type = 'finance.purchase_document'
+          AND e.entry_date >= ${qFrom}::date
+          AND e.entry_date <= ${qLast}::date
+          AND e.reverses_entry_id IS NULL
+          AND (d.invoice_date < ${qFrom}::date OR d.invoice_date > ${qLast}::date)
+      ),
+      cross_period_ids AS (
+        SELECT c.id
+        FROM cross_period_candidates c
+        WHERE NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry later
+          WHERE later.org_id = ${ctx.orgId}::uuid
+            AND later.source_type = 'finance.purchase_document'
+            AND later.source_id = c.source_id
+            AND later.source_revision > c.source_revision
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.journal_entry r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.reverses_entry_id = c.entry_id
+        )
+      ),
+      scoped AS (
+        SELECT id FROM in_period_ids
+        UNION
+        SELECT id FROM cross_period_ids
+      )
+      SELECT pg_catalog.count(*)::text AS n
+      FROM scoped s
+      JOIN ludy_finance.purchase_document d
+        ON d.org_id = ${ctx.orgId}::uuid
+       AND d.id = s.id
+       AND d.legal_entity_id = ${legalEntityId}::uuid
+      WHERE NOT EXISTS (
+        SELECT 1 FROM ludy_finance.purchase_document_void v
+        WHERE v.org_id = d.org_id AND v.document_id = d.id
+      )`.execute(ctx.trx);
+    scannedDocumentCount = Number(qScanRes.rows[0]?.n ?? 0);
+    flaggedInvoiceCount = uniqueInvoices.size;
+    for (const row of uniqueInvoices.values()) {
+      if (row.status === 'complete') completeInvoiceCount += 1;
+      else if (row.status === 'pending_review') pendingReviewInvoiceCount += 1;
+      else if (row.status === 'waiting_client') waitingClientInvoiceCount += 1;
+      else incompleteInvoiceCount += 1;
+      totalRequiredItems += row.requiredCount;
+      uploadedItemCount += row.uploadedCount;
+      receivedPendingReviewItemCount += row.pendingReviewCount;
+      waitingClientItemCount += row.waitingClientCount;
+      missingItemCount += row.missingCount;
+      totalCitExposureDec = totalCitExposureDec.plus(money(row.citExposure));
+      for (const cat of row.categories) {
+        categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + 1);
       }
     }
   }
@@ -2976,8 +3073,12 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
 
   const reviewBriefRaw =
     lang === 'en'
-      ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} invoices flagged (${incompleteInvoiceCount} incomplete, ${missingItemCount} missing items, CIT exposure ${totalCitExposure} ${currency}). Expense variance for ${varianceMonth}: ${varianceLines.length} flagged accounts${topCodes ? ` (${topCodes})` : ''}. Review only; nothing posted, sent, or transferred.`
-      : `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} hóa đơn cần kiểm tra chứng từ TNDN (${incompleteInvoiceCount} chưa đủ, ${missingItemCount} mục thiếu, rủi ro loại trừ ${totalCitExposure} ${currency}). Biến động chi phí tháng ${varianceMonth}: ${varianceLines.length} tài khoản${topCodes ? ` (${topCodes})` : ''}. Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
+      ? isVndBook
+        ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} invoices flagged (${incompleteInvoiceCount} incomplete, ${missingItemCount} missing items, CIT exposure ${totalCitExposure} ${currency}). Expense variance for ${varianceMonth}: ${varianceLines.length} flagged accounts${topCodes ? ` (${topCodes})` : ''}. Review only; nothing posted, sent, or transferred.`
+        : `${regimeLabel} (${input.period}): VN CIT evidence checks apply to VND books only (skipped for ${currency}). Expense variance for ${varianceMonth}: ${varianceLines.length} flagged accounts${topCodes ? ` (${topCodes})` : ''}. Review only; nothing posted, sent, or transferred.`
+      : isVndBook
+        ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} hóa đơn cần kiểm tra chứng từ TNDN (${incompleteInvoiceCount} chưa đủ, ${missingItemCount} mục thiếu, rủi ro loại trừ ${totalCitExposure} ${currency}). Biến động chi phí tháng ${varianceMonth}: ${varianceLines.length} tài khoản${topCodes ? ` (${topCodes})` : ''}. Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`
+        : `${regimeLabel} (${input.period}): Kiểm tra chứng từ TNDN Việt Nam chỉ áp dụng cho sổ VND (bỏ qua với ${currency}). Biến động chi phí tháng ${varianceMonth}: ${varianceLines.length} tài khoản${topCodes ? ` (${topCodes})` : ''}. Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
   const reviewBrief = reviewBriefRaw.slice(0, 600);
 
   const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({

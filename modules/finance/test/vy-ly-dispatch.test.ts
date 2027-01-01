@@ -693,12 +693,12 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       legalEntityId: ENTITY_ID,
       dispatchKey: 'dispatch-key-cit-01',
       dispatchRequestHash: '2'.repeat(64),
-      period: '2026-10',
-      asOfDate: '2026-11-30',
+      period: '2000-01',
+      asOfDate: '2000-02-01',
       currency: 'VND',
       regime: 'tt133',
       citEvidence: {
-        monthsCovered: ['2026-10'],
+        monthsCovered: ['2000-01'],
         scannedDocumentCount: 0,
         flaggedInvoiceCount: 0,
         completeInvoiceCount: 0,
@@ -716,8 +716,8 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         categories: [],
       },
       expenseVariance: {
-        month: '2026-10',
-        previousMonth: '2026-09',
+        month: '2000-01',
+        previousMonth: '1999-12',
         thresholdAmount: '5000000',
         thresholdPercent: '30',
         missingPrevious: true,
@@ -735,6 +735,56 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       bankTransferAllowed: false,
     });
     expect(badCitExpense.success).toBe(false);
+
+    // 2000-01 with previousMonth 1999-12 must parse cleanly when side-effect flags are false.
+    const validJan2000 = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'cit_evidence_and_expense_variance_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-cit-2k',
+      dispatchRequestHash: '2'.repeat(64),
+      period: '2000-01',
+      asOfDate: '2000-02-01',
+      currency: 'VND',
+      regime: 'tt133',
+      citEvidence: {
+        monthsCovered: ['2000-01'],
+        scannedDocumentCount: 0,
+        flaggedInvoiceCount: 0,
+        completeInvoiceCount: 0,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 0,
+        incompleteInvoiceCount: 0,
+        totalRequiredItems: 0,
+        uploadedItemCount: 0,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 0,
+        missingItemCount: 0,
+        totalCitExposure: '0',
+        citRate: '0.2',
+        sourceTruncated: false,
+        categories: [],
+      },
+      expenseVariance: {
+        month: '2000-01',
+        previousMonth: '1999-12',
+        thresholdAmount: '5000000',
+        thresholdPercent: '30',
+        missingPrevious: true,
+        missingAverage: true,
+        moreFlagged: 0,
+        lines: [],
+      },
+      reviewBrief: null,
+      totalAmount: '0',
+      itemCount: 0,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: false,
+    });
+    expect(validJan2000.success).toBe(true);
   });
 
   it('computes deterministic order-independent request hashes and detects payload changes', () => {
