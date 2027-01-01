@@ -26,13 +26,13 @@ import {
   upsertIdentity,
   type FlowAiPreflightResult,
   type FlowDispatchResult,
-  type FlowDryRunResult,
   type FlowScheduleCandidatesResult,
 } from '@ludy/kernel';
 import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   JOURNAL_VOUCHER_KIND,
   fxRevalKey,
+  type FlowDryRunResult,
   type FlowView,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
