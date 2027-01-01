@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (44 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, #14272, #14274, #14297, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (45 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, #14272, #14274, #14297, #14298, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -2094,6 +2094,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát thuế nhà thầu nước ngoài (01/NTNN) kỳ {{trigger.fct.period}}',
           description:
             '{{steps.summarize_fct_unassessed_due.summary}}\nMở Ludy Tài chính (Thuế nhà thầu 01/NTNN) để lập bản tính, trình duyệt bút toán TK 33382 và tải biên lai nộp tờ khai. Hệ thống không tự động hạch toán hay nộp tờ khai.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'missing_invoices_review',
+    titleVi: 'Hóa đơn mua vào còn thiếu hoặc chênh lệch trên cổng thuế -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Missing or mismatched purchase invoices on tax portal -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát hóa đơn mua vào trên cổng thuế còn thiếu hoặc chênh lệch số tiền trong các kỳ đang hoạt động trước khi kê khai GTGT. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu tên người bán, MST, số hóa đơn, số tiền hay nội dung tự do), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi email hay hạch toán.',
+    descriptionEn:
+      'Automatically checks active VAT periods when portal-listed purchase invoices remain missing or mismatched before filing. AI and deterministic fallback use aggregate counts only (zero seller names, tax codes, invoice numbers, totals, or free text), create an R1 review task, and send a link-only notice. Zero automatic email (missingInvoicesRequest stays human-approved) or posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.missing_invoices.detected',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_missing_invoices',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình đối chiếu hóa đơn mua vào trên cổng thuế chỉ dựa trên kỳ, loại cảnh báo, số lượng tổng hợp và cờ kiểm tra. Tuyệt đối không nêu tên người bán, mã số thuế, số hóa đơn, số tiền hay đề xuất tự động gửi email hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_missing_invoices_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát hóa đơn mua vào còn thiếu/chênh lệch kỳ {{trigger.missingInvoices.period}}',
+          description:
+            '{{steps.summarize_missing_invoices.summary}}\nMở Ludy Tài chính (Đối chiếu cổng thuế) để kiểm tra danh sách và duyệt gửi yêu cầu bổ sung hóa đơn khi cần. Hệ thống không tự động gửi email hay hạch toán.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

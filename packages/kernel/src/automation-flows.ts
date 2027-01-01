@@ -2169,6 +2169,150 @@ async function fetchFctUnassessedCandidateForDispatch(
   return row;
 }
 
+interface FlowMissingInvoicesEntryShape {
+  readonly period: string;
+  readonly bucket: 'missing' | 'amount_mismatch';
+  readonly missingCount: number;
+  readonly missingTotalVnd: string;
+  readonly missingForeignCount: number;
+  readonly missingUnvaluedCount: number;
+  readonly amountMismatchCount: number;
+  readonly amountMismatchTotalVnd: string;
+  readonly amountMismatchForeignCount: number;
+  readonly inInboxCount: number;
+  readonly voidInLudyCount: number;
+  readonly portalInvoiceCount: number;
+  readonly matchedCount: number;
+  readonly totalFlaggedCount: number;
+  readonly hasSkippedRows: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
+interface FlowMissingInvoicesCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly currency: string;
+  readonly bucket: 'missing' | 'amount_mismatch';
+  readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch')[];
+  readonly matchingEntries?: readonly FlowMissingInvoicesEntryShape[];
+  readonly missingCount: number;
+  readonly missingTotalVnd: string;
+  readonly missingForeignCount: number;
+  readonly missingUnvaluedCount: number;
+  readonly amountMismatchCount: number;
+  readonly amountMismatchTotalVnd: string;
+  readonly amountMismatchForeignCount: number;
+  readonly inInboxCount: number;
+  readonly voidInLudyCount: number;
+  readonly portalInvoiceCount: number;
+  readonly matchedCount: number;
+  readonly totalFlaggedCount: number;
+  readonly hasSkippedRows: boolean;
+  readonly needsReview: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
+function flowMissingInvoicesBucketLabel(bucket: string, language: 'vi' | 'en' = 'vi'): string {
+  if (language === 'en') {
+    return bucket === 'amount_mismatch'
+      ? 'purchase invoices with amount mismatch'
+      : 'missing purchase invoices';
+  }
+  return bucket === 'amount_mismatch'
+    ? 'hóa đơn mua vào chênh lệch số tiền'
+    : 'hóa đơn mua vào còn thiếu';
+}
+
+function flowMissingInvoicesFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const period = String(triggerMap.get('missingInvoices.period') ?? '');
+  const asOfDate = String(triggerMap.get('missingInvoices.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('missingInvoices.bucket') ?? 'missing');
+  const bucketLabel = flowMissingInvoicesBucketLabel(bucket, language);
+  const missingCount = Number(triggerMap.get('missingInvoices.missingCount') ?? 0);
+  const amountMismatchCount = Number(triggerMap.get('missingInvoices.amountMismatchCount') ?? 0);
+  const inInboxCount = Number(triggerMap.get('missingInvoices.inInboxCount') ?? 0);
+  const matchedCount = Number(triggerMap.get('missingInvoices.matchedCount') ?? 0);
+  const portalInvoiceCount = Number(triggerMap.get('missingInvoices.portalInvoiceCount') ?? 0);
+  const hasSkippedRows = triggerMap.get('missingInvoices.hasSkippedRows') === true;
+  const truncated = triggerMap.get('missingInvoices.truncated') === true;
+  if (language === 'en') {
+    const skippedNote = hasSkippedRows ? ' Portal list has skipped rows.' : '';
+    const truncNote = truncated ? ' Period scan capped.' : '';
+    return `Missing/mismatched purchase invoices ${period} (${bucketLabel}, as of ${asOfDate}): ${missingCount} missing, ${amountMismatchCount} mismatched, ${inInboxCount} in inbox, ${matchedCount}/${portalInvoiceCount} matched.${skippedNote}${truncNote} Zero PII or totals; review in Tax Portal Reconciliation before manually approving any email request.`;
+  }
+  const skippedNote = hasSkippedRows ? ' Danh sách cổng thuế có dòng bị bỏ qua.' : '';
+  const truncNote = truncated ? ' Đã chạm giới hạn đọc.' : '';
+  return `Hóa đơn mua vào thiếu/chênh lệch ${period} (${bucketLabel}, chốt ${asOfDate}): ${missingCount} còn thiếu, ${amountMismatchCount} chênh lệch tiền, ${inInboxCount} chờ ở Hộp thư đến, khớp ${matchedCount}/${portalInvoiceCount}.${skippedNote}${truncNote} Không PII hay số tiền; mở Đối chiếu cổng thuế để rà soát và duyệt thủ công trước khi gửi email.`;
+}
+
+async function fetchMissingInvoicesCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowMissingInvoicesCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  const asOfDate =
+    rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)
+      ? rawAsOfDate
+      : null;
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'missing' || rawBucket === 'amount_mismatch'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowMissingInvoicesCandidateShape[]>(
+    'finance.flow.missing_invoices_candidates_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
     ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
@@ -4437,6 +4581,7 @@ async function hydrateTriggerSnapshot(
     readonly recurringSalesDueCandidate?: FlowRecurringSalesDueCandidateShape | null | 'module_disabled';
     readonly stockLotExpiringCandidate?: FlowStockLotExpiringCandidateShape | null | 'module_disabled';
     readonly fctUnassessedCandidate?: FlowFctUnassessedDueCandidateShape | null | 'module_disabled';
+    readonly missingInvoicesCandidate?: FlowMissingInvoicesCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -6024,6 +6169,57 @@ async function hydrateTriggerSnapshot(
       values['fct.needsReview'] = candidate.needsReview;
       values['fct.truncated'] = candidate.truncated;
       values['fct.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.missing_invoices.detected': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.missingInvoicesCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate counts and canonical decimal.js VND totals (zero seller names, tax codes, invoice numbers/IDs, or free text).
+      values['missingInvoices.legalEntityId'] = candidate.legalEntityId;
+      values['missingInvoices.asOfDate'] = candidate.asOfDate;
+      values['missingInvoices.period'] = candidate.period;
+      values['missingInvoices.currency'] = candidate.currency;
+      values['missingInvoices.bucket'] = candidate.bucket;
+      values['missingInvoices.bucketLabel'] = flowMissingInvoicesBucketLabel(candidate.bucket, 'vi');
+      values['missingInvoices.missingCount'] = candidate.missingCount;
+      values['missingInvoices.missingTotalVnd'] = candidate.missingTotalVnd;
+      values['missingInvoices.missingForeignCount'] = candidate.missingForeignCount;
+      values['missingInvoices.missingUnvaluedCount'] = candidate.missingUnvaluedCount;
+      values['missingInvoices.amountMismatchCount'] = candidate.amountMismatchCount;
+      values['missingInvoices.amountMismatchTotalVnd'] = candidate.amountMismatchTotalVnd;
+      values['missingInvoices.amountMismatchForeignCount'] = candidate.amountMismatchForeignCount;
+      values['missingInvoices.inInboxCount'] = candidate.inInboxCount;
+      values['missingInvoices.voidInLudyCount'] = candidate.voidInLudyCount;
+      values['missingInvoices.portalInvoiceCount'] = candidate.portalInvoiceCount;
+      values['missingInvoices.matchedCount'] = candidate.matchedCount;
+      values['missingInvoices.totalFlaggedCount'] = candidate.totalFlaggedCount;
+      values['missingInvoices.hasSkippedRows'] = candidate.hasSkippedRows;
+      values['missingInvoices.needsReview'] = candidate.needsReview;
+      values['missingInvoices.truncated'] = candidate.truncated;
+      values['missingInvoices.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -8276,6 +8472,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const missingInvoicesCandidate =
+      input.triggerEventType === 'finance.missing_invoices.detected'
+        ? await fetchMissingInvoicesCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -8298,6 +8503,7 @@ export const flowDispatch = defineCommand({
         ...(recurringSalesDueCandidate !== undefined ? { recurringSalesDueCandidate } : {}),
         ...(stockLotExpiringCandidate !== undefined ? { stockLotExpiringCandidate } : {}),
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
+        ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -8702,6 +8908,9 @@ export const flowDispatch = defineCommand({
           const isFctUnassessedReview =
             input.triggerEventType === 'finance.fct.unassessed_due' &&
             step.actionType === 'ai.summarize';
+          const isMissingInvoicesReview =
+            input.triggerEventType === 'finance.missing_invoices.detected' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -8752,9 +8961,11 @@ export const flowDispatch = defineCommand({
                                   ? flowStockLotExpiringFallbackSummary(triggerMap, fallbackLang)
                                   : isFctUnassessedReview
                                     ? flowFctUnassessedFallbackSummary(triggerMap, fallbackLang)
-                                    : signStuckFallback
-                                      ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                                      : 'Ludy Flow deterministic fallback';
+                                    : isMissingInvoicesReview
+                                      ? flowMissingInvoicesFallbackSummary(triggerMap, fallbackLang)
+                                      : signStuckFallback
+                                        ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                                        : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -8774,7 +8985,8 @@ export const flowDispatch = defineCommand({
             isDepreciationDueReview ||
             isRecurringSalesDueReview ||
             isStockLotExpiringReview ||
-            isFctUnassessedReview
+            isFctUnassessedReview ||
+            isMissingInvoicesReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -12619,6 +12831,35 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `FCT Circular 103/2014 Form 01/NTNN review (period=${String(hydratedValues['fct.period'] ?? '')}, asOfDate=${String(hydratedValues['fct.asOfDate'] ?? '')}, bucket=${String(hydratedValues['fct.bucket'] ?? '')}, liabilityAccount=${String(hydratedValues['fct.liabilityAccount'] ?? '33382')}, filingLifecycle=${String(hydratedValues['fct.filingLifecycle'] ?? 'not_filed')}): unassessedCount=${String(hydratedValues['fct.unassessedCount'] ?? 0)}, draftCount=${String(hydratedValues['fct.draftCount'] ?? 0)}, postedCount=${String(hydratedValues['fct.postedCount'] ?? 0)}, truncated=${String(hydratedValues['fct.truncated'] === true)}. Zero supplier names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and approves R3 posting in Ludy Finance; zero auto-posting or auto-filing.`;
+  } else if (triggerEvent === 'finance.missing_invoices.detected') {
+    // Strict allowlist: keep only non-PII, non-amount summary metadata (excludes legalEntityId, all monetary totals, and any future fields).
+    const allowedMissingInvoicesKeys = new Set([
+      'missingInvoices.asOfDate',
+      'missingInvoices.period',
+      'missingInvoices.currency',
+      'missingInvoices.bucket',
+      'missingInvoices.bucketLabel',
+      'missingInvoices.missingCount',
+      'missingInvoices.missingForeignCount',
+      'missingInvoices.missingUnvaluedCount',
+      'missingInvoices.amountMismatchCount',
+      'missingInvoices.amountMismatchForeignCount',
+      'missingInvoices.inInboxCount',
+      'missingInvoices.voidInLudyCount',
+      'missingInvoices.portalInvoiceCount',
+      'missingInvoices.matchedCount',
+      'missingInvoices.totalFlaggedCount',
+      'missingInvoices.hasSkippedRows',
+      'missingInvoices.needsReview',
+      'missingInvoices.truncated',
+      'missingInvoices.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedMissingInvoicesKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -13049,6 +13290,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const missingInvoicesCandidate =
+      triggerEvent === 'finance.missing_invoices.detected'
+        ? await fetchMissingInvoicesCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -13071,6 +13321,7 @@ export const flowAiPreflight = defineCommand({
         ...(recurringSalesDueCandidate !== undefined ? { recurringSalesDueCandidate } : {}),
         ...(stockLotExpiringCandidate !== undefined ? { stockLotExpiringCandidate } : {}),
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
+        ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -13130,6 +13381,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.recurring_sales.due' &&
       triggerEvent !== 'finance.stock_lot.expiring_soon' &&
       triggerEvent !== 'finance.fct.unassessed_due' &&
+      triggerEvent !== 'finance.missing_invoices.detected' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
@@ -13205,7 +13457,9 @@ export const flowAiPreflight = defineCommand({
                               ? flowStockLotExpiringFallbackSummary(snapshot.trigger, language)
                               : triggerEvent === 'finance.fct.unassessed_due'
                                 ? flowFctUnassessedFallbackSummary(snapshot.trigger, language)
-                                : undefined;
+                                : triggerEvent === 'finance.missing_invoices.detected'
+                                  ? flowMissingInvoicesFallbackSummary(snapshot.trigger, language)
+                                  : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
@@ -13216,7 +13470,8 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.depreciation.due' ||
           triggerEvent === 'finance.recurring_sales.due' ||
           triggerEvent === 'finance.stock_lot.expiring_soon' ||
-          triggerEvent === 'finance.fct.unassessed_due'
+          triggerEvent === 'finance.fct.unassessed_due' ||
+          triggerEvent === 'finance.missing_invoices.detected'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -15440,6 +15695,172 @@ async function evaluateFlowScheduleCandidates(
 
           if (fctRows.length < pageSize) break;
           const last: FlowFctUnassessedDueCandidateShape = fctRows[fctRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.missing_invoices.detected': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:minv:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowMissingInvoicesCandidateShape[]> =
+            await ctx.query<FlowMissingInvoicesCandidateShape[]>(
+              'finance.flow.missing_invoices_candidates_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const minvRows: FlowMissingInvoicesCandidateShape[] = lookup.value;
+          if (minvRows.length === 0) break;
+
+          for (const row of minvRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded (period, bucket) entry in priority
+            // order so a rejected higher-priority period/bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14298).
+            const candidateEntries: readonly FlowMissingInvoicesEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      missingCount: row.missingCount,
+                      missingTotalVnd: row.missingTotalVnd,
+                      missingForeignCount: row.missingForeignCount,
+                      missingUnvaluedCount: row.missingUnvaluedCount,
+                      amountMismatchCount: row.amountMismatchCount,
+                      amountMismatchTotalVnd: row.amountMismatchTotalVnd,
+                      amountMismatchForeignCount: row.amountMismatchForeignCount,
+                      inInboxCount: row.inInboxCount,
+                      voidInLudyCount: row.voidInLudyCount,
+                      portalInvoiceCount: row.portalInvoiceCount,
+                      matchedCount: row.matchedCount,
+                      totalFlaggedCount: row.totalFlaggedCount,
+                      hasSkippedRows: row.hasSkippedRows,
+                      truncated: row.truncated,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['missingInvoices.legalEntityId', row.legalEntityId],
+                ['missingInvoices.asOfDate', row.asOfDate],
+                ['missingInvoices.period', entry.period],
+                ['missingInvoices.currency', row.currency],
+                ['missingInvoices.bucket', entry.bucket],
+                ['missingInvoices.bucketLabel', flowMissingInvoicesBucketLabel(entry.bucket, 'vi')],
+                ['missingInvoices.missingCount', entry.missingCount],
+                ['missingInvoices.missingTotalVnd', entry.missingTotalVnd],
+                ['missingInvoices.missingForeignCount', entry.missingForeignCount],
+                ['missingInvoices.missingUnvaluedCount', entry.missingUnvaluedCount],
+                ['missingInvoices.amountMismatchCount', entry.amountMismatchCount],
+                ['missingInvoices.amountMismatchTotalVnd', entry.amountMismatchTotalVnd],
+                ['missingInvoices.amountMismatchForeignCount', entry.amountMismatchForeignCount],
+                ['missingInvoices.inInboxCount', entry.inInboxCount],
+                ['missingInvoices.voidInLudyCount', entry.voidInLudyCount],
+                ['missingInvoices.portalInvoiceCount', entry.portalInvoiceCount],
+                ['missingInvoices.matchedCount', entry.matchedCount],
+                ['missingInvoices.totalFlaggedCount', entry.totalFlaggedCount],
+                ['missingInvoices.hasSkippedRows', entry.hasSkippedRows],
+                ['missingInvoices.needsReview', row.needsReview],
+                ['missingInvoices.truncated', entry.truncated],
+                ['missingInvoices.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.missing_invoices.detected'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.missing_invoices.detected',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (minvRows.length < pageSize) break;
+          const last: FlowMissingInvoicesCandidateShape = minvRows[minvRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;
