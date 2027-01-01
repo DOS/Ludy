@@ -34,10 +34,7 @@ const CANARY_FOREIGN_AD = 'ad_org_b_6825';
 const CANARY_FALLBACK_NUM = '777888999000';
 const CANARY_EXT_ACCT = 'act_secret_6825';
 
-const RESPONSE_KEYS = ['campaigns', 'crmAvailable', 'from', 'tainted', 'to', 'truncated', 'unlinkedAds', 'unlinkedAdsTruncated'];
-// Step 0 transition (#14331): accept optional uppercase ISO 4217 `wonAmountCurrency` while rolling out Step 1.
-const RESPONSE_KEYS_WITH_CURRENCY = [...RESPONSE_KEYS, 'wonAmountCurrency'].sort();
-const ISO_CURRENCY = /^[A-Z]{3}$/;
+const RESPONSE_KEYS = ['campaigns', 'crmAvailable', 'from', 'tainted', 'to', 'truncated', 'unlinkedAds', 'unlinkedAdsTruncated', 'wonAmountCurrency'];
 const CAMPAIGN_KEYS = [
   'adAccountId',
   'adAccountName',
@@ -475,13 +472,8 @@ suite('the Meta ad attribution MCP read and human report: projection, decimal co
 
   it('pins projection keys, decimal string costs, null-on-zero denominators, scrubbing, and zero canary/PII leakage', async () => {
     const res = await readAttribution({ from: WINDOW_FROM, to: WINDOW_TO }, 'owner', 'company', orgA);
-    const responseKeys = Object.keys(res).sort();
-    expect([RESPONSE_KEYS, RESPONSE_KEYS_WITH_CURRENCY]).toContainEqual(responseKeys);
-    if (Object.hasOwn(res, 'wonAmountCurrency')) {
-      const wonAmountCurrency = (res as unknown as Record<string, unknown>).wonAmountCurrency;
-      expect(typeof wonAmountCurrency).toBe('string');
-      expect(String(wonAmountCurrency)).toMatch(ISO_CURRENCY);
-    }
+    expect(Object.keys(res).sort()).toEqual(RESPONSE_KEYS);
+    expect(res.wonAmountCurrency).toBe('VND');
     expect(res.tainted).toBe(true);
     expect(res.crmAvailable).toBe(true);
     expect(res.from).toBe(WINDOW_FROM);
@@ -622,11 +614,21 @@ suite('the Meta ad attribution MCP read and human report: projection, decimal co
     expect(crossAccountErr.status).toBe(404);
 
     const orgBRes = await readAttribution({ from: WINDOW_FROM, to: WINDOW_TO }, 'foreign', 'company', orgB);
+    expect(orgBRes.wonAmountCurrency).toBe('VND');
     expect(orgBRes.campaigns).toHaveLength(1);
     expect(orgBRes.campaigns[0]?.campaignExternalId).toBe('camp_org_b');
     expect(orgBRes.campaigns[0]?.conversations).toBe(1);
     expect(orgBRes.campaigns[0]?.wonDeals).toBe(1);
     expect(orgBRes.campaigns[0]?.costPerWonDeal).toBe('999000');
+
+    // Non-VND base_currency org reports wonAmountCurrency matching tenant.base_currency (#14331).
+    await sqlAdmin(`UPDATE ludy_kernel.tenant SET base_currency = 'USD' WHERE org_id = $1`, [orgB]);
+    try {
+      const usdOrgRes = await readAttribution({ from: WINDOW_FROM, to: WINDOW_TO }, 'foreign', 'company', orgB);
+      expect(usdOrgRes.wonAmountCurrency).toBe('USD');
+    } finally {
+      await sqlAdmin(`UPDATE ludy_kernel.tenant SET base_currency = 'VND' WHERE org_id = $1`, [orgB]);
+    }
 
     // Date range bounds and limit truncation.
     const rangeErr = await refusal(readAttribution({ from: '2026-01-01', to: '2026-12-01' }, 'owner', 'company', orgA));
