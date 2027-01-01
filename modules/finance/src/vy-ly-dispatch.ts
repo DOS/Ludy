@@ -16,6 +16,7 @@
 //     8. books_health_and_unusual_entries_pack -> reads finance.books_health.summary + finance.unusual_entries.list (zero post/send/auto-review-mark)
 //     9. bad_debt_and_cash_forecast_pack -> reads finance.bad_debt.provision (reuses provisionBalance) + finance.cash_forecast (zero post/send/transfer)
 //    10. cit_evidence_and_expense_variance_pack -> reads evaluateCitExpenseEvidencePeriod + financeExpenseVariance (zero post/send/transfer)
+//    11. working_capital_and_inventory_health_pack -> reads financeWorkingCapitalWorkbench + financeInventoryHealthWorkbench (zero post/send/transfer)
 // - finance.vy_ly.draft_acknowledge (R3 proposal command, owner/admin, four-eyes, fresh step-up):
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
@@ -79,7 +80,7 @@ import {
   type QueryContext,
   type UserActor,
 } from '@ludy/kernel-runtime';
-import { money } from '@ludy/l10n-vn';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
 import { badDebtProvision } from './bad-debt-provision.ts';
 import { suggestBankLineAccountFromMatch, type BankAccountSuggestCache } from './bank-account-suggest.ts';
@@ -96,12 +97,14 @@ import {
   suggestDisbursementBatch,
   type DisbursementCandidate,
 } from './domain/disbursement-advisor.ts';
+import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { canonical } from './domain/money.ts';
 import { lockCovers, monthBounds } from './domain/month-close.ts';
 import { invoicesForStage, noticeLevel, totalOf, type NoticeLevel } from './domain/payment-reminder.ts';
 import { REFERENCE_PERCENT } from './domain/receivable-review.ts';
 import { financeExpenseVariance } from './expense-variance.ts';
-import { readFiscalYearEndMonth } from './fiscal-year.ts';
+import { fiscalYearEndMonthForPeriod, readFiscalYearEndMonth } from './fiscal-year.ts';
+import { financeInventoryHealthWorkbench } from './inventory-health.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
   LY_FINANCE_TOOL_NAMES,
@@ -118,6 +121,7 @@ import { effectiveBooksRegime } from './statements-regime.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { financeUnusualEntriesQuery } from './unusual-entries.ts';
 import { vatLedgerTieQuery, vatPeriodQuery } from './vat.ts';
+import { financeWorkingCapitalWorkbench } from './working-capital.ts';
 import { isClosed } from './year-closed.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
@@ -300,6 +304,14 @@ export function computeVyLyDispatchRequestHash(
                         period: input.period,
                         lang: input.lang ?? 'vi',
                       }
+                    : input.kind === 'working_capital_and_inventory_health_pack'
+                      ? {
+                          kind: input.kind,
+                          legalEntityId: legalEntityId.toLowerCase(),
+                          period: input.period ?? null,
+                          asOfDate: input.asOfDate ?? null,
+                          lang: input.lang ?? 'vi',
+                        }
                     : input.kind === 'ar_reminder_drafts'
             ? {
                 kind: input.kind,
@@ -397,7 +409,8 @@ type VyLyDraftProposalType =
   | 'bank_unmatched_triage_pack'
   | 'books_health_and_unusual_entries_pack'
   | 'bad_debt_and_cash_forecast_pack'
-  | 'cit_evidence_and_expense_variance_pack';
+  | 'cit_evidence_and_expense_variance_pack'
+  | 'working_capital_and_inventory_health_pack';
 
 async function findExistingDraftProposal(
   ctx: CommandContext,
@@ -3216,6 +3229,332 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
   });
 }
 
+function roundMoney4(value: string): string {
+  return canonical(money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP));
+}
+
+function nonNegativeMoney4(value: string): string {
+  return canonical(Decimal.max(money(value).toDecimalPlaces(4, Decimal.ROUND_HALF_UP), money('0')));
+}
+
+async function handleWorkingCapitalAndInventoryHealthPackDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'working_capital_and_inventory_health_pack' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được báo cáo vốn lưu động và sức khỏe tồn kho',
+    );
+  }
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'working_capital_and_inventory_health_pack',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'working_capital_and_inventory_health_pack',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const queryCtx = ctx as unknown as QueryContext;
+  const dbToday = await databaseToday(ctx.trx);
+  const clampedAsOf =
+    input.asOfDate !== undefined
+      ? input.asOfDate < dbToday
+        ? input.asOfDate
+        : dbToday
+      : undefined;
+  const periodInput =
+    input.period ?? (clampedAsOf !== undefined ? clampedAsOf.slice(0, 7) : dbToday.slice(0, 7));
+  const fyEndMonth = await fiscalYearEndMonthForPeriod(queryCtx, periodInput, legalEntityId);
+  const { from: periodFrom } = ledgerPeriod(periodInput, fyEndMonth);
+  if (periodFrom > dbToday) {
+    throw new DomainError(
+      'INVALID_PERIOD',
+      422,
+      'Kỳ báo cáo chưa bắt đầu; vui lòng chọn kỳ hiện tại hoặc kỳ trước đó',
+    );
+  }
+  const lang = input.lang ?? 'vi';
+
+  // Run sequentially on ctx.trx (single pg.Client inside command transaction).
+  const locale = await orgLocale(ctx);
+  const wc = await financeWorkingCapitalWorkbench(queryCtx, {
+    period: periodInput,
+    ...(clampedAsOf !== undefined ? { asOf: clampedAsOf } : {}),
+    legalEntityId,
+  });
+  const inv = await financeInventoryHealthWorkbench(queryCtx, {
+    period: periodInput,
+    ...(clampedAsOf !== undefined ? { asOf: clampedAsOf } : {}),
+    legalEntityId,
+  });
+
+  const currency = locale.baseCurrency.trim().toUpperCase();
+  const hasWorkingCapitalData =
+    !money(wc.ratios.closingAr).isZero() ||
+    !money(wc.ratios.closingAp).isZero() ||
+    !money(wc.ratios.closingInventory).isZero() ||
+    !money(wc.ratios.periodRevenue).isZero() ||
+    !money(wc.ratios.periodCogs).isZero() ||
+    !money(wc.ratios.periodPurchases).isZero() ||
+    wc.arAging.openPartyCount > 0 ||
+    wc.apAging.openPartyCount > 0 ||
+    wc.watchlistSummary.totalCount > 0;
+  const hasInventoryData =
+    inv.itemsScanned > 0 ||
+    !money(inv.gl.glInventoryGross).isZero() ||
+    !money(inv.gl.existingProvision2294).isZero() ||
+    !money(inv.gl.waitingShortage1381).isZero() ||
+    !money(inv.gl.periodCogs).isZero();
+
+  if (!hasWorkingCapitalData && !hasInventoryData) {
+    ctx.audit({
+      dispatch_kind: 'working_capital_and_inventory_health_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      period: periodInput,
+      as_of_date: wc.asOf,
+      status: 'empty',
+      no_data: true,
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'working_capital_and_inventory_health_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  const regime = inv.regime; // Governs TK 2294/1290 provision accounts and citation when mid-period regime switch occurs.
+  const isVnVnd = (regime === 'tt133' || regime === 'tt99') && currency === 'VND';
+  const arOverdueDec = Decimal.max(money(wc.arAging.overdueTotal).toDecimalPlaces(4, Decimal.ROUND_HALF_UP), money('0'));
+  const slowDeadDec = Decimal.max(money(inv.aging.slowDeadTotalValue).toDecimalPlaces(4, Decimal.ROUND_HALF_UP), money('0'));
+  const totalAmount = canonical(arOverdueDec.plus(slowDeadDec));
+  const itemCount =
+    wc.watchlistSummary.totalCount +
+    inv.aging.slowDeadTotalCount +
+    inv.cogsHealth.negativeStockCount +
+    inv.cogsHealth.unpricedCount;
+
+  const regimeLabel = ACCOUNTING_STANDARD_META[regime].shortLabel;
+  const dsoLabel = wc.ratios.dsoDays ?? '-';
+  const dpoLabel = wc.ratios.dpoDays ?? '-';
+  // Match CCC basis (151-157 in VN) rather than inventory-health DIO (152/153/155/156).
+  const dioLabel = wc.ratios.dioDays ?? '-';
+  const reviewBriefRaw =
+    lang === 'en'
+      ? `${regimeLabel} (${wc.period}, as of ${wc.asOf}): DSO ${dsoLabel}d, DPO ${dpoLabel}d, DIO ${dioLabel}d. Top-3 AR ${wc.concentration.customerAr.top3SharePct}%, AP ${wc.concentration.supplierAp.top3SharePct}%, watchlist ${wc.watchlistSummary.totalCount} (${wc.watchlistSummary.criticalCount} critical). Slow/dead stock ${inv.aging.slowDeadTotalCount} SKUs (${canonical(slowDeadDec)} ${currency}); provision ${inv.provisionHint.proposalTag} (${inv.provisionHint.accounts.provision}: ${roundMoney4(inv.provisionHint.existing2294Balance)} ${currency}). Review only.`
+      : `${regimeLabel} (kỳ ${wc.period}, ngày ${wc.asOf}): DSO ${dsoLabel} ngày, DPO ${dpoLabel} ngày, DIO ${dioLabel} ngày. Tập trung top 3 phải thu ${wc.concentration.customerAr.top3SharePct}%, phải trả ${wc.concentration.supplierAp.top3SharePct}%, danh sách theo dõi ${wc.watchlistSummary.totalCount} (${wc.watchlistSummary.criticalCount} nghiêm trọng). Hàng chậm/tồn chết ${inv.aging.slowDeadTotalCount} mã (${canonical(slowDeadDec)} ${currency}); dự phòng ${inv.provisionHint.proposalTag} (TK ${inv.provisionHint.accounts.provision}: ${roundMoney4(inv.provisionHint.existing2294Balance)} ${currency}). Chỉ rà soát.`;
+  const reviewBrief = reviewBriefRaw.slice(0, 600);
+
+  // Strictly zero-PII aggregate projection: drop partyId, partyName, itemId, code, name,
+  // pendingProposalId, and any free text from both workbenches.
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'working_capital_and_inventory_health_pack',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    period: wc.period,
+    asOfDate: wc.asOf,
+    currency,
+    regime,
+    workingCapital: {
+      periodDays: wc.ratios.periodDays,
+      dsoDays: wc.ratios.dsoDays,
+      dpoDays: wc.ratios.dpoDays,
+      dioDays: wc.ratios.dioDays,
+      netWorkingCapitalGapDays: wc.ratios.netWorkingCapitalGapDays,
+      cashConversionCycleDays: wc.ratios.cashConversionCycleDays,
+      cccIncludesInventory: wc.ratios.cccIncludesInventory,
+      dpoDenominatorSource: wc.ratios.dpoDenominatorSource,
+      closingAr: roundMoney4(wc.ratios.closingAr),
+      closingAp: roundMoney4(wc.ratios.closingAp),
+      arOverdueTotal: canonical(arOverdueDec),
+      arOverdueSharePct: wc.arAging.overdueSharePct,
+      apOverdueTotal: nonNegativeMoney4(wc.apAging.overdueTotal),
+      apOverdueSharePct: wc.apAging.overdueSharePct,
+      concentration: {
+        customerArTop1SharePct: wc.concentration.customerAr.top1SharePct,
+        customerArTop3SharePct: wc.concentration.customerAr.top3SharePct,
+        customerArFlagReason: wc.concentration.customerAr.flagReason,
+        customerArPartyCount: wc.concentration.customerAr.partyCount,
+        customerRevenueTop1SharePct: wc.concentration.customerRevenue.top1SharePct,
+        customerRevenueTop3SharePct: wc.concentration.customerRevenue.top3SharePct,
+        customerRevenueFlagReason: wc.concentration.customerRevenue.flagReason,
+        customerRevenuePartyCount: wc.concentration.customerRevenue.partyCount,
+        supplierApTop1SharePct: wc.concentration.supplierAp.top1SharePct,
+        supplierApTop3SharePct: wc.concentration.supplierAp.top3SharePct,
+        supplierApFlagReason: wc.concentration.supplierAp.flagReason,
+        supplierApPartyCount: wc.concentration.supplierAp.partyCount,
+        anyHighConcentration: wc.concentration.anyHighConcentration,
+      },
+      watchlist: {
+        totalCount: wc.watchlistSummary.totalCount,
+        criticalCount: wc.watchlistSummary.criticalCount,
+        marginPressureCount: wc.watchlistSummary.marginPressureCount,
+        totalOverdue: nonNegativeMoney4(wc.watchlistSummary.totalOverdueVnd),
+        truncated: wc.watchlistSummary.truncated,
+      },
+      truncated: wc.truncated,
+    },
+    inventoryHealth: {
+      costingMethod: inv.costingMethod,
+      glInventoryGross: roundMoney4(inv.gl.glInventoryGross),
+      glInventoryNet: roundMoney4(inv.gl.glInventoryNet),
+      existingProvision: roundMoney4(inv.gl.existingProvision2294),
+      negative2294Anomaly: inv.gl.negative2294Anomaly,
+      glSubledgerMismatch: inv.gl.glSubledgerMismatch,
+      reconciliationGap156: roundMoney4(inv.gl.reconciliationGap156),
+      waitingShortage1381: roundMoney4(inv.gl.waitingShortage1381),
+      dioDays: inv.gl.dioDays,
+      positiveSkuCount: inv.aging.positiveSkuCount,
+      positiveStockValue: nonNegativeMoney4(inv.aging.positiveStockValue),
+      slowDeadTotalCount: inv.aging.slowDeadTotalCount,
+      slowDeadTotalValue: canonical(slowDeadDec),
+      stagnantAndDeadValue: nonNegativeMoney4(inv.aging.stagnantAndDeadValue),
+      dead180PlusValue: nonNegativeMoney4(inv.aging.dead180PlusValue),
+      neverSoldCount: inv.aging.neverSoldCount,
+      neverSoldValue: nonNegativeMoney4(inv.aging.neverSoldValue),
+      slow6089Count: inv.aging.buckets.slow_60_89.skuCount,
+      slow6089Value: nonNegativeMoney4(inv.aging.buckets.slow_60_89.closingValue),
+      stagnant90179Count: inv.aging.buckets.stagnant_90_179.skuCount,
+      stagnant90179Value: nonNegativeMoney4(inv.aging.buckets.stagnant_90_179.closingValue),
+      dead180PlusCount: inv.aging.buckets.dead_180_plus.skuCount,
+      cogsHealthStatus: inv.cogsHealth.status,
+      negativeStockCount: inv.cogsHealth.negativeStockCount,
+      unpricedCount: inv.cogsHealth.unpricedCount,
+      estimatedUnderstatedCogs: nonNegativeMoney4(inv.cogsHealth.totalEstimatedUnderstatedCogsVnd),
+      unpostedProvisionalCogs: roundMoney4(inv.cogsHealth.unpostedProvisionalCogsVnd),
+      unclosedMonthCount: inv.cogsHealth.unclosedMonths.length,
+      provision: {
+        legalCitationId: isVnVnd ? inv.provisionHint.legalCitationId : null,
+        proposalTag: inv.provisionHint.proposalTag,
+        hasPendingProposal: inv.provisionHint.pendingProposalId !== null,
+        expenseAccount: inv.provisionHint.accounts.expense,
+        provisionAccount: inv.provisionHint.accounts.provision,
+        existingBalance: roundMoney4(inv.provisionHint.existing2294Balance),
+        stagnantAndDeadValue: nonNegativeMoney4(inv.provisionHint.stagnantAndDeadValue),
+        dead180PlusValue: nonNegativeMoney4(inv.provisionHint.dead180PlusValue),
+        readyForProposal: inv.provisionHint.prerequisites.readyForProposal,
+        periodLockedForAsOf: inv.provisionHint.prerequisites.periodLockedForAsOf,
+        hasNegativeStock: inv.provisionHint.prerequisites.hasNegativeStock,
+        hasUnpricedMoves: inv.provisionHint.prerequisites.hasUnpricedMoves,
+        hasUnclosedPriorPeriods: inv.provisionHint.prerequisites.hasUnclosedPriorPeriods,
+        hasWaitingShortage1381: inv.provisionHint.prerequisites.hasWaitingShortage1381,
+        negative2294Anomaly: inv.provisionHint.prerequisites.negative2294Anomaly,
+      },
+      itemsScanned: inv.itemsScanned,
+      itemsTruncated: inv.itemsTruncated,
+    },
+    reviewBrief,
+    totalAmount,
+    itemCount,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    outboundSendAllowed: false,
+    ledgerPostAllowed: false,
+    bankTransferAllowed: false,
+  });
+
+  const title = `Vy -> Ly: Vốn lưu động (DSO ${dsoLabel}d / DPO ${dpoLabel}d) & tồn kho (${inv.aging.slowDeadTotalCount} mã chậm/chết, ${inv.provisionHint.proposalTag}) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'working_capital_and_inventory_health_pack',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    period: wc.period,
+    as_of_date: wc.asOf,
+    proposal_id: inserted.id,
+    dso_days: wc.ratios.dsoDays,
+    dpo_days: wc.ratios.dpoDays,
+    dio_days: wc.ratios.dioDays,
+    inv_dio_days: inv.gl.dioDays,
+    watchlist_count: wc.watchlistSummary.totalCount,
+    slow_dead_count: inv.aging.slowDeadTotalCount,
+    negative_stock_count: inv.cogsHealth.negativeStockCount,
+    provision_tag: inv.provisionHint.proposalTag,
+    item_count: itemCount,
+    total_amount: totalAmount,
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', `Vy giao Ly lập báo cáo vốn lưu động và sức khỏe tồn kho kỳ ${wc.period} chờ rà soát (chưa ghi sổ)`);
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'working_capital_and_inventory_health_pack' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'working_capital_and_inventory_health_pack',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount,
+    totalAmount,
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: 0,
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
 export const vyLyReadinessQuery = defineQuery({
   name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
@@ -3300,6 +3639,9 @@ export const vyLyDispatchCommand = defineCommand({
     if (input.kind === 'cit_evidence_and_expense_variance_pack') {
       return handleCitEvidenceAndExpenseVariancePackDispatch(ctx, legalEntityId, input, requestHash);
     }
+    if (input.kind === 'working_capital_and_inventory_health_pack') {
+      return handleWorkingCapitalAndInventoryHealthPackDispatch(ctx, legalEntityId, input, requestHash);
+    }
     return handleApPayoutBatchDraftDispatch(ctx, legalEntityId, input, requestHash);
   },
 });
@@ -3359,7 +3701,8 @@ export const vyLyDraftAcknowledgeCommand = defineCommand({
                   ? '/bank'
                   : payload.draftType === 'books_health_and_unusual_entries_pack' ||
                       payload.draftType === 'bad_debt_and_cash_forecast_pack' ||
-                      payload.draftType === 'cit_evidence_and_expense_variance_pack'
+                      payload.draftType === 'cit_evidence_and_expense_variance_pack' ||
+                      payload.draftType === 'working_capital_and_inventory_health_pack'
                     ? '/accounting'
                     : '/vendors',
     };

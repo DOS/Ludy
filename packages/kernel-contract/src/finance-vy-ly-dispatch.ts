@@ -2,7 +2,7 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 10 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 11 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
@@ -13,6 +13,7 @@
 //   8. books_health_and_unusual_entries_pack (reads finance.books_health.summary + finance.unusual_entries.list; zero post/send/auto-review-mark)
 //   9. bad_debt_and_cash_forecast_pack (reads finance.bad_debt.provision + finance.cash_forecast; zero post/send/transfer)
 //  10. cit_evidence_and_expense_variance_pack (reads evaluateCitExpenseEvidencePeriod + financeExpenseVariance; zero post/send/transfer)
+//  11. working_capital_and_inventory_health_pack (reads financeWorkingCapitalWorkbench + financeInventoryHealthWorkbench; zero post/send/transfer)
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
 import { BAD_DEBT_KINDS } from './finance-bad-debt-provision.ts';
@@ -20,9 +21,18 @@ import { zBooksHealthBand, zBooksHealthHintCode, zBooksHealthItemKey } from './f
 import { CIT_EVIDENCE_CATEGORY_VALUES, zCitEvidenceCategory } from './finance-cit-evidence.ts';
 import { zCloseAutopilotPackVersion, zCloseAutopilotStepKey } from './finance-close-autopilot.ts';
 import { EXPENSE_VARIANCE_MAX_LINES, zExpenseVarianceSourceKind } from './finance-expense-variance.ts';
+import {
+  zInventoryCogsHealthStatus,
+  zInventoryProvisionContraAccount,
+  zInventoryProvisionExpenseAccount,
+} from './finance-inventory-health.ts';
 import { zCloseMonth } from './finance-month-close.ts';
 import { TAX_RISK_BAND_VALUES } from './finance-month-end.ts';
 import { UNUSUAL_MAX_HITS, zUnusualControlGroup, zUnusualEntryRule } from './finance-unusual-entries.ts';
+import {
+  zWorkingCapitalConcentrationFlagReason,
+  zWorkingCapitalDpoDenominatorSource,
+} from './finance-working-capital.ts';
 import { zLyOpsToolName } from './ly-ops.ts';
 import { zNoticeLevel, zReminderStage } from './payment-reminder.ts';
 import { RECEIVABLE_REVIEW_BANDS } from './receivable-review.ts';
@@ -31,12 +41,14 @@ import {
   zConfidenceScore,
   zConfidenceTier,
   zId,
+  zLedgerPeriod,
   zLocalDate,
   zLocalizationPack,
   zMoney,
   zVatPeriod,
   zVatWarning,
 } from './schemas.ts';
+import { zStockCostingMethod } from './stock.ts';
 
 export const VY_LY_DISPATCH_COMMAND = 'finance.vy_ly.dispatch' as const;
 export const VY_LY_DRAFT_ACK_COMMAND = 'finance.vy_ly.draft_acknowledge' as const;
@@ -55,6 +67,7 @@ export const VY_LY_DISPATCH_KINDS = [
   'books_health_and_unusual_entries_pack',
   'bad_debt_and_cash_forecast_pack',
   'cit_evidence_and_expense_variance_pack',
+  'working_capital_and_inventory_health_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -222,6 +235,16 @@ export const zVyLyCitEvidenceAndExpenseVariancePackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+export const zVyLyWorkingCapitalAndInventoryHealthPackInput = z.strictObject({
+  kind: z.literal('working_capital_and_inventory_health_pack'),
+  period: zLedgerPeriod.optional(),
+  asOfDate: zVyLyForecastAsOfDate.optional(),
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
@@ -233,6 +256,7 @@ export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyBooksHealthAndUnusualEntriesPackInput,
   zVyLyBadDebtAndCashForecastPackInput,
   zVyLyCitEvidenceAndExpenseVariancePackInput,
+  zVyLyWorkingCapitalAndInventoryHealthPackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -649,6 +673,113 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
       missingAverage: z.boolean(),
       moreFlagged: z.number().int().nonnegative(),
       lines: z.array(zVyLyExpenseVarianceBriefItem).max(VY_LY_EXPENSE_VARIANCE_ITEMS_MAX),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+    bankTransferAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('working_capital_and_inventory_health_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    period: zLedgerPeriod,
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    regime: zAccountingRegime,
+    workingCapital: z.strictObject({
+      periodDays: z.number().int().positive(),
+      dsoDays: z.string().max(32).nullable(),
+      dpoDays: z.string().max(32).nullable(),
+      dioDays: z.string().max(32).nullable(),
+      netWorkingCapitalGapDays: z.string().max(32).nullable(),
+      cashConversionCycleDays: z.string().max(32).nullable(),
+      cccIncludesInventory: z.boolean(),
+      dpoDenominatorSource: zWorkingCapitalDpoDenominatorSource,
+      closingAr: zVyLySignedDecimalAmount,
+      closingAp: zVyLySignedDecimalAmount,
+      arOverdueTotal: zVyLyDecimalAmount,
+      arOverdueSharePct: z.string().max(24),
+      apOverdueTotal: zVyLyDecimalAmount,
+      apOverdueSharePct: z.string().max(24),
+      concentration: z.strictObject({
+        customerArTop1SharePct: z.string().max(24),
+        customerArTop3SharePct: z.string().max(24),
+        customerArFlagReason: zWorkingCapitalConcentrationFlagReason,
+        customerArPartyCount: z.number().int().nonnegative(),
+        customerRevenueTop1SharePct: z.string().max(24),
+        customerRevenueTop3SharePct: z.string().max(24),
+        customerRevenueFlagReason: zWorkingCapitalConcentrationFlagReason,
+        customerRevenuePartyCount: z.number().int().nonnegative(),
+        supplierApTop1SharePct: z.string().max(24),
+        supplierApTop3SharePct: z.string().max(24),
+        supplierApFlagReason: zWorkingCapitalConcentrationFlagReason,
+        supplierApPartyCount: z.number().int().nonnegative(),
+        anyHighConcentration: z.boolean(),
+      }),
+      watchlist: z.strictObject({
+        totalCount: z.number().int().nonnegative(),
+        criticalCount: z.number().int().nonnegative(),
+        marginPressureCount: z.number().int().nonnegative(),
+        totalOverdue: zVyLyDecimalAmount,
+        truncated: z.boolean(),
+      }),
+      truncated: z.boolean(),
+    }),
+    inventoryHealth: z.strictObject({
+      costingMethod: zStockCostingMethod,
+      glInventoryGross: zVyLySignedDecimalAmount,
+      glInventoryNet: zVyLySignedDecimalAmount,
+      existingProvision: zVyLySignedDecimalAmount,
+      negative2294Anomaly: z.boolean(),
+      glSubledgerMismatch: z.boolean(),
+      reconciliationGap156: zVyLySignedDecimalAmount,
+      waitingShortage1381: zVyLySignedDecimalAmount,
+      dioDays: z.string().max(32).nullable(),
+      positiveSkuCount: z.number().int().nonnegative(),
+      positiveStockValue: zVyLyDecimalAmount,
+      slowDeadTotalCount: z.number().int().nonnegative(),
+      slowDeadTotalValue: zVyLyDecimalAmount,
+      stagnantAndDeadValue: zVyLyDecimalAmount,
+      dead180PlusValue: zVyLyDecimalAmount,
+      neverSoldCount: z.number().int().nonnegative(),
+      neverSoldValue: zVyLyDecimalAmount,
+      slow6089Count: z.number().int().nonnegative(),
+      slow6089Value: zVyLyDecimalAmount,
+      stagnant90179Count: z.number().int().nonnegative(),
+      stagnant90179Value: zVyLyDecimalAmount,
+      dead180PlusCount: z.number().int().nonnegative(),
+      cogsHealthStatus: zInventoryCogsHealthStatus,
+      negativeStockCount: z.number().int().nonnegative(),
+      unpricedCount: z.number().int().nonnegative(),
+      estimatedUnderstatedCogs: zVyLyDecimalAmount,
+      unpostedProvisionalCogs: zVyLySignedDecimalAmount,
+      unclosedMonthCount: z.number().int().nonnegative(),
+      provision: z.strictObject({
+        legalCitationId: z.string().max(64).nullable(),
+        proposalTag: z.string().min(1).max(40),
+        hasPendingProposal: z.boolean(),
+        expenseAccount: zInventoryProvisionExpenseAccount,
+        provisionAccount: zInventoryProvisionContraAccount,
+        existingBalance: zVyLySignedDecimalAmount,
+        stagnantAndDeadValue: zVyLyDecimalAmount,
+        dead180PlusValue: zVyLyDecimalAmount,
+        readyForProposal: z.boolean(),
+        periodLockedForAsOf: z.boolean(),
+        hasNegativeStock: z.boolean(),
+        hasUnpricedMoves: z.boolean(),
+        hasUnclosedPriorPeriods: z.boolean(),
+        hasWaitingShortage1381: z.boolean(),
+        negative2294Anomaly: z.boolean(),
+      }),
+      itemsScanned: z.number().int().nonnegative(),
+      itemsTruncated: z.boolean(),
     }),
     reviewBrief: z.string().max(600).nullable(),
     totalAmount: zVyLyDecimalAmount,

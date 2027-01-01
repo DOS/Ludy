@@ -379,3 +379,148 @@ describe('VyLyDraftProposalCard CIT evidence & expense variance (#14245)', () =>
     expect(partialBasisHtml).toContain('data-testid="vy-ly-expense-variance-partial-basis"');
   });
 });
+
+type WcInventoryDraft = Extract<InboxVyLyDraftPreview, { draftType: 'working_capital_and_inventory_health_pack' }>;
+
+function makeWcInventoryDraft(overrides: Partial<WcInventoryDraft> = {}): WcInventoryDraft {
+  return {
+    draftType: 'working_capital_and_inventory_health_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'wc-inv-pack-01',
+    period: '2026-Q3',
+    asOfDate: '2026-09-30',
+    currency: 'VND',
+    regime: 'tt133',
+    workingCapital: {
+      periodDays: 92,
+      dsoDays: '46',
+      dpoDays: '30',
+      dioDays: '25',
+      netWorkingCapitalGapDays: '16',
+      cashConversionCycleDays: '41',
+      cccIncludesInventory: true,
+      dpoDenominatorSource: 'cogs',
+      closingAr: '100000000',
+      closingAp: '50000000',
+      arOverdueTotal: '40000000',
+      arOverdueSharePct: '40',
+      apOverdueTotal: '10000000',
+      apOverdueSharePct: '20',
+      concentration: {
+        customerArTop1SharePct: '60',
+        customerArTop3SharePct: '90',
+        customerArFlagReason: 'both',
+        customerArPartyCount: 3,
+        customerRevenueTop1SharePct: '55',
+        customerRevenueTop3SharePct: '88',
+        customerRevenueFlagReason: 'both',
+        customerRevenuePartyCount: 3,
+        supplierApTop1SharePct: '40',
+        supplierApTop3SharePct: '70',
+        supplierApFlagReason: 'none',
+        supplierApPartyCount: 4,
+        anyHighConcentration: true,
+      },
+      watchlist: {
+        totalCount: 2,
+        criticalCount: 1,
+        marginPressureCount: 1,
+        totalOverdue: '40000000',
+        truncated: false,
+      },
+      truncated: false,
+    },
+    inventoryHealth: {
+      costingMethod: 'monthly_weighted_average',
+      glInventoryGross: '80000000',
+      glInventoryNet: '75000000',
+      existingProvision: '5000000',
+      negative2294Anomaly: false,
+      glSubledgerMismatch: true,
+      reconciliationGap156: '1000000',
+      waitingShortage1381: '0',
+      dioDays: '25',
+      positiveSkuCount: 4,
+      positiveStockValue: '79000000',
+      slowDeadTotalCount: 2,
+      slowDeadTotalValue: '15000000',
+      stagnantAndDeadValue: '12000000',
+      dead180PlusValue: '8000000',
+      neverSoldCount: 1,
+      neverSoldValue: '8000000',
+      slow6089Count: 0,
+      slow6089Value: '0',
+      stagnant90179Count: 1,
+      stagnant90179Value: '4000000',
+      dead180PlusCount: 1,
+      cogsHealthStatus: 'warning',
+      negativeStockCount: 0,
+      unpricedCount: 0,
+      estimatedUnderstatedCogs: '0',
+      unpostedProvisionalCogs: '0',
+      unclosedMonthCount: 0,
+      provision: {
+        legalCitationId: 'vn/tt/48-2019-btc/art-4',
+        proposalTag: '[DPHTK:2026-09-30]',
+        hasPendingProposal: true,
+        expenseAccount: '632',
+        provisionAccount: '2294',
+        existingBalance: '5000000',
+        stagnantAndDeadValue: '12000000',
+        dead180PlusValue: '8000000',
+        readyForProposal: false,
+        periodLockedForAsOf: false,
+        hasNegativeStock: false,
+        hasUnpricedMoves: false,
+        hasUnclosedPriorPeriods: false,
+        hasWaitingShortage1381: false,
+        negative2294Anomaly: false,
+      },
+      itemsScanned: 4,
+      itemsTruncated: false,
+    },
+    reviewBrief: null,
+    totalAmount: '55000000',
+    itemCount: 4,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard working capital & inventory health (#14273)', () => {
+  it('renders DSO/DPO/DIO/CCC, top-3 concentration, watchlist, and [DPHTK:] provision totals in VI and EN', () => {
+    const viHtml = renderCard('vi', makeWcInventoryDraft());
+    expect(viHtml).toContain('Vốn lưu động &amp; mức độ tập trung (2026-Q3)');
+    expect(viHtml).toContain('46d');
+    expect(viHtml).toContain('30d');
+    expect(viHtml).toContain('90%');
+    expect(viHtml).toContain('[DPHTK:2026-09-30]');
+    expect(viHtml).toContain('2294');
+    expect(viHtml).toContain('Lệch sổ cái');
+    expect(viHtml).toContain('Có nháp dự phòng chờ duyệt');
+    expect(viHtml).toContain('/$slug/accounting');
+    expect(viHtml).toContain('/$slug/stock');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeWcInventoryDraft());
+    expect(enHtml).toContain('Working capital &amp; concentration (2026-Q3)');
+    expect(enHtml).toContain('High concentration');
+    expect(enHtml).toContain('GL mismatch');
+    expect(enHtml).toContain('Pending provision draft');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    // DIO tile uses workingCapital.dioDays so it stays consistent with CCC (151-157 vs 152/153/155/156).
+    const base = makeWcInventoryDraft();
+    const mismatchDioHtml = renderCard(
+      'en',
+      makeWcInventoryDraft({
+        workingCapital: { ...base.workingCapital, dioDays: '25', cashConversionCycleDays: '41' },
+        inventoryHealth: { ...base.inventoryHealth, dioDays: '19' },
+      }),
+    );
+    expect(mismatchDioHtml).toContain('25d');
+    expect(mismatchDioHtml).not.toContain('19d');
+  });
+});
