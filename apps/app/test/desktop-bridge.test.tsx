@@ -9,6 +9,7 @@ import {
   __resetDesktopBridgeForTest,
   desktopNotetakerActions,
   getDesktopNotetakerState,
+  hasDesktopInsetTitleBar,
   hasDesktopNotetakerBridge,
   isLudyDesktop,
   isSafeWorkspaceRoute,
@@ -123,6 +124,7 @@ describe('desktop-bridge', () => {
   it('acts as a safe no-op outside Ludy Desktop', async () => {
     installMockBridge(undefined);
     expect(isLudyDesktop()).toBe(false);
+    expect(hasDesktopInsetTitleBar()).toBe(false);
     expect(hasDesktopNotetakerBridge()).toBe(false);
     expect(() => setDesktopBadgeCount(5)).not.toThrow();
     expect(() => showDesktopNotification('Hello', { route: '/acme/meetings' })).not.toThrow();
@@ -233,6 +235,30 @@ describe('desktop-bridge', () => {
     await Promise.resolve();
     expect(c).toHaveBeenCalled();
     unsubC();
+  });
+
+  it('reports hasDesktopInsetTitleBar strictly for boolean true (#14199)', () => {
+    installMockBridge(makeMockBridge({ hasInsetTitleBar: true }).bridge);
+    expect(hasDesktopInsetTitleBar()).toBe(true);
+
+    installMockBridge(makeMockBridge({ hasInsetTitleBar: false }).bridge);
+    expect(hasDesktopInsetTitleBar()).toBe(false);
+
+    installMockBridge(
+      makeMockBridge({ hasInsetTitleBar: 'true' as unknown as boolean }).bridge,
+    );
+    expect(hasDesktopInsetTitleBar()).toBe(false);
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: {
+        get ludyWorkspace() {
+          throw new Error('blocked');
+        },
+      },
+    });
+    expect(hasDesktopInsetTitleBar()).toBe(false);
   });
 
   it('hides Notetaker UI on older desktop bridges without Notetaker methods', () => {

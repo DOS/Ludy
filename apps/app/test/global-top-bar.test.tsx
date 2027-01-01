@@ -2,6 +2,7 @@
 // Unit and SSR checks for Global Top Bar (#4926): fixed cluster order, module/role quick-create gating,
 // Vy permission & AI budget meter degradation, and accessible landmarks.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { AiMeter } from '@ludy/kernel-contract';
@@ -14,6 +15,7 @@ const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient }))
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'finance', 'notes', 'projects', 'crm', 'sign'], supportUrl: 'mailto:support@example.com' }),
+  serverHasConfig: () => Promise.resolve(false),
 }));
 
 vi.mock('../src/lib/api-base.ts', () => ({
@@ -54,6 +56,9 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { GlobalTopBar } = await import('../src/components/global-top-bar.tsx');
+const { DesktopDragStrip } = await import('../src/components/desktop-drag-strip.tsx');
+const { BootFailed } = await import('../src/components/boot-failed.tsx');
+const { ServerUnreachable } = await import('../src/components/server-unreachable.tsx');
 const { PhoneHeader } = await import('../src/components/phone-header.tsx');
 const { Logo, LogoMark } = await import('../src/components/ui.tsx');
 const { VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
@@ -460,5 +465,133 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(pendingHtml).toContain('size-7');
     expect(pendingHtml).not.toContain('data-testid="account-menu-skeleton"');
     expect(pendingHtml).not.toContain('>dos<');
+  });
+
+  it('applies macOS hiddenInset padding and drag/no-drag classes only when hasInsetTitleBar is true (#14199)', () => {
+    const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const restoreWindow = () => {
+      if (originalWindowDescriptor) {
+        Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+      } else {
+        delete (globalThis as { window?: unknown }).window;
+      }
+    };
+    const renderTopBar = () =>
+      render(
+        'vi',
+        <GlobalTopBar
+          canViewAiBudgets={false}
+          slug="acme"
+          pathname="/acme/overview"
+          hasSecondary={true}
+          secondaryCollapsed={false}
+          onToggleSecondary={() => undefined}
+          onOpenPalette={() => undefined}
+          paletteKeys="Cmd K"
+          quickCreateItems={[]}
+          vyOpen={false}
+          onOpenVy={() => undefined}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+
+    try {
+      // Web / SSR (window undefined): unchanged layout with no inset padding or drag regions.
+      delete (globalThis as { window?: unknown }).window;
+      const webHtml = renderTopBar();
+      expect(webHtml).not.toContain('pl-[76px]');
+      expect(webHtml).not.toContain('[-webkit-app-region:drag]');
+      expect(webHtml).not.toContain('[-webkit-app-region:no-drag]');
+
+      // Windows / Linux Desktop (hasInsetTitleBar: false): unchanged layout.
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: { ludyWorkspace: { hasInsetTitleBar: false } },
+      });
+      const nonMacHtml = renderTopBar();
+      expect(nonMacHtml).not.toContain('pl-[76px]');
+      expect(nonMacHtml).not.toContain('[-webkit-app-region:drag]');
+      expect(nonMacHtml).not.toContain('[-webkit-app-region:no-drag]');
+
+      // macOS Desktop (hasInsetTitleBar: true): inset padding + draggable header + non-draggable interactive regions.
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: { ludyWorkspace: { hasInsetTitleBar: true } },
+      });
+      const macHtml = renderTopBar();
+      const headerOpen = macHtml.match(/<header[^>]*>/)?.[0] ?? '';
+      expect(headerOpen).toContain('pl-[76px]');
+      expect(headerOpen).toContain('[-webkit-app-region:drag]');
+      expect(macHtml).toContain('class="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"');
+      expect(macHtml).toContain('class="flex min-w-0 flex-1 justify-center px-2"');
+      const searchBtnOpen = macHtml.match(/<button[^>]*data-testid="topbar-search-btn"[^>]*>/)?.[0] ?? '';
+      expect(searchBtnOpen).toContain('[-webkit-app-region:no-drag]');
+      const rightClusterOpen = macHtml.match(/<div[^>]*data-testid="topbar-utility-cluster"[^>]*>/)?.[0] ?? '';
+      expect(rightClusterOpen).toContain('[-webkit-app-region:no-drag]');
+
+      // PhoneHeader (reached via narrow width or page zoom) gets matching inset, drag, and no-drag classes on macOS only.
+      const macPhoneHtml = render(
+        'vi',
+        <PhoneHeader
+          slug="acme"
+          orgName="Acme"
+          attention={false}
+          onOpenMenu={() => undefined}
+          onOpenPalette={() => undefined}
+          onOpenVy={() => undefined}
+          gmName="Vy"
+        />,
+      );
+      const phoneHeaderOpen = macPhoneHtml.match(/<header[^>]*data-testid="phone-header"[^>]*>/)?.[0] ?? '';
+      expect(phoneHeaderOpen).toContain('pl-[76px]');
+      expect(phoneHeaderOpen).toContain('[-webkit-app-region:drag]');
+      expect(macPhoneHtml.match(/<a[^>]*data-testid="phone-home-link"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
+      expect(macPhoneHtml.match(/<button[^>]*data-testid="phone-vy-btn"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
+      expect(macPhoneHtml.match(/<button[^>]*data-testid="phone-search"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
+
+      // Fallback drag strip for non-org screens (/login, /mfa, /onboarding, error/not-found) and boot/offline screens renders only on macOS Desktop.
+      const macStripHtml = render('vi', <DesktopDragStrip />);
+      expect(macStripHtml).toContain('data-testid="desktop-drag-strip"');
+      expect(macStripHtml).toContain('[-webkit-app-region:drag]');
+      expect(render('vi', <BootFailed />)).toContain('data-testid="desktop-drag-strip"');
+      expect(render('vi', <ServerUnreachable />)).toContain('data-testid="desktop-drag-strip"');
+
+      // Full-screen eSign studio and modal/sheet CSS rules declare no-drag and subtract drag-strip height from min-h-screen/dvh.
+      const stylesCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+      expect(stylesCss).toContain("[data-testid='sign-prepare-studio']");
+      expect(stylesCss).toContain('-webkit-app-region: no-drag;');
+      expect(stylesCss).toContain('min-height: calc(100dvh - 2.5rem);');
+      const studioSrc = readFileSync(new URL('../src/components/sign/sign-prepare-studio.tsx', import.meta.url), 'utf8');
+      expect(studioSrc).toContain("hasDesktopInsetTitleBar() && 'pl-[76px] lg:pl-[76px]'");
+
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: { ludyWorkspace: { hasInsetTitleBar: false } },
+      });
+      expect(render('vi', <DesktopDragStrip />)).toBe('');
+      expect(render('vi', <BootFailed />)).not.toContain('data-testid="desktop-drag-strip"');
+      expect(render('vi', <ServerUnreachable />)).not.toContain('data-testid="desktop-drag-strip"');
+      expect(
+        render(
+          'vi',
+          <PhoneHeader
+            slug="acme"
+            orgName="Acme"
+            attention={false}
+            onOpenMenu={() => undefined}
+            onOpenPalette={() => undefined}
+          />,
+        ),
+      ).not.toContain('[-webkit-app-region:drag]');
+
+      delete (globalThis as { window?: unknown }).window;
+      expect(render('vi', <DesktopDragStrip />)).toBe('');
+    } finally {
+      restoreWindow();
+    }
   });
 });

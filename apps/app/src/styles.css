@@ -32,6 +32,39 @@ body,
   scrollbar-gutter: stable;
 }
 
+/* macOS hiddenInset window drag and overlay hit-testing rules (#14199). */
+body:has([data-testid='global-top-bar'], [data-testid='phone-header']) .ludy-desktop-drag-strip {
+  display: none;
+}
+
+body:has(.ludy-desktop-drag-strip):not(:has([data-testid='global-top-bar'], [data-testid='phone-header'])) {
+  padding-top: 2.5rem;
+}
+
+body:has(.ludy-desktop-drag-strip):not(:has([data-testid='global-top-bar'], [data-testid='phone-header'])) .min-h-screen,
+body:has(.ludy-desktop-drag-strip):not(:has([data-testid='global-top-bar'], [data-testid='phone-header'])) .min-h-dvh {
+  min-height: calc(100dvh - 2.5rem);
+}
+
+/* Electron drag regions ignore z-index, so overlays, backdrops, drawers, popovers, menus, and full-screen studios declare no-drag explicitly. */
+[data-slot='sheet-overlay'],
+[data-slot='sheet-content'],
+[data-slot='dialog-overlay'],
+[data-slot='dialog-content'],
+[data-slot='popover-content'],
+[data-slot='dropdown-menu-content'],
+[data-slot='menu-content'],
+[data-slot='tooltip-content'],
+[data-testid='sign-prepare-studio'] {
+  -webkit-app-region: no-drag;
+}
+
+body:has([data-slot='sheet-content'], [data-slot='dialog-content'], [data-testid='sign-prepare-studio']) [data-testid='global-top-bar'],
+body:has([data-slot='sheet-content'], [data-slot='dialog-content'], [data-testid='sign-prepare-studio']) [data-testid='phone-header'],
+body:has([data-slot='sheet-content'], [data-slot='dialog-content'], [data-testid='sign-prepare-studio']) .ludy-desktop-drag-strip {
+  -webkit-app-region: no-drag;
+}
+
 /* Suppress transitions during dark/light theme toggles so colors switch atomically without flicker and without inline <style> tags (CSP style-src 'self', #9898). */
 html.ludy-theme-switching *,
 html.ludy-theme-switching *::before,

@@ -14,6 +14,8 @@ const CHANNEL_NOTETAKER_GET_STATE = 'workspace-notetaker-get-state';
 const CHANNEL_NOTETAKER_STATE = 'workspace-notetaker-state';
 const CHANNEL_NOTETAKER_ACTION = 'workspace-notetaker-action';
 const DESKTOP_OAUTH_REDIRECT_URI = 'vn.ludy.desktop://oauth-login/callback';
+const HAS_INSET_TITLE_BAR =
+  typeof process !== 'undefined' && process !== null && process.platform === 'darwin';
 
 const MAX_BADGE_COUNT = 9999;
 const MAX_RAW_NOTIFICATION_INPUT = 4096;
@@ -258,6 +260,7 @@ function invokeNotetakerAction(action) {
 }
 
 const workspaceApi = Object.freeze({
+  hasInsetTitleBar: HAS_INSET_TITLE_BAR,
   oauthRedirectUri: DESKTOP_OAUTH_REDIRECT_URI,
   setBadgeCount: (count) => {
     if (

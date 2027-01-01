@@ -6,6 +6,7 @@ import { RouterProvider } from '@tanstack/react-router';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BootFailed } from './components/boot-failed.tsx';
+import { DesktopDragStrip } from './components/desktop-drag-strip.tsx';
 import { ServerUnreachable } from './components/server-unreachable.tsx';
 import { brandName, setBrandName } from './i18n/brand.ts';
 import { I18nProvider } from './i18n/provider.tsx';
@@ -140,6 +141,7 @@ async function start() {
         root.render(
           <IconDefaults>
             <main className="flex min-h-full items-center justify-center bg-background px-4">
+              <DesktopDragStrip />
               <div className="max-w-md text-center">
                 <h1 className="text-lg font-semibold text-foreground">Unable to load application</h1>
                 <div className="mt-6 flex justify-center">

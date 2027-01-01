@@ -8,6 +8,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@ludy/ui/co
 import { Input } from '@ludy/ui/components/input';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { cn } from '@ludy/ui/lib/utils';
+import { hasDesktopInsetTitleBar } from '../../lib/desktop-bridge.ts';
 import { AiActionButton } from '../ai-action-button.tsx';
 import type {
   SignEnvelopeDocumentSummary,
@@ -1921,7 +1922,10 @@ export function SignPrepareStudio({
 
       {/* Single compact topbar on desktop: Back + Title on left; Undo/Redo icons, Preview, Save, Send on right */}
       <header
-        className="flex shrink-0 flex-col border-b border-border bg-card lg:flex-row lg:items-center lg:justify-between lg:gap-2 lg:px-3 lg:py-1.5"
+        className={cn(
+          'flex shrink-0 flex-col border-b border-border bg-card lg:flex-row lg:items-center lg:justify-between lg:gap-2 lg:px-3 lg:py-1.5',
+          hasDesktopInsetTitleBar() && 'pl-[76px] lg:pl-[76px]',
+        )}
         data-testid="studio-top-bar"
       >
         <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-1.5 lg:contents">

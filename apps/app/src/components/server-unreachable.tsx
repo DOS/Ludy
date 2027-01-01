@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'use-intl';
 import { serverHasConfig } from '../lib/auth.ts';
 import { useDocumentVisible } from '../lib/use-document-visible.ts';
+import { DesktopDragStrip } from './desktop-drag-strip.tsx';
 import { Logo } from './logo.tsx';
 
 export const RECONNECT_INTERVAL_MS = 5_000;
@@ -68,7 +69,8 @@ export function ServerUnreachable({ reload = () => window.location.reload() }: {
 
   const status = checking ? 'serverChecking' : attempts >= RECONNECT_MAX_ATTEMPTS ? 'serverRetryStopped' : 'serverReconnecting';
   return (
-    <main className="flex min-h-screen items-center justify-center bg-background px-4">
+    <main className="flex min-h-full items-center justify-center bg-background px-4">
+      <DesktopDragStrip />
       <div className="max-w-md text-center">
         <Logo />
         <h1 className="mt-6 text-lg font-semibold text-foreground">{t('serverUnreachable')}</h1>
