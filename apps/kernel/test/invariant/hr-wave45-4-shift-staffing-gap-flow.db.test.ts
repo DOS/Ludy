@@ -7,6 +7,8 @@
 // - Excludes erased employees (erased_at IS NOT NULL) when counting assigned headcount
 // - Emits strictly non-PII aggregate counts (zero employee IDs, candidate names, branch/department names)
 // - Read-only query hr.flow.shift_staffing_gaps_eval writes zero nested R0 audit_event rows (#14104)
+// - Blocks custom AI steps with CONFIDENTIAL_AI_BLOCKED (zero LLM calls) and blocks task interpolation
+//   of confidential trigger fields with PRIVATE_SOURCE_VISIBILITY_LEAK
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under test and ./fixtures/.
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -14,11 +16,24 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
-import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { vietnamToday, type HrFlowShiftStaffingGap } from '@ludy/kernel-contract';
+import {
+  createOrg,
+  kernelCommands,
+  kernelQueries,
+  upsertIdentity,
+  type FlowDispatchResult,
+} from '@ludy/kernel';
+import {
+  vietnamToday,
+  type FlowView,
+  type HrFlowShiftStaffingGap,
+} from '@ludy/kernel-contract';
 import { addCalendarDaysIso } from '@ludy/l10n-vn';
 import { Runtime } from '@ludy/kernel-runtime';
 import { defaultStaffingGapWeekWindow, hrCommands, hrQueries } from '@ludy/mod-hr';
+import { systemMeter } from '../../src/ai-meter.ts';
+import { runAutomationFlowAiJob } from '../../src/automation-flows-ai-worker.ts';
+import { runAutomationFlowJob } from '../../src/automation-flows-worker.ts';
 import {
   createDbPool,
   createRawPool,
@@ -377,6 +392,110 @@ suite('invariant: Wave 45-4 hr.shift.staffing_gap snapshot & PDPL isolation (#14
         expect(FORBIDDEN_KEYS.has(key)).toBe(false);
       }
     }
+  });
+
+  it('blocks custom AI steps with CONFIDENTIAL_AI_BLOCKED and blocks confidential trigger interpolation with PRIVATE_SOURCE_VISIBILITY_LEAK', async () => {
+    let aiCalls = 0;
+    const forbidAiRunner = {
+      executeStep: async () => {
+        aiCalls += 1;
+        throw new Error('AI runner must never be invoked for hr.shift.staffing_gap');
+      },
+    };
+    const aiFlow = await appRt.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'HR Shift Gap Invariant AI Guard',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.shift.staffing_gap',
+        legalEntityId: entityA1,
+        steps: [
+          {
+            id: 'ai_sum',
+            kind: 'ai',
+            actionType: 'ai.summarize',
+            onAiUnavailable: 'use_deterministic_fallback',
+            config: { language: 'vi', fallbackText: 'Da chan AI cho canh bao thieu nhan su ca.' },
+          },
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgA },
+    );
+    await appRt.execute('kernel.flow.enable', { flowId: aiFlow.id }, { actor: asUser(owner), orgId: orgA });
+
+    const eventId = randomUUID();
+    const rawPayload = { legalEntityId: entityA1, dateFrom, dateTo };
+    const parked = await runAutomationFlowJob(
+      { runtime: workerRt },
+      {
+        orgId: orgA,
+        flowId: aiFlow.id,
+        triggerEventId: eventId,
+        triggerEventType: 'hr.shift.staffing_gap',
+        rawPayload,
+      },
+    );
+    expect(parked.status).toBe('waiting_ai');
+
+    const aiRes = await runAutomationFlowAiJob(
+      {
+        runtime: workerRt,
+        flowAiRunner: forbidAiRunner,
+        aiMeter: systemMeter(workerRt, { defaultMonthlyBudget: '100' }),
+      },
+      {
+        orgId: orgA,
+        flowId: aiFlow.id,
+        runId: parked.pendingAiStep!.runId,
+        stepIndex: parked.pendingAiStep!.stepIndex,
+        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
+        triggerEventId: eventId,
+        triggerEventType: 'hr.shift.staffing_gap',
+        rawPayload,
+      },
+    );
+    expect(aiCalls).toBe(0);
+    expect(aiRes.executionMode).toBe('ai_fallback');
+    expect(aiRes.reasonCode).toBe('CONFIDENTIAL_AI_BLOCKED');
+
+    const leakFlow = await appRt.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'HR Shift Gap Invariant Leak Guard',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.shift.staffing_gap',
+        legalEntityId: entityA1,
+        steps: [
+          {
+            id: 'leak_task',
+            kind: 'action',
+            actionType: 'kernel.flow.create_task',
+            config: { title: 'Shift gap {{trigger.staffingGap.bucket}}' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId: orgA },
+    );
+    await appRt.execute('kernel.flow.enable', { flowId: leakFlow.id }, { actor: asUser(owner), orgId: orgA });
+    const leakRes = await workerRt.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: leakFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'hr.shift.staffing_gap',
+        rawPayload,
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(leakRes.status).toBe('failed');
+    expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
   });
 
   it('refuses MODULE_OFF / returns empty rows when hr app is turned off or org is offboarding', async () => {

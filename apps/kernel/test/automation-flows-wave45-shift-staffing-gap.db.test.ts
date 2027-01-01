@@ -4,8 +4,10 @@
 //     for criticalCount, warnCount, totalGaps, and legalEntityId
 //   - Template shift_staffing_gap_review installs one-click (hasAiStep=false), fires once per
 //     (legalEntityId, weekStart, bucket), escalates warn -> critical, creates content-free R1 task +
-//     link-only notice, never mutates shift_assignment, and blocks custom AI steps with CONFIDENTIAL_AI_BLOCKED
-//   - Custom flow interpolating confidential fields into org-visible tasks fails with PRIVATE_SOURCE_VISIBILITY_LEAK
+//     link-only notice, and never mutates shift_assignment
+//   - Condition gating does not burn the bucket idempotency key
+//   (Security invariants CONFIDENTIAL_AI_BLOCKED and PRIVATE_SOURCE_VISIBILITY_LEAK live in
+//    apps/kernel/test/invariant/hr-wave45-4-shift-staffing-gap-flow.db.test.ts.)
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -30,9 +32,6 @@ import {
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
 import { defaultStaffingGapWeekWindow, hrCommands, hrQueries } from '@ludy/mod-hr';
-import { systemMeter } from '../src/ai-meter.ts';
-import { runAutomationFlowAiJob } from '../src/automation-flows-ai-worker.ts';
-import { runAutomationFlowJob } from '../src/automation-flows-worker.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -259,7 +258,7 @@ suite('Wave 45-4 hr.shift.staffing_gap trigger & PDPL-safe template (#14191)', (
     ]);
   });
 
-  it('installs shift_staffing_gap_review, dedupes per bucket, escalates warn->critical, never mutates shifts, and blocks AI/leaks', async () => {
+  it('installs shift_staffing_gap_review, dedupes per bucket, escalates warn->critical, and never mutates shifts', async () => {
     const templates = await app.query<FlowTemplateView[]>(
       'kernel.flow.templates.list',
       {},
@@ -368,110 +367,6 @@ suite('Wave 45-4 hr.shift.staffing_gap trigger & PDPL-safe template (#14191)', (
       [orgId],
     );
     expect(shiftCount.rows[0]!.cnt).toBe('1');
-
-    // Custom AI flow is blocked with CONFIDENTIAL_AI_BLOCKED and zero LLM calls.
-    let aiCalls = 0;
-    const forbidAiRunner = {
-      executeStep: async () => {
-        aiCalls += 1;
-        throw new Error('AI runner must never be invoked for hr.shift.staffing_gap');
-      },
-    };
-    const aiFlow = await app.execute<FlowView>(
-      'kernel.flow.create',
-      {
-        name: 'HR Shift Gap AI Guard',
-        triggerType: 'schedule',
-        triggerEvent: 'hr.shift.staffing_gap',
-        legalEntityId: entityA,
-        steps: [
-          {
-            id: 'ai_sum',
-            kind: 'ai',
-            actionType: 'ai.summarize',
-            onAiUnavailable: 'use_deterministic_fallback',
-            config: { language: 'vi', fallbackText: 'Da chan AI cho canh bao thieu nhan su ca.' },
-          },
-          {
-            id: 'notify',
-            kind: 'action',
-            actionType: 'kernel.notification.dispatch',
-            config: { kind: 'kernel.flow_notice' },
-          },
-        ],
-      },
-      { actor: asUser(owner), orgId },
-    );
-    await app.execute('kernel.flow.enable', { flowId: aiFlow.id }, { actor: asUser(owner), orgId });
-
-    const eventId = randomUUID();
-    const rawPayload = { legalEntityId: entityA, dateFrom, dateTo };
-    const parked = await runAutomationFlowJob(
-      { runtime: worker },
-      {
-        orgId,
-        flowId: aiFlow.id,
-        triggerEventId: eventId,
-        triggerEventType: 'hr.shift.staffing_gap',
-        rawPayload,
-      },
-    );
-    expect(parked.status).toBe('waiting_ai');
-
-    const aiRes = await runAutomationFlowAiJob(
-      {
-        runtime: worker,
-        flowAiRunner: forbidAiRunner,
-        aiMeter: systemMeter(worker, { defaultMonthlyBudget: '100' }),
-      },
-      {
-        orgId,
-        flowId: aiFlow.id,
-        runId: parked.pendingAiStep!.runId,
-        stepIndex: parked.pendingAiStep!.stepIndex,
-        idempotencyKey: parked.pendingAiStep!.idempotencyKey,
-        triggerEventId: eventId,
-        triggerEventType: 'hr.shift.staffing_gap',
-        rawPayload,
-      },
-    );
-    expect(aiCalls).toBe(0);
-    expect(aiRes.executionMode).toBe('ai_fallback');
-    expect(aiRes.reasonCode).toBe('CONFIDENTIAL_AI_BLOCKED');
-
-    // Custom flow interpolating trigger fields into org-visible task is refused.
-    const leakFlow = await app.execute<FlowView>(
-      'kernel.flow.create',
-      {
-        name: 'HR Shift Gap Leak Guard',
-        triggerType: 'schedule',
-        triggerEvent: 'hr.shift.staffing_gap',
-        legalEntityId: entityA,
-        steps: [
-          {
-            id: 'leak_task',
-            kind: 'action',
-            actionType: 'kernel.flow.create_task',
-            config: { title: 'Shift gap {{trigger.staffingGap.bucket}}' },
-          },
-        ],
-      },
-      { actor: asUser(owner), orgId },
-    );
-    await app.execute('kernel.flow.enable', { flowId: leakFlow.id }, { actor: asUser(owner), orgId });
-    const leakRes = await worker.execute<FlowDispatchResult>(
-      'kernel.flow.dispatch',
-      {
-        flowId: leakFlow.id,
-        triggerEventId: randomUUID(),
-        triggerEventType: 'hr.shift.staffing_gap',
-        rawPayload,
-        deferAiSteps: false,
-      },
-      { actor: SYSTEM_ACTOR, orgId },
-    );
-    expect(leakRes.status).toBe('failed');
-    expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
   });
 
   it('does not burn the bucket idempotency key when conditions are not met yet', async () => {
