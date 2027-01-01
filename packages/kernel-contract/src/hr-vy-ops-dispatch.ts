@@ -4,15 +4,16 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 9 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+// - All 10 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
 //   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, annual PIT (05/QTT-TNCN)
-//   reconciliation totals/statuses, and payroll budget vs actual / TT133-TT99 cost-function allocations
-//   (with headcount = 1 and complementary suppression),
-//   and day buckets.
-//   Zero salaries (individual or single-person), zero CCCDs, zero names, zero employee UUIDs,
-//   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
+//   reconciliation totals/statuses, payroll budget vs actual / TT133-TT99 cost-function allocations
+//   (with headcount = 1 and complementary suppression), contractor compliance/payout totals (with k-anonymity
+//   and complementary suppression), recruiting pipeline SLA/funnel counts, and day buckets.
+//   Zero salaries (individual or single-person), zero individual contractor payouts, zero CCCDs, zero names,
+//   zero employee/candidate/contractor UUIDs, zero insurance_number_sealed values, zero hr_contract text,
+//   zero dispute_reason/resolution_note or candidate notes free text,
 //   zero individual tax rows, zero sensitive journey items, and zero undisclosed exit journey items (#13735).
-// - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
+// - Zero auto-approve, zero auto-terminate, zero auto-payout, zero auto-reject, zero outbound Email/Zalo/SMS sends.
 import { z } from 'zod';
 import {
   HR_BHXH_FUND_CODES,
@@ -58,6 +59,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'timesheet_signoff_and_exceptions_pack',
   'pit_annual_reconcile_pack',
   'payroll_budget_and_dept_cost_pack',
+  'contractors_and_recruiting_pipeline_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -107,7 +109,7 @@ export const zHrVyOpsReadinessResult = z.strictObject({
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
-  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(9),
+  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(10),
   actionHintVi: z.string().min(1).max(300),
   actionHintEn: z.string().min(1).max(300),
 });
@@ -623,6 +625,79 @@ export const zHrVyOpsPayrollBudgetDeptCostPack = z.strictObject({
 });
 export type HrVyOpsPayrollBudgetDeptCostPack = z.infer<typeof zHrVyOpsPayrollBudgetDeptCostPack>;
 
+export const zHrVyOpsContractorPayoutBucket = z.strictObject({
+  payoutCount: z.number().int().nonnegative(),
+  contractorCount: z.number().int().nonnegative(),
+  suppressed: z.boolean(),
+  grossAmount: z.string().nullable(),
+  pitAmount: z.string().nullable(),
+  netAmount: z.string().nullable(),
+});
+export type HrVyOpsContractorPayoutBucket = z.infer<typeof zHrVyOpsContractorPayoutBucket>;
+
+export const zHrVyOpsContractorsRecruitingPack = z.strictObject({
+  kind: z.literal('contractors_and_recruiting_pipeline_pack'),
+  month: zHrMonth,
+  taxYear: z.number().int().min(2020).max(2099),
+  currency: z.string().min(1).max(8),
+  isGlobalPack: z.boolean(),
+  contractors: z.strictObject({
+    activeContractorsCount: z.number().int().nonnegative(),
+    residentActiveCount: z.number().int().nonnegative(),
+    nonResidentActiveCount: z.number().int().nonnegative(),
+    missingTaxCodeCount: z.number().int().nonnegative(),
+    activeCommitment08Count: z.number().int().nonnegative(),
+    missingCommitment08Count: z.number().int().nonnegative(),
+    missingCommitment08WithUnpaidCount: z.number().int().nonnegative(),
+    splitPaymentWarningPayoutCount: z.number().int().nonnegative(),
+    erasedContractorsExcludedCount: z.number().int().nonnegative(),
+    otherCurrencyUnpaidPayoutCount: z.number().int().nonnegative(),
+    qtt052: z.strictObject({
+      taxYear: z.number().int().min(2020).max(2099),
+      available: z.boolean(),
+      contractorCount: z.number().int().nonnegative(),
+      residentCount: z.number().int().nonnegative(),
+      nonResidentCount: z.number().int().nonnegative(),
+      withCommitment08Count: z.number().int().nonnegative(),
+      approvedOrPaidPayoutCount: z.number().int().nonnegative(),
+    }),
+    payouts: z.strictObject({
+      pending: zHrVyOpsContractorPayoutBucket,
+      approvedUnpaid: zHrVyOpsContractorPayoutBucket,
+      totalUnpaid: zHrVyOpsContractorPayoutBucket,
+    }),
+  }),
+  recruiting: z.strictObject({
+    openRolesCount: z.number().int().nonnegative(),
+    activeCandidatesCount: z.number().int().nonnegative(),
+    stages: z.strictObject({
+      applied: z.number().int().nonnegative(),
+      screening: z.number().int().nonnegative(),
+      interview: z.number().int().nonnegative(),
+      offer: z.number().int().nonnegative(),
+      hired: z.number().int().nonnegative(),
+      rejected: z.number().int().nonnegative(),
+    }),
+    slaOverdueStagesCount: z.number().int().nonnegative(),
+    slaOverdueScreeningCount: z.number().int().nonnegative(),
+    slaOverdueInterviewCount: z.number().int().nonnegative(),
+    overdueScorecardsCount: z.number().int().nonnegative(),
+    expiringOffersCount: z.number().int().nonnegative(),
+    acceptedNotHiredOffersCount: z.number().int().nonnegative(),
+    missingOnboardingCount: z.number().int().nonnegative(),
+    bottleneckCandidatesCount: z.number().int().nonnegative(),
+    erasedExcludedCount: z.number().int().nonnegative(),
+    timeToHire: z.strictObject({
+      sampleSize: z.number().int().nonnegative(),
+      suppressed: z.boolean(),
+      avgDays: z.string().nullable(),
+      medianDays: z.string().nullable(),
+    }),
+  }),
+  truncated: z.boolean(),
+});
+export type HrVyOpsContractorsRecruitingPack = z.infer<typeof zHrVyOpsContractorsRecruitingPack>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
@@ -633,6 +708,7 @@ export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsTimesheetSignoffExceptionsPack,
   zHrVyOpsPitAnnualReconcilePack,
   zHrVyOpsPayrollBudgetDeptCostPack,
+  zHrVyOpsContractorsRecruitingPack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 

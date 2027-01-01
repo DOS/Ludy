@@ -48,6 +48,7 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'timesheet_signoff_and_exceptions_pack',
   'pit_annual_reconcile_pack',
   'payroll_budget_and_dept_cost_pack',
+  'contractors_and_recruiting_pipeline_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -58,7 +59,8 @@ function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
     kind === 'payroll_variance_review_pack' ||
     kind === 'timesheet_signoff_and_exceptions_pack' ||
     kind === 'pit_annual_reconcile_pack' ||
-    kind === 'payroll_budget_and_dept_cost_pack'
+    kind === 'payroll_budget_and_dept_cost_pack' ||
+    kind === 'contractors_and_recruiting_pipeline_pack'
   );
 }
 
@@ -112,6 +114,8 @@ const BHXH_GL_RECONCILE_RE =
   /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|doi chieu\s+(?:bang\s+)?luong[^.\n]{0,30}(?:so cai|\bgl\b|bhxh|bhyt|bhtn|kpcd|\bc12\b|\b334\b|\b338[2-6x]?\b|\b3335\b|\b141\b)|(?:bhxh|bhyt|bhtn|kpcd)[^.\n]{0,30}(?:doi chieu|reconcil|so cai|\bgl\b)|gl\s*reconcil|payroll[- ]to[- ]gl|social insurance reconcil)/;
 const BUDGET_DEPT_COST_RE =
   /(?:ngan\s+sach\s+(?:quy\s+)?(?:luong|nhan\s+su)|quy\s+luong|du\s+bao\s+(?:chi\s+phi\s+|quy\s+)?luong|chi\s+phi\s+(?:nhan\s+su|luong)(?:\s+theo\s+phong\s+ban)?|phan\s+bo\s+chi\s+phi\s+(?:luong|nhan\s+su)|dinh\s+bien\s+nhan\s+su|diem\s+gay\s+dong\s+tien|payroll\s+budget|headcount\s+budget|budget\s+(?:vs\.?|versus)\s+actual|payroll\s+forecast|department\s+(?:personnel\s+)?cost|personnel\s+cost(?:\s+(?:summary|allocation))?|payroll\s+cost\s+allocation|cost[- ]function\s+allocation|cash[- ]?cliff|\b641\s*\/\s*642\b|\b622\s*\/\s*627\b)/;
+const CONTRACTORS_RECRUITING_RE =
+  /(?:08\/ck[- ]?tncn|05[- ]?2(?:\/bk[- ]?qtt[- ]?tncn)?|\bctv\b|cong\s+tac\s+vien|freelancer|chi\s+tra\s+(?:ctv|cong\s+tac\s+vien|freelancer)|contractor\s+(?:payout|commitment|compliance)|recruiting\s+(?:pipeline|sla|bottleneck|funnel)|hiring\s+pipeline|tuyen\s+dung|ung\s+vien|scorecards?|phieu\s+danh\s+gia\s+phong\s+van|offer\s+sap\s+het\s+han|expiring\s+offers?|overdue\s+scorecards?)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -484,6 +488,7 @@ function extractSignals(
   if (matchedTimesheet) matchedTopics.push('timesheet_signoff_and_exceptions_pack');
   if (matchedPitAnnual) matchedTopics.push('pit_annual_reconcile_pack');
   if (matchedBudgetDeptCost) matchedTopics.push('payroll_budget_and_dept_cost_pack');
+  if (CONTRACTORS_RECRUITING_RE.test(text)) matchedTopics.push('contractors_and_recruiting_pipeline_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -622,7 +627,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 9 PDPL-safe aggregate packs.
+ * into the 10 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -638,7 +643,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 9 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 10 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -756,6 +761,19 @@ export function deterministicHrVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare PDPL-safe payroll budget variance, cash-cliff count, and TT133/TT99 department cost allocation for ${month}; no individual salaries or names leave Ludy.`
         : `Tổng hợp chênh lệch ngân sách quỹ lương, số mốc đột biến dòng tiền và phân bổ chi phí TT133/TT99 tháng ${month} an toàn PDPL; không gửi lương cá nhân hay tên cho AI.`,
+    };
+  }
+
+  if (kind === 'contractors_and_recruiting_pipeline_pack') {
+    const month = facts.explicitMonth ?? signals.month ?? facts.defaultMonth;
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare PDPL-safe contractor compliance, unpaid payout totals, and recruiting SLA counts for ${month}; no names, notes, or individual payouts leave Ludy.`
+        : `Tổng hợp tuân thủ cộng tác viên, chi trả chưa thanh toán và SLA tuyển dụng tháng ${month} an toàn PDPL; không gửi tên, ghi chú hay khoản chi cá nhân cho AI.`,
     };
   }
 
@@ -931,7 +949,9 @@ export async function planHrVyOpsDispatch(
       const expectedMonth = usesMonthParam(expectedKind)
         ? (expectedKind === 'pit_annual_reconcile_pack'
             ? (facts.explicitMonth ?? signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
-            : (signals.month ?? facts.defaultMonth))
+            : expectedKind === 'contractors_and_recruiting_pipeline_pack'
+              ? (facts.explicitMonth ?? signals.month ?? facts.defaultMonth)
+              : (signals.month ?? facts.defaultMonth))
         : null;
       const expectedHorizon = expectedKind === 'probation_contract_renewal_pack' ? (signals.horizonDays ?? 30) : 30;
       const expectedJourney = expectedKind === 'onboarding_offboarding_gaps_pack' ? signals.journeyFilter : 'all';
