@@ -1993,6 +1993,10 @@ async function buildPitAnnualReconcilePack(
   // or when the previous December had a single-taxpayer cohort.
   const anyMonthSuppressed = states.some((s) => s.suppressed);
   const suppressAllMonthGl = anyMonthSuppressed || totalsSuppressed || prevDecUnsafe;
+  // Also null all eight annual GL totals when any tax-year month is suppressed so remittance timing
+  // (closingCredit / unpaidRemaining / credit - debit) or a single unposted solo month (annualDelta)
+  // cannot reconstruct a solo taxpayer even when totalsSuppressed is false.
+  const suppressAnnualGl = anyMonthSuppressed || prevDecUnsafe;
 
   let mismatchMonths = 0;
   let unpostedMonths = 0;
@@ -2070,14 +2074,14 @@ async function buildPitAnnualReconcilePack(
           employeePitTotal: core.employeePitTotal,
           contractorPitTotal: core.contractorPitTotal,
           expectedTotalPit: core.expectedTotalPit,
-          gl3335OpeningCredit: prevDecUnsafe ? null : core.gl3335OpeningCredit,
-          gl3335OpeningDebit: prevDecUnsafe ? null : core.gl3335OpeningDebit,
-          gl3335AnnualCredit: prevDecUnsafe ? null : core.gl3335AnnualCredit,
-          gl3335AnnualDebit: prevDecUnsafe ? null : core.gl3335AnnualDebit,
-          gl3335ClosingCredit: prevDecUnsafe ? null : core.gl3335ClosingCredit,
-          gl3335ClosingDebit: prevDecUnsafe ? null : core.gl3335ClosingDebit,
-          annualDelta: prevDecUnsafe ? null : core.annualDelta,
-          unpaidRemaining: prevDecUnsafe ? null : core.unpaidRemaining,
+          gl3335OpeningCredit: suppressAnnualGl ? null : core.gl3335OpeningCredit,
+          gl3335OpeningDebit: suppressAnnualGl ? null : core.gl3335OpeningDebit,
+          gl3335AnnualCredit: suppressAnnualGl ? null : core.gl3335AnnualCredit,
+          gl3335AnnualDebit: suppressAnnualGl ? null : core.gl3335AnnualDebit,
+          gl3335ClosingCredit: suppressAnnualGl ? null : core.gl3335ClosingCredit,
+          gl3335ClosingDebit: suppressAnnualGl ? null : core.gl3335ClosingDebit,
+          annualDelta: suppressAnnualGl ? null : core.annualDelta,
+          unpaidRemaining: suppressAnnualGl ? null : core.unpaidRemaining,
         },
     discrepancies: {
       mismatchMonths,

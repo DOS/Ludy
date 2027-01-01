@@ -849,6 +849,22 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Kiểm tra quyết toán thuế TNCN',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Deadline-only phrase must not hijack tax year (stays on filing-season default).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    const q1Prompt = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      todayIso: '2027-01-15',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra quyết toán thuế TNCN',
+    });
+    expect(q1Prompt.prompt).toContain('DefaultMonth: 2026-12');
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,

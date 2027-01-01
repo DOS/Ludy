@@ -339,10 +339,14 @@ function PitAnnualReconcileBadges({ pack }: { pack: HrVyOpsPitAnnualReconcilePac
       className="flex flex-wrap gap-1.5"
     >
       <Badge variant="outline" className="tabular-nums">
-        {t('pitAnnual.yearStatusBadge', {
-          year: String(pack.taxYear),
-          status: t(`pitAnnual.statuses.${pack.status}`),
-        })}
+        {pack.glAvailable
+          ? t('pitAnnual.yearStatusBadge', {
+              year: String(pack.taxYear),
+              status: t(`pitAnnual.statuses.${pack.status}`),
+            })
+          : t('pitAnnual.yearUncheckedBadge', {
+              year: String(pack.taxYear),
+            })}
       </Badge>
       {!pack.glAvailable ? (
         <Badge variant="warning">{t('pitAnnual.glUnavailable')}</Badge>

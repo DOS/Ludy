@@ -799,7 +799,8 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(mockState.dispatchCalls[0]!.kind).toBe('pit_annual_reconcile_pack');
     const suppressedBadges = container.querySelector('[data-testid="vy-hr-ops-pit-annual-badges"]');
     expect(suppressedBadges).not.toBeNull();
-    expect(suppressedBadges!.textContent).toContain('2026: Chưa hạch toán');
+    expect(suppressedBadges!.textContent).toContain('2026');
+    expect(suppressedBadges!.textContent).not.toContain('2026: Chưa hạch toán');
     expect(suppressedBadges!.textContent).toContain('Chưa có sổ cái TK 3335');
     expect(suppressedBadges!.textContent).toContain('Ẩn tổng năm (bảo vệ PDPL)');
     expect(suppressedBadges!.textContent).toContain('Chưa kiểm tra sổ cái (3 kỳ lương đã chốt)');

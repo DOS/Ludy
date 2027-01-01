@@ -83359,6 +83359,7 @@ export const en = {
       pitAnnual: {
         badgesLabel: 'Anonymized annual PIT reconciliation summary',
         yearStatusBadge: '{year}: {status}',
+        yearUncheckedBadge: '{year}',
         glUnavailable: 'GL 3335 unavailable',
         totalsSuppressed: 'Annual totals suppressed (PDPL)',
         expectedTotalBadge: 'Expected PIT: {amount}',

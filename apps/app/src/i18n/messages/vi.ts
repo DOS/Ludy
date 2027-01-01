@@ -83365,6 +83365,7 @@ export const vi = {
       pitAnnual: {
         badgesLabel: 'Tóm tắt đối chiếu quyết toán thuế TNCN năm ẩn danh',
         yearStatusBadge: '{year}: {status}',
+        yearUncheckedBadge: '{year}',
         glUnavailable: 'Chưa có sổ cái TK 3335',
         totalsSuppressed: 'Ẩn tổng năm (bảo vệ PDPL)',
         expectedTotalBadge: 'Thuế TNCN dự kiến: {amount}',

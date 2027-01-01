@@ -1999,5 +1999,87 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(jan.delta).toBeNull();
     }
     expect(JSON.stringify(prevDecRes)).not.toContain('777777');
+
+    // Case 6: Multi-payer months (2026-01 & 2026-02 with 2 employees each) + solo December (543219.00),
+    // so totalsSuppressed is false and glAvailable is true. Both posted-unpaid and unposted solo December
+    // must null all 8 GL-derived totals and keep 543219 absent from the serialized result.
+    const { orgId: soloDecOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Solo Dec Org');
+    const soloDecEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [soloDecOrgId],
+      )
+    ).rows[0]!.id;
+    const sdE1 = randomUUID();
+    const sdE2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, 'PIT Solo Dec Emp A', 'active', $4),
+         ($1, $5, $3, 'PIT Solo Dec Emp B', 'active', $4)`,
+      [soloDecOrgId, sdE1, soloDecEntityId, owner, sdE2],
+    );
+    await seedFrozenRun(soloDecOrgId, soloDecEntityId, '2026-01', [
+      { employeeId: sdE1, pit: '1111111.00' },
+      { employeeId: sdE2, pit: '2222222.00' },
+    ]);
+    await seedFrozenRun(soloDecOrgId, soloDecEntityId, '2026-02', [
+      { employeeId: sdE1, pit: '1000000.00' },
+      { employeeId: sdE2, pit: '2000000.00' },
+    ]);
+    await seedFrozenRun(soloDecOrgId, soloDecEntityId, '2026-12', [
+      { employeeId: sdE1, pit: '543219.00' },
+    ]);
+
+    const assertSoloDecProtected = (res: HrVyOpsDispatchResult) => {
+      expect(res.pack.kind).toBe('pit_annual_reconcile_pack');
+      if (res.pack.kind === 'pit_annual_reconcile_pack') {
+        expect(res.pack.glAvailable).toBe(true);
+        expect(res.pack.totalsSuppressed).toBe(false);
+        expect(res.pack.totals.expectedTotalPit).toBe('6876552');
+        expect(res.pack.totals.gl3335OpeningCredit).toBeNull();
+        expect(res.pack.totals.gl3335OpeningDebit).toBeNull();
+        expect(res.pack.totals.gl3335AnnualCredit).toBeNull();
+        expect(res.pack.totals.gl3335AnnualDebit).toBeNull();
+        expect(res.pack.totals.gl3335ClosingCredit).toBeNull();
+        expect(res.pack.totals.gl3335ClosingDebit).toBeNull();
+        expect(res.pack.totals.annualDelta).toBeNull();
+        expect(res.pack.totals.unpaidRemaining).toBeNull();
+        const dec = res.pack.months.find((m) => m.month === '2026-12')!;
+        expect(dec.suppressed).toBe(true);
+        expect(dec.gl3335Credit).toBeNull();
+        expect(dec.gl3335Debit).toBeNull();
+        expect(dec.delta).toBeNull();
+      }
+      expect(JSON.stringify(res)).not.toContain('543219');
+    };
+
+    // Case 6a: December posted but unpaid.
+    const soloDecUnpaidRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '6876552', debit: '6333333', closingCredit: '543219' },
+      '2026-01': { openingCredit: '0', credit: '3333333', debit: '3333333', closingCredit: '0' },
+      '2026-02': { openingCredit: '0', credit: '3000000', debit: '3000000', closingCredit: '0' },
+      '2026-12': { openingCredit: '0', credit: '543219', debit: '0', closingCredit: '543219' },
+    });
+    const soloDecUnpaidRes = await soloDecUnpaidRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: soloDecOrgId, idempotencyKey: `hr-vy-pit-sd1-${randomUUID().slice(0, 8)}` },
+    );
+    assertSoloDecProtected(soloDecUnpaidRes);
+
+    // Case 6b: December unposted.
+    const soloDecUnpostedRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '6333333', debit: '6333333', closingCredit: '0' },
+      '2026-01': { openingCredit: '0', credit: '3333333', debit: '3333333', closingCredit: '0' },
+      '2026-02': { openingCredit: '0', credit: '3000000', debit: '3000000', closingCredit: '0' },
+      '2026-12': { openingCredit: '0', credit: '0', debit: '0', closingCredit: '0' },
+    });
+    const soloDecUnpostedRes = await soloDecUnpostedRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: soloDecOrgId, idempotencyKey: `hr-vy-pit-sd2-${randomUUID().slice(0, 8)}` },
+    );
+    assertSoloDecProtected(soloDecUnpostedRes);
   });
 });

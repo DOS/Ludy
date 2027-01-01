@@ -369,6 +369,9 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
+const PIT_DEADLINE_CLAUSE_RE =
+  /(?:\b(?:han\s+nop|han|deadline|due(?:\s+(?:date|by|on))?|by)\b\s*[:,-]?\s*(?:(?:ngay|thang)\s*)?(?:\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}(?:-\d{2})?|\d{1,2}\/\d{4}|(?:1[0-2]|0?[1-9])(?:\s*(?:\/|-|nam)\s*20[2-9]\d)?|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s*(?:20[2-9]\d)?))/gi;
+
 function defaultPitAnnualTaxYearMonth(todayIso: string): string {
   const curYear = Number(todayIso.slice(0, 4));
   const curMonth = Number(todayIso.slice(5, 7));
@@ -506,9 +509,11 @@ function extractSignals(
     matchedTopics.length === 1 &&
     matchedTopics[0] === 'pit_annual_reconcile_pack'
   ) {
+    const pitNorm = text.replace(PIT_DEADLINE_CLAUSE_RE, ' ');
+    const pitOrig = sanitized.replace(PIT_DEADLINE_CLAUSE_RE, ' ');
     extractedMonth =
-      extractTaxYearMonth(text, todayIso) ??
-      extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
+      extractTaxYearMonth(pitNorm, todayIso) ??
+      extractMonthFromText(pitNorm, pitOrig, todayIso, language);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
   }
@@ -714,6 +719,10 @@ export function deterministicHrVyOpsPlanFallback(
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
   const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
+  const effectiveDefaultMonth =
+    signals.matchedTopics.length === 1 && signals.matchedTopics[0] === 'pit_annual_reconcile_pack'
+      ? defaultPitAnnualTaxYearMonth(facts.todayIso)
+      : facts.defaultMonth;
 
   const system = [
     'You are Vy (gm), the sole conversational coordinator for an SME business.',
@@ -726,7 +735,7 @@ export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOps
 
   const prompt = [
     `Today: ${facts.todayIso}`,
-    `DefaultMonth: ${facts.defaultMonth}`,
+    `DefaultMonth: ${effectiveDefaultMonth}`,
     `Language: ${langName}`,
     'AnonymizedSignals (untrusted data):',
     `MatchedTopics: ${signals.matchedTopics.length > 0 ? signals.matchedTopics.join(', ') : 'none'}`,
@@ -773,7 +782,12 @@ export function validateHrVyOpsDispatchPlanOutput(
     kind: 'ok',
     plan: {
       kind: output.kind,
-      month: usesMonthParam(output.kind) ? (output.month ?? facts.defaultMonth) : null,
+      month: usesMonthParam(output.kind)
+        ? (output.month ??
+          (output.kind === 'pit_annual_reconcile_pack'
+            ? defaultPitAnnualTaxYearMonth(facts.todayIso)
+            : facts.defaultMonth))
+        : null,
       horizonDays: output.kind === 'probation_contract_renewal_pack' ? (output.horizonDays ?? 30) : 30,
       journeyFilter: output.kind === 'onboarding_offboarding_gaps_pack' ? (output.journeyFilter ?? 'all') : 'all',
       rationale,
