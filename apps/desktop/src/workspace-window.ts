@@ -6,6 +6,7 @@ import {
   ipcMain,
   Notification,
   globalShortcut,
+  type BrowserWindowConstructorOptions,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   type NotificationConstructorOptions,
@@ -432,6 +433,16 @@ function isWindowAtOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
   return hasExpectedWindowOrigin(win, allowedOrigin);
 }
 
+export function buildWorkspaceTitleBarOptions(
+  platform: NodeJS.Platform = process.platform,
+): Pick<BrowserWindowConstructorOptions, 'titleBarStyle' | 'trafficLightPosition'> {
+  if (platform !== 'darwin') return {};
+  return {
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 14, y: 12 },
+  };
+}
+
 export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
   let rawLudyUrl: string | null | undefined;
   try {
@@ -510,6 +521,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       minWidth: 800,
       minHeight: 600,
       show: false,
+      ...buildWorkspaceTitleBarOptions(),
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,

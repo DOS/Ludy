@@ -461,4 +461,73 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(pendingHtml).not.toContain('data-testid="account-menu-skeleton"');
     expect(pendingHtml).not.toContain('>dos<');
   });
+
+  it('applies macOS hiddenInset padding and drag/no-drag classes only when hasInsetTitleBar is true (#14199)', () => {
+    const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const restoreWindow = () => {
+      if (originalWindowDescriptor) {
+        Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
+      } else {
+        delete (globalThis as { window?: unknown }).window;
+      }
+    };
+    const renderTopBar = () =>
+      render(
+        'vi',
+        <GlobalTopBar
+          canViewAiBudgets={false}
+          slug="acme"
+          pathname="/acme/overview"
+          hasSecondary={true}
+          secondaryCollapsed={false}
+          onToggleSecondary={() => undefined}
+          onOpenPalette={() => undefined}
+          paletteKeys="Cmd K"
+          quickCreateItems={[]}
+          vyOpen={false}
+          onOpenVy={() => undefined}
+          canUseVy={true}
+          gmName="Vy"
+        />,
+      );
+
+    try {
+      // Web / SSR (window undefined): unchanged layout with no inset padding or drag regions.
+      delete (globalThis as { window?: unknown }).window;
+      const webHtml = renderTopBar();
+      expect(webHtml).not.toContain('pl-[76px]');
+      expect(webHtml).not.toContain('[-webkit-app-region:drag]');
+      expect(webHtml).not.toContain('[-webkit-app-region:no-drag]');
+
+      // Windows / Linux Desktop (hasInsetTitleBar: false): unchanged layout.
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: { ludyWorkspace: { hasInsetTitleBar: false } },
+      });
+      const nonMacHtml = renderTopBar();
+      expect(nonMacHtml).not.toContain('pl-[76px]');
+      expect(nonMacHtml).not.toContain('[-webkit-app-region:drag]');
+      expect(nonMacHtml).not.toContain('[-webkit-app-region:no-drag]');
+
+      // macOS Desktop (hasInsetTitleBar: true): inset padding + draggable header + non-draggable interactive regions.
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: { ludyWorkspace: { hasInsetTitleBar: true } },
+      });
+      const macHtml = renderTopBar();
+      const headerOpen = macHtml.match(/<header[^>]*>/)?.[0] ?? '';
+      expect(headerOpen).toContain('pl-[76px]');
+      expect(headerOpen).toContain('[-webkit-app-region:drag]');
+      expect(macHtml).toContain('class="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"');
+      expect(macHtml).toContain('class="flex min-w-0 flex-1 justify-center px-2"');
+      const searchBtnOpen = macHtml.match(/<button[^>]*data-testid="topbar-search-btn"[^>]*>/)?.[0] ?? '';
+      expect(searchBtnOpen).toContain('[-webkit-app-region:no-drag]');
+      const rightClusterOpen = macHtml.match(/<div[^>]*data-testid="topbar-utility-cluster"[^>]*>/)?.[0] ?? '';
+      expect(rightClusterOpen).toContain('[-webkit-app-region:no-drag]');
+    } finally {
+      restoreWindow();
+    }
+  });
 });
