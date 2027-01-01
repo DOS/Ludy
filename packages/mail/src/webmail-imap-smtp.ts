@@ -631,12 +631,8 @@ function buildImapFolderSummariesWithCompleteness(listLines: readonly string[]):
 
   return {
     folders,
-    foldersComplete: foldersComplete && folders.length > 0 && folders.some((f) => f.kind === 'inbox'),
+    foldersComplete: foldersComplete && folders.some((f) => f.kind === 'inbox'),
   };
-}
-
-function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSummary[] {
-  return buildImapFolderSummariesWithCompleteness(listLines).folders;
 }
 
 function dotStuffSmtpBody(rawRfc822: string): string {

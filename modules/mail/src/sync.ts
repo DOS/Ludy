@@ -784,6 +784,9 @@ export const mailSyncApply = defineCommand({
           Number.isSafeInteger(msg.providerUid) &&
           msg.providerUid > 0
         ) {
+          const keptFolderId = existingMsg.folder_id;
+          const keptThreadId = existingMsg.thread_id;
+          const keptSentAt = existingMsg.sent_at;
           await ctx.trx
             .insertInto('ludy_mail.imap_duplicate_uid')
             .values({
@@ -791,14 +794,14 @@ export const mailSyncApply = defineCommand({
               mailbox_id: mailbox.id,
               folder_id: primaryFolderId,
               duplicate_uid: String(msg.providerUid),
-              kept_folder_id: existingMsg.folder_id,
+              kept_folder_id: keptFolderId,
               kept_uid: keptUidStr,
               created_at: ctx.now,
               updated_at: ctx.now,
             })
             .onConflict((oc) =>
               oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
-                kept_folder_id: existingMsg.folder_id,
+                kept_folder_id: keptFolderId,
                 kept_uid: keptUidStr,
                 updated_at: ctx.now,
               }),
@@ -806,7 +809,7 @@ export const mailSyncApply = defineCommand({
             .execute();
           if (
             (existingKind === 'custom' || primaryKind === 'custom') &&
-            !(await isThreadOnlyInSpamOrTrash(existingMsg.thread_id))
+            !(await isThreadOnlyInSpamOrTrash(keptThreadId))
           ) {
             await ctx.trx
               .insertInto('ludy_mail.thread_folder')
@@ -814,8 +817,8 @@ export const mailSyncApply = defineCommand({
                 org_id: ctx.orgId,
                 mailbox_id: mailbox.id,
                 folder_id: primaryFolderId,
-                thread_id: existingMsg.thread_id,
-                last_message_at: existingMsg.sent_at ?? sentAt,
+                thread_id: keptThreadId,
+                last_message_at: keptSentAt ?? sentAt,
               })
               .onConflict((oc) =>
                 oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
@@ -823,7 +826,7 @@ export const mailSyncApply = defineCommand({
                 }),
               )
               .execute();
-            affectedThreads.add(existingMsg.thread_id);
+            affectedThreads.add(keptThreadId);
           }
           continue;
         }

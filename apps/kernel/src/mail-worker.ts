@@ -1347,7 +1347,7 @@ async function syncSingleMailbox(
                 error.code === 'MAILBOX_CONNECTION_CLOSED')))
         ) {
           console.warn(
-            `[mail-sync] skipping IMAP custom folder ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
+            `[mail-sync] skipping IMAP custom folder ${cutSafe(f.providerFolderId, 64)}: ${error instanceof Error ? error.message : String(error)}`,
           );
           return 'skipped';
         }

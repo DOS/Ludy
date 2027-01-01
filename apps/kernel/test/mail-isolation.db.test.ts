@@ -2448,7 +2448,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     const { orgId } = await createOrg(api, asUser(owner.id), 'Outlook Move Org');
     const box = await api.execute<MailMailboxView>(
       'mail.mailbox.connect_shared',
-      { provider: 'outlook', emailAddress: 'sales@example.com', displayName: 'Sales Outlook' },
+      { provider: 'sandbox', emailAddress: 'sales@example.com', displayName: 'Sales Outlook' },
       { actor: asUser(owner.id), orgId },
     );
     const sysActor = { type: 'system' as const, component: 'mail.sync' };
@@ -3491,7 +3491,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     await api.execute(
       'mail.thread.move',
-      { threadId: casePThreadId, targetFolder: 'trash' },
+      { threadId: casePThreadId, targetFolderKind: 'trash' },
       { actor: asUser(owner.id), orgId },
     );
     await worker.execute(
@@ -3550,7 +3550,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     await api.execute(
       'mail.thread.move',
-      { threadId: caseP2ThreadId, targetFolder: 'trash' },
+      { threadId: caseP2ThreadId, targetFolderKind: 'trash' },
       { actor: asUser(owner.id), orgId },
     );
     await worker.execute(

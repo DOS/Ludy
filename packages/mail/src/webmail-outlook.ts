@@ -495,7 +495,6 @@ export class LudyMailOutlookConnector {
     const foldersComplete =
       complete &&
       listingComplete &&
-      folders.length > 0 &&
       folders.some((f) => f.kind === 'inbox');
 
     return {
