@@ -1296,23 +1296,56 @@ export class LudyMailOutlookConnector {
       ? (wellKnownDest[moveTo.providerFolderId] ?? moveTo.providerFolderId)
       : null;
     const movedMessages: WebmailWritebackMovedMessage[] = [];
+    const notFoundIds = new Set<string>();
     let hasDeferredMessages = false;
+    const eligibleMessages: WebmailWritebackRequest['messages'][number][] = [];
+    for (const msg of request.messages) {
+      if (!msg.providerMessageId) {
+        hasDeferredMessages = true;
+        continue;
+      }
+      // Skip unreconciled outbound RFC 5322 Message-ID placeholders until Sent sync stores the Graph ID.
+      if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) {
+        hasDeferredMessages = true;
+        continue;
+      }
+      eligibleMessages.push(msg);
+    }
 
-    try {
-      for (const msg of request.messages) {
-        if (!msg.providerMessageId) {
-          hasDeferredMessages = true;
-          continue;
+    const wrapOutlookError = (error: unknown, inMovePass: boolean, flagsApplied: boolean): never => {
+      if (error instanceof DomainError && Array.isArray(error.details?.movedMessages)) {
+        throw error;
+      }
+      if (movedMessages.length > 0 || inMovePass) {
+        if (error instanceof DomainError) {
+          throw new DomainError(error.code, error.status, error.message, {
+            ...error.details,
+            ...(inMovePass ? { failedMoveOnly: true, flagsApplied } : {}),
+            movedMessages,
+          });
         }
-        // Skip unreconciled outbound RFC 5322 Message-ID placeholders until Sent sync stores the Graph ID.
-        if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) {
-          hasDeferredMessages = true;
-          continue;
-        }
-        let currentId = msg.providerMessageId;
+        throw new DomainError(
+          'MAILBOX_WRITEBACK_FAILED',
+          503,
+          error instanceof Error ? error.message : 'Microsoft Graph writeback failed',
+          {
+            permanent: false,
+            ...(inMovePass ? { failedMoveOnly: true, flagsApplied } : {}),
+            movedMessages,
+          },
+        );
+      }
+      throw error;
+    };
 
-        const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
-        if (shouldApplyRead || request.isFlagged != null) {
+    // Pass 1: apply ALL PATCH (isRead/flag) updates before any POST /move so a move failure on one
+    // message never discards unapplied read/flag updates on later messages (#13642).
+    if (request.isRead != null || request.isFlagged != null) {
+      try {
+        for (const msg of eligibleMessages) {
+          const currentId = msg.providerMessageId!;
+          const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
+          if (!shouldApplyRead && request.isFlagged == null) continue;
           const patchBody: Record<string, unknown> = {};
           if (shouldApplyRead) patchBody.isRead = request.isRead;
           if (request.isFlagged != null) {
@@ -1334,6 +1367,7 @@ export class LudyMailOutlookConnector {
             });
           }
           if (patchRes.status === 404) {
+            notFoundIds.add(msg.messageId);
             continue;
           }
           if (patchRes.status < 200 || patchRes.status >= 300) {
@@ -1350,11 +1384,18 @@ export class LudyMailOutlookConnector {
             );
           }
         }
+      } catch (error) {
+        wrapOutlookError(error, false, false);
+      }
+    }
 
-        if (moveTo && destinationId) {
-          if (msg.eligibleForMove === false) {
-            continue;
-          }
+    // Pass 2: execute ALL POST /move calls after metadata patches succeeded.
+    if (moveTo && destinationId) {
+      const flagsApplied = !hasDeferredMessages && (request.isRead != null || request.isFlagged != null);
+      try {
+        for (const msg of eligibleMessages) {
+          if (notFoundIds.has(msg.messageId)) continue;
+          if (msg.eligibleForMove === false) continue;
           if (
             msg.folderKind === 'sent' &&
             moveTo.folderKind !== 'trash' &&
@@ -1362,6 +1403,7 @@ export class LudyMailOutlookConnector {
           ) {
             continue;
           }
+          let currentId = msg.providerMessageId!;
           if (msg.providerFolderId === moveTo.providerFolderId || msg.providerFolderId === destinationId) {
             movedMessages.push({ messageId: msg.messageId, providerMessageId: currentId });
             continue;
@@ -1394,32 +1436,21 @@ export class LudyMailOutlookConnector {
               'MAILBOX_WRITEBACK_FAILED',
               503,
               `Microsoft Graph message move failed (HTTP ${moveRes.status})`,
-              { permanent, httpStatus: moveRes.status, movedMessages },
+              {
+                permanent,
+                httpStatus: moveRes.status,
+                failedMoveOnly: true,
+                flagsApplied,
+                movedMessages,
+              },
             );
           }
           if (moveRes.data?.id) currentId = moveRes.data.id;
           movedMessages.push({ messageId: msg.messageId, providerMessageId: currentId });
         }
+      } catch (error) {
+        wrapOutlookError(error, true, flagsApplied);
       }
-    } catch (error) {
-      if (error instanceof DomainError && Array.isArray(error.details?.movedMessages)) {
-        throw error;
-      }
-      if (movedMessages.length > 0) {
-        if (error instanceof DomainError) {
-          throw new DomainError(error.code, error.status, error.message, {
-            ...error.details,
-            movedMessages,
-          });
-        }
-        throw new DomainError(
-          'MAILBOX_WRITEBACK_FAILED',
-          503,
-          error instanceof Error ? error.message : 'Microsoft Graph writeback failed',
-          { permanent: false, movedMessages },
-        );
-      }
-      throw error;
     }
 
     return {

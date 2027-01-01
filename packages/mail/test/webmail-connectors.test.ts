@@ -2600,4 +2600,105 @@ describe('@ludy/mail webmail connectors', () => {
       providerFolderIds: ['ARCHIVE'],
     });
   });
+
+  it('runs Outlook PATCH pass before POST /move and re-applies IMAP flags to reused target copies (#13642)', async () => {
+    // Outlook: permanent 403 on om1 /move must happen after PATCH ran for BOTH om1 and om2,
+    // and report failedMoveOnly + flagsApplied so the worker preserves read/flag ack.
+    const outlookOrder: string[] = [];
+    const outlookTwoPass = new LudyMailOutlookConnector({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: (async (url: string, init: { method?: string }) => {
+        outlookOrder.push(`${init.method ?? 'GET'} ${url.split('/me/messages/')[1] ?? url}`);
+        if (url.endsWith('/om1/move')) {
+          return { status: 403, headers: {}, body: Buffer.from(JSON.stringify({ error: { code: 'ErrorAccessDenied' } })) };
+        }
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 'ok' })) };
+      }) as never,
+    });
+    await expect(
+      outlookTwoPass.applyThreadChanges('tok', {
+        providerThreadId: 'conv-2',
+        messages: [
+          { messageId: 'm1', providerFolderId: 'inbox-id', folderKind: 'inbox', providerMessageId: 'om1', providerUid: null },
+          { messageId: 'm2', providerFolderId: 'inbox-id', folderKind: 'inbox', providerMessageId: 'om2', providerUid: null },
+        ],
+        moveTo: { folderKind: 'trash', providerFolderId: 'deleted-id' },
+        isRead: true,
+        isFlagged: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: true, failedMoveOnly: true, flagsApplied: true }),
+    });
+    expect(outlookOrder).toEqual(['PATCH om1', 'PATCH om2', 'POST om1/move']);
+
+    // IMAP UIDPLUS fallback: reusing an already-copied UID 401 in Trash must apply \Seen/\Flagged to 401
+    // (checked against target UIDVALIDITY) before expunging source UID 15.
+    const reuseCmds: string[] = [];
+    const imapReuseConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          reuseCmds.push(line);
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') {
+            emit('* CAPABILITY IMAP4rev1 UIDPLUS\r\n');
+            emit(`${tag} OK done\r\n`);
+          } else if (upper === 'LOGIN') {
+            emit(`${tag} OK logged in\r\n`);
+          } else if (upper === 'SELECT' || upper === 'EXAMINE') {
+            const folder = rest.join(' ');
+            emit(folder.includes('Trash') ? '* OK [UIDVALIDITY 88]\r\n' : '* OK [UIDVALIDITY 77]\r\n');
+            emit(`${tag} OK selected\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit('* 1 FETCH (UID 15 RFC822.SIZE 123 INTERNALDATE "01-Jan-2026 00:00:00 +0000")\r\n');
+            emit(`${tag} OK fetch\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+            emit('* SEARCH 401\r\n');
+            emit(`${tag} OK search\r\n`);
+          } else if (upper === 'UID' && (rest[0]?.toUpperCase() === 'STORE' || rest[0]?.toUpperCase() === 'EXPUNGE')) {
+            emit(`${tag} OK done\r\n`);
+          } else {
+            emit(`${tag} OK done\r\n`);
+          }
+        });
+        return socket;
+      }) as never,
+    });
+    const reuseRes = await imapReuseConnector.applyThreadChanges(
+      { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 465 as const },
+      { kind: 'imap_smtp', username: 'u@example.com', password: 'pw' },
+      {
+        providerThreadId: 'imap:INBOX:77:15',
+        messages: [
+          {
+            messageId: 'm-reuse',
+            providerFolderId: 'INBOX',
+            folderKind: 'inbox',
+            providerMessageId: 'imap:INBOX:77:15',
+            providerUid: 15,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<reuse@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+          },
+        ],
+        moveTo: { folderKind: 'trash', providerFolderId: 'Trash' },
+        isRead: true,
+        isFlagged: true,
+      },
+    );
+    expect(reuseCmds.some((c) => c.includes('UID COPY'))).toBe(false);
+    expect(reuseCmds.some((c) => c.includes('UID STORE 401 +FLAGS.SILENT (\\Seen)'))).toBe(true);
+    expect(reuseCmds.some((c) => c.includes('UID STORE 401 +FLAGS.SILENT (\\Flagged)'))).toBe(true);
+    const trashStoreIdx = reuseCmds.findIndex((c) => c.includes('UID STORE 401 +FLAGS.SILENT (\\Seen)'));
+    const expungeIdx = reuseCmds.findIndex((c) => c.includes('UID EXPUNGE 15'));
+    expect(trashStoreIdx).toBeGreaterThan(-1);
+    expect(expungeIdx).toBeGreaterThan(trashStoreIdx);
+    expect(reuseRes.movedMessages).toEqual([
+      { messageId: 'm-reuse', providerUid: 401, destinationUidvalidity: '88' },
+    ]);
+  });
 });

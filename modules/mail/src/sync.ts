@@ -1506,14 +1506,18 @@ export const mailSyncApply = defineCommand({
           pendingState.read && (pendingState.readAt === null || existingMsg.created_at <= pendingState.readAt);
         const suppressFolderForUpsert =
           pendingState.move && (pendingState.moveAt === null || existingMsg.created_at <= pendingState.moveAt);
+        const suppressProviderIdForUpsert =
+          !reconciledPendingSend && suppressFolderForUpsert && existingMsg.folder_id !== primaryFolderId;
         await ctx.trx
           .updateTable('ludy_mail.message')
           .set({
             thread_id: threadRow.id,
             ...(suppressFolderForUpsert ? {} : { folder_id: primaryFolderId }),
-            provider_message_id: msg.providerMessageId,
+            ...(suppressProviderIdForUpsert ? {} : { provider_message_id: msg.providerMessageId }),
             ...(suppressReadForUpsert ? {} : { is_read: msg.isRead }),
-            provider_uid: msg.providerUid != null ? String(msg.providerUid) : null,
+            ...(suppressProviderIdForUpsert
+              ? {}
+              : { provider_uid: msg.providerUid != null ? String(msg.providerUid) : null }),
             // Never restore sanitized_html_key or remote-image flags on a PDPL-erased message.
             // Never clear stored HTML when a headers-only stub (e.g. > 25 MiB) or placeholder arrives without HTML (#13943).
             ...(wasPiiErased

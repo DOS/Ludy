@@ -2387,8 +2387,23 @@ export class LudyMailImapSmtpConnector {
               msg.rfcMessageId,
               sourceMeta,
             );
-            await selectFolderChecked(folderName, expectedUv);
-            if (!copyUid) {
+            if (copyUid) {
+              // When reusing an existing copy in the target folder, Pass 1 only updated the source UID;
+              // apply newly requested flags to the destination copy before expunging the source (#13642).
+              const applyTargetRead = request.isRead != null && msg.eligibleForRead !== false;
+              if (applyTargetRead || request.isFlagged != null) {
+                const targetUv = Number(copyUid.uidvalidity);
+                await selectFolderChecked(moveTo.providerFolderId, targetUv);
+                if (applyTargetRead && request.isRead != null) {
+                  await applyFlagStoreBatch([copyUid.dstUid], '\\Seen', request.isRead);
+                }
+                if (request.isFlagged != null) {
+                  await applyFlagStoreBatch([copyUid.dstUid], '\\Flagged', request.isFlagged);
+                }
+              }
+              await selectFolderChecked(folderName, expectedUv);
+            } else {
+              await selectFolderChecked(folderName, expectedUv);
               reader.setOperationTimeout(this.timeoutMs);
               const copyTag = nextTag();
               socket.write(`${copyTag} UID COPY ${uid} ${escapeImapQuoted(moveTo.providerFolderId)}\r\n`);
