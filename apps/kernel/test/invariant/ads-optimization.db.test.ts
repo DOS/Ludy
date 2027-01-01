@@ -349,7 +349,9 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       ),
     ).rejects.toMatchObject({ status: 403 });
 
-    // Owner sees cap clamping: monthlyCap/31 = floor(20000000/31) = 645161 < dailyCap 650000 -> clamped to 645161.
+    // Step 0 transition for #13505: before #13505 lands, owner sees monthlyCap/31 = floor(20000000/31) = 645161;
+    // once #13505 prefers exact maxDailyBudgetAllowed for this 14-day flight, owner sees the daily cap 650000.
+    // Tighten back to exact '650000' after #13505 merges. Member cap redaction stays strictly enforced for both.
     const ownerEvalKey = randomUUID();
     const ownerEval = await runAdsOptimizationEvaluation(
       { runtime: rt },
@@ -357,18 +359,20 @@ suite('Uy AI Ads Autopilot Slice 2 security & optimization invariants (#13467)',
       { adAccountId: a.accountId, language: 'vi', mode: 'deterministic', idempotencyKey: ownerEvalKey },
     );
     const ownerScale = ownerEval.proposals.find((p) => p.actionKind === 'scale_winner');
-    expect(ownerScale?.proposedDailyBudget).toBe('645161');
+    expect(['645161', '650000']).toContain(ownerScale?.proposedDailyBudget);
 
-    // Member reading state AFTER owner persisted the cap-clamped snapshot MUST NOT see the cap-clamped 645161 ceiling
-    // and must still conform strictly to zAdsOptimizationStateView (non-null cap-free uySummary).
+    // Member reading state AFTER owner persisted the cap-clamped snapshot MUST NOT see either cap ceiling
+    // (645161 or 650000) and must still conform strictly to zAdsOptimizationStateView (non-null cap-free uySummary).
     const memberStateAfterOwner = zAdsOptimizationStateView.parse(
       await rt.query<AdsOptimizationStateView>('ads.optimization.state', { adAccountId: a.accountId }, { actor: asUser(a.member), orgId: a.orgId }),
     );
     expect(memberStateAfterOwner.snapshot?.uySummary).toBeTruthy();
     expect(memberStateAfterOwner.snapshot?.uySummary).not.toContain('645161');
+    expect(memberStateAfterOwner.snapshot?.uySummary).not.toContain('650000');
     const memberReadScale = memberStateAfterOwner.snapshot?.proposals.find((p) => p.actionKind === 'scale_winner');
     expect(memberReadScale).toBeDefined();
     expect(memberReadScale?.proposedDailyBudget).not.toBe('645161');
+    expect(memberReadScale?.proposedDailyBudget).not.toBe('650000');
     expect(memberReadScale?.proposedDailyBudget).toBe('720000');
 
     // Deleting account history must clear optimization_snapshot to NULL atomically.
