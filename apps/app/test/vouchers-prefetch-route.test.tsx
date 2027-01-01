@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Mounted DOM route tests verifying VouchersPage hover/focus-intent prefetching, top-2 idle warming,
-// and router.tsx voucherPrintRoute loader wiring (#14236).
+// Mounted DOM route tests verifying VouchersPage + real VoucherPrintSheet hover/focus-intent
+// prefetching, top-2 idle warming, viewer copy-guard, stream invalidation, and router.tsx
+// voucherPrintRoute loader wiring (#14236).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CashVoucherPage, CashVoucherView, LegalEntity } from '@ludy/kernel-contract';
+import type {
+  CashVoucherPage,
+  CashVoucherView,
+  FinanceVoucherPrintPayloadResult,
+  LegalEntity,
+} from '@ludy/kernel-contract';
 import { bumpCacheEpoch } from '../src/lib/cache-epoch.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -27,9 +33,30 @@ const testState = vi.hoisted(() => ({
   legalEntityId: '0190a000-0000-7000-8000-000000000001',
   search: {} as Record<string, string | undefined>,
   page: { items: [] as CashVoucherView[], more: false } as CashVoucherPage,
+  printPayloadCalls: [] as Array<Record<string, unknown>>,
   voucherGetCalls: [] as Array<Record<string, unknown>>,
   journalGetCalls: [] as Array<Record<string, unknown>>,
 }));
+
+function makePrintPayload(id: string): FinanceVoucherPrintPayloadResult {
+  return {
+    template: '01-TT',
+    companyName: 'Cong ty TNHH Acme',
+    companyTaxCode: '0312345678',
+    companyAddress: '123 Le Loi, Q1, TP.HCM',
+    voucherCode: `PT-${id.slice(0, 4)}`,
+    voucherDate: '2026-12-01',
+    partyName: 'Cong ty A',
+    partyAddress: '456 Nguyen Hue, Q1',
+    reason: 'Thu tien hang',
+    totalAmount: '1500000',
+    currency: 'VND',
+    amountInWords: 'Mot trieu nam tram nghin dong',
+    lines: [{ debitAccount: '1111', creditAccount: '131', amount: '1500000', currency: 'VND', memo: 'Thu' }],
+    signatures: ['Giam doc', 'Ke toan truong'],
+    draftWatermark: false,
+  };
+}
 
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@tanstack/react-router')>();
@@ -79,14 +106,6 @@ vi.mock('../src/components/export-template-drawer.tsx', () => ({
   ExportTemplateDrawer: () => null,
 }));
 
-vi.mock('../src/components/voucher-print-sheet.tsx', () => ({
-  VoucherPrintSheet: ({ id, label }: { id: string; label: string }) => (
-    <button type="button" data-testid={`voucher-print-sheet-${id}`}>
-      {label}
-    </button>
-  ),
-}));
-
 vi.mock('../src/lib/api.ts', async () => {
   const { QueryClient: QC } = await import('@tanstack/react-query');
   testState.queryClient = new QC({
@@ -109,6 +128,11 @@ vi.mock('../src/lib/api.ts', async () => {
                     localizationPack: 'vn',
                     baseCurrency: 'VND',
                   };
+                }
+                if (route === 'vouchers.printPayload') {
+                  testState.printPayloadCalls.push(input ?? {});
+                  const id = String(input?.id ?? '').toLowerCase();
+                  return makePrintPayload(id);
                 }
                 if (route === 'vouchers.get') {
                   testState.voucherGetCalls.push(input ?? {});
@@ -218,7 +242,7 @@ const reactProps = (node: FakeDomNode): Record<string, unknown> => {
   return key ? ((node as unknown as Record<string, Record<string, unknown>>)[key] ?? {}) : {};
 };
 
-describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236)', () => {
+describe('VouchersPage + real VoucherPrintSheet hover/focus-intent and idle top-2 prefetch wiring (#14236)', () => {
   const domHarness = createScopedDomHarness();
 
   beforeEach(() => {
@@ -230,6 +254,7 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
     testState.legalEntityId = E1;
     testState.search = {};
     testState.page = { items: [], more: false };
+    testState.printPayloadCalls = [];
     testState.voucherGetCalls = [];
     testState.journalGetCalls = [];
   });
@@ -238,7 +263,7 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
     await domHarness.teardownScopedDom();
   });
 
-  it('warms top-2 eligible vouchers on idle, handles Copy/Print hover & focus intent, dedups, and refetches invalidated entries', async () => {
+  it('warms printPayload + journal.get on idle, serves real VoucherPrintSheet click from cache with 0 extra requests, and handles hover/focus intent', async () => {
     testState.page = {
       items: [
         makeVoucher(V1, 'PT00001', J1),
@@ -248,6 +273,8 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
       more: false,
     };
     const mounted = mountIntoScopedDom(domHarness);
+    const printSpy = vi.fn();
+    (globalThis as Record<string, unknown>).print = printSpy;
     (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).visibilityState = 'visible';
     (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).hidden = false;
 
@@ -270,14 +297,25 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
       await new Promise<void>((resolve) => setTimeout(resolve, 380));
     });
     await waitUntil(
-      () => testState.voucherGetCalls.length >= 2 && testState.journalGetCalls.length >= 2,
+      () => testState.printPayloadCalls.length >= 2 && testState.journalGetCalls.length >= 2,
       'idle warm top 2 vouchers',
     );
     await act(async () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 40));
     });
-    expect(testState.voucherGetCalls).toEqual([{ id: V1 }, { id: V2 }]);
+    expect(testState.printPayloadCalls).toEqual([{ id: V1 }, { id: V2 }]);
     expect(testState.journalGetCalls).toEqual([{ id: J1 }, { id: J2 }]);
+    expect(testState.voucherGetCalls).toEqual([]);
+
+    // Clicking the REAL VoucherPrintSheet trigger for warmed V1 hits cache with ZERO extra requests.
+    const printButtons = mounted.container.querySelectorAll('[data-testid="voucher-print-trigger"]');
+    expect(printButtons).toHaveLength(3);
+    await act(async () => {
+      printButtons[0]!.dispatchEvent({ type: 'click', bubbles: true, cancelable: true });
+      await new Promise<void>((resolve) => setTimeout(resolve, 80));
+    });
+    expect(testState.printPayloadCalls).toHaveLength(2);
+    expect(printSpy).toHaveBeenCalledTimes(1);
 
     // Hovering Print on V3 ignores touch and cancels on early leave.
     const printWrappers = mounted.container.querySelectorAll('[data-voucher-print-prefetch]');
@@ -291,8 +329,7 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
       onPrintEnter3?.({ pointerType: 'touch' });
       await new Promise<void>((resolve) => setTimeout(resolve, 160));
     });
-    expect(testState.voucherGetCalls).toHaveLength(2);
-    expect(testState.journalGetCalls).toHaveLength(2);
+    expect(testState.printPayloadCalls).toHaveLength(2);
 
     await act(async () => {
       onPrintEnter3?.({ pointerType: 'mouse' });
@@ -300,8 +337,7 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
       onPrintLeave3?.();
       await new Promise<void>((resolve) => setTimeout(resolve, 160));
     });
-    expect(testState.voucherGetCalls).toHaveLength(2);
-    expect(testState.journalGetCalls).toHaveLength(2);
+    expect(testState.printPayloadCalls).toHaveLength(2);
 
     // Focus-intent on Copy warms ONLY journal.get (normalized lowercase UUID).
     await act(async () => {
@@ -317,21 +353,22 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
       await new Promise<void>((resolve) => setTimeout(resolve, 140));
     });
     await waitUntil(() => testState.journalGetCalls.length >= 3, 'Copy focus warms J3');
-    expect(testState.voucherGetCalls).toHaveLength(2);
+    expect(testState.printPayloadCalls).toHaveLength(2);
     expect(testState.journalGetCalls[2]).toEqual({ id: J3 });
 
-    // Sustained Print hover on V3 warms normalized V3 without duplicating already-warmed J3.
+    // Sustained Print hover on V3 warms ONLY normalized V3 printPayload.
     await act(async () => {
       onPrintEnter3?.({ pointerType: 'mouse' });
       await new Promise<void>((resolve) => setTimeout(resolve, 140));
     });
-    await waitUntil(() => testState.voucherGetCalls.length >= 3, 'Print hover warms V3');
-    expect(testState.voucherGetCalls[2]).toEqual({ id: V3 });
+    await waitUntil(() => testState.printPayloadCalls.length >= 3, 'Print hover warms V3 printPayload');
+    expect(testState.printPayloadCalls[2]).toEqual({ id: V3 });
     expect(testState.journalGetCalls).toHaveLength(3);
+    expect(testState.voucherGetCalls).toEqual([]);
 
-    // Invalidating V1 causes hover on Print V1 to refetch V1 only.
+    // Invalidating V1 printPayload causes hover on Print V1 to refetch it.
     await testState.queryClient.invalidateQueries({
-      queryKey: ['vouchers', 'get', { input: { id: V1 }, type: 'query' }],
+      queryKey: ['vouchers', 'printPayload', { input: { id: V1 }, type: 'query' }],
       exact: true,
     });
     const onPrintEnter1 = reactProps(printWrappers[0]!).onPointerEnter as ((e: { pointerType: string }) => void) | undefined;
@@ -339,9 +376,41 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
       onPrintEnter1?.({ pointerType: 'mouse' });
       await new Promise<void>((resolve) => setTimeout(resolve, 140));
     });
-    await waitUntil(() => testState.voucherGetCalls.length >= 4, 'Print hover refetches invalidated V1');
-    expect(testState.voucherGetCalls[3]).toEqual({ id: V1 });
+    await waitUntil(() => testState.printPayloadCalls.length >= 4, 'Print hover refetches invalidated V1');
+    expect(testState.printPayloadCalls[3]).toEqual({ id: V1 });
     expect(testState.journalGetCalls).toHaveLength(3);
+  });
+
+  it('skips journal.get idle warming for read-only viewers who cannot copy', async () => {
+    testState.role = 'viewer';
+    testState.page = {
+      items: [makeVoucher(V1, 'PT00001', J1), makeVoucher(V2, 'PT00002', J2)],
+      more: false,
+    };
+    const mounted = mountIntoScopedDom(domHarness);
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).visibilityState = 'visible';
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).hidden = false;
+
+    await act(async () => {
+      mounted.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <VouchersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () => mounted.container.querySelectorAll('[data-voucher-print-prefetch]').length === 2,
+      '2 print wrappers rendered for viewer',
+    );
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 380));
+    });
+    await waitUntil(() => testState.printPayloadCalls.length >= 2, 'viewer warms printPayload');
+    expect(testState.printPayloadCalls).toEqual([{ id: V1 }, { id: V2 }]);
+    expect(testState.journalGetCalls).toEqual([]);
+    expect(testState.voucherGetCalls).toEqual([]);
   });
 
   it('suppresses idle warm on hidden tab, org mismatch, and epoch bump, and re-arms on entity change', async () => {
@@ -369,7 +438,7 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
     await act(async () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 380));
     });
-    expect(testState.voucherGetCalls).toEqual([]);
+    expect(testState.printPayloadCalls).toEqual([]);
     expect(testState.journalGetCalls).toEqual([]);
 
     // Become visible and switch entity: idle warm should run for the newly visible entity.
@@ -388,10 +457,10 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
     await act(async () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 380));
     });
-    await waitUntil(() => testState.voucherGetCalls.length >= 2, 'idle warm after becoming visible');
+    await waitUntil(() => testState.printPayloadCalls.length >= 2, 'idle warm after becoming visible');
 
     // Epoch bump + org mismatch suppresses idle warm.
-    testState.voucherGetCalls = [];
+    testState.printPayloadCalls = [];
     testState.journalGetCalls = [];
     testState.currentOrg = 'other';
     bumpCacheEpoch(testState.queryClient);
@@ -408,14 +477,17 @@ describe('VouchersPage hover/focus-intent and idle top-2 prefetch wiring (#14236
     await act(async () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 380));
     });
-    expect(testState.voucherGetCalls).toEqual([]);
+    expect(testState.printPayloadCalls).toEqual([]);
     expect(testState.journalGetCalls).toEqual([]);
   });
 
-  it('wires voucherPrintRoute loader in router.tsx using normalizeVoucherUuid + defaultVoucherGetInput', () => {
+  it('wires voucherPrintRoute loader in router.tsx and invalidates vouchers.printPayload in stream.ts', () => {
     const routerSource = readFileSync(fileURLToPath(new URL('../src/router.tsx', import.meta.url)), 'utf8');
     expect(routerSource).toContain('export const voucherPrintRoute = createRoute({');
     expect(routerSource).toContain('const id = normalizeVoucherUuid(params.id);');
     expect(routerSource).toContain('prefetchActiveOrg(params.slug, orpc.vouchers.get.queryOptions({ input: defaultVoucherGetInput(id) }));');
+
+    const streamSource = readFileSync(fileURLToPath(new URL('../src/lib/stream.ts', import.meta.url)), 'utf8');
+    expect(streamSource).toContain("path === 'vouchers.printPayload' ||");
   });
 });

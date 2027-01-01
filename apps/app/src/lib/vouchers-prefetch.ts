@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Hover/focus-intent and idle top-voucher prefetch helpers for Ludy Cash & Bank Vouchers (#14236).
-// Strictly limited to read-only `vouchers.get` and `journal.get` prefetches matching
-// VoucherPrintPage (`apps/app/src/routes/voucher-print.tsx`) and VoucherCopyPanel (`apps/app/src/routes/vouchers.tsx`).
+// Strictly limited to read-only `vouchers.printPayload`, `vouchers.get`, and `journal.get` prefetches
+// matching VoucherPrintSheet (`apps/app/src/components/voucher-print-sheet.tsx`), VoucherPrintPage
+// (`apps/app/src/routes/voucher-print.tsx`), and VoucherCopyPanel (`apps/app/src/routes/vouchers.tsx`).
 import { hashKey, type FetchQueryOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { defaultJournalGetInput } from './documents-prefetch.ts';
 import {
@@ -34,6 +35,10 @@ export function defaultVoucherGetInput(id: string): { id: string } {
   return { id: id.trim().toLowerCase() };
 }
 
+export function defaultVoucherPrintPayloadInput(id: string): { id: string } {
+  return { id: id.trim().toLowerCase() };
+}
+
 export type VoucherHoverKind = 'copy' | 'print';
 
 export function voucherHoverKey(
@@ -61,7 +66,7 @@ export interface VoucherWarmCandidate {
 export interface VoucherWarmTarget {
   readonly voucherId: string;
   readonly journalEntryId: string | null;
-  readonly warmVoucher: boolean;
+  readonly warmPrintPayload: boolean;
   readonly warmJournal: boolean;
   readonly expectedVersion: number | undefined;
   readonly expectedReversed: boolean | undefined;
@@ -91,14 +96,14 @@ export function selectIdleWarmVoucherTargets(
     const journalEntryId = normalizeVoucherUuid(item.journalEntryId);
     if (!journalEntryId) continue;
 
-    const warmVoucher =
+    const warmPrintPayload =
       item.isPrintable !== undefined
         ? item.isPrintable
         : item.type !== undefined
           ? isPrintableType(item.type)
           : true;
-    const warmJournal = allowCopy || warmVoucher;
-    if (!warmVoucher && !warmJournal) continue;
+    const warmJournal = allowCopy;
+    if (!warmPrintPayload && !warmJournal) continue;
 
     const expectedReversed =
       item.isReversed !== undefined
@@ -111,7 +116,7 @@ export function selectIdleWarmVoucherTargets(
     selected.push({
       voucherId,
       journalEntryId,
-      warmVoucher,
+      warmPrintPayload,
       warmJournal,
       expectedVersion: typeof item.version === 'number' ? item.version : undefined,
       expectedReversed,
@@ -194,7 +199,12 @@ export async function prefetchVoucherQuery<
       : undefined;
   const rawData =
     state?.data && typeof state.data === 'object'
-      ? (state.data as { version?: unknown; reversal?: unknown })
+      ? (state.data as {
+          version?: unknown;
+          reversal?: unknown;
+          watermarkKind?: unknown;
+          draftWatermark?: unknown;
+        })
       : undefined;
   const cachedVersion = typeof rawData?.version === 'number' ? rawData.version : undefined;
   const versionMismatch =
@@ -207,14 +217,20 @@ export async function prefetchVoucherQuery<
     deps.expectedVersion !== undefined &&
     typeof cachedVersion === 'number' &&
     cachedVersion > deps.expectedVersion;
+  const hasReversalShape =
+    rawData !== undefined &&
+    ('reversal' in rawData || 'watermarkKind' in rawData || 'draftWatermark' in rawData);
+  const cachedReversed =
+    rawData !== undefined && 'reversal' in rawData
+      ? Boolean(rawData.reversal)
+      : rawData?.watermarkKind === 'reversed';
   const reversedMismatch =
     state?.status === 'success' &&
     state.data !== undefined &&
     !cachedIsNewer &&
     deps.expectedReversed !== undefined &&
-    rawData !== undefined &&
-    'reversal' in rawData &&
-    Boolean(rawData.reversal) !== deps.expectedReversed;
+    hasReversalShape &&
+    cachedReversed !== deps.expectedReversed;
 
   if (state?.fetchStatus === 'fetching') return;
   if (
@@ -347,10 +363,10 @@ export async function prefetchVoucherQuery<
 }
 
 export interface PrefetchVoucherDetailDeps<
-  TVoucherFnData = unknown,
-  TVoucherError = Error,
-  TVoucherData = TVoucherFnData,
-  TVoucherKey extends QueryKey = QueryKey,
+  TPrintFnData = unknown,
+  TPrintError = Error,
+  TPrintData = TPrintFnData,
+  TPrintKey extends QueryKey = QueryKey,
   TJournalFnData = unknown,
   TJournalError = Error,
   TJournalData = TJournalFnData,
@@ -359,8 +375,8 @@ export interface PrefetchVoucherDetailDeps<
   queryClient: QueryClient;
   orgSlug: string | null | undefined;
   getCurrentOrg: () => string | null | undefined;
-  getVoucherGetQueryOptions?:
-    | ((id: string) => FetchQueryOptions<TVoucherFnData, TVoucherError, TVoucherData, TVoucherKey>)
+  getPrintPayloadQueryOptions?:
+    | ((id: string) => FetchQueryOptions<TPrintFnData, TPrintError, TPrintData, TPrintKey>)
     | undefined;
   getJournalGetQueryOptions?:
     | ((journalEntryId: string) => FetchQueryOptions<TJournalFnData, TJournalError, TJournalData, TJournalKey>)
@@ -375,20 +391,20 @@ export interface PrefetchVoucherDetailDeps<
 }
 
 export async function prefetchVoucherDetail<
-  TVoucherFnData = unknown,
-  TVoucherError = Error,
-  TVoucherData = TVoucherFnData,
-  TVoucherKey extends QueryKey = QueryKey,
+  TPrintFnData = unknown,
+  TPrintError = Error,
+  TPrintData = TPrintFnData,
+  TPrintKey extends QueryKey = QueryKey,
   TJournalFnData = unknown,
   TJournalError = Error,
   TJournalData = TJournalFnData,
   TJournalKey extends QueryKey = QueryKey,
 >(
   deps: PrefetchVoucherDetailDeps<
-    TVoucherFnData,
-    TVoucherError,
-    TVoucherData,
-    TVoucherKey,
+    TPrintFnData,
+    TPrintError,
+    TPrintData,
+    TPrintKey,
     TJournalFnData,
     TJournalError,
     TJournalData,
@@ -423,12 +439,12 @@ export async function prefetchVoucherDetail<
   };
 
   const tasks: Promise<void>[] = [];
-  if (target.warmVoucher && voucherId && deps.getVoucherGetQueryOptions) {
+  if (target.warmPrintPayload && voucherId && deps.getPrintPayloadQueryOptions) {
     tasks.push(
       prefetchVoucherQuery(
         {
           ...baseDeps,
-          getQueryOptions: deps.getVoucherGetQueryOptions,
+          getQueryOptions: deps.getPrintPayloadQueryOptions,
           expectedVersion: target.expectedVersion,
           expectedReversed: target.expectedReversed,
         },

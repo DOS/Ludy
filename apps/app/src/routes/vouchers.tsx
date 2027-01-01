@@ -53,7 +53,7 @@ import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import {
   createHoverPrefetchScheduler,
   defaultJournalGetInput,
-  defaultVoucherGetInput,
+  defaultVoucherPrintPayloadInput,
   normalizeVoucherUuid,
   prefetchVoucherDetail,
   scheduleIdleVoucherWarm,
@@ -1489,8 +1489,8 @@ export function VouchersPage() {
       return prefetchVoucherDetail(
         {
           ...baseDeps,
-          getVoucherGetQueryOptions: (id) =>
-            orpc.vouchers.get.queryOptions({ input: defaultVoucherGetInput(id) }),
+          getPrintPayloadQueryOptions: (id) =>
+            orpc.vouchers.printPayload.queryOptions({ input: defaultVoucherPrintPayloadInput(id) }),
           getJournalGetQueryOptions: (journalEntryId) =>
             orpc.journal.get.queryOptions({ input: defaultJournalGetInput(journalEntryId) }),
         },
@@ -1521,14 +1521,14 @@ export function VouchersPage() {
       if (!item) return;
       const journalEntryId = normalizeVoucherUuid(item.journalEntryId);
       if (!journalEntryId) return;
-      const warmVoucher = pending.kind === 'print' && isPrintableVoucherType(item.type);
-      if (pending.kind === 'print' && !warmVoucher) return;
+      const warmPrintPayload = pending.kind === 'print' && isPrintableVoucherType(item.type);
+      if (pending.kind === 'print' && !warmPrintPayload) return;
       void triggerVoucherPrefetch(
         {
           voucherId: pending.voucherId,
           journalEntryId,
-          warmVoucher,
-          warmJournal: true,
+          warmPrintPayload,
+          warmJournal: pending.kind === 'copy',
           expectedVersion: undefined,
           expectedReversed: Boolean(item.reversal),
         },
@@ -1618,14 +1618,14 @@ export function VouchersPage() {
   const idleWarmKey = idleWarmTargets
     .map(
       (target) =>
-        `${target.voucherId}:${target.journalEntryId ?? ''}:${target.warmVoucher ? 'v' : ''}${target.warmJournal ? 'j' : ''}@${target.expectedVersion ?? ''}:${target.expectedReversed === true ? 'r' : target.expectedReversed === false ? 'p' : ''}`,
+        `${target.voucherId}:${target.journalEntryId ?? ''}:${target.warmPrintPayload ? 'p' : ''}${target.warmJournal ? 'j' : ''}@${target.expectedVersion ?? ''}:${target.expectedReversed === true ? 'r' : target.expectedReversed === false ? 'u' : ''}`,
     )
     .join(',');
   const idleWarmTargetsRef = useRef(idleWarmTargets);
   idleWarmTargetsRef.current = idleWarmTargets;
 
-  // Idle-warm `vouchers.get` and `journal.get` for up to 2 visible eligible vouchers using the
-  // exact query options read by VoucherPrintPage and VoucherCopyPanel.
+  // Idle-warm `vouchers.printPayload` (for VoucherPrintSheet) and `journal.get` (when allowed,
+  // for VoucherCopyPanel) for up to 2 visible eligible vouchers.
   useEffect(() => {
     if (!listReadyForWarm || !pageVisible) return;
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
