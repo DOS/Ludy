@@ -80,7 +80,7 @@ const VELOCITY_DEPOSIT_RE =
 const DOSSIER_PLAYBOOK_RE =
   /(?:ho so kiem toan|bo chung tu|audit dossier|tax audit|dossier readiness|4[- ]piece|playbook|bo quy tac|dieu khoan rui ro|risk findings?|kiem tra chung tu|doi chieu chung tu|san sang kiem toan)/;
 const BULK_CONVERSION_PHRASE_RE =
-  /(?:ti|ty)\s+le\s+ky(?=\s+(?:(?:khi|cua|cho|voi|tu|trong)\s+){0,2}(?:lo\s+)?(?:gui\s+hang\s+loat|bulk\s*(?:send|velocity))\b)/g;
+  /(?:ti|ty)\s+le\s+ky(?=\s+(?:(?:khi|cua|cho|voi|tu|trong|theo)\s+){0,2}(?:(?:cac|nhung|moi)\s+)?(?:lo\s+)?(?:gui\s+hang\s+loat|bulk\s*(?:send|velocity))\b)/g;
 const TURNAROUND_ONLY_RE = /(?:thoi gian ky|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 

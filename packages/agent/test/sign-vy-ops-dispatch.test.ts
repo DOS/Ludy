@@ -300,6 +300,20 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Tỷ lệ ký theo lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký của các lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Tỷ lệ ký khi gửi hàng loạt và người ký kẹt quá 48 giờ',
         language: 'vi',
       }).kind,
