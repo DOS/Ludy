@@ -27,7 +27,7 @@ const ENTITY_ID = '01950000-0000-7000-8000-000000001437';
 const SAMPLE_TOKEN = 'SampleToken_0123456789012345678901234567890';
 const SENSITIVE_NAME = 'Nguyen Thi Confidential';
 const SENSITIVE_EMAIL = 'secret.candidate@example.com';
-const SENSITIVE_PHONE = '0909888777';
+const SENSITIVE_PHONE = '0901234567';
 const SENSITIVE_BATCH_TITLE = 'Executive Salary Addendum Q1';
 
 const toastMock = vi.hoisted(() => vi.fn());
@@ -681,7 +681,7 @@ describe('Native Web Share on invite, HR, and bulk sign links (#14320)', () => {
 
   describe('HR preboarding invite link (HrPreboardingPanel)', () => {
     it('shows neutral Share action next to Copy after invite creation and blocks stale cross-org toast', async () => {
-      const share = vi.fn(async () => undefined);
+      const share = vi.fn<(data: ShareData) => Promise<void>>(async () => undefined);
       configureBrowserEnv({ isSecureContext: true, share, canShare: () => true });
 
       const container = await mount(
