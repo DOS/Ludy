@@ -9,7 +9,7 @@ import {
 } from './hr-journey.ts';
 import { zHrOvertimeAnnualCapHours } from './hr-overtime.ts';
 import { zId } from './schemas.ts';
-import { STOCK_LEAD_DAYS_MAX } from './stock.ts';
+import { STOCK_EXPIRY_WARN_DAYS_MAX, STOCK_LEAD_DAYS_MAX } from './stock.ts';
 
 export const FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
 export type FlowStatus = (typeof FLOW_STATUSES)[number];
@@ -97,6 +97,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.fx.revaluation_due',
   'finance.depreciation.due',
   'finance.recurring_sales.due',
+  'finance.stock_lot.expiring_soon',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
@@ -448,6 +449,15 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
   ],
   'finance.recurring_sales.due': [
     { kind: 'integer', key: 'horizonDays', min: 1, max: 90, defaultValue: 14 },
+  ],
+  'finance.stock_lot.expiring_soon': [
+    {
+      kind: 'integer',
+      key: 'warnDays',
+      min: 1,
+      max: STOCK_EXPIRY_WARN_DAYS_MAX,
+      optional: true,
+    },
   ],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
