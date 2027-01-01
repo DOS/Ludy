@@ -466,7 +466,7 @@ describe('prefetchSalesOrder (#14186)', () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it('refetches within staleTime when expectedVersion differs from cached detail version', async () => {
+  it('refetches within staleTime only when cached detail version is older than expectedVersion', async () => {
     stubBrowserEnv();
     const qc = new QueryClient();
     let version = 1;
@@ -503,7 +503,7 @@ describe('prefetchSalesOrder (#14186)', () => {
     );
     expect(queryFn).toHaveBeenCalledTimes(1);
 
-    // Newer row version bypasses staleTime (even with ignoreInvalidatedWithinStaleTime) and updates cache.
+    // Older cached version bypasses staleTime (even with ignoreInvalidatedWithinStaleTime) and updates cache.
     version = 2;
     await prefetchSalesOrder(
       {
@@ -519,6 +519,20 @@ describe('prefetchSalesOrder (#14186)', () => {
     );
     expect(queryFn).toHaveBeenCalledTimes(2);
     expect(qc.getQueryData(salesOrderQueryKey(ORDER_A))).toEqual({ id: ORDER_A, version: 2 });
+
+    // Newer cached version than the list row must not trigger a redundant refetch within staleTime.
+    await prefetchSalesOrder(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        expectedVersion: 1,
+        now: () => nowMs,
+        getQueryOptions: (id) => ({ queryKey: salesOrderQueryKey(id), queryFn }),
+      },
+      ORDER_A,
+    );
+    expect(queryFn).toHaveBeenCalledTimes(2);
   });
 
   it('swallows synchronous throws from option builders', async () => {

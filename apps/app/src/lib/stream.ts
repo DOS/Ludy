@@ -240,7 +240,8 @@ export function hintMatches(hint: StreamHint, query: Query, knownConversationCon
     // crm.contacts alone is the key of the people of a company and of a person's company suggestions, which sit under the contacts' own key (company-link.tsx).
     case 'crm_party': {
       // today.contactAttention: Home's contact attention block (#5264) names no contact in its key, so a change to any contact (a merge included) reads it again.
-      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'crm.dyCskh.staleDealsList' || path === 'today.contactAttention') return true;
+      // vouchers.printPayload: printable voucher sheets embed counterparty name/address and key only by voucher id (#14242).
+      if (path === 'crm.contacts' || path === 'crm.contacts.list' || path === 'crm.contacts.hygieneBatch' || path === 'crm.enrichment.hygiene' || path === 'crm.parties.search' || path === 'crm.deals.board' || path === 'crm.deals.list' || path === 'crm.deals.get' || path === 'crm.deals.timeline' || path === 'crm.dyCskh.staleDealsList' || path === 'today.contactAttention' || path === 'vouchers.printPayload') return true;
       const options = query.queryKey[1] as { input?: { partyId?: unknown } } | undefined;
       if (path === 'crm.enrichment.externalProposals.list') {
         return id === STREAM_HINT_MANY_ID || !options?.input?.partyId || options?.input?.partyId === id;

@@ -836,6 +836,27 @@ describe('createHintBatcher', () => {
     expect(qc.getQueryState(otherPartyKey)?.isInvalidated).toBe(false);
   });
 
+  it('invalidates vouchers.printPayload on journal_entry and crm_party hints only (#14242)', async () => {
+    for (const hint of [
+      { type: 'journal_entry' as const, id: ENTRY },
+      { type: 'crm_party' as const, id: CONTACT },
+      { type: 'crm_party' as const, id: STREAM_HINT_MANY_ID },
+      { type: 'crm_deal' as const, id: DEAL },
+      { type: 'social_post' as const, id: SOCIAL },
+    ]) {
+      const qc = new QueryClient();
+      const printPayloadKey = orpc.vouchers.printPayload.queryKey({ input: { id: P1 } });
+      const meKey = orpc.me.get.queryKey();
+      qc.setQueryData(printPayloadKey, {} as never);
+      qc.setQueryData(meKey, {} as never);
+
+      await invalidateHint(qc, hint);
+      const expected = hint.type === 'journal_entry' || hint.type === 'crm_party';
+      expect(qc.getQueryState(printPayloadKey)?.isInvalidated, `${hint.type} vouchers.printPayload`).toBe(expected);
+      expect(qc.getQueryState(meKey)?.isInvalidated, `${hint.type} me`).toBe(false);
+    }
+  });
+
   it('invalidates calendar.unifiedRange on todo, social_post, and org_apps hints (#13243)', async () => {
     for (const hint of [
       { type: 'todo' as const, id: P1 },
