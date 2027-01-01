@@ -2442,4 +2442,272 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(byId.get(inlineNoCidWithDraft.threadId)?.has_attachments).toBe(true);
     expect(byId.get(inlinePdfWithDraft.threadId)?.has_attachments).toBe(true);
   });
+
+  it('preserves conversation & links across Outlook moves, reconciles pending deletes in place, and prunes deleted custom folders only on complete listings (#13850)', async () => {
+    const owner = await newUser('owner-outlook-13850');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Outlook Move Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'outlook', emailAddress: 'sales@example.com', displayName: 'Sales Outlook' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const sentAt = new Date(Date.UTC(2026, 11, 1, 8)).toISOString();
+    const baseMsg = {
+      direction: 'inbound' as const,
+      fromAddress: 'client@partner.test',
+      fromName: 'Client',
+      toAddresses: [{ email: 'sales@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      bodyText: 'Báo giá tháng 12',
+      isRead: false,
+      isFlagged: false,
+      labels: [],
+      sentAt,
+      attachments: [],
+    };
+
+    // Seed inbox-1, projects-1, old-proj with one message each.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'inbox-1', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+          { providerFolderId: 'projects-1', name: 'Projects', kind: 'custom', sortOrder: 100 },
+          { providerFolderId: 'old-proj', name: 'Old Project', kind: 'custom', sortOrder: 101 },
+        ],
+        messages: [
+          {
+            ...baseMsg,
+            providerMessageId: 'om-old-1',
+            providerThreadId: 'conv-move-1',
+            providerFolderIds: ['inbox-1'],
+            rfcMessageId: '<move-1@example.com>',
+            subject: 'Moved across passes',
+          },
+          {
+            ...baseMsg,
+            providerMessageId: 'om-old-2',
+            providerThreadId: 'conv-move-2',
+            providerFolderIds: ['inbox-1'],
+            rfcMessageId: '<move-2@example.com>',
+            subject: 'Moved in chunked pass',
+          },
+          {
+            ...baseMsg,
+            providerMessageId: 'om-gone-1',
+            providerThreadId: 'conv-gone-1',
+            providerFolderIds: ['old-proj'],
+            rfcMessageId: '<gone-1@example.com>',
+            subject: 'Deleted folder mail',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const dealId = randomUUID();
+    const seeded = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'om-old-1'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const m2 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'om-old-2'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, m1.thread_id, dealId, owner.id],
+      );
+      return { m1, m2 };
+    });
+
+    // 1) Cross-pass move: old folder delta deletes om-old-1 before destination folder is read.
+    // Thread leaves every folder list (thread_folder deleted, message_count=0) but keeps thread & thread_link.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderMessageIds: ['om-old-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const midState = await withAdmin(async (c) => {
+      const t = (
+        await c.query<{ id: string; message_count: number }>(
+          `SELECT id, message_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, seeded.m1.thread_id],
+        )
+      ).rows;
+      const tf = (
+        await c.query(`SELECT id FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`, [
+          orgId,
+          seeded.m1.thread_id,
+        ])
+      ).rows;
+      const links = (
+        await c.query(`SELECT target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND thread_id = $2`, [
+          orgId,
+          seeded.m1.thread_id,
+        ])
+      ).rows;
+      return { t, tf, links };
+    });
+    expect(midState.t).toEqual([{ id: seeded.m1.thread_id, message_count: 0 }]);
+    expect(midState.tf).toHaveLength(0);
+    expect(midState.links).toEqual([{ target_id: dealId }]);
+
+    // Destination folder is read on a later pass with a new Outlook id -> re-attaches to same thread & links.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...baseMsg,
+            providerMessageId: 'om-new-1',
+            providerThreadId: 'conv-move-1',
+            providerFolderIds: ['projects-1'],
+            rfcMessageId: '<move-1@example.com>',
+            subject: 'Moved across passes',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterCrossPass = await withAdmin(async (c) => {
+      const m = (
+        await c.query<{ thread_id: string; provider_folder_id: string }>(
+          `SELECT m.thread_id, f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.provider_message_id = 'om-new-1'`,
+          [orgId],
+        )
+      ).rows;
+      const t = (
+        await c.query<{ message_count: number }>(
+          `SELECT message_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, seeded.m1.thread_id],
+        )
+      ).rows[0];
+      const links = (
+        await c.query(`SELECT target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND thread_id = $2`, [
+          orgId,
+          seeded.m1.thread_id,
+        ])
+      ).rows;
+      return { m, t, links };
+    });
+    expect(afterCrossPass.m).toEqual([{ thread_id: seeded.m1.thread_id, provider_folder_id: 'projects-1' }]);
+    expect(afterCrossPass.t?.message_count).toBe(1);
+    expect(afterCrossPass.links).toEqual([{ target_id: dealId }]);
+
+    // 2) Same-pass / chunked move: flush 1 carries pendingDeletedProviderMessageIds, flush 2 carries deletedProviderMessageIds.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...baseMsg,
+            providerMessageId: 'om-new-2',
+            providerThreadId: 'conv-move-2',
+            providerFolderIds: ['projects-1'],
+            rfcMessageId: '<move-2@example.com>',
+            subject: 'Moved in chunked pass',
+          },
+        ],
+        pendingDeletedProviderMessageIds: ['om-old-2'],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderMessageIds: ['om-old-2'],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterChunked = await withAdmin(async (c) =>
+      (
+        await c.query<{ id: string; thread_id: string; provider_message_id: string; provider_folder_id: string }>(
+          `SELECT m.id, m.thread_id, m.provider_message_id, f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.thread_id = $2`,
+          [orgId, seeded.m2.thread_id],
+        )
+      ).rows,
+    );
+    expect(afterChunked).toEqual([
+      {
+        id: seeded.m2.id,
+        thread_id: seeded.m2.thread_id,
+        provider_message_id: 'om-new-2',
+        provider_folder_id: 'projects-1',
+      },
+    ]);
+
+    // 3) Deleted folder pruning: incomplete listing (pruneMissingCustomFolders omitted) deletes nothing.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        presentProviderFolderIds: ['inbox-1', 'projects-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const beforePrune = await withAdmin(async (c) =>
+      (
+        await c.query(`SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND provider_folder_id = 'old-proj'`, [orgId])
+      ).rows,
+    );
+    expect(beforePrune).toHaveLength(1);
+
+    // Complete listing prunes old-proj, its message, and its unlinked empty thread while keeping inbox-1 & projects-1.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['inbox-1', 'projects-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterPrune = await withAdmin(async (c) => {
+      const folders = (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT provider_folder_id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 ORDER BY provider_folder_id`,
+          [orgId, box.id],
+        )
+      ).rows.map((r) => r.provider_folder_id);
+      const goneMsg = (
+        await c.query(`SELECT id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'om-gone-1'`, [
+          orgId,
+        ])
+      ).rows;
+      const goneThread = (
+        await c.query(`SELECT id FROM ludy_mail.thread WHERE org_id = $1 AND provider_thread_id = 'conv-gone-1'`, [
+          orgId,
+        ])
+      ).rows;
+      return { folders, goneMsg, goneThread };
+    });
+    expect(afterPrune.folders).toEqual(['inbox-1', 'projects-1']);
+    expect(afterPrune.goneMsg).toHaveLength(0);
+    expect(afterPrune.goneThread).toHaveLength(0);
+  });
 });

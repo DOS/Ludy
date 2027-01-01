@@ -280,6 +280,10 @@ export const mailSyncApply = defineCommand({
       }
       set.add(String(delUid.uid));
     }
+    const deletedProviderIdSet = new Set<string>([
+      ...input.deletedProviderMessageIds,
+      ...input.pendingDeletedProviderMessageIds,
+    ]);
 
     const promoteKeptUidToAlias = async (args: {
       keptFolderId: string;
@@ -568,6 +572,42 @@ export const mailSyncApply = defineCommand({
           .where('rfc_message_id', '=', msg.rfcMessageId)
           .executeTakeFirst();
         if (existingMsg) matchedByRfcMessageId = true;
+      }
+
+      // Reconcile a moved message whose provider assigned a new id (e.g. Outlook moving across folders):
+      // when the old id is being deleted in the same sync batch (or a pending chunk of it) and both live
+      // in the same conversation, update the existing row in place so message id, thread id, attachments,
+      // links, and PDPL erasure survive (#13850).
+      if (!existingMsg && msg.rfcMessageId && deletedProviderIdSet.size > 0) {
+        const movedCandidates = await ctx.trx
+          .selectFrom('ludy_mail.message as m')
+          .innerJoin('ludy_mail.thread as t', (join) =>
+            join
+              .onRef('t.org_id', '=', 'm.org_id')
+              .onRef('t.mailbox_id', '=', 'm.mailbox_id')
+              .onRef('t.id', '=', 'm.thread_id'),
+          )
+          .select([
+            'm.id',
+            'm.thread_id',
+            'm.folder_id',
+            'm.status',
+            'm.sent_at',
+            'm.external_call_key',
+            'm.pii_erased_at',
+            'm.provider_uid',
+          ])
+          .where('m.org_id', '=', ctx.orgId)
+          .where('m.mailbox_id', '=', mailbox.id)
+          .where('m.status', '<>', 'draft')
+          .where('m.rfc_message_id', '=', msg.rfcMessageId)
+          .where('m.provider_message_id', 'in', [...deletedProviderIdSet])
+          .where('t.provider_thread_id', '=', msg.providerThreadId)
+          .limit(2)
+          .execute();
+        if (movedCandidates.length === 1) {
+          existingMsg = movedCandidates[0];
+        }
       }
 
       // Keep the row pointed at its first synced copy when a server files a second copy with the same Message-ID
@@ -1012,6 +1052,68 @@ export const mailSyncApply = defineCommand({
       }
     }
 
+    // Remove custom folders (and their non-draft/non-in-flight messages) that disappeared from a complete
+    // provider folder listing, e.g. a folder deleted in Outlook (#13850).
+    let prunedFolderCount = 0;
+    if (input.pruneMissingCustomFolders === true && input.presentProviderFolderIds.length > 0) {
+      const keepProviderIds = new Set<string>(input.presentProviderFolderIds);
+      for (const f of input.folders) keepProviderIds.add(f.providerFolderId);
+      for (const m of input.messages) {
+        for (const pfid of m.providerFolderIds) keepProviderIds.add(pfid);
+      }
+      const missingFolders = await ctx.trx
+        .selectFrom('ludy_mail.folder')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('kind', '=', 'custom')
+        .where('provider_folder_id', 'not in', [...keepProviderIds])
+        .execute();
+      if (missingFolders.length > 0) {
+        const missingFolderIds = missingFolders.map((f) => f.id);
+        const removedFromFolders = await ctx.trx
+          .deleteFrom('ludy_mail.message')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('folder_id', 'in', missingFolderIds)
+          .where('status', 'not in', ['draft', 'queued', 'sending', 'ambiguous'])
+          .returning(['thread_id', 'folder_id'])
+          .execute();
+        deleted += removedFromFolders.length;
+        for (const row of removedFromFolders) {
+          affectedThreads.add(row.thread_id);
+          markPruneCandidate(row.thread_id, row.folder_id);
+          pruneCustomIfAllGoneThreads.add(row.thread_id);
+        }
+        await sql`
+          DELETE FROM ludy_mail.thread_folder tf
+          WHERE tf.org_id = ${ctx.orgId}::uuid
+            AND tf.mailbox_id = ${mailbox.id}::uuid
+            AND tf.folder_id = ANY(${missingFolderIds}::uuid[])
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_mail.message m
+              WHERE m.org_id = tf.org_id
+                AND m.mailbox_id = tf.mailbox_id
+                AND m.folder_id = tf.folder_id
+                AND m.thread_id = tf.thread_id
+            )`.execute(ctx.trx);
+        const deletedFolders = await sql<{ id: string }>`
+          DELETE FROM ludy_mail.folder f
+          WHERE f.org_id = ${ctx.orgId}::uuid
+            AND f.mailbox_id = ${mailbox.id}::uuid
+            AND f.id = ANY(${missingFolderIds}::uuid[])
+            AND f.kind = 'custom'
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_mail.message m
+              WHERE m.org_id = f.org_id
+                AND m.mailbox_id = f.mailbox_id
+                AND m.folder_id = f.id
+            )
+          RETURNING f.id`.execute(ctx.trx);
+        prunedFolderCount = deletedFolders.rows.length;
+      }
+    }
+
     let flagUpdated = 0;
     for (const upd of input.flagUpdates) {
       let target: { id: string; thread_id: string } | undefined;
@@ -1263,7 +1365,7 @@ export const mailSyncApply = defineCommand({
     for (const threadId of affectedThreads) {
       await recomputeThreadMetadata(ctx, mailbox.id, threadId);
     }
-    if (affectedThreads.size > 0 || input.folders.length > 0) {
+    if (affectedThreads.size > 0 || input.folders.length > 0 || prunedFolderCount > 0) {
       await refreshFolderUnreadCounts(ctx, mailbox.id);
     }
 
@@ -1278,6 +1380,7 @@ export const mailSyncApply = defineCommand({
       input.deletedProviderUids.length === 0 &&
       input.flagUpdates.length === 0 &&
       input.clearedDeltaFolderIds.length === 0 &&
+      input.pruneMissingCustomFolders !== true &&
       input.nextCursor === undefined &&
       input.mailboxStatus === undefined;
 

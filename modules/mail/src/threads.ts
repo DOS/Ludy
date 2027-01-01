@@ -565,13 +565,40 @@ export async function recomputeThreadMetadata(
   if (totalCount === 0) {
     // A person's count leaves out other members' private drafts, which deleting the thread would delete too (#13741).
     if (ctx.actor.type !== 'system') return;
-    // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): prune empty thread & links.
+    // Provider sync deleted the last message (or UIDVALIDITY wiped the folder): remove folder placements so the thread leaves every list.
     await ctx.trx
       .deleteFrom('ludy_mail.thread_folder')
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', mailboxId)
       .where('thread_id', '=', threadId)
       .execute();
+    // Preserve empty threads that carry CRM, task, finance, or messenger links so a moved Outlook message
+    // (old folder delta read before new folder delta) keeps its conversation and links intact (#13850).
+    const linked = await ctx.trx
+      .selectFrom('ludy_mail.thread_link')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailboxId)
+      .where('thread_id', '=', threadId)
+      .limit(1)
+      .executeTakeFirst();
+    if (linked) {
+      await ctx.trx
+        .updateTable('ludy_mail.thread')
+        .set({
+          message_count: 0,
+          unread_count: 0,
+          is_flagged: false,
+          has_attachments: false,
+          has_invoice_candidate: false,
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailboxId)
+        .where('id', '=', threadId)
+        .execute();
+      return;
+    }
     await ctx.trx
       .deleteFrom('ludy_mail.thread')
       .where('org_id', '=', ctx.orgId)

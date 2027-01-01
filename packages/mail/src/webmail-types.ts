@@ -123,6 +123,8 @@ export interface WebmailFolderSyncState {
 
 export interface WebmailSyncBatchResult {
   folders?: WebmailFolderSummary[];
+  /** True only when the provider returned a complete folder listing (safe to prune missing custom folders). */
+  foldersComplete?: boolean;
   upserts: WebmailSyncedRawMessage[];
   deletedProviderMessageIds: string[];
   deletedProviderUids?: Array<{ providerFolderId: string; uid: number }>;

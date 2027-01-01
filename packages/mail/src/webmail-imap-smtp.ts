@@ -1038,7 +1038,13 @@ export class LudyMailImapSmtpConnector {
       condstoreAfterUid?: number;
       condstoreTargetModseq?: string | null;
     },
-    opts?: { maxMessages?: number; maxRawBytes?: number; isSentFolder?: boolean; syncCeilingMs?: number },
+    opts?: {
+      maxMessages?: number;
+      maxRawBytes?: number;
+      isSentFolder?: boolean;
+      isCustomFolder?: boolean;
+      syncCeilingMs?: number;
+    },
   ): Promise<{
     state: WebmailFolderSyncState;
     upserts: WebmailSyncedRawMessage[];
@@ -1099,7 +1105,9 @@ export class LudyMailImapSmtpConnector {
       socket.write(`${examineTag} EXAMINE ${escapeImapQuoted(folderName)}${examineSuffix}\r\n`);
       const examineRes = await readImapTagged(reader, examineTag);
       if (examineRes.status !== 'OK') {
-        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `IMAP EXAMINE failed for ${folderName}`);
+        throw new DomainError('MAILBOX_SYNC_FAILED', 503, `IMAP EXAMINE failed for ${folderName}`, {
+          examineFailed: true,
+        });
       }
 
       let existsCount: number | null = null;
@@ -1476,7 +1484,7 @@ export class LudyMailImapSmtpConnector {
             isRead,
             isFlagged,
             internalDate,
-            direction: opts?.isSentFolder ? 'outbound' : 'inbound',
+            ...(opts?.isCustomFolder ? {} : { direction: opts?.isSentFolder ? 'outbound' : 'inbound' }),
           });
         } else if (rawBytes) {
           accumulatedRawBytes += rawBytes.byteLength;
@@ -1489,7 +1497,7 @@ export class LudyMailImapSmtpConnector {
             isRead,
             isFlagged,
             internalDate,
-            direction: opts?.isSentFolder ? 'outbound' : 'inbound',
+            ...(opts?.isCustomFolder ? {} : { direction: opts?.isSentFolder ? 'outbound' : 'inbound' }),
           });
         }
 

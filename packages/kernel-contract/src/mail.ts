@@ -708,6 +708,8 @@ export const zMailSyncApplyInput = z.strictObject({
   folders: z.array(zMailSyncFolderItem).max(500).default([]),
   messages: z.array(zMailSyncMessageItem).max(100).default([]),
   deletedProviderMessageIds: z.array(z.string().min(1).max(256)).max(500).default([]),
+  /** Full list of provider message IDs the sync saw removed across all flushes of this batch, so earlier flushes reconcile moved Outlook messages in place (#13850). */
+  pendingDeletedProviderMessageIds: z.array(z.string().min(1).max(256)).max(500).default([]),
   deletedProviderUids: z
     .array(z.strictObject({ providerFolderId: z.string().min(1).max(256), uid: z.number().int() }))
     .max(500)
@@ -719,6 +721,9 @@ export const zMailSyncApplyInput = z.strictObject({
     .default([]),
   flagUpdates: z.array(zMailSyncFlagUpdateItem).max(500).default([]),
   clearedDeltaFolderIds: z.array(z.string().min(1).max(256)).max(500).default([]),
+  /** When true together with a non-empty presentProviderFolderIds list, custom folders absent from that complete listing are pruned (#13850). */
+  pruneMissingCustomFolders: z.boolean().optional(),
+  presentProviderFolderIds: z.array(z.string().min(1).max(256)).max(500).default([]),
   expectedSyncCursor: z.string().max(65536).nullable().optional(),
   expectedLastSyncedAt: z.iso.datetime().nullable().optional(),
   nextCursor: z.string().max(65536).nullable().optional(),
