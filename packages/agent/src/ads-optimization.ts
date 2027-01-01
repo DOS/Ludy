@@ -573,14 +573,21 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
       ? new D(currencyScale.roasMinSpend)
       : null;
 
-  // Strictest active cap ceiling when caller is authorized to see caps (matches Slice 1 privacy rule).
+  // Strictest active cap ceilings when caller is authorized to see caps (matches Slice 1 privacy rule).
+  // Keep explicit daily caps separate from the `monthlyCap / 31` fallback so exact per-launch
+  // headroom (`maxDailyBudgetAllowed`) bypasses only the monthly approximation, never an explicit daily cap.
+  let strictestExplicitDailyCap: DecimalValue | null = null;
   let strictestDailyCap: DecimalValue | null = null;
   if (input.canSeeCaps) {
-    const ceilings: DecimalValue[] = [];
+    const dailyCeilings: DecimalValue[] = [];
     for (const raw of input.orgDailyCaps) {
       const parsed = parsePositiveDecimal(raw);
-      if (parsed) ceilings.push(parsed.toDecimalPlaces(decimals, Decimal.ROUND_DOWN));
+      if (parsed) dailyCeilings.push(parsed.toDecimalPlaces(decimals, Decimal.ROUND_DOWN));
     }
+    if (dailyCeilings.length > 0) {
+      strictestExplicitDailyCap = dailyCeilings.reduce((acc, next) => Decimal.min(acc, next));
+    }
+    const ceilings: DecimalValue[] = [...dailyCeilings];
     for (const raw of input.orgMonthlyCaps) {
       const parsed = parsePositiveDecimal(raw);
       if (parsed) ceilings.push(parsed.div(THIRTY_ONE).toDecimalPlaces(decimals, Decimal.ROUND_DOWN));
@@ -926,10 +933,20 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
           const multiplier = new D(1).plus(maxScaleStepPct.div(HUNDRED));
           let nextBudget = currentBudgetDec.times(multiplier).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
           let capExceeded = false;
-          let effectiveDailyCap = strictestDailyCap;
-          if (camp.maxDailyBudgetAllowed !== undefined && camp.maxDailyBudgetAllowed !== null && camp.maxDailyBudgetAllowed.trim() !== '') {
+          // Prefer exact launch headroom (`maxDailyBudgetAllowed`) over the `monthlyCap/31` fallback
+          // for short-flight launches, while still intersecting with explicit org/account daily caps
+          // so a stricter daily cap can never be exceeded.
+          const hasExactHeadroom =
+            camp.maxDailyBudgetAllowed !== undefined &&
+            camp.maxDailyBudgetAllowed !== null &&
+            camp.maxDailyBudgetAllowed.trim() !== '';
+          let effectiveDailyCap: DecimalValue | null;
+          if (hasExactHeadroom) {
             const headroom = parseNonNegDecimal(camp.maxDailyBudgetAllowed).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
-            effectiveDailyCap = effectiveDailyCap === null ? headroom : Decimal.min(effectiveDailyCap, headroom);
+            effectiveDailyCap =
+              strictestExplicitDailyCap === null ? headroom : Decimal.min(strictestExplicitDailyCap, headroom);
+          } else {
+            effectiveDailyCap = strictestDailyCap;
           }
           if (effectiveDailyCap !== null && nextBudget.gt(effectiveDailyCap)) {
             if (effectiveDailyCap.gt(currentBudgetDec)) {
