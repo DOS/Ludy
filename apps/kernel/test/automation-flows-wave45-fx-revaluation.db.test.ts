@@ -1257,24 +1257,49 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       foreignTotal: '50',
       bookTotal: '1250000',
     });
-    // Ineligible entity has only a zero-book-total purchase_document (no journal entry, since
-    // journal_line requires (debit = 0) <> (credit = 0)) -> pre-filtered out by d.total > 0.
+    // Ineligible entity has only a zero-book-total purchase_document (paired with a minimal balanced
+    // journal entry to satisfy check_purchase_document_entry and the 2-line / non-zero line triggers)
+    // -> pre-filtered out by d.total > 0.
     // Note: non-base-currency rows with null exchange_rate are disallowed by schema trigger
     // purchase_document_foreign_amounts_biu and shape CHECK.
-    await admin((c) =>
-      c.query(
-        `INSERT INTO ludy_finance.purchase_document (
-           org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
-           exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
-           subtotal, vat_amount, total, direction, legal_entity_id
-         ) VALUES (
-           $1, $2, $3, 'C26BF', 'ZRO-1', $4::date, 'EUR',
-           27000::numeric, 'invoice', 10::numeric, 0::numeric, 10::numeric,
-           0::numeric, 0::numeric, 0::numeric, 'sale', $5
-         )`,
-        [batchOrg, randomUUID(), partner, invDate, ineligibleEntityId],
-      ),
-    );
+    await admin(async (c) => {
+      const zroDocId = randomUUID();
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+             exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+             subtotal, vat_amount, total, direction, legal_entity_id
+           ) VALUES (
+             $1, $2, $3, 'C26BF', 'ZRO-1', $4::date, 'EUR',
+             27000::numeric, 'invoice', 10::numeric, 0::numeric, 10::numeric,
+             0::numeric, 0::numeric, 0::numeric, 'sale', $5
+           )`,
+          [batchOrg, zroDocId, partner, invDate, ineligibleEntityId],
+        );
+        const { rows } = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES ($1, $2::date, 'FX zero-total seed ZRO-1', 'finance.purchase_document', $3, $4)
+           RETURNING id`,
+          [batchOrg, invDate, zroDocId, ineligibleEntityId],
+        );
+        const jeId = rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES
+             ($1, $2, 1, '131', 100::numeric, 0, $3, $4),
+             ($1, $2, 2, '5111', 0, 100::numeric, NULL, $4)`,
+          [batchOrg, jeId, partner, ineligibleEntityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
 
     // Eligible entity has a valid USD invoice, a non-FX-account voucher carrying the key tag
     // (must NOT suppress), and a pending proposal carrying the key tag (hasPendingProposal: true).
