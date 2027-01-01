@@ -3748,7 +3748,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       { employeeId: clEmp1, employmentId: clEmpl1, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
       { employeeId: clEmp2, employmentId: clEmpl2, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
     ]);
-    // 1 committed offer starting next month (>10% spike) plus 1 planned hire line (>10% spike in month 0).
+    // 1 committed offer starting in month 0 (2026-10-05) plus 1 planned hire line (>10% spike in month 0).
     const clCand = randomUUID();
     await adminPool.query(
       `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, source, display_name, stage, created_by)
@@ -3757,7 +3757,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     await adminPool.query(
       `INSERT INTO ludy_hr.job_offer (org_id, id, legal_entity_id, candidate_id, job_title, offered_base_wage, start_on, status, created_by)
-       VALUES ($1, $2, $3, $4, 'Cliff Role', 30000000.00, '2026-11-05'::date, 'accepted', $5)`,
+       VALUES ($1, $2, $3, $4, 'Cliff Role', 30000000.00, '2026-10-05'::date, 'accepted', $5)`,
       [cliffOrg, randomUUID(), cliffEntity, clCand, owner],
     );
     await adminPool.query(
@@ -3779,6 +3779,69 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(clRes.pack.cashCliffReasons).toEqual([]);
       expect(clRes.summaryVi).toContain('0 mốc đột biến dòng tiền 60 ngày');
       expect(clRes.summaryEn).toContain('0 60d cash cliff(s)');
+    }
+
+    // Case 10b: Solo committed offer starting in month +1 (2026-11-05) leaves month-0 hideOffers false,
+    // yet horizon-wide cliff suppression MUST still neutralize cashCliffCount60d and cashCliffReasons (#14276).
+    const { orgId: cl2Org, entityId: cl2Entity } = await createBudgetCaseOrg('Vy Budget Future Cliff Oracle Org');
+    const cl2Dept = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Future Cliff Dept', 'FCL', 'admin', $4)`,
+      [cl2Org, cl2Dept, cl2Entity, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_budget_plan
+         (org_id, id, legal_entity_id, fiscal_year, period_month, scope_type, payroll_cap_vnd, employer_burden_included, status, created_by)
+       VALUES ($1, $2, $3, 2026, $4, 'org', 100000000.00, true, 'active', $5)`,
+      [cl2Org, randomUUID(), cl2Entity, month, owner],
+    );
+    const cl2Emp1 = randomUUID();
+    const cl2Emp2 = randomUUID();
+    const cl2Empl1 = randomUUID();
+    const cl2Empl2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Future Cliff One', 'active', $5),
+         ($1, $6, $3, $4, 'Future Cliff Two', 'active', $5)`,
+      [cl2Org, cl2Emp1, cl2Entity, cl2Dept, owner, cl2Emp2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5)`,
+      [cl2Org, cl2Empl1, cl2Entity, cl2Emp1, owner, cl2Empl2, cl2Emp2],
+    );
+    await seedLockedRunWithLines(cl2Org, cl2Entity, month, [
+      { employeeId: cl2Emp1, employmentId: cl2Empl1, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
+      { employeeId: cl2Emp2, employmentId: cl2Empl2, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
+    ]);
+    const cl2Cand = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, source, display_name, stage, created_by)
+       VALUES ($1, $2, $3, 'direct', 'Future Cliff Candidate', 'offer', $4)`,
+      [cl2Org, cl2Cand, cl2Entity, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer (org_id, id, legal_entity_id, candidate_id, job_title, offered_base_wage, start_on, status, created_by)
+       VALUES ($1, $2, $3, $4, 'Future Cliff Role', 30000000.00, '2026-11-05'::date, 'accepted', $5)`,
+      [cl2Org, randomUUID(), cl2Entity, cl2Cand, owner],
+    );
+    const cl2Res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month, language: 'vi' },
+      { actor: asUser(owner), orgId: cl2Org, idempotencyKey: `hr-vy-bc-cliff2-${randomUUID().slice(0, 8)}` },
+    );
+    if (cl2Res.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(cl2Res.pack.budgetTotalsSuppressed).toBe(false);
+      expect(cl2Res.pack.committedOffersSuppressed).toBe(false);
+      expect(cl2Res.pack.cashCliffCount60d).toBe(0);
+      expect(cl2Res.pack.cashCliffReasons).toEqual([]);
+      expect(cl2Res.summaryVi).toContain('0 mốc đột biến dòng tiền 60 ngày');
+      expect(cl2Res.summaryEn).toContain('0 60d cash cliff(s)');
     }
 
     // Case 11: Solo cost-only employee (gross = 0, employer_cost != 0) with employer_burden_included = false
@@ -3810,10 +3873,10 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          (org_id, id, legal_entity_id, fiscal_year, period_month, scope_type, department_id, work_location_id, payroll_cap_vnd, employer_burden_included, status, created_by)
        VALUES
          ($1, $2, $3, 2026, $4, 'org', NULL, NULL, 500000000.00, false, 'active', $5),
-         ($1, $6, $3, $4, 'department', $7, NULL, 300000000.00, false, 'active', $5),
-         ($1, $8, $3, $4, 'department', $9, NULL, 300000000.00, false, 'active', $5),
-         ($1, $10, $3, $4, 'work_location', NULL, $11, 300000000.00, false, 'active', $5),
-         ($1, $12, $3, $4, 'work_location', NULL, $13, 300000000.00, false, 'active', $5)`,
+         ($1, $6, $3, 2026, $4, 'department', $7, NULL, 300000000.00, false, 'active', $5),
+         ($1, $8, $3, 2026, $4, 'department', $9, NULL, 300000000.00, false, 'active', $5),
+         ($1, $10, $3, 2026, $4, 'work_location', NULL, $11, 300000000.00, false, 'active', $5),
+         ($1, $12, $3, 2026, $4, 'work_location', NULL, $13, 300000000.00, false, 'active', $5)`,
       [coOrg, randomUUID(), coEntity, month, owner, randomUUID(), coX, randomUUID(), coY, randomUUID(), coP, randomUUID(), coQ],
     );
     const coRows = [

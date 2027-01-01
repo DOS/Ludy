@@ -3273,25 +3273,27 @@ async function buildPayrollBudgetDeptCostPack(
     // size 1 or either partition has any suppressed row (eliminates residual subtraction in both directions).
     const hasSoloBudgetBranchCostFnCell = (() => {
       if (res.currentMonthVariance.actualSource !== 'locked_run') return false;
-      const locByEmp = new Map<string, string>();
+      const locsByEmp = new Map<string, Set<string>>();
       for (const row of budgetComputed.month0RunLineContributors) {
         const locKey = row.workLocationId && budgetActiveLocIds.has(row.workLocationId)
           ? row.workLocationId
           : BUDGET_COST_UNASSIGNED_KEY;
-        locByEmp.set(row.employeeId, locKey);
+        ensureSet(locsByEmp, row.employeeId).add(locKey);
       }
       const grossCells = new Map<string, Set<string>>();
       const insUnionCells = new Map<string, Set<string>>();
       const totalCells = new Map<string, Set<string>>();
       for (const row of costLineAggRes.rows) {
-        const locKey = locByEmp.get(row.employee_id);
-        if (!locKey) continue;
+        const empLocs = locsByEmp.get(row.employee_id);
+        if (!empLocs || empLocs.size === 0) continue;
         const rawFn = row.pay_function ?? (row.department_id ? deptPayFnById.get(row.department_id) : undefined);
         const fn: HrPayFunction = rawFn && VALID_PAY_FUNCTIONS.has(rawFn) ? (rawFn as HrPayFunction) : 'admin';
-        const ck = `${locKey}::${fn}`;
-        if (row.has_non_zero_gross) ensureSet(grossCells, ck).add(row.employee_id);
-        if (row.has_non_zero_ins_union) ensureSet(insUnionCells, ck).add(row.employee_id);
-        if (row.has_non_zero_employer_cost) ensureSet(totalCells, ck).add(row.employee_id);
+        for (const locKey of empLocs) {
+          const ck = `${locKey}::${fn}`;
+          if (row.has_non_zero_gross) ensureSet(grossCells, ck).add(row.employee_id);
+          if (row.has_non_zero_ins_union) ensureSet(insUnionCells, ck).add(row.employee_id);
+          if (row.has_non_zero_employer_cost) ensureSet(totalCells, ck).add(row.employee_id);
+        }
       }
       return hasSoloCell(grossCells) || hasSoloCell(insUnionCells) || hasSoloCell(totalCells);
     })();
@@ -3360,9 +3362,45 @@ async function buildPayrollBudgetDeptCostPack(
       utilizationForecastPct: hideOffers ? null : cm.utilizationForecastPct,
     };
 
-    // Neutralize cash-cliff count and reasons whenever actuals or committed offers are suppressed
-    // to prevent 10% threshold binary-search oracles via plannedMonthlyGrossVnd mutations.
-    if (!hideOffers) {
+    // Neutralize cash-cliff count and reasons whenever month-0 actuals/offers are suppressed OR
+    // any month in the 60-day horizon [0..2] has a solo active employee, committed offer, raise,
+    // probation step-up, or exit (including month-over-month headcount delta of 1), closing the
+    // 10% threshold binary-search oracle via plannedMonthlyGrossVnd mutations.
+    const horizonMonths = res.months.slice(0, 3);
+    const horizonMonthSet = new Set(horizonMonths.map((m) => m.month));
+    const hasSoloHorizonCliffContributor = (() => {
+      for (const m of horizonMonths) {
+        if (m.activeHeadcount === 1 || m.committedOfferHeadcount === 1) return true;
+      }
+      for (let i = 1; i < horizonMonths.length; i += 1) {
+        const prev = horizonMonths[i - 1]!;
+        const curr = horizonMonths[i]!;
+        if (Math.abs(curr.committedOfferHeadcount - prev.committedOfferHeadcount) === 1) return true;
+        if (Math.abs(curr.activeHeadcount - prev.activeHeadcount) === 1) return true;
+      }
+      const countsByMonthKind = new Map<string, number>();
+      const countsByKind = new Map<string, number>();
+      for (const item of res.committedPipeline) {
+        const ym = item.effectiveOn.slice(0, 7);
+        if (!horizonMonthSet.has(ym)) continue;
+        const isNonZero =
+          isNonZeroMoneyString(item.monthlyEmployerCostDeltaVnd) ||
+          isNonZeroMoneyString(item.monthlyGrossDeltaVnd);
+        if (!isNonZero) continue;
+        const mk = `${ym}::${item.itemKind}`;
+        countsByMonthKind.set(mk, (countsByMonthKind.get(mk) ?? 0) + 1);
+        countsByKind.set(item.itemKind, (countsByKind.get(item.itemKind) ?? 0) + 1);
+      }
+      for (const cnt of countsByMonthKind.values()) {
+        if (cnt === 1) return true;
+      }
+      for (const cnt of countsByKind.values()) {
+        if (cnt === 1) return true;
+      }
+      return false;
+    })();
+    const hideCashCliffs = hideOffers || hasSoloHorizonCliffContributor;
+    if (!hideCashCliffs) {
       cashCliffCount60d = res.cashCliffs60d.length;
       const cliffReasonSet = new Set<HrBudgetCliffReasonValue>();
       for (const marker of res.cashCliffs60d) {
