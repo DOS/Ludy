@@ -544,7 +544,8 @@ function parseImapListLine(line: string): { flags: Set<string>; delimiter: strin
   if (!match) return null;
   const unquote = (value: string) => value.replace(/\\(["\\])/g, '$1');
   const name = match[3] !== undefined ? unquote(match[3]) : (match[4] ?? '');
-  if (!name) return null;
+  // Reject unquoted IMAP literal length prefixes (e.g. `{12}` or `{12+}`) so the listing is treated as incomplete (#13850).
+  if (!name || (match[3] === undefined && /^\{\d+\+?\}$/.test(name))) return null;
   return {
     flags: new Set((match[1] ?? '').toLowerCase().split(/\s+/).filter(Boolean)),
     delimiter: match[2] ? unquote(match[2]) : null,

@@ -295,11 +295,13 @@ export const mailSyncApply = defineCommand({
 
     const rekeyMovedImapLinkedThread = async (row: {
       thread_id: string;
+      provider_message_id: string | null;
       rfc_message_id: string | null;
       from_address: string | null;
     }): Promise<void> => {
       if (!row.rfc_message_id || !row.from_address) return;
       const movedKey = imapMovedThreadKey(row.rfc_message_id, row.from_address);
+      const isRootMessage = row.provider_message_id != null;
       await sql`
         UPDATE ludy_mail.thread t
         SET provider_thread_id = ${movedKey},
@@ -308,13 +310,18 @@ export const mailSyncApply = defineCommand({
           AND t.mailbox_id = ${mailbox.id}::uuid
           AND t.id = ${row.thread_id}::uuid
           AND pg_catalog.left(t.provider_thread_id, 5) = 'imap:'
-          AND NOT EXISTS (
-            SELECT 1 FROM ludy_mail.message m
-            WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
-          )
-          AND EXISTS (
-            SELECT 1 FROM ludy_mail.thread_link tl
-            WHERE tl.org_id = t.org_id AND tl.mailbox_id = t.mailbox_id AND tl.thread_id = t.id
+          AND (
+            (${isRootMessage} AND t.provider_thread_id = ${row.provider_message_id})
+            OR (
+              NOT EXISTS (
+                SELECT 1 FROM ludy_mail.message m
+                WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+              )
+              AND EXISTS (
+                SELECT 1 FROM ludy_mail.thread_link tl
+                WHERE tl.org_id = t.org_id AND tl.mailbox_id = t.mailbox_id AND tl.thread_id = t.id
+              )
+            )
           )
           AND NOT EXISTS (
             SELECT 1 FROM ludy_mail.thread t2
@@ -324,6 +331,7 @@ export const mailSyncApply = defineCommand({
 
     type RemovedImapRow = {
       thread_id: string;
+      provider_message_id: string | null;
       rfc_message_id: string | null;
       from_address: string | null;
       sent_at: Date | null;
@@ -618,7 +626,7 @@ export const mailSyncApply = defineCommand({
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', '=', upsertedFolder.id)
           .where('provider_uid', 'is not', null)
-          .returning(['thread_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
+          .returning(['thread_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
           .execute();
         for (const row of dropped) {
           affectedThreads.add(row.thread_id);
@@ -960,7 +968,8 @@ export const mailSyncApply = defineCommand({
           .executeTakeFirst();
       }
 
-      // Re-attach an IMAP email moved across folders to its preserved empty linked thread (#13850).
+      // Re-attach an IMAP email moved across folders to its rekeyed thread (even when replies survived in
+      // another folder, e.g. root moved INBOX -> Projects while reply remained in Sent) (#13850).
       if (
         !threadRow &&
         msg.providerUid != null &&
@@ -981,12 +990,6 @@ export const mailSyncApply = defineCommand({
           .where('t.org_id', '=', ctx.orgId)
           .where('t.mailbox_id', '=', mailbox.id)
           .where('t.provider_thread_id', 'in', candidateKeys)
-          .where(sql<boolean>`NOT EXISTS (
-            SELECT 1 FROM ludy_mail.message m
-            WHERE m.org_id = t.org_id
-              AND m.mailbox_id = t.mailbox_id
-              AND m.thread_id = t.id
-          )`)
           .executeTakeFirst();
       }
 
@@ -1428,7 +1431,7 @@ export const mailSyncApply = defineCommand({
         .where('folder_id', '=', fid)
         .where('provider_uid', '=', delUidStr)
         .where('status', '<>', 'draft')
-        .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
+        .returning(['thread_id', 'folder_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
         .execute();
       deleted += removed.length;
       for (const row of removed) {
@@ -1495,7 +1498,7 @@ export const mailSyncApply = defineCommand({
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', 'in', missingFolderIds)
           .where('status', 'not in', ['draft', 'queued', 'sending', 'ambiguous'])
-          .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
+          .returning(['thread_id', 'folder_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
           .execute();
         deleted += removedFromFolders.length;
         for (const row of removedFromFolders) {

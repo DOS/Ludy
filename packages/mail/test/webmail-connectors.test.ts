@@ -1706,6 +1706,13 @@ describe('@ludy/mail webmail connectors', () => {
     ]);
     expect(malformed.foldersComplete).toBe(false);
 
+    const literal = await runDetailed([
+      '(\\HasNoChildren) "/" INBOX',
+      '(\\HasNoChildren) "/" {12}',
+    ]);
+    expect(literal.foldersComplete).toBe(false);
+    expect(literal.folders.map((f) => f.providerFolderId)).toEqual(['INBOX']);
+
     const noInbox = await runDetailed(['(\\HasNoChildren) "/" "Projects/Alpha"']);
     expect(noInbox.foldersComplete).toBe(false);
   });

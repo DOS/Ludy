@@ -3571,5 +3571,70 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows.map((r) => r.provider_folder_id),
     );
     expect(caseP2Folders).toEqual(['Trash']);
+
+    // Case Q: Linked thread with INBOX root + Sent reply; delete the INBOX root UID and sync it in Projects.
+    // Rekeying the root row by movedKey keeps both messages and the link on the exact same thread (O(1) lookup).
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          { ...makeInbound('INBOX', 221, '<root-with-reply@example.com>'), sentAt: tRoot, subject: 'Root with reply' },
+          {
+            ...makeOutbound('Sent', 222, '<reply-to-moved-root@example.com>', true),
+            sentAt: tReply,
+            inReplyTo: '<root-with-reply@example.com>',
+            referencesIds: ['<root-with-reply@example.com>'],
+            subject: 'Re: Root with reply',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseQDealId = randomUUID();
+    const caseQThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:221'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, caseQDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 221 }] },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [{ ...makeInbound('Projects', 223, '<root-with-reply@example.com>'), sentAt: tRoot, subject: 'Root with reply' }],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseQ = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:223'`,
+          [orgId],
+        )
+      ).rows;
+      const links = (
+        await c.query<{ target_id: string }>(
+          `SELECT target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND thread_id = $2`,
+          [orgId, caseQThreadId],
+        )
+      ).rows;
+      return { msgs, links };
+    });
+    expect(caseQ.msgs).toEqual([{ thread_id: caseQThreadId }]);
+    expect(caseQ.links).toEqual([{ target_id: caseQDealId }]);
   });
 });
