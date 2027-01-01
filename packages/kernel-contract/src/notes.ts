@@ -659,6 +659,7 @@ export const zNoteAttachmentCreate = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   storageKey: z.string().min(1).max(128),
   extractStatus: z.enum(['pending', 'skipped']),
+  storageReservationId: zId.optional(),
 });
 export type NoteAttachmentCreateInput = z.input<typeof zNoteAttachmentCreate>;
 

@@ -172,8 +172,15 @@ export const noteAttachmentCreate = defineCommand({
         extract_status: input.extractStatus,
         created_at: ctx.now,
       })
-      .returning(['id', 'note_id', 'extract_status', 'created_at'])
+      .returning(['id', 'note_id', 'size_bytes', 'extract_status', 'created_at'])
       .executeTakeFirstOrThrow();
+
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(row.size_bytes),
+      });
+    }
 
     await ctx.trx
       .updateTable('ludy_notes.note')

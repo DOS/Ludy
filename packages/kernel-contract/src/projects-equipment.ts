@@ -751,6 +751,7 @@ export const zProjectEquipmentPhotoAttachInput = z.strictObject({
     .max(PROJECT_EQUIPMENT_PHOTO_CAPTION_MAX)
     .refine(noNul, 'NUL is not allowed')
     .default(''),
+  storageReservationId: zId.optional(),
 });
 export type ProjectEquipmentPhotoAttachInput = z.input<
   typeof zProjectEquipmentPhotoAttachInput

@@ -445,7 +445,22 @@ export function admitUploadCommand(limitBytes: string = DEFAULT_UPLOAD_BYTES_PER
   });
 }
 
-// Internal sub-command invoked by messenger.attachment.create inside the same transaction once the
+// Exact allowlist of parent commands permitted to invoke kernel.file.upload.release_reservation in the same transaction
+// once their committed row is counted by ludy_kernel.org_active_storage_bytes() (#13918). Never use wildcards.
+const RESERVATION_RELEASE_PARENT_COMMANDS: ReadonlySet<string> = new Set([
+  'messenger.attachment.create',
+  'notes.attachment.create',
+  'kernel.coworker.attachment.create',
+  'projects.task.attachment.create',
+  'projects.comms.attachment.create',
+  'projects.proof.revision_add',
+  'projects.site_log.photo_attach',
+  'projects.punch_item.photo_attach',
+  'projects.equipment_photo.attach',
+  'projects.drawing_revision.create',
+]);
+
+// Internal sub-command invoked by allowlisted attachment commit commands inside the same transaction once the
 // attachment row is committed into org_active_storage_bytes() (#13918). Never callable directly via RPC.
 export const releaseUploadStorageReservation = defineCommand({
   name: 'kernel.file.upload.release_reservation',
@@ -458,7 +473,7 @@ export const releaseUploadStorageReservation = defineCommand({
   access: UPLOAD_MEMBERS,
   writes: [...STORAGE_RESERVATION_WRITES],
   handler: async (ctx, input): Promise<{ released: boolean }> => {
-    if (ctx.parentCommand !== 'messenger.attachment.create') {
+    if (!ctx.parentCommand || !RESERVATION_RELEASE_PARENT_COMMANDS.has(ctx.parentCommand)) {
       throw new DomainError('FORBIDDEN', 403, 'Chỉ được giải phóng hạn mức tạm khi hoàn tất lưu tệp đính kèm');
     }
     const reservationId = input.reservationId.toLowerCase();

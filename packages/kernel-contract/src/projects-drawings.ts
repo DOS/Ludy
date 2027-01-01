@@ -523,6 +523,7 @@ export const zProjectDrawingRevisionCreateInput = z.strictObject({
     .max(PROJECT_DRAWING_REVISION_REVIEW_NOTE_MAX)
     .refine(noNul, 'NUL is not allowed')
     .default(''),
+  storageReservationId: zId.optional(),
 });
 export type ProjectDrawingRevisionCreateInput = z.infer<
   typeof zProjectDrawingRevisionCreateInput

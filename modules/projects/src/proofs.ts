@@ -897,6 +897,7 @@ const zProjectProofRevisionAddInput = z.strictObject({
   storageKey: z.string().regex(/^projects\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/),
   pageCount: z.number().int().min(1).max(PROJECT_PROOF_REVISION_PAGE_COUNT_MAX).default(1),
   notes: z.string().trim().max(PROJECT_PROOF_REVISION_NOTES_MAX).nullable().optional(),
+  storageReservationId: zId.optional(),
 });
 
 export const projectProofRevisionAdd = defineCommand({
@@ -1007,6 +1008,13 @@ export const projectProofRevisionAdd = defineCommand({
       })
       .returning(REVISION_SELECT_COLS)
       .executeTakeFirstOrThrow()) as RawRevisionRow;
+
+    if (input.storageReservationId !== undefined) {
+      await ctx.run('kernel.file.upload.release_reservation', {
+        reservationId: input.storageReservationId.toLowerCase(),
+        sizeBytes: Number(revRow.size_bytes),
+      });
+    }
 
     const updatedProof = (await ctx.trx
       .updateTable('ludy_projects.project_deliverable_proof')
