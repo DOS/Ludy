@@ -12,7 +12,7 @@ import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import { zId, zVatPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { money, type Money } from '@ludy/l10n-vn';
+import { money, type DecimalValue } from '@ludy/l10n-vn';
 import { vatPeriod } from './domain/vat-return.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { collectMissing, type MissingItem } from './missing-invoices.ts';
@@ -90,7 +90,7 @@ interface TargetPeriods {
 
 interface PeriodReconcileAggregate {
   amountMismatchCount: number;
-  amountMismatchTotalVnd: Money;
+  amountMismatchTotalVnd: DecimalValue;
   amountMismatchForeignCount: number;
   inInboxCount: number;
   voidInLudyCount: number;
@@ -301,7 +301,7 @@ async function evaluateEntityMissingInvoices(
   const truncated = skipped.length > 0;
   const missingByPeriod = new Map<
     string,
-    { count: number; totalVnd: Money; foreignCount: number; unvaluedCount: number }
+    { count: number; totalVnd: DecimalValue; foreignCount: number; unvaluedCount: number }
   >();
   for (const group of missing) {
     let totalVnd = money(0);

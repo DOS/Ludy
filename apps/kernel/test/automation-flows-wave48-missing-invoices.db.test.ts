@@ -439,7 +439,7 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
       createdBy: ownerA,
       rows: [
         {
-          sellerTaxCode: '0103334445',
+          sellerTaxCode: '0103334446',
           sellerName: 'Cancelled Vendor',
           number: '0000902',
           issueDate: prevPeriodDate,
