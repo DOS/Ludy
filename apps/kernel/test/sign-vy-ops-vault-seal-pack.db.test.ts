@@ -380,7 +380,12 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       [orgA, envSent, fieldSent, attA.id, attA.sha256],
     );
 
-    // 3. Non-confidential scheduled drafts: 1 missed (>24h past), 1 due now (within 24h), 1 upcoming (5d).
+    // 3. Non-confidential scheduled drafts:
+    //    - 1 stale missed (>24h past, not yet swept)
+    //    - 1 swept missed (cleared by worker sign.envelope.scheduled_send_fail with SIGN_SCHEDULE_MISSED)
+    //    - 1 swept failed (cleared by worker sign.envelope.scheduled_send_fail with SIGN_SCHEDULE_CONTENT_CHANGED)
+    //    - 1 due now (within 24h)
+    //    - 1 upcoming (5d)
     const envSchedMissed = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
@@ -391,6 +396,46 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       scheduledSendAt: hoursAgo(40),
       scheduledBy: ownerA,
     });
+    const sweptMissedAt = hoursAgo(50);
+    const envSchedSweptMissed = await seedEnvelope({
+      orgId: orgA,
+      userId: ownerA,
+      title: 'SECRET-SCHEDULED-SWEPT-MISSED',
+      status: 'draft',
+      sourceKind: 'standalone',
+      file: fileA,
+      scheduledSendAt: sweptMissedAt,
+      scheduledBy: ownerA,
+    });
+    await worker.execute(
+      'sign.envelope.scheduled_send_fail',
+      {
+        envelopeId: envSchedSweptMissed,
+        scheduledSendAt: sweptMissedAt.toISOString(),
+        errorCode: 'SIGN_SCHEDULE_MISSED',
+      },
+      { actor: { type: 'system', component: 'sign.worker' }, orgId: orgA },
+    );
+    const sweptChangedAt = hoursAgo(6);
+    const envSchedSweptChanged = await seedEnvelope({
+      orgId: orgA,
+      userId: ownerA,
+      title: 'SECRET-SCHEDULED-SWEPT-CHANGED',
+      status: 'draft',
+      sourceKind: 'standalone',
+      file: fileA,
+      scheduledSendAt: sweptChangedAt,
+      scheduledBy: ownerA,
+    });
+    await worker.execute(
+      'sign.envelope.scheduled_send_fail',
+      {
+        envelopeId: envSchedSweptChanged,
+        scheduledSendAt: sweptChangedAt.toISOString(),
+        errorCode: 'SIGN_SCHEDULE_CONTENT_CHANGED',
+      },
+      { actor: { type: 'system', component: 'sign.worker' }, orgId: orgA },
+    );
     const envSchedDueNow = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
@@ -455,7 +500,7 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       [orgA, envHrCompleted, fieldHr, attHrA.id, attHrA.sha256],
     );
 
-    // 5. Confidential HR draft with missed scheduled send MUST BE EXCLUDED!
+    // 5. Confidential HR drafts (one stale missed, one worker-swept missed) MUST BE EXCLUDED!
     const envHrSchedMissed = await seedEnvelope({
       orgId: orgA,
       userId: ownerA,
@@ -466,6 +511,26 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       scheduledSendAt: hoursAgo(72),
       scheduledBy: ownerA,
     });
+    const hrSweptMissedAt = hoursAgo(80);
+    const envHrSchedSweptMissed = await seedEnvelope({
+      orgId: orgA,
+      userId: ownerA,
+      title: 'SECRET-HR-SCHEDULED-SWEPT-MISSED',
+      status: 'draft',
+      sourceKind: 'hr_contract',
+      file: fileHrA,
+      scheduledSendAt: hrSweptMissedAt,
+      scheduledBy: ownerA,
+    });
+    await worker.execute(
+      'sign.envelope.scheduled_send_fail',
+      {
+        envelopeId: envHrSchedSweptMissed,
+        scheduledSendAt: hrSweptMissedAt.toISOString(),
+        errorCode: 'SIGN_SCHEDULE_MISSED',
+      },
+      { actor: { type: 'system', component: 'sign.worker' }, orgId: orgA },
+    );
 
     // 6. Confidential meeting_minutes (retained_org_visible = false AND true) MUST BE EXCLUDED!
     const envMinHidden = await seedEnvelope({
@@ -528,20 +593,26 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
       envCompletedOverdue,
       envSent,
       envSchedMissed,
+      envSchedSweptMissed,
+      envSchedSweptChanged,
       envSchedDueNow,
       envSchedUpcoming,
       envHrCompleted,
       envHrSchedMissed,
+      envHrSchedSweptMissed,
       envMinHidden,
       envMinVisible,
       envB,
       'SECRET-VAULT-COMPLETED-OVERDUE',
       'SECRET-VAULT-ACTIVE-SENT',
       'SECRET-SCHEDULED-MISSED',
+      'SECRET-SCHEDULED-SWEPT-MISSED',
+      'SECRET-SCHEDULED-SWEPT-CHANGED',
       'SECRET-SCHEDULED-DUE-NOW',
       'SECRET-SCHEDULED-UPCOMING',
       'SECRET-HR-CONTRACT-COMPLETED-14337',
       'SECRET-HR-SCHEDULED-MISSED',
+      'SECRET-HR-SCHEDULED-SWEPT-MISSED',
       'SECRET-MINUTES-HIDDEN-14337',
       'SECRET-MINUTES-ORG-VISIBLE-14337',
       'ORG-B-PRIVATE-CONTRACT-14337',
@@ -602,12 +673,12 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
     for (const res of [ownerRes, adminRes]) {
       expect(res.pack.kind).toBe('vault_seal_and_scheduled_send_health_pack');
       if (res.pack.kind === 'vault_seal_and_scheduled_send_health_pack') {
-        // Strictly 5 non-confidential envelopes: 1 completed, 1 sent, 3 scheduled drafts.
-        expect(res.pack.vault.totalEnvelopes).toBe(5);
+        // Strictly 7 non-confidential envelopes: 1 completed, 1 sent, 5 drafts (3 queued, 2 swept failed).
+        expect(res.pack.vault.totalEnvelopes).toBe(7);
         expect(res.pack.vault.statusCounts).toEqual({
           activeCount: 1,
           completedCount: 1,
-          draftCount: 3,
+          draftCount: 5,
           closedCount: 0,
         });
         expect(res.pack.vault.currencyTotals).toEqual([
@@ -646,12 +717,13 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
         expect(res.pack.seal.daysUntilExpiry).toBeGreaterThanOrEqual(9);
         expect(res.pack.seal.daysUntilExpiry).toBeLessThanOrEqual(11);
         expect(res.pack.scheduledSend).toMatchObject({
-          totalScheduledCount: 3,
+          totalScheduledCount: 4,
           dueNowCount: 1,
-          missedCount: 1,
+          missedCount: 2,
+          failedOtherCount: 1,
           upcomingCount: 1,
           ageBuckets: {
-            missed: 1,
+            missed: 2,
             dueNow: 1,
             d0_7: 1,
             d8_14: 0,
@@ -666,6 +738,7 @@ suite('sign.vy_ops.dispatch vault_seal_and_scheduled_send_health_pack DB integra
           'vault_kyc_mismatch',
           'seal_cert_expiring_soon',
           'scheduled_send_missed',
+          'scheduled_send_failed',
           'scheduled_send_due_now',
         ]);
       }

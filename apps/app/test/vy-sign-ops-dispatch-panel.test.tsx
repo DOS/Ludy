@@ -658,6 +658,7 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
           totalScheduledCount: 2,
           dueNowCount: 0,
           missedCount: 1,
+          failedOtherCount: 0,
           upcomingCount: 1,
           oldestMissedHours: 36,
           ageBuckets: {

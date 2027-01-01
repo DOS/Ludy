@@ -763,6 +763,76 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Chứng thư niêm phong khi nào hết hạn?',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'BYO seal certificate is expiring',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Expiring seal certificates',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check if my BYO seal certificate is expired',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra lịch gửi bị bỏ lỡ',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra cấu hình niêm phong PDF',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra trạng thái niêm phong PDF',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng nào trong kho hợp đồng sắp hết hạn?',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'renewal_and_expiry_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra kho hợp đồng',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'vault_seal_and_scheduled_send_health_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chứng thư niêm phong PDF và gia hạn hợp đồng',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Kiểm tra kho hợp đồng và lịch gửi bị bỏ lỡ',
         language: 'vi',
       }),

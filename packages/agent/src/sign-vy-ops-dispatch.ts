@@ -96,11 +96,12 @@ const BARE_KYC_RE = /\bkyc\b/g;
 const TURNAROUND_ONLY_RE = /(?:thoi gian ky(?![a-z])|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 const VAULT_SEAL_SCHEDULED_RE =
-  /(?:\bvault\s+(?:portfolio|summary|health|overview|status|value)\b|\bkho\s+hop\s+dong\b|\btong\s+quan\s+kho\s+ho\s+so\b|\bbyo\s+(?:seal|pdf|cert|certificate)\b|\b(?:seal|sealing)\s+(?:cert|certificate|config|mode|status|health|expiry|expiring|expired)\b|\bchung\s+thu\s+niem\s+phong\b|\bchung\s+chi\s+niem\s+phong\b|\b(?:pkcs#?12|aatl|csc\s+(?:hsm|cloud|seal))\b|\bscheduled[- ]?sends?\b|\bsend\s+later\s+(?:queue|health|status|missed)\b|\bmissed\s+scheduled\b|\bhen\s+gio\s+gui\b|\bgui\s+theo\s+lich\b|\blen\s+lich\s+gui\b|\bbo\s+lo\s+lich\s+gui\b)/;
+  /(?:\bvault\s+(?:portfolio|summary|health|overview|status|value)\b|\btong\s+quan\s+kho\s+ho\s+so\b|\bbyo\s+(?:seal|sealing|pdf|certs?|certificates?)\b|\b(?:expiring|expired)\s+(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?)\b|\b(?:seal|sealing)\s+(?:certs?|certificates?|config|mode|status|health|expiry|expiring|expired|renewal?)\b|\b(?:cau\s+hinh|trang\s+thai|che\s+do)\s+niem\s+phong(?:\s+pdf)?\b|\bchung\s+thu\s+niem\s+phong\b|\bchung\s+chi\s+niem\s+phong\b|\b(?:pkcs#?12|aatl|csc\s+(?:hsm|cloud|seal))\b|\bscheduled[- ]?sends?\b|\bsend\s+later\s+(?:queue|health|status|missed)\b|\bmissed\s+scheduled\b|\bhen\s+gio\s+gui\b|\bgui\s+theo\s+lich\b|\blen\s+lich\s+gui\b|\bbo\s+lo\s+lich\s+gui\b|\blich\s+gui\s+bi\s+(?:bo\s+)?lo\b|\blich\s+gui\s+den\s+han\b)/;
+const VAULT_PORTFOLIO_WEAK_RE = /\bkho\s+hop\s+dong\b/;
 const SEAL_CERT_PHRASE_RE =
-  /(?:chung\s+thu|chung\s+chi)\s+niem\s+phong|\b(?:byo\s+)?(?:seal|sealing)\s+(?:cert|certificate|config|mode|status|health|expiry|expiring|expired)\b/g;
+  /(?:cau\s+hinh|trang\s+thai|che\s+do)\s+niem\s+phong(?:\s+pdf)?|(?:chung\s+thu|chung\s+chi)\s+niem\s+phong|\b(?:expiring|expired)\s+(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?)\b|\b(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?|config|mode|status|health|expiry|expiring|expired|renewal?)\b/g;
 const SEAL_CERT_EXPIRY_OVERLAP_RE =
-  /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?|(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?(?:\s+(?:pdf|byo|pkcs#?12|csc|aatl)){0,2}(?:\s+da|\s+sap)?\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:cert|certificate)\s+(?:expiry|expiring|expired)\b)/g;
+  /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?|(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?(?:\s+(?:pdf|byo|pkcs#?12|csc|aatl|cua|da|sap|khi|nao|bao|gio|con|hieu|luc|hay|se|bi|co|chua)){0,6}\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:expir(?:y|ing|ed)|renew(?:al)?)\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:byo\s+)?(?:pdf\s+)?(?:seal(?:ing)?\s+)?(?:certs?|certificates?)\b|\b(?:seal(?:ing)?\s+)?(?:certs?|certificates?)(?:\s+(?:is|has|are|will|be|going|to|about|of|the|our|my|for|pdf|byo|pkcs#?12|csc|aatl|document|signing)){0,4}\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b|\b(?:byo\s+)?seal(?:ing)?\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b)/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -289,6 +290,9 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
     matchedTopics.push('ca_webhooks_and_turnaround_health_pack');
   }
   if (matchedVaultSealPack) {
+    matchedTopics.push('vault_seal_and_scheduled_send_health_pack');
+  } else if (matchedTopics.length === 0 && VAULT_PORTFOLIO_WEAK_RE.test(text)) {
+    // Treat bare "kho hop dong" as a weak signal so existing renewal/other prompts stay unambiguous.
     matchedTopics.push('vault_seal_and_scheduled_send_health_pack');
   }
 

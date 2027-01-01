@@ -3082,6 +3082,7 @@ async function buildVaultSealAndScheduledSendHealthPack(
   now: Date,
 ): Promise<SignVyOpsVaultSealAndScheduledSendHealthPack> {
   const nowMs = now.getTime();
+  const failedWindowStart = new Date(nowMs - 30 * 86_400_000);
   const d30 = addDaysIso(asOf, 30);
   const d60 = addDaysIso(asOf, 60);
   const d90 = addDaysIso(asOf, 90);
@@ -3111,6 +3112,31 @@ async function buildVaultSealAndScheduledSendHealthPack(
     })),
   );
 
+  const latestFailedScheduledBase = () =>
+    ctx.trx
+      .selectFrom('ludy_sign.signing_event as se')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'se.org_id').onRef('e.id', '=', 'se.envelope_id'),
+      )
+      .distinctOn('se.envelope_id')
+      .select([
+        'e.source_kind',
+        'e.retained_org_visible',
+        'se.occurred_at',
+        sql<string | null>`se.payload_json ->> 'errorCode'`.as('error_code'),
+        sql<string | null>`se.payload_json ->> 'scheduledFor'`.as('scheduled_for'),
+      ])
+      .where('se.org_id', '=', ctx.orgId)
+      .where('se.event_type', '=', 'scheduled_send_failed')
+      .where('se.occurred_at', '>=', failedWindowStart)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'draft')
+      .where('e.scheduled_send_at', 'is', null)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('se.envelope_id', 'asc')
+      .orderBy('se.seq', 'desc');
+
   const [
     statusRes,
     obligationValueRes,
@@ -3119,6 +3145,7 @@ async function buildVaultSealAndScheduledSendHealthPack(
     kycRes,
     sealConfigRow,
     scheduledSendRows,
+    scheduledFailedRows,
   ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_sign.envelope as e')
@@ -3334,6 +3361,15 @@ async function buildVaultSealAndScheduledSendHealthPack(
       .orderBy('e.scheduled_send_at', 'asc')
       .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
       .execute(),
+    // Also count recent (30d) scheduled_send_failed events on still-draft unscheduled envelopes so
+    // missed/refused sends cleared by the worker sweep (scheduled_send_fail) remain visible.
+    ctx.trx
+      .with('latest_failed', latestFailedScheduledBase)
+      .selectFrom('latest_failed')
+      .selectAll()
+      .orderBy('occurred_at', 'asc')
+      .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
+      .execute(),
   ]);
 
   const safeStatusRows = statusRes
@@ -3436,10 +3472,13 @@ async function buildVaultSealAndScheduledSendHealthPack(
       expiryInfo.daysUntilExpiry !== null ? Math.max(0, expiryInfo.daysUntilExpiry) : null,
   };
 
-  const scheduledTruncated = scheduledSendRows.length > SCHEDULED_SEND_SCAN_LIMIT;
+  const scheduledTruncated =
+    scheduledSendRows.length > SCHEDULED_SEND_SCAN_LIMIT ||
+    scheduledFailedRows.length > SCHEDULED_SEND_SCAN_LIMIT;
   let totalScheduledCount = 0;
   let dueNowCount = 0;
   let missedCount = 0;
+  let failedOtherCount = 0;
   let upcomingCount = 0;
   let oldestMissedHours: number | null = null;
   const ageBuckets = {
@@ -3469,10 +3508,27 @@ async function buildVaultSealAndScheduledSendHealthPack(
     } else {
       upcomingCount += 1;
       const daysAhead = Math.floor((scheduledAt.getTime() - nowMs) / 86_400_000);
-      if (daysAhead <= 7) ageBuckets.d0_7 += 1;
-      else if (daysAhead <= 14) ageBuckets.d8_14 += 1;
-      else if (daysAhead <= 30) ageBuckets.d15_30 += 1;
+      if (daysAhead < 7) ageBuckets.d0_7 += 1;
+      else if (daysAhead < 14) ageBuckets.d8_14 += 1;
+      else if (daysAhead < 30) ageBuckets.d15_30 += 1;
       else ageBuckets.d31_plus += 1;
+    }
+  }
+
+  for (const row of scheduledFailedRows.slice(0, SCHEDULED_SEND_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    if (row.error_code === 'SIGN_SCHEDULE_MISSED') {
+      totalScheduledCount += 1;
+      missedCount += 1;
+      ageBuckets.missed += 1;
+      const parsedFor = row.scheduled_for ? new Date(row.scheduled_for) : null;
+      const refDate = parsedFor && !Number.isNaN(parsedFor.getTime()) ? parsedFor : row.occurred_at;
+      const ageHours = ageHoursSince(refDate, nowMs);
+      if (oldestMissedHours === null || ageHours > oldestMissedHours) {
+        oldestMissedHours = ageHours;
+      }
+    } else {
+      failedOtherCount += 1;
     }
   }
 
@@ -3489,6 +3545,7 @@ async function buildVaultSealAndScheduledSendHealthPack(
     healthFlags.push('seal_byo_disabled_self_signed');
   }
   if (missedCount > 0) healthFlags.push('scheduled_send_missed');
+  if (failedOtherCount > 0) healthFlags.push('scheduled_send_failed');
   if (dueNowCount > 0) healthFlags.push('scheduled_send_due_now');
 
   return {
@@ -3499,6 +3556,7 @@ async function buildVaultSealAndScheduledSendHealthPack(
       totalScheduledCount,
       dueNowCount,
       missedCount,
+      failedOtherCount,
       upcomingCount,
       oldestMissedHours,
       ageBuckets,
@@ -3772,13 +3830,15 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
           count: 1,
         });
       }
-      if (pack.scheduledSend.missedCount > 0) {
+      const scheduledIssueCount =
+        pack.scheduledSend.missedCount + pack.scheduledSend.failedOtherCount;
+      if (scheduledIssueCount > 0) {
         tasks.push({
           key: 'sign.scheduled_send_missed_review',
-          titleVi: `Kiểm tra ${pack.scheduledSend.missedCount} hồ sơ hẹn giờ gửi bị bỏ lỡ`,
-          titleEn: `Review ${pack.scheduledSend.missedCount} missed scheduled-send draft(s)`,
+          titleVi: `Kiểm tra ${scheduledIssueCount} lịch gửi bị bỏ lỡ hoặc lỗi (${pack.scheduledSend.missedCount} lỡ, ${pack.scheduledSend.failedOtherCount} lỗi khác)`,
+          titleEn: `Review ${scheduledIssueCount} missed or failed scheduled-send draft(s) (${pack.scheduledSend.missedCount} missed, ${pack.scheduledSend.failedOtherCount} other failed)`,
           priority: 'high',
-          count: pack.scheduledSend.missedCount,
+          count: scheduledIssueCount,
         });
       }
       const vaultRiskCount =
@@ -3895,8 +3955,8 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
         ? 'self-signed $0'
         : `${s.mode} (${s.expiryStatus}${s.daysUntilExpiry !== null ? `, ${s.daysUntilExpiry}d left` : ''})`;
       return {
-        summaryVi: `Kho hợp đồng, niêm phong & hẹn giờ gửi: ${v.totalEnvelopes} hồ sơ (${v.statusCounts.activeCount} đang ký, ${v.statusCounts.completedCount} hoàn tất; quá hạn ${v.expiring.overdueExpired.count}, 30n ${v.expiring.within30Days.count}, rủi ro Playbook ${v.risks.playbookOpenRiskEnvelopes}, KYC lệch ${v.risks.kycMismatchCount}); Niêm phong: ${sealVi}; Hẹn giờ gửi: ${q.totalScheduledCount} lịch (${q.missedCount} lỡ, ${q.dueNowCount} đến hạn, ${q.upcomingCount} sắp tới).`,
-        summaryEn: `Vault, seal & scheduled send: ${v.totalEnvelopes} envelopes (${v.statusCounts.activeCount} active, ${v.statusCounts.completedCount} completed; overdue ${v.expiring.overdueExpired.count}, 30d ${v.expiring.within30Days.count}, Playbook risks ${v.risks.playbookOpenRiskEnvelopes}, KYC mismatch ${v.risks.kycMismatchCount}); Seal: ${sealEn}; Scheduled send: ${q.totalScheduledCount} queued (${q.missedCount} missed, ${q.dueNowCount} due now, ${q.upcomingCount} upcoming).`,
+        summaryVi: `Kho hợp đồng, niêm phong & hẹn giờ gửi: ${v.totalEnvelopes} hồ sơ (${v.statusCounts.activeCount} đang ký, ${v.statusCounts.completedCount} hoàn tất; quá hạn ${v.expiring.overdueExpired.count}, 30n ${v.expiring.within30Days.count}, rủi ro Playbook ${v.risks.playbookOpenRiskEnvelopes}, KYC lệch ${v.risks.kycMismatchCount}); Niêm phong: ${sealVi}; Hẹn giờ gửi: ${q.totalScheduledCount} lịch (${q.missedCount} lỡ, ${q.failedOtherCount} lỗi khác, ${q.dueNowCount} đến hạn, ${q.upcomingCount} sắp tới).`,
+        summaryEn: `Vault, seal & scheduled send: ${v.totalEnvelopes} envelopes (${v.statusCounts.activeCount} active, ${v.statusCounts.completedCount} completed; overdue ${v.expiring.overdueExpired.count}, 30d ${v.expiring.within30Days.count}, Playbook risks ${v.risks.playbookOpenRiskEnvelopes}, KYC mismatch ${v.risks.kycMismatchCount}); Seal: ${sealEn}; Scheduled send: ${q.totalScheduledCount} queued (${q.missedCount} missed, ${q.failedOtherCount} other failed, ${q.dueNowCount} due now, ${q.upcomingCount} upcoming).`,
       };
     }
   }

@@ -147,7 +147,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       ['dossier_readiness_and_playbook_pack', 1],
       ['approvals_redlines_and_kyc_pack', 5],
       ['ca_webhooks_and_turnaround_health_pack', 4],
-      ['vault_seal_and_scheduled_send_health_pack', 6],
+      ['vault_seal_and_scheduled_send_health_pack', 7],
     ];
 
     for (const [kind, expectedCount] of expectedQueriesByPack) {
@@ -2065,6 +2065,33 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
             ],
           };
         }
+        if (s.includes('latest_failed')) {
+          return {
+            rows: [
+              {
+                source_kind: 'standalone',
+                retained_org_visible: null,
+                occurred_at: '2026-12-29T00:00:00.000Z',
+                error_code: 'SIGN_SCHEDULE_MISSED',
+                scheduled_for: '2026-12-27T00:00:00.000Z',
+              },
+              {
+                source_kind: 'standalone',
+                retained_org_visible: null,
+                occurred_at: '2026-12-29T06:00:00.000Z',
+                error_code: 'SIGN_SCHEDULE_CONTENT_CHANGED',
+                scheduled_for: '2026-12-29T05:00:00.000Z',
+              },
+              {
+                source_kind: 'hr_contract',
+                retained_org_visible: null,
+                occurred_at: '2026-12-29T00:00:00.000Z',
+                error_code: 'SIGN_SCHEDULE_MISSED',
+                scheduled_for: '2026-12-25T00:00:00.000Z',
+              },
+            ],
+          };
+        }
         if (s.includes('"scheduled_send_at"')) {
           return {
             rows: [
@@ -2191,13 +2218,14 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           daysUntilExpiry: 11,
         });
         expect(res.pack.scheduledSend).toEqual({
-          totalScheduledCount: 6,
+          totalScheduledCount: 7,
           dueNowCount: 1,
-          missedCount: 1,
+          missedCount: 2,
+          failedOtherCount: 1,
           upcomingCount: 4,
-          oldestMissedHours: 60,
+          oldestMissedHours: 84,
           ageBuckets: {
-            missed: 1,
+            missed: 2,
             dueNow: 1,
             d0_7: 1,
             d8_14: 1,
@@ -2214,6 +2242,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           'vault_kyc_needs_review',
           'seal_cert_expiring_soon',
           'scheduled_send_missed',
+          'scheduled_send_failed',
           'scheduled_send_due_now',
         ]);
       }

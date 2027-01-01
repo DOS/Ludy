@@ -469,6 +469,7 @@ export const SIGN_VY_OPS_VAULT_SEAL_HEALTH_FLAGS = [
   'seal_cert_expired',
   'seal_byo_disabled_self_signed',
   'scheduled_send_missed',
+  'scheduled_send_failed',
   'scheduled_send_due_now',
 ] as const;
 export type SignVyOpsVaultSealHealthFlag = (typeof SIGN_VY_OPS_VAULT_SEAL_HEALTH_FLAGS)[number];
@@ -535,6 +536,7 @@ export const zSignVyOpsVaultSealAndScheduledSendHealthPack = z.strictObject({
     totalScheduledCount: z.number().int().nonnegative(),
     dueNowCount: z.number().int().nonnegative(),
     missedCount: z.number().int().nonnegative(),
+    failedOtherCount: z.number().int().nonnegative(),
     upcomingCount: z.number().int().nonnegative(),
     oldestMissedHours: z.number().int().nonnegative().nullable(),
     ageBuckets: z.strictObject({
@@ -547,7 +549,7 @@ export const zSignVyOpsVaultSealAndScheduledSendHealthPack = z.strictObject({
     }),
     truncated: z.boolean(),
   }),
-  healthFlags: z.array(z.enum(SIGN_VY_OPS_VAULT_SEAL_HEALTH_FLAGS)).max(10),
+  healthFlags: z.array(z.enum(SIGN_VY_OPS_VAULT_SEAL_HEALTH_FLAGS)).max(11),
   truncated: z.boolean(),
 });
 export type SignVyOpsVaultSealAndScheduledSendHealthPack = z.infer<

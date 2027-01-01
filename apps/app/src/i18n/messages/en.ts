@@ -83897,6 +83897,7 @@ export const en = {
         seal_cert_expired: 'Seal cert expired',
         seal_byo_disabled_self_signed: 'Self-signed seal ($0 default)',
         scheduled_send_missed: 'Missed scheduled send',
+        scheduled_send_failed: 'Other scheduled send failure',
         scheduled_send_due_now: 'Scheduled send due now',
       },
     },
