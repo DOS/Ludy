@@ -318,6 +318,17 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Kiểm tra bộ quy tắc trong 30 ngày qua',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check audit dossier readiness and renewals together',
         language: 'en',
       }).kind,

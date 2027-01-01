@@ -195,7 +195,7 @@ function extractHorizonDays(text: string, windowDays: 30 | 90 | null): number | 
 }
 
 function extractWindowDays(text: string): 30 | 90 | null {
-  const wants90 = /\b90\s*(?:ngay|day|days)\b|\b3\s*(?:thang|month|months)\b|\bquy\b|\bquarter(?:ly)?\b/.test(text);
+  const wants90 = /\b90\s*(?:ngay|day|days)\b|\b3\s*(?:thang|month|months)\b|\bquy\b(?!\s+(?:tac|trinh|dinh|che)\b)|\bquarter(?:ly)?\b/.test(text);
   const wants30 = /\b30\s*(?:ngay|day|days)\b|\b(?:1|mot)\s*(?:thang|month)\b|\b(?:thang nay|this month|last month|thang truoc)\b/.test(text);
   if (wants90 && wants30) return null;
   if (wants90) return 90;
