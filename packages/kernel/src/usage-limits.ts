@@ -404,7 +404,9 @@ export async function admitOrgUploadBytes(
     const reservationId = await reserveOrgStorageBytes(ctx.trx, ctx.orgId, input.sizeBytes, input.sha256, ctx.now);
     // Only expose reservation ids for non-deduped (sha256 IS NULL) isolated attachment uploads (#13918).
     // Content-addressed ludy_kernel.file and avatar uploads release by sha256 via releaseOrgStorageReservation.
-    if (input.sha256 === undefined) storageReservationId = reservationId;
+    if (input.sha256 === undefined && !(ctx.actor.type === 'user' && ctx.actor.extension)) {
+      storageReservationId = reservationId;
+    }
   }
   if (storageQuota && storageQuota.soft !== null && projectedStorageBytes !== null && currentStorageBytes !== null && projectedStorageBytes >= BigInt(storageQuota.soft)) {
     await emitQuotaSoftWarning(ctx, {

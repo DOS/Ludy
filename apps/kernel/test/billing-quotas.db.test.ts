@@ -662,12 +662,12 @@ suite('billing Section 4.4 monthly eSign / email / storage quotas on PostgreSQL 
       await c.query(`INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'Customer')`, [inboxOrg, partyId]);
       await c.query(
         `INSERT INTO ludy_kernel.channel_connection (org_id, id, provider, external_account_id, display_name, status, connected_by, scopes)
-         VALUES ($1, $2, 'facebook', $3, 'FB test', 'active', $4, '{}')`,
+         VALUES ($1, $2, 'facebook_page', $3, 'FB test', 'active', $4, '{}')`,
         [inboxOrg, connectionId, `acct-${randomUUID().slice(0, 8)}`, owner.id],
       );
       await c.query(
         `INSERT INTO ludy_kernel.conversation_identity (org_id, id, provider, account_scope, external_user_id, display_name, party_id)
-         VALUES ($1, $2, 'facebook', $3, $4, 'Customer', $5)`,
+         VALUES ($1, $2, 'facebook_page', $3, $4, 'Customer', $5)`,
         [inboxOrg, identityId, connectionId, `cust-${randomUUID().slice(0, 8)}`, partyId],
       );
       await c.query(

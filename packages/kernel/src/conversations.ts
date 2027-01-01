@@ -11698,15 +11698,22 @@ export const conversationOutboundStagingInsert = defineCommand({
       throw error;
     }
     if (!id) throw new DomainError('CONVERSATION_NOT_FOUND', 404, 'Không tìm thấy cuộc trò chuyện');
+    let reservationReleased: boolean | undefined;
     if (input.storageReservationId !== undefined) {
-      await releaseOrgStorageReservationById(
+      reservationReleased = await releaseOrgStorageReservationById(
         ctx.trx,
         ctx.orgId,
         input.storageReservationId.toLowerCase(),
         input.sizeBytes,
       );
     }
-    ctx.audit({ conversation_id: input.conversationId, attachment_id: id, media_kind: input.mediaKind, size_bytes: input.sizeBytes });
+    ctx.audit({
+      conversation_id: input.conversationId,
+      attachment_id: id,
+      media_kind: input.mediaKind,
+      size_bytes: input.sizeBytes,
+      ...(reservationReleased === undefined ? {} : { reservation_released: reservationReleased }),
+    });
     return { id };
   },
 });

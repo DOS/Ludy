@@ -633,7 +633,7 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
         conversationId: convId,
         channelConnectionId: connId,
         kind: 'direct',
-        provider: 'facebook',
+        provider: 'facebook_page',
         pendingCount: 0,
       })),
       execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
