@@ -8,7 +8,9 @@
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import {
+  JOURNAL_VOUCHER_KIND,
   daysInCalendarMonth,
+  fxRevalKey,
   zId,
   zLocalDate,
   type AccountingRegime,
@@ -83,6 +85,154 @@ const flowFxRevaluationCandidatesInput = z.strictObject({
   afterCurrency: z.string().regex(FX_CURRENCY_RE).nullable().optional(),
 });
 
+interface EligibleFxEntityRow {
+  readonly id: string;
+  readonly is_default: boolean;
+}
+
+interface BatchFxGuards {
+  readonly potentialStanding: ReadonlySet<string>;
+  readonly pendingProposals: ReadonlySet<string>;
+}
+
+function excludedKeysForTargetPeriod(
+  excludedRunKeys: ReadonlySet<string>,
+  period: string,
+  filterCurrency: string | null,
+): string[] {
+  if (filterCurrency !== null || excludedRunKeys.size === 0) return [];
+  const suffix = `:${period}`;
+  const out: string[] = [];
+  for (const key of excludedRunKeys) {
+    if (key.endsWith(suffix)) out.push(key);
+  }
+  return out;
+}
+
+// Batch pre-filter eligible (legal_entity_id, currency) pairs before running per-entity standing-entry
+// or full revaluation worksheet queries, skipping invoices outside asOf/rate/amount rules,
+// filterCurrency/cursor bounds, and already-dispatched run keys before ENTITY_BATCH_SIZE limit.
+async function loadBatchEligibleFxEntities(
+  ctx: QueryContext,
+  params: {
+    entityId?: string;
+    legalEntityIds?: readonly string[];
+    asOf: string;
+    period: string;
+    bookCurrency: string;
+    filterCurrency: string | null;
+    afterLegalEntityId: string | null;
+    afterCurrency: string | null;
+    excludedKeysForPeriod: readonly string[];
+    cursorFilter?: RawBuilder<unknown>;
+    limit: number;
+  },
+): Promise<EligibleFxEntityRow[]> {
+  const {
+    entityId,
+    legalEntityIds,
+    asOf,
+    period,
+    bookCurrency,
+    filterCurrency,
+    afterLegalEntityId,
+    afterCurrency,
+    excludedKeysForPeriod,
+    cursorFilter,
+    limit,
+  } = params;
+
+  const entityFilter = entityId
+    ? sql`AND le.id = ${entityId}::uuid`
+    : legalEntityIds
+      ? sql`AND le.id = ANY(${sql.val([...legalEntityIds])}::uuid[])`
+      : sql``;
+  const filterCurrencySql =
+    filterCurrency !== null
+      ? sql`AND pg_catalog.upper(pg_catalog.btrim(d.currency)) = ${filterCurrency}`
+      : sql``;
+  const afterCurrencySql =
+    afterLegalEntityId !== null && afterCurrency !== null
+      ? sql`AND (le.id <> ${afterLegalEntityId}::uuid OR pg_catalog.upper(pg_catalog.btrim(d.currency)) > ${afterCurrency})`
+      : sql``;
+  const excludeKeysSql =
+    excludedKeysForPeriod.length > 0
+      ? sql`AND NOT ((pg_catalog.replace(pg_catalog.lower(le.id::text), '-', '') || ':' || pg_catalog.lower(pg_catalog.btrim(d.currency)) || ':' || ${period}) = ANY(${sql.val([...excludedKeysForPeriod])}::text[]))`
+      : sql``;
+
+  const { rows } = await sql<EligibleFxEntityRow>`
+    SELECT
+      le.id,
+      le.is_default
+    FROM ludy_kernel.legal_entity le
+    WHERE le.org_id = ${ctx.orgId}::uuid
+      ${entityFilter}
+      ${cursorFilter ?? sql``}
+      AND EXISTS (
+        SELECT 1
+        FROM ludy_finance.purchase_document d
+        WHERE d.org_id = le.org_id
+          AND d.legal_entity_id = le.id
+          AND d.invoice_date <= ${asOf}::date
+          AND d.exchange_rate IS NOT NULL
+          AND d.foreign_total IS NOT NULL
+          AND d.foreign_total > 0
+          AND d.total > 0
+          AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
+          AND pg_catalog.upper(pg_catalog.btrim(d.currency)) ~ '^[A-Z]{3}$'
+          ${filterCurrencySql}
+          ${afterCurrencySql}
+          ${excludeKeysSql}
+      )
+    ORDER BY le.is_default DESC, le.id ASC
+    LIMIT ${limit}`.execute(ctx.trx);
+
+  return rows;
+}
+
+// Batch-load potential standing revaluation vouchers and pending/approved proposals for one entity
+// batch so per-entity evaluation skips standingFxRevaluationEntries (2 queries) when no tagged
+// voucher exists and avoids per-entity pendingFxRevaluationProposal queries.
+async function loadBatchFxGuards(
+  ctx: QueryContext,
+  entityIds: readonly string[],
+  reportingDate: string,
+): Promise<BatchFxGuards> {
+  if (entityIds.length === 0) {
+    return { potentialStanding: new Set(), pendingProposals: new Set() };
+  }
+  const revalKey = fxRevalKey(reportingDate);
+  const [standingRes, pendingRes] = await Promise.all([
+    sql<{ legal_entity_id: string }>`
+      SELECT DISTINCT e.legal_entity_id
+      FROM ludy_finance.journal_entry e
+      WHERE e.org_id = ${ctx.orgId}::uuid
+        AND e.legal_entity_id = ANY(${sql.val([...entityIds])}::uuid[])
+        AND e.source_type = 'finance.journal_voucher'
+        AND e.reverses_entry_id IS NULL
+        AND pg_catalog.strpos(e.description, ${revalKey}) > 0
+        AND NOT EXISTS (
+          SELECT 1
+          FROM ludy_finance.journal_entry r
+          WHERE r.org_id = e.org_id
+            AND r.reverses_entry_id = e.id
+            AND r.entry_date <= ${reportingDate}::date
+        )`.execute(ctx.trx),
+    sql<{ legal_entity_id: string }>`
+      SELECT DISTINCT payload->>'legalEntityId' AS legal_entity_id
+      FROM ludy_kernel.proposal
+      WHERE org_id = ${ctx.orgId}::uuid
+        AND kind = ${JOURNAL_VOUCHER_KIND}
+        AND status IN ('pending', 'approved')
+        AND payload->>'legalEntityId' = ANY(${sql.val([...entityIds])}::text[])
+        AND pg_catalog.strpos(payload->>'description', ${revalKey}) > 0`.execute(ctx.trx),
+  ]);
+  return {
+    potentialStanding: new Set(standingRes.rows.map((r) => r.legal_entity_id)),
+    pendingProposals: new Set(pendingRes.rows.map((r) => r.legal_entity_id)),
+  };
+}
+
 async function evaluateEntityFxRevaluation(
   ctx: QueryContext,
   entity: string,
@@ -95,18 +245,32 @@ async function evaluateEntityFxRevaluation(
     filterCurrency: string | null;
     afterCurrency: string | null;
     remaining: number;
+    skipStandingCheck?: boolean;
+    hasPendingProposal?: boolean;
   },
 ): Promise<FlowFxRevaluationCandidate[]> {
-  const { asOf, reportingDate, period, bookCurrency, excludedRunKeys, filterCurrency, afterCurrency, remaining } =
-    params;
+  const {
+    asOf,
+    reportingDate,
+    period,
+    bookCurrency,
+    excludedRunKeys,
+    filterCurrency,
+    afterCurrency,
+    remaining,
+    skipStandingCheck,
+    hasPendingProposal: preloadedPendingProposal,
+  } = params;
   if (remaining <= 0) return [];
 
   // Standing-entry and pending-proposal tags use the target period's month-end reporting date,
   // separate from the balance-read date (asOf), so vouchers posted for 2026-12-31 are recognized
   // both during lead days (e.g. 2026-12-28) and during grace days (e.g. 2027-01-02).
-  const standing = await standingFxRevaluationEntries(ctx, entity, reportingDate);
-  if (standing.length > 0) {
-    return [];
+  if (!skipStandingCheck) {
+    const standing = await standingFxRevaluationEntries(ctx, entity, reportingDate);
+    if (standing.length > 0) {
+      return [];
+    }
   }
 
   const worksheet = await financeFxRevaluation(ctx, {
@@ -159,7 +323,8 @@ async function evaluateEntityFxRevaluation(
 
   if (currencyAgg.size === 0) return [];
 
-  const hasPendingProposal = (await pendingFxRevaluationProposal(ctx, entity, reportingDate)) !== null;
+  const hasPendingProposal =
+    preloadedPendingProposal ?? (await pendingFxRevaluationProposal(ctx, entity, reportingDate)) !== null;
   const sortedCurrencies = [...currencyAgg.keys()].sort();
   const hasFilter = filterCurrency !== null;
   const out: FlowFxRevaluationCandidate[] = [];
@@ -227,6 +392,7 @@ async function findFlowFxRevaluationCandidates(
   const asOf = input.asOfDate !== undefined && input.asOfDate < upperBound ? input.asOfDate : upperBound;
   const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
   const filterCurrency = input.filterCurrency ?? null;
+  const excludedKeysForPeriod = excludedKeysForTargetPeriod(excludedRunKeys, period, filterCurrency);
 
   // Single-entity path: resolve via resolveLegalEntity so cross-org / disallowed entity throws LEGAL_ENTITY_NOT_ALLOWED.
   if (input.legalEntityId) {
@@ -234,18 +400,21 @@ async function findFlowFxRevaluationCandidates(
     if (input.afterLegalEntityId && (input.afterLegalEntityId !== entity || !input.afterCurrency)) {
       return [];
     }
-    const { rows: entityFx } = await sql<{ has_fx: boolean }>`
-      SELECT EXISTS (
-        SELECT 1 FROM ludy_finance.purchase_document d
-        WHERE d.org_id = ${ctx.orgId}::uuid
-          AND d.legal_entity_id = ${entity}::uuid
-          AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
-          AND d.foreign_total IS NOT NULL
-          AND d.foreign_total > 0
-      ) AS has_fx`.execute(ctx.trx);
-    if (entityFx[0]?.has_fx !== true) {
+    const eligible = await loadBatchEligibleFxEntities(ctx, {
+      entityId: entity,
+      asOf,
+      period,
+      bookCurrency,
+      filterCurrency,
+      afterLegalEntityId: input.afterLegalEntityId ?? null,
+      afterCurrency: input.afterCurrency ?? null,
+      excludedKeysForPeriod,
+      limit: 1,
+    });
+    if (eligible.length === 0) {
       return [];
     }
+    const guards = await loadBatchFxGuards(ctx, [entity], reportingDate);
     return evaluateEntityFxRevaluation(ctx, entity, {
       asOf,
       reportingDate,
@@ -255,6 +424,8 @@ async function findFlowFxRevaluationCandidates(
       filterCurrency,
       afterCurrency: input.afterCurrency ?? null,
       remaining: input.limit,
+      skipStandingCheck: !guards.potentialStanding.has(entity),
+      hasPendingProposal: guards.pendingProposals.has(entity),
     });
   }
 
@@ -262,9 +433,10 @@ async function findFlowFxRevaluationCandidates(
     return [];
   }
 
-  // Multi-entity path: filter to entities with foreign-currency documents in SQL BEFORE applying batch
-  // limit, and keyset-paginate through all FX-active entities until input.limit is filled so orgs with
-  // >50 legal entities never starve entities past #50.
+  // Multi-entity path: batch pre-filter eligible (legal_entity_id, currency) pairs in SQL (including
+  // invoice date, rate/amount checks, filterCurrency, cursor, and excludeRunKeys) BEFORE applying
+  // ENTITY_BATCH_SIZE limit, and keyset-paginate through all FX-active entities until input.limit is
+  // filled so orgs with >50 legal entities stay well inside the 20s worker budget without starvation.
   const results: FlowFxRevaluationCandidate[] = [];
   let cursor: { isDefault: boolean; id: string } | null = null;
   let inclusiveFirst = false;
@@ -279,9 +451,6 @@ async function findFlowFxRevaluationCandidates(
     cursor = { isDefault: anchor.is_default, id: anchor.id };
     inclusiveFirst = Boolean(input.afterCurrency);
   }
-  const idListFilter = input.legalEntityIds
-    ? sql`AND le.id = ANY(${sql.val([...input.legalEntityIds])}::uuid[])`
-    : sql``;
 
   for (let batch = 0; batch < MAX_ENTITY_BATCHES && results.length < input.limit; batch += 1) {
     const cursorFilter: RawBuilder<unknown> =
@@ -296,26 +465,26 @@ async function findFlowFxRevaluationCandidates(
             : sql`AND NOT le.is_default AND le.id > ${cursor.id}::uuid`;
     inclusiveFirst = false;
 
-    const queryResult: { rows: Array<{ id: string; is_default: boolean }> } =
-      await sql<{ id: string; is_default: boolean }>`
-      SELECT le.id, le.is_default
-      FROM ludy_kernel.legal_entity le
-      WHERE le.org_id = ${ctx.orgId}::uuid
-        ${idListFilter}
-        ${cursorFilter}
-        AND EXISTS (
-          SELECT 1 FROM ludy_finance.purchase_document d
-          WHERE d.org_id = le.org_id
-            AND d.legal_entity_id = le.id
-            AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
-            AND d.foreign_total IS NOT NULL
-            AND d.foreign_total > 0
-        )
-      ORDER BY le.is_default DESC, le.id ASC
-      LIMIT ${ENTITY_BATCH_SIZE}`.execute(ctx.trx);
-    const entityRows = queryResult.rows;
+    const entityRows = await loadBatchEligibleFxEntities(ctx, {
+      ...(input.legalEntityIds ? { legalEntityIds: input.legalEntityIds } : {}),
+      asOf,
+      period,
+      bookCurrency,
+      filterCurrency,
+      afterLegalEntityId: input.afterLegalEntityId ?? null,
+      afterCurrency: input.afterCurrency ?? null,
+      excludedKeysForPeriod,
+      cursorFilter,
+      limit: ENTITY_BATCH_SIZE,
+    });
 
     if (entityRows.length === 0) break;
+
+    const guards = await loadBatchFxGuards(
+      ctx,
+      entityRows.map((r) => r.id),
+      reportingDate,
+    );
 
     for (const row of entityRows) {
       if (results.length >= input.limit) break;
@@ -330,6 +499,8 @@ async function findFlowFxRevaluationCandidates(
         filterCurrency,
         afterCurrency: entityAfterCurrency,
         remaining: input.limit - results.length,
+        skipStandingCheck: !guards.potentialStanding.has(row.id),
+        hasPendingProposal: guards.pendingProposals.has(row.id),
       });
       for (const item of found) results.push(item);
     }
