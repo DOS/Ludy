@@ -1013,10 +1013,21 @@ export const mailSyncApply = defineCommand({
         if (msg.sentAt) {
           erasedQuery = erasedQuery.where((eb) => eb.or([eb('sent_at', '=', sentAt), eb('sent_at', 'is', null)]));
         }
-        const erasedCandidates = await erasedQuery.limit(5).execute();
+        const erasedCandidates = await erasedQuery
+          .orderBy(
+            sql`(provider_uid IS NULL AND provider_message_id IS NULL AND status IN ('received', 'sent'))`,
+            'desc',
+          )
+          .orderBy('pii_erased_at', 'desc')
+          .orderBy('id', 'asc')
+          .limit(5)
+          .execute();
         if (erasedCandidates.length > 0) {
           const detached = erasedCandidates.find(
-            (r) => r.provider_uid === null && r.provider_message_id === null,
+            (r) =>
+              r.provider_uid === null &&
+              r.provider_message_id === null &&
+              (r.status === 'received' || r.status === 'sent'),
           );
           if (detached) {
             existingMsg = detached;
@@ -1762,12 +1773,14 @@ export const mailSyncApply = defineCommand({
             .where('mailbox_id', '=', mailbox.id)
             .where('id', 'in', erasedInMissing.map((r) => r.id))
             .execute();
-          deleted += erasedInMissing.length;
           for (const row of erasedInMissing) {
             affectedThreads.add(row.thread_id);
             markPruneCandidate(row.thread_id, row.folder_id);
             pruneCustomIfAllGoneThreads.add(row.thread_id);
-            recordRemovedImapRow(row);
+            if (row.provider_uid !== null || row.provider_message_id !== null) {
+              deleted += 1;
+              recordRemovedImapRow(row);
+            }
           }
         }
         const removedFromFolders = await ctx.trx

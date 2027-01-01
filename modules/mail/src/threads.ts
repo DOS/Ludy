@@ -538,10 +538,12 @@ export async function scrubSharedDraftOnlyThread(
  *   except for non-system callers in a shared mailbox whose thread currently has
  *   private_draft_author_user_id IS NULL, because RLS hides colleagues' private drafts (#13989).
  */
-// A PDPL-erased row detached from its provider id/UID during sync deletion or folder pruning stays in
-// ludy_mail.message only to prevent re-importing unredacted PII if the same email reappears.
-export const NOT_DETACHED_TOMBSTONE = sql<boolean>`NOT (pii_erased_at IS NOT NULL AND provider_uid IS NULL AND provider_message_id IS NULL)`;
-export const NOT_DETACHED_TOMBSTONE_M = sql<boolean>`NOT (m.pii_erased_at IS NOT NULL AND m.provider_uid IS NULL AND m.provider_message_id IS NULL)`;
+// A PDPL-erased synced row detached from its provider id/UID during sync deletion or folder pruning
+// stays in ludy_mail.message only to prevent re-importing unredacted PII if the same email reappears.
+// Restrict to status IN ('received', 'sent') so local erased drafts, queued, sending, ambiguous, and
+// failed rows (which legitimately lack provider_uid/provider_message_id) remain visible and editable.
+export const NOT_DETACHED_TOMBSTONE = sql<boolean>`NOT (pii_erased_at IS NOT NULL AND provider_uid IS NULL AND provider_message_id IS NULL AND status IN ('received', 'sent'))`;
+export const NOT_DETACHED_TOMBSTONE_M = sql<boolean>`NOT (m.pii_erased_at IS NOT NULL AND m.provider_uid IS NULL AND m.provider_message_id IS NULL AND m.status IN ('received', 'sent'))`;
 
 export async function recomputeThreadMetadata(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'actor'>,
@@ -1130,6 +1132,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
+          AND ${NOT_DETACHED_TOMBSTONE_M}
           ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
           AND (
             m.from_address ILIKE ${senderPattern} ESCAPE '\\'
@@ -1158,6 +1161,7 @@ export const mailThreadList = defineQuery({
         WHERE m.org_id = t.org_id
           AND m.mailbox_id = t.mailbox_id
           AND m.thread_id = t.id
+          AND ${NOT_DETACHED_TOMBSTONE_M}
           AND m.search_tsv @@ ${mailSearchQuery(search)}
           ${isAllMail ? sql`AND NOT ${emailInSpamOrTrash}` : sql``}
       )`);

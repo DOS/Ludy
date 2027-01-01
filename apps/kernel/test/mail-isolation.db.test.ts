@@ -4081,5 +4081,193 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     expect(siblingDetail.messages).toHaveLength(1);
     expect(siblingDetail.messages[0]?.subject).toBe('Live reply');
+
+    // 5. mail.thread.list sender and text search ignore detached tombstones even inside live threads.
+    await withAdmin((c) =>
+      c.query(
+        `UPDATE ludy_mail.message SET subject = 'unique-tombstone-word', body_text = 'unique-tombstone-body' WHERE org_id = $1 AND id = $2`,
+        [orgId, siblingRoot.id],
+      ),
+    );
+    const byErasedSender = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: box.id, sender: 'redacted@erased.invalid' },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(byErasedSender.items.map((t) => t.id)).not.toContain(siblingRoot.thread_id);
+    const byErasedText = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: box.id, search: 'unique-tombstone-word' },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(byErasedText.items.map((t) => t.id)).not.toContain(siblingRoot.thread_id);
+
+    // 6. Erased local draft, queued, and ambiguous rows (no provider_uid/provider_message_id) remain
+    // visible and keep their folder placements when system sync recomputes their thread.
+    for (const localStatus of ['draft', 'queued', 'ambiguous'] as const) {
+      const seedId = `om-local-seed-${localStatus}`;
+      await worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: box.id,
+          messages: [
+            {
+              ...makeFullInbound('INBOX', 7, 60, `<local-seed-${localStatus}@example.com>`, `Seed ${localStatus}`),
+              providerMessageId: seedId,
+              providerThreadId: `thread-local-${localStatus}`,
+              providerUid: null,
+              attachments: [],
+            },
+          ],
+        },
+        { actor: sysActor, orgId },
+      );
+      const seedThreadId = await withAdmin(
+        async (c) =>
+          (
+            await c.query<{ thread_id: string }>(
+              `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = $2`,
+              [orgId, seedId],
+            )
+          ).rows[0]!.thread_id,
+      );
+      const localDraft = await api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        {
+          mailboxId: box.id,
+          threadId: seedThreadId,
+          toAddresses: [{ email: 'cust@example.com' }],
+          subject: `Erased ${localStatus}`,
+          bodyText: `Keep visible ${localStatus}`,
+        },
+        { actor: asUser(owner.id), orgId },
+      );
+      await withAdmin((c) =>
+        c.query(
+          `UPDATE ludy_mail.message
+           SET pii_erased_at = now(),
+               status = $3,
+               provider_uid = NULL,
+               provider_message_id = NULL,
+               sanitized_html_key = NULL,
+               has_remote_images = false
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, localDraft.message.id, localStatus],
+        ),
+      );
+      // Delete the synced seed so recomputeThreadMetadata runs as system with only the erased local row left.
+      await worker.execute(
+        'mail.sync.apply',
+        { mailboxId: box.id, deletedProviderMessageIds: [seedId] },
+        { actor: sysActor, orgId },
+      );
+      const localDetail = await api.query<MailThreadDetailView>(
+        'mail.thread.get',
+        { threadId: seedThreadId },
+        { actor: asUser(owner.id), orgId },
+      );
+      expect(localDetail.messages.map((m) => m.id)).toContain(localDraft.message.id);
+      const localTfCount = await withAdmin(
+        async (c) =>
+          (
+            await c.query(`SELECT 1 FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`, [
+              orgId,
+              seedThreadId,
+            ])
+          ).rowCount ?? 0,
+      );
+      expect(localTfCount).toBeGreaterThan(0);
+    }
+
+    // 7. Discarding the last reply draft in a thread holding a detached tombstone scrubs the thread
+    // without leaking discarded draft text or cascade-deleting the tombstone (shared and private mailboxes).
+    const privateBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'owner-pdpl-priv@example.com', displayName: 'PDPL Private' },
+      { actor: asUser(owner.id), orgId },
+    );
+    for (const targetBox of [box, privateBox]) {
+      const seedProvId = `om-discard-seed-${targetBox.scope}`;
+      await worker.execute(
+        'mail.sync.apply',
+        {
+          mailboxId: targetBox.id,
+          folders: [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10, imapUidvalidity: 7 }],
+          messages: [
+            {
+              ...makeFullInbound('INBOX', 7, 70, `<discard-tomb-${targetBox.scope}@example.com>`, 'Erased before discard'),
+              providerMessageId: seedProvId,
+              providerThreadId: `thread-discard-${targetBox.scope}`,
+              providerUid: null,
+              attachments: [],
+            },
+          ],
+        },
+        { actor: sysActor, orgId },
+      );
+      const erasedParent = await eraseMessage(seedProvId);
+      const replyDraft = await api.execute<MailDraftSaveResult>(
+        'mail.draft.save',
+        {
+          mailboxId: targetBox.id,
+          threadId: erasedParent.thread_id,
+          toAddresses: [{ email: 'cust@example.com' }],
+          subject: 'Discarded reply subject',
+          bodyText: 'Discarded reply body',
+        },
+        { actor: asUser(owner.id), orgId },
+      );
+      await worker.execute(
+        'mail.sync.apply',
+        { mailboxId: targetBox.id, deletedProviderMessageIds: [seedProvId] },
+        { actor: sysActor, orgId },
+      );
+      const discardRes = await api.execute<MailDraftDiscardResult>(
+        'mail.draft.discard',
+        { messageId: replyDraft.message.id, expectedDraftVersion: replyDraft.draftVersion },
+        { actor: asUser(owner.id), orgId },
+      );
+      expect(discardRes.threadEmptied).toBe(true);
+      const afterDiscard = await withAdmin(async (c) => {
+        const tomb = (
+          await c.query<{
+            id: string;
+            provider_uid: string | null;
+            provider_message_id: string | null;
+            pii_erased_at: Date | null;
+          }>(
+            `SELECT id, provider_uid, provider_message_id, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+            [orgId, erasedParent.id],
+          )
+        ).rows[0];
+        const thread = (
+          await c.query<{ message_count: number; unread_count: number; subject: string; snippet: string }>(
+            `SELECT message_count, unread_count, subject, snippet FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+            [orgId, erasedParent.thread_id],
+          )
+        ).rows[0];
+        const tfCount =
+          (
+            await c.query(`SELECT 1 FROM ludy_mail.thread_folder WHERE org_id = $1 AND thread_id = $2`, [
+              orgId,
+              erasedParent.thread_id,
+            ])
+          ).rowCount ?? 0;
+        return { tomb, thread, tfCount };
+      });
+      expect(afterDiscard.tomb?.id).toBe(erasedParent.id);
+      expect(afterDiscard.tomb?.provider_uid).toBeNull();
+      expect(afterDiscard.tomb?.provider_message_id).toBeNull();
+      expect(afterDiscard.tomb?.pii_erased_at).not.toBeNull();
+      expect(afterDiscard.thread).toEqual({
+        message_count: 0,
+        unread_count: 0,
+        subject: '',
+        snippet: '',
+      });
+      if (targetBox.scope === 'private') {
+        expect(afterDiscard.tfCount).toBe(0);
+      }
+    }
   });
 });
