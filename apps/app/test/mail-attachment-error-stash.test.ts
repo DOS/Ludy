@@ -849,4 +849,55 @@ describe('reduceAttachmentErrorStash', () => {
     expect(state.active?.sessionId).toBe(3);
     expect(state.active?.failures.map((e) => e.filename)).toEqual(['already-on-draft.pdf']);
   });
+
+  it('folds draft:<id> into live active state on promote even when an unrelated mailbox:<id> entry exists', () => {
+    const fUnrelated = file('unrelated-orphan.pdf', 100, 1);
+    const fDraft = file('on-draft-a.pdf', 200, 2);
+    const state = applyAll(createAttachmentErrorStashState(), [
+      // Unrelated chainless entry under mailbox:mb-1.
+      {
+        type: 'stashUnattached',
+        files: [fUnrelated],
+        startSessionId: 9,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: null,
+        mailboxId: 'mb-1',
+        reason: 'Orphan',
+      },
+      // Draft A's aborted upload already landed under draft:draft-a.
+      {
+        type: 'stashUnattached',
+        files: [fDraft],
+        startSessionId: 1,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeHasLiveDraft: false,
+        draftId: 'draft-a',
+        mailboxId: 'mb-1',
+        reason: 'Draft abort',
+      },
+      // Promote for draft-a must fold draft:draft-a into live S3 without touching the unrelated mailbox entry.
+      {
+        type: 'promote',
+        mailboxId: 'mb-1',
+        draftId: 'draft-a',
+        originSessionId: 1,
+        chainToken: 77,
+        requireMatchingSession: true,
+        activeSessionId: 3,
+        activeDraftId: null,
+        activeChainToken: 77,
+        activeHasLiveDraft: true,
+      },
+    ]);
+
+    expect(state.parked.has('draft:draft-a')).toBe(false);
+    expect(state.parked.get('mailbox:mb-1')?.failures.map((e) => e.filename)).toEqual([
+      'unrelated-orphan.pdf',
+    ]);
+    expect(state.active?.sessionId).toBe(3);
+    expect(state.active?.failures.map((e) => e.filename)).toEqual(['on-draft-a.pdf']);
+  });
 });

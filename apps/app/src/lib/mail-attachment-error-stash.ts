@@ -591,13 +591,28 @@ export function reduceAttachmentErrorStash(
       );
 
       const mbEntry = mbKey ? state.parked.get(mbKey) : undefined;
-      if (!mbEntry) {
-        if (
-          action.originSessionId !== undefined &&
-          isLineageDiscarded(state, action.originSessionId, originChain)
-        ) {
-          return state;
-        }
+      const matchesOrigin = mbEntry
+        ? entryMatchesLineage(state, mbEntry, action.originSessionId, originChain)
+        : false;
+      const isDiscarded =
+        action.originSessionId !== undefined &&
+        isLineageDiscarded(state, action.originSessionId, originChain);
+
+      if (mbEntry && isDiscarded) {
+        if (!matchesOrigin || !mbKey) return state;
+        const nextParked = new Map(state.parked);
+        nextParked.delete(mbKey);
+        return { ...state, parked: nextParked };
+      }
+
+      if (isDiscarded) return state;
+
+      // Treat a missing or non-matching mailbox: entry as absent so an unrelated mailbox entry
+      // never blocks folding an already-populated draft:<id> into the live composer.
+      const usableMbEntry =
+        mbEntry && (!action.requireMatchingSession || matchesOrigin) ? mbEntry : undefined;
+
+      if (!usableMbEntry) {
         const existingDraftEntry = state.parked.get(draftKey);
         if (!existingDraftEntry || !matchesActiveDraft || action.activeSessionId === undefined) {
           return state;
@@ -615,31 +630,14 @@ export function reduceAttachmentErrorStash(
         };
       }
 
-      const matchesOrigin = entryMatchesLineage(
-        state,
-        mbEntry,
-        action.originSessionId,
-        originChain,
-      );
-
-      if (
-        action.originSessionId !== undefined &&
-        isLineageDiscarded(state, action.originSessionId, originChain)
-      ) {
-        if (!matchesOrigin || !mbKey) return state;
-        const nextParked = new Map(state.parked);
-        nextParked.delete(mbKey);
-        return { ...state, parked: nextParked };
-      }
-
-      if (action.requireMatchingSession && !matchesOrigin) {
-        return state;
-      }
-
       const nextParked = new Map(state.parked);
       if (mbKey) nextParked.delete(mbKey);
       const existingDraftEntry = nextParked.get(draftKey);
-      const merged = mergeStashEntries(existingDraftEntry, mbEntry, originChain ?? mbEntry.chainToken);
+      const merged = mergeStashEntries(
+        existingDraftEntry,
+        usableMbEntry,
+        originChain ?? usableMbEntry.chainToken,
+      );
 
       if (matchesActiveDraft && action.activeSessionId !== undefined) {
         nextParked.delete(draftKey);

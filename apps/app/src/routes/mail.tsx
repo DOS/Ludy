@@ -377,7 +377,7 @@ export function MailPage() {
       const prev = attachmentErrorStashRef.current;
       const next = reduceAttachmentErrorStash(prev, action);
       attachmentErrorStashRef.current = next;
-      if (next.active !== prev.active) {
+      if (next.active !== prev.active || action.type === 'clearActive') {
         setAttachmentError(
           formatSessionAttachmentFailureSummary(
             next.active,
@@ -2074,6 +2074,20 @@ export function MailPage() {
             latestDraftRef.current = next;
             return next;
           });
+          if (latestSaved) {
+            applyAttachmentErrorStash({
+              type: 'promote',
+              mailboxId: vars.parkedOrigin.mailboxId,
+              draftId: latestSaved.draftId,
+              originSessionId: vars.sessionId,
+              chainToken: vars.parkedOrigin.chainToken,
+              requireMatchingSession: true,
+              activeSessionId: composerSessionIdRef.current,
+              activeDraftId: latestSaved.draftId,
+              activeChainToken: activeChainTokenRef.current,
+              activeHasLiveDraft: true,
+            });
+          }
         }
       }
       if (vars.sessionId !== composerSessionIdRef.current) {
@@ -2770,10 +2784,18 @@ export function MailPage() {
       mailboxId: string | null | undefined,
     ) => {
       if (files.length === 0) return;
+      const parkedForMailbox = mailboxId ? parkedDraftsRef.current.get(mailboxId) : undefined;
+      const startChain = attachmentErrorStashRef.current.sessionChains.get(startSessionId) ?? null;
+      const matchesParkedDraft = Boolean(
+        parkedForMailbox &&
+          parkedForMailbox.chainToken !== undefined &&
+          startChain !== null &&
+          parkedForMailbox.chainToken === startChain,
+      );
       const allowMailboxStash =
         Boolean(draftId) ||
         composerSessionIdRef.current === startSessionId ||
-        Boolean(mailboxId && parkedDraftsRef.current.has(mailboxId)) ||
+        matchesParkedDraft ||
         inFlightFirstSaveBySessionRef.current.has(startSessionId);
       applyAttachmentErrorStash({
         type: 'stashUnattached',
