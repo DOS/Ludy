@@ -55,23 +55,6 @@ function previousMonthYm(periodYm: string): string {
   return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
 }
 
-function quarterOfMonthYm(periodYm: string): string {
-  const [y, m] = periodYm.split('-').map(Number) as [number, number];
-  return `${y}-Q${Math.ceil(m / 3)}`;
-}
-
-function previousQuarterKey(periodYm: string): string {
-  const [y, m] = periodYm.split('-').map(Number) as [number, number];
-  const q = Math.ceil(m / 3);
-  return q === 1 ? `${y - 1}-Q4` : `${y}-Q${q - 1}`;
-}
-
-function quarterMidDate(quarterKey: string): string {
-  const [yStr, qStr] = quarterKey.split('-Q') as [string, string];
-  const m = String((Number(qStr) - 1) * 3 + 1).padStart(2, '0');
-  return `${yStr}-${m}-15`;
-}
-
 interface SeedPortalRow {
   sellerTaxCode?: string;
   sellerName?: string;
@@ -106,8 +89,6 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
   let periodYm = '';
   let prevPeriodYm = '';
   let prevPeriodDate = '';
-  let prevQuarter = '';
-  let prevQuarterEarlyDate = '';
 
   const asUser = (userId: string) => ({
     type: 'user' as const,
@@ -372,8 +353,6 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
       periodYm = todayIso.slice(0, 7);
       prevPeriodYm = previousMonthYm(periodYm);
       prevPeriodDate = `${prevPeriodYm}-15`;
-      prevQuarter = previousQuarterKey(periodYm);
-      prevQuarterEarlyDate = quarterMidDate(prevQuarter);
 
       entityA1 = (
         await c.query<{ id: string }>(
@@ -483,7 +462,6 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
     // - 1 missing VND invoice (4,400,000)
     // - 1 missing USD invoice (excluded from missingTotalVnd, counted in missingForeignCount)
     // - 1 missing unvalued VND invoice (total = null, counted in missingUnvaluedCount)
-    // - Overlapping prevQuarter list containing a duplicate of the missing VND invoice + 1 unique missing invoice (2,200,000)
     const supplierA = await seedParty({
       orgId: orgA,
       name: 'Secret Domestic Supplier Ltd',
@@ -583,42 +561,6 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
       ],
     });
 
-    const overlapsQuarter = quarterOfMonthYm(prevPeriodYm) === prevQuarter;
-    if (overlapsQuarter) {
-      await seedPortalList({
-        orgId: orgA,
-        legalEntityId: entityA1,
-        period: prevQuarter,
-        direction: 'purchase',
-        filename: 'secret-prev-quarter.xlsx',
-        createdBy: ownerA,
-        rows: [
-          {
-            sellerTaxCode: '0105556667',
-            sellerName: 'Secret Domestic Supplier Ltd',
-            series: 'C26TAA',
-            number: '0000103',
-            issueDate: prevPeriodDate,
-            subtotal: '4000000',
-            vatAmount: '400000',
-            total: '4400000',
-            status: 'original',
-          },
-          {
-            sellerTaxCode: '0105556667',
-            sellerName: 'Secret Quarter Supplier Ltd',
-            series: 'C26TAA',
-            number: '0000199',
-            issueDate: prevQuarterEarlyDate,
-            subtotal: '2000000',
-            vatAmount: '200000',
-            total: '2200000',
-            status: 'original',
-          },
-        ],
-      });
-    }
-
     // 1. Verify read-only *_eval query writes zero nested R0 audit_event rows (#14104).
     const evalAuditBefore = await admin(async (c) =>
       Number(
@@ -667,30 +609,19 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
     expect(c0.runKey).toBe(compactMissingInvoicesRunKey(entityA1, 'missing', prevPeriodYm, 'closed'));
     expect(c0.runKey.length).toBeLessThanOrEqual(63);
 
-    if (overlapsQuarter) {
-      const qEntry = c0.matchingEntries.find((e) => e.period === prevQuarter && e.bucket === 'missing');
-      expect(qEntry).toBeDefined();
-      // Duplicate invoice 0000103 must be deduped into prevPeriodYm, leaving only 0000199 (2,200,000).
-      expect(qEntry!.missingCount).toBe(1);
-      expect(qEntry!.missingTotalVnd).toBe('2200000');
-    }
-
     const evalJson = JSON.stringify(evalRows);
     for (const secret of [
       'Secret Domestic Supplier Ltd',
       'Secret Foreign Seller Inc',
       'Secret Unvalued Vendor',
-      'Secret Quarter Supplier Ltd',
       '0105556667',
       '0000101',
       '0000102',
       '0000103',
       '0000104',
       '0000105',
-      '0000199',
       'C26TAA',
       'secret-prev-month.xlsx',
-      'secret-prev-quarter.xlsx',
     ]) {
       expect(evalJson).not.toContain(secret);
     }
@@ -777,35 +708,36 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
       { orgId: orgA, actor: asSystem },
     );
     expect(preflight.proceed).toBe(true);
-    if (preflight.proceed && preflight.request.kind === 'ai.summarize') {
-      expect(preflight.fallbackTainted).toBe(false);
-      const facts = preflight.request.facts;
-      expect(Object.keys(facts)).not.toContain('missingInvoices.legalEntityId');
-      expect(Object.keys(facts)).not.toContain('missingInvoices.missingTotalVnd');
-      expect(Object.keys(facts)).not.toContain('missingInvoices.amountMismatchTotalVnd');
-      expect(facts['missingInvoices.missingCount']).toBe(3);
-      expect(facts['missingInvoices.amountMismatchCount']).toBe(1);
-      expect(facts['missingInvoices.period']).toBe(prevPeriodYm);
+    if (!preflight.proceed) throw new Error('expected preflight to proceed');
+    expect(preflight.request.kind).toBe('ai.summarize');
+    if (preflight.request.kind !== 'ai.summarize') throw new Error('expected ai.summarize');
+    expect(preflight.fallbackTainted).toBe(false);
+    const facts = preflight.request.facts;
+    expect(Object.keys(facts)).not.toContain('missingInvoices.legalEntityId');
+    expect(Object.keys(facts)).not.toContain('missingInvoices.missingTotalVnd');
+    expect(Object.keys(facts)).not.toContain('missingInvoices.amountMismatchTotalVnd');
+    expect(facts['missingInvoices.missingCount']).toBe(3);
+    expect(facts['missingInvoices.amountMismatchCount']).toBe(1);
+    expect(facts['missingInvoices.period']).toBe(prevPeriodYm);
 
-      const fullSerialized = JSON.stringify(preflight.request);
-      for (const secret of [
-        entityA1,
-        '4400000',
-        '3300000',
-        'Secret Domestic Supplier Ltd',
-        '0105556667',
-        '0000103',
-        'SPOOFED_SELLER',
-        'PREFLIGHT_SPOOF',
-        '999',
-      ]) {
-        expect(fullSerialized).not.toContain(secret);
-      }
-      expect(preflight.request.fallbackText).toContain(prevPeriodYm);
-      expect(preflight.request.fallbackText).toContain('3 còn thiếu');
-      expect(preflight.request.fallbackText).not.toContain('4400000');
-      expect(preflight.request.fallbackText).not.toContain('3300000');
+    const fullSerialized = JSON.stringify(preflight.request);
+    for (const secret of [
+      entityA1,
+      '4400000',
+      '3300000',
+      'Secret Domestic Supplier Ltd',
+      '0105556667',
+      '0000103',
+      'SPOOFED_SELLER',
+      'PREFLIGHT_SPOOF',
+      '999',
+    ]) {
+      expect(fullSerialized).not.toContain(secret);
     }
+    expect(preflight.request.fallbackText).toContain(prevPeriodYm);
+    expect(preflight.request.fallbackText).toContain('3 còn thiếu');
+    expect(preflight.request.fallbackText).not.toContain('4400000');
+    expect(preflight.request.fallbackText).not.toContain('3300000');
 
     // 5. Non-deferred dispatch with AI unavailable -> deterministic fallback creates R1 task + zero mail_message + zero journal_entry.
     const completed = await worker.execute<FlowDispatchResult>(
@@ -912,6 +844,132 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
     expect(closedRows[0]!.matchingEntries.map((e) => e.runKey)).toEqual([
       compactMissingInvoicesRunKey(phaseEntity, 'missing', '2027-01', 'closed'),
     ]);
+
+    // 7b. Deterministic overlapping month + quarter dedup parity between sweep and pinned dispatch
+    // (always runs regardless of calendar month).
+    const overlapOrg = (await createOrg(app, asUser(ownerA), 'Missing Inv Overlap Org')).orgId;
+    const overlapEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [overlapOrg],
+        )
+      ).rows[0]!.id,
+    );
+    await seedPortalList({
+      orgId: overlapOrg,
+      legalEntityId: overlapEntity,
+      period: '2026-12',
+      createdBy: ownerA,
+      rows: [
+        {
+          sellerTaxCode: '0105556667',
+          sellerName: 'Overlap Supplier',
+          series: 'C26TAA',
+          number: '0000103',
+          issueDate: '2026-12-15',
+          subtotal: '4000000',
+          vatAmount: '400000',
+          total: '4400000',
+          status: 'original',
+        },
+      ],
+    });
+    await seedPortalList({
+      orgId: overlapOrg,
+      legalEntityId: overlapEntity,
+      period: '2026-Q4',
+      createdBy: ownerA,
+      rows: [
+        {
+          sellerTaxCode: '0105556667',
+          sellerName: 'Overlap Supplier',
+          series: 'C26TAA',
+          number: '0000103',
+          issueDate: '2026-12-15',
+          subtotal: '4000000',
+          vatAmount: '400000',
+          total: '4400000',
+          status: 'original',
+        },
+        {
+          sellerTaxCode: '0105556667',
+          sellerName: 'Quarter Only Supplier',
+          series: 'C26TAA',
+          number: '0000199',
+          issueDate: '2026-10-15',
+          subtotal: '2000000',
+          vatAmount: '200000',
+          total: '2200000',
+          status: 'original',
+        },
+      ],
+    });
+    const overlapSweep = await worker.query<FlowMissingInvoicesCandidate[]>(
+      'finance.flow.missing_invoices_candidates_eval',
+      { legalEntityId: overlapEntity, asOfDate: '2027-01-15' },
+      { orgId: overlapOrg, actor: asSystem },
+    );
+    expect(overlapSweep).toHaveLength(1);
+    const sweepQ = overlapSweep[0]!.matchingEntries.find((e) => e.period === '2026-Q4' && e.bucket === 'missing');
+    expect(sweepQ).toBeDefined();
+    expect(sweepQ!.missingCount).toBe(1);
+    expect(sweepQ!.missingTotalVnd).toBe('2200000');
+
+    // Pinned dispatch hydration for 2026-Q4 must match sweep dedup counts/totals (never double-count 0000103).
+    const pinnedQ = await worker.query<FlowMissingInvoicesCandidate[]>(
+      'finance.flow.missing_invoices_candidates_eval',
+      {
+        legalEntityId: overlapEntity,
+        asOfDate: '2027-01-15',
+        period: '2026-Q4',
+        preferredBucket: 'missing',
+      },
+      { orgId: overlapOrg, actor: asSystem },
+    );
+    expect(pinnedQ).toHaveLength(1);
+    expect(pinnedQ[0]!.period).toBe('2026-Q4');
+    expect(pinnedQ[0]!.missingCount).toBe(1);
+    expect(pinnedQ[0]!.missingTotalVnd).toBe('2200000');
+
+    const overlapInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'missing_invoices_review', enable: false, legalEntityId: overlapEntity },
+      { orgId: overlapOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: overlapInstalled.id,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'missingInvoices.missingCount', op: 'eq', value: 1 }],
+        },
+      },
+      { orgId: overlapOrg, actor: asUser(ownerA) },
+    );
+    const overlapFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: overlapInstalled.id },
+      { orgId: overlapOrg, actor: asUser(ownerA) },
+    );
+    const overlapDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: overlapFlow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.missing_invoices.detected',
+        idempotencyKey: `sched:${overlapFlow.id}:minv:${sweepQ!.runKey}`,
+        rawPayload: {
+          legalEntityId: overlapEntity,
+          asOfDate: '2027-01-15',
+          period: '2026-Q4',
+          bucket: 'missing',
+        },
+      },
+      { orgId: overlapOrg, actor: asSystem },
+    );
+    expect(overlapDispatch.status).toBe('succeeded');
 
     // 8. Per-bucket condition evaluation matches amount_mismatch behind missing without burning dedup keys.
     const bcOrg = (await createOrg(app, asUser(ownerA), 'Missing Inv Bucket Cond Org')).orgId;

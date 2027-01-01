@@ -211,11 +211,12 @@ async function evaluateEntityMissingInvoices(
   params: {
     asOfDate: string;
     targetPeriods: readonly TargetPeriodSpec[];
+    pinnedPeriod?: string | null;
     preferredBucket: MissingInvoicesBucketKey | null;
     excludedRunKeys: ReadonlySet<string>;
   },
 ): Promise<FlowMissingInvoicesCandidate | null> {
-  const { asOfDate, targetPeriods, preferredBucket, excludedRunKeys } = params;
+  const { asOfDate, targetPeriods, pinnedPeriod = null, preferredBucket, excludedRunKeys } = params;
   const specByPeriod = new Map(targetPeriods.map((s) => [s.period, s]));
   const targetPeriodKeys = targetPeriods.map((s) => s.period);
 
@@ -327,6 +328,7 @@ async function evaluateEntityMissingInvoices(
   let primaryBuckets: MissingInvoicesBucketKey[] | null = null;
 
   for (const period of activePeriods) {
+    if (pinnedPeriod !== null && period !== pinnedPeriod) continue;
     if (skippedSet.has(period)) continue;
     const stats = periodStats.get(period);
     if (!stats) continue;
@@ -483,6 +485,19 @@ async function findFlowMissingInvoicesCandidates(
       return [];
     }
     if (input.period) {
+      const inTargetWindow = targets.orderedPeriods.some((p) => p.period === input.period);
+      if (inTargetWindow) {
+        // Evaluate all target periods for cross-period collectMissing / seenMismatch dedup and
+        // truncated parity with sweep, while emitting only the pinned period.
+        const item = await evaluateEntityMissingInvoices(ctx, entity, {
+          asOfDate,
+          targetPeriods: targets.orderedPeriods,
+          pinnedPeriod: input.period,
+          preferredBucket: input.preferredBucket ?? null,
+          excludedRunKeys,
+        });
+        return item ? [item] : [];
+      }
       const bounds = vatPeriod(input.period);
       const spec: TargetPeriodSpec = {
         period: bounds.period,
@@ -492,6 +507,7 @@ async function findFlowMissingInvoicesCandidates(
       const item = await evaluateEntityMissingInvoices(ctx, entity, {
         asOfDate,
         targetPeriods: [spec],
+        pinnedPeriod: spec.period,
         preferredBucket: input.preferredBucket ?? null,
         excludedRunKeys,
       });
