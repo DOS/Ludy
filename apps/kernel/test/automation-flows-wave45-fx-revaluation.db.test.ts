@@ -1168,7 +1168,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
     const futureDate = '2099-12-31';
 
     // Seed 55 entities whose single USD invoice is already excluded via excludeRunKeys, plus
-    // entity #56 with only ineligible docs (future date, null rate, zero total), plus entity #57
+    // entity #56 with only an ineligible zero-total doc (no journal entry), plus entity #57
     // with a valid USD invoice, a non-FX-account voucher carrying [fx-reval:...], and a pending proposal.
     const excludedEntityIds: string[] = [];
     for (let i = 0; i < 55; i += 1) {
@@ -1257,33 +1257,24 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       foreignTotal: '50',
       bookTotal: '1250000',
     });
-    // Ineligible entity has null exchange_rate and zero total -> pre-filtered out.
-    await seedOpenInvoice({
-      orgId: batchOrg,
-      legalEntityId: ineligibleEntityId,
-      partyId: partner,
-      direction: 'sale',
-      series: 'C26BF',
-      number: 'NUL-1',
-      date: invDate,
-      currency: 'USD',
-      exchangeRate: null,
-      foreignTotal: '50',
-      bookTotal: '1250000',
-    });
-    await seedOpenInvoice({
-      orgId: batchOrg,
-      legalEntityId: ineligibleEntityId,
-      partyId: partner,
-      direction: 'sale',
-      series: 'C26BF',
-      number: 'ZRO-1',
-      date: invDate,
-      currency: 'EUR',
-      exchangeRate: '27000',
-      foreignTotal: '10',
-      bookTotal: '0',
-    });
+    // Ineligible entity has only a zero-book-total purchase_document (no journal entry, since
+    // journal_line requires (debit = 0) <> (credit = 0)) -> pre-filtered out by d.total > 0.
+    // Note: non-base-currency rows with null exchange_rate are disallowed by schema trigger
+    // purchase_document_foreign_amounts_biu and shape CHECK.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.purchase_document (
+           org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+           exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+           subtotal, vat_amount, total, direction, legal_entity_id
+         ) VALUES (
+           $1, $2, $3, 'C26BF', 'ZRO-1', $4::date, 'EUR',
+           27000::numeric, 'invoice', 10::numeric, 0::numeric, 10::numeric,
+           0::numeric, 0::numeric, 0::numeric, 'sale', $5
+         )`,
+        [batchOrg, randomUUID(), partner, invDate, ineligibleEntityId],
+      ),
+    );
 
     // Eligible entity has a valid USD invoice, a non-FX-account voucher carrying the key tag
     // (must NOT suppress), and a pending proposal carrying the key tag (hasPendingProposal: true).
@@ -1474,7 +1465,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       foreignTotal: '200',
       bookTotal: '5000000',
     });
-    await seedStandingFxEntry(dryRunOrg, standingEntity, targetWindow.monthEndDate);
+    await seedStandingFxRevalEntry(dryRunOrg, standingEntity, targetWindow.monthEndDate);
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors)
