@@ -1088,6 +1088,8 @@ export const zMailCrossAppCrmMatchParty = z.strictObject({
   name: z.string(),
   kind: z.string(),
   email: z.string(),
+  // Names of matched employees when this company was listed only through them (#13960).
+  matchedViaContactNames: z.array(z.string()).optional(),
   openDeals: z.array(zMailCrossAppCrmMatchDeal),
 });
 export type MailCrossAppCrmMatchParty = z.infer<typeof zMailCrossAppCrmMatchParty>;

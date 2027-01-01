@@ -193,7 +193,7 @@ export { contactBulkCommands, contactBulkUpdate } from './contact-bulk.ts';
 export { dealBulkCommands, dealBulkUpdate } from './deal-bulk.ts';
 export { dealImportCommands, dealImportCsv, foldDealText } from './deal-import.ts';
 export { dealMeetingUpdateApply, dealMeetingUpdateCommands } from './deal-meeting-update.ts';
-export { dealCommands, dealConversations, dealCreate, dealDelete, dealGet, dealList, dealMove, dealQueries, dealTitles, dealUpdate, partyConversations, partyDeals, partySearch, pipelineSetup, pipelineStages } from './deals.ts';
+export { dealCommands, dealConversations, dealCreate, dealDelete, dealGet, dealList, dealMove, dealQueries, dealTitles, dealUpdate, partyConversations, partyDeals, partyOpenDeals, partySearch, pipelineSetup, pipelineStages } from './deals.ts';
 export { pipelineArchive, pipelineCommands, pipelineCreate, pipelineList, pipelineQueries, pipelineUpdate } from './pipelines.ts';
 export { boardQueries, dealBoard, stageAdd, stageCommands, stageRemove, stageRename, stageReorder, stageSetProbability } from './stages.ts';
 export * from './event-types.ts';
