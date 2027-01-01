@@ -384,39 +384,60 @@ function defaultPitAnnualTaxYearMonth(todayIso: string): string {
   return `${curYear}-12`;
 }
 
+const Q1_FILING_SEASON_RE = /\b(?:q1|quy\s+1|quy1)(?:\s*[-/]\s*|\s+nam\s+|\s+)(20[2-9]\d)\b/;
+
 function extractTaxYearMonth(normalizedText: string, todayIso: string): string | null {
   const curYear = Number(todayIso.slice(0, 4));
   if (!Number.isInteger(curYear)) return null;
-  // Check Q1/quy 1 filing season BEFORE labelledYear so "quy 1 nam 2027" maps to tax year 2026.
-  const q1Year = normalizedText.match(/\b(?:q1|quy\s*1)\s*(?:nam\s*)?(20[2-9]\d)\b/);
-  if (q1Year) {
-    const filingYear = Number(q1Year[1]);
-    if (filingYear - 1 >= 2020 && filingYear - 1 <= 2099) return `${filingYear - 1}-12`;
-  }
-  // Prefer an explicit tax-year label ("nam 2024", "for 2024", "year 2024", "ky 2024", "fy 2024")
-  // over relative words like "nam truoc" or "last year" (e.g. "nam 2024 voi nam truoc").
-  const labelledYear = normalizedText.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
+  const q1Year = normalizedText.match(Q1_FILING_SEASON_RE);
+  const filingYear = q1Year ? Number(q1Year[1]) : null;
+  const withoutQ1 = normalizedText.replace(new RegExp(Q1_FILING_SEASON_RE.source, 'g'), ' ');
+  // Exclude filing-month phrases like "nop thang 3 nam 2027" / "nop thang 3/2027" from all date
+  // matchers so they cannot override an explicit tax year ("2024, nop thang 3 nam 2027" -> 2024-12),
+  // relative year ("nam ngoai, nop thang 3 nam 2027" -> 2026-12), or filing-season default, while
+  // explicit tax periods ("thang 12 nam 2024 voi nam truoc") still preserve 2024-12.
+  const withoutFilingMonth = withoutQ1.replace(
+    /\bnop\s+(?:bo\s+sung\s+)?(?:(?:ho\s+so|to\s+khai|quyet\s+toan)\s+)*(?:(?:trong|vao)\s+)?thang\s+(?:1[01]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d\b/g,
+    ' ',
+  );
+  // Pick the first candidate by priority: explicit label, relative year, ISO month, month-year, bare year.
+  let candidateYear: number | null = null;
+  const labelledYear = withoutFilingMonth.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
   if (labelledYear) {
-    return `${labelledYear[1]}-12`;
-  }
-  if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(normalizedText)) {
+    candidateYear = Number(labelledYear[1]);
+  } else if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(withoutQ1)) {
     const prev = curYear - 1;
-    if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
+    if (prev >= 2020 && prev <= 2099) candidateYear = prev;
+  } else if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(withoutQ1)) {
+    if (curYear >= 2020 && curYear <= 2099) candidateYear = curYear;
+  } else {
+    const isoMonth = withoutFilingMonth.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
+    if (isoMonth) {
+      candidateYear = Number(isoMonth[1]);
+    } else {
+      const monthYear = withoutFilingMonth.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
+      if (monthYear) {
+        candidateYear = Number(monthYear[1]);
+      } else {
+        const bareYear = withoutFilingMonth.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
+        if (bareYear) {
+          candidateYear = Number(bareYear[1]);
+        }
+      }
+    }
   }
-  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
-    if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
+  // When a Q1 filing-season clause is present, only let an earlier explicit/relative tax year
+  // override it (e.g. "nam 2024, nop bo sung quy 1 nam 2027" -> 2024-12); mentions of the filing
+  // year itself ("quy 1 nam 2027, nop thang 3/2027", "nam nay ... quy 1 nam 2027",
+  // "Q1 2027, file in March 2027") must stay on filingYear - 1.
+  if (filingYear !== null && filingYear - 1 >= 2020 && filingYear - 1 <= 2099) {
+    if (candidateYear !== null && candidateYear < filingYear) {
+      return `${candidateYear}-12`;
+    }
+    return `${filingYear - 1}-12`;
   }
-  const isoMonth = normalizedText.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
-  if (isoMonth) {
-    return `${isoMonth[1]}-12`;
-  }
-  const monthYear = normalizedText.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
-  if (monthYear) {
-    return `${monthYear[1]}-12`;
-  }
-  const bareYear = normalizedText.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
-  if (bareYear) {
-    return `${bareYear[1]}-12`;
+  if (candidateYear !== null) {
+    return `${candidateYear}-12`;
   }
   return null;
 }

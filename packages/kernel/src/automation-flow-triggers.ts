@@ -553,6 +553,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'overtime.bucket': { kind: 'string' },
     },
   },
+  'hr.shift.staffing_gap': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'staffingGap.legalEntityId': { kind: 'string' },
+      'staffingGap.dateFrom': { kind: 'string' },
+      'staffingGap.dateTo': { kind: 'string' },
+      'staffingGap.criticalCount': { kind: 'number' },
+      'staffingGap.warnCount': { kind: 'number' },
+      'staffingGap.totalGaps': { kind: 'number' },
+      'staffingGap.bucket': { kind: 'string' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -1566,6 +1579,38 @@ export function normalizeTriggerEvent(
           nearAnnualCount,
           overAnnualCount,
           overDaily12hCount,
+          bucket,
+        },
+      };
+    }
+    case 'hr.shift.staffing_gap': {
+      // Strictly non-PII aggregate counts per (legalEntityId, week, bucket) only.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawDateFrom = readStr(rawPayload, 'dateFrom', 'date_from');
+      const rawDateTo = readStr(rawPayload, 'dateTo', 'date_to');
+      const readValidIsoDate = (raw: string | null): string | null => {
+        if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+        const [y, m, d] = raw.split('-').map(Number);
+        const ms = Date.UTC(y!, m! - 1, d!);
+        return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === raw ? raw : null;
+      };
+      const dateFrom = readValidIsoDate(rawDateFrom);
+      const dateTo = readValidIsoDate(rawDateTo);
+      const criticalCount = readNum(rawPayload, 'criticalCount', 'critical_count');
+      const warnCount = readNum(rawPayload, 'warnCount', 'warn_count');
+      const totalGaps = readNum(rawPayload, 'totalGaps', 'total_gaps');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'warn' || rawBucket === 'critical' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          dateFrom,
+          dateTo,
+          criticalCount,
+          warnCount,
+          totalGaps,
           bucket,
         },
       };

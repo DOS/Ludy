@@ -99,6 +99,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
   'hr.overtime.cap_warning',
+  'hr.shift.staffing_gap',
   'schedule.cron',
 ] as const;
 export type FlowScheduleTriggerEvent = (typeof FLOW_SCHEDULE_TRIGGER_EVENTS)[number];
@@ -446,6 +447,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
     { kind: 'enum', key: 'journeyKind', values: ['onboarding', 'exit'], optional: true },
   ],
   'hr.overtime.cap_warning': [],
+  'hr.shift.staffing_gap': [],
 };
 
 export function daysInCalendarMonth(year: number, month: number): number {
@@ -915,6 +917,29 @@ export const zHrFlowOvertimeCapWarning = z.strictObject({
   bucket: z.enum(HR_OVERTIME_CAP_BUCKETS),
 });
 export type HrFlowOvertimeCapWarning = z.infer<typeof zHrFlowOvertimeCapWarning>;
+
+export const HR_SHIFT_STAFFING_GAP_BUCKETS = ['warn', 'critical'] as const;
+export type HrShiftStaffingGapBucket = (typeof HR_SHIFT_STAFFING_GAP_BUCKETS)[number];
+
+export const zHrFlowShiftStaffingGapsInput = z.strictObject({
+  dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  legalEntityId: zId.nullable().optional(),
+});
+export type HrFlowShiftStaffingGapsInput = z.input<typeof zHrFlowShiftStaffingGapsInput>;
+
+// Strictly non-PII aggregate projection for Ludy Flows hr.shift.staffing_gap trigger (#14191).
+// Contains per-entity aggregate counts ONLY (zero employee IDs, candidate names, branch/department names, or PII).
+export const zHrFlowShiftStaffingGap = z.strictObject({
+  legalEntityId: zId,
+  dateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  dateTo: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  criticalCount: z.number().int().min(0),
+  warnCount: z.number().int().min(0),
+  totalGaps: z.number().int().min(0),
+  bucket: z.enum(HR_SHIFT_STAFFING_GAP_BUCKETS),
+});
+export type HrFlowShiftStaffingGap = z.infer<typeof zHrFlowShiftStaffingGap>;
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 
