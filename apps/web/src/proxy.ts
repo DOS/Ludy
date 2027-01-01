@@ -69,5 +69,5 @@ export const config = {
       source: '/((?!_next/).*\\.[a-zA-Z0-9]+)',
       has: [{ type: 'query', key: 'lang', value: '(?:vi|en)' }],
     },
-  ] as const,
+  ],
 };

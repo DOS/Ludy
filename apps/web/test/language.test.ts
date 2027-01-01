@@ -218,7 +218,9 @@ describe('proxy', () => {
 
 describe('proxy matcher', () => {
   // The pattern is a regular expression anchored at the start of the path, as Next.js reads it.
-  const matcher = new RegExp(`^${config.matcher[0]}$`);
+  const firstMatcher = config.matcher[0];
+  if (typeof firstMatcher !== 'string') throw new Error('expected config.matcher[0] to be a string');
+  const matcher = new RegExp(`^${firstMatcher}$`);
   const matches = (path: string) => matcher.test(path);
 
   it('runs on pages and on the social preview routes', () => {
@@ -231,6 +233,7 @@ describe('proxy matcher', () => {
 
   it('adds a second matcher for extension paths only when ?lang=vi|en is present (#14363)', () => {
     const extMatcher = config.matcher[1];
+    if (typeof extMatcher === 'string') throw new Error('expected config.matcher[1] to be a matcher object');
     const extSource = new RegExp(`^${extMatcher.source}$`);
     for (const path of ['/missing.html', '/dir/missing.html', '/robots.txt', '/favicon.svg']) {
       expect(extSource.test(path), path).toBe(true);
