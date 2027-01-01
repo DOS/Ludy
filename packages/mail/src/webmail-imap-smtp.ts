@@ -2136,10 +2136,8 @@ export class LudyMailImapSmtpConnector {
       targetFolder: string,
       rfcMessageId: string | null | undefined,
       sourceMeta: { size: number; internalDate: string } | null,
-      requireStrictMeta: boolean,
     ): Promise<{ uidvalidity: string; dstUid: number } | null> => {
-      if (!rfcMessageId || /[\r\n\0]/.test(rfcMessageId)) return null;
-      if (requireStrictMeta && !sourceMeta) return null;
+      if (!rfcMessageId || /[\r\n\0]/.test(rfcMessageId) || !sourceMeta) return null;
       reader.setOperationTimeout(this.timeoutMs);
       const selTag = nextTag();
       socket.write(`${selTag} EXAMINE ${escapeImapQuoted(targetFolder)}\r\n`);
@@ -2154,9 +2152,6 @@ export class LudyMailImapSmtpConnector {
       const searchRes = await reader.readSearchTagged(searchTag, uids);
       if (searchRes.status !== 'OK' || uids.size === 0) return null;
       const candidates = [...uids].filter((u) => Number.isSafeInteger(u) && u > 0).sort((a, b) => b - a).slice(0, 20);
-      if (!sourceMeta) {
-        return candidates[0] ? { uidvalidity: String(uv), dstUid: candidates[0] } : null;
-      }
       for (const candidateUid of candidates) {
         const meta = await fetchUidMetadata(candidateUid);
         if (meta && meta.size === sourceMeta.size && meta.internalDate === sourceMeta.internalDate) {
@@ -2180,28 +2175,61 @@ export class LudyMailImapSmtpConnector {
       }
     };
 
-    for (const [folderName, msgs] of byFolder) {
-      const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
-      await selectFolderChecked(folderName, expectedUv);
-
-      for (const msg of msgs) {
-        const uid = msg.providerUid!;
-
-        if (request.isRead != null && msg.eligibleForRead !== false) {
-          await applyFlagStore(uid, '\\Seen', request.isRead);
-        }
-        if (request.isFlagged != null) {
-          await applyFlagStore(uid, '\\Flagged', request.isFlagged);
-        }
-
-        if (moveTo && msg.eligibleForMove !== false) {
-          if (
-            msg.folderKind === 'sent' &&
-            moveTo.folderKind !== 'trash' &&
-            moveTo.folderKind !== 'spam'
-          ) {
-            continue;
+    // Pass 1: apply ALL read/flag updates (and mirror to duplicate UID aliases) BEFORE any move so a
+    // permanent move failure never discards or skips read/star changes (#13642).
+    if (request.isRead != null || request.isFlagged != null) {
+      for (const [folderName, msgs] of byFolder) {
+        const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
+        await selectFolderChecked(folderName, expectedUv);
+        for (const msg of msgs) {
+          const uid = msg.providerUid!;
+          if (request.isRead != null && msg.eligibleForRead !== false) {
+            await applyFlagStore(uid, '\\Seen', request.isRead);
           }
+          if (request.isFlagged != null) {
+            await applyFlagStore(uid, '\\Flagged', request.isFlagged);
+          }
+        }
+      }
+
+      const dupByFolder = new Map<
+        string,
+        Array<{ uid: number; expectedUidvalidity: number | null | undefined; applyRead: boolean }>
+      >();
+      for (const msg of request.messages) {
+        const applyRead = request.isRead != null && msg.eligibleForRead !== false;
+        if (!applyRead && request.isFlagged == null) continue;
+        for (const dup of msg.duplicateUids ?? []) {
+          assertNoControlChars(dup.providerFolderId, 'IMAP duplicate folder');
+          const list = dupByFolder.get(dup.providerFolderId) ?? [];
+          list.push({ uid: dup.uid, expectedUidvalidity: dup.expectedUidvalidity, applyRead });
+          dupByFolder.set(dup.providerFolderId, list);
+        }
+      }
+      for (const [dupFolder, dups] of dupByFolder) {
+        await selectFolderChecked(dupFolder, dups[0]?.expectedUidvalidity ?? null);
+        for (const dup of dups) {
+          if (dup.applyRead && request.isRead != null) await applyFlagStore(dup.uid, '\\Seen', request.isRead);
+          if (request.isFlagged != null) await applyFlagStore(dup.uid, '\\Flagged', request.isFlagged);
+        }
+      }
+    }
+
+    // Pass 2: execute moves after all flag updates have succeeded.
+    if (moveTo) {
+      const flagsApplied = request.isRead != null || request.isFlagged != null;
+      for (const [folderName, msgs] of byFolder) {
+        const moveMsgs = msgs.filter(
+          (m) =>
+            m.eligibleForMove !== false &&
+            (m.folderKind !== 'sent' || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam'),
+        );
+        if (moveMsgs.length === 0) continue;
+        const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
+        await selectFolderChecked(folderName, expectedUv);
+
+        for (const msg of moveMsgs) {
+          const uid = msg.providerUid!;
           if (folderName === moveTo.providerFolderId) {
             movedMessages.push({
               messageId: msg.messageId,
@@ -2222,6 +2250,8 @@ export class LudyMailImapSmtpConnector {
               const permanent = /TRYCREATE|NONEXISTENT|doesn't exist/i.test(moveRes.taggedLine);
               throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID MOVE failed', {
                 permanent,
+                failedMoveOnly: true,
+                flagsApplied,
                 movedMessages,
               });
             }
@@ -2231,15 +2261,11 @@ export class LudyMailImapSmtpConnector {
                 moveTo.providerFolderId,
                 msg.rfcMessageId,
                 sourceMeta,
-                false,
               );
-              // Restore source folder selection for any remaining messages in this folder group.
-              if (msgs[msgs.length - 1] !== msg) {
+              if (moveMsgs[moveMsgs.length - 1] !== msg) {
                 await selectFolderChecked(folderName, expectedUv);
               }
             }
-            // Only record a moved message when the destination UID is known, so we never pair a stale
-            // source UID with the target folder's UIDVALIDITY (#13642).
             if (copyUid) {
               movedMessages.push({
                 messageId: msg.messageId,
@@ -2254,17 +2280,14 @@ export class LudyMailImapSmtpConnector {
                 'MAILBOX_WRITEBACK_FAILED',
                 503,
                 'IMAP server lacks MOVE and UIDPLUS capabilities',
-                { permanent: true, movedMessages },
+                { permanent: true, failedMoveOnly: true, flagsApplied, movedMessages },
               );
             }
 
-            // Idempotency check before UID COPY requiring matching RFC822.SIZE and INTERNALDATE so a
-            // spoofed/reused Message-ID never causes us to expunge an uncopied email (#13642).
             let copyUid = await findUidInTargetByMessageId(
               moveTo.providerFolderId,
               msg.rfcMessageId,
               sourceMeta,
-              true,
             );
             await selectFolderChecked(folderName, expectedUv);
             if (!copyUid) {
@@ -2276,6 +2299,8 @@ export class LudyMailImapSmtpConnector {
                 const permanent = /TRYCREATE|NONEXISTENT|doesn't exist/i.test(copyRes.taggedLine);
                 throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID COPY failed', {
                   permanent,
+                  failedMoveOnly: true,
+                  flagsApplied,
                   movedMessages,
                 });
               }
@@ -2285,7 +2310,6 @@ export class LudyMailImapSmtpConnector {
                   moveTo.providerFolderId,
                   msg.rfcMessageId,
                   sourceMeta,
-                  false,
                 );
                 await selectFolderChecked(folderName, expectedUv);
               }
@@ -2298,6 +2322,8 @@ export class LudyMailImapSmtpConnector {
             if (delRes.status !== 'OK') {
               throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP STORE \\Deleted failed', {
                 permanent: false,
+                failedMoveOnly: true,
+                flagsApplied,
                 movedMessages,
               });
             }
@@ -2309,6 +2335,8 @@ export class LudyMailImapSmtpConnector {
             if (expRes.status !== 'OK') {
               throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID EXPUNGE failed', {
                 permanent: false,
+                failedMoveOnly: true,
+                flagsApplied,
                 movedMessages,
               });
             }
@@ -2321,32 +2349,6 @@ export class LudyMailImapSmtpConnector {
               });
             }
           }
-        }
-      }
-    }
-
-    // Mirror read/flag changes onto known IMAP duplicate UID aliases so non-CONDSTORE sweeps
-    // never restore stale \Seen or \Flagged values from duplicate copies (#13642).
-    if (request.isRead != null || request.isFlagged != null) {
-      const dupByFolder = new Map<
-        string,
-        Array<{ uid: number; expectedUidvalidity: number | null | undefined; applyRead: boolean }>
-      >();
-      for (const msg of request.messages) {
-        const applyRead = request.isRead != null && msg.eligibleForRead !== false;
-        if (!applyRead && request.isFlagged == null) continue;
-        for (const dup of msg.duplicateUids ?? []) {
-          assertNoControlChars(dup.providerFolderId, 'IMAP duplicate folder');
-          const list = dupByFolder.get(dup.providerFolderId) ?? [];
-          list.push({ uid: dup.uid, expectedUidvalidity: dup.expectedUidvalidity, applyRead });
-          dupByFolder.set(dup.providerFolderId, list);
-        }
-      }
-      for (const [dupFolder, dups] of dupByFolder) {
-        await selectFolderChecked(dupFolder, dups[0]?.expectedUidvalidity ?? null);
-        for (const dup of dups) {
-          if (dup.applyRead && request.isRead != null) await applyFlagStore(dup.uid, '\\Seen', request.isRead);
-          if (request.isFlagged != null) await applyFlagStore(dup.uid, '\\Flagged', request.isFlagged);
         }
       }
     }

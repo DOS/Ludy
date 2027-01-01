@@ -1089,6 +1089,7 @@ async function flushPendingWritebacks(args: {
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
           appliedMoveGen: item.pendingMoveGen,
           appliedReadGen: item.pendingReadGen,
           appliedFlagGen: item.pendingFlagGen,
@@ -1185,6 +1186,7 @@ async function flushPendingWritebacks(args: {
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
           appliedMoveGen: incompleteMove ? null : item.pendingMoveGen,
           movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
           movedMessages,
@@ -1193,20 +1195,23 @@ async function flushPendingWritebacks(args: {
           nextMessageCursor: incompleteMove ? item.nextMessageCursor : null,
         });
       } catch (error) {
-        // Persist any partial message moves confirmed by Outlook/IMAP before the error occurred.
+        const failedMoveOnly = error instanceof DomainError && error.details?.failedMoveOnly === true;
+        const flagsApplied = error instanceof DomainError && error.details?.flagsApplied === true;
+        // Persist any partial message moves (and applied flags on move-only failures) confirmed before the error.
         const partialMoved =
           error instanceof DomainError && Array.isArray(error.details?.movedMessages)
             ? (error.details.movedMessages as WebmailWritebackResult['movedMessages'])
             : [];
-        if (partialMoved.length > 0 && moveTo !== null && item.pendingMoveFolderId) {
+        if (partialMoved.length > 0 || (failedMoveOnly && flagsApplied)) {
           await executeWithCredential('mail.sync.writeback_ack', {
             mailboxId,
             threadId: item.threadId,
+            expectedWritebackGen: item.writebackGen,
             appliedMoveGen: null,
-            movedFolderId: item.pendingMoveFolderId,
-            movedMessages: mapMoved(partialMoved),
-            appliedReadGen: null,
-            appliedFlagGen: null,
+            movedFolderId: partialMoved.length > 0 && moveTo !== null ? item.pendingMoveFolderId : null,
+            movedMessages: partialMoved.length > 0 ? mapMoved(partialMoved) : [],
+            appliedReadGen: failedMoveOnly && flagsApplied ? item.pendingReadGen : null,
+            appliedFlagGen: failedMoveOnly && flagsApplied ? item.pendingFlagGen : null,
           }).catch(() => undefined);
         }
 
@@ -1230,8 +1235,8 @@ async function flushPendingWritebacks(args: {
           errorCode,
           permanent,
           appliedMoveGen: item.pendingMoveGen,
-          appliedReadGen: item.pendingReadGen,
-          appliedFlagGen: item.pendingFlagGen,
+          appliedReadGen: failedMoveOnly ? null : item.pendingReadGen,
+          appliedFlagGen: failedMoveOnly ? null : item.pendingFlagGen,
         }).catch((failErr) => {
           console.warn(
             `[mail-writeback] failed to record writeback failure for thread ${item.threadId.slice(0, 8)}:`,

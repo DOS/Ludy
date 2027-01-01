@@ -820,15 +820,18 @@ export const mailSyncApply = defineCommand({
     const pruneCustomIfAllGoneThreads = new Set<string>();
     const threadsToMarkImportant = new Set<string>();
     const threadsToResetImportantClear = new Set<string>();
-    const threadPendingCache = new Map<string, { move: boolean; moveAt: Date | null; read: boolean; flag: boolean }>();
+    const threadPendingCache = new Map<
+      string,
+      { move: boolean; moveAt: Date | null; read: boolean; readAt: Date | null; flag: boolean }
+    >();
     const getThreadPending = async (
       threadId: string,
-    ): Promise<{ move: boolean; moveAt: Date | null; read: boolean; flag: boolean }> => {
+    ): Promise<{ move: boolean; moveAt: Date | null; read: boolean; readAt: Date | null; flag: boolean }> => {
       const cached = threadPendingCache.get(threadId);
       if (cached) return cached;
       const row = await ctx.trx
         .selectFrom('ludy_mail.thread')
-        .select(['pending_move_folder_id', 'pending_move_at', 'pending_read', 'pending_flag'])
+        .select(['pending_move_folder_id', 'pending_move_at', 'pending_read', 'pending_read_at', 'pending_flag'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('id', '=', threadId)
@@ -838,6 +841,7 @@ export const mailSyncApply = defineCommand({
         move: row?.pending_move_folder_id != null,
         moveAt: row?.pending_move_at ?? null,
         read: row?.pending_read != null,
+        readAt: row?.pending_read_at ?? null,
         flag: row?.pending_flag != null,
       };
       threadPendingCache.set(threadId, state);
@@ -1436,7 +1440,7 @@ export const mailSyncApply = defineCommand({
       }
       const pendingState = isExistingThread
         ? await getThreadPending(threadRow.id)
-        : { move: false, moveAt: null, read: false, flag: false };
+        : { move: false, moveAt: null, read: false, readAt: null, flag: false };
       if (!isExistingThread) {
         threadPendingCache.set(threadRow.id, pendingState);
       } else if ((msg.isFlagged && !pendingState.flag) || msg.labels.length > 0) {
@@ -2121,16 +2125,16 @@ export const mailSyncApply = defineCommand({
     let flagUpdated = 0;
     const resolvedFlagUpdates: Array<{
       upd: (typeof input.flagUpdates)[number];
-      target: { id: string; thread_id: string };
+      target: { id: string; thread_id: string; created_at: Date };
       resolvedViaDuplicateAlias: boolean;
     }> = [];
     for (const upd of input.flagUpdates) {
-      let target: { id: string; thread_id: string } | undefined;
+      let target: { id: string; thread_id: string; created_at: Date } | undefined;
       let resolvedViaDuplicateAlias = false;
       if (upd.providerMessageId) {
         target = await ctx.trx
           .selectFrom('ludy_mail.message')
-          .select(['id', 'thread_id'])
+          .select(['id', 'thread_id', 'created_at'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
           .where('provider_message_id', '=', upd.providerMessageId)
@@ -2140,7 +2144,7 @@ export const mailSyncApply = defineCommand({
         if (fid) {
           target = await ctx.trx
             .selectFrom('ludy_mail.message')
-            .select(['id', 'thread_id'])
+            .select(['id', 'thread_id', 'created_at'])
             .where('org_id', '=', ctx.orgId)
             .where('mailbox_id', '=', mailbox.id)
             .where('folder_id', '=', fid)
@@ -2158,7 +2162,7 @@ export const mailSyncApply = defineCommand({
             if (alias) {
               target = await ctx.trx
                 .selectFrom('ludy_mail.message')
-                .select(['id', 'thread_id'])
+                .select(['id', 'thread_id', 'created_at'])
                 .where('org_id', '=', ctx.orgId)
                 .where('mailbox_id', '=', mailbox.id)
                 .where('folder_id', '=', alias.kept_folder_id)
@@ -2184,7 +2188,7 @@ export const mailSyncApply = defineCommand({
     if (uncachedFlagThreadIds.length > 0) {
       const lockedThreads = await ctx.trx
         .selectFrom('ludy_mail.thread')
-        .select(['id', 'pending_move_folder_id', 'pending_move_at', 'pending_read', 'pending_flag'])
+        .select(['id', 'pending_move_folder_id', 'pending_move_at', 'pending_read', 'pending_read_at', 'pending_flag'])
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('id', 'in', uncachedFlagThreadIds)
@@ -2195,6 +2199,7 @@ export const mailSyncApply = defineCommand({
           move: row.pending_move_folder_id != null,
           moveAt: row.pending_move_at ?? null,
           read: row.pending_read != null,
+          readAt: row.pending_read_at ?? null,
           flag: row.pending_flag != null,
         });
       }
@@ -2205,14 +2210,17 @@ export const mailSyncApply = defineCommand({
         move: false,
         moveAt: null,
         read: false,
+        readAt: null,
         flag: false,
       };
+      const suppressReadForPending =
+        pendingState.read && (pendingState.readAt === null || target.created_at <= pendingState.readAt);
 
       // On non-CONDSTORE servers, sweeps send absolute false values for untouched duplicate copies;
       // let only the kept UID clear is_read or is_flagged while allowing duplicates to set true (#13943).
       // Also preserve local pending writebacks so a stale sync never undoes an in-flight read/star/move (#13642).
       const nextIsRead =
-        !pendingState.read && upd.isRead !== undefined && (!resolvedViaDuplicateAlias || upd.isRead)
+        !suppressReadForPending && upd.isRead !== undefined && (!resolvedViaDuplicateAlias || upd.isRead)
           ? upd.isRead
           : undefined;
       const nextIsFlagged =
@@ -2524,6 +2532,7 @@ export const mailSyncWritebackClaim = defineCommand({
 
     const threads = await sql<{
       id: string;
+      writeback_gen: string;
       provider_thread_id: string;
       pending_move_folder_id: string | null;
       pending_move_gen: string | null;
@@ -2570,6 +2579,7 @@ export const mailSyncWritebackClaim = defineCommand({
           AND t.mailbox_id = ${input.mailboxId}::uuid
           AND t.id = due.id
         RETURNING t.id,
+                  t.writeback_gen::text AS writeback_gen,
                   t.provider_thread_id,
                   t.pending_move_folder_id,
                   t.pending_move_gen::text AS pending_move_gen,
@@ -2717,6 +2727,7 @@ export const mailSyncWritebackClaim = defineCommand({
 
       items.push({
         threadId: t.id,
+        writebackGen: Number(t.writeback_gen),
         providerThreadId: t.provider_thread_id,
         pendingMoveFolderId: t.pending_move_folder_id,
         pendingMoveGen: t.pending_move_gen != null ? Number(t.pending_move_gen) : null,
@@ -2765,6 +2776,7 @@ export const mailSyncWritebackAck = defineCommand({
       .selectFrom('ludy_mail.thread')
       .select([
         'id',
+        'writeback_gen',
         'pending_move_folder_id',
         'pending_move_gen',
         'pending_read',
@@ -2873,7 +2885,10 @@ export const mailSyncWritebackAck = defineCommand({
                 .where('provider_uid', '=', nextUidStr)
                 .where('id', '<>', existing.id)
                 .executeTakeFirst();
-              patch.provider_uid = conflict ? null : nextUidStr;
+              // Another worker's sync already imported the moved message at the destination UID:
+              // skip mutating this row to avoid creating a NULL-UID duplicate; next sync reconciles (#13642).
+              if (conflict) continue;
+              patch.provider_uid = nextUidStr;
             }
           }
 
@@ -2920,8 +2935,10 @@ export const mailSyncWritebackAck = defineCommand({
     const nextPendingFlag = flagMatches ? null : thread.pending_flag;
     const allCleared = nextPendingMove === null && nextPendingRead === null && nextPendingFlag === null;
 
+    const genStillCurrent =
+      input.expectedWritebackGen == null || Number(thread.writeback_gen) === input.expectedWritebackGen;
     const nextCursorPatch =
-      input.nextMessageCursor !== undefined
+      genStillCurrent && input.nextMessageCursor !== undefined
         ? {
             writeback_cursor_at: input.nextMessageCursor ? new Date(input.nextMessageCursor.createdAt) : null,
             writeback_cursor_id: input.nextMessageCursor ? input.nextMessageCursor.id : null,
@@ -3008,6 +3025,7 @@ export const mailSyncWritebackFail = defineCommand({
       .selectFrom('ludy_mail.thread')
       .select([
         'id',
+        'writeback_gen',
         'pending_move_folder_id',
         'pending_move_gen',
         'pending_read',

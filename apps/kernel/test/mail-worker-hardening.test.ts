@@ -4608,6 +4608,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     const claimedItems = [
       {
         threadId: '00000000-0000-4000-8000-000000000101',
+        writebackGen: 3,
         providerThreadId: 'imap:INBOX:77:10',
         pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
         pendingMoveGen: 3,
