@@ -1084,6 +1084,9 @@ export const en = {
           '6': 'Saturday',
         },
         dayRangeHint: '{min, number} to {max, number} days',
+        optionalOrgDefaultHint:
+          'Optional ({min, number} to {max, number} days; leave blank to use organization default)',
+        orgDefaultPlaceholder: 'Org default',
         fields: {
           minOverdueDays: 'Minimum overdue days',
           minStaleDays: 'Minimum stale days',
@@ -41492,6 +41495,7 @@ export const en = {
     vyLyDraftBadDebtRequiredLabel: 'Required',
     vyLyDraftBadDebtBookedLabel: 'Booked',
     vyLyDraftBadDebtDiffLabel: 'Difference',
+    vyLyDraftBadDebtUndated: '{amount} in receivables has no invoice or due date and is excluded from aging and provision.',
     vyLyDraftBadDebtTruncated: 'Underlying receivable read was truncated; review full worksheet in Accounting.',
     vyLyDraftBadDebtBucketsHeading: 'Overdue aging & provision buckets',
     vyLyDraftBadDebtNoBuckets: 'No overdue invoices requiring provision.',
@@ -41503,6 +41507,8 @@ export const en = {
     vyLyDraftCashDay30Label: 'Day 30',
     vyLyDraftCashDay90Label: 'Day 90',
     vyLyDraftCashLowLabel: 'Low ({date})',
+    vyLyDraftCashOverdueNotCounted: '{amount} in overdue sales invoices is excluded from the 13-week cash forecast.',
+    vyLyDraftCashUnlinkedNotCounted: '{amount} in receivables not linked to any sales invoice is excluded from the 13-week cash forecast.',
     vyLyDraftCashTruncated: 'Forecast read was truncated; review full cash forecast in Accounting.',
     vyLyDraftCashShortfallWeeksHeading: 'Projected shortfall weeks',
     vyLyDraftCashNoShortfall: 'No negative cash weeks projected across the next 13 weeks.',

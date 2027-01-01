@@ -858,20 +858,20 @@ export function formatAdvanceOverdueBucketLabel(
   if (language === 'en') {
     switch (bucket) {
       case '31_60':
-        return '31-60 days overdue';
+        return 'open 31-60 days';
       case '61_90':
-        return '61-90 days overdue';
+        return 'open 61-90 days';
       case 'over_90':
-        return 'over 90 days overdue';
+        return 'open over 90 days';
     }
   }
   switch (bucket) {
     case '31_60':
-      return 'quá hạn 31-60 ngày';
+      return 'đã mở 31-60 ngày';
     case '61_90':
-      return 'quá hạn 61-90 ngày';
+      return 'đã mở 61-90 ngày';
     case 'over_90':
-      return 'quá hạn trên 90 ngày';
+      return 'đã mở trên 90 ngày';
   }
 }
 

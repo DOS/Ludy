@@ -443,8 +443,8 @@ suite('Ludy Flows Wave 44-1 finance.advance.overdue (#14164)', () => {
       expect(tasks.rows).toHaveLength(2);
       const joined = tasks.rows.map((t) => `${t.title}\n${t.description ?? ''}`).join('\n---\n');
       expect(joined).toContain('TK 141');
-      expect(joined).toContain('quá hạn trên 90 ngày');
-      expect(joined).toContain('quá hạn 31-60 ngày');
+      expect(joined).toContain('đã mở trên 90 ngày');
+      expect(joined).toContain('đã mở 31-60 ngày');
       expect(joined).toContain('không tự động khấu trừ lương');
       for (const secret of ['Secret Employee', 'SPOOFED_EMPLOYEE', emp31, emp90, empOver]) {
         expect(joined).not.toContain(secret);
@@ -506,7 +506,9 @@ suite('Ludy Flows Wave 44-1 finance.advance.overdue (#14164)', () => {
       { orgId: orgA, actor: asSystem },
     );
     expect(preflight.proceed).toBe(true);
-    if (preflight.proceed && preflight.request.kind === 'ai.summarize') {
+    if (!preflight.proceed) return;
+    expect(preflight.request.kind).toBe('ai.summarize');
+    if (preflight.request.kind === 'ai.summarize') {
       const reqSerialized = JSON.stringify({
         sourceText: preflight.request.sourceText,
         facts: preflight.request.facts,
@@ -514,13 +516,16 @@ suite('Ludy Flows Wave 44-1 finance.advance.overdue (#14164)', () => {
       expect(reqSerialized).not.toContain('Secret Employee');
       expect(reqSerialized).not.toContain('PREFLIGHT_SPOOF');
       expect(reqSerialized).not.toContain(emp61);
+      expect(reqSerialized).not.toContain(entityA1);
       expect(reqSerialized).not.toContain('8800000');
       expect(reqSerialized).not.toContain('1500000');
       expect(reqSerialized).not.toContain('500000');
+      expect(reqSerialized).not.toContain('legalEntityId');
       expect(reqSerialized).not.toContain('bucketBalance');
       expect(reqSerialized).not.toContain('totalOverdueBalance');
       expect(reqSerialized).not.toContain('unnamedBalance');
       expect(reqSerialized).not.toContain('overSettledTotal');
+      expect(preflight.request.facts?.['advanceOverdue.legalEntityId']).toBeUndefined();
       expect(preflight.request.facts?.['advanceOverdue.bucket']).toBe('61_90');
       expect(preflight.request.facts?.['advanceOverdue.overSettledCount']).toBe(1);
       expect(preflight.request.fallbackText).toContain('Không nêu tên hay mã nhân viên');

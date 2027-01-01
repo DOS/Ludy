@@ -2053,6 +2053,82 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(enCloseWinsOverCashForecast.kind).toBe('month_end_close_pack');
     expect(enCloseWinsOverCashForecast.month).toBe('2026-12');
 
+    // "khó đối chiếu" (hard to reconcile) must stay routed to bank_unmatched_triage_pack, not bad debt.
+    const hardToReconcileBank = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Phân loại sao kê khó đối chiếu',
+    });
+    expect(hardToReconcileBank.kind).toBe('bank_unmatched_triage_pack');
+
+    const hardToReconcileDoubleSpace = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Phân loại sao kê khó đối  chiếu',
+    });
+    expect(hardToReconcileDoubleSpace.kind).toBe('bank_unmatched_triage_pack');
+
+    const hardToReconcileSoat = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Phân loại sao kê khó đối soát',
+    });
+    expect(hardToReconcileSoat.kind).toBe('bank_unmatched_triage_pack');
+
+    const genuineDoubtfulDebt = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát khoản phải thu khó đòi cuối tháng',
+    });
+    expect(genuineDoubtfulDebt.kind).toBe('bad_debt_and_cash_forecast_pack');
+
+    const genuineDoubtfulDebtThisAfternoon = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát khoản phải thu khó đòi chiều nay',
+    });
+    expect(genuineDoubtfulDebtThisAfternoon.kind).toBe('bad_debt_and_cash_forecast_pack');
+
+    // Non-close Vietnamese homophones ("hợp đồng ký", "hoạt động kỳ", "chốt số dự phòng") stay on bad-debt pack.
+    for (const taskText of [
+      'Kiểm tra nợ xấu các hợp đồng ký năm ngoái',
+      'Thiếu hụt tiền mặt từ hoạt động kỳ này',
+      'Chốt số dự phòng nợ xấu',
+    ]) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).toBe('bad_debt_and_cash_forecast_pack');
+    }
+
+    // Combining explicit month-end close phrasing with bad-debt terms asks for clarification (null).
+    for (const [language, taskText] of [
+      ['vi', 'Chốt sổ tháng 12 và kiểm tra nợ xấu'],
+      ['vi', 'Đóng kỳ kế toán tháng 12 và dự phòng nợ xấu'],
+      ['en', 'Close month-end 2026-12 and check bad debt'],
+      ['en', 'Run month-end close pack and doubtful debt provision'],
+      ['en', 'Run month-end closing and check bad debt'],
+      ['en', 'Close December books and check bad debt'],
+      ['en', 'Close the December month-end and review doubtful debt'],
+    ] as const) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).toBeNull();
+    }
+
     // Figure "13" is accepted in AI rationale only for bad_debt_and_cash_forecast_pack.
     const valid13 = validateVyLyDispatchPlanOutput(
       {

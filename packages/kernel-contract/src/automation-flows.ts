@@ -9,7 +9,7 @@ import {
 } from './hr-journey.ts';
 import { zHrOvertimeAnnualCapHours } from './hr-overtime.ts';
 import { zId } from './schemas.ts';
-import { STOCK_LEAD_DAYS_DEFAULT, STOCK_LEAD_DAYS_MAX } from './stock.ts';
+import { STOCK_LEAD_DAYS_MAX } from './stock.ts';
 
 export const FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
 export type FlowStatus = (typeof FLOW_STATUSES)[number];
@@ -394,7 +394,7 @@ export type FlowTriggerConfigFieldSpec =
       readonly key: string;
       readonly min: number;
       readonly max: number;
-      readonly defaultValue: number;
+      readonly defaultValue?: number | undefined;
       readonly optional?: boolean | undefined;
     }
   | {
@@ -432,7 +432,6 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
       key: 'leadDays',
       min: 1,
       max: STOCK_LEAD_DAYS_MAX,
-      defaultValue: STOCK_LEAD_DAYS_DEFAULT,
       optional: true,
     },
   ],

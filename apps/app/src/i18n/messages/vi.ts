@@ -1114,6 +1114,9 @@ export const vi = {
           '6': 'Thứ bảy',
         },
         dayRangeHint: 'Từ {min, number} đến {max, number} ngày',
+        optionalOrgDefaultHint:
+          'Không bắt buộc (từ {min, number} đến {max, number} ngày; để trống để dùng mặc định của công ty)',
+        orgDefaultPlaceholder: 'Mặc định công ty',
         fields: {
           minOverdueDays: 'Số ngày quá hạn tối thiểu',
           minStaleDays: 'Số ngày im lặng tối thiểu',
@@ -41519,6 +41522,7 @@ export const vi = {
     vyLyDraftBadDebtRequiredLabel: 'Cần trích',
     vyLyDraftBadDebtBookedLabel: 'Đã trích',
     vyLyDraftBadDebtDiffLabel: 'Chênh lệch',
+    vyLyDraftBadDebtUndated: 'Còn {amount} phải thu chưa gắn hóa đơn (không có hạn), chưa tính vào bảng tuổi nợ và dự phòng.',
     vyLyDraftBadDebtTruncated: 'Dữ liệu công nợ bị giới hạn; vui lòng xem đầy đủ trong Kế toán.',
     vyLyDraftBadDebtBucketsHeading: 'Nhóm tuổi nợ quá hạn & dự phòng',
     vyLyDraftBadDebtNoBuckets: 'Không có hóa đơn quá hạn cần trích lập dự phòng.',
@@ -41530,6 +41534,8 @@ export const vi = {
     vyLyDraftCashDay30Label: 'Ngày 30',
     vyLyDraftCashDay90Label: 'Ngày 90',
     vyLyDraftCashLowLabel: 'Điểm thấp ({date})',
+    vyLyDraftCashOverdueNotCounted: '{amount} hóa đơn bán đã quá hạn chưa được tính vào dự báo dòng tiền 13 tuần.',
+    vyLyDraftCashUnlinkedNotCounted: '{amount} dư nợ phải thu chưa gắn với hóa đơn bán nào chưa được tính vào dự báo dòng tiền 13 tuần.',
     vyLyDraftCashTruncated: 'Dự báo bị giới hạn dữ liệu; vui lòng xem đầy đủ trong Kế toán.',
     vyLyDraftCashShortfallWeeksHeading: 'Các tuần dự kiến thiếu hụt tiền',
     vyLyDraftCashNoShortfall: 'Không có tuần nào âm tiền trong 13 tuần tới.',
