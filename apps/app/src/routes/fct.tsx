@@ -3,7 +3,7 @@
 // Works 100% with AI off; with AI on, Ly suggests Circular 103 categories & NET/GROSS mode in-screen via the AI budget
 // meter (never conversational, never writes directly to DB or ledger). Human accountants confirm drafts and R3 postings.
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
+import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { money } from '@ludy/l10n-vn';
@@ -80,7 +80,7 @@ import {
   type FctStatusFilter,
 } from '../lib/fct-workpaper-csv.ts';
 import { sanitizeDownloadFilename } from '../lib/save-file.ts';
-import { useUrlTab } from '../lib/finance-nav-prefs.ts';
+import { resolveTabFromUrl, useUrlTab } from '../lib/finance-nav-prefs.ts';
 import { exportQuery, keepEntity } from '../lib/legal-entity-choice.ts';
 import {
   computeFileSha256Hex,
@@ -156,13 +156,9 @@ export function FctPage() {
   const [year, setYear] = useState<number>(effectiveInitial.year);
   const [month, setMonth] = useState<number>(effectiveInitial.month);
   const [quarter, setQuarter] = useState<1 | 2 | 3 | 4>(effectiveInitial.quarter);
-  const [activeTab, setActiveTab] = useUrlTab(FCT_TABS, 'assessments');
-  const [seenSearchTab, setSeenSearchTab] = useState<FctTab | undefined>(search.tab);
-  const [localTabOverride, setLocalTabOverride] = useState<FctTab | null>(null);
-  if (seenSearchTab !== search.tab) {
-    setSeenSearchTab(search.tab);
-    setLocalTabOverride(null);
-  }
+  const location = useLocation();
+  const [activeTab, setActiveTab] = useUrlTab(FCT_TABS, 'assessments', 'tab', location);
+  const urlTab = resolveTabFromUrl(FCT_TABS, 'assessments', location.searchStr, location.hash, 'tab');
 
   // Sync period state synchronously when ?period= changes (including clearing to default on Back/sidebar nav) (#14316).
   const [seenSearchPeriod, setSeenSearchPeriod] = useState<string | undefined>(search.period);
@@ -180,9 +176,7 @@ export function FctPage() {
     [periodKind, year, month, quarter],
   );
   const pendingEntity = !entity.ready && search.legalEntityId ? { legalEntityId: search.legalEntityId } : {};
-  const preservedTab: FctTab = localTabOverride ?? (activeTab !== 'assessments' ? activeTab : (search.tab ?? 'assessments'));
   const handleTabChange = (next: FctTab) => {
-    setLocalTabOverride(next);
     setActiveTab(next);
     void navigate({
       to: '/$slug/accounting/fct',
@@ -205,7 +199,7 @@ export function FctPage() {
     void navigate({
       to: '/$slug/accounting/fct',
       params: { slug },
-      search: { ...fctSearch(nextKey, defaultPeriodKey, preservedTab), ...pendingEntity },
+      search: { ...fctSearch(nextKey, defaultPeriodKey, activeTab), ...pendingEntity },
       replace: true,
     });
   };
@@ -215,10 +209,10 @@ export function FctPage() {
     void navigate({
       to: '/$slug/accounting/fct',
       params: { slug },
-      search: fctSearch(period, defaultPeriodKey, preservedTab),
+      search: fctSearch(period, defaultPeriodKey, urlTab),
       replace: true,
     });
-  }, [entity.ready, search.legalEntityId, orgMatchesSlug, matchedSearchEntity, slug, navigate, period, defaultPeriodKey, preservedTab]);
+  }, [entity.ready, search.legalEntityId, orgMatchesSlug, matchedSearchEntity, slug, navigate, period, defaultPeriodKey, urlTab]);
 
   const activeScopeKey = `${slug ?? ''}|${period}|${activeEntityId ?? ''}`;
   const activeScopeRef = useRef(activeScopeKey);
