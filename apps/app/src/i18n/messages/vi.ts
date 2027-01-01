@@ -25445,7 +25445,7 @@ export const vi = {
         },
       },
       dy: {
-        ask: 'Hỏi {sales} ưu tiên',
+        ask: 'Ưu tiên cùng {sales}',
         asking: '{sales} đang phân tích…',
         title: 'Gợi ý ưu tiên từ {sales}',
         draftBadge: 'Bản nháp',
