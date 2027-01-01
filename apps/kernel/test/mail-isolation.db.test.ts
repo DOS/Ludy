@@ -1985,4 +1985,151 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     });
     expect(remaining).toEqual(Object.fromEntries([...MAIL_TENANT_TABLES, 'ludy_mail.mailbox_credential'].map((t) => [t, 0])));
   });
+
+  it('mail.shared_thread export ignores inline body pictures with and without a private draft (#13673)', async () => {
+    const owner = await newUser('owner-inline-export');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Inline Export Org');
+    const sharedBox = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'support@example.com', displayName: 'Support Shared' },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    const inlineOnlyNoDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image only (no draft)',
+    });
+    const inlineOnlyWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image only (with private draft)',
+    });
+    const realFileWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image plus PDF (with private draft)',
+    });
+    const inlineNoCidWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline image without Content-ID (with private draft)',
+    });
+    const inlinePdfWithDraft = await seedThreadAndMessage(orgId, sharedBox.id, {
+      subject: 'Inline PDF with Content-ID (with private draft)',
+    });
+
+    await withAdmin(async (c) => {
+      const insertAtt = async (
+        messageId: string,
+        opts: { filename: string; contentType: string; isInline: boolean; contentId: string | null; tag: string },
+      ) => {
+        const sha = sha256Hex(Buffer.from(opts.tag));
+        await c.query(
+          `INSERT INTO ludy_mail.message_attachment (
+             org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline, content_id
+           ) VALUES ($1, $2, $3, $4, $5, 128, $6, $7, $8, $9)`,
+          [orgId, sharedBox.id, messageId, opts.filename, opts.contentType, sha, mailKey(orgId, sha), opts.isInline, opts.contentId],
+        );
+      };
+      const insertPrivateDraft = async (threadId: string, folderId: string) => {
+        await c.query(
+          `INSERT INTO ludy_mail.message (
+             org_id, mailbox_id, thread_id, folder_id, direction, status,
+             draft_author_user_id, draft_visibility, from_address, to_addresses, subject, body_text
+           ) VALUES (
+             $1, $2, $3, $4, 'outbound', 'draft',
+             $5, 'author_only', 'owner@example.com', '[{"address":"internal@example.com"}]'::jsonb,
+             'Private draft', 'Private draft body'
+           )`,
+          [orgId, sharedBox.id, threadId, folderId, owner.id],
+        );
+      };
+
+      // Thread 1: inline raster picture with Content-ID, no private draft.
+      await insertAtt(inlineOnlyNoDraft.messageId, {
+        filename: 'logo.png',
+        contentType: 'image/PNG',
+        isInline: true,
+        contentId: 'logo-1@example.com',
+        tag: 'inline-only-no-draft',
+      });
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = false WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlineOnlyNoDraft.threadId,
+      ]);
+
+      // Thread 2: inline raster picture with Content-ID, plus an author_only draft.
+      await insertAtt(inlineOnlyWithDraft.messageId, {
+        filename: 'logo.png',
+        contentType: 'image/PNG',
+        isInline: true,
+        contentId: 'logo-2@example.com',
+        tag: 'inline-only-with-draft',
+      });
+      await insertPrivateDraft(inlineOnlyWithDraft.threadId, inlineOnlyWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = false WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlineOnlyWithDraft.threadId,
+      ]);
+
+      // Thread 3: inline raster picture plus a real non-inline PDF, plus an author_only draft.
+      await insertAtt(realFileWithDraft.messageId, {
+        filename: 'logo.png',
+        contentType: 'image/png',
+        isInline: true,
+        contentId: 'logo-3@example.com',
+        tag: 'real-file-inline-logo',
+      });
+      await insertAtt(realFileWithDraft.messageId, {
+        filename: 'invoice.pdf',
+        contentType: 'application/pdf',
+        isInline: false,
+        contentId: null,
+        tag: 'real-file-pdf',
+      });
+      await insertPrivateDraft(realFileWithDraft.threadId, realFileWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = true WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        realFileWithDraft.threadId,
+      ]);
+
+      // Thread 4: inline raster picture with NULL Content-ID (still counts as a file), plus an author_only draft.
+      await insertAtt(inlineNoCidWithDraft.messageId, {
+        filename: 'photo.jpg',
+        contentType: 'image/jpeg',
+        isInline: true,
+        contentId: null,
+        tag: 'inline-no-cid',
+      });
+      await insertPrivateDraft(inlineNoCidWithDraft.threadId, inlineNoCidWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = true WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlineNoCidWithDraft.threadId,
+      ]);
+
+      // Thread 5: inline non-picture PDF with Content-ID (still counts as a file), plus an author_only draft.
+      await insertAtt(inlinePdfWithDraft.messageId, {
+        filename: 'contract.pdf',
+        contentType: 'application/pdf',
+        isInline: true,
+        contentId: 'pdf-1@example.com',
+        tag: 'inline-pdf',
+      });
+      await insertPrivateDraft(inlinePdfWithDraft.threadId, inlinePdfWithDraft.folderId);
+      await c.query(`UPDATE ludy_mail.thread SET has_attachments = true WHERE org_id = $1 AND id = $2`, [
+        orgId,
+        inlinePdfWithDraft.threadId,
+      ]);
+    });
+
+    const rows: Array<Record<string, unknown>> = [];
+    await worker.stream(
+      'kernel.org.export.snapshot',
+      { table: 'mail.shared_thread' },
+      { actor: { type: 'system', component: 'mail-export-inline-test' }, orgId },
+      async (batch) => {
+        for (const line of (batch as ExportBatch).lines) rows.push(JSON.parse(line) as Record<string, unknown>);
+      },
+    );
+
+    const byId = new Map(rows.map((r) => [String(r.id), r]));
+    expect(byId.get(inlineOnlyNoDraft.threadId)?.has_attachments).toBe(false);
+    expect(byId.get(inlineOnlyWithDraft.threadId)?.has_attachments).toBe(false);
+    expect(byId.get(realFileWithDraft.threadId)?.has_attachments).toBe(true);
+    expect(byId.get(inlineNoCidWithDraft.threadId)?.has_attachments).toBe(true);
+    expect(byId.get(inlinePdfWithDraft.threadId)?.has_attachments).toBe(true);
+  });
 });
