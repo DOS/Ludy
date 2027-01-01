@@ -6,6 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   PROJECT_MILESTONE_INVOICE_REF_MAX,
+  isGlobalPack,
   vietnamToday,
   type ProjectMilestone,
   type ProjectMilestoneBillingStatus,
@@ -146,6 +147,16 @@ function MilestoneBillingDrawerContent({
 
   const detectedSignEnabled = useSignAppEnabled(signEnabled === undefined);
   const detectedFinanceEnabled = useFinanceAppEnabled(financeEnabled === undefined);
+
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: canManage,
+    retry: false,
+    staleTime: 60_000,
+  });
+  const orgLocalizationPack =
+    orgQuery.data?.slug === slug ? orgQuery.data.localizationPack : undefined;
+  const isGlobalOrg = isGlobalPack(orgLocalizationPack);
 
   const liveQuery = useQuery({
     ...orpc.projects.milestones.liveBillingStatus.queryOptions({
@@ -308,10 +319,13 @@ function MilestoneBillingDrawerContent({
     });
   };
 
+  const vatEnforcementApplies = effectiveFinanceEnabled && msCurrency === 'VND' && !isGlobalOrg;
   const pendingVatRate = resolveVatRateFromPayload(pendingPayload, todayVn);
-  const pendingVatExpired = pendingVatRate === '8%' && !reducedRateApplies(todayVn);
-  const vatRateOptions = projectVatRateOptions(todayVn, vatRate);
-  const selectedVatExpired = vatRate === '8%' && !reducedRateApplies(todayVn);
+  const pendingVatExpired =
+    vatEnforcementApplies && pendingVatRate === '8%' && !reducedRateApplies(todayVn);
+  const vatRateOptions = projectVatRateOptions(todayVn, vatRate, orgLocalizationPack);
+  const selectedVatExpired =
+    vatEnforcementApplies && vatRate === '8%' && !reducedRateApplies(todayVn);
   const pendingInvoiceRef =
     typeof pendingPayload?.invoiceRef === 'string' && pendingPayload.invoiceRef.trim() !== ''
       ? pendingPayload.invoiceRef.trim()

@@ -22,6 +22,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { zProjectRetainerMonthEndBriefResult } from '@ludy/kernel-contract';
+import { reducedRateApplies } from '@ludy/l10n-vn';
 import {
   CredentialVault,
   Runtime,
@@ -597,5 +598,88 @@ suite('Projects Wave 35D Slice 3: Metered @Vy Month-End Retainer Brief on PG17 (
     for (const id of unmaterializedIds) {
       expect(inputs.rolloverTargetByProject[id]).toBe('current_month');
     }
+  });
+
+  it('exempts global orgs from the VN reduced-rate filter on saved 8% retainer defaults (#14183)', async () => {
+    const db = createDb(appPool);
+    const tag = randomUUID().slice(0, 8);
+    const owner = await upsertIdentity(db, {
+      issuer: 'w35d-vat',
+      subject: `owner-${tag}`,
+      email: `owner-${tag}@example.com`,
+      name: 'Owner VAT Test',
+    });
+
+    const { orgId: vnOrgId } = await createOrg(rt, asUser(owner), `VN VAT Org ${tag}`);
+    const { orgId: globalOrgId } = await createOrg(rt, asUser(owner), `Global VAT Org ${tag}`);
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET localization_pack = 'global' WHERE org_id = $1`,
+      [globalOrgId],
+    );
+
+    const { rows: clockRows } = await adminPool.query<{ ym: string }>(
+      `SELECT pg_catalog.to_char((pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date, 'YYYY-MM') AS ym`,
+    );
+    const billingMonth = clockRows[0]!.ym;
+
+    const setupRetainerWithEightPct = async (targetOrgId: string, name: string) => {
+      const exec = <O>(cmd: string, input: unknown) =>
+        rt.execute<O>(cmd, input, {
+          actor: asUser(owner),
+          orgId: targetOrgId,
+          idempotencyKey: randomUUID(),
+        });
+      const { projectId } = await exec<{ projectId: string }>('projects.project.create', {
+        name,
+        visibility: 'org',
+        billingMode: 'retainer',
+        budgetCurrency: 'USD',
+      });
+      await exec('projects.retainer.update_config', {
+        projectId,
+        cadence: 'monthly',
+        hoursCap: '20',
+        feeAmount: '2500',
+        feeCurrency: 'USD',
+        autoRollover: false,
+      });
+      await exec('projects.retainer.batch_month_end_rollover', {
+        billingMonth,
+        target: 'current_month',
+        projectIds: [projectId],
+      });
+      await adminPool.query(
+        `INSERT INTO ludy_projects.project_automation_proposal
+           (org_id, project_id, action_type, status, title, payload, created_by)
+         VALUES
+           ($1, $2, 'create_milestone_invoice_draft', 'approved', 'Prior 8% VAT invoice', '{"vatRate":"8%"}'::jsonb, $3)`,
+        [targetOrgId, projectId, owner],
+      );
+      return projectId;
+    };
+
+    const vnProjectId = await setupRetainerWithEightPct(vnOrgId, 'VN 8pct Retainer');
+    const globalProjectId = await setupRetainerWithEightPct(globalOrgId, 'Global 8pct Retainer');
+
+    const [vnInputs, globalInputs] = await Promise.all([
+      rt.query<ProjectRetainerMonthEndBriefInputs>(
+        'projects.retainer.month_end_brief_inputs',
+        { billingMonth },
+        { actor: asUser(owner), orgId: vnOrgId },
+      ),
+      rt.query<ProjectRetainerMonthEndBriefInputs>(
+        'projects.retainer.month_end_brief_inputs',
+        { billingMonth },
+        { actor: asUser(owner), orgId: globalOrgId },
+      ),
+    ]);
+
+    const vnBottleneck = vnInputs.collectionBottlenecks.find((b) => b.projectId === vnProjectId);
+    const globalBottleneck = globalInputs.collectionBottlenecks.find(
+      (b) => b.projectId === globalProjectId,
+    );
+
+    expect(globalBottleneck?.defaultVatRate).toBe('8%');
+    expect(vnBottleneck?.defaultVatRate).toBe(reducedRateApplies(vnInputs.asOfDate) ? '8%' : null);
   });
 });

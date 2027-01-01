@@ -7,6 +7,7 @@ import { Link } from '@tanstack/react-router';
 import {
   PROJECT_EXPENSE_INVOICE_REF_MAX,
   isCalendarDate,
+  isGlobalPack,
   vietnamToday,
   type ProjectBudgetCurrency,
   type ProjectExpenseCreatePassthroughInvoiceDraftResult,
@@ -207,6 +208,16 @@ function ProjectExpensePassthroughDialogContent({
   const handoff = handoffQuery.data;
   const effectiveFinanceEnabled = financeEnabled && (handoff?.financeEnabled ?? true);
 
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    enabled: effectiveFinanceEnabled && Boolean(slug),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const orgLocalizationPack =
+    slug && orgQuery.data?.slug === slug ? orgQuery.data.localizationPack : undefined;
+  const isGlobalOrg = isGlobalPack(orgLocalizationPack);
+
   const entitiesQuery = useQuery({
     ...(effectiveFinanceEnabled
       ? orpc.bookEntities.list.queryOptions()
@@ -220,8 +231,8 @@ function ProjectExpensePassthroughDialogContent({
 
   const effectiveVatDate = isCalendarDate(invoiceDate) ? invoiceDate : vietnamToday();
   const vatRate: ProjectMilestoneVatRate = vatRateDraft ?? defaultSalesVatRate(effectiveVatDate);
-  const vatRateOptions = projectVatRateOptions(effectiveVatDate, vatRate);
-  const selectedVatExpired = vatRate === '8%' && !reducedRateApplies(effectiveVatDate);
+  const vatRateOptions = projectVatRateOptions(effectiveVatDate, vatRate, orgLocalizationPack);
+  const selectedVatExpired = !isGlobalOrg && vatRate === '8%' && !reducedRateApplies(effectiveVatDate);
   const vatWarningId = `${idPrefix}-vat-warning`;
 
   const entities = effectiveFinanceEnabled ? (entitiesQuery.data ?? []) : [];
