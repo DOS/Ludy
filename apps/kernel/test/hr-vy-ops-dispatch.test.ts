@@ -477,4 +477,96 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('forwards timesheet_signoff_and_exceptions_pack month and idempotencyKey from free-text dispatch', async () => {
+    const timesheetResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'timesheet_signoff_and_exceptions_pack',
+      pack: {
+        kind: 'timesheet_signoff_and_exceptions_pack',
+        month: '2026-11',
+        hasPeriod: true,
+        periodStatus: 'published',
+        payrollRunStatus: 'draft',
+        isGlobalPack: false,
+        canLockTimesheet: false,
+        signoff: { total: 3, pending: 1, confirmed: 1, disputed: 1, resolved: 0 },
+        exceptions: {
+          totalBlockers: 4,
+          missingCheckoutCount: 1,
+          geofenceKioskAnomalyCount: 0,
+          pendingCorrectionCount: 0,
+          pendingOvertimeCount: 1,
+          timesheetDisputeCount: 1,
+          lateCount: 2,
+          earlyLeaveCount: 1,
+          snapshotMissingCheckoutCount: 1,
+          otCapRiskCount: 1,
+          otCapNearRiskCount: 0,
+        },
+        anomalyKinds: [],
+        art107Warnings: [{ code: 'monthly_ot_exceeded', count: 1 }],
+        departments: [
+          {
+            alias: 'D1',
+            isUnassigned: false,
+            headcount: 2,
+            suppressed: false,
+            pendingCount: 1,
+            confirmedCount: 1,
+            disputedCount: 0,
+            resolvedCount: 0,
+            missingCheckoutCount: 1,
+            lateCount: 2,
+            earlyLeaveCount: 1,
+            geofenceKioskAnomalyCount: 0,
+            pendingCorrectionCount: 0,
+            pendingOvertimeCount: 1,
+            art107WarningCount: 1,
+          },
+        ],
+        suppressedDepartmentCount: 1,
+        truncated: false,
+      },
+      summaryVi: 'Bảng công & ngoại lệ 2026-11',
+      summaryEn: 'Timesheet & exceptions 2026-11',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [...readinessOk.supportedPacks, 'timesheet_signoff_and_exceptions_pack' as const],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => timesheetResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-ts-2026-11';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'rà soát xác nhận bảng công tháng 2026-11',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'timesheet_signoff_and_exceptions_pack',
+        month: '2026-11',
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });

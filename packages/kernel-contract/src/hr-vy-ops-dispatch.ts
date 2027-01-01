@@ -4,11 +4,12 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 6 monthly SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, department variance deltas (with headcount = 1 suppression), and day buckets.
+// - All 7 monthly SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas and timesheet/exception buckets (with headcount = 1 suppression),
+//   and day buckets.
 //   Zero salaries (individual or single-person), zero CCCDs, zero names, zero employee UUIDs,
-//   zero insurance_number_sealed values, zero hr_contract text, zero sensitive journey items, and zero undisclosed
-//   exit journey items (#13735).
+//   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
+//   zero sensitive journey items, and zero undisclosed exit journey items (#13735).
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
 import { z } from 'zod';
 import {
@@ -22,11 +23,17 @@ import {
   HR_GL_RECONCILE_PIT_STATUSES,
 } from './hr-gl-reconcile.ts';
 import { HR_JOURNEY_MILESTONES, HR_JOURNEY_OWNER_ROLES } from './hr-journey.ts';
+import { HR_OT_CAP_WARNING_CODES } from './hr-overtime.ts';
 import {
   HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
   HR_PAYROLL_VARIANCE_REASONS,
 } from './hr-stage20.ts';
 import { HR_GUIDED_PAYROLL_CHECK_CODES, HR_GUIDED_PAYROLL_CHECK_SEVERITIES, HR_GUIDED_PAYROLL_OBSTACLES, HR_GUIDED_PAYROLL_RUN_STATES, HR_GUIDED_TIMESHEET_STATES } from './hr-stage42.ts';
+import {
+  HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS,
+  HR_ATTENDANCE_WORKBENCH_PAYROLL_STATUSES,
+  HR_ATTENDANCE_WORKBENCH_TIMESHEET_STATUSES,
+} from './hr-stage45.ts';
 import { HR_RUN_STATUSES, PAYROLL_REGIMES, zHrMonth } from './hr-payroll.ts';
 import { zId } from './schemas.ts';
 
@@ -40,6 +47,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'attendance_approval_triage_pack',
   'bhxh_gl_reconcile_pack',
   'payroll_variance_review_pack',
+  'timesheet_signoff_and_exceptions_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -66,6 +74,7 @@ export const HR_VY_OPS_ALERTS_MAX = 50;
 export const HR_VY_OPS_HORIZON_DEFAULT = 30;
 export const HR_VY_OPS_HORIZON_MAX = 90;
 export const HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX = 100;
+export const HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX = 100;
 
 export const zHrVyOpsDispatchKey = z
   .string()
@@ -372,6 +381,73 @@ export const zHrVyOpsPayrollVarianceReviewPack = z.strictObject({
 });
 export type HrVyOpsPayrollVarianceReviewPack = z.infer<typeof zHrVyOpsPayrollVarianceReviewPack>;
 
+export const zHrVyOpsTimesheetAnomalyKindCount = z.strictObject({
+  kind: z.enum(HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS),
+  count: z.number().int().nonnegative(),
+});
+export type HrVyOpsTimesheetAnomalyKindCount = z.infer<typeof zHrVyOpsTimesheetAnomalyKindCount>;
+
+export const zHrVyOpsTimesheetArt107WarningCount = z.strictObject({
+  code: z.enum(HR_OT_CAP_WARNING_CODES),
+  count: z.number().int().nonnegative(),
+});
+export type HrVyOpsTimesheetArt107WarningCount = z.infer<typeof zHrVyOpsTimesheetArt107WarningCount>;
+
+export const zHrVyOpsTimesheetDepartment = z.strictObject({
+  alias: z.string().regex(/^D\d+$/),
+  isUnassigned: z.boolean(),
+  headcount: z.number().int().nonnegative(),
+  suppressed: z.boolean(),
+  pendingCount: z.number().int().nonnegative().nullable(),
+  confirmedCount: z.number().int().nonnegative().nullable(),
+  disputedCount: z.number().int().nonnegative().nullable(),
+  resolvedCount: z.number().int().nonnegative().nullable(),
+  missingCheckoutCount: z.number().int().nonnegative().nullable(),
+  lateCount: z.number().int().nonnegative().nullable(),
+  earlyLeaveCount: z.number().int().nonnegative().nullable(),
+  geofenceKioskAnomalyCount: z.number().int().nonnegative().nullable(),
+  pendingCorrectionCount: z.number().int().nonnegative().nullable(),
+  pendingOvertimeCount: z.number().int().nonnegative().nullable(),
+  art107WarningCount: z.number().int().nonnegative().nullable(),
+});
+export type HrVyOpsTimesheetDepartment = z.infer<typeof zHrVyOpsTimesheetDepartment>;
+
+export const zHrVyOpsTimesheetSignoffExceptionsPack = z.strictObject({
+  kind: z.literal('timesheet_signoff_and_exceptions_pack'),
+  month: zHrMonth,
+  hasPeriod: z.boolean(),
+  periodStatus: z.enum(HR_ATTENDANCE_WORKBENCH_TIMESHEET_STATUSES),
+  payrollRunStatus: z.enum(HR_ATTENDANCE_WORKBENCH_PAYROLL_STATUSES),
+  isGlobalPack: z.boolean(),
+  canLockTimesheet: z.boolean(),
+  signoff: z.strictObject({
+    total: z.number().int().nonnegative(),
+    pending: z.number().int().nonnegative(),
+    confirmed: z.number().int().nonnegative(),
+    disputed: z.number().int().nonnegative(),
+    resolved: z.number().int().nonnegative(),
+  }),
+  exceptions: z.strictObject({
+    totalBlockers: z.number().int().nonnegative(),
+    missingCheckoutCount: z.number().int().nonnegative(),
+    geofenceKioskAnomalyCount: z.number().int().nonnegative(),
+    pendingCorrectionCount: z.number().int().nonnegative(),
+    pendingOvertimeCount: z.number().int().nonnegative(),
+    timesheetDisputeCount: z.number().int().nonnegative(),
+    lateCount: z.number().int().nonnegative(),
+    earlyLeaveCount: z.number().int().nonnegative(),
+    snapshotMissingCheckoutCount: z.number().int().nonnegative(),
+    otCapRiskCount: z.number().int().nonnegative(),
+    otCapNearRiskCount: z.number().int().nonnegative(),
+  }),
+  anomalyKinds: z.array(zHrVyOpsTimesheetAnomalyKindCount).max(8),
+  art107Warnings: z.array(zHrVyOpsTimesheetArt107WarningCount).max(8),
+  departments: z.array(zHrVyOpsTimesheetDepartment).max(HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX),
+  suppressedDepartmentCount: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+});
+export type HrVyOpsTimesheetSignoffExceptionsPack = z.infer<typeof zHrVyOpsTimesheetSignoffExceptionsPack>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
@@ -379,6 +455,7 @@ export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsAttendanceTriagePack,
   zHrVyOpsBhxhGlReconcilePack,
   zHrVyOpsPayrollVarianceReviewPack,
+  zHrVyOpsTimesheetSignoffExceptionsPack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 

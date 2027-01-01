@@ -717,4 +717,57 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(overBudget.fallback).toBe(true);
     expect(overBudget.plan.kind).toBe('payroll_close_readiness_pack');
   });
+
+  it('routes timesheet_signoff_and_exceptions_pack deterministically and keeps dual-intent ambiguous (#14166)', () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát xác nhận bảng công và ngoại lệ tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra thiếu check-out và cảnh báo vượt trần OT Điều 107 tháng này',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check timesheet signoff and Art. 107 OT cap warnings for November 2026',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check unconfirmed timesheets and missing checkouts',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-10' });
+    // Dual intent with leave requests or payroll close must stay ambiguous (kind: null).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check timesheet signoff and pending leave requests',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check payroll close and timesheet exceptions together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    // Outbound LLM prompt contains zero employee names, dispute reasons, or salaries.
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Xác nhận bảng công Nguyễn Văn Bí Mật, lương 35000000, khiếu nại riêng tư',
+    });
+    expect(built.prompt).not.toContain('Nguyễn Văn Bí Mật');
+    expect(built.prompt).not.toContain('35000000');
+    expect(built.prompt).not.toContain('riêng tư');
+    expect(built.prompt).toContain('timesheet_signoff_and_exceptions_pack');
+  });
 });

@@ -4,13 +4,16 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 6 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, department variance deltas (with headcount = 1 suppression), and day buckets.
+// - All 7 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas and timesheet/exception buckets (with headcount = 1 suppression),
+//   and day buckets.
 //   Zero salaries (individual or single-person), zero CCCDs, zero employee names, zero raw employee UUIDs,
-//   zero insurance_number_sealed values, zero hr_contract text, zero sensitive journey items (`is_sensitive = true`),
+//   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
+//   zero sensitive journey items (`is_sensitive = true`),
 //   and zero undisclosed exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
-// - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, `computeBhxhFundReconcile`, and
-//   `computePayrollVarianceCore` directly (never calls sensitive queries via ctx.query; zero cross-module SQL)
+// - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, `computeBhxhFundReconcile`,
+//   `computePayrollVarianceCore`, `computeTimesheetPeriodAggregateCore`, and `computeAttendanceExceptionWorkbenchData`
+//   directly (never calls sensitive queries via ctx.query; zero cross-module SQL)
 //   and runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
 //   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
 // - Optional `stageTasks: true` creates ONLY a generic, zero-count, zero-PII admin-only reminder via
@@ -18,18 +21,23 @@
 // - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
 import { sql } from 'kysely';
 import {
+  HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS,
+  HR_OT_CAP_WARNING_CODES,
   HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
   HR_PAYROLL_VARIANCE_REASONS,
   HR_VY_OPS_ALERTS_MAX,
   HR_VY_OPS_DISPATCH_KINDS,
+  HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX,
   HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX,
   vietnamToday,
   zHrVyOpsDispatchInput,
   zHrVyOpsDispatchResult,
   zHrVyOpsReadinessInput,
   zHrVyOpsReadinessResult,
+  type HrAttendanceWorkbenchAnomalyKind,
   type HrContractForm,
   type HrContractType,
+  type HrOtCapWarningCode,
   type HrPayrollBhxhReconcileResult,
   type HrPayrollGlReconcileResult,
   type HrPayrollGuidedStateResult,
@@ -49,6 +57,10 @@ import {
   type HrVyOpsProbationContractPack,
   type HrVyOpsReadinessInput,
   type HrVyOpsReadinessResult,
+  type HrVyOpsTimesheetAnomalyKindCount,
+  type HrVyOpsTimesheetArt107WarningCount,
+  type HrVyOpsTimesheetDepartment,
+  type HrVyOpsTimesheetSignoffExceptionsPack,
   type HrVyOpsVarianceDepartment,
   type HrVyOpsVarianceMetric,
   type HrVyOpsVarianceMover,
@@ -72,6 +84,11 @@ import {
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
+import {
+  ATTENDANCE_WORKBENCH_MAX_BUCKET_ROWS,
+  computeAttendanceExceptionWorkbenchData,
+  type ComputedWorkbenchData,
+} from './attendance-workbench.ts';
 import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
@@ -79,11 +96,15 @@ import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { computePayrollVarianceCore, type PayrollVarianceCoreResult } from './payroll-variance.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
+import {
+  computeTimesheetPeriodAggregateCore,
+  type TimesheetPeriodAggregateCoreResult,
+} from './timesheet-signoff.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 6 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu tổng hợp 334/338x/3335/141, C12 và biến động lương); không gửi lương cá nhân, CCCD, mã số BHXH niêm phong, tên nhân viên hay nội dung hợp đồng cho AI.';
+  'Vy sẵn sàng tổng hợp 7 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu 334/338x/3335/141, C12, biến động lương và xác nhận công/ngoại lệ); không gửi lương cá nhân, CCCD, mã số BHXH niêm phong, tên, ghi chú khiếu nại hay nội dung hợp đồng cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 6 PDPL-safe HR operations packs (including aggregate 334/338x/3335/141, C12 reconcile, and payroll variance); zero individual salaries, ID numbers, sealed insurance numbers, names, or contract text are sent to AI.';
+  'Vy is ready to prepare 7 PDPL-safe HR operations packs (including 334/338x/3335/141, C12 reconcile, payroll variance, and timesheet signoff/exceptions); zero salaries, IDs, sealed insurance numbers, names, dispute notes, or contract text are sent to AI.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -1440,6 +1461,309 @@ function buildPayrollVarianceReviewPack(
   };
 }
 
+const VALID_ANOMALY_KINDS = new Set<string>(HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS);
+const VALID_ART107_CODES = new Set<string>(HR_OT_CAP_WARNING_CODES);
+
+async function buildTimesheetSignoffExceptionsPack(
+  ctx: CommandContext,
+  month: string,
+  entityId: string,
+  tsCore: TimesheetPeriodAggregateCoreResult,
+  wb: ComputedWorkbenchData,
+): Promise<HrVyOpsTimesheetSignoffExceptionsPack> {
+  // Check raw bucket limits before filtering erased employees so SQL LIMIT truncation is never masked.
+  // missing_checkout (log-backed) and non-kiosk geofence_kiosk_anomaly share a single 400-row attendance_log query.
+  const rawAttendanceLogIds = new Set<string>();
+  let rawKioskCount = 0;
+  let rawCorrectionCount = 0;
+  let rawOvertimeCount = 0;
+  let rawDisputeCount = 0;
+  for (const item of wb.allItems) {
+    if (item.bucket === 'missing_checkout' && !item.id.startsWith('missing_checkout:tc:')) {
+      rawAttendanceLogIds.add(item.sourceId);
+    } else if (item.bucket === 'geofence_kiosk_anomaly') {
+      if (item.anomalyKind === 'kiosk_offline_pending') rawKioskCount += 1;
+      else rawAttendanceLogIds.add(item.sourceId);
+    } else if (item.bucket === 'attendance_correction') {
+      rawCorrectionCount += 1;
+    } else if (item.bucket === 'pending_overtime') {
+      rawOvertimeCount += 1;
+    } else if (item.bucket === 'timesheet_dispute') {
+      rawDisputeCount += 1;
+    }
+  }
+  const workbenchTruncated =
+    rawAttendanceLogIds.size >= ATTENDANCE_WORKBENCH_MAX_BUCKET_ROWS * 2 ||
+    rawKioskCount >= ATTENDANCE_WORKBENCH_MAX_BUCKET_ROWS ||
+    rawCorrectionCount >= ATTENDANCE_WORKBENCH_MAX_BUCKET_ROWS ||
+    rawOvertimeCount >= ATTENDANCE_WORKBENCH_MAX_BUCKET_ROWS ||
+    rawDisputeCount >= ATTENDANCE_WORKBENCH_MAX_BUCKET_ROWS;
+
+  // Enforce erased_at IS NULL explicitly against payroll_employee (never via display_name matching).
+  const itemEmpIds = [...new Set(wb.allItems.map((i) => i.employeeId))];
+  const erasedEmpSet = new Set<string>();
+  if (itemEmpIds.length > 0) {
+    const erasedRows = await ctx.trx
+      .selectFrom('ludy_hr.payroll_employee')
+      .select(['id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', 'in', itemEmpIds)
+      .where('erased_at', 'is not', null)
+      .execute();
+    for (const r of erasedRows) erasedEmpSet.add(r.id);
+  }
+  const liveItems = wb.allItems.filter((i) => !erasedEmpSet.has(i.employeeId));
+
+  // Query active non-erased headcount per department in the scoped legal entity so headcount = 1
+  // suppression stays accurate even before a timesheet period is published.
+  const { rows: activeDeptRows } = await sql<{ department_id: string | null; cnt: string }>`
+    SELECT department_id, pg_catalog.count(*)::text AS cnt
+    FROM ludy_hr.payroll_employee
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND legal_entity_id = ${entityId}::uuid
+      AND status = 'active'
+      AND erased_at IS NULL
+      AND ${legalEntityScopeSql('legal_entity_id')}
+    GROUP BY department_id
+  `.execute(ctx.trx);
+
+  interface DeptAcc {
+    departmentId: string | null;
+    confirmedHeadcount: number;
+    activeHeadcount: number;
+    observedEmpIds: Set<string>;
+    pendingCount: number;
+    confirmedCount: number;
+    disputedCount: number;
+    resolvedCount: number;
+    missingCheckoutCount: number;
+    lateCount: number;
+    earlyLeaveCount: number;
+    geofenceKioskAnomalyCount: number;
+    pendingCorrectionCount: number;
+    pendingOvertimeCount: number;
+    art107WarningCount: number;
+  }
+
+  const deptMap = new Map<string, DeptAcc>();
+  const ensureDept = (departmentId: string | null): DeptAcc => {
+    const key = departmentId ?? '__unassigned__';
+    let acc = deptMap.get(key);
+    if (!acc) {
+      acc = {
+        departmentId,
+        confirmedHeadcount: 0,
+        activeHeadcount: 0,
+        observedEmpIds: new Set(),
+        pendingCount: 0,
+        confirmedCount: 0,
+        disputedCount: 0,
+        resolvedCount: 0,
+        missingCheckoutCount: 0,
+        lateCount: 0,
+        earlyLeaveCount: 0,
+        geofenceKioskAnomalyCount: 0,
+        pendingCorrectionCount: 0,
+        pendingOvertimeCount: 0,
+        art107WarningCount: 0,
+      };
+      deptMap.set(key, acc);
+    }
+    return acc;
+  };
+
+  for (const r of activeDeptRows) {
+    ensureDept(r.department_id).activeHeadcount = Number(r.cnt ?? 0);
+  }
+
+  let lateCount = 0;
+  let earlyLeaveCount = 0;
+  let snapshotMissingCheckoutCount = 0;
+  for (const row of tsCore.rows) {
+    const acc = ensureDept(row.departmentId);
+    acc.confirmedHeadcount += 1;
+    acc.observedEmpIds.add(row.employeeId);
+    if (row.status === 'pending') acc.pendingCount += 1;
+    else if (row.status === 'confirmed') acc.confirmedCount += 1;
+    else if (row.status === 'disputed') acc.disputedCount += 1;
+    else if (row.status === 'resolved') acc.resolvedCount += 1;
+    acc.lateCount += row.lateCount;
+    acc.earlyLeaveCount += row.earlyLeaveCount;
+    lateCount += row.lateCount;
+    earlyLeaveCount += row.earlyLeaveCount;
+    snapshotMissingCheckoutCount += row.missingCheckoutCount;
+  }
+
+  const isGlobalPack = wb.result.isGlobalPack;
+  const anomalyKindMap = new Map<HrAttendanceWorkbenchAnomalyKind, number>();
+  const art107Map = new Map<HrOtCapWarningCode, number>();
+  let missingCheckoutCount = 0;
+  let geofenceKioskAnomalyCount = 0;
+  let pendingCorrectionCount = 0;
+  let pendingOvertimeCount = 0;
+  let timesheetDisputeCount = 0;
+  let otCapRiskCount = 0;
+  let otCapNearRiskCount = 0;
+
+  for (const item of liveItems) {
+    const acc = ensureDept(item.departmentId);
+    acc.observedEmpIds.add(item.employeeId);
+    switch (item.bucket) {
+      case 'missing_checkout': {
+        missingCheckoutCount += 1;
+        acc.missingCheckoutCount += 1;
+        break;
+      }
+      case 'geofence_kiosk_anomaly': {
+        geofenceKioskAnomalyCount += 1;
+        acc.geofenceKioskAnomalyCount += 1;
+        if (item.anomalyKind && VALID_ANOMALY_KINDS.has(item.anomalyKind)) {
+          anomalyKindMap.set(item.anomalyKind, (anomalyKindMap.get(item.anomalyKind) ?? 0) + 1);
+        }
+        break;
+      }
+      case 'attendance_correction': {
+        pendingCorrectionCount += 1;
+        acc.pendingCorrectionCount += 1;
+        break;
+      }
+      case 'pending_overtime': {
+        pendingOvertimeCount += 1;
+        acc.pendingOvertimeCount += 1;
+        if (!isGlobalPack) {
+          if (item.capRisk) otCapRiskCount += 1;
+          if (item.capNearRisk) otCapNearRiskCount += 1;
+          if (item.capRisk || item.capNearRisk) acc.art107WarningCount += 1;
+          for (const rawCode of item.capRiskDetail?.warningCodes ?? []) {
+            if (VALID_ART107_CODES.has(rawCode)) {
+              const code = rawCode as HrOtCapWarningCode;
+              art107Map.set(code, (art107Map.get(code) ?? 0) + 1);
+            }
+          }
+        }
+        break;
+      }
+      case 'timesheet_dispute': {
+        timesheetDisputeCount += 1;
+        break;
+      }
+    }
+  }
+
+  const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const deptRows = [...deptMap.values()]
+    .filter((acc) => acc.confirmedHeadcount > 0 || acc.activeHeadcount > 0 || acc.observedEmpIds.size > 0)
+    .map((acc) => {
+      const headcount = acc.confirmedHeadcount > 0 ? acc.confirmedHeadcount : acc.activeHeadcount;
+      const suppressed =
+        headcount === 1 ||
+        acc.confirmedHeadcount === 1 ||
+        acc.activeHeadcount === 1 ||
+        (headcount === 0 && acc.observedEmpIds.size === 1);
+      const blockerScore =
+        acc.pendingCount +
+        acc.disputedCount +
+        acc.missingCheckoutCount +
+        acc.geofenceKioskAnomalyCount +
+        acc.pendingCorrectionCount +
+        acc.pendingOvertimeCount;
+      return { acc, headcount, suppressed, blockerScore };
+    });
+
+  // Sort suppressed departments after unsuppressed departments before aliasing D1..Dn
+  // so alias order never leaks exception counts for single-person departments.
+  deptRows.sort((a, b) => {
+    if (a.suppressed !== b.suppressed) return a.suppressed ? 1 : -1;
+    if (!a.suppressed && b.blockerScore !== a.blockerScore) {
+      return b.blockerScore - a.blockerScore;
+    }
+    if (b.headcount !== a.headcount) return b.headcount - a.headcount;
+    if (a.acc.departmentId === null && b.acc.departmentId !== null) return 1;
+    if (a.acc.departmentId !== null && b.acc.departmentId === null) return -1;
+    return compareStrings(a.acc.departmentId ?? '', b.acc.departmentId ?? '');
+  });
+
+  let suppressedDepartmentCount = 0;
+  const allDepartments: HrVyOpsTimesheetDepartment[] = deptRows.map(({ acc, headcount, suppressed }, idx) => {
+    if (suppressed) suppressedDepartmentCount += 1;
+    return {
+      alias: `D${idx + 1}`,
+      isUnassigned: acc.departmentId === null,
+      headcount,
+      suppressed,
+      pendingCount: suppressed ? null : acc.pendingCount,
+      confirmedCount: suppressed ? null : acc.confirmedCount,
+      disputedCount: suppressed ? null : acc.disputedCount,
+      resolvedCount: suppressed ? null : acc.resolvedCount,
+      missingCheckoutCount: suppressed ? null : acc.missingCheckoutCount,
+      lateCount: suppressed ? null : acc.lateCount,
+      earlyLeaveCount: suppressed ? null : acc.earlyLeaveCount,
+      geofenceKioskAnomalyCount: suppressed ? null : acc.geofenceKioskAnomalyCount,
+      pendingCorrectionCount: suppressed ? null : acc.pendingCorrectionCount,
+      pendingOvertimeCount: suppressed ? null : acc.pendingOvertimeCount,
+      art107WarningCount: suppressed ? null : acc.art107WarningCount,
+    };
+  });
+
+  const anomalyKinds: HrVyOpsTimesheetAnomalyKindCount[] = [];
+  for (const kind of HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS) {
+    const count = anomalyKindMap.get(kind) ?? 0;
+    if (count > 0) anomalyKinds.push({ kind, count });
+  }
+  const art107Warnings: HrVyOpsTimesheetArt107WarningCount[] = [];
+  for (const code of HR_OT_CAP_WARNING_CODES) {
+    const count = art107Map.get(code) ?? 0;
+    if (count > 0) art107Warnings.push({ code, count });
+  }
+
+  const totalBlockers =
+    missingCheckoutCount +
+    geofenceKioskAnomalyCount +
+    pendingCorrectionCount +
+    pendingOvertimeCount +
+    tsCore.counts.disputed +
+    tsCore.counts.pending;
+
+  // PDPL note: headcount = 1 department buckets are suppressed directly (`suppressed: true`, all
+  // breakdown fields null, sorted after unsuppressed departments before aliasing). Org-level
+  // non-salary counts remain available to human owner/admin callers so SMEs with one solo role
+  // (e.g. a single accountant) still see pre-payroll signoff blockers.
+  return {
+    kind: 'timesheet_signoff_and_exceptions_pack',
+    month,
+    hasPeriod: tsCore.hasPeriod,
+    periodStatus: tsCore.periodStatus ?? 'not_published',
+    payrollRunStatus: wb.result.prePayrollReadiness.payrollRunStatus,
+    isGlobalPack,
+    canLockTimesheet: wb.result.prePayrollReadiness.canLockTimesheet,
+    signoff: {
+      total: tsCore.counts.total,
+      pending: tsCore.counts.pending,
+      confirmed: tsCore.counts.confirmed,
+      disputed: tsCore.counts.disputed,
+      resolved: tsCore.counts.resolved,
+    },
+    exceptions: {
+      totalBlockers,
+      missingCheckoutCount,
+      geofenceKioskAnomalyCount,
+      pendingCorrectionCount,
+      pendingOvertimeCount,
+      timesheetDisputeCount,
+      lateCount,
+      earlyLeaveCount,
+      snapshotMissingCheckoutCount,
+      otCapRiskCount,
+      otCapNearRiskCount,
+    },
+    anomalyKinds,
+    art107Warnings,
+    departments: allDepartments.slice(0, HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX),
+    suppressedDepartmentCount,
+    truncated: workbenchTruncated || allDepartments.length > HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX,
+  };
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -1600,6 +1924,20 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         },
       ];
     }
+    case 'timesheet_signoff_and_exceptions_pack': {
+      const count = pack.exceptions.totalBlockers;
+      if (count === 0 && pack.exceptions.otCapRiskCount === 0) return [];
+      const hasHigh = pack.signoff.disputed > 0 || pack.exceptions.otCapRiskCount > 0;
+      return [
+        {
+          key: 'timesheet.signoff_exceptions_review',
+          titleVi: `Rà soát xác nhận công và ngoại lệ tháng ${pack.month} (${count} mục ẩn danh)`,
+          titleEn: `Review timesheet signoff and exceptions for ${pack.month} (${count} anonymized items)`,
+          priority: hasHigh ? 'high' : 'medium',
+          count: Math.max(count, pack.exceptions.otCapRiskCount),
+        },
+      ];
+    }
   }
 }
 
@@ -1691,6 +2029,18 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       return {
         summaryVi: `Biến động lương ${pack.month} so với ${pack.baselineMonth}: chênh lệch thực lĩnh ${pack.totals.net.deltaAmount}${pctSuffix}, ${pack.headcount.flaggedCount} mục gắn cờ ẩn danh, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL).`,
         summaryEn: `Payroll variance ${pack.month} vs ${pack.baselineMonth}: net delta ${pack.totals.net.deltaAmount}${pctSuffix}, ${pack.headcount.flaggedCount} anonymized flags, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL).`,
+      };
+    }
+    case 'timesheet_signoff_and_exceptions_pack': {
+      const otVi = pack.isGlobalPack
+        ? ''
+        : `, cảnh báo OT Điều 107: ${pack.exceptions.otCapRiskCount} vượt trần/${pack.exceptions.otCapNearRiskCount} gần trần`;
+      const otEn = pack.isGlobalPack
+        ? ''
+        : `, Art. 107 OT: ${pack.exceptions.otCapRiskCount} breach/${pack.exceptions.otCapNearRiskCount} near-cap`;
+      return {
+        summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL).`,
+        summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL).`,
       };
     }
   }
@@ -1794,6 +2144,25 @@ export const hrVyOpsDispatch = defineCommand({
           });
           pack = buildPayrollVarianceReviewPack(month, core);
         }
+        break;
+      }
+      case 'timesheet_signoff_and_exceptions_pack': {
+        const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
+        effectiveLegalEntityId = entity.id;
+        // Reuse core helpers directly and sequentially on ctx (never ctx.query on sensitive queries).
+        const tsCore = await computeTimesheetPeriodAggregateCore(ctx, {
+          month,
+          legalEntityId: entity.id,
+        });
+        const wb = await computeAttendanceExceptionWorkbenchData(
+          ctx,
+          {
+            month,
+            legalEntityId: entity.id,
+          },
+          new Date(),
+        );
+        pack = await buildTimesheetSignoffExceptionsPack(ctx, month, entity.id, tsCore, wb);
         break;
       }
     }

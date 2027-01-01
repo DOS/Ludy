@@ -83279,7 +83279,7 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 6 anonymized packs. Zero individual salaries, IDs, BHXH, names, or contract text sent to AI.',
+      subtitle: 'Run 7 anonymized packs. Zero individual salaries, IDs, BHXH, names, or contract text sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',
@@ -83318,6 +83318,34 @@ export const en = {
         payroll_variance_review_pack: {
           title: 'Monthly payroll variance',
           hint: 'Department deltas & E1..En aliases (1-person depts suppressed)',
+        },
+        timesheet_signoff_and_exceptions_pack: {
+          title: 'Timesheet signoff & exceptions',
+          hint: 'Unconfirmed, disputed, late/early & Art. 107 OT counts by dept',
+        },
+      },
+      timesheetExceptions: {
+        badgesLabel: 'Anonymized timesheet signoff and exception summary',
+        periodBadge: 'Period: {status}',
+        periodStatuses: {
+          not_published: 'Not published',
+          draft: 'Draft',
+          published: 'Published',
+          locked: 'Locked',
+        },
+        signoffBadge: 'Pending {pending} / disputed {disputed} / confirmed {confirmed}',
+        missingCheckoutBadge: 'Missing checkout: {count}',
+        lateEarlyBadge: 'Late {late} / early {early}',
+        anomalyBadge: 'Geofence / kiosk anomalies: {count}',
+        suppressedDeptsBadge: 'Depts suppressed (PDPL): {count}',
+        deptSuppressed: '{alias}: suppressed (PDPL)',
+        deptSummary: '{alias}: P{pending} / D{disputed} / MC{missing}',
+        art107: {
+          daily_combined_12h_exceeded: 'Art. 107 >12h/day',
+          monthly_ot_near_cap: 'Art. 107 near 40h/mo',
+          monthly_ot_exceeded: 'Art. 107 >40h/mo',
+          annual_ot_near_cap: 'Art. 107 near annual cap',
+          annual_ot_exceeded: 'Art. 107 >annual cap',
         },
       },
       payrollVariance: {

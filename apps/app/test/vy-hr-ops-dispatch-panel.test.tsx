@@ -11,6 +11,7 @@ import {
   zHrVyOpsDispatchKey,
   type HrVyOpsDispatchResult,
   type HrVyOpsPayrollVarianceReviewPack,
+  type HrVyOpsTimesheetSignoffExceptionsPack,
 } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -97,6 +98,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'attendance_approval_triage_pack',
                       'bhxh_gl_reconcile_pack',
                       'payroll_variance_review_pack',
+                      'timesheet_signoff_and_exceptions_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -562,5 +564,116 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     const noBaseBadges = container.querySelector('[data-testid="vy-hr-ops-variance-badges"]')!;
     expect(noBaseBadges.textContent).toContain('Chưa có kỳ trước để so sánh');
     expect(noBaseBadges.textContent).not.toContain('bảo vệ PDPL');
+  });
+
+  it('selects and renders PDPL-safe badges for timesheet_signoff_and_exceptions_pack with zero Hoi Ly buttons', async () => {
+    const tsPack: HrVyOpsTimesheetSignoffExceptionsPack = {
+      kind: 'timesheet_signoff_and_exceptions_pack',
+      month: '2026-11',
+      hasPeriod: true,
+      periodStatus: 'published',
+      payrollRunStatus: 'draft',
+      isGlobalPack: false,
+      canLockTimesheet: false,
+      signoff: { total: 3, pending: 1, confirmed: 0, disputed: 2, resolved: 0 },
+      exceptions: {
+        totalBlockers: 5,
+        missingCheckoutCount: 1,
+        geofenceKioskAnomalyCount: 1,
+        pendingCorrectionCount: 0,
+        pendingOvertimeCount: 1,
+        timesheetDisputeCount: 2,
+        lateCount: 3,
+        earlyLeaveCount: 1,
+        snapshotMissingCheckoutCount: 1,
+        otCapRiskCount: 1,
+        otCapNearRiskCount: 0,
+      },
+      anomalyKinds: [{ kind: 'geofence_outside', count: 1 }],
+      art107Warnings: [{ code: 'monthly_ot_exceeded', count: 1 }],
+      departments: [
+        {
+          alias: 'D1',
+          isUnassigned: false,
+          headcount: 2,
+          suppressed: false,
+          pendingCount: 1,
+          confirmedCount: 0,
+          disputedCount: 1,
+          resolvedCount: 0,
+          missingCheckoutCount: 1,
+          lateCount: 3,
+          earlyLeaveCount: 1,
+          geofenceKioskAnomalyCount: 1,
+          pendingCorrectionCount: 0,
+          pendingOvertimeCount: 1,
+          art107WarningCount: 1,
+        },
+        {
+          alias: 'D2',
+          isUnassigned: false,
+          headcount: 1,
+          suppressed: true,
+          pendingCount: null,
+          confirmedCount: null,
+          disputedCount: null,
+          resolvedCount: null,
+          missingCheckoutCount: null,
+          lateCount: null,
+          earlyLeaveCount: null,
+          geofenceKioskAnomalyCount: null,
+          pendingCorrectionCount: null,
+          pendingOvertimeCount: null,
+          art107WarningCount: null,
+        },
+      ],
+      suppressedDepartmentCount: 1,
+      truncated: false,
+    };
+    const tsResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'timesheet_signoff_and_exceptions_pack',
+      pack: tsPack,
+      summaryVi: 'Bảng công & ngoại lệ 2026-11 (published)',
+      summaryEn: 'Timesheet & exceptions 2026-11 (published)',
+    };
+    mockState.dispatchHandler.mockResolvedValueOnce(tsResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-timesheet_signoff_and_exceptions_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    const badges = container.querySelector('[data-testid="vy-hr-ops-timesheet-badges"]');
+    expect(badges).not.toBeNull();
+    expect(badges!.textContent).toContain('Đã phát hành');
+    expect(badges!.textContent).toContain('Điều 107 >40h/tháng: 1');
+    expect(badges!.textContent).toContain('D1: C1 / K1 / T1');
+    expect(badges!.textContent).toContain('D2: ẩn (bảo vệ PDPL)');
+    expect(container.textContent).not.toContain('Hỏi Ly');
   });
 });
