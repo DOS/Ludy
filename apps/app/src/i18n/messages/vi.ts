@@ -83369,6 +83369,7 @@ export const vi = {
         totalsSuppressed: 'Ẩn tổng năm (bảo vệ PDPL)',
         expectedTotalBadge: 'Thuế TNCN dự kiến: {amount}',
         monthsBadge: 'Tháng: {mismatch} lệch / {unposted} chưa HT / {partial} nộp một phần',
+        monthsUncheckedBadge: 'Chưa kiểm tra sổ cái ({count} kỳ lương đã chốt)',
         missing03Badge: 'Thiếu 03/TNCN: {count}',
         pendingAuthBadge: 'Chờ 08/UQ: {count}',
         suppressedMonthsBadge: 'Ẩn tháng (PDPL): {count}',

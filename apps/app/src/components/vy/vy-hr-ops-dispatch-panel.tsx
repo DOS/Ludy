@@ -354,22 +354,30 @@ function PitAnnualReconcileBadges({ pack }: { pack: HrVyOpsPitAnnualReconcilePac
           {t('pitAnnual.expectedTotalBadge', { amount: pack.totals.expectedTotalPit })}
         </Badge>
       ) : null}
-      <Badge
-        variant={
-          pack.discrepancies.mismatchMonths > 0
-            ? 'destructive'
-            : pack.discrepancies.unpostedMonths > 0
-              ? 'warning'
-              : 'outline'
-        }
-        className="tabular-nums"
-      >
-        {t('pitAnnual.monthsBadge', {
-          mismatch: String(pack.discrepancies.mismatchMonths),
-          unposted: String(pack.discrepancies.unpostedMonths),
-          partial: String(pack.discrepancies.partialPaymentMonths),
-        })}
-      </Badge>
+      {pack.glAvailable ? (
+        <Badge
+          variant={
+            pack.discrepancies.mismatchMonths > 0
+              ? 'destructive'
+              : pack.discrepancies.unpostedMonths > 0
+                ? 'warning'
+                : 'outline'
+          }
+          className="tabular-nums"
+        >
+          {t('pitAnnual.monthsBadge', {
+            mismatch: String(pack.discrepancies.mismatchMonths),
+            unposted: String(pack.discrepancies.unpostedMonths),
+            partial: String(pack.discrepancies.partialPaymentMonths),
+          })}
+        </Badge>
+      ) : (
+        <Badge variant="outline" className="tabular-nums">
+          {t('pitAnnual.monthsUncheckedBadge', {
+            count: String(pack.discrepancies.frozenRunCount),
+          })}
+        </Badge>
+      )}
       <Badge
         variant={pack.checklist.missing03Tncn > 0 ? 'warning' : 'outline'}
         className="tabular-nums"

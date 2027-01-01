@@ -101,9 +101,9 @@ const TIMESHEET_SIGNOFF_RE =
 // Matches annual/Q1 PIT reconciliation (05/QTT-TNCN, 08/UQ-QTT, 03/TNCN) without colliding
 // with monthly 05/KK-TNCN / C12 / BHXH reconciliation unless both are explicitly named.
 const PIT_ANNUAL_RECONCILE_RE =
-  /(?:05\/qtt[- ]?tncn|08\/uq[- ]?qtt|03\/tncn|quyet\s+toan\s+(?:thue\s+)?(?:tncn|pit)|doi\s+chieu\s+(?:thue\s+)?(?:tncn|pit)\s+(?:nam|hang\s+nam)|annual\s+pit\s+(?:reconcil|finaliz|settlement)|pit\s+finalization|year[- ]end\s+pit|q1\s+pit\s+(?:reconcil|finaliz))/;
+  /(?:05\/qtt[- ]?tncn|08\/uq[- ]?qtt|03\/tncn|quyet\s+toan\s+(?:thue\s+)?(?:tncn|pit)\b|doi\s+chieu\s+(?:thue\s+)?(?:tncn|pit)\s+(?:nam|hang\s+nam)\b|annual\s+pit\s+(?:reconcil|finaliz|settlement)|pit\s+finalization|year[- ]end\s+pit|q1\s+pit\s+(?:reconcil|finaliz))/;
 const BHXH_GL_EXPLICIT_RE =
-  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bao hiem|bhxh|bhyt|bhtn|kpcd)|\b(?:bhxh|bhyt|bhtn|kpcd)\b)/;
+  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|\b(?:bhxh|bhyt|bhtn|kpcd)\b|\b(?:334|338[2-6x]?|141)\b)/;
 const BHXH_GL_ACCOUNT_CODE_RE =
   /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
@@ -369,6 +369,15 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
+function defaultPitAnnualTaxYearMonth(todayIso: string): string {
+  const curYear = Number(todayIso.slice(0, 4));
+  const curMonth = Number(todayIso.slice(5, 7));
+  if (Number.isInteger(curYear) && Number.isInteger(curMonth) && curMonth <= 4 && curYear - 1 >= 2020) {
+    return `${curYear - 1}-12`;
+  }
+  return `${curYear}-12`;
+}
+
 function extractTaxYearMonth(normalizedText: string, todayIso: string): string | null {
   const curYear = Number(todayIso.slice(0, 4));
   if (!Number.isInteger(curYear)) return null;
@@ -379,9 +388,15 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
     if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
   }
-  const yearMatch = normalizedText.match(/\b(20[2-9]\d)\b/);
-  if (yearMatch) {
-    return `${yearMatch[1]}-12`;
+  // Prefer a year explicitly tied to a tax-year label ("nam 2025", "for 2025", "year 2025", "ky 2025", "fy 2025")
+  // over a year inside a deadline date (e.g. "han nop thang 3/2026").
+  const labelledYear = normalizedText.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
+  if (labelledYear) {
+    return `${labelledYear[1]}-12`;
+  }
+  const bareYear = normalizedText.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
+  if (bareYear) {
+    return `${bareYear[1]}-12`;
   }
   return null;
 }
@@ -487,15 +502,15 @@ function extractSignals(
     } else {
       extractedMonth = extractLatestMonthFromText(text, sanitized, todayIso, true, language);
     }
+  } else if (
+    matchedTopics.length === 1 &&
+    matchedTopics[0] === 'pit_annual_reconcile_pack'
+  ) {
+    extractedMonth =
+      extractTaxYearMonth(text, todayIso) ??
+      extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
-    if (
-      extractedMonth === null &&
-      matchedTopics.length === 1 &&
-      matchedTopics[0] === 'pit_annual_reconcile_pack'
-    ) {
-      extractedMonth = extractTaxYearMonth(text, todayIso);
-    }
   }
 
   return {
@@ -667,7 +682,7 @@ export function deterministicHrVyOpsPlanFallback(
   }
 
   if (kind === 'pit_annual_reconcile_pack') {
-    const month = signals.month ?? facts.defaultMonth;
+    const month = signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso);
     const taxYear = month.slice(0, 4);
     return {
       kind,
@@ -840,7 +855,12 @@ export async function planHrVyOpsDispatch(
     if (checked.kind === 'ok') {
       // Deterministic checks decide: never allow model output to override the extracted pack or period.
       const expectedKind = signals.matchedTopics[0]!;
-      const expectedMonth = usesMonthParam(expectedKind) ? (signals.month ?? facts.defaultMonth) : null;
+      const expectedMonth = usesMonthParam(expectedKind)
+        ? (signals.month ??
+          (expectedKind === 'pit_annual_reconcile_pack'
+            ? defaultPitAnnualTaxYearMonth(facts.todayIso)
+            : facts.defaultMonth))
+        : null;
       const expectedHorizon = expectedKind === 'probation_contract_renewal_pack' ? (signals.horizonDays ?? 30) : 30;
       const expectedJourney = expectedKind === 'onboarding_offboarding_gaps_pack' ? signals.journeyFilter : 'all';
       if (

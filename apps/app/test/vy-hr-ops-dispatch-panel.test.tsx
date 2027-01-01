@@ -802,7 +802,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(suppressedBadges!.textContent).toContain('2026: Chưa hạch toán');
     expect(suppressedBadges!.textContent).toContain('Chưa có sổ cái TK 3335');
     expect(suppressedBadges!.textContent).toContain('Ẩn tổng năm (bảo vệ PDPL)');
-    expect(suppressedBadges!.textContent).toContain('Tháng: 1 lệch / 2 chưa HT / 0 nộp một phần');
+    expect(suppressedBadges!.textContent).toContain('Chưa kiểm tra sổ cái (3 kỳ lương đã chốt)');
     expect(suppressedBadges!.textContent).toContain('Thiếu 03/TNCN: 1');
     expect(suppressedBadges!.textContent).toContain('Chờ 08/UQ: 1');
     expect(suppressedBadges!.textContent).toContain('Ẩn tháng (PDPL): 2');

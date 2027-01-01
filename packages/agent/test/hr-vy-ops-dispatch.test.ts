@@ -124,7 +124,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         ...FACTS,
         taskText: 'Đối chiếu 05/QTT-TNCN với TK 3335',
       }),
-    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-10' });
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     // Bare insurance mentions without reconcile intent must not hijack payroll or journey packs.
     expect(
       deterministicHrVyOpsPlanFallback({
@@ -826,7 +826,29 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         ...FACTS,
         taskText: 'Rà soát thiếu 03/TNCN và chờ 08/UQ-QTT',
       }),
-    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-10' });
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Explicit tax year takes precedence over deadline months and relative "this month".
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế TNCN năm 2025, hạn nộp tháng 3/2026',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán TNCN năm ngoái trong tháng này',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    // Q1 finalization season (Jan-Apr) defaults to previous tax year when omitted.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra quyết toán thuế TNCN',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
@@ -848,11 +870,23 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Đối chiếu 05/KK-TNCN với TK 3335 tháng 2026-10',
       }),
     ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-10' });
-    // Dual intent with C12 or payroll close stays ambiguous.
+    // Dual intent with C12, 3383, BHXH, or payroll close stays ambiguous.
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
         taskText: 'Đối chiếu 05/QTT-TNCN và C12 tháng 2026-10',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN và TK 3383',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN và BHXH',
       }).kind,
     ).toBeNull();
     expect(

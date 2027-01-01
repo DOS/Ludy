@@ -1822,37 +1822,68 @@ async function buildPitAnnualReconcilePack(
   // Strictly SQL-aggregated contributor counts run sequentially on ctx.trx (zero employee or contractor UUIDs leave PostgreSQL).
   // Count distinct contributors with non-zero PIT so single-taxpayer cohorts are always suppressed
   // even when other staff/contractors exist with 0 PIT withheld.
-  const empMonthRes = await sql<{ month: string; cnt: string }>`
-    SELECT r.month, pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
-    FROM ludy_hr.payroll_run r
-    INNER JOIN ludy_hr.payroll_line l
-      ON l.org_id = r.org_id
-      AND l.legal_entity_id = r.legal_entity_id
-      AND l.run_id = r.id
-    WHERE r.org_id = ${ctx.orgId}::uuid
-      AND r.legal_entity_id = ${entityId}::uuid
-      AND r.status IN ('approved', 'paid', 'closed')
-      AND r.month >= ${fromMonth}
-      AND r.month <= ${toMonth}
-      AND l.status = 'calculated'
-      AND l.pit <> 0
-      AND ${legalEntityScopeSql('r.legal_entity_id')}
-      AND ${legalEntityScopeSql('l.legal_entity_id')}
-    GROUP BY r.month
-  `.execute(ctx.trx);
-  const conMonthRes = await sql<{ month: string; cnt: string }>`
-    SELECT cp.payout_month AS month, pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
-    FROM ludy_hr.contractor_payout cp
-    WHERE cp.org_id = ${ctx.orgId}::uuid
-      AND cp.legal_entity_id = ${entityId}::uuid
-      AND cp.status IN ('approved', 'paid')
-      AND cp.payout_month >= ${fromMonth}
-      AND cp.payout_month <= ${toMonth}
-      AND cp.pit_amount <> 0
-      AND ${legalEntityScopeSql('cp.legal_entity_id')}
-    GROUP BY cp.payout_month
-  `.execute(ctx.trx);
-  const empAnnualRes = await sql<{ cnt: string }>`
+  const [empMonthRes, conMonthRes, empAnnualRes, conAnnualRes] = [
+    await sql<{ month: string; cnt: string }>`
+      SELECT r.month, pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
+      FROM ludy_hr.payroll_run r
+      INNER JOIN ludy_hr.payroll_line l
+        ON l.org_id = r.org_id
+        AND l.legal_entity_id = r.legal_entity_id
+        AND l.run_id = r.id
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.legal_entity_id = ${entityId}::uuid
+        AND r.status IN ('approved', 'paid', 'closed')
+        AND r.month >= ${fromMonth}
+        AND r.month <= ${toMonth}
+        AND l.status = 'calculated'
+        AND l.pit <> 0
+        AND ${legalEntityScopeSql('r.legal_entity_id')}
+        AND ${legalEntityScopeSql('l.legal_entity_id')}
+      GROUP BY r.month
+    `.execute(ctx.trx),
+    await sql<{ month: string; cnt: string }>`
+      SELECT cp.payout_month AS month, pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
+      FROM ludy_hr.contractor_payout cp
+      WHERE cp.org_id = ${ctx.orgId}::uuid
+        AND cp.legal_entity_id = ${entityId}::uuid
+        AND cp.status IN ('approved', 'paid')
+        AND cp.payout_month >= ${fromMonth}
+        AND cp.payout_month <= ${toMonth}
+        AND cp.pit_amount <> 0
+        AND ${legalEntityScopeSql('cp.legal_entity_id')}
+      GROUP BY cp.payout_month
+    `.execute(ctx.trx),
+    await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
+      FROM ludy_hr.payroll_run r
+      INNER JOIN ludy_hr.payroll_line l
+        ON l.org_id = r.org_id
+        AND l.legal_entity_id = r.legal_entity_id
+        AND l.run_id = r.id
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.legal_entity_id = ${entityId}::uuid
+        AND r.status IN ('approved', 'paid', 'closed')
+        AND r.month >= ${fromMonth}
+        AND r.month <= ${toMonth}
+        AND l.status = 'calculated'
+        AND l.pit <> 0
+        AND ${legalEntityScopeSql('r.legal_entity_id')}
+        AND ${legalEntityScopeSql('l.legal_entity_id')}
+    `.execute(ctx.trx),
+    await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
+      FROM ludy_hr.contractor_payout cp
+      WHERE cp.org_id = ${ctx.orgId}::uuid
+        AND cp.legal_entity_id = ${entityId}::uuid
+        AND cp.status IN ('approved', 'paid')
+        AND cp.payout_month >= ${fromMonth}
+        AND cp.payout_month <= ${toMonth}
+        AND cp.pit_amount <> 0
+        AND ${legalEntityScopeSql('cp.legal_entity_id')}
+    `.execute(ctx.trx),
+  ];
+  const prevDecMonth = `${taxYear - 1}-12`;
+  const prevDecEmpRes = await sql<{ cnt: string }>`
     SELECT pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
     FROM ludy_hr.payroll_run r
     INNER JOIN ludy_hr.payroll_line l
@@ -1862,24 +1893,26 @@ async function buildPitAnnualReconcilePack(
     WHERE r.org_id = ${ctx.orgId}::uuid
       AND r.legal_entity_id = ${entityId}::uuid
       AND r.status IN ('approved', 'paid', 'closed')
-      AND r.month >= ${fromMonth}
-      AND r.month <= ${toMonth}
+      AND r.month = ${prevDecMonth}
       AND l.status = 'calculated'
       AND l.pit <> 0
       AND ${legalEntityScopeSql('r.legal_entity_id')}
       AND ${legalEntityScopeSql('l.legal_entity_id')}
   `.execute(ctx.trx);
-  const conAnnualRes = await sql<{ cnt: string }>`
+  const prevDecConRes = await sql<{ cnt: string }>`
     SELECT pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
     FROM ludy_hr.contractor_payout cp
     WHERE cp.org_id = ${ctx.orgId}::uuid
       AND cp.legal_entity_id = ${entityId}::uuid
       AND cp.status IN ('approved', 'paid')
-      AND cp.payout_month >= ${fromMonth}
-      AND cp.payout_month <= ${toMonth}
+      AND cp.payout_month = ${prevDecMonth}
       AND cp.pit_amount <> 0
       AND ${legalEntityScopeSql('cp.legal_entity_id')}
   `.execute(ctx.trx);
+  const prevDecEmp = Number(prevDecEmpRes.rows[0]?.cnt ?? 0);
+  const prevDecCon = Number(prevDecConRes.rows[0]?.cnt ?? 0);
+  const prevDecUnsafe =
+    prevDecEmp === 1 || prevDecCon === 1 || prevDecEmp + prevDecCon === 1;
 
   const empByMonth = new Map<string, number>();
   for (const r of empMonthRes.rows) empByMonth.set(r.month, Number(r.cnt ?? 0));
@@ -1955,6 +1988,11 @@ async function buildPitAnnualReconcilePack(
     employeePitSuppressed ||
     contractorPitSuppressed ||
     annualEmpCount + annualConCount === 1;
+  // Because PIT for month M is normally remitted via GL 3335 debit in M+1 (or posted late),
+  // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed
+  // or when the previous December had a single-taxpayer cohort.
+  const anyMonthSuppressed = states.some((s) => s.suppressed);
+  const suppressAllMonthGl = anyMonthSuppressed || totalsSuppressed || prevDecUnsafe;
 
   let mismatchMonths = 0;
   let unpostedMonths = 0;
@@ -1992,9 +2030,9 @@ async function buildPitAnnualReconcilePack(
       employeePit: suppressed ? null : row.employeePit,
       contractorPit: suppressed ? null : row.contractorPit,
       expectedPit: suppressed ? null : row.expectedPit,
-      gl3335Credit: suppressed ? null : row.gl3335Credit,
-      gl3335Debit: suppressed ? null : row.gl3335Debit,
-      delta: suppressed ? null : row.delta,
+      gl3335Credit: suppressAllMonthGl || suppressed ? null : row.gl3335Credit,
+      gl3335Debit: suppressAllMonthGl || suppressed ? null : row.gl3335Debit,
+      delta: suppressAllMonthGl || suppressed ? null : row.delta,
     };
   });
 
@@ -2032,14 +2070,14 @@ async function buildPitAnnualReconcilePack(
           employeePitTotal: core.employeePitTotal,
           contractorPitTotal: core.contractorPitTotal,
           expectedTotalPit: core.expectedTotalPit,
-          gl3335OpeningCredit: core.gl3335OpeningCredit,
-          gl3335OpeningDebit: core.gl3335OpeningDebit,
-          gl3335AnnualCredit: core.gl3335AnnualCredit,
-          gl3335AnnualDebit: core.gl3335AnnualDebit,
-          gl3335ClosingCredit: core.gl3335ClosingCredit,
-          gl3335ClosingDebit: core.gl3335ClosingDebit,
-          annualDelta: core.annualDelta,
-          unpaidRemaining: core.unpaidRemaining,
+          gl3335OpeningCredit: prevDecUnsafe ? null : core.gl3335OpeningCredit,
+          gl3335OpeningDebit: prevDecUnsafe ? null : core.gl3335OpeningDebit,
+          gl3335AnnualCredit: prevDecUnsafe ? null : core.gl3335AnnualCredit,
+          gl3335AnnualDebit: prevDecUnsafe ? null : core.gl3335AnnualDebit,
+          gl3335ClosingCredit: prevDecUnsafe ? null : core.gl3335ClosingCredit,
+          gl3335ClosingDebit: prevDecUnsafe ? null : core.gl3335ClosingDebit,
+          annualDelta: prevDecUnsafe ? null : core.annualDelta,
+          unpaidRemaining: prevDecUnsafe ? null : core.unpaidRemaining,
         },
     discrepancies: {
       mismatchMonths,
@@ -2238,19 +2276,41 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
       ];
     }
     case 'pit_annual_reconcile_pack': {
-      const monthIssues = pack.discrepancies.mismatchMonths + pack.discrepancies.unpostedMonths;
       const checklistIssues = pack.checklist.missing03Tncn + pack.checklist.pendingAuth;
+      if (!pack.glAvailable) {
+        const tasks: HrVyOpsDraftTaskSpec[] = [
+          {
+            key: 'pit_annual.gl_unavailable',
+            titleVi: `Kiểm tra dữ liệu sổ cái TK 3335 cho quyết toán TNCN năm ${pack.taxYear}`,
+            titleEn: `Check GL 3335 ledger availability for ${pack.taxYear} annual PIT reconciliation`,
+            priority: 'medium',
+            count: 1,
+          },
+        ];
+        if (checklistIssues > 0) {
+          tasks.push({
+            key: 'pit_annual.checklist_review',
+            titleVi: `Rà soát hồ sơ 08/UQ & 03/TNCN năm ${pack.taxYear} (${checklistIssues} mục ẩn danh)`,
+            titleEn: `Review 08/UQ & 03/TNCN readiness for ${pack.taxYear} (${checklistIssues} anonymized items)`,
+            priority: 'medium',
+            count: checklistIssues,
+          });
+        }
+        return tasks;
+      }
+      const monthIssues = pack.discrepancies.mismatchMonths + pack.discrepancies.unpostedMonths;
       const statusNeedsReview = pack.status === 'mismatch' || pack.status === 'unposted';
       const totalIssues = monthIssues + checklistIssues;
       if (totalIssues === 0 && !statusNeedsReview) return [];
+      const displayCount = Math.max(totalIssues, statusNeedsReview ? 1 : 0);
       const hasHigh = monthIssues > 0 || statusNeedsReview;
       return [
         {
           key: 'pit_annual.reconcile_review',
-          titleVi: `Rà soát quyết toán TNCN năm ${pack.taxYear} (${totalIssues} mục ẩn danh)`,
-          titleEn: `Review annual PIT reconciliation for ${pack.taxYear} (${totalIssues} anonymized items)`,
+          titleVi: `Rà soát quyết toán TNCN năm ${pack.taxYear} (${displayCount} mục ẩn danh)`,
+          titleEn: `Review annual PIT reconciliation for ${pack.taxYear} (${displayCount} anonymized items)`,
           priority: hasHigh ? 'high' : 'medium',
-          count: Math.max(totalIssues, statusNeedsReview ? 1 : 0),
+          count: displayCount,
         },
       ];
     }
@@ -2370,19 +2430,25 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       };
     }
     case 'pit_annual_reconcile_pack': {
-      const glVi = pack.glAvailable ? 'đã đối chiếu TK 3335' : 'chưa có sổ cái TK 3335';
-      const glEn = pack.glAvailable ? 'GL 3335 reconciled' : 'GL 3335 unavailable';
-      const supVi =
-        pack.suppressedMonthCount > 0 || pack.totalsSuppressed
+      const supVi = pack.totalsSuppressed
+        ? `, ẩn tổng năm & ${pack.suppressedMonthCount} tháng (PDPL)`
+        : pack.suppressedMonthCount > 0
           ? `, ẩn ${pack.suppressedMonthCount} tháng (PDPL)`
           : '';
-      const supEn =
-        pack.suppressedMonthCount > 0 || pack.totalsSuppressed
+      const supEn = pack.totalsSuppressed
+        ? `, annual & ${pack.suppressedMonthCount} month(s) suppressed (PDPL)`
+        : pack.suppressedMonthCount > 0
           ? `, ${pack.suppressedMonthCount} month(s) suppressed (PDPL)`
           : '';
+      if (!pack.glAvailable) {
+        return {
+          summaryVi: `Quyết toán TNCN ${pack.taxYear} (05/QTT-TNCN): chưa kiểm tra TK 3335 (không đủ dữ liệu sổ cái), ${pack.discrepancies.frozenRunCount} kỳ lương đã chốt, thiếu 03/TNCN: ${pack.checklist.missing03Tncn}, chờ 08/UQ: ${pack.checklist.pendingAuth}${supVi}.`,
+          summaryEn: `Annual PIT reconcile ${pack.taxYear} (05/QTT-TNCN): GL 3335 not checked (ledger unavailable), ${pack.discrepancies.frozenRunCount} frozen run(s), missing 03/TNCN: ${pack.checklist.missing03Tncn}, pending 08/UQ: ${pack.checklist.pendingAuth}${supEn}.`,
+        };
+      }
       return {
-        summaryVi: `Quyết toán TNCN ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): ${glVi}, ${pack.discrepancies.mismatchMonths} tháng lệch/${pack.discrepancies.unpostedMonths} chưa hạch toán/${pack.discrepancies.partialPaymentMonths} nộp một phần, thiếu 03/TNCN: ${pack.checklist.missing03Tncn}, chờ 08/UQ: ${pack.checklist.pendingAuth}${supVi}.`,
-        summaryEn: `Annual PIT reconcile ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): ${glEn}, ${pack.discrepancies.mismatchMonths} mismatch/${pack.discrepancies.unpostedMonths} unposted/${pack.discrepancies.partialPaymentMonths} partial months, missing 03/TNCN: ${pack.checklist.missing03Tncn}, pending 08/UQ: ${pack.checklist.pendingAuth}${supEn}.`,
+        summaryVi: `Quyết toán TNCN ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): đã đối chiếu TK 3335, ${pack.discrepancies.mismatchMonths} tháng lệch/${pack.discrepancies.unpostedMonths} chưa hạch toán/${pack.discrepancies.partialPaymentMonths} nộp một phần, thiếu 03/TNCN: ${pack.checklist.missing03Tncn}, chờ 08/UQ: ${pack.checklist.pendingAuth}${supVi}.`,
+        summaryEn: `Annual PIT reconcile ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): GL 3335 reconciled, ${pack.discrepancies.mismatchMonths} mismatch/${pack.discrepancies.unpostedMonths} unposted/${pack.discrepancies.partialPaymentMonths} partial months, missing 03/TNCN: ${pack.checklist.missing03Tncn}, pending 08/UQ: ${pack.checklist.pendingAuth}${supEn}.`,
       };
     }
   }
@@ -2508,7 +2574,12 @@ export const hrVyOpsDispatch = defineCommand({
         break;
       }
       case 'pit_annual_reconcile_pack': {
-        const taxYear = Number(month.slice(0, 4));
+        const yearNum = Number(asOf.slice(0, 4));
+        const monthNum = Number(asOf.slice(5, 7));
+        const defaultPitMonth =
+          monthNum <= 4 && yearNum - 1 >= 2020 ? `${yearNum - 1}-12` : `${yearNum}-12`;
+        const pitMonth = input.month ?? defaultPitMonth;
+        const taxYear = Number(pitMonth.slice(0, 4));
         if (!Number.isInteger(taxYear) || taxYear < 2020 || taxYear > 2099) {
           throw new DomainError(
             'INVALID_INPUT',

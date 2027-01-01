@@ -15,10 +15,11 @@ import {
   HR_VY_OPS_ALERTS_MAX,
   HR_VY_OPS_DISPATCH_COMMAND,
   HR_VY_OPS_READINESS_QUERY,
+  zHouseholdS1aGet,
   type HrVyOpsDispatchResult,
   type HrVyOpsReadinessResult,
 } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, defineQuery, parseVaultKey } from '@ludy/kernel-runtime';
 import { hrCommands, hrManifest, hrQueries } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -1739,6 +1740,12 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         missing03Tncn: 1,
       });
     }
+    // When GL 3335 is unavailable, draft medium-priority GL availability + checklist tasks (never high unposted).
+    expect(soloRes.draftTasks).toEqual([
+      expect.objectContaining({ key: 'pit_annual.gl_unavailable', priority: 'medium', count: 1 }),
+      expect.objectContaining({ key: 'pit_annual.checklist_review', priority: 'medium', count: 2 }),
+    ]);
+    expect(soloRes.summaryVi).toContain('ẩn tổng năm');
 
     const soloSerialized = JSON.stringify(soloRes);
     for (const forbidden of [
@@ -1881,5 +1888,116 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(safeRes)).not.toContain(safeE1);
     expect(JSON.stringify(safeRes)).not.toContain(safeE2);
     expect(JSON.stringify(safeRes)).not.toContain('PIT Safe Emp A');
+
+    // Case 4: Real-Postgres next-month GL 3335 remittance leak guard (finance.ledger.period available).
+    // March has 1 solo employee (1234567.00); April has 0 employees but pays 1234567 via GL 3335 debit.
+    const makeGlRuntime = (
+      ledgerByPeriod: Record<string, { openingCredit: string; debit: string; credit: string; closingCredit: string }>,
+    ) => {
+      const shippedWithFinance = ['kernel', 'hr', 'finance'] as const;
+      const ledgerStub = defineQuery({
+        name: 'finance.ledger.period',
+        input: zHouseholdS1aGet,
+        access: ['owner', 'admin'],
+        handler: async (_ctx, inp) => {
+          const row = ledgerByPeriod[inp.period] ?? {
+            openingCredit: '0',
+            debit: '0',
+            credit: '0',
+            closingCredit: '0',
+          };
+          return {
+            trialBalance: {
+              rows: [
+                {
+                  accountCode: '3335',
+                  accountName: 'PIT payable',
+                  parentCode: '333',
+                  level: 2,
+                  openingDebit: '0',
+                  openingCredit: row.openingCredit,
+                  debit: row.debit,
+                  credit: row.credit,
+                  closingDebit: '0',
+                  closingCredit: row.closingCredit,
+                },
+              ],
+            },
+          };
+        },
+      });
+      return new Runtime(createDb(appPool), {
+        manifests: [kernelManifest.tables, hrManifest.tables],
+        subjectVault: new SubjectVault(
+          new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO),
+        ),
+        readAuditKey: randomBytes(32),
+      }).register({
+        commands: [...buildKernelCommands({ shippedModules: shippedWithFinance }), ...hrCommands],
+        queries: [
+          ...kernelQueries({
+            inboundDomain: null,
+            apps: { shipped: shippedWithFinance, deployment: shippedWithFinance, entitlements: async () => ['full'] },
+          }),
+          ...hrQueries,
+          ledgerStub,
+        ],
+      });
+    };
+
+    const remitRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '1234567', debit: '1234567', closingCredit: '0' },
+      '2026-03': { openingCredit: '0', credit: '1234567', debit: '0', closingCredit: '1234567' },
+      '2026-04': { openingCredit: '1234567', credit: '0', debit: '1234567', closingCredit: '0' },
+    });
+    const remitRes = await remitRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-pit-remit-${randomUUID().slice(0, 8)}` },
+    );
+    expect(remitRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (remitRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(remitRes.pack.glAvailable).toBe(true);
+      expect(remitRes.pack.totalsSuppressed).toBe(true);
+      const apr = remitRes.pack.months.find((m) => m.month === '2026-04')!;
+      expect(apr.gl3335Credit).toBeNull();
+      expect(apr.gl3335Debit).toBeNull();
+      expect(apr.delta).toBeNull();
+    }
+    expect(JSON.stringify(remitRes)).not.toContain('1234567');
+
+    // Case 5: Previous December solo taxpayer guard on opening/closing balances and monthly GL rows.
+    await seedFrozenRun(safeOrgId, safeEntityId, '2025-12', [
+      { employeeId: safeE1, pit: '777777.00' },
+    ]);
+    const prevDecRt = makeGlRuntime({
+      '2026': { openingCredit: '777777', credit: '6000000', debit: '6777777', closingCredit: '0' },
+      '2026-01': { openingCredit: '777777', credit: '3000000', debit: '3777777', closingCredit: '0' },
+      '2026-02': { openingCredit: '0', credit: '3000000', debit: '3000000', closingCredit: '0' },
+    });
+    const prevDecRes = await prevDecRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: safeOrgId, idempotencyKey: `hr-vy-pit-prev-${randomUUID().slice(0, 8)}` },
+    );
+    expect(prevDecRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (prevDecRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(prevDecRes.pack.glAvailable).toBe(true);
+      expect(prevDecRes.pack.totalsSuppressed).toBe(false);
+      expect(prevDecRes.pack.totals.expectedTotalPit).toBe('6000000');
+      expect(prevDecRes.pack.totals.gl3335OpeningCredit).toBeNull();
+      expect(prevDecRes.pack.totals.gl3335OpeningDebit).toBeNull();
+      expect(prevDecRes.pack.totals.gl3335AnnualCredit).toBeNull();
+      expect(prevDecRes.pack.totals.gl3335AnnualDebit).toBeNull();
+      expect(prevDecRes.pack.totals.gl3335ClosingCredit).toBeNull();
+      expect(prevDecRes.pack.totals.gl3335ClosingDebit).toBeNull();
+      expect(prevDecRes.pack.totals.annualDelta).toBeNull();
+      expect(prevDecRes.pack.totals.unpaidRemaining).toBeNull();
+      const jan = prevDecRes.pack.months.find((m) => m.month === '2026-01')!;
+      expect(jan.gl3335Debit).toBeNull();
+      expect(jan.gl3335Credit).toBeNull();
+      expect(jan.delta).toBeNull();
+    }
+    expect(JSON.stringify(prevDecRes)).not.toContain('777777');
   });
 });

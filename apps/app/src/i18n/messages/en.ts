@@ -83363,6 +83363,7 @@ export const en = {
         totalsSuppressed: 'Annual totals suppressed (PDPL)',
         expectedTotalBadge: 'Expected PIT: {amount}',
         monthsBadge: 'Months: {mismatch} mismatch / {unposted} unposted / {partial} partial',
+        monthsUncheckedBadge: 'GL unchecked ({count} frozen run(s))',
         missing03Badge: 'Missing 03/TNCN: {count}',
         pendingAuthBadge: 'Pending 08/UQ: {count}',
         suppressedMonthsBadge: 'Months suppressed (PDPL): {count}',
