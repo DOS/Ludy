@@ -19,9 +19,6 @@ import {
   lintEmailCampaignContent,
   normalizeEmailSequenceTriggerConfig,
   tableWrite,
-  vietnamDayBounds,
-  vietnamMonth,
-  vietnamToday,
   zEmailBlocks,
   zEmailSequenceCreateCall,
   zEmailSequenceCrmTriggerInput,
@@ -69,6 +66,7 @@ import {
 import {
   enforceMarketingGuardInTx,
   getContextEmailQuota,
+  isOrgEmailDeferActive,
   progressWarmupIfDueInTx,
   readMarketingSetting,
   resolveOrgMarketingFrom,
@@ -91,8 +89,7 @@ import {
 import { appendConsentAndSyncSubscription } from './consent.ts';
 import { emailManifest } from './manifest.ts';
 import { readOrgEmailLocale } from './org-locale.ts';
-import { EMAIL_MARKETING_GUARD_SOURCES } from './senders.ts';
-import { defaultMonthlySendCap, deploymentPublicUrl } from './settings.ts';
+import { deploymentPublicUrl } from './settings.ts';
 
 const ALL_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
 const MEMBERS = ['owner', 'admin', 'member'] as const;
@@ -1414,51 +1411,6 @@ async function contactHasInboundReplySince(
        AND GREATEST(cm.sent_at, cm.received_at) >= ${params.since}
      LIMIT 1`.execute(ctx.trx);
   return byEmail.length > 0;
-}
-
-async function isOrgEmailDeferActive(
-  ctx: CommandContext,
-  reason: EmailSequenceOrgCapDeferReason,
-  now: Date,
-): Promise<boolean> {
-  const setting = await readMarketingSetting(ctx);
-  if (reason === 'guard_paused') {
-    return setting.guardPausedAt !== null;
-  }
-  if (reason === 'daily_cap') {
-    const effectiveDailyCap = Math.min(setting.warmupDailyCap, setting.maxDailyCap);
-    const { start: todayStart, end: todayEnd } = vietnamDayBounds(vietnamToday(now));
-    const { rows } = await sql<{ cnt: string }>`
-      SELECT pg_catalog.count(*)::text AS cnt
-        FROM ludy_kernel.mail_message m
-       WHERE m.org_id = ${ctx.orgId}::uuid
-         AND m.stream = 'marketing'
-         AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
-         AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
-         AND m.created_at >= ${todayStart}
-         AND m.created_at < ${todayEnd}`.execute(ctx.trx);
-    return Number(rows[0]?.cnt ?? '0') >= effectiveDailyCap;
-  }
-  const commercialQuota = getContextEmailQuota(ctx);
-  if (commercialQuota && commercialQuota.hard !== null) {
-    const commercialUsed = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, now, { includeQueued: true });
-    if (commercialUsed >= commercialQuota.hard) {
-      return true;
-    }
-  }
-  const effectiveMonthlyCap = setting.monthlySendCap ?? defaultMonthlySendCap();
-  const monthStart = vietnamDayBounds(`${vietnamMonth(now)}-01`).start;
-  const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
-  const { rows } = await sql<{ cnt: string }>`
-    SELECT pg_catalog.count(*)::text AS cnt
-      FROM ludy_kernel.mail_message m
-     WHERE m.org_id = ${ctx.orgId}::uuid
-       AND m.stream = 'marketing'
-       AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
-       AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
-       AND m.created_at >= ${monthStart}
-       AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
-  return Number(rows[0]?.cnt ?? '0') >= effectiveMonthlyCap;
 }
 
 export const emailSequenceDispatchEnrollment = defineCommand({

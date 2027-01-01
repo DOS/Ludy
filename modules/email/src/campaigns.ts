@@ -83,6 +83,7 @@ import {
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { loadAudienceRow, resolveSubscribedAudienceCandidates } from './audiences.ts';
+import type { EmailOrgCapDeferReason } from './cap-defer.ts';
 import { effectiveSpfInclude, effectiveSpfOk, hasPendingSpfRecheck, resolveFrom, type SenderDomainState } from './domain.ts';
 import {
   buildRankedCampaignLinkBreakdown,
@@ -761,6 +762,51 @@ export function setContextEmailQuota(ctx: CommandContext, quota: SoftHardQuota |
 
 export function getContextEmailQuota(ctx: CommandContext): SoftHardQuota | null {
   return contextEmailQuotas.get(ctx) ?? null;
+}
+
+export async function isOrgEmailDeferActive(
+  ctx: CommandContext,
+  reason: EmailOrgCapDeferReason,
+  now: Date,
+): Promise<boolean> {
+  const setting = await readMarketingSetting(ctx);
+  if (reason === 'guard_paused') {
+    return setting.guardPausedAt !== null;
+  }
+  if (reason === 'daily_cap') {
+    const effectiveDailyCap = Math.min(setting.warmupDailyCap, setting.maxDailyCap);
+    const { start: todayStart, end: todayEnd } = vietnamDayBounds(vietnamToday(now));
+    const { rows } = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS cnt
+        FROM ludy_kernel.mail_message m
+       WHERE m.org_id = ${ctx.orgId}::uuid
+         AND m.stream = 'marketing'
+         AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
+         AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+         AND m.created_at >= ${todayStart}
+         AND m.created_at < ${todayEnd}`.execute(ctx.trx);
+    return Number(rows[0]?.cnt ?? '0') >= effectiveDailyCap;
+  }
+  const commercialQuota = getContextEmailQuota(ctx);
+  if (commercialQuota && commercialQuota.hard !== null) {
+    const commercialUsed = await countMonthlyBillableOutboundEmails(ctx.trx, ctx.orgId, now, { includeQueued: true });
+    if (commercialUsed >= commercialQuota.hard) {
+      return true;
+    }
+  }
+  const effectiveMonthlyCap = setting.monthlySendCap ?? defaultMonthlySendCap();
+  const monthStart = vietnamDayBounds(`${vietnamMonth(now)}-01`).start;
+  const nextMonthStart = vietnamDayBounds(`${vietnamMonth(new Date(monthStart.getTime() + 32 * 86_400_000))}-01`).start;
+  const { rows } = await sql<{ cnt: string }>`
+    SELECT pg_catalog.count(*)::text AS cnt
+      FROM ludy_kernel.mail_message m
+     WHERE m.org_id = ${ctx.orgId}::uuid
+       AND m.stream = 'marketing'
+       AND m.source = ANY(${[...EMAIL_MARKETING_GUARD_SOURCES]}::text[])
+       AND m.status IN ('queued', 'sending', 'sent', 'delivered', 'bounced', 'complained', 'ambiguous')
+       AND m.created_at >= ${monthStart}
+       AND m.created_at < ${nextMonthStart}`.execute(ctx.trx);
+  return Number(rows[0]?.cnt ?? '0') >= effectiveMonthlyCap;
 }
 
 export async function progressWarmupIfDueInTx(
