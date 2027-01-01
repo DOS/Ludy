@@ -342,7 +342,7 @@ export function addDaysIso(ymd: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
-function parseStoredObligationItems(raw: unknown): SignObligationItemContract[] {
+export function parseStoredObligationItems(raw: unknown): SignObligationItemContract[] {
   let list: unknown = raw;
   if (typeof raw === 'string') {
     try {
@@ -394,7 +394,7 @@ function parseStoredObligationItems(raw: unknown): SignObligationItemContract[] 
   return out;
 }
 
-function parseStoredProposal(raw: unknown): SignObligationProposalContract | null {
+export function parseStoredProposal(raw: unknown): SignObligationProposalContract | null {
   let obj: unknown = raw;
   if (typeof raw === 'string') {
     try {

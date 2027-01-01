@@ -126,13 +126,17 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
 
     const expectedQueriesByPack: ReadonlyArray<
       readonly [
-        'renewal_and_expiry_pack' | 'post_seal_handoff_pack' | 'stuck_signers_and_installments_pack',
+        | 'renewal_and_expiry_pack'
+        | 'post_seal_handoff_pack'
+        | 'stuck_signers_and_installments_pack'
+        | 'obligations_and_milestones_pack',
         number,
       ]
     > = [
       ['renewal_and_expiry_pack', 2],
       ['post_seal_handoff_pack', 2],
       ['stuck_signers_and_installments_pack', 4],
+      ['obligations_and_milestones_pack', 2],
     ];
 
     for (const [kind, expectedCount] of expectedQueriesByPack) {
@@ -325,5 +329,248 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('aggregates obligations_and_milestones_pack accurately, flags >8 currencies, avoids double-counting, and excludes confidential rows in JS (#14167)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T03:00:00.000Z'));
+    try {
+      const today = vietnamToday(new Date());
+      const currencies = ['VND', 'USD', 'EUR', 'JPY', 'GBP', 'AUD', 'CAD', 'SGD', 'CHF'];
+      const makeProposedRows = (list: readonly string[]) => [
+        ...list.map((currency) => ({
+          proposal_json: {
+            counterpartyName: 'SECRET-COUNTERPARTY',
+            contractValue: '100.50',
+            currency,
+            citations: [{ field: 'contractValue', pageNumber: 1, quoteExcerpt: 'SECRET-CLAUSE-TEXT' }],
+            obligations: [
+              { id: 'p1', title: 'SECRET-PROPOSED-ITEM', dueDate: addDaysIso(today, 5), pageNumber: 1, quoteExcerpt: 'SECRET-QUOTE' },
+            ],
+          },
+          contract_value: null,
+          currency: 'VND',
+          obligations_json: [],
+          source_kind: 'standalone',
+          retained_org_visible: true,
+        })),
+        // Defense-in-depth: confidential/unknown/private rows must be excluded in JS too.
+        {
+          proposal_json: {
+            counterpartyName: 'HR-SECRET-PARTY',
+            contractValue: '999999',
+            currency: 'ZZZ',
+            obligations: [{ id: 'h1', title: 'HR-SECRET', pageNumber: 1, quoteExcerpt: 'HR-QUOTE' }],
+          },
+          contract_value: '999999',
+          currency: 'ZZZ',
+          obligations_json: [],
+          source_kind: 'hr_contract',
+          retained_org_visible: true,
+        },
+        {
+          proposal_json: {
+            counterpartyName: 'MIN-SECRET-PARTY',
+            contractValue: '888888',
+            currency: 'YYY',
+            obligations: [{ id: 'm1', title: 'MIN-SECRET', pageNumber: 1, quoteExcerpt: 'MIN-QUOTE' }],
+          },
+          contract_value: '888888',
+          currency: 'YYY',
+          obligations_json: [],
+          source_kind: 'meeting_minutes',
+          retained_org_visible: false,
+        },
+        {
+          proposal_json: {
+            counterpartyName: 'UNK-PARTY',
+            contractValue: '777777',
+            currency: 'XXX',
+            obligations: [],
+          },
+          contract_value: '777777',
+          currency: 'XXX',
+          obligations_json: [],
+          source_kind: 'unknown_future_kind',
+          retained_org_visible: true,
+        },
+      ];
+
+      const milestoneRows = [
+        // One envelope with 2 due/overdue milestones + 1 completed + 1 undated + 1 far-future:
+        // contract_value MUST be added only once!
+        {
+          obligations_json: [
+            { id: 'o1', title: 'SECRET-OVERDUE', dueDate: addDaysIso(today, -3), status: 'pending' },
+            { id: 'o2', title: 'SECRET-D5', dueDate: addDaysIso(today, 5), status: 'pending' },
+            { id: 'o3', title: 'SECRET-D12', dueDate: addDaysIso(today, 12), status: 'pending' },
+            { id: 'o4', title: 'SECRET-D25', dueDate: addDaysIso(today, 25), status: 'pending' },
+            { id: 'o5', title: 'SECRET-D60', dueDate: addDaysIso(today, 60), status: 'pending' },
+            { id: 'o6', title: 'SECRET-D120', dueDate: addDaysIso(today, 120), status: 'pending' },
+            { id: 'o7', title: 'SECRET-UNDATED', dueDate: null, status: 'pending' },
+            { id: 'o8', title: 'SECRET-DONE', dueDate: addDaysIso(today, -1), status: 'completed' },
+          ],
+          contract_value: '250.25',
+          currency: 'USD',
+          source_kind: 'crm_quote',
+          retained_org_visible: true,
+        },
+        // Private retained row must be ignored in JS too.
+        {
+          obligations_json: [
+            { id: 'p-priv', title: 'PRIV-MILESTONE', dueDate: addDaysIso(today, -2), status: 'pending' },
+          ],
+          contract_value: '555555',
+          currency: 'QQQ',
+          source_kind: 'standalone',
+          retained_org_visible: false,
+        },
+      ];
+
+      const runPack = async (list: readonly string[]): Promise<SignVyOpsDispatchResult> => {
+        const { trx } = createFakeTrx((compiled) => {
+          if (compiled.sql.includes('ctx_le_scope')) {
+            return { rows: [{ whole_org: true }] };
+          }
+          if (compiled.sql.includes('envelope_obligation') && compiled.parameters.includes('proposed')) {
+            return { rows: makeProposedRows(list) };
+          }
+          if (compiled.sql.includes('envelope_obligation') && compiled.parameters.includes('confirmed')) {
+            return { rows: milestoneRows };
+          }
+          return { rows: [] };
+        });
+        return await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+          kind: 'obligations_and_milestones_pack',
+          windowDays: 30,
+          horizonDays: 30,
+          stageTasks: false,
+          language: 'vi',
+          taintedAiInput: false,
+        });
+      };
+
+      const overflow = await runPack(currencies);
+      expect(overflow.pack.kind).toBe('obligations_and_milestones_pack');
+      if (overflow.pack.kind === 'obligations_and_milestones_pack') {
+        expect(overflow.pack.counts).toEqual({
+          pendingProposalsCount: 9,
+          proposedMilestonesCount: 9,
+          envelopesWithDueMilestonesCount: 1,
+          overdueMilestonesCount: 1,
+          dueSoon7dMilestonesCount: 1,
+          dueInHorizonMilestonesCount: 3,
+          undatedPendingMilestonesCount: 1,
+        });
+        expect(overflow.pack.dayBuckets).toEqual({
+          overdue: 1,
+          d0_7: 1,
+          d8_14: 1,
+          d15_30: 1,
+          d31_90: 1,
+          d91_plus: 1,
+        });
+        expect(overflow.pack.truncated).toBe(true);
+        expect(overflow.pack.totalsByCurrency).toHaveLength(8);
+        const usd = overflow.pack.totalsByCurrency.find((c) => c.currency === 'USD');
+        expect(usd).toEqual({
+          currency: 'USD',
+          proposedTotal: '100.5',
+          dueMilestoneContractTotal: '250.25',
+        });
+      }
+      const serialized = JSON.stringify(overflow);
+      for (const secret of [
+        'SECRET-COUNTERPARTY',
+        'SECRET-CLAUSE-TEXT',
+        'SECRET-PROPOSED-ITEM',
+        'SECRET-OVERDUE',
+        'HR-SECRET-PARTY',
+        'MIN-SECRET-PARTY',
+        'PRIV-MILESTONE',
+        '999999',
+        '888888',
+        '777777',
+        '555555',
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+
+      const exactEight = await runPack(currencies.slice(0, 8));
+      expect(exactEight.pack.kind).toBe('obligations_and_milestones_pack');
+      if (exactEight.pack.kind === 'obligations_and_milestones_pack') {
+        expect(exactEight.pack.truncated).toBe(false);
+        expect(exactEight.pack.totalsByCurrency).toHaveLength(8);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('counts deterministic proposed rows with proposal_json = null using row contract_value (#14167)', async () => {
+    const { trx } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('ctx_le_scope')) {
+        return { rows: [{ whole_org: true }] };
+      }
+      if (compiled.sql.includes('envelope_obligation') && compiled.parameters.includes('proposed')) {
+        return {
+          rows: [
+            {
+              proposal_json: null,
+              contract_value: '45000000.0000',
+              currency: 'VND',
+              obligations_json: [],
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+      kind: 'obligations_and_milestones_pack',
+      windowDays: 30,
+      horizonDays: 30,
+      stageTasks: false,
+      language: 'en',
+      taintedAiInput: false,
+    });
+    expect(res.pack.kind).toBe('obligations_and_milestones_pack');
+    if (res.pack.kind === 'obligations_and_milestones_pack') {
+      expect(res.pack.counts.pendingProposalsCount).toBe(1);
+      expect(res.pack.counts.proposedMilestonesCount).toBe(0);
+      expect(res.pack.totalsByCurrency).toEqual([
+        { currency: 'VND', proposedTotal: '45000000', dueMilestoneContractTotal: '0' },
+      ]);
+    }
+    expect(res.summaryEn).not.toContain('AI proposals');
+    expect(res.summaryVi).not.toContain('đề xuất AI');
+    expect(res.draftTasks[0]?.titleEn).toBe('Review 1 pending obligation proposal(s)');
+  });
+
+  it('fails closed with branch_scope_sealed_closed when ctx_le_scope does not include *', async () => {
+    const { trx } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('ctx_le_scope')) {
+        return { rows: [{ whole_org: false }] };
+      }
+      return { rows: [] };
+    });
+
+    await expect(
+      signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'obligations_and_milestones_pack',
+        windowDays: 30,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'en',
+        taintedAiInput: false,
+      }),
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      status: 403,
+      details: { rule: 'branch_scope_sealed_closed' },
+    });
   });
 });

@@ -58,7 +58,7 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(built.prompt).toContain('renewal_and_expiry_pack');
   });
 
-  it('routes all 3 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+  it('routes all 4 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
     expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
       kind: 'renewal_and_expiry_pack',
       horizonDays: 30,
@@ -90,7 +90,68 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Rà soát đề xuất nghĩa vụ và mốc nghĩa vụ hợp đồng trong 45 ngày tới',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'obligations_and_milestones_pack',
+      windowDays: 30,
+      horizonDays: 45,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check pending obligation proposals and milestones in 60 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'obligations_and_milestones_pack',
+      windowDays: 30,
+      horizonDays: 60,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check renewals and post-seal handoffs together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check installment milestones',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra mốc hợp đồng trong 30 ngày tới',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'obligations_and_milestones_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Payment milestone reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Milestone payment reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check renewals and obligations together',
         language: 'en',
       }).kind,
     ).toBeNull();

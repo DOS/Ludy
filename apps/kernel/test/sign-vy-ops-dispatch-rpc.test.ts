@@ -17,7 +17,12 @@ const READY: SignVyOpsReadinessResult = {
   appEnabled: true,
   aiStopped: false,
   aiBudgetSpent: false,
-  supportedPacks: ['renewal_and_expiry_pack', 'post_seal_handoff_pack', 'stuck_signers_and_installments_pack'],
+  supportedPacks: [
+    'renewal_and_expiry_pack',
+    'post_seal_handoff_pack',
+    'stuck_signers_and_installments_pack',
+    'obligations_and_milestones_pack',
+  ],
   actionHintVi: 'ready',
   actionHintEn: 'ready',
 };

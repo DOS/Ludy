@@ -89,6 +89,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'renewal_and_expiry_pack',
                       'post_seal_handoff_pack',
                       'stuck_signers_and_installments_pack',
+                      'obligations_and_milestones_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -249,6 +250,7 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     });
     await flush();
 
+    expect(container.querySelector('[data-testid="vy-sign-ops-pack-obligations_and_milestones_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-result"]')).not.toBeNull();
     expect(announcement.textContent).toContain(truncatedInstallmentsResult.summaryVi);
     expect(announcement.textContent).toContain('lược bỏ');
