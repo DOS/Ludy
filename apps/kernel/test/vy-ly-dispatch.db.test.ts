@@ -1504,4 +1504,275 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
     expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
   });
+
+  it('Wave 44-2: dispatches books_health_and_unusual_entries_pack with ended-month gate, score/checks, bounded decimal entries, cross-org/RBAC/kill-switch safety, and zero side effects (#14165)', async () => {
+    const owner = await person('w44-owner');
+    const member = await person('w44-member');
+    const otherOwner = await person('w44-other-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `W44Org ${randomUUID().slice(0, 6)}`);
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), `W44Other ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
+        orgId,
+        member,
+      ]),
+    );
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const otherEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [otherOrgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-10',
+          legalEntityId: entityId,
+          idempotencyKey: 'w44-bhl-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+
+    // Ordinary member rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-10',
+          legalEntityId: entityId,
+          idempotencyKey: 'w44-bhl-member-01',
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // Cross-org legalEntityId fails closed.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-10',
+          legalEntityId: otherEntityId,
+          idempotencyKey: 'w44-bhl-xorg-001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // Current/ongoing month is rejected (ended-month only for unusual entries, Asia/Ho_Chi_Minh matches databaseToday).
+    const currentMonth = await admin(
+      async (c) =>
+        (
+          await c.query<{ ym: string }>(
+            `SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM') AS ym`,
+          )
+        ).rows[0]!.ym,
+    );
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: currentMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'books-curmon-0001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'MONTH_NOT_ENDED', status: 422 });
+
+    // Empty org + ended month returns 'empty' (no_data semantics) with zero proposals.
+    const emptyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        legalEntityId: entityId,
+        idempotencyKey: 'books-empty-00001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyRes.status).toBe('empty');
+    expect(emptyRes.createdProposalIds).toEqual([]);
+    expect(emptyRes.totalAmount).toBe('0');
+
+    // Seed a Saturday (2026-10-17) cash_voucher entry >= 5,000,000 VND to trigger a real off_day hit,
+    // with a secret PII memo that must NOT leak into the draft proposal payload.
+    const offDayEntryId = randomUUID();
+    const secretMemo = 'Confidential Director Bonus Tran Van C 0901234567';
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-17'::date, $3, 'finance.cash_voucher', $4, $5)`,
+        [orgId, offDayEntryId, secretMemo, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 6500000::numeric, 0, $3),
+                ($1, $2, 2, '1111', 0, 6500000::numeric, $3)`,
+        [orgId, offDayEntryId, entityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
+
+    const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
+    const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
+    const beforeMarks = await countRows('ludy_finance.entry_review_mark', orgId);
+
+    const res = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w44-bhl-active-1',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(res.status).toBe('prepared');
+    expect(res.itemCount).toBe(1);
+    expect(res.totalAmount).toBe('6500000');
+    expect(res.createdProposalIds).toHaveLength(1);
+    expect(res.postedEntriesCreated).toBe(0);
+    expect(res.outboundSendsCreated).toBe(0);
+    expect(res.bankTransfersCreated).toBe(0);
+
+    const detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(detail.vyLyDraft?.draftType).toBe('books_health_and_unusual_entries_pack');
+    expect(JSON.stringify(detail.vyLyDraft)).not.toContain(secretMemo);
+    if (detail.vyLyDraft?.draftType === 'books_health_and_unusual_entries_pack') {
+      expect(detail.vyLyDraft.month).toBe('2026-10');
+      expect(detail.vyLyDraft.hasData).toBe(true);
+      expect(detail.vyLyDraft.score).toBeGreaterThanOrEqual(0);
+      expect(detail.vyLyDraft.score).toBeLessThanOrEqual(100);
+      expect(detail.vyLyDraft.checks.length).toBeGreaterThan(0);
+      expect(detail.vyLyDraft.items).toHaveLength(1);
+      expect(detail.vyLyDraft.items[0]?.rule).toBe('off_day');
+      expect(detail.vyLyDraft.items[0]?.day).toBe('weekend');
+      expect(detail.vyLyDraft.items[0]?.amount).toBe('6500000');
+      expect(detail.vyLyDraft.items[0]?.entryId).toBe(offDayEntryId.toLowerCase());
+    }
+
+    // Stored proposal payload explicitly forbids auto review mark, ledger posting, and outbound sends.
+    const storedPayload = await admin(
+      async (c) =>
+        (
+          await c.query<{ payload: Record<string, unknown> }>(
+            `SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+            [orgId, res.createdProposalIds[0]!],
+          )
+        ).rows[0]!.payload,
+    );
+    expect(storedPayload.autoReviewMarkAllowed).toBe(false);
+    expect(storedPayload.ledgerPostAllowed).toBe(false);
+    expect(storedPayload.outboundSendAllowed).toBe(false);
+    expect(storedPayload.requiresHumanApproval).toBe(true);
+
+    // Member cannot inspect vyLyDraft preview.
+    const memberDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(member), orgId },
+    );
+    expect(memberDetail.vyLyDraft).toBeNull();
+
+    // Idempotent replay reuses the existing proposal.
+    const replay = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w44-bhl-active-1',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(replay.status).toBe('reused');
+    expect(replay.reusedProposalIds).toEqual(res.createdProposalIds);
+
+    // Engage finance module kill switch and verify orchestrator skips AI while still working deterministically.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'finance', 'wave44-test', $2)`,
+        [orgId, owner],
+      ),
+    );
+    const killOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: {
+          query: (name, qInput) => rt.query(name, qInput, { actor: asUser(owner), orgId }),
+          execute: (name, cInput, key) =>
+            rt.execute(name, cInput, { actor: asUser(owner), orgId, idempotencyKey: key ?? randomUUID() }),
+        },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => {
+          throw new Error('AI generator must not run when kill switch is engaged');
+        },
+      },
+      {
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 2026-10',
+        idempotencyKey: 'w44-bhl-killsw-1',
+        legalEntityId: entityId,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(killOut.status).toBe('prepared');
+    expect(killOut.dispatched).toBe(true);
+    expect(killOut.ai).toBe('off');
+    if (killOut.dispatched) {
+      expect(killOut.killSwitched).toBe(true);
+      expect(killOut.result.kind).toBe('books_health_and_unusual_entries_pack');
+      expect(killOut.result.postedEntriesCreated).toBe(0);
+      expect(killOut.result.outboundSendsCreated).toBe(0);
+      expect(killOut.result.bankTransfersCreated).toBe(0);
+    }
+
+    // Zero writes to journal_entry, cash_voucher, or entry_review_mark (human-only!).
+    expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
+    expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
+    expect(await countRows('ludy_finance.entry_review_mark', orgId)).toBe(beforeMarks);
+  });
 });

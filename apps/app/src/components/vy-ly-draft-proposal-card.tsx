@@ -47,6 +47,8 @@ export function VyLyDraftProposalCard({
 }) {
   const t = useTranslations('inboxDetail');
   const tVat = useTranslations('vat');
+  const tBooksHealth = useTranslations('booksHealth');
+  const tUnusualRules = useTranslations('financeOverview.unusual.intelligence.filters');
   const f = useFormat();
   const isAr = draft.draftType === 'ar_reminder_drafts';
   const isAp = draft.draftType === 'ap_payout_batch_draft';
@@ -54,6 +56,7 @@ export function VyLyDraftProposalCard({
   const isRecurring = draft.draftType === 'recurring_expense_draft_pack';
   const isVatTie = draft.draftType === 'vat_tie_audit_brief';
   const isBankTriage = draft.draftType === 'bank_unmatched_triage_pack';
+  const isBooksHealth = draft.draftType === 'books_health_and_unusual_entries_pack';
 
   const sourceLabel = isAr
     ? t('vyLyDraftArCardSource')
@@ -65,7 +68,9 @@ export function VyLyDraftProposalCard({
           ? t('vyLyDraftVatTieCardSource')
           : isBankTriage
             ? t('vyLyDraftBankTriageCardSource')
-            : t('vyLyDraftRecurringCardSource');
+            : isBooksHealth
+              ? t('vyLyDraftBooksHealthCardSource')
+              : t('vyLyDraftRecurringCardSource');
   const noSideEffectsLabel = isAr
     ? t('vyLyDraftArNoSideEffects')
     : isAp
@@ -76,7 +81,9 @@ export function VyLyDraftProposalCard({
           ? t('vyLyDraftVatTieNoSideEffects')
           : isBankTriage
             ? t('vyLyDraftBankTriageNoSideEffects')
-            : t('vyLyDraftRecurringNoSideEffects');
+            : isBooksHealth
+              ? t('vyLyDraftBooksHealthNoSideEffects')
+              : t('vyLyDraftRecurringNoSideEffects');
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="vy-ly-draft-proposal-card">
@@ -111,23 +118,31 @@ export function VyLyDraftProposalCard({
           <dd className="mt-1 text-sm font-medium text-foreground tabular-nums">
             {isBankTriage && draft.totalOpenCount !== undefined && draft.totalOpenCount > draft.itemCount
               ? `${draft.itemCount}/${draft.totalOpenCount}`
-              : draft.itemCount}
+              : isBooksHealth && draft.unusualMoreHits > 0
+                ? `${draft.itemCount}/${draft.itemCount + draft.unusualMoreHits}`
+                : draft.itemCount}
           </dd>
         </div>
         <div>
           <dt className="text-xs text-subtle-foreground">
             {isTaxRisk
               ? t('vyLyDraftTaxRiskScoreLabel')
-              : isVatTie
-                ? t('vyLyDraftVatTieDiffLabel')
-                : t('vyLyDraftTotalAmount')}
+              : isBooksHealth
+                ? t('vyLyDraftBooksHealthScoreLabel')
+                : isVatTie
+                  ? t('vyLyDraftVatTieDiffLabel')
+                  : t('vyLyDraftTotalAmount')}
           </dt>
           <dd className="mt-1 text-base font-semibold text-foreground tabular-nums">
             {isTaxRisk
               ? draft.hasData && draft.riskBand !== 'no_data'
                 ? `${draft.score}/100`
                 : '-/100'
-              : f.money(draft.totalAmount, draft.currency)}
+              : isBooksHealth
+                ? draft.hasData && draft.band !== 'no_data'
+                  ? `${draft.score}/100`
+                  : '-/100'
+                : f.money(draft.totalAmount, draft.currency)}
           </dd>
         </div>
         <div>
@@ -136,26 +151,30 @@ export function VyLyDraftProposalCard({
               ? t('vyLyDraftStageLabel')
               : isTaxRisk
                 ? t('vyLyDraftRiskBandLabel')
-                : isRecurring
-                  ? t('vyLyDraftMonthLabel')
-                  : isVatTie
-                    ? t('vyLyDraftPeriodLabel')
-                    : isBankTriage
-                      ? t('vyLyDraftSuggestedCountLabel')
-                      : t('vyLyDraftDispatchKey')}
+                : isBooksHealth
+                  ? t('vyLyDraftBooksHealthBandLabel')
+                  : isRecurring
+                    ? t('vyLyDraftMonthLabel')
+                    : isVatTie
+                      ? t('vyLyDraftPeriodLabel')
+                      : isBankTriage
+                        ? t('vyLyDraftSuggestedCountLabel')
+                        : t('vyLyDraftDispatchKey')}
           </dt>
           <dd className="mt-1 text-sm font-medium text-foreground break-all">
             {isAr
               ? t(stageKey(draft.stage))
               : isTaxRisk
                 ? t(riskBandKey(draft.riskBand))
-                : isRecurring
-                  ? draft.month
-                  : isVatTie
-                    ? draft.period
-                    : isBankTriage
-                      ? String(draft.suggestedCount)
-                      : draft.dispatchKey}
+                : isBooksHealth
+                  ? tBooksHealth(`bands.${draft.band}`)
+                  : isRecurring
+                    ? draft.month
+                    : isVatTie
+                      ? draft.period
+                      : isBankTriage
+                        ? String(draft.suggestedCount)
+                        : draft.dispatchKey}
           </dd>
         </div>
       </dl>
@@ -487,6 +506,126 @@ export function VyLyDraftProposalCard({
         </div>
       )}
 
+      {isBooksHealth && (
+        <div className="space-y-3">
+          {draft.priorityHintText && (
+            <p className="text-xs text-muted-foreground">{draft.priorityHintText}</p>
+          )}
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">
+              {t('vyLyDraftBooksHealthChecksHeading', { month: draft.month })}
+            </p>
+            <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+              <TableHeader>
+                <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                  <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
+                    {t('vyLyDraftBooksHealthCheckCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1.5 font-medium text-subtle-foreground">
+                    {t('vyLyDraftSeverityCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1.5 text-right font-medium text-subtle-foreground">
+                    {t('vyLyDraftCountCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                    {t('vyLyDraftBooksHealthPointsCol')}
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {draft.checks.map((check) => (
+                  <TableRow key={check.key}>
+                    <TableCell className="px-0 py-2 text-foreground">
+                      {tBooksHealth(`items.${check.key}`)}
+                    </TableCell>
+                    <TableCell className="px-2 py-2">
+                      <Badge
+                        variant={
+                          check.severity === 'critical'
+                            ? 'destructive'
+                            : check.severity === 'warning'
+                              ? 'warning'
+                              : 'outline'
+                        }
+                      >
+                        {check.severity === 'critical'
+                          ? t('vyLyDraftSeverityHigh')
+                          : check.severity === 'warning'
+                            ? t('vyLyDraftSeverityMedium')
+                            : t('vyLyDraftBooksHealthOk')}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-2 py-2 text-right text-foreground tabular-nums">
+                      {check.count}
+                    </TableCell>
+                    <TableCell className="px-0 py-2 text-right text-foreground tabular-nums">
+                      {check.weightDeducted > 0 ? `-${check.weightDeducted}` : '0'}/{check.maxWeight}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">
+              {t('vyLyDraftBooksHealthUnusualHeading')}
+            </p>
+            {draft.items.length === 0 ? (
+              <p className="mt-2 text-sm text-muted-foreground">{t('vyLyDraftBooksHealthNoUnusual')}</p>
+            ) : (
+              <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+                <TableHeader>
+                  <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
+                      {t('vyLyDraftDateCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1.5 font-medium text-subtle-foreground">
+                      {t('vyLyDraftBooksHealthRuleCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1.5 font-medium text-subtle-foreground">
+                      {t('vyLyDraftAccountCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftAmountCol')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {draft.items.map((item) => (
+                    <TableRow key={`${item.rule}-${item.entryId}`}>
+                      <TableCell className="px-0 py-2 text-foreground tabular-nums">
+                        {f.date(item.entryDate)}
+                      </TableCell>
+                      <TableCell className="px-2 py-2 text-xs text-foreground">
+                        {tUnusualRules(item.rule)}
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono text-xs text-foreground">
+                        {item.accountCode
+                          ? `${item.accountCode}${item.accountName ? ` - ${item.accountName}` : ''}`
+                          : '-'}
+                      </TableCell>
+                      <TableCell className="px-0 py-2 text-right font-medium text-foreground tabular-nums">
+                        {f.money(item.amount, draft.currency)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+            {draft.unusualMoreHits > 0 && (
+              <p className="mt-2 text-xs text-subtle-foreground">
+                {t('vyLyDraftBooksHealthMoreHits', { count: String(draft.unusualMoreHits) })}
+              </p>
+            )}
+            {draft.unusualReviewedCount > 0 && (
+              <p className="mt-1 text-xs text-subtle-foreground">
+                {t('vyLyDraftBooksHealthReviewedCount', { count: String(draft.unusualReviewedCount) })}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground font-mono">
           {t('vyLyDraftDispatchKey')}: {draft.dispatchKey}
@@ -544,6 +683,15 @@ export function VyLyDraftProposalCard({
             className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t('vyLyDraftOpenBankScreen')}
+          </Link>
+        )}
+        {isBooksHealth && (
+          <Link
+            to="/$slug/accounting"
+            params={{ slug }}
+            className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('vyLyDraftOpenAccountingScreen')}
           </Link>
         )}
       </div>

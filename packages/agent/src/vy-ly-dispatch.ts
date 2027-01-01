@@ -24,6 +24,7 @@ export const VY_LY_AGENT_DISPATCH_KINDS = [
   'recurring_expense_draft_pack',
   'vat_tie_audit_brief',
   'bank_unmatched_triage_pack',
+  'books_health_and_unusual_entries_pack',
 ] as const;
 export const VY_LY_AGENT_READ_TOOL_NAMES = [
   'ly_finance_overview',
@@ -94,6 +95,14 @@ export type VyLyAgentDispatchInput =
       readonly bankAccount?: string | undefined;
       readonly asOfDate?: string | undefined;
       readonly maxLines?: number | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'books_health_and_unusual_entries_pack';
+      readonly month: string;
+      readonly legalEntityId?: string | undefined;
+      readonly lang?: 'vi' | 'en' | undefined;
       readonly idempotencyKey: string;
       readonly taintedAiInput?: boolean | undefined;
     };
@@ -288,6 +297,15 @@ function normalizeTextForMatch(raw: string): string {
     .toLowerCase();
 }
 
+function previousMonthOf(month: string): string {
+  const match = month.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+  if (!match) return month;
+  const year = Number(match[1]);
+  const m = Number(match[2]);
+  if (m === 1) return `${year - 1}-12`;
+  return `${year}-${String(m - 1).padStart(2, '0')}`;
+}
+
 function extractMonthFromText(text: string, defaultMonth: string): string {
   const ym = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
   if (ym) return `${ym[1]}-${ym[2]}`;
@@ -317,7 +335,7 @@ function extractVatPeriodFromText(text: string, defaultMonth: string): string {
 
 /**
  * 100% deterministic fallback planner working with AI OFF.
- * Classifies Vy -> Ly operational dispatch requests strictly into the 7 draft-only kinds.
+ * Classifies Vy -> Ly operational dispatch requests strictly into the 8 draft-only kinds.
  */
 export function deterministicVyLyDispatchPlanFallback(
   facts: VyLyDispatchPlanFacts,
@@ -326,6 +344,7 @@ export function deterministicVyLyDispatchPlanFallback(
   const isEn = facts.language === 'en';
 
   const matchesClose = /(?:khoa so|chot so|cuoi thang|month[- ]?end|close pack|autopilot|dong ky)/.test(text);
+  const matchesBooksHealth = /(?:suc khoe so sach|books[- ]?health|unusual entr(?:y|ies)|but toan bat thuong|kiem tra so sach|ra soat but toan)/.test(text);
   const matchesVatTie = /(?:doi chieu (?:thue )?gtgt|doi chieu vat|so khop (?:thue )?gtgt|vat[- ]?tie|vat ledger|reconcile vat|vat reconcile|01\/gtgt|\b133\b.*\b3331\b|\b3331\b.*\b133\b|kiem tra thue gtgt)/.test(text);
   const matchesBankTriage = /(?:sao ke chua khop|dong sao ke chua khop|giao dich ngan hang chua khop|phan loai sao ke|goi y hach toan sao ke|unmatched bank|bank[- ]?triage|bank unmatched|triage bank|triage unmatched)/.test(text);
   const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);
@@ -344,6 +363,21 @@ export function deterministicVyLyDispatchPlanFallback(
       rationale: isEn
         ? 'Request mentions both payables and receivables; please clarify one draft action.'
         : 'Yêu cầu nhắc đến cả phải trả và phải thu; vui lòng chọn rõ một tác vụ nháp.',
+    };
+  }
+
+  const matchesApAction = /(?:chi tra|thanh toan ncc|chi ho|lo chi|payout|supplier payment|ap batch)/.test(text);
+  const matchesArAction = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder)/.test(text);
+  if (matchesBooksHealth && !matchesApAction && !matchesArAction) {
+    const month = extractMonthFromText(text, previousMonthOf(facts.todayIso.slice(0, 7)));
+    return {
+      kind: 'books_health_and_unusual_entries_pack',
+      month,
+      stage: null,
+      readTools: ['ly_unusual_entries'],
+      rationale: isEn
+        ? `Prepare a review-only books health and unusual entries pack for ${month}; nothing is posted or marked reviewed.`
+        : `Lập báo cáo sức khỏe sổ sách và bút toán bất thường tháng ${month} để rà soát; chưa ghi sổ hay đánh dấu đã xem.`,
     };
   }
 
@@ -448,7 +482,7 @@ export function deterministicVyLyDispatchPlanFallback(
     readTools: [],
     rationale: isEn
       ? 'No supported draft-only Ly dispatch action matched this request.'
-      : 'Yêu cầu chưa khớp với 7 tác vụ nháp hỗ trợ giữa Vy và Ly.',
+      : 'Yêu cầu chưa khớp với 8 tác vụ nháp hỗ trợ giữa Vy và Ly.',
   };
 }
 
@@ -544,7 +578,9 @@ export function validateVyLyDispatchPlanOutput(
     output.kind === 'recurring_expense_draft_pack' ||
     output.kind === 'vat_tie_audit_brief'
       ? (output.month ?? facts.defaultMonth)
-      : null;
+      : output.kind === 'books_health_and_unusual_entries_pack'
+        ? (output.month ?? previousMonthOf(facts.todayIso.slice(0, 7)))
+        : null;
   const stage =
     output.kind === 'ar_reminder_drafts' ? (output.stage ?? 'overdue') : null;
 
@@ -926,6 +962,15 @@ export async function orchestrateVyToLyDispatch(
         idempotencyKey: input.idempotencyKey,
         taintedAiInput: planRes.tainted,
       };
+    } else if (planRes.plan.kind === 'books_health_and_unusual_entries_pack') {
+      dispatchInput = {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: planRes.plan.month ?? previousMonthOf(input.todayIso.slice(0, 7)),
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        lang: language,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
     } else if (planRes.plan.kind === 'ar_reminder_drafts') {
       dispatchInput = {
         kind: 'ar_reminder_drafts',
@@ -954,7 +999,8 @@ export async function orchestrateVyToLyDispatch(
     const targetPeriod =
       dispatchInput.kind === 'month_end_close_pack' ||
       dispatchInput.kind === 'tax_risk_audit_brief' ||
-      dispatchInput.kind === 'recurring_expense_draft_pack'
+      dispatchInput.kind === 'recurring_expense_draft_pack' ||
+      dispatchInput.kind === 'books_health_and_unusual_entries_pack'
         ? dispatchInput.month
         : dispatchInput.kind === 'vat_tie_audit_brief'
           ? dispatchInput.period

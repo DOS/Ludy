@@ -13,6 +13,7 @@
 //     5. recurring_expense_draft_pack -> delegates to finance.recurring_expense variance (zero ledger post/transfer)
 //     6. vat_tie_audit_brief -> reads finance.vat.period + finance.vat.ledger_tie (zero ledger post/send)
 //     7. bank_unmatched_triage_pack -> unmatched open bank lines + TT133/TT99 suggestions (zero ledger post/transfer)
+//     8. books_health_and_unusual_entries_pack -> reads finance.books_health.summary + finance.unusual_entries.list (zero post/send/auto-review-mark)
 // - finance.vy_ly.draft_acknowledge (R3 proposal command, owner/admin, four-eyes, fresh step-up):
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
@@ -25,12 +26,14 @@ import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
   CLOSE_AUTOPILOT_PACK_VERSION,
+  VY_LY_BOOKS_HEALTH_CHECKS_MAX,
   VY_LY_DISPATCH_COMMAND,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_DRAFT_PROPOSAL_KIND,
   VY_LY_NOTE_MAX_CHARS,
   VY_LY_READINESS_QUERY,
   VY_LY_TAX_RISK_ITEMS_MAX,
+  VY_LY_UNUSUAL_ENTRIES_ITEMS_MAX,
   VY_LY_VAT_FLAGGED_ITEMS_MAX,
   fiscalYearOfDate,
   zApprovedCall,
@@ -44,6 +47,7 @@ import {
   type VyLyApPayoutDraftItem,
   type VyLyArReminderDraftItem,
   type VyLyBankUnmatchedTriageItem,
+  type VyLyBooksHealthCheckItem,
   type VyLyDispatchInput,
   type VyLyDispatchResult,
   type VyLyDraftAckPayload,
@@ -51,6 +55,7 @@ import {
   type VyLyReadinessStatus,
   type VyLyRecurringExpenseDraftItem,
   type VyLyTaxRiskFindingBriefItem,
+  type VyLyUnusualEntryBriefItem,
   type VyLyVatFlaggedInvoiceItem,
   zId,
 } from '@ludy/kernel-contract';
@@ -69,6 +74,7 @@ import { suggestBankLineAccountFromMatch, type BankAccountSuggestCache } from '.
 import { BANK_LINE_PENDING_COMMANDS, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { orgLocale } from './book-currency.ts';
+import { financeBooksHealthSummary } from './books-health.ts';
 import { readCollectionSetting } from './collection-settings.ts';
 import { dailyDisbursementSpent, getOrgDisbursementPolicy, vietnamToday } from './disbursement.ts';
 import {
@@ -91,6 +97,7 @@ import { invoiceKey, loadCustomers, receivableAccountPrefix } from './payment-re
 import { databaseToday, monthOf, periodLockedThrough } from './period-lock.ts';
 import { financeRecurringExpenseTemplatesListQuery } from './recurring-expenses.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
+import { financeUnusualEntriesQuery } from './unusual-entries.ts';
 import { vatLedgerTieQuery, vatPeriodQuery } from './vat.ts';
 import { isClosed } from './year-closed.ts';
 
@@ -252,7 +259,14 @@ export function computeVyLyDispatchRequestHash(
                   asOfDate: input.asOfDate ?? null,
                   maxLines: input.maxLines,
                 }
-              : input.kind === 'ar_reminder_drafts'
+              : input.kind === 'books_health_and_unusual_entries_pack'
+                ? {
+                    kind: input.kind,
+                    legalEntityId: legalEntityId.toLowerCase(),
+                    month: input.month,
+                    lang: input.lang ?? 'vi',
+                  }
+                : input.kind === 'ar_reminder_drafts'
             ? {
                 kind: input.kind,
                 legalEntityId: legalEntityId.toLowerCase(),
@@ -346,7 +360,8 @@ type VyLyDraftProposalType =
   | 'tax_risk_audit_brief'
   | 'recurring_expense_draft_pack'
   | 'vat_tie_audit_brief'
-  | 'bank_unmatched_triage_pack';
+  | 'bank_unmatched_triage_pack'
+  | 'books_health_and_unusual_entries_pack';
 
 async function findExistingDraftProposal(
   ctx: CommandContext,
@@ -2204,6 +2219,226 @@ async function handleBankUnmatchedTriagePackDispatch(
   });
 }
 
+async function handleBooksHealthAndUnusualEntriesPackDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'books_health_and_unusual_entries_pack' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được báo cáo sức khỏe sổ sách và bút toán bất thường',
+    );
+  }
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'books_health_and_unusual_entries_pack',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'books_health_and_unusual_entries_pack',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const queryCtx = ctx as unknown as QueryContext;
+  const lang = input.lang ?? 'vi';
+  // Enforce ended-month-only rule fail-closed before running Books Health queries.
+  const unusual = await financeUnusualEntriesQuery.handler(queryCtx, {
+    month: input.month,
+    legalEntityId,
+  });
+  const health = await financeBooksHealthSummary.handler(queryCtx, {
+    month: input.month,
+    legalEntityId,
+    locale: lang,
+  });
+  const locale = await orgLocale(ctx);
+  const effectiveDate = await databaseToday(ctx.trx);
+  const currency = (health.bookCurrency ?? locale.baseCurrency).trim().toUpperCase();
+  const localizationPack = health.localizationPack === 'global' ? 'global' : 'vn';
+
+  // Respect empty-org no_data semantics: do not stage a fake clean brief when there is no activity.
+  const hasData =
+    health.hasData !== false ||
+    !unusual.empty ||
+    unusual.hits.length > 0 ||
+    unusual.reviewed > 0;
+  if (!hasData) {
+    ctx.audit({
+      dispatch_kind: 'books_health_and_unusual_entries_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      month: input.month,
+      status: 'empty',
+      no_data: true,
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'books_health_and_unusual_entries_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  const checks: VyLyBooksHealthCheckItem[] = health.items
+    .slice(0, VY_LY_BOOKS_HEALTH_CHECKS_MAX)
+    .map((item) => {
+      const deducted = Math.max(0, Math.min(100, Math.round(item.weightDeducted)));
+      return {
+        key: item.key,
+        count: Math.max(0, Math.trunc(item.count)),
+        severity: item.severity,
+        weightDeducted: deducted,
+        maxWeight: Math.max(0, Math.min(100, Math.round(item.maxWeight ?? deducted))),
+        recoverablePoints: Math.max(0, Math.min(100, Math.round(item.recoverablePoints ?? deducted))),
+      };
+    });
+
+  // Strictly zero-PII structural projection: omit raw descriptions, party IDs/names, and invoice numbers.
+  const items: VyLyUnusualEntryBriefItem[] = unusual.hits
+    .slice(0, VY_LY_UNUSUAL_ENTRIES_ITEMS_MAX)
+    .map((hit) => ({
+      rule: hit.rule,
+      entryId: hit.entryId,
+      entryDate: hit.entryDate,
+      sourceKind: hit.sourceKind,
+      amount: money(hit.amount).abs().toFixed(),
+      accountCode: hit.accountCode ? hit.accountCode.slice(0, 20) : null,
+      accountName: hit.accountName ? hit.accountName.slice(0, 160) : null,
+      groupAmount: hit.groupAmount !== null ? money(hit.groupAmount).abs().toFixed() : null,
+      usual: hit.usual !== null ? money(hit.usual).abs().toFixed() : null,
+      historyCount: hit.historyCount !== null ? Math.max(0, Math.trunc(hit.historyCount)) : null,
+      ratio: hit.ratio ? hit.ratio.slice(0, 24) : null,
+      direction: hit.direction,
+      basis: hit.basis,
+      day: hit.day,
+      control: hit.control,
+      otherEntryId: hit.otherEntryId,
+      otherEntryDate: hit.otherEntryDate,
+    }));
+
+  const score = Math.max(0, Math.min(100, Math.round(health.score)));
+  const totalAmount = sumDecimalStrings(items.map((item) => item.amount));
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'books_health_and_unusual_entries_pack',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    month: input.month,
+    asOfDate: effectiveDate,
+    currency,
+    localizationPack,
+    hasData: health.hasData !== false,
+    score,
+    band: health.band,
+    priorityHintCode: health.priorityHint.hintCode ?? (health.hasData === false ? 'no_data' : 'healthy'),
+    priorityHintText: health.priorityHint.text.slice(0, 300),
+    receivedPendingReview: Math.max(0, Math.trunc(health.receivedPendingReview)),
+    overdueCount: Math.max(0, Math.trunc(health.overdueCount)),
+    checks,
+    unusualMoreHits: Math.max(0, Math.trunc(unusual.moreHits)),
+    unusualReviewedCount: Math.max(0, Math.trunc(unusual.reviewed)),
+    totalAmount,
+    itemCount: items.length,
+    items,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    outboundSendAllowed: false,
+    ledgerPostAllowed: false,
+    autoReviewMarkAllowed: false,
+  });
+
+  const scoreLabel = health.hasData === false ? '-' : String(score);
+  const title = `Vy -> Ly: Sức khỏe sổ sách ${input.month} (${scoreLabel}/100, ${items.length} bút toán bất thường) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'books_health_and_unusual_entries_pack',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    month: input.month,
+    proposal_id: inserted.id,
+    score,
+    band: health.band,
+    item_count: items.length,
+    unusual_more_hits: unusual.moreHits,
+    total_amount: totalAmount,
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Vy giao Ly lập báo cáo sức khỏe sổ sách và bút toán bất thường chờ rà soát (chưa ghi sổ)');
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'books_health_and_unusual_entries_pack' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'books_health_and_unusual_entries_pack',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount: items.length,
+    totalAmount,
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: Math.max(0, Math.trunc(unusual.moreHits)),
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
 export const vyLyReadinessQuery = defineQuery({
   name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
@@ -2279,6 +2514,9 @@ export const vyLyDispatchCommand = defineCommand({
     if (input.kind === 'bank_unmatched_triage_pack') {
       return handleBankUnmatchedTriagePackDispatch(ctx, legalEntityId, input, requestHash);
     }
+    if (input.kind === 'books_health_and_unusual_entries_pack') {
+      return handleBooksHealthAndUnusualEntriesPackDispatch(ctx, legalEntityId, input, requestHash);
+    }
     return handleApPayoutBatchDraftDispatch(ctx, legalEntityId, input, requestHash);
   },
 });
@@ -2336,7 +2574,9 @@ export const vyLyDraftAcknowledgeCommand = defineCommand({
                 ? '/vat'
                 : payload.draftType === 'bank_unmatched_triage_pack'
                   ? '/bank'
-                  : '/vendors',
+                  : payload.draftType === 'books_health_and_unusual_entries_pack'
+                    ? '/accounting'
+                    : '/vendors',
     };
   },
 });

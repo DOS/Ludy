@@ -1158,7 +1158,7 @@ export const inboxGet = defineQuery({
             warnings: [...item.warnings],
           })),
         };
-      } else {
+      } else if (parsedVyLyDraft.draftType === 'bank_unmatched_triage_pack') {
         vyLyDraftPreview = {
           draftType: 'bank_unmatched_triage_pack',
           legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
@@ -1186,6 +1186,55 @@ export const inboxGet = defineQuery({
             suggestedAccountName: item.suggestedAccountName,
             confidenceTier: item.confidenceTier,
             confidenceScore: item.confidenceScore,
+          })),
+        };
+      } else {
+        vyLyDraftPreview = {
+          draftType: 'books_health_and_unusual_entries_pack',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          month: parsedVyLyDraft.month,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          localizationPack: parsedVyLyDraft.localizationPack,
+          hasData: parsedVyLyDraft.hasData,
+          score: parsedVyLyDraft.score,
+          band: parsedVyLyDraft.band,
+          priorityHintCode: parsedVyLyDraft.priorityHintCode,
+          priorityHintText: parsedVyLyDraft.priorityHintText,
+          receivedPendingReview: parsedVyLyDraft.receivedPendingReview,
+          overdueCount: parsedVyLyDraft.overdueCount,
+          checks: parsedVyLyDraft.checks.map((check) => ({
+            key: check.key,
+            count: check.count,
+            severity: check.severity,
+            weightDeducted: check.weightDeducted,
+            maxWeight: check.maxWeight,
+            recoverablePoints: check.recoverablePoints,
+          })),
+          unusualMoreHits: parsedVyLyDraft.unusualMoreHits,
+          unusualReviewedCount: parsedVyLyDraft.unusualReviewedCount,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+          items: parsedVyLyDraft.items.map((item) => ({
+            rule: item.rule,
+            entryId: item.entryId.toLowerCase(),
+            entryDate: item.entryDate,
+            sourceKind: item.sourceKind,
+            amount: item.amount,
+            accountCode: item.accountCode,
+            accountName: item.accountName,
+            groupAmount: item.groupAmount,
+            usual: item.usual,
+            historyCount: item.historyCount,
+            ratio: item.ratio,
+            direction: item.direction,
+            basis: item.basis,
+            day: item.day,
+            control: item.control,
+            otherEntryId: item.otherEntryId ? item.otherEntryId.toLowerCase() : null,
+            otherEntryDate: item.otherEntryDate,
           })),
         };
       }
