@@ -3341,7 +3341,8 @@ async function buildPayrollBudgetDeptCostPack(
     const hideOffers = budgetTotalsSuppressed || committedOffersSuppressed;
     budgetOrg = {
       hasBudget: cm.budgetCapVnd !== null,
-      status: cm.status,
+      // Hide status when actuals or committed offers are suppressed to prevent cap binary-search oracles.
+      status: hideOffers ? 'no_budget' : cm.status,
       actualSource: cm.actualSource,
       activeHeadcount: cm.activeHeadcount,
       committedOfferCount: cm.committedOfferHeadcount,
@@ -3367,9 +3368,17 @@ async function buildPayrollBudgetDeptCostPack(
     }
     cashCliffReasons = [...cliffReasonSet].sort((a, b) => compareKeys(a, b));
 
-    const allScopes = [cm, ...res.departmentSplits, ...res.branchSplits];
-    overBudgetScopeCount = allScopes.filter((s) => s.status === 'over_budget').length;
-    nearCapScopeCount = allScopes.filter((s) => s.status === 'near_cap').length;
+    // Exclude suppressed scopes (and suppressed org) from alert counts to avoid cap binary-search oracles.
+    const alertStatuses: HrVyOpsPayrollBudgetDeptCostPack['budgetOrg']['status'][] = [];
+    if (!hideOffers) alertStatuses.push(cm.status);
+    for (const item of budgetDeptItems) {
+      if (!item.isVirtual && !item.suppressed) alertStatuses.push(item.data.split.status);
+    }
+    for (const item of budgetBranchItems) {
+      if (!item.isVirtual && !item.suppressed) alertStatuses.push(item.data.split.status);
+    }
+    overBudgetScopeCount = alertStatuses.filter((s) => s === 'over_budget').length;
+    nearCapScopeCount = alertStatuses.filter((s) => s === 'near_cap').length;
   }
 
   // Sort unsuppressed before suppressed before aliasing D1..Dn, B1..Bn, C1..Cn.
@@ -3400,7 +3409,7 @@ async function buildPayrollBudgetDeptCostPack(
       committedOfferCount: split.committedOfferHeadcount,
       approvedHeadcount: split.approvedHeadcount,
       hasBudget: split.budgetCapVnd !== null,
-      status: split.status,
+      status: suppressed ? 'no_budget' : split.status,
       actualSource: split.actualSource,
       suppressed,
       budgetCap: suppressed ? null : split.budgetCapVnd,
@@ -3900,7 +3909,8 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
           summaryEn: `Budget & dept cost ${pack.month}: forecast rules unavailable for this month, ${pack.deptCost.payrollRunCount} locked run(s)${supEn}.`,
         };
       }
-      const statusTag = pack.budgetTotalsSuppressed ? '' : ` (${pack.budgetOrg.status})`;
+      const statusTag =
+        pack.budgetTotalsSuppressed || pack.committedOffersSuppressed ? '' : ` (${pack.budgetOrg.status})`;
       return {
         summaryVi: `Ngân sách & chi phí phòng ban ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} phạm vi vượt hạn mức, ${pack.nearCapScopeCount} gần trần, ${pack.cashCliffCount60d} mốc đột biến dòng tiền 60 ngày, ${pack.deptCost.payrollRunCount} kỳ lương đã chốt${supVi}.`,
         summaryEn: `Budget & dept cost ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} over-budget scope(s), ${pack.nearCapScopeCount} near cap, ${pack.cashCliffCount60d} 60d cash cliff(s), ${pack.deptCost.payrollRunCount} locked run(s)${supEn}.`,

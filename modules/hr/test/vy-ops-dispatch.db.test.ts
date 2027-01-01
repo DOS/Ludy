@@ -3581,8 +3581,12 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     if (prRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
       expect(prRes.pack.budgetTotalsSuppressed).toBe(true);
       expect(prRes.pack.budgetOrg.budgetCap).toBeNull();
+      expect(prRes.pack.budgetOrg.status).toBe('no_budget');
+      expect(prRes.pack.overBudgetScopeCount).toBe(0);
+      expect(prRes.pack.nearCapScopeCount).toBe(0);
       expect(prRes.pack.budgetDepartments[0]!.suppressed).toBe(true);
       expect(prRes.pack.budgetDepartments[0]!.budgetCap).toBeNull();
+      expect(prRes.pack.budgetDepartments[0]!.status).toBe('no_budget');
     }
 
     // Case 8: Per-amount dept x payFunction solo-cell guard (insurance leak when every partition has >= 2 contributors).
