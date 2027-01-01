@@ -2489,17 +2489,15 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(removed.has(undefined as unknown as string)).toBe(false);
   });
 
-  it('persists duplicate Sent UIDs in sync_cursor, passes them as knownUids, and clears on deletion or reset (#13943)', async () => {
+  it('passes pendingDeletedProviderUids on non-final flushes during multi-flush IMAP sync (#13943)', async () => {
     const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const sealed = broker.seal(
       JSON.stringify({ kind: 'imap_smtp', username: 'user@example.com', password: 'secret' }),
       mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
     );
-    let savedCursor: string | null = null;
-    const seenKnownUids: number[][] = [];
-    const seenDeletedUids: Array<Array<{ providerFolderId: string; uid: number }>> = [];
+    const calls: MailSyncApplyInput[] = [];
 
-    const makeCtx = (): MailMailboxWorkerContextView => ({
+    const ctxView: MailMailboxWorkerContextView = {
       mailboxId: MAILBOX_ID,
       scope: 'private',
       ownerUserId: null,
@@ -2510,82 +2508,36 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       imapPort: 993,
       smtpHost: 'smtp.example.com',
       smtpPort: 587,
-      syncCursor: savedCursor,
+      syncCursor: null,
       lastSyncedAt: null,
       credential: {
         keyId: sealed.keyId,
         envelope: sealed.envelope.toString('base64'),
         tokenExpiresAt: null,
       },
-    });
-
-    const imapState: MailSyncImapStateView = {
-      folders: [
-        {
-          folderId: '00000000-0000-4000-8000-000000000010',
-          providerFolderId: 'Sent',
-          kind: 'sent',
-          imapUidvalidity: 9,
-          imapUidnext: 10,
-          imapHighestmodseq: null,
-          knownUids: [3],
-        },
-      ],
     };
 
-    let syncCall = 0;
+    const upserts = Array.from({ length: 51 }, (_, idx) => ({
+      providerMessageId: `imap:Sent:9:${10 + idx}`,
+      providerThreadId: `imap-msg:m${idx}@example.com`,
+      providerFolderIds: ['Sent'],
+      providerUid: 10 + idx,
+      rawRfc822: Buffer.from(`Message-ID: <m${idx}@example.com>\r\n\r\nhi`, 'utf8'),
+      isRead: true,
+      isFlagged: false,
+      direction: 'outbound' as const,
+    }));
+
     const imapStub = {
       provider: 'imap_smtp' as const,
       async verifyAndListFolders() {
         return [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 }];
       },
-      async syncFolder(
-        _cfg: unknown,
-        _sec: unknown,
-        _folder: string,
-        prior: { knownUids: number[] },
-      ) {
-        syncCall += 1;
-        seenKnownUids.push([...prior.knownUids].sort((a, b) => a - b));
-        if (syncCall === 1) {
-          return {
-            state: { providerFolderId: 'Sent', uidvalidity: 9, uidnext: 10, highestmodseq: null, uidvalidityReset: false },
-            upserts: [
-              {
-                providerMessageId: 'imap:Sent:9:4',
-                providerThreadId: 'imap-msg:m1@example.com',
-                providerFolderIds: ['Sent'],
-                providerUid: 4,
-                rawRfc822: Buffer.from('Message-ID: <m1@example.com>\r\n\r\nhi', 'utf8'),
-                isRead: true,
-                isFlagged: false,
-                direction: 'outbound' as const,
-              },
-            ],
-            deletedUids: [],
-            flagUpdates: [],
-            nextFlagSweepOffset: 0,
-            nextCondstoreAfterUid: 0,
-            nextCondstoreTargetModseq: null,
-            hasMore: false,
-          };
-        }
-        if (syncCall === 2) {
-          return {
-            state: { providerFolderId: 'Sent', uidvalidity: 9, uidnext: 10, highestmodseq: null, uidvalidityReset: false },
-            upserts: [],
-            deletedUids: [],
-            flagUpdates: [],
-            nextFlagSweepOffset: 0,
-            nextCondstoreAfterUid: 0,
-            nextCondstoreTargetModseq: null,
-            hasMore: false,
-          };
-        }
+      async syncFolder() {
         return {
-          state: { providerFolderId: 'Sent', uidvalidity: 9, uidnext: 10, highestmodseq: null, uidvalidityReset: false },
-          upserts: [],
-          deletedUids: [4],
+          state: { providerFolderId: 'Sent', uidvalidity: 9, uidnext: 100, highestmodseq: null, uidvalidityReset: false },
+          upserts,
+          deletedUids: [3],
           flagUpdates: [],
           nextFlagSweepOffset: 0,
           nextCondstoreAfterUid: 0,
@@ -2600,59 +2552,52 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
         return true;
       },
       async query(name: string) {
-        if (name === 'mail.mailbox.worker_context') return makeCtx();
-        if (name === 'mail.sync.imap_state') return imapState;
+        if (name === 'mail.mailbox.worker_context') return ctxView;
+        if (name === 'mail.sync.imap_state') {
+          return {
+            folders: [
+              {
+                folderId: '00000000-0000-4000-8000-000000000010',
+                providerFolderId: 'Sent',
+                kind: 'sent',
+                imapUidvalidity: 9,
+                imapUidnext: 100,
+                imapHighestmodseq: null,
+                knownUids: [3],
+              },
+            ],
+          };
+        }
         throw new Error(`unexpected query ${name}`);
       },
       async execute(name: string, input: MailSyncApplyInput) {
         expect(name).toBe('mail.sync.apply');
-        const parsed = zMailSyncApplyInput.parse(input);
-        if (parsed.nextCursor !== undefined) savedCursor = parsed.nextCursor;
-        seenDeletedUids.push(parsed.deletedProviderUids);
-        if (parsed.messages.length > 0) {
-          return {
-            mailboxId: MAILBOX_ID,
-            upserted: 0,
-            deleted: 0,
-            flagUpdated: 0,
-            duplicateUids: [{ providerFolderId: 'Sent', uid: 4, keptUid: 3 }],
-          };
-        }
-        return { mailboxId: MAILBOX_ID, upserted: 0, deleted: 0, flagUpdated: 0 };
+        calls.push(zMailSyncApplyInput.parse(input));
+        return { mailboxId: MAILBOX_ID, upserted: input.messages.length, deleted: 0, flagUpdated: 0 };
       },
     } as unknown as Runtime;
 
-    const deps = {
-      workerDb: {} as Db,
-      runtime,
-      store: makeMemoryStore(),
-      extract: makeExtractStub(),
-      broker,
-      mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
-    };
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
 
-    // Pass 1 discovers UID 4 as a duplicate of UID 3 and persists it in sync_cursor.
-    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
-    expect(JSON.parse(savedCursor ?? '{}')).toEqual({
-      v: 1,
-      flagOffsets: { Sent: 0 },
-      duplicateUids: { Sent: { '4': 3 } },
-    });
-
-    // Pass 2 includes UID 4 in knownUids so syncFolder does not download it again.
-    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
-    expect(seenKnownUids[1]).toEqual([3, 4]);
-
-    // Pass 3 sees duplicate UID 4 deleted on the server: omits it from deletedProviderUids and prunes it from cursor.
-    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
-    expect(seenDeletedUids[seenDeletedUids.length - 1]).toEqual([]);
-    expect(JSON.parse(savedCursor ?? '{}')).toEqual({
-      v: 1,
-      flagOffsets: { Sent: 0 },
-    });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.messages).toHaveLength(50);
+    expect(calls[0]!.deletedProviderUids).toEqual([]);
+    expect(calls[0]!.pendingDeletedProviderUids).toEqual([{ providerFolderId: 'Sent', uid: 3 }]);
+    expect(calls[1]!.messages).toHaveLength(1);
+    expect(calls[1]!.deletedProviderUids).toEqual([{ providerFolderId: 'Sent', uid: 3 }]);
   });
 
-  it('runs slow IMAP Sent copies off the mail-send slot and isolates hosts with bounded backlog (#13943)', async () => {
+  it('runs slow IMAP Sent copies off the mail-send slot, isolates hosts, falls back inline on burst, and logs shutdown drops (#13943)', async () => {
     const started: string[] = [];
     const resolvers = new Map<string, () => void>();
     const makeTask = (label: string) => () =>
@@ -2677,7 +2622,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm3', estimatedBytes: 10, run: makeTask('a2') })).toBe(true);
     expect(started).toEqual(['a1', 'b1']);
 
-    // Backlog byte cap rejects oversized pending work without blocking.
+    // Backlog byte cap rejects oversized pending work so runMailSendJob falls back inline.
     expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm4', estimatedBytes: 200, run: makeTask('a3') })).toBe(false);
 
     // Completing a1 starts a2 automatically.
@@ -2685,11 +2630,24 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(started).toEqual(['a1', 'b1', 'a2']);
 
-    resolvers.get('b1')!();
-    resolvers.get('a2')!();
-    await scheduler.drain(1_000);
+    // Queue one more copy and verify drain logs dropped queued messageId.
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'drop-12345678', estimatedBytes: 10, run: makeTask('a4') })).toBe(true);
+    const warnings: string[] = [];
+    const origWarn = console.warn;
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    };
+    try {
+      resolvers.get('b1')!();
+      resolvers.get('a2')!();
+      await scheduler.drain(1_000);
+    } finally {
+      console.warn = origWarn;
+    }
+    expect(warnings.some((line) => line.includes('drop-123') && line.includes('SHUTDOWN'))).toBe(true);
 
-    // runMailSendJob resolves immediately without waiting for saveSentCopy when scheduleSentCopy is supplied.
+    // runMailSendJob resolves immediately without waiting for saveSentCopy when scheduleSentCopy accepts,
+    // and falls back inline (never dropping the copy) when scheduleSentCopy returns false.
     const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const sealed = broker.seal(
       JSON.stringify({ kind: 'imap_smtp', username: 'u@example.com', password: 'secret' }),
@@ -2748,18 +2706,20 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       },
     } as unknown as LudyMailImapSmtpConnector;
 
+    const sendRuntime = {
+      async query() {
+        return ctxView;
+      },
+      async execute(name: string) {
+        if (name === 'mail.message.begin_send') return beginSendPlan;
+        if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+        throw new Error(`unexpected execute ${name}`);
+      },
+    } as unknown as Runtime;
+
     await runMailSendJob(
       {
-        runtime: {
-          async query() {
-            return ctxView;
-          },
-          async execute(name: string) {
-            if (name === 'mail.message.begin_send') return beginSendPlan;
-            if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
-            throw new Error(`unexpected execute ${name}`);
-          },
-        } as unknown as Runtime,
+        runtime: sendRuntime,
         store: makeMemoryStore(),
         broker,
         mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
@@ -2778,5 +2738,32 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     releaseCopy();
     await running;
     expect(copyFinished).toBe(true);
+
+    // Fallback path when scheduler returns false: saveSentCopy runs inline so no copy is dropped.
+    let inlineCopyCalls = 0;
+    await runMailSendJob(
+      {
+        runtime: sendRuntime,
+        store: makeMemoryStore(),
+        broker,
+        mailProviders: {
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async sendRaw() {
+              return { providerMessageId: 'smtp-13943-b', providerThreadId: null };
+            },
+            async saveSentCopy() {
+              inlineCopyCalls += 1;
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+          sandbox: new LudyMailSandboxConnector(),
+        },
+        scheduleSentCopy() {
+          return false;
+        },
+      },
+      { orgId: ORG_ID, messageId: MESSAGE_ID },
+    );
+    expect(inlineCopyCalls).toBe(1);
   });
 });

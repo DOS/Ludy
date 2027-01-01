@@ -153,16 +153,6 @@ const DEFAULT_SENT_COPY_MAX_CONCURRENT = 4;
 const DEFAULT_SENT_COPY_MAX_PENDING = 32;
 const DEFAULT_SENT_COPY_MAX_PENDING_PER_HOST = 8;
 const DEFAULT_SENT_COPY_MAX_PENDING_BYTES = 64 * 1024 * 1024;
-const MAX_DUPLICATE_UIDS_PER_FOLDER = 200;
-const MAX_IMAP_CURSOR_BYTES = 60_000;
-
-interface MailSyncApplyResult {
-  mailboxId: string;
-  upserted: number;
-  deleted: number;
-  flagUpdated: number;
-  duplicateUids?: Array<{ providerFolderId: string; uid: number; keptUid: number }>;
-}
 
 /**
  * Runs IMAP Sent-folder copy appends off the mail-send job slot so a slow IMAP server cannot delay
@@ -240,9 +230,16 @@ export function createSentCopyScheduler(options: SentCopySchedulerOptions = {}):
     },
     async drain(timeoutMs = 5_000): Promise<void> {
       stopping = true;
-      queue.length = 0;
-      pendingBytes = 0;
-      pendingByHost.clear();
+      if (queue.length > 0) {
+        const dropped = queue.splice(0, queue.length);
+        pendingBytes = 0;
+        pendingByHost.clear();
+        for (const req of dropped) {
+          console.warn(
+            `[mail-send] no copy saved in the IMAP Sent folder for ${req.messageId.slice(0, 8)}: SHUTDOWN`,
+          );
+        }
+      }
       if (inFlight.size === 0) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
@@ -800,8 +797,6 @@ async function applyParsedSyncBatch(args: {
   expectedSyncCursor?: string | null;
   expectedLastSyncedAt?: string | null;
   nextCursor: string | null | undefined;
-  getNextCursor?: () => string;
-  onDuplicateUids?: (dups: NonNullable<MailSyncApplyResult['duplicateUids']>) => void;
   refreshedCredential?: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
   maxRawBufferBytes: number;
 }): Promise<void> {
@@ -821,8 +816,6 @@ async function applyParsedSyncBatch(args: {
     expectedSyncCursor,
     expectedLastSyncedAt,
     nextCursor,
-    getNextCursor,
-    onDuplicateUids,
     refreshedCredential,
     maxRawBufferBytes,
   } = args;
@@ -895,8 +888,8 @@ async function applyParsedSyncBatch(args: {
 
     if (reachedCap) {
       const isFinalFlush = rawUpserts.length === 0 && !hasBulkTail;
-      const resolvedNextCursor = isFinalFlush ? (getNextCursor ? getNextCursor() : nextCursor) : undefined;
-      const applied = await deps.runtime.execute<MailSyncApplyResult | undefined>(
+      const pendingDeletedHint = !isFinalFlush && deletedProviderUids.length > 0 ? deletedProviderUids.slice(0, 500) : undefined;
+      await deps.runtime.execute(
         'mail.sync.apply',
         {
           mailboxId,
@@ -904,20 +897,18 @@ async function applyParsedSyncBatch(args: {
           messages: pendingMessages,
           deletedProviderMessageIds: [],
           deletedProviderUids: [],
+          ...(pendingDeletedHint ? { pendingDeletedProviderUids: pendingDeletedHint } : {}),
           flagUpdates: [],
           ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
           ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
           ...(isFinalFlush && clearedDeltaFolderIds && clearedDeltaFolderIds.length > 0
             ? { clearedDeltaFolderIds: clearedDeltaFolderIds.slice(0, 500) }
             : {}),
-          ...(resolvedNextCursor !== undefined ? { nextCursor: resolvedNextCursor } : {}),
+          ...(isFinalFlush && nextCursor !== undefined ? { nextCursor } : {}),
           ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
         },
         { actor: SYSTEM_SYNC_ACTOR, orgId },
       );
-      if (onDuplicateUids && applied?.duplicateUids && applied.duplicateUids.length > 0) {
-        onDuplicateUids(applied.duplicateUids);
-      }
       isFirstFlush = false;
       pendingMessages = [];
       bufferedRawBytes = 0;
@@ -953,8 +944,8 @@ async function applyParsedSyncBatch(args: {
       (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE,
     );
     const isLast = i === totalChunks - 1;
-    const resolvedNextCursor = isLast ? (getNextCursor ? getNextCursor() : nextCursor) : undefined;
-    const applied = await deps.runtime.execute<MailSyncApplyResult | undefined>(
+    const pendingDeletedHint = !isLast && deletedProviderUids.length > 0 ? deletedProviderUids.slice(0, 500) : undefined;
+    await deps.runtime.execute(
       'mail.sync.apply',
       {
         mailboxId,
@@ -962,20 +953,18 @@ async function applyParsedSyncBatch(args: {
         messages: msgChunk,
         deletedProviderMessageIds: delIdChunk,
         deletedProviderUids: delUidChunk,
+        ...(pendingDeletedHint ? { pendingDeletedProviderUids: pendingDeletedHint } : {}),
         flagUpdates: flagChunk,
         ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
         ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
         ...(isLast && clearedDeltaFolderIds && clearedDeltaFolderIds.length > 0
           ? { clearedDeltaFolderIds: clearedDeltaFolderIds.slice(0, 500) }
           : {}),
-        ...(resolvedNextCursor !== undefined ? { nextCursor: resolvedNextCursor } : {}),
+        ...(isLast && nextCursor !== undefined ? { nextCursor } : {}),
         ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
       },
       { actor: SYSTEM_SYNC_ACTOR, orgId },
     );
-    if (onDuplicateUids && applied?.duplicateUids && applied.duplicateUids.length > 0) {
-      onDuplicateUids(applied.duplicateUids);
-    }
     isFirstFlush = false;
   }
 }
@@ -1088,7 +1077,6 @@ async function syncSingleMailbox(
     const priorFlagOffsets: Record<string, number> = {};
     const priorCondstoreAfterUids: Record<string, number> = {};
     const priorCondstoreTargets: Record<string, string> = {};
-    const priorDuplicateUids: Record<string, Record<string, number>> = {};
     let priorNextFolderIndex = 0;
     if (ctx.syncCursor) {
       try {
@@ -1097,7 +1085,6 @@ async function syncSingleMailbox(
           flagOffsets?: Record<string, unknown>;
           condstoreAfterUids?: Record<string, unknown>;
           condstoreTargets?: Record<string, unknown>;
-          duplicateUids?: Record<string, unknown>;
           nextFolderIndex?: unknown;
         };
         if (parsed && parsed.v === 1) {
@@ -1122,27 +1109,6 @@ async function syncSingleMailbox(
               }
             }
           }
-          if (parsed.duplicateUids && typeof parsed.duplicateUids === 'object') {
-            for (const [folderKey, rawMap] of Object.entries(parsed.duplicateUids)) {
-              if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) continue;
-              const entries: Array<[string, number]> = [];
-              for (const [dupKey, keptVal] of Object.entries(rawMap as Record<string, unknown>)) {
-                if (
-                  /^[1-9]\d*$/.test(dupKey) &&
-                  typeof keptVal === 'number' &&
-                  Number.isSafeInteger(keptVal) &&
-                  keptVal > 0 &&
-                  dupKey !== String(keptVal)
-                ) {
-                  entries.push([dupKey, keptVal]);
-                }
-              }
-              if (entries.length > 0) {
-                entries.sort((a, b) => Number(b[0]) - Number(a[0]));
-                priorDuplicateUids[folderKey] = Object.fromEntries(entries.slice(0, MAX_DUPLICATE_UIDS_PER_FOLDER));
-              }
-            }
-          }
           if (typeof parsed.nextFolderIndex === 'number' && Number.isInteger(parsed.nextFolderIndex) && parsed.nextFolderIndex >= 0) {
             priorNextFolderIndex = parsed.nextFolderIndex;
           }
@@ -1154,42 +1120,15 @@ async function syncSingleMailbox(
     const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
     const nextCondstoreAfterUids: Record<string, number> = { ...priorCondstoreAfterUids };
     const nextCondstoreTargets: Record<string, string> = { ...priorCondstoreTargets };
-    const nextDuplicateUids: Record<string, Record<string, number>> = {};
-    for (const [folderKey, map] of Object.entries(priorDuplicateUids)) {
-      nextDuplicateUids[folderKey] = { ...map };
-    }
     let nextFolderIndex = 0;
-    const serializeImapCursor = () => {
-      const boundedDuplicates: Record<string, Record<string, number>> = {};
-      for (const [folderKey, map] of Object.entries(nextDuplicateUids)) {
-        const entries = Object.entries(map);
-        if (entries.length === 0) continue;
-        entries.sort((a, b) => Number(b[0]) - Number(a[0]));
-        boundedDuplicates[folderKey] = Object.fromEntries(entries.slice(0, MAX_DUPLICATE_UIDS_PER_FOLDER));
-      }
-      const build = (withDups: boolean) =>
-        JSON.stringify({
-          v: 1,
-          flagOffsets: nextFlagOffsets,
-          ...(Object.keys(nextCondstoreAfterUids).length > 0 ? { condstoreAfterUids: nextCondstoreAfterUids } : {}),
-          ...(Object.keys(nextCondstoreTargets).length > 0 ? { condstoreTargets: nextCondstoreTargets } : {}),
-          ...(withDups && Object.keys(boundedDuplicates).length > 0 ? { duplicateUids: boundedDuplicates } : {}),
-          ...(nextFolderIndex > 0 ? { nextFolderIndex } : {}),
-        });
-      let serialized = build(true);
-      if (serialized.length <= MAX_IMAP_CURSOR_BYTES) return serialized;
-      // Drop oldest duplicate UID entries first so cursor stays safely below the 65,536-byte limit.
-      for (const folderKey of Object.keys(boundedDuplicates)) {
-        const entries = Object.entries(boundedDuplicates[folderKey]!);
-        while (entries.length > 0 && serialized.length > MAX_IMAP_CURSOR_BYTES) {
-          entries.pop();
-          if (entries.length === 0) delete boundedDuplicates[folderKey];
-          else boundedDuplicates[folderKey] = Object.fromEntries(entries);
-          serialized = build(true);
-        }
-      }
-      return serialized.length <= MAX_IMAP_CURSOR_BYTES ? serialized : build(false);
-    };
+    const serializeImapCursor = () =>
+      JSON.stringify({
+        v: 1,
+        flagOffsets: nextFlagOffsets,
+        ...(Object.keys(nextCondstoreAfterUids).length > 0 ? { condstoreAfterUids: nextCondstoreAfterUids } : {}),
+        ...(Object.keys(nextCondstoreTargets).length > 0 ? { condstoreTargets: nextCondstoreTargets } : {}),
+        ...(nextFolderIndex > 0 ? { nextFolderIndex } : {}),
+      });
 
     if (foldersToSync.length === 0) {
       await deps.runtime.execute(
@@ -1235,24 +1174,6 @@ async function syncSingleMailbox(
       if (pos > 0 && remainingMailboxMs < minFolderSliceMs) {
         break;
       }
-      const dbKnownUidSet = new Set<number>(f.knownUids);
-      const folderDupMap = nextDuplicateUids[f.providerFolderId];
-      if (folderDupMap) {
-        for (const [dupKey, keptUid] of Object.entries(folderDupMap)) {
-          if (!dbKnownUidSet.has(keptUid) || dbKnownUidSet.has(Number(dupKey))) {
-            delete folderDupMap[dupKey];
-          }
-        }
-        if (Object.keys(folderDupMap).length === 0) {
-          delete nextDuplicateUids[f.providerFolderId];
-        }
-      }
-      const activeDupKeySet = new Set<number>(
-        Object.keys(nextDuplicateUids[f.providerFolderId] ?? {}).map(Number),
-      );
-      const effectiveKnownUids =
-        activeDupKeySet.size > 0 ? [...f.knownUids, ...activeDupKeySet] : f.knownUids;
-
       let res: Awaited<ReturnType<LudyMailImapSmtpConnector['syncFolder']>>;
       try {
         res = await deps.mailProviders.imapSmtp.syncFolder(
@@ -1263,7 +1184,7 @@ async function syncSingleMailbox(
             uidvalidity: f.imapUidvalidity,
             uidnext: f.imapUidnext,
             highestmodseq: f.imapHighestmodseq,
-            knownUids: effectiveKnownUids,
+            knownUids: f.knownUids,
             flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
             condstoreAfterUid: priorCondstoreAfterUids[f.providerFolderId] ?? 0,
             condstoreTargetModseq: priorCondstoreTargets[f.providerFolderId] ?? null,
@@ -1343,48 +1264,10 @@ async function syncSingleMailbox(
           uidvalidityReset: false,
         },
       ];
-      if (res.state.uidvalidityReset) {
-        delete nextDuplicateUids[f.providerFolderId];
-      } else if (res.deletedUids.length > 0 && nextDuplicateUids[f.providerFolderId]) {
-        const deletedSet = new Set(res.deletedUids);
-        const dupMap = nextDuplicateUids[f.providerFolderId]!;
-        for (const [dupKey, keptUid] of Object.entries(dupMap)) {
-          if (deletedSet.has(Number(dupKey)) || deletedSet.has(keptUid)) {
-            delete dupMap[dupKey];
-          }
-        }
-        if (Object.keys(dupMap).length === 0) {
-          delete nextDuplicateUids[f.providerFolderId];
-        }
-      }
-      const deletedProviderUids = res.deletedUids
-        .filter((uid) => !activeDupKeySet.has(uid))
-        .map((uid) => ({
-          providerFolderId: f.providerFolderId,
-          uid,
-        }));
-
-      let cursorPersistedAfterDup = true;
-      let lastSerializedCursor: string | null = null;
-      const getNextCursor = () => {
-        lastSerializedCursor = serializeImapCursor();
-        cursorPersistedAfterDup = true;
-        return lastSerializedCursor;
-      };
-      const onDuplicateUids = (dups: NonNullable<MailSyncApplyResult['duplicateUids']>) => {
-        for (const dup of dups) {
-          if (!Number.isSafeInteger(dup.uid) || dup.uid <= 0 || !Number.isSafeInteger(dup.keptUid) || dup.keptUid <= 0) {
-            continue;
-          }
-          if (dup.uid === dup.keptUid) continue;
-          const dupMap = (nextDuplicateUids[dup.providerFolderId] ??= {});
-          const key = String(dup.uid);
-          if (dupMap[key] !== dup.keptUid) {
-            dupMap[key] = dup.keptUid;
-            cursorPersistedAfterDup = false;
-          }
-        }
-      };
+      const deletedProviderUids = res.deletedUids.map((uid) => ({
+        providerFolderId: f.providerFolderId,
+        uid,
+      }));
 
       await applyParsedSyncBatch({
         deps,
@@ -1398,30 +1281,9 @@ async function syncSingleMailbox(
         deletedProviderMessageIds: [],
         deletedProviderUids,
         flagUpdates: res.flagUpdates,
-        nextCursor: undefined,
-        getNextCursor,
-        onDuplicateUids,
+        nextCursor: serializeImapCursor(),
         maxRawBufferBytes,
       });
-
-      if (!cursorPersistedAfterDup) {
-        const updatedCursor = serializeImapCursor();
-        if (updatedCursor !== lastSerializedCursor) {
-          await deps.runtime.execute(
-            'mail.sync.apply',
-            {
-              mailboxId,
-              folders: [],
-              messages: [],
-              deletedProviderMessageIds: [],
-              deletedProviderUids: [],
-              flagUpdates: [],
-              nextCursor: updatedCursor,
-            },
-            { actor: SYSTEM_SYNC_ACTOR, orgId },
-          );
-        }
-      }
     }
     return;
   }
@@ -1955,12 +1817,16 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
       }
     };
     if (deps.scheduleSentCopy) {
-      deps.scheduleSentCopy({
+      const scheduled = deps.scheduleSentCopy({
         hostKey: imapConfig.imapHost.toLowerCase(),
         messageId,
         estimatedBytes: Buffer.byteLength(sentCopyRaw, 'utf8'),
         run: saveTask,
       });
+      if (!scheduled) {
+        // Fall back inline when the scheduler backlog is full so bursts never drop a Sent copy (#13943).
+        await saveTask();
+      }
     } else {
       await saveTask();
     }
