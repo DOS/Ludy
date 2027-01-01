@@ -3726,6 +3726,7 @@ zero_downtime_upstream_valid() {
 }
 
 # Returns 0 when LUDY_UPSTREAM is empty or a single canonical IPv4 loopback token for primary_port (#14240).
+# Whitespace-only values are rejected because Compose `${LUDY_UPSTREAM:-...}` substitutes defaults only when unset/empty.
 single_primary_upstream_valid() {
   local upstream="$1" primary_port="$2" tok=''
   local -a toks=()
@@ -3733,7 +3734,6 @@ single_primary_upstream_valid() {
   [[ "$upstream" != *$'\n'* && "$upstream" != *$'\r'* ]] || return 1
   valid_port "$primary_port" || return 1
   read -ra toks <<<"$upstream"
-  ((${#toks[@]} == 0)) && return 0
   ((${#toks[@]} == 1)) || return 1
   tok="${toks[0]#http://}"
   [ "$tok" = "127.0.0.1:$((10#$primary_port))" ]
@@ -3762,12 +3762,14 @@ read_ludy_upstream() {
 }
 
 rolling_upstream_configured() {
-  local upstream='' tok=''
+  local upstream='' tok='' allowed_re=''
   local -a toks=()
+  allowed_re='^[A-Za-z0-9.:/_'$' \t''-]+$'
   read_ludy_upstream || return 0
   upstream="$LUDY_UPSTREAM_VALUE"
   [ -n "$upstream" ] || return 1
-  if [[ "$upstream" == *$'\n'* || "$upstream" == *$'\r'* ]]; then
+  # Reject control/Unicode whitespace (e.g. \n, \r, \v, \f, U+00A0) that Caddy splits on even when bash IFS does not (#14240).
+  if [[ "$upstream" == *[$'\n\r\v\f']* ]] || ! LC_ALL=C bash -c '[[ "$1" =~ $2 ]]' _ "$upstream" "$allowed_re"; then
     return 0
   fi
   read -ra toks <<<"$upstream"
@@ -4280,16 +4282,22 @@ roll_api() {
     fi
     z_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
     if ! zero_downtime_upstream_valid "$z_upstream" "$z_primary" "$z_rolling"; then
-      if rolling_upstream_configured; then
+      if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
+        if rolling_upstream_configured; then
+          valid_port "$z_primary" || { err 'PORT must be a port between 1 and 65535'; return 1; }
+          valid_port "$z_rolling" || { err 'API_ROLLING_PORT must be a port between 1 and 65535'; return 1; }
+          if ((10#$z_primary == 10#$z_rolling)); then
+            err 'API_ROLLING_PORT must differ from primary API PORT'
+            return 1
+          fi
+          err "refusing to restart api with invalid multi-upstream LUDY_UPSTREAM (must contain only IPv4 loopback 127.0.0.1:$((10#$z_primary)) and 127.0.0.1:$((10#$z_rolling)))"
+          return 1
+        fi
         valid_port "$z_primary" || { err 'PORT must be a port between 1 and 65535'; return 1; }
-        valid_port "$z_rolling" || { err 'API_ROLLING_PORT must be a port between 1 and 65535'; return 1; }
-        err "refusing to restart api with invalid multi-upstream LUDY_UPSTREAM (must contain only IPv4 loopback 127.0.0.1:$((10#$z_primary)) and 127.0.0.1:$((10#$z_rolling)))"
-        return 1
-      fi
-      valid_port "$z_primary" || { err 'PORT must be a port between 1 and 65535'; return 1; }
-      if ! single_primary_upstream_valid "$z_upstream" "$z_primary"; then
-        err "refusing to restart api with unexpected LUDY_UPSTREAM (must be unset, 127.0.0.1:$((10#$z_primary)), or IPv4 loopback 127.0.0.1:$((10#$z_primary)) and API_ROLLING_PORT)"
-        return 1
+        if ! single_primary_upstream_valid "$z_upstream" "$z_primary"; then
+          err "refusing to restart api with unexpected LUDY_UPSTREAM (must be unset, 127.0.0.1:$((10#$z_primary)), or IPv4 loopback 127.0.0.1:$((10#$z_primary)) and API_ROLLING_PORT)"
+          return 1
+        fi
       fi
       log 'zero-downtime requested, but LUDY_UPSTREAM does not match IPv4 loopback primary and standby ports only (127.0.0.1:<PORT> and 127.0.0.1:<API_ROLLING_PORT>); falling back to standard api restart (brief downtime)'
       up api
@@ -4346,7 +4354,10 @@ roll_services() {
   local target_cfg=''
   load_services || return 1
   # Fail before starting auth, running auth-grants, removing sandboxes, or recreating Caddy if ports are unreserved (#14147).
-  if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
+  if [ "${ROLLING_RECOVERY:-0}" = 1 ]; then
+    # Resolve the restored release's config best-effort so roll_api reads target_primary_api_port instead of a stale/missing container port (#14240).
+    target_cfg="$(dc_rolling config 2>/dev/null || true)"
+  else
     if ! target_cfg="$(dc_rolling config 2>/dev/null)"; then
       err 'cannot resolve compose configuration (rolling profile) before rolling services'
       return 1

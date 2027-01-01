@@ -4787,6 +4787,10 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:9081"',
         'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081 127.0.0.1:9999"',
         'LUDY_UPSTREAM="127.0.0.1:9999"',
+        'LUDY_UPSTREAM="   "',
+        'LUDY_UPSTREAM="127.0.0.1:8080\v127.0.0.1:9999"',
+        'LUDY_UPSTREAM="127.0.0.1:8080\f127.0.0.1:9999"',
+        'LUDY_UPSTREAM="127.0.0.1:8080\u00a0127.0.0.1:9999"',
         'LUDY_UPSTREAM="http://[::1]:8080 http://[::1]:8081"',
         'LUDY_UPSTREAM="127.0.0.1:8080 localhost:8081"',
         'LUDY_UPSTREAM="127.0.0.1:8080 [::1]:8081"',
@@ -4797,7 +4801,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         'BAD_BACKENDS="127.0.0.1:8080 [::1]:8081"\nLUDY_UPSTREAM="${BAD_BACKENDS}"',
       ].entries()) {
         const extraEnv =
-          i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : i === 1 || i === 2 ? { LUDY_ZERO_DOWNTIME: '1' } : {};
+          i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : i === 1 || i === 2 || i === 3 ? { LUDY_ZERO_DOWNTIME: '1' } : {};
         writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\n${badEnv}\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
         writeFileSync(log, '');
         const badDeploy = deploy(`v1.1.${i}`, i === 0 ? 'b' : 'e', {
@@ -4878,6 +4882,41 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
             l.includes('compose --profile rolling up'),
         ),
       ).toBe(false);
+
+      // Valid single-upstream and unset LUDY_UPSTREAM still fall back cleanly to standard up api when LUDY_ZERO_DOWNTIME=1 (#14240).
+      for (const [tag, hex, upstreamLine] of [
+        ['v1.1.95', '4', ''],
+        ['v1.1.96', '5', 'LUDY_UPSTREAM="127.0.0.1:8080"\n'],
+        ['v1.1.97', '6', 'LUDY_UPSTREAM="http://127.0.0.1:8080"\n'],
+      ]) {
+        writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\n${upstreamLine}LUDY_CADDY_HEALTH_SETTLE=0\n`);
+        writeFileSync(log, '');
+        const singleOk = deploy(tag, hex, {
+          STUB_SERVICES: SPLIT,
+          STUB_ROLLING_SERVICES: 'api-rolling',
+          LUDY_ZERO_DOWNTIME: '1',
+        });
+        expect(singleOk.status, singleOk.out).toBe(0);
+        expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
+        expect(rawCalls()).toContain('compose up --detach --no-build --no-deps --wait --wait-timeout 600 api');
+      }
+
+      // Automatic recovery with PORT unset and published port 9090 must resolve target config and restart api cleanly (#14240).
+      writeFileSync(`${root}/compose.pilot.yml`, '# legacy pilot without api-rolling\nservices:\n  api:\n    command: [api]\n  worker:\n    command: [worker]\n');
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}API_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:9090 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      rmSync(`${log}.api_failed`, { force: true });
+      const recPublished = deploy('v1.1.99', '3', {
+        STUB_SERVICES: SPLIT,
+        STUB_API_PUBLISHED_PORT: '9090',
+        STUB_UNPRIV_PORT_START: '9091',
+        LUDY_ZERO_DOWNTIME: '1',
+        STUB_UP_API_FAIL: 'once',
+      });
+      expect(recPublished.status, recPublished.out).toBe(1);
+      expect(recPublished.out).toContain('rolled back to');
+      expect(rawCalls()).toContain('compose up --detach --no-build --no-deps --wait --wait-timeout 600 api');
+      writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
 
       // Valid interpolated LUDY_UPSTREAM resolves against .env / shell variables and succeeds on deploy and rollback.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:\${PORT} 127.0.0.1:\${API_ROLLING_PORT}"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
