@@ -2557,6 +2557,37 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }).month,
     ).toBe('2026-Q3');
 
+    // Year-over-year relative-year baselines must NOT bleed into the target period.
+    for (const [language, todayIso, taskText, expected] of [
+      ['vi', '2026-12-15', 'Biến động chi phí tháng 10 so với tháng 10 năm ngoái', '2026-10'],
+      ['en', '2026-12-15', 'Expense variance Q3 vs Q3 last year', '2026-Q3'],
+      ['vi', '2027-01-15', 'So sánh chi phí tháng 11 với tháng 10 năm nay', '2026-11'],
+      ['en', '2027-01-15', 'Expense variance for October 2026 vs September 2026', '2026-10'],
+    ] as const) {
+      const fb = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso,
+        defaultMonth: todayIso.slice(0, 7),
+        taskText,
+      });
+      expect(fb.month, taskText).toBe(expected);
+      const val = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          month: '2025-10',
+          stage: null,
+          readTools: ['ly_expense_variance'],
+          rationale: 'Prepare CIT evidence brief for 2025-10.',
+        },
+        { ...FACTS, language, todayIso, defaultMonth: todayIso.slice(0, 7), taskText },
+      );
+      expect(val.kind, taskText).toBe('ok');
+      if (val.kind === 'ok') {
+        expect(val.plan.month, taskText).toBe(expected);
+      }
+    }
+
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
     const okQuarter = validateVyLyDispatchPlanOutput(
       {

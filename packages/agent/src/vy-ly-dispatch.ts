@@ -677,29 +677,38 @@ function extractCitExpensePeriodCandidates(
     }
   };
 
-  // Strip deadline dates and comparison baseline clauses ("so với tháng 9/2026", "vs Q2 2026", "compared to ...")
-  // before extracting the target reporting period.
-  const baselineClauseRe =
-    /\b(?:so\s+voi|compared\s+(?:to|with)|vs\.?)\s+(?:(?:(?:thang|quy|quarter|q)\s*(?:[1-4]|iv|iii|ii|i|\d{1,2})(?:\s*(?:[/-]|nam|of|,)\s*(?:\d{2,4})|\s+\(?\d{4}\)?)?)|(?:20\d{2}-(?:0[1-9]|1[0-2]|q[1-4]))|(?:(?:0?[1-9]|1[0-2])\/20\d{2})|(?:(?:thang|quy)\s+(?:truoc|nay|vua\s+roi))|(?:(?:last|previous|this|current)\s+(?:month|quarter)))\b/gi;
+  // Strip deadline dates and comparison baseline clauses ("so với tháng 9/2026", "vs Q2 2026",
+  // "so với tháng 10 năm ngoái", "vs September 2026") before extracting the target reporting period.
+  const enMonthAlt =
+    language === 'en'
+      ? '|(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\\s+(?:of\\s+)?\\d{4}|\\s*,\\s*\\d{4}|\\s+(?:last|this)\\s+year)?)'
+      : '';
+  const relYearSuffix = '(?:\\s+(?:nam\\s+(?:ngoai|truoc|nay)|(?:last|this)\\s+year))';
+  const baselineClauseRe = new RegExp(
+    `\\b(?:so\\s+voi|compared\\s+(?:to|with)|vs\\.?)\\s+(?:(?:(?:thang|quy|quarter|q)\\s*(?:[1-4]|iv|iii|ii|i|\\d{1,2})(?:\\s*(?:[/-]|nam|of|,)\\s*(?:\\d{2,4})|\\s+\\(?\\d{4}\\)?|${relYearSuffix})?)|(?:20\\d{2}-(?:0[1-9]|1[0-2]|q[1-4]))|(?:(?:0?[1-9]|1[0-2])\\/20\\d{2})|(?:(?:thang|quy)\\s+(?:truoc|nay|vua\\s+roi))|(?:(?:last|previous|this|current)\\s+(?:month|quarter))${enMonthAlt})\\b`,
+    'gi',
+  );
   const rawBaselineClauseRe = new RegExp(
     baselineClauseRe.source
       .replace(/so\\s\+voi/g, 'so\\s+(?:với|voi)')
       .replace(/thang/g, '(?:tháng|thang)')
       .replace(/quy/g, '(?:quý|quy)')
       .replace(/nam/g, '(?:năm|nam)')
+      .replace(/ngoai/g, '(?:ngoái|ngoai)')
       .replace(/truoc/g, '(?:trước|truoc)')
       .replace(/nay/g, '(?:này|nay)')
       .replace(/vua/g, '(?:vừa|vua)')
       .replace(/roi/g, '(?:rồi|roi)'),
     baselineClauseRe.flags,
   );
+  const withBaselineRe = new RegExp(
+    `\\b(?:với|voi)\\s+(?:(?:(?:tháng|thang|quý|quy|quarter|q)\\s*(?:[1-4]|iv|iii|ii|i|\\d{1,2})(?:\\s*(?:[/-]|năm|nam|of|,)\\s*(?:\\d{2,4})|\\s+\\(?\\d{4}\\)?|\\s+(?:(?:năm|nam)\\s+(?:ngoái|ngoai|trước|truoc|này|nay)|(?:last|this)\\s+year))?)|(?:20\\d{2}-(?:0[1-9]|1[0-2]|q[1-4]))|(?:(?:0?[1-9]|1[0-2])\\/20\\d{2})|(?:(?:tháng|thang|quý|quy)\\s+(?:trước|truoc|này|nay|vừa\\s+rồi|vua\\s+roi))|(?:(?:last|previous|this|current)\\s+(?:month|quarter))${enMonthAlt})\\b`,
+    'gi',
+  );
   const stripCompareWith = (s: string, re: RegExp) => {
     let out = s.replace(re, ' ');
     if (/\bso\s+(?:sánh|sanh)\b/i.test(out)) {
-      out = out.replace(
-        /\b(?:với|voi)\s+(?:(?:(?:tháng|thang|quý|quy|quarter|q)\s*(?:[1-4]|iv|iii|ii|i|\d{1,2})(?:\s*(?:[/-]|năm|nam|of|,)\s*(?:\d{2,4})|\s+\(?\d{4}\)?)?)|(?:20\d{2}-(?:0[1-9]|1[0-2]|q[1-4]))|(?:(?:0?[1-9]|1[0-2])\/20\d{2})|(?:(?:tháng|thang|quý|quy)\s+(?:trước|truoc|này|nay|vừa\s+rồi|vua\s+roi))|(?:(?:last|previous|this|current)\s+(?:month|quarter)))\b/gi,
-        ' ',
-      );
+      out = out.replace(withBaselineRe, ' ');
     }
     return out;
   };
