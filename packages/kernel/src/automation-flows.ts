@@ -1597,6 +1597,121 @@ async function fetchFxRevaluationCandidateForDispatch(
   return rows[0] ?? null;
 }
 
+interface FlowDepreciationDueCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly month: string;
+  readonly reportingDate: string;
+  readonly regime: string;
+  readonly currency: string;
+  readonly periodLocked: boolean;
+  readonly canPrepareProposal: boolean;
+  readonly dueCount: number;
+  readonly postedCount: number;
+  readonly fullyAmortizedCount: number;
+  readonly heldBackCount: number;
+  readonly fixedAssetDueCount: number;
+  readonly prepaidDueCount: number;
+  readonly anomalyCount: number;
+  readonly blockingAnomalyCount: number;
+  readonly warningAnomalyCount: number;
+  readonly dueMonthlyCharge: string;
+  readonly fixedDueMonthlyCharge: string;
+  readonly prepaidDueMonthlyCharge: string;
+  readonly postedThisMonthTotal: string;
+  readonly closingNbv: string;
+  readonly hasAnomalies: boolean;
+  readonly needsReview: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
+function flowDepreciationDueFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const month = String(triggerMap.get('depreciation.month') ?? '');
+  const reportingDate = String(triggerMap.get('depreciation.reportingDate') ?? '');
+  const regime = String(triggerMap.get('depreciation.regime') ?? 'tt133');
+  const currency = String(triggerMap.get('depreciation.currency') ?? 'VND');
+  const dueCount = Number(triggerMap.get('depreciation.dueCount') ?? 0);
+  const fixedAssetDueCount = Number(triggerMap.get('depreciation.fixedAssetDueCount') ?? 0);
+  const prepaidDueCount = Number(triggerMap.get('depreciation.prepaidDueCount') ?? 0);
+  const heldBackCount = Number(triggerMap.get('depreciation.heldBackCount') ?? 0);
+  const blockingAnomalyCount = Number(triggerMap.get('depreciation.blockingAnomalyCount') ?? 0);
+  const warningAnomalyCount = Number(triggerMap.get('depreciation.warningAnomalyCount') ?? 0);
+  const dueMonthlyCharge = String(triggerMap.get('depreciation.dueMonthlyCharge') ?? '0');
+  const fixedDueMonthlyCharge = String(triggerMap.get('depreciation.fixedDueMonthlyCharge') ?? '0');
+  const prepaidDueMonthlyCharge = String(triggerMap.get('depreciation.prepaidDueMonthlyCharge') ?? '0');
+  const truncated = triggerMap.get('depreciation.truncated') === true;
+  if (language === 'en') {
+    const anomalyNote =
+      blockingAnomalyCount > 0 || warningAnomalyCount > 0
+        ? ` Anomalies: ${blockingAnomalyCount} blocking, ${warningAnomalyCount} warning.`
+        : '';
+    const heldBackNote = heldBackCount > 0 ? ` Held back: ${heldBackCount}.` : '';
+    const truncNote = truncated ? ' Scan capped; open Ludy Finance.' : '';
+    return `Depreciation ${month} (rep ${reportingDate}, ${regime}): ${dueCount} due (FA ${fixedAssetDueCount}: ${fixedDueMonthlyCharge} ${currency}; prepaid ${prepaidDueCount}: ${prepaidDueMonthlyCharge} ${currency}; total ${dueMonthlyCharge} ${currency}).${anomalyNote}${heldBackNote}${truncNote} No PII; verify in Ludy Finance before approval. No auto-post.`;
+  }
+  const anomalyNote =
+    blockingAnomalyCount > 0 || warningAnomalyCount > 0
+      ? ` Cảnh báo: ${blockingAnomalyCount} chặn, ${warningAnomalyCount} lưu ý.`
+      : '';
+  const heldBackNote = heldBackCount > 0 ? ` Tạm giữ: ${heldBackCount}.` : '';
+  const truncNote = truncated ? ' Đã chạm giới hạn đọc.' : '';
+  return `Khấu hao ${month} (chốt ${reportingDate}, ${regime}): ${dueCount} mục đến hạn (TSCĐ ${fixedAssetDueCount}: ${fixedDueMonthlyCharge} ${currency}; 242 ${prepaidDueCount}: ${prepaidDueMonthlyCharge} ${currency}; tổng ${dueMonthlyCharge} ${currency}).${anomalyNote}${heldBackNote}${truncNote} Không PII; kiểm tra trước khi duyệt. Không tự động ghi sổ.`;
+}
+
+async function fetchDepreciationDueCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query' | 'now'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowDepreciationDueCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const todayIso = vietnamDateIso(ctx.now);
+  const rawMonth = typeof ref.scalars.month === 'string' ? ref.scalars.month : null;
+  const month =
+    rawMonth !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth)
+      ? rawMonth
+      : todayIso.slice(0, 7);
+  const lookup = await ctx.query<FlowDepreciationDueCandidateShape[]>(
+    'finance.flow.depreciation_due_candidates_eval',
+    {
+      legalEntityId,
+      month,
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
     ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
@@ -3861,6 +3976,7 @@ async function hydrateTriggerSnapshot(
     readonly bankBalanceMismatchCandidate?: FlowBankBalanceMismatchCandidateShape | null | 'module_disabled';
     readonly stockLowCandidate?: FlowStockLowCandidateShape | null | 'module_disabled';
     readonly fxRevaluationCandidate?: FlowFxRevaluationCandidateShape | null | 'module_disabled';
+    readonly depreciationDueCandidate?: FlowDepreciationDueCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -5254,6 +5370,60 @@ async function hydrateTriggerSnapshot(
       values['fxReval.hasPendingProposal'] = candidate.hasPendingProposal;
       values['fxReval.truncated'] = candidate.truncated;
       values['fxReval.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.depreciation.due': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.depreciationDueCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate depreciation counts and totals (zero asset names, asset IDs, or supplier PII).
+      values['depreciation.legalEntityId'] = candidate.legalEntityId;
+      values['depreciation.month'] = candidate.month;
+      values['depreciation.reportingDate'] = candidate.reportingDate;
+      values['depreciation.regime'] = candidate.regime;
+      values['depreciation.currency'] = candidate.currency;
+      values['depreciation.periodLocked'] = candidate.periodLocked;
+      values['depreciation.canPrepareProposal'] = candidate.canPrepareProposal;
+      values['depreciation.dueCount'] = candidate.dueCount;
+      values['depreciation.postedCount'] = candidate.postedCount;
+      values['depreciation.fullyAmortizedCount'] = candidate.fullyAmortizedCount;
+      values['depreciation.heldBackCount'] = candidate.heldBackCount;
+      values['depreciation.fixedAssetDueCount'] = candidate.fixedAssetDueCount;
+      values['depreciation.prepaidDueCount'] = candidate.prepaidDueCount;
+      values['depreciation.anomalyCount'] = candidate.anomalyCount;
+      values['depreciation.blockingAnomalyCount'] = candidate.blockingAnomalyCount;
+      values['depreciation.warningAnomalyCount'] = candidate.warningAnomalyCount;
+      values['depreciation.dueMonthlyCharge'] = candidate.dueMonthlyCharge;
+      values['depreciation.fixedDueMonthlyCharge'] = candidate.fixedDueMonthlyCharge;
+      values['depreciation.prepaidDueMonthlyCharge'] = candidate.prepaidDueMonthlyCharge;
+      values['depreciation.postedThisMonthTotal'] = candidate.postedThisMonthTotal;
+      values['depreciation.closingNbv'] = candidate.closingNbv;
+      values['depreciation.hasAnomalies'] = candidate.hasAnomalies;
+      values['depreciation.needsReview'] = candidate.needsReview;
+      values['depreciation.truncated'] = candidate.truncated;
+      values['depreciation.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -7327,6 +7497,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const depreciationDueCandidate =
+      input.triggerEventType === 'finance.depreciation.due'
+        ? await fetchDepreciationDueCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -7345,6 +7524,7 @@ export const flowDispatch = defineCommand({
         ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
         ...(stockLowCandidate !== undefined ? { stockLowCandidate } : {}),
         ...(fxRevaluationCandidate !== undefined ? { fxRevaluationCandidate } : {}),
+        ...(depreciationDueCandidate !== undefined ? { depreciationDueCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -7737,6 +7917,9 @@ export const flowDispatch = defineCommand({
           const isFxRevaluationReview =
             input.triggerEventType === 'finance.fx.revaluation_due' &&
             step.actionType === 'ai.summarize';
+          const isDepreciationDueReview =
+            input.triggerEventType === 'finance.depreciation.due' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -7779,9 +7962,11 @@ export const flowDispatch = defineCommand({
                           ? flowStockLowFallbackSummary(triggerMap, fallbackLang)
                           : isFxRevaluationReview
                             ? flowFxRevaluationFallbackSummary(triggerMap, fallbackLang)
-                            : signStuckFallback
-                              ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                              : 'Ludy Flow deterministic fallback';
+                            : isDepreciationDueReview
+                              ? flowDepreciationDueFallbackSummary(triggerMap, fallbackLang)
+                              : signStuckFallback
+                                ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                                : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -7797,7 +7982,8 @@ export const flowDispatch = defineCommand({
             isSignStuckViewedDraft ||
             isBankBalanceMismatchReview ||
             isStockLowReview ||
-            isFxRevaluationReview
+            isFxRevaluationReview ||
+            isDepreciationDueReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -10925,6 +11111,35 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Period-end FX revaluation review (${String(hydratedValues['fxReval.currency'] ?? '')}, period=${String(hydratedValues['fxReval.period'] ?? '')}, reportingDate=${String(hydratedValues['fxReval.reportingDate'] ?? '')}, asOfDate=${String(hydratedValues['fxReval.asOfDate'] ?? '')}, regime=${String(hydratedValues['fxReval.regime'] ?? '')}, destination=${String(hydratedValues['fxReval.destination'] ?? '')}): itemCount=${String(hydratedValues['fxReval.itemCount'] ?? 0)}, arCount=${String(hydratedValues['fxReval.arCount'] ?? 0)}, apCount=${String(hydratedValues['fxReval.apCount'] ?? 0)}, hasPendingProposal=${String(hydratedValues['fxReval.hasPendingProposal'] === true)}, truncated=${String(hydratedValues['fxReval.truncated'] === true)}. Zero party names, party UUIDs, invoice details, or monetary amounts provided. Human adds FX cash/bank balances and rates in Ludy Finance; zero automatic voucher posting.`;
+  } else if (triggerEvent === 'finance.depreciation.due') {
+    // Strict allowlist: keep only non-PII, non-amount summary metadata (excludes legalEntityId, all monetary totals, and any future fields).
+    const allowedDepreciationKeys = new Set([
+      'depreciation.month',
+      'depreciation.reportingDate',
+      'depreciation.regime',
+      'depreciation.currency',
+      'depreciation.periodLocked',
+      'depreciation.canPrepareProposal',
+      'depreciation.dueCount',
+      'depreciation.postedCount',
+      'depreciation.fullyAmortizedCount',
+      'depreciation.heldBackCount',
+      'depreciation.fixedAssetDueCount',
+      'depreciation.prepaidDueCount',
+      'depreciation.anomalyCount',
+      'depreciation.blockingAnomalyCount',
+      'depreciation.warningAnomalyCount',
+      'depreciation.hasAnomalies',
+      'depreciation.needsReview',
+      'depreciation.truncated',
+      'depreciation.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedDepreciationKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Monthly depreciation review (month=${String(hydratedValues['depreciation.month'] ?? '')}, reportingDate=${String(hydratedValues['depreciation.reportingDate'] ?? '')}, regime=${String(hydratedValues['depreciation.regime'] ?? '')}, currency=${String(hydratedValues['depreciation.currency'] ?? 'VND')}): dueCount=${String(hydratedValues['depreciation.dueCount'] ?? 0)}, fixedAssetDueCount=${String(hydratedValues['depreciation.fixedAssetDueCount'] ?? 0)}, prepaidDueCount=${String(hydratedValues['depreciation.prepaidDueCount'] ?? 0)}, heldBackCount=${String(hydratedValues['depreciation.heldBackCount'] ?? 0)}, blockingAnomalyCount=${String(hydratedValues['depreciation.blockingAnomalyCount'] ?? 0)}, warningAnomalyCount=${String(hydratedValues['depreciation.warningAnomalyCount'] ?? 0)}, truncated=${String(hydratedValues['depreciation.truncated'] === true)}. Zero asset names, asset IDs, supplier details, or monetary amounts provided. Human reviews schedule in Ludy Finance; zero automatic voucher posting.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -11309,6 +11524,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const depreciationDueCandidate =
+      triggerEvent === 'finance.depreciation.due'
+        ? await fetchDepreciationDueCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -11327,6 +11551,7 @@ export const flowAiPreflight = defineCommand({
         ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
         ...(stockLowCandidate !== undefined ? { stockLowCandidate } : {}),
         ...(fxRevaluationCandidate !== undefined ? { fxRevaluationCandidate } : {}),
+        ...(depreciationDueCandidate !== undefined ? { depreciationDueCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -11382,6 +11607,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.stock.low' &&
       triggerEvent !== 'finance.advance.overdue' &&
       triggerEvent !== 'finance.fx.revaluation_due' &&
+      triggerEvent !== 'finance.depreciation.due' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
@@ -11449,14 +11675,17 @@ export const flowAiPreflight = defineCommand({
                       ? flowStockLowFallbackSummary(snapshot.trigger, language)
                       : triggerEvent === 'finance.fx.revaluation_due'
                         ? flowFxRevaluationFallbackSummary(snapshot.trigger, language)
-                        : undefined;
+                        : triggerEvent === 'finance.depreciation.due'
+                          ? flowDepreciationDueFallbackSummary(snapshot.trigger, language)
+                          : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
           triggerEvent === 'kernel.proposal.original_flagged' ||
           triggerEvent === 'finance.bank.balance_mismatch' ||
           triggerEvent === 'finance.stock.low' ||
-          triggerEvent === 'finance.fx.revaluation_due'
+          triggerEvent === 'finance.fx.revaluation_due' ||
+          triggerEvent === 'finance.depreciation.due'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -13031,6 +13260,158 @@ async function evaluateFlowScheduleCandidates(
             const last: FlowFxRevaluationCandidateShape = fxRows[fxRows.length - 1]!;
             afterLegalEntityId = last.legalEntityId;
             afterCurrency = last.currency;
+          }
+        }
+        break;
+      }
+
+      case 'finance.depreciation.due': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const todayIso = vietnamDateIso(now);
+        const windows = evaluateMonthEndWindow(todayIso, {
+          leadDays: cfg.leadDays,
+          graceDaysAfter: cfg.graceDaysAfter,
+        });
+        if (windows.length === 0) {
+          break;
+        }
+        const keyPrefix = `sched:${flow.id}:depr:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let lookupFailed = false;
+        for (const win of windows) {
+          if (candidates.length >= effectiveLimit || lookupFailed) break;
+          let afterLegalEntityId: string | null = null;
+          for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+            const curEntityId: string | null = afterLegalEntityId;
+            const lookup: Lookup<FlowDepreciationDueCandidateShape[]> =
+              await ctx.query<FlowDepreciationDueCandidateShape[]>(
+                'finance.flow.depreciation_due_candidates_eval',
+                {
+                  ...(flow.legal_entity_id !== null
+                    ? { legalEntityId: flow.legal_entity_id }
+                    : targetEntityIds
+                      ? { legalEntityIds: targetEntityIds }
+                      : {}),
+                  month: win.period,
+                  limit: pageSize,
+                  excludeRunKeys,
+                  ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+                },
+              );
+            if (lookup.status !== 'ok') {
+              lookupFailed = true;
+              break;
+            }
+            const deprRows: FlowDepreciationDueCandidateShape[] = lookup.value;
+            if (deprRows.length === 0) break;
+
+            for (const row of deprRows) {
+              if (candidates.length >= effectiveLimit) break;
+              if (!row.hasData || !row.runKey) {
+                continue;
+              }
+              // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+              // never consume the monthly (legalEntityId, month) dedup key (#14219).
+              const triggerMap = new Map<string, unknown>([
+                ['depreciation.legalEntityId', row.legalEntityId],
+                ['depreciation.month', row.month],
+                ['depreciation.reportingDate', row.reportingDate],
+                ['depreciation.regime', row.regime],
+                ['depreciation.currency', row.currency],
+                ['depreciation.periodLocked', row.periodLocked],
+                ['depreciation.canPrepareProposal', row.canPrepareProposal],
+                ['depreciation.dueCount', row.dueCount],
+                ['depreciation.postedCount', row.postedCount],
+                ['depreciation.fullyAmortizedCount', row.fullyAmortizedCount],
+                ['depreciation.heldBackCount', row.heldBackCount],
+                ['depreciation.fixedAssetDueCount', row.fixedAssetDueCount],
+                ['depreciation.prepaidDueCount', row.prepaidDueCount],
+                ['depreciation.anomalyCount', row.anomalyCount],
+                ['depreciation.blockingAnomalyCount', row.blockingAnomalyCount],
+                ['depreciation.warningAnomalyCount', row.warningAnomalyCount],
+                ['depreciation.dueMonthlyCharge', row.dueMonthlyCharge],
+                ['depreciation.fixedDueMonthlyCharge', row.fixedDueMonthlyCharge],
+                ['depreciation.prepaidDueMonthlyCharge', row.prepaidDueMonthlyCharge],
+                ['depreciation.postedThisMonthTotal', row.postedThisMonthTotal],
+                ['depreciation.closingNbv', row.closingNbv],
+                ['depreciation.hasAnomalies', row.hasAnomalies],
+                ['depreciation.needsReview', row.needsReview],
+                ['depreciation.truncated', row.truncated],
+                ['depreciation.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.depreciation.due'].fields,
+                )
+              ) {
+                continue;
+              }
+              const idempotencyKey = `${keyPrefix}${row.runKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.depreciation.due',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  month: row.month,
+                },
+              });
+            }
+
+            if (deprRows.length < pageSize) break;
+            const last: FlowDepreciationDueCandidateShape = deprRows[deprRows.length - 1]!;
+            afterLegalEntityId = last.legalEntityId;
           }
         }
         break;

@@ -423,6 +423,37 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'fxReval.hasData': { kind: 'boolean' },
     },
   },
+  'finance.depreciation.due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'depreciation.legalEntityId': { kind: 'string' },
+      'depreciation.month': { kind: 'string' },
+      'depreciation.reportingDate': { kind: 'string' },
+      'depreciation.regime': { kind: 'string' },
+      'depreciation.currency': { kind: 'string' },
+      'depreciation.periodLocked': { kind: 'boolean' },
+      'depreciation.canPrepareProposal': { kind: 'boolean' },
+      'depreciation.dueCount': { kind: 'number' },
+      'depreciation.postedCount': { kind: 'number' },
+      'depreciation.fullyAmortizedCount': { kind: 'number' },
+      'depreciation.heldBackCount': { kind: 'number' },
+      'depreciation.fixedAssetDueCount': { kind: 'number' },
+      'depreciation.prepaidDueCount': { kind: 'number' },
+      'depreciation.anomalyCount': { kind: 'number' },
+      'depreciation.blockingAnomalyCount': { kind: 'number' },
+      'depreciation.warningAnomalyCount': { kind: 'number' },
+      'depreciation.dueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.fixedDueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.prepaidDueMonthlyCharge': { kind: 'decimal' },
+      'depreciation.postedThisMonthTotal': { kind: 'decimal' },
+      'depreciation.closingNbv': { kind: 'decimal' },
+      'depreciation.hasAnomalies': { kind: 'boolean' },
+      'depreciation.needsReview': { kind: 'boolean' },
+      'depreciation.truncated': { kind: 'boolean' },
+      'depreciation.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1352,6 +1383,20 @@ export function normalizeTriggerEvent(
         recordId: legalEntityId,
         ids: { legalEntityId },
         scalars: { currency, period },
+      };
+    }
+    case 'finance.depreciation.due': {
+      // Strictly exclude caller-supplied amounts, counts, asset names, asset IDs, supplier PII, or overrides.
+      // Aggregate depreciation facts are always hydrated authoritatively via finance.flow.depreciation_due_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawMonth = readStr(rawPayload, 'month');
+      const month =
+        rawMonth !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawMonth) ? rawMonth : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { month },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (38 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (39 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1824,6 +1824,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát thiếu nhân sự theo định biên ca trong tuần',
           description:
             'Có ca làm việc trong tuần hiện tại thấp hơn định biên tối thiểu hoặc mục tiêu tại một hoặc nhiều chi nhánh. Mở Ludy Nhân sự (Lịch ca / Thiếu nhân sự chi nhánh) để xem chi tiết và chủ động điều phối nhân sự. Thông báo này không chứa tên nhân viên, mã hồ sơ hay tên chi nhánh; không tự sửa lịch ca và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'depreciation_due_review',
+    titleVi: 'Khấu hao TSCĐ & phân bổ CCDC đến hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Fixed asset & prepaid depreciation due -> Summary & review task',
+    descriptionVi:
+      'Tự động kiểm tra hàng tháng các tài sản cố định (TK 214/1510) và chi phí trả trước/CCDC (TK 242/1300) đến hạn khấu hao hoặc có cảnh báo bất thường (thiếu thời gian sử dụng, hụt kỳ trước, thanh lý giữa tháng). Hệ thống chỉ tổng hợp số lượng và tổng số tiền (không nêu tên tài sản, mã tài sản hay thông tin nhà cung cấp; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 để kế toán kiểm tra trước khi lập đề xuất duyệt thủ công, và gửi thông báo chỉ kèm liên kết. Không tự động ghi sổ bút toán khấu hao hay gửi ra ngoài.',
+    descriptionEn:
+      'Automatically checks monthly fixed assets (TK 214/1510) and prepaid costs (TK 242/1300) that are due for depreciation or flagged with pre-flight anomalies (missing useful life, prior-month gaps, mid-month disposal). Aggregates counts and totals only (zero asset names, asset IDs, or supplier details; deterministic fallback when AI is off), creates an R1 review task so the accountant can verify before manual approval, and sends a link-only notice. Zero automatic depreciation voucher posting or outbound sends.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.depreciation.due',
+    triggerConfig: { leadDays: 5, graceDaysAfter: 5 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_depreciation_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình khấu hao TSCĐ (TK 214/1510) và phân bổ chi phí trả trước (TK 242/1300) chỉ dựa trên kỳ kế toán, chế độ kế toán và số lượng khoản mục tổng hợp. Tuyệt đối không nêu tên tài sản, mã tài sản, nhà cung cấp, số tiền hay đề xuất tự động ghi sổ.',
+        },
+      },
+      {
+        id: 'create_depreciation_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát khấu hao & phân bổ CCDC kỳ {{trigger.depreciation.month}}',
+          description:
+            '{{steps.summarize_depreciation_due.summary}}\nMở Ludy Tài chính (Tài sản cố định & CCDC -> Khấu hao hàng tháng) để kiểm tra bảng tính trước khi lập đề xuất bút toán chờ phê duyệt thủ công. Hệ thống không tự động ghi sổ bút toán khấu hao.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
