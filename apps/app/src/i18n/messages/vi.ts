@@ -83714,6 +83714,7 @@ export const vi = {
         costTotalsSuppressed: 'Ẩn tổng chi phí phòng ban (bảo vệ PDPL)',
         offersSuppressed: 'Ẩn tổng offer đã cam kết (bảo vệ PDPL)',
         statusBadge: 'Ngân sách: {status}',
+        statusSuppressed: 'Ngân sách: ẩn (PDPL)',
         varianceBadge: 'Chênh lệch: {amount} {currency}',
         cashCliffBadge: 'Mốc đột biến 60 ngày: {count}',
         cashCliffSuppressed: 'Mốc đột biến 60 ngày: ẩn (PDPL)',

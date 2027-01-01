@@ -68,6 +68,33 @@ describe('upload type detection', () => {
     expect(sniffType(text('<HDon><DLHDon/></HDon>'))).toBe('application/xml');
     expect(sniffType(text('<!-- header -->\n<?xml-stylesheet type="text/xsl" href="invoice.xsl"?>\n<HDon/>'))).toBe('application/xml');
     expect(sniffType(text('<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook/>'))).toBe('application/xml');
+    expect(sniffType(text('<!DOCTYPE HDon [<!ELEMENT HDon EMPTY>]><HDon/>'))).toBe('application/xml');
+    // Unclosed 64 KiB comment, processing instruction, or DOCTYPE fails closed instead of returning application/xml (#14282).
+    const pad64k = 'a'.repeat(64 * 1024);
+    expect(sniffType(text(`<!--${pad64k}--><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!--${'a'.repeat(64 * 1024 - 4)}`))).toBeNull();
+    expect(sniffType(text(`<?xml version="1.0" ${pad64k}?><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo [${pad64k}]><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo [${pad64k}]><HDon/>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo "${pad64k}"><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo [<!--${pad64k}-->]><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE ${' '.repeat(120)}html>`))).toBeNull();
+    expect(sniffType(text('<!DOCTYPE foo [<!ENTITY x "y">]><script>alert(1)</script>'))).toBeNull();
+    // Constructs closing right at or straddling the 64 KiB cap fail closed (#14282).
+    expect(sniffType(text(`<!--${'a'.repeat(64 * 1024 - 7)}--><html></html>`))).toBeNull();
+    expect(sniffType(text(`<?${'a'.repeat(64 * 1024 - 4)}?><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE a [${'a'.repeat(64 * 1024 - 15)}]><html></html>`))).toBeNull();
+    for (const token of ['<svg xmlns="http://www.w3.org/2000/svg"/>', '<html></html>', '<!DOCTYPE html><html></html>']) {
+      for (let keep = 1; keep < 16 && keep <= token.length; keep += 1) {
+        const prefixLen = 64 * 1024 - keep - 7;
+        expect(sniffType(text(`<!--${'a'.repeat(prefixLen)}-->${token}`))).toBeNull();
+      }
+    }
+    // Unclosed DOCTYPE under 64 KiB and PI containing quotes inside DOCTYPE internal subset fail closed (#14282).
+    expect(sniffType(text('<!DOCTYPE foo [<!ENTITY x "y"'))).toBeNull();
+    expect(sniffType(text("<!DOCTYPE x [<?p '?>]><svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>"))).toBeNull();
+    expect(sniffType(text("<!DOCTYPE foo [<?pi ' ?>]><script>alert(1)</script>"))).toBeNull();
+    expect(sniffType(text(`<!-- ok --><HDon>${pad64k}</HDon>`))).toBe('application/xml');
   });
 
   it('refuses anything else, whatever its name or declared type', () => {
