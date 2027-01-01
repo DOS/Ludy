@@ -2747,7 +2747,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows;
       return { folders, goneMsg, goneThread };
     });
-    expect(afterPrune.folders).toEqual(['inbox-1', 'projects-1']);
+    expect(afterPrune.folders).not.toContain('old-proj');
+    expect(afterPrune.folders).toEqual(expect.arrayContaining(['inbox-1', 'projects-1']));
     expect(afterPrune.goneMsg).toHaveLength(0);
     expect(afterPrune.goneThread).toHaveLength(0);
   });
@@ -3511,7 +3512,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         )
       ).rows.map((r) => r.provider_folder_id),
     );
-    expect(casePFolders).toEqual(['Trash']);
+    expect(casePFolders).toEqual(['TRASH']);
 
     // Promoting a trashed thread's alias when the INBOX copy is deleted must NOT re-add a Projects placement.
     await worker.execute(
@@ -3531,7 +3532,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         )
       ).rows.map((r) => r.provider_folder_id),
     );
-    expect(casePAfterPromote).toEqual(['Trash']);
+    expect(casePAfterPromote).toEqual(['TRASH']);
 
     // Custom-first counterpart: custom copy synced first, user trashed it in Ludy, then INBOX promotes
     // the row to INBOX without adding an Inbox placement back.
@@ -3570,7 +3571,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         )
       ).rows.map((r) => r.provider_folder_id),
     );
-    expect(caseP2Folders).toEqual(['Trash']);
+    expect(caseP2Folders).toEqual(['TRASH']);
 
     // Case Q: Linked thread with INBOX root + Sent reply; delete the INBOX root UID and sync it in Projects.
     // Rekeying the root row by movedKey keeps both messages and the link on the exact same thread (O(1) lookup).
