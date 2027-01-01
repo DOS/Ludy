@@ -1395,8 +1395,33 @@ describe('Dy CSKH & Sales Slice 1: Automatic safe internal lead triage (#13371)'
     expect(mixedInvoiceReqWithActiveNewOrder.score).toBeGreaterThanOrEqual(70);
 
     for (const msgs of [
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if I place an order?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if I place the order?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if I want to order?'],
+    ]) {
+      const res = computeDeterministicLeadTriage({
+        language: 'en',
+        channelProvider: 'landing_page',
+        conversationKind: 'lead',
+        hasLinkedParty: false,
+        hasMatchedHelpArticle: false,
+        inboundMessages: msgs,
+      });
+      expect(res.intent, msgs.join(' | ')).toBe('support');
+      expect(res.tier, msgs.join(' | ')).not.toBe('hot');
+      expect(res.score, msgs.join(' | ')).toBeLessThan(70);
+      expect(res.tags, msgs.join(' | ')).toContain('payment-invoice');
+    }
+
+    for (const msgs of [
       ['Please send me the invoice.', 'Can you provide a VAT invoice if I order 50 chairs?'],
       ['Please send me the invoice.', 'Can you provide a VAT invoice if we order a new batch?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if I order ten chairs?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order new desks?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order more?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if we order again?'],
+      ['Please send me the invoice.', 'Can you provide a VAT invoice if I place an order for 50 chairs?'],
+      ['Please send me the invoice.', 'I want to buy desks and can you provide a VAT invoice if I place an order?'],
     ]) {
       const res = computeDeterministicLeadTriage({
         language: 'en',
