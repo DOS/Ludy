@@ -3375,7 +3375,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       const row = (
         await c.query<{ id: string; thread_id: string }>(
           `UPDATE ludy_mail.message
-           SET pii_erased_at = now()
+           SET pii_erased_at = now(), from_address = 'redacted@erased.invalid'
            WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:171'
            RETURNING id, thread_id`,
           [orgId],
@@ -3383,12 +3383,34 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows[0]!;
       return row;
     });
+    // A copy of the erased INBOX message in a custom folder must alias the erased row without re-importing PII.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('Projects', 173, '<returned-uid@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const erasedCustomCheck = await withAdmin(async (c) =>
+      (
+        await c.query<{ id: string; from_address: string; pii_erased_at: string | null }>(
+          `SELECT id, from_address, pii_erased_at::text
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<returned-uid@example.com>'`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(erasedCustomCheck).toHaveLength(1);
+    expect(erasedCustomCheck[0]?.from_address).toBe('redacted@erased.invalid');
+    expect(erasedCustomCheck[0]?.pii_erased_at).not.toBeNull();
     await worker.execute(
       'mail.sync.apply',
       {
         mailboxId: box.id,
         messages: [makeInbound('INBOX', 172, '<returned-uid@example.com>')],
-        deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 171 }],
+        deletedProviderUids: [
+          { providerFolderId: 'INBOX', uid: 171 },
+          { providerFolderId: 'Projects', uid: 173 },
+        ],
       },
       { actor: sysActor, orgId },
     );
@@ -3490,5 +3512,25 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows.map((r) => r.provider_folder_id),
     );
     expect(casePFolders).toEqual(['Trash']);
+
+    // Promoting a trashed thread's alias when the INBOX copy is deleted must NOT re-add a Projects placement.
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 201 }] },
+      { actor: sysActor, orgId },
+    );
+    const casePAfterPromote = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.thread_folder tf
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE tf.org_id = $1 AND tf.thread_id = $2
+           ORDER BY f.provider_folder_id`,
+          [orgId, casePThreadId],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(casePAfterPromote).toEqual(['Trash']);
   });
 });

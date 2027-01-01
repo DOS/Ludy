@@ -494,21 +494,23 @@ export const mailSyncApply = defineCommand({
         if (!promoted) break;
         promotedAlias = alias;
         if (alias.folder_id !== keptFolderId) {
-          await ctx.trx
-            .insertInto('ludy_mail.thread_folder')
-            .values({
-              org_id: ctx.orgId,
-              mailbox_id: mailbox.id,
-              folder_id: alias.folder_id,
-              thread_id: promoted.thread_id,
-              last_message_at: promoted.sent_at ?? ctx.now,
-            })
-            .onConflict((oc) =>
-              oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
-                last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
-              }),
-            )
-            .execute();
+          if (!(await isThreadOnlyInSpamOrTrash(promoted.thread_id))) {
+            await ctx.trx
+              .insertInto('ludy_mail.thread_folder')
+              .values({
+                org_id: ctx.orgId,
+                mailbox_id: mailbox.id,
+                folder_id: alias.folder_id,
+                thread_id: promoted.thread_id,
+                last_message_at: promoted.sent_at ?? ctx.now,
+              })
+              .onConflict((oc) =>
+                oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                  last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+                }),
+              )
+              .execute();
+          }
           markPruneCandidate(promoted.thread_id, keptFolderId);
           affectedThreads.add(promoted.thread_id);
         }
@@ -850,7 +852,12 @@ export const mailSyncApply = defineCommand({
           .where('direction', '=', 'inbound')
           .where('status', '=', 'received')
           .where('rfc_message_id', '=', msg.rfcMessageId)
-          .where('from_address', '=', msg.fromAddress.toLowerCase())
+          .where((eb) =>
+            eb.or([
+              eb('from_address', '=', msg.fromAddress.toLowerCase()),
+              eb('pii_erased_at', 'is not', null),
+            ]),
+          )
           .where('sent_at', '=', sentAt)
           .where('provider_uid', 'is not', null)
           .limit(2)
