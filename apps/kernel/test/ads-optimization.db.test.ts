@@ -923,4 +923,88 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     expect(matchUsdMetric?.metrics.revenue).toBe('100.50');
     expect(matchUsdMetric?.metrics.roas).toBe('2.01');
   });
+
+  it('does not flag zero_result_bleeder when CRM won-deal revenue is attributed with unset result_kind (Refs #13504)', async () => {
+    const today = todayIn(ZONE, new Date());
+    const yesterdayIso = `${addDays(today, -1)}T03:00:00.000Z`;
+    const org = await createTestOrg('crm-rev-zero-res');
+    await rows('UPDATE ludy_ads.ad_account SET result_kind = NULL WHERE org_id = $1 AND id = $2', [
+      org.orgId,
+      org.accountId,
+    ]);
+    await rt.execute<AdsOptimizationStateView>(
+      'ads.optimization.guardrails_set',
+      {
+        adAccountId: org.accountId,
+        targetCpaVnd: '150000',
+        maxZeroResultSpendVnd: '300000',
+        minRoas: '2.00',
+        scaleWinnerRoas: '3.00',
+      },
+      { actor: asUser(org.owner), orgId: org.orgId },
+    );
+
+    const launch = await seedLiveLaunch(org, 'crmrev', '300000', 'engagement', undefined, 'VND');
+    await seedSpendDay(org, {
+      externalObjectId: launch.campaignExtId,
+      objectName: 'CRM Revenue Unset Kind',
+      day: addDays(today, -1),
+      spend: '300000',
+      impressions: 5000,
+      clicks: 120,
+      reach: 3500,
+      results: {},
+      currency: 'VND',
+    });
+
+    const partyId = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'CRM Winner')`,
+      [org.orgId, partyId],
+    );
+    await workerRt.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: org.pageConnId,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'thread_crmrev_1',
+            messageId: 'mid_crmrev_1',
+            direction: 'in',
+            contact: { id: 'cust_crmrev_1', name: 'CRM Winner' },
+            text: 'Buying wholesale order',
+            at: yesterdayIso,
+            referralAdId: launch.adExtId,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: org.orgId },
+    );
+    await rows(
+      `UPDATE ludy_kernel.conversation SET opened_at = $2::timestamptz, party_id = $3 WHERE org_id = $1 AND external_thread_id = 'thread_crmrev_1'`,
+      [org.orgId, yesterdayIso, partyId],
+    );
+    await seedWonDeal({
+      orgId: org.orgId,
+      ownerId: org.owner,
+      partyId,
+      title: 'Wholesale Won Deal 50M',
+      amount: '50000000',
+      closedAt: `${today}T02:00:00.000Z`,
+      currency: 'VND',
+    });
+
+    const evalResult = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(org.owner), orgId: org.orgId },
+      { adAccountId: org.accountId, language: 'en', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const metric = evalResult.campaigns.find((c) => c.launchId === launch.launchId);
+    expect(metric?.metrics.results).toBe('0');
+    expect(metric?.metrics.revenue).toBe('50000000');
+    expect(metric?.metrics.roas).toBe('166.67');
+    expect(metric?.status).toBe('healthy');
+    expect(evalResult.proposals.find((p) => p.launchId === launch.launchId)).toBeUndefined();
+  });
 });
