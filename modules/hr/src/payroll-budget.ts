@@ -3778,13 +3778,13 @@ async function computeBudgetForecastSnapshotInner(
   const month0NonZeroEmployees: BudgetMonth0ContributorRef[] = scopedEmployees
     .filter((se) => {
       const f = se.forecast;
-      if (f.endedOn !== null && f.endedOn < startMonthFirstDay) return false;
-      if (f.startOn !== null && f.startOn > startMonthLastDay) return false;
+      if (f.endedOn != null && f.endedOn < startMonthFirstDay) return false;
+      if (f.startOn != null && f.startOn > startMonthLastDay) return false;
       if (money(f.monthlyGrossVnd).greaterThan(ZERO)) return true;
-      if (f.probationMonthlyGrossVnd !== null && money(f.probationMonthlyGrossVnd).greaterThan(ZERO)) {
+      if (f.probationMonthlyGrossVnd != null && money(f.probationMonthlyGrossVnd).greaterThan(ZERO)) {
         return true;
       }
-      return f.scheduledRaises.some(
+      return (f.scheduledRaises ?? []).some(
         (r) => r.effectiveOn <= startMonthLastDay && money(r.newMonthlyGrossVnd).greaterThan(ZERO),
       );
     })

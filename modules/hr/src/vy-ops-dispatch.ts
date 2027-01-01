@@ -2599,7 +2599,11 @@ async function buildPayrollBudgetDeptCostPack(
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.business_trip_expense')
-      .select(['employee_id', 'department_id'])
+      .select([
+        'employee_id',
+        'department_id',
+        sql<string>`SUM(amount)::text`.as('amount_sum'),
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', entityId)
       .where('status', '=', 'approved')
@@ -2620,7 +2624,11 @@ async function buildPayrollBudgetDeptCostPack(
       .execute(),
     ctx.trx
       .selectFrom('ludy_hr.staff_expense_claim')
-      .select(['employee_id', 'department_id'])
+      .select([
+        'employee_id',
+        'department_id',
+        sql<string>`SUM(amount)::text`.as('amount_sum'),
+      ])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', entityId)
       .where('status', '=', 'approved')
@@ -2678,6 +2686,10 @@ async function buildPayrollBudgetDeptCostPack(
             has_non_zero_union_fee: boolean;
             has_non_zero_ins_union: boolean;
             has_non_zero_employer_cost: boolean;
+            gross_sum: string;
+            ins_sum: string;
+            union_sum: string;
+            cost_sum: string;
           }>,
         })
       : sql<{
@@ -2689,6 +2701,10 @@ async function buildPayrollBudgetDeptCostPack(
           has_non_zero_union_fee: boolean;
           has_non_zero_ins_union: boolean;
           has_non_zero_employer_cost: boolean;
+          gross_sum: string;
+          ins_sum: string;
+          union_sum: string;
+          cost_sum: string;
         }>`
           SELECT
             pl.employee_id,
@@ -2698,7 +2714,11 @@ async function buildPayrollBudgetDeptCostPack(
             (SUM(COALESCE(pl.employer_insurance, 0)) <> 0) AS has_non_zero_employer_ins,
             (SUM(COALESCE(pl.union_fee, 0)) <> 0) AS has_non_zero_union_fee,
             (SUM(COALESCE(pl.employer_insurance, 0) + COALESCE(pl.union_fee, 0)) <> 0) AS has_non_zero_ins_union,
-            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0) AS has_non_zero_employer_cost
+            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0) AS has_non_zero_employer_cost,
+            SUM(COALESCE(pl.gross, 0))::text AS gross_sum,
+            SUM(COALESCE(pl.employer_insurance, 0))::text AS ins_sum,
+            SUM(COALESCE(pl.union_fee, 0))::text AS union_sum,
+            SUM(COALESCE(pl.employer_cost, pl.gross, 0))::text AS cost_sum
           FROM ludy_hr.payroll_line pl
           INNER JOIN ludy_hr.payroll_employee e
             ON e.org_id = pl.org_id
@@ -2780,12 +2800,34 @@ async function buildPayrollBudgetDeptCostPack(
     return s;
   };
 
+  // Fail-closed same-snapshot verification: compare sums from the contributor query against
+  // costSummary totals (and per-dept / per-function totals) so any concurrent write between
+  // computeDepartmentCostSummary and our contributor read suppresses all cost figures.
+  let snapCostGross = money(0);
+  let snapCostIns = money(0);
+  let snapCostUnion = money(0);
+  let snapCostEmployer = money(0);
+  let snapTripTotal = money(0);
+  const snapDeptCost = new Map<string, ReturnType<typeof money>>();
+  const snapDeptTrip = new Map<string, ReturnType<typeof money>>();
+  const snapFnCost = new Map<HrPayFunction, ReturnType<typeof money>>();
+
   for (const row of costLineAggRes.rows) {
     const deptKey = row.department_id && allDeptIds.has(row.department_id)
       ? row.department_id
       : BUDGET_COST_UNASSIGNED_KEY;
     const rawFn = row.pay_function ?? (row.department_id ? deptPayFnById.get(row.department_id) : undefined);
     const fn: HrPayFunction = rawFn && VALID_PAY_FUNCTIONS.has(rawFn) ? (rawFn as HrPayFunction) : 'admin';
+    const rowGross = money(row.gross_sum);
+    const rowIns = money(row.ins_sum);
+    const rowUnion = money(row.union_sum);
+    const rowCost = money(row.cost_sum);
+    snapCostGross = snapCostGross.plus(rowGross);
+    snapCostIns = snapCostIns.plus(rowIns);
+    snapCostUnion = snapCostUnion.plus(rowUnion);
+    snapCostEmployer = snapCostEmployer.plus(rowCost);
+    snapDeptCost.set(deptKey, (snapDeptCost.get(deptKey) ?? money(0)).plus(rowCost));
+    snapFnCost.set(fn, (snapFnCost.get(fn) ?? money(0)).plus(rowCost));
     const cellKey = `${deptKey}::${fn}`;
     ensureSet(costLineEmpsByDept, deptKey).add(row.employee_id);
     ensureSet(costLineEmpsByFn, fn).add(row.employee_id);
@@ -2825,9 +2867,29 @@ async function buildPayrollBudgetDeptCostPack(
       : (empDeptIdAll.get(exp.employee_id) && allDeptIds.has(empDeptIdAll.get(exp.employee_id)!)
           ? empDeptIdAll.get(exp.employee_id)!
           : BUDGET_COST_UNASSIGNED_KEY);
+    const amt = money(exp.amount_sum);
+    snapTripTotal = snapTripTotal.plus(amt);
+    snapDeptTrip.set(deptKey, (snapDeptTrip.get(deptKey) ?? money(0)).plus(amt));
     ensureSet(costTripEmpsByDept, deptKey).add(exp.employee_id);
     orgCostTripEmps.add(exp.employee_id);
   }
+
+  const costSnapshotMismatch =
+    !snapCostGross.equals(money(costSummary.totals.grossPay)) ||
+    !snapCostIns.equals(money(costSummary.totals.employerSocialInsurance)) ||
+    !snapCostUnion.equals(money(costSummary.totals.employerUnionFee)) ||
+    !snapCostEmployer.equals(money(costSummary.totals.employerCost)) ||
+    !snapTripTotal.equals(money(costSummary.totals.approvedTripExpenses)) ||
+    costSummary.departments.some((d) => {
+      const key = d.departmentId ?? BUDGET_COST_UNASSIGNED_KEY;
+      return (
+        !(snapDeptCost.get(key) ?? money(0)).equals(money(d.employerCost)) ||
+        !(snapDeptTrip.get(key) ?? money(0)).equals(money(d.approvedTripExpenses))
+      );
+    }) ||
+    costSummary.accountAllocations.some(
+      (a) => !(snapFnCost.get(a.payFunction) ?? money(0)).equals(money(a.totalPersonnelCost)),
+    );
 
   const costDeptItems: ComplementarySuppressItem<{
     row: HrDepartmentCostResult['departments'][number];
@@ -2910,8 +2972,11 @@ async function buildPayrollBudgetDeptCostPack(
   }
 
   let tripExpensesSuppressed =
-    orgCostTripEmps.size === 1 || costDeptSup.unsafeDimensions[5] === true;
+    costSnapshotMismatch ||
+    orgCostTripEmps.size === 1 ||
+    costDeptSup.unsafeDimensions[5] === true;
   let costTotalsSuppressed =
+    costSnapshotMismatch ||
     costSummary.totals.employeeCount === 1 ||
     orgCostLineEmps.size === 1 ||
     orgCostGrossEmps.size === 1 ||
@@ -2927,6 +2992,10 @@ async function buildPayrollBudgetDeptCostPack(
     costFnSup.unsafeDimensions[1] === true ||
     costFnSup.unsafeDimensions[2] === true ||
     costFnSup.unsafeDimensions[3] === true;
+  if (costSnapshotMismatch) {
+    for (const item of costDeptItems) item.suppressed = true;
+    for (const item of costFnItems) item.suppressed = true;
+  }
 
   // ---------------- Part 2: Budget Forecast (org, departments, branches) ----------------
   const budgetAvailable = budgetComputed !== null;

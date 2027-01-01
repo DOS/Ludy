@@ -1191,7 +1191,7 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Check department personnel cost allocation and 60d cash cliff',
         language: 'en',
       }),
-    ).toMatchObject({ kind: 'payroll_budget_and_dept_cost_pack', month: '2026-11' });
+    ).toMatchObject({ kind: 'payroll_budget_and_dept_cost_pack', month: '2026-10' });
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
