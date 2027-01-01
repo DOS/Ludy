@@ -167,7 +167,7 @@ export async function prefetchQuoteEntity<
     state.data !== undefined &&
     deps.expectedVersion !== undefined &&
     typeof cachedVersion === 'number' &&
-    cachedVersion !== deps.expectedVersion;
+    cachedVersion < deps.expectedVersion;
   if (state?.fetchStatus === 'fetching') return;
   if (
     state?.status === 'success' &&

@@ -574,6 +574,20 @@ describe('prefetchQuoteEntity (#14217)', () => {
     );
     expect(queryFn).toHaveBeenCalledTimes(2);
     expect(qc.getQueryData(quoteQueryKey(QUOTE_A))).toEqual({ id: QUOTE_A, version: 2 });
+
+    // A newer cached version than the list row must not trigger an unnecessary refetch within staleTime.
+    await prefetchQuoteEntity(
+      {
+        queryClient: qc,
+        orgSlug: 'acme',
+        getCurrentOrg: () => 'acme',
+        expectedVersion: 1,
+        now: () => nowMs,
+        getQueryOptions: (id) => ({ queryKey: quoteQueryKey(id), queryFn }),
+      },
+      QUOTE_A,
+    );
+    expect(queryFn).toHaveBeenCalledTimes(2);
   });
 
   it('swallows synchronous throws from option builders', async () => {
