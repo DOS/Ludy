@@ -70,7 +70,7 @@ const POST_SEAL_RE =
 const STUCK_INSTALLMENTS_RE =
   /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|installment|nhac thanh toan|qua han thanh toan)/;
 const OBLIGATIONS_MILESTONES_RE =
-  /(?:nghia vu|moc nghia vu|de xuat nghia vu|chua duyet nghia vu|pending proposal|obligation|milestone)/;
+  /(?:nghia vu|de xuat cho duyet|pending proposal|obligation|milestone)/;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -250,7 +250,7 @@ export function hasSingleSignVyOpsTopic(taskText: string): boolean {
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME eSign operational prompts
- * into the 3 non-confidential aggregate packs.
+ * into the 4 non-confidential aggregate packs.
  */
 export function deterministicSignVyOpsPlanFallback(
   facts: SignVyOpsPlanFacts,

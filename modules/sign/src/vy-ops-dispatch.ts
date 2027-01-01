@@ -773,7 +773,7 @@ async function buildObligationsAndMilestonesPack(
       .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .orderBy('o.updated_at', 'desc')
-      .orderBy('e.id', 'asc')
+      .orderBy('o.id', 'asc')
       .limit(OBLIGATIONS_SCAN_LIMIT + 1)
       .execute(),
     ctx.trx
@@ -798,7 +798,7 @@ async function buildObligationsAndMilestonesPack(
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       .orderBy(sql`o.next_pending_due_date ASC NULLS LAST`)
       .orderBy('o.updated_at', 'desc')
-      .orderBy('e.id', 'asc')
+      .orderBy('o.id', 'asc')
       .limit(OBLIGATIONS_SCAN_LIMIT + 1)
       .execute(),
   ]);
@@ -843,14 +843,14 @@ async function buildObligationsAndMilestonesPack(
     proposedMilestonesCount +=
       proposal && proposal.obligations.length > 0 ? proposal.obligations.length : storedItems.length;
 
-    const useProposalValue =
-      proposal?.contractValue !== null && proposal?.contractValue !== undefined;
-    const rawValue = useProposalValue ? proposal.contractValue : row.contract_value;
-    const rawCurrency = useProposalValue ? proposal.currency : row.currency;
+    const proposalValue = proposal?.contractValue ?? null;
+    const rawValue = proposalValue ?? row.contract_value;
+    const rawCurrency =
+      proposal !== null && proposal.contractValue !== null ? proposal.currency : row.currency;
     const amt = safeNonNegativeDecimal(rawValue);
     if (amt !== null) {
-      ensureBucket(normalizeCurrencyCode(rawCurrency)).proposed =
-        ensureBucket(normalizeCurrencyCode(rawCurrency)).proposed.plus(amt);
+      const bucket = ensureBucket(normalizeCurrencyCode(rawCurrency));
+      bucket.proposed = bucket.proposed.plus(amt);
     }
   }
 

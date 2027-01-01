@@ -427,6 +427,56 @@ suite('sign.vy_ops.dispatch obligations_and_milestones_pack DB integration (#141
         ownerA,
       ],
     );
+
+    // 7. Superseded obligation row on a completed envelope (MUST be excluded).
+    const supersededEnvId = await seedEnvelope({
+      orgId: orgA,
+      userId: ownerA,
+      title: 'SUPERSEDED-OBL-14167',
+      status: 'completed',
+      sourceKind: 'standalone',
+      file: fileA,
+    });
+    secretTokens.push(supersededEnvId, 'SUPERSEDED-OBL-14167', '555555');
+    await adminPool.query(
+      `INSERT INTO ludy_sign.envelope_obligation (
+         org_id, envelope_id, status, contract_value, currency,
+         obligations_json, confirmed_by, confirmed_at, superseded_by_envelope_id, superseded_at, created_by
+       ) VALUES ($1, $2, 'confirmed', 555555, 'VND', $3::jsonb, $4, now(), $5, now(), $4)`,
+      [
+        orgA,
+        supersededEnvId,
+        JSON.stringify([{ id: 'sup1', title: 'SUPERSEDED-M1', dueDate: dMinus4, status: 'pending' }]),
+        ownerA,
+        confEnvId,
+      ],
+    );
+
+    // 8. Dismissed obligation proposal (MUST be excluded).
+    const dismissedEnvId = await seedEnvelope({
+      orgId: orgA,
+      userId: ownerA,
+      title: 'DISMISSED-OBL-14167',
+      status: 'completed',
+      sourceKind: 'standalone',
+      file: fileA,
+    });
+    secretTokens.push(dismissedEnvId, 'DISMISSED-OBL-14167', '444444');
+    await adminPool.query(
+      `INSERT INTO ludy_sign.envelope_obligation (
+         org_id, envelope_id, status, proposal_json, prompt_version, created_by
+       ) VALUES ($1, $2, 'dismissed', $3::jsonb, 'v1', $4)`,
+      [
+        orgA,
+        dismissedEnvId,
+        JSON.stringify({
+          contractValue: '444444',
+          currency: 'VND',
+          obligations: [{ id: 'd1', title: 'DISMISSED-M1', pageNumber: 1, quoteExcerpt: 'DISMISSED-QUOTE' }],
+        }),
+        ownerA,
+      ],
+    );
   }, 60_000);
 
   afterAll(async () => {
