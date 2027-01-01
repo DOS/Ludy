@@ -98,43 +98,49 @@ function partyLoyaltyLockKey(orgId: string, canonicalPartyId: string): string {
 }
 
 /**
- * Selects a single-currency slice from saved loyalty tier rows, preferring the org's base_currency.
- * When org base_currency changed after tiers were saved (zero matching rows), keeps the dominant
- * saved tier currency so thresholds and sales_order totals never mix currencies.
+ * Selects a single-currency slice from saved loyalty tier rows, preferring the org's base_currency
+ * only when that currency slice includes a zero-spend base tier (preventing 0-spend buyers from
+ * defaulting to a positive-threshold tier). When org base_currency changed after tiers were saved
+ * (or lacks a zero-spend base tier), keeps the dominant saved currency slice with a zero-spend base tier.
  */
-export function selectHomogeneousLoyaltyTiers<T extends { currency: string; position: number; code: string }>(
-  rows: readonly T[],
-  orgBaseCurrency: string,
-): { currency: string; rows: T[] } {
+export function selectHomogeneousLoyaltyTiers<
+  T extends { currency: string; position: number; code: string; minSpend: string },
+>(rows: readonly T[], orgBaseCurrency: string): { currency: string; rows: T[] } {
   const normalizedBase = orgBaseCurrency.trim().toUpperCase();
   if (rows.length === 0) {
     return { currency: normalizedBase, rows: [] };
   }
+  const hasZeroBase = (slice: readonly T[]): boolean => slice.some((r) => money(r.minSpend).eq(0));
   const matchingBase = rows.filter((r) => r.currency.trim().toUpperCase() === normalizedBase);
-  if (matchingBase.length > 0) {
+  if (matchingBase.length > 0 && hasZeroBase(matchingBase)) {
     return { currency: normalizedBase, rows: matchingBase };
   }
-  const counts = new Map<string, { count: number; minPos: number; minCode: string }>();
+  const byCurrency = new Map<string, { rows: T[]; minPos: number; minCode: string; hasBase: boolean }>();
   for (const r of rows) {
     const c = r.currency.trim().toUpperCase();
-    const prev = counts.get(c);
+    const isZero = money(r.minSpend).eq(0);
+    const prev = byCurrency.get(c);
     if (!prev) {
-      counts.set(c, { count: 1, minPos: r.position, minCode: r.code });
+      byCurrency.set(c, { rows: [r], minPos: r.position, minCode: r.code, hasBase: isZero });
     } else {
-      prev.count += 1;
+      prev.rows.push(r);
+      prev.hasBase = prev.hasBase || isZero;
       if (r.position < prev.minPos || (r.position === prev.minPos && r.code < prev.minCode)) {
         prev.minPos = r.position;
         prev.minCode = r.code;
       }
     }
   }
-  let chosen = rows[0]!.currency.trim().toUpperCase();
-  let best = counts.get(chosen)!;
-  for (const [curr, stats] of counts) {
+  const eligible = [...byCurrency.entries()].filter(([, stats]) => stats.hasBase);
+  if (eligible.length === 0) {
+    throw new Error('selectHomogeneousLoyaltyTiers: no saved currency slice includes a 0-spend base tier');
+  }
+  let [chosen, best] = eligible[0]!;
+  for (const [curr, stats] of eligible.slice(1)) {
     if (
-      stats.count > best.count ||
-      (stats.count === best.count && stats.minPos < best.minPos) ||
-      (stats.count === best.count && stats.minPos === best.minPos && stats.minCode < best.minCode)
+      stats.rows.length > best.rows.length ||
+      (stats.rows.length === best.rows.length && stats.minPos < best.minPos) ||
+      (stats.rows.length === best.rows.length && stats.minPos === best.minPos && stats.minCode < best.minCode)
     ) {
       chosen = curr;
       best = stats;
@@ -142,14 +148,14 @@ export function selectHomogeneousLoyaltyTiers<T extends { currency: string; posi
   }
   return {
     currency: chosen,
-    rows: rows.filter((r) => r.currency.trim().toUpperCase() === chosen),
+    rows: best.rows,
   };
 }
 
 /**
  * Builds a deterministic SQL expression resolving effective tier code from live qualifying spend and optional
  * manual override tier code, evaluating tiers from highest minSpend down to the base tier.
- * Enforces single-currency consistency when expectedCurrency is provided or multiple currencies appear.
+ * Enforces single-currency consistency, a 0-spend base tier, and scopes manual override codes to valid tiers.
  */
 export function buildEffectiveTierSql(
   tiers: readonly EffectiveLoyaltyTier[],
@@ -174,15 +180,20 @@ export function buildEffectiveTierSql(
       `buildEffectiveTierSql: mixed loyalty tier currencies (${[...currencies].sort().join(', ')})`,
     );
   }
+  if (!scoped.some((t) => money(t.minSpend).eq(0))) {
+    throw new Error('buildEffectiveTierSql: loyalty tiers must include a 0-spend base tier');
+  }
   const desc = [...scoped].sort((a, b) => compareTiersBySpend(b, a));
   const baseCode = desc.at(-1)?.code ?? 'member';
+  const validCodes = desc.map((t) => t.code);
+  const safeManualExpr = sql`CASE WHEN ${manualTierCodeExpr} = ANY(${validCodes}::text[]) THEN ${manualTierCodeExpr} ELSE NULL END`;
   const branches = desc
     .slice(0, -1)
     .map((t) => sql`WHEN ${qualifyingSpendExpr} >= ${money(t.minSpend).toFixed(4)}::numeric(28,4) THEN ${t.code}`);
   if (branches.length === 0) {
-    return sql<string>`COALESCE(${manualTierCodeExpr}, ${baseCode})`;
+    return sql<string>`COALESCE(${safeManualExpr}, ${baseCode})`;
   }
-  return sql<string>`COALESCE(${manualTierCodeExpr}, CASE ${sql.join(branches, sql` `)} ELSE ${baseCode} END)`;
+  return sql<string>`COALESCE(${safeManualExpr}, CASE ${sql.join(branches, sql` `)} ELSE ${baseCode} END)`;
 }
 
 /**
@@ -254,6 +265,7 @@ export function buildCompactLoyaltyQuery(
     LEFT JOIN ludy_crm.loyalty_tier mlt
       ON mlt.org_id = pl.org_id
      AND mlt.id = pl.manual_tier_id
+     AND mlt.currency = ${config.currency}
   `;
 }
 
@@ -360,7 +372,10 @@ export async function loadEffectiveLoyaltyConfig(ctx: DbReader): Promise<Effecti
     };
   }
 
-  const selected = selectHomogeneousLoyaltyTiers(rows, currency);
+  const selected = selectHomogeneousLoyaltyTiers(
+    rows.map((r) => ({ ...r, minSpend: trimDecimalString(r.min_spend) })),
+    currency,
+  );
   const tierCurrency = selected.currency;
   const windowMode = (selected.rows[0]?.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode;
   const tiers: EffectiveLoyaltyTier[] = selected.rows
@@ -368,7 +383,7 @@ export async function loadEffectiveLoyaltyConfig(ctx: DbReader): Promise<Effecti
       id: r.id,
       code: r.code,
       name: r.name,
-      minSpend: trimDecimalString(r.min_spend),
+      minSpend: r.minSpend,
       currency: tierCurrency,
       windowMode: (r.window_mode === 'lifetime' ? 'lifetime' : 'rolling_12m') as LoyaltyWindowMode,
       accentColor: r.accent_color as LoyaltyAccentColor,
@@ -1260,6 +1275,8 @@ async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<
     ctx.trx
       .selectFrom('ludy_crm.party_loyalty')
       .select([
+        'currency',
+        'effective_tier_id',
         'manual_tier_id',
         'manual_override_reason',
         'previous_tier_code',
@@ -1317,6 +1334,17 @@ async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<
       : null;
   const qualifyingSpend = config.windowMode === 'rolling_12m' ? windowSpend : ltvTotal;
   const resolved = resolveLoyaltyTierProgress(config.tiers, qualifyingSpend, manualTier?.code ?? null);
+  const storedTier =
+    row?.effective_tier_id !== null && row?.effective_tier_id !== undefined
+      ? (config.tiers.find((t) => t.id === row.effective_tier_id) ?? null)
+      : null;
+  const upgradeStillValid =
+    row !== undefined &&
+    row.tier_upgraded_at !== null &&
+    row.currency.trim().toUpperCase() === config.currency &&
+    storedTier !== null &&
+    resolved.effectiveIndex > 0 &&
+    money(resolved.effectiveTier.minSpend).gte(money(storedTier.minSpend));
 
   return {
     partyId: canonicalId,
@@ -1339,8 +1367,8 @@ async function loadPartyLoyaltySummary(ctx: DbReader, partyId: string): Promise<
     manualTierCode: manualTier?.code ?? null,
     manualOverrideReason: manualTier ? (row?.manual_override_reason ?? null) : null,
     lastOrderAt,
-    previousTierCode: row?.previous_tier_code ?? null,
-    tierUpgradedAt: row?.tier_upgraded_at ? new Date(row.tier_upgraded_at).toISOString() : null,
+    previousTierCode: upgradeStillValid ? (row?.previous_tier_code ?? null) : null,
+    tierUpgradedAt: upgradeStillValid && row?.tier_upgraded_at ? new Date(row.tier_upgraded_at).toISOString() : null,
     windowMode: config.windowMode,
     computedAt: row?.computed_at ? new Date(row.computed_at).toISOString() : null,
   };
@@ -1414,9 +1442,17 @@ export const loyaltyTiersSave = defineCommand({
 
     const existingRows = await ctx.trx
       .selectFrom('ludy_crm.loyalty_tier')
-      .select(['id', 'code', 'price_list_id'])
+      .select(['id', 'code', 'currency', 'price_list_id'])
       .where('org_id', '=', ctx.orgId)
       .execute();
+    const existingCurrencies = new Set(existingRows.map((r) => r.currency.trim().toUpperCase()));
+    if (existingCurrencies.size > 1) {
+      throw new DomainError(
+        'VALIDATION',
+        422,
+        'Cấu hình hạng thành viên đang chứa nhiều tiền tệ khác nhau; vui lòng xử lý trước khi lưu',
+      );
+    }
     const existingByCode = new Map(existingRows.map((r) => [r.code, r]));
 
     const requestedPriceListIds = [
@@ -1669,6 +1705,7 @@ export const crmSegmentLoyaltyParties = defineQuery({
       LEFT JOIN ludy_crm.loyalty_tier mlt
         ON mlt.org_id = pl.org_id
        AND mlt.id = pl.manual_tier_id
+       AND mlt.currency = ${config.currency}
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.duplicate_of IS NULL
         AND p.erased_at IS NULL
@@ -1787,10 +1824,17 @@ export const crmWakeLoyalty = defineQuery({
           LIMIT ${ENGAGE_WAKE_ROWS_MAX} OFFSET ${input.offset}
         ),
         member_parties AS (
-          SELECT p.id, COALESCE(p.duplicate_of, p.id) AS canonical_id
-          FROM ludy_kernel.party p
-          WHERE p.org_id = ${ctx.orgId}::uuid
-            AND (p.id IN (SELECT party_id FROM upgraded_candidates) OR p.duplicate_of IN (SELECT party_id FROM upgraded_candidates))
+          SELECT p.id, p.id AS canonical_id
+          FROM upgraded_candidates u
+          JOIN ludy_kernel.party p
+            ON p.org_id = ${ctx.orgId}::uuid
+           AND p.id = u.party_id
+          UNION ALL
+          SELECT p.id, u.party_id AS canonical_id
+          FROM upgraded_candidates u
+          JOIN ludy_kernel.party p
+            ON p.org_id = ${ctx.orgId}::uuid
+           AND p.duplicate_of = u.party_id
         ),
         agg AS (
           SELECT
@@ -2025,6 +2069,7 @@ export interface LoyaltyCampaignSuggestSource {
   tierLabels: string[];
   minLtv: string | null;
   repeatBuyer: boolean | null;
+  matchMode: 'all' | 'any';
   currency: string;
   sellerName: string;
   localizationPack: 'vn' | 'global';
@@ -2127,6 +2172,7 @@ export const loyaltySuggestCampaignSource = defineQuery({
       LEFT JOIN ludy_crm.loyalty_tier mlt
         ON mlt.org_id = pl.org_id
        AND mlt.id = pl.manual_tier_id
+       AND mlt.currency = ${config.currency}
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.duplicate_of IS NULL
         AND p.erased_at IS NULL
@@ -2143,6 +2189,7 @@ export const loyaltySuggestCampaignSource = defineQuery({
       tierLabels,
       minLtv: input.minLtv !== undefined ? trimDecimalString(input.minLtv) : null,
       repeatBuyer,
+      matchMode,
       currency: config.currency,
       sellerName: tenant?.name?.trim() || 'Shop',
       localizationPack: tenant?.localization_pack === 'global' ? 'global' : 'vn',

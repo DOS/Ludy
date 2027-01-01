@@ -329,7 +329,7 @@ export const contactList = defineQuery({
           FROM ludy_kernel.party p
           LEFT JOIN loyalty_order_agg loa ON loa.party_id = p.id
           LEFT JOIN ludy_crm.party_loyalty lpl ON lpl.org_id = p.org_id AND lpl.party_id = p.id
-          LEFT JOIN ludy_crm.loyalty_tier lmlt ON lmlt.org_id = lpl.org_id AND lmlt.id = lpl.manual_tier_id
+          LEFT JOIN ludy_crm.loyalty_tier lmlt ON lmlt.org_id = lpl.org_id AND lmlt.id = lpl.manual_tier_id AND lmlt.currency = ${loyaltyConfig.currency}
           LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
           LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
           LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id

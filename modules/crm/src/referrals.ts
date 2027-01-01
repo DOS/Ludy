@@ -2675,6 +2675,7 @@ export const referralSuggestCampaignSource = defineQuery({
       LEFT JOIN ludy_crm.loyalty_tier mlt
         ON mlt.org_id = pl.org_id
        AND mlt.id = pl.manual_tier_id
+       AND mlt.currency = ${loyaltyConfig.currency}
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.duplicate_of IS NULL
         AND p.erased_at IS NULL
