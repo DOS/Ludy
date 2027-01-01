@@ -920,6 +920,164 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'quyết toán TNCN quý 1 năm 2027',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Explicit tax year outside Q1 filing clause wins over Q1 filing-year inference (#14220).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN năm 2024, nộp bổ sung quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Đối chiếu 05/QTT-TNCN năm 2024, nộp bổ sung quý 1/2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Đối chiếu 05/QTT-TNCN tháng 12/2024, nộp quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'PIT finalization for 2024, amended in Q1 2027',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'quyết toán TNCN quý 1/2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN, hạn nộp trong quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Relative tax year wins over non-deadline filing month, and bare explicit year wins over Q1 clause.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN năm ngoái, nộp tháng 3/2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN năm ngoái, nộp tháng 3 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN tháng 12 năm 2024 với năm trước',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN 2024, nộp tháng 3 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN, nộp tháng 3 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN 2024, nộp hồ sơ tháng 3 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN 2024, nộp tờ khai tháng 3 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN 2024, nộp hồ sơ quyết toán tháng 3 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    // Month 12 is a tax period, never stripped by the filing-month stripper.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Nộp quyết toán tháng 12/2024 (05/QTT-TNCN)',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN 2024, nộp bổ sung quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    // Filing-year mentions alongside a Q1 clause must still map to filingYear - 1.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN quý 1 năm 2027, nộp tháng 3/2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Năm nay quyết toán TNCN quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'PIT finalization Q1 2027, file in March 2027',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     // Deadline phrases and relative "this month" must not hijack tax year in filing season.
     for (const promptText of [
       'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',
