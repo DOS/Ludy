@@ -1602,6 +1602,7 @@ async function buildTimesheetSignoffExceptionsPack(
   let timesheetDisputeCount = 0;
   let otCapRiskCount = 0;
   let otCapNearRiskCount = 0;
+  const liveMissingCheckoutEmpIds = new Set<string>();
 
   for (const item of liveItems) {
     const acc = ensureDept(item.departmentId);
@@ -1609,6 +1610,7 @@ async function buildTimesheetSignoffExceptionsPack(
     switch (item.bucket) {
       case 'missing_checkout': {
         acc.missingCheckoutCount += 1;
+        liveMissingCheckoutEmpIds.add(item.employeeId);
         break;
       }
       case 'geofence_kiosk_anomaly': {
@@ -1646,6 +1648,18 @@ async function buildTimesheetSignoffExceptionsPack(
     }
   }
 
+  // Add stale-snapshot missing checkouts (active non-erased employees with no live log item)
+  // to their department bucket so per-dept counts and blockerScore match prePayrollReadiness.
+  for (const row of tsCore.rows) {
+    if (
+      row.employeeStatus === 'active' &&
+      row.missingCheckoutCount > 0 &&
+      !liveMissingCheckoutEmpIds.has(row.employeeId)
+    ) {
+      ensureDept(row.departmentId).missingCheckoutCount += 1;
+    }
+  }
+
   const compareStrings = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const deptRows = [...deptMap.values()]
     .filter((acc) => acc.confirmedHeadcount > 0 || acc.activeHeadcount > 0 || acc.observedEmpIds.size > 0)
@@ -1665,6 +1679,30 @@ async function buildTimesheetSignoffExceptionsPack(
         acc.pendingOvertimeCount;
       return { acc, headcount, suppressed, blockerScore };
     });
+
+  // Complementary suppression: when exactly one department is suppressed (so org total - visible
+  // departments would reconstruct that solo department's exact counts), also suppress the smallest
+  // visible department(s) before sorting and aliasing D1..Dn. Org-level totals stay intact.
+  const directSuppressed = deptRows.filter((r) => r.suppressed);
+  if (directSuppressed.length === 1) {
+    const candidates = deptRows
+      .filter((r) => !r.suppressed)
+      .sort((a, b) => {
+        if (a.headcount !== b.headcount) return a.headcount - b.headcount;
+        if (a.blockerScore !== b.blockerScore) return a.blockerScore - b.blockerScore;
+        if (a.acc.departmentId === null && b.acc.departmentId !== null) return 1;
+        if (a.acc.departmentId !== null && b.acc.departmentId === null) return -1;
+        return compareStrings(a.acc.departmentId ?? '', b.acc.departmentId ?? '');
+      });
+    let suppressedCount = directSuppressed.length;
+    let suppressedHeadcount = directSuppressed[0]!.headcount;
+    for (const candidate of candidates) {
+      if (suppressedCount >= 2 && suppressedHeadcount > 1) break;
+      candidate.suppressed = true;
+      suppressedCount += 1;
+      suppressedHeadcount += candidate.headcount;
+    }
+  }
 
   // Sort suppressed departments after unsuppressed departments before aliasing D1..Dn
   // so alias order never leaks exception counts for single-person departments.

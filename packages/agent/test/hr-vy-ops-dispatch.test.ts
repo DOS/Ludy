@@ -785,6 +785,18 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'đăng ký công đoàn',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt tăng ca và xác nhận bảng công',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng thử việc cần ký công chứng',
+      }).kind,
+    ).toBe('probation_contract_renewal_pack');
     // Outbound LLM prompt contains zero employee names, dispute reasons, or salaries.
     const built = buildHrVyOpsDispatchPlanPrompt({
       ...FACTS,

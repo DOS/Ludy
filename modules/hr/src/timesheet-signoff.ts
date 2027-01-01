@@ -466,6 +466,7 @@ async function enqueueTimesheetChatNotices(
 
 export interface TimesheetPeriodAggregateRow {
   employeeId: string;
+  employeeStatus: string;
   departmentId: string | null;
   status: HrTimesheetConfirmationStatus;
   lateCount: number;
@@ -524,6 +525,7 @@ export async function computeTimesheetPeriodAggregateCore(
     )
     .select([
       'tc.employee_id',
+      'e.status as employee_status',
       'tc.department_id',
       'tc.status',
       'tc.late_count',
@@ -551,6 +553,7 @@ export async function computeTimesheetPeriodAggregateCore(
     periodStatus: period.status,
     rows: scopedRows.map((row) => ({
       employeeId: row.employee_id,
+      employeeStatus: row.employee_status,
       departmentId: row.department_id,
       status: row.status,
       lateCount: row.late_count,
