@@ -409,8 +409,10 @@ describe('.github/workflows/deploy.yml release-broadcast job (#14208)', () => {
     expect(block).toContain('persist-credentials: false');
     expect(block).toContain('node tools/ci/release-broadcast.mjs');
 
-    const runIdx = block.indexOf('run: |');
-    expect(runIdx).toBeGreaterThan(0);
-    expect(block.slice(runIdx)).not.toContain('${{');
+    const runs = [...block.matchAll(/\n {8}run: \|\n((?: {10}.*(?:\n|$)|\n)+)/g)].map((m) => m[1] ?? '');
+    expect(runs).toHaveLength(3);
+    for (const runBody of runs) {
+      expect(runBody).not.toContain('${{');
+    }
   });
 });
