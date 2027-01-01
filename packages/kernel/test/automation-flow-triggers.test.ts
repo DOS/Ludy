@@ -2292,3 +2292,107 @@ describe('Wave 47-1 finance.recurring_sales.due trigger & starter template (#142
     ).toBe(false);
   });
 });
+
+describe('Wave 47-2 finance.stock_lot.expiring_soon trigger & starter template (#14272)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000981';
+  const LOT_ID = '00000000-0000-4000-8000-000000000982';
+  const ITEM_ID = '00000000-0000-4000-8000-000000000983';
+
+  it('normalizes finance.stock_lot.expiring_soon without trusting caller counts, warnDays, supplier names, lot codes, or internal UUIDs', () => {
+    const res = normalizeTriggerEvent('finance.stock_lot.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      warnDays: 99,
+      expiredCount: 77,
+      expiringCount: 88,
+      totalFlaggedCount: 165,
+      lotId: LOT_ID,
+      itemId: ITEM_ID,
+      lotCode: 'SECRET-LOT-2027A',
+      itemCode: 'SERUM-VIP-01',
+      itemName: 'Secret Clinic Serum',
+      supplierName: 'Secret Pharma Supplier Ltd',
+      amount: '999999999',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', bucket: null });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '77',
+      '88',
+      '165',
+      LOT_ID,
+      ITEM_ID,
+      'SECRET-LOT-2027A',
+      'SERUM-VIP-01',
+      'Secret Clinic Serum',
+      'Secret Pharma Supplier Ltd',
+      '999999999',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.stock_lot.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, bucket: null });
+
+    const validBucket = normalizeTriggerEvent('finance.stock_lot.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      bucket: 'expired',
+    });
+    expect(validBucket.scalars).toEqual({ asOfDate: '2027-01-15', bucket: 'expired' });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.stock_lot.expiring_soon'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('stockLot.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /supplier|party|lotCode|lotId|itemCode|itemName|itemId|amount|total|cost|value|price/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup stock_lot_expiring_soon_review template with AI-off fallback, Vy-only rule, and zero auto-writeoff', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('stock_lot_expiring_soon_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.stock_lot.expiring_soon');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('stockLot.period');
+    expect(String(steps[1]?.config.description)).toContain('không tự động xuất hủy');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(stock|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.stock_lot.expiring_soon')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.stock_lot.expiring_soon', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.stock_lot.expiring_soon', { warnDays: 45 })).toBeNull();
+  });
+});

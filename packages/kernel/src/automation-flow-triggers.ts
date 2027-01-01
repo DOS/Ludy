@@ -480,6 +480,23 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'recurringSales.hasData': { kind: 'boolean' },
     },
   },
+  'finance.stock_lot.expiring_soon': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'stockLot.legalEntityId': { kind: 'string' },
+      'stockLot.asOfDate': { kind: 'string' },
+      'stockLot.period': { kind: 'string' },
+      'stockLot.warnDays': { kind: 'number' },
+      'stockLot.bucket': { kind: 'string' },
+      'stockLot.bucketLabel': { kind: 'string' },
+      'stockLot.expiredCount': { kind: 'number' },
+      'stockLot.expiringCount': { kind: 'number' },
+      'stockLot.totalFlaggedCount': { kind: 'number' },
+      'stockLot.needsReview': { kind: 'boolean' },
+      'stockLot.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1455,6 +1472,28 @@ export function normalizeTriggerEvent(
         rawBucket === 'upcoming'
           ? rawBucket
           : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, bucket },
+      };
+    }
+    case 'finance.stock_lot.expiring_soon': {
+      // Strictly exclude caller-supplied counts, warnDays overrides, supplier names, lot codes, item names, or internal lot/item UUIDs.
+      // Aggregate FEFO lot expiry facts are always hydrated authoritatively via finance.flow.stock_lot_expiring_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'expired' || rawBucket === 'expiring' ? rawBucket : null;
       return {
         eventType,
         recordId: legalEntityId,

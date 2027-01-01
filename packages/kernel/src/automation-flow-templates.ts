@@ -1972,6 +1972,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'stock_lot_expiring_soon_review',
+    titleVi: 'Lô hàng hết hạn/cận hạn (FEFO) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Expired or expiring inventory lots (FEFO) -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát các lô hàng đã hết hạn và cận hạn sử dụng theo nguyên tắc FEFO cho bán lẻ, F&B, phòng khám và mỹ phẩm. Hệ thống chỉ tổng hợp số lượng lô hết hạn, lô cận hạn và số ngày cảnh báo (không nêu tên nhà cung cấp, mã lô, tên mặt hàng hay mã định danh nội bộ; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động xuất hủy hay điều chỉnh tồn kho.',
+    descriptionEn:
+      'Automatically checks expired and expiring-soon inventory lots under FEFO for retail, F&B, clinic, and cosmetics SMEs. Aggregates expired count, expiring count, and warning days only (zero supplier names, lot codes, item names, or internal UUIDs; deterministic fallback when AI is off), creates an R1 review task, and sends a link-only notice. Zero automatic write-offs or stock mutations.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.stock_lot.expiring_soon',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_stock_lot_expiring',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình lô hàng hết hạn hoặc cận hạn theo nguyên tắc FEFO chỉ dựa trên kỳ, mức ưu tiên, số ngày cảnh báo và số lượng tổng hợp. Tuyệt đối không nêu tên nhà cung cấp, mã lô, tên mặt hàng, mã định danh nội bộ hay đề xuất tự động xuất hủy tồn kho.',
+        },
+      },
+      {
+        id: 'create_stock_lot_expiring_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát lô hàng cận hạn/hết hạn FEFO kỳ {{trigger.stockLot.period}}',
+          description:
+            '{{steps.summarize_stock_lot_expiring.summary}}\nMở Ludy Tài chính (Kho hàng / Lô & hạn sử dụng) để kiểm tra và xử lý theo thứ tự FEFO. Hệ thống không tự động xuất hủy hay điều chỉnh tồn kho.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(
