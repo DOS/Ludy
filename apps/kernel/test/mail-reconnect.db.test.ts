@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Ludy Mail reconnect guards (#13946, Refs #13945, ADR-0071):
-// 1. OAuth reconnect carries expected mailboxId in attempt metadata, emits login_hint, refuses a mismatched account, and revokes the wrong token.
+// 1. OAuth reconnect carries expected mailboxId in attempt metadata, emits login_hint, and refuses a mismatched account without revoking it.
 // 2. IMAP/SMTP reconnect preserves the sealed username via ludy_mail.mailbox_credential_open_for_reconnect when omitted.
 // 3. IMAP/SMTP connect/reconnect verifies IMAP and SMTP logins before sealing or overwriting credentials.
 // Set LUDY_TEST_ADMIN_URL (or CROVE_TEST_ADMIN_URL) to a superuser URL; each run creates its own database.
@@ -422,7 +422,26 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     expect(authorizeCalls.at(-1)?.loginHint).toBe('sales@gmail.example');
     expect((await findChannelOAuthAttemptMeta(api, wrongState))?.mailMailboxId).toBe(boxId);
 
-    // Finishing with a different Google account refuses, revokes the wrong token, and creates no second mailbox.
+    // Seed another active mailbox under the mismatched email to prove mismatch does NOT revoke/break it.
+    const otherBoxId = randomUUID();
+    const otherSealed = vault.seal(
+      JSON.stringify({ kind: 'oauth', accessToken: 'other-acc', refreshToken: 'other-ref', scopes: ['openid'], expiresAt: null }),
+      mailCredentialBinding(orgId, otherBoxId, 'gmail'),
+    );
+    await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      {
+        mailboxId: otherBoxId,
+        provider: 'gmail',
+        emailAddress: 'wrong@gmail.example',
+        displayName: 'Other Active Gmail',
+        credential: { keyId: otherSealed.keyId, envelope: otherSealed.envelope.toString('base64'), tokenExpiresAt: null },
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    // Finishing with a different Google account refuses (409), does NOT revoke the wrong account's token,
+    // and leaves both mailboxes intact.
     const finishedWrong = await callRpc(
       handler,
       'mail/mailboxFinishOAuth',
@@ -430,15 +449,18 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
       { userId: owner.id, email: owner.email, orgSlug: slug },
     );
     expect(finishedWrong.status).toBe(409);
-    expect(revokeCalls).toEqual(['wrong-refresh']);
+    expect(revokeCalls).toEqual([]);
     const afterWrong = await withAdmin(async (c) => {
       const { rows } = await c.query<{ id: string; status: string }>(
-        `SELECT id, status FROM ludy_mail.mailbox_account WHERE org_id = $1`,
+        `SELECT id, status FROM ludy_mail.mailbox_account WHERE org_id = $1 ORDER BY email_address`,
         [orgId],
       );
       return rows;
     });
-    expect(afterWrong).toEqual([{ id: boxId, status: 'needs_reauth' }]);
+    expect(afterWrong).toEqual([
+      { id: boxId, status: 'needs_reauth' },
+      { id: otherBoxId, status: 'active' },
+    ]);
 
     // Finishing with the matching email (mixed case) reconnects the same mailbox and keeps displayName.
     nextExchange = {
@@ -492,8 +514,12 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     await addMember(orgId, owner.id, viewer, 'viewer');
     await addMember(orgId, owner.id, member, 'member');
 
-    const imapVerify = vi.fn(async (_cfg: WebmailImapSmtpConfig, _sec: WebmailImapSmtpSecret) => []);
-    const smtpVerify = vi.fn(async (_cfg: WebmailImapSmtpConfig, _sec: WebmailImapSmtpSecret) => undefined);
+    const imapVerify = vi.fn(
+      async (_cfg: WebmailImapSmtpConfig, _sec: WebmailImapSmtpSecret, _opts?: { deadlineMs?: number }) => [],
+    );
+    const smtpVerify = vi.fn(
+      async (_cfg: WebmailImapSmtpConfig, _sec: WebmailImapSmtpSecret, _opts?: { deadlineMs?: number }) => undefined,
+    );
     const imapStub = {
       provider: 'imap_smtp' as const,
       verifyAndListFolders: imapVerify,
@@ -588,6 +614,7 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     expect(imapVerify).toHaveBeenLastCalledWith(
       { imapHost: 'imap.imap.example', imapPort: 993, smtpHost: 'smtp.imap.example', smtpPort: 465 },
       { kind: 'imap_smtp', username: 'custom-imap-user', password: 'new-strong-password', smtpUsername: 'custom-smtp-user' },
+      expect.objectContaining({ deadlineMs: expect.any(Number) }),
     );
     const unchanged = await withAdmin(async (c) => {
       const { rows } = await c.query<{ status: string }>(
@@ -598,7 +625,7 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     });
     expect(unchanged).toBe('needs_reauth');
 
-    // SSRF / egress block maps cleanly to 422 MAILBOX_HOST_BLOCKED.
+    // SSRF / egress block maps cleanly to 422 MAILBOX_HOST_BLOCKED; non-block egress errors map to 502 MAILBOX_CONNECT_FAILED.
     imapVerify.mockRejectedValueOnce(new EgressError('blocked', 'private ip 10.0.0.1'));
     const blockedHost = await callRpc(handler, 'mail/mailboxConnectImap', baseInput, {
       userId: owner.id,
@@ -618,7 +645,18 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     expect(smtpVerify).toHaveBeenLastCalledWith(
       { imapHost: 'imap.imap.example', imapPort: 993, smtpHost: 'smtp.imap.example', smtpPort: 465 },
       { kind: 'imap_smtp', username: 'custom-imap-user', password: 'new-strong-password', smtpUsername: 'custom-smtp-user' },
+      expect.objectContaining({ deadlineMs: expect.any(Number) }),
     );
+
+    // 4th login attempt within the minute is rate-limited (429) without probing IMAP/SMTP.
+    const callsBeforeRateLimit = imapVerify.mock.calls.length;
+    const rateLimited = await callRpc(handler, 'mail/mailboxConnectImap', baseInput, {
+      userId: owner.id,
+      email: owner.email,
+      orgSlug: slug,
+    });
+    expect(rateLimited.status).toBe(429);
+    expect(imapVerify.mock.calls.length).toBe(callsBeforeRateLimit);
     const row = okRes.body['json'] as Record<string, unknown>;
     expect(row['id']).toBe(boxId);
     expect(row['status']).toBe('active');

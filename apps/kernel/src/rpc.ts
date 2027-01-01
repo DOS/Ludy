@@ -1019,6 +1019,7 @@ import type { MailProvidersBundle } from './mail-worker.ts';
 import { BlobIntegrityError, BlobNotFoundError, DomainError, EgressError, egressFetch, fileKey, hasFreshMfa, mailKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
 import { BlueskyLoginBudget } from './bluesky-login-limit.ts';
+import { MailImapLoginBudget } from './mail-imap-login-limit.ts';
 import { ChatAlertSaveBudget, ChatAlertTestBudget, requestChatAlertTest, saveChatAlert } from './chat-alert-save.ts';
 import { OAuthPendingSelectionStore, type SealedPendingAccount } from './oauth-pending-selection.ts';
 import { actorOf, type AuthUser } from './auth.ts';
@@ -1892,6 +1893,7 @@ export function createRpcHandler(
   }) => { previewUrl: string; expiresInSeconds: number },
 ) {
   const os = implement(contract).$context<RpcContext>();
+  const mailImapLogins = new MailImapLoginBudget();
   const draftBucket = (perUserPerMinute = 6, perOrgPerMinute = 30) =>
     new DraftBudget({ perUserPerMinute, perOrgPerMinute, replicas: apiReplicas });
   // Connecting a Tingee account makes one signed read call from this server's address, and Tingee allows 20 calls in 10 seconds per address (#2045): an org may try a few times a minute, and the whole
@@ -25578,15 +25580,36 @@ export function createRpcHandler(
             password,
             ...(preservedSmtpUsername ? { smtpUsername: preservedSmtpUsername } : {}),
           };
+          const imapTargets = [
+            `${imapConfig.imapHost}:${effectiveUsername}`,
+            `${imapConfig.smtpHost}:${preservedSmtpUsername ?? effectiveUsername}`,
+          ];
+          const loginTicket = mailImapLogins.take(orgId, actor.userId, imapTargets);
+          if (!loginTicket.allowed) {
+            throw new DomainError(
+              'RATE_LIMITED',
+              429,
+              'Đã thử đăng nhập IMAP/SMTP quá nhiều lần trong phút này. Vui lòng đợi một lát rồi thử lại.',
+              { retryAfterSeconds: loginTicket.retryAfterSeconds },
+            );
+          }
+          const verifyDeadlineMs = Date.now() + 30_000;
           try {
-            await imapConnector.verifyAndListFolders(imapConfig, secret);
-            await imapConnector.verifySmtp(imapConfig, secret);
+            await imapConnector.verifyAndListFolders(imapConfig, secret, { deadlineMs: verifyDeadlineMs });
+            await imapConnector.verifySmtp(imapConfig, secret, { deadlineMs: verifyDeadlineMs });
           } catch (error) {
             if (error instanceof EgressError) {
-              throw new DomainError('MAILBOX_HOST_BLOCKED', 422, 'Địa chỉ máy chủ IMAP hoặc SMTP không hợp lệ hoặc bị chặn');
+              if (error.code === 'blocked' || error.code === 'invalid_url') {
+                throw new DomainError('MAILBOX_HOST_BLOCKED', 422, 'Địa chỉ máy chủ IMAP hoặc SMTP không hợp lệ hoặc bị chặn');
+              }
+              throw new DomainError(
+                'MAILBOX_CONNECT_FAILED',
+                502,
+                'Không kết nối được máy chủ IMAP hoặc SMTP. Vui lòng kiểm tra địa chỉ máy chủ và thử lại.',
+              );
             }
             if (error instanceof DomainError) {
-              if (error.code === 'MAILBOX_AUTH_FAILED') {
+              if (error.code === 'MAILBOX_AUTH_FAILED' && error.status === 401) {
                 throw new DomainError(
                   'MAILBOX_AUTH_FAILED',
                   401,
@@ -25756,9 +25779,9 @@ export function createRpcHandler(
           let existing: MailMailboxView | undefined;
           if (expectedMailbox) {
             if (normalizedEmail !== expectedMailbox.emailAddress.trim().toLowerCase()) {
-              await connector
-                .revokeOAuthToken(account.secret.refreshToken ?? account.secret.accessToken)
-                .catch(() => undefined);
+              // Do not revoke the mismatched account's token: Google revokes the whole OAuth client grant,
+              // which would break that account if it is already connected in this org, another org, or CRM.
+              // Simply discard the unsaved token and refuse the reconnect.
               throw new DomainError(
                 'MAILBOX_EMAIL_MISMATCH',
                 409,
