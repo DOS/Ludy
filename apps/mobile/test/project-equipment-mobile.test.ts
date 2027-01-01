@@ -56,6 +56,7 @@ import {
   cancelEquipmentCheckoutOnServer,
   classifyEquipmentError,
   computeElapsedRentalDaysClient,
+  computeEquipmentQueueRetrySchedule,
   computeEquipmentSyncBackoffMs,
   computeRentalTotalPreview,
   countEquipmentQueueItems,
@@ -1948,6 +1949,168 @@ describe('persistent offline equipment queue, single-flight FIFO flush, and priv
     );
     const sanitized = await createTeamworkEquipmentQueue(coldKv).load(SCOPE_A);
     expect(sanitized.checkouts[0]?.checkedOutAt).toBeNull();
+
+    // Legacy drafts (missing checkedOutAt key) backfill from createdAt ONLY when never sent.
+    const legacyCreatedMs = Date.parse('2026-12-19T06:00:00.000Z');
+    const legacyUnsent = JSON.parse(joined) as { checkouts: Array<Record<string, unknown>> };
+    delete legacyUnsent.checkouts[0]!.checkedOutAt;
+    legacyUnsent.checkouts[0]!.syncStatus = 'pending';
+    legacyUnsent.checkouts[0]!.outcomeUnknown = false;
+    legacyUnsent.checkouts[0]!.firstSentAt = null;
+    legacyUnsent.checkouts[0]!.attempts = 0;
+    legacyUnsent.checkouts[0]!.createdAt = legacyCreatedMs;
+    await coldKv.set(
+      `ludy.teamwork.equipment.queue.v1.${meta.gen}.0`,
+      JSON.stringify(legacyUnsent),
+    );
+    const backfilled = await createTeamworkEquipmentQueue(coldKv).load(SCOPE_A);
+    expect(backfilled.checkouts[0]?.checkedOutAt).toBe('2026-12-19T06:00:00.000Z');
+
+    // Legacy drafts already sent or explicit null stay null so idempotency hashes stay identical.
+    const legacySent = JSON.parse(joined) as { checkouts: Array<Record<string, unknown>> };
+    delete legacySent.checkouts[0]!.checkedOutAt;
+    legacySent.checkouts[0]!.syncStatus = 'pending';
+    legacySent.checkouts[0]!.outcomeUnknown = false;
+    legacySent.checkouts[0]!.firstSentAt = legacyCreatedMs + 1_000;
+    legacySent.checkouts[0]!.attempts = 1;
+    legacySent.checkouts[0]!.createdAt = legacyCreatedMs;
+    await coldKv.set(
+      `ludy.teamwork.equipment.queue.v1.${meta.gen}.0`,
+      JSON.stringify(legacySent),
+    );
+    const keptNull = await createTeamworkEquipmentQueue(coldKv).load(SCOPE_A);
+    expect(keptNull.checkouts[0]?.checkedOutAt).toBeNull();
+  });
+
+  it('preserves pendingForceRetry and busy banner while items are syncing, then retries or clears on drain', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkEquipmentQueue(kv);
+    const crypto = fakeCrypto(102);
+    const baseMs = Date.parse('2026-12-20T08:00:00.000Z');
+
+    const enq = await queue.enqueueCheckout(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Du an A',
+        assetId: TEST_ASSET_ID,
+        assetCode: 'EXC-06',
+        assetName: 'May dam',
+        custodianName: 'Nguyen Van F',
+        expectedReturnDate: '2026-12-22',
+        checkoutCondition: 'good',
+        checkoutNote: '',
+        dailyRentalRate: null,
+        currency: 'VND',
+      },
+      { crypto, now: () => baseMs },
+    );
+    expect(enq.ok).toBe(true);
+    if (!enq.ok) return;
+
+    // 1. Only queued item is actively syncing in another flush while forceRetry is pending.
+    const syncingDraft = { ...enq.draft, syncStatus: 'syncing' as const };
+    const whileSyncing = computeEquipmentQueueRetrySchedule({
+      checkouts: [syncingDraft],
+      returns: [],
+      photos: [],
+      nowMs: baseMs + 100,
+      cooldownUntilMs: baseMs + EQUIPMENT_QUEUE_BUSY_RETRY_MS,
+      pendingForceRetry: true,
+    });
+    expect(whileSyncing).toEqual({
+      delayMs: null,
+      keepPendingForceRetry: true,
+      clearBusyBanner: false,
+    });
+
+    // 2. Other flush fails with backoff; preserved forceRetry runs after cooldown instead of waiting for nextRetryAt.
+    const backoffDraft = {
+      ...enq.draft,
+      syncStatus: 'pending' as const,
+      attempts: 1,
+      nextRetryAt: baseMs + 30_000,
+    };
+    const afterFailureForced = computeEquipmentQueueRetrySchedule({
+      checkouts: [backoffDraft],
+      returns: [],
+      photos: [],
+      nowMs: baseMs + 100,
+      cooldownUntilMs: baseMs + EQUIPMENT_QUEUE_BUSY_RETRY_MS,
+      pendingForceRetry: true,
+    });
+    expect(afterFailureForced).toEqual({
+      delayMs: EQUIPMENT_QUEUE_BUSY_RETRY_MS - 100,
+      keepPendingForceRetry: true,
+      clearBusyBanner: false,
+    });
+
+    // Without forceRetry, normal auto-retry respects nextRetryAt.
+    const afterFailureAuto = computeEquipmentQueueRetrySchedule({
+      checkouts: [backoffDraft],
+      returns: [],
+      photos: [],
+      nowMs: baseMs + 100,
+      cooldownUntilMs: baseMs + EQUIPMENT_QUEUE_BUSY_RETRY_MS,
+      pendingForceRetry: false,
+    });
+    expect(afterFailureAuto).toEqual({
+      delayMs: 30_000 - 100,
+      keepPendingForceRetry: false,
+      clearBusyBanner: false,
+    });
+
+    // 3. Failed retryable item is still picked up by preserved forceRetry, skipped by auto-retry.
+    const failedRetryable = {
+      ...enq.draft,
+      syncStatus: 'failed' as const,
+      retryable: true,
+      nextRetryAt: null,
+    };
+    expect(
+      computeEquipmentQueueRetrySchedule({
+        checkouts: [failedRetryable],
+        returns: [],
+        photos: [],
+        nowMs: baseMs + 100,
+        cooldownUntilMs: 0,
+        pendingForceRetry: true,
+      }),
+    ).toEqual({
+      delayMs: 0,
+      keepPendingForceRetry: true,
+      clearBusyBanner: false,
+    });
+    expect(
+      computeEquipmentQueueRetrySchedule({
+        checkouts: [failedRetryable],
+        returns: [],
+        photos: [],
+        nowMs: baseMs + 100,
+        cooldownUntilMs: 0,
+        pendingForceRetry: false,
+      }),
+    ).toEqual({
+      delayMs: null,
+      keepPendingForceRetry: false,
+      clearBusyBanner: true,
+    });
+
+    // 4. Queue drained: clear pendingForceRetry and busy banner.
+    expect(
+      computeEquipmentQueueRetrySchedule({
+        checkouts: [],
+        returns: [],
+        photos: [],
+        nowMs: baseMs + 100,
+        cooldownUntilMs: baseMs + EQUIPMENT_QUEUE_BUSY_RETRY_MS,
+        pendingForceRetry: true,
+      }),
+    ).toEqual({
+      delayMs: null,
+      keepPendingForceRetry: false,
+      clearBusyBanner: true,
+    });
   });
 });
 
@@ -2367,6 +2530,7 @@ describe('click-only @Vy compliance, hooks/media safety, privacy wipe, and mobil
     expect(sheetSrc).toContain("if (res.stoppedReason === 'busy')");
     expect(sheetSrc).toContain('EQUIPMENT_QUEUE_BUSY_RETRY_MS');
     expect(sheetSrc).toContain('pendingForceRetryRef.current = true');
+    expect(sheetSrc).toContain('computeEquipmentQueueRetrySchedule({');
     expect(screenSrc).toContain("res.stoppedReason === 'busy'");
   });
 

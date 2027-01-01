@@ -1374,6 +1374,82 @@ export interface QueuedEquipmentDraftPhoto {
 
 export const EQUIPMENT_QUEUE_BUSY_RETRY_MS = 2_000;
 
+export interface ComputeEquipmentQueueRetryScheduleParams {
+  checkouts: readonly QueuedEquipmentCheckoutDraft[];
+  returns: readonly QueuedEquipmentReturnUpdate[];
+  photos: readonly QueuedEquipmentPhotoUpload[];
+  isEditing?: ((draftId: string) => boolean) | undefined;
+  nowMs: number;
+  cooldownUntilMs: number;
+  pendingForceRetry: boolean;
+}
+
+export interface EquipmentQueueRetrySchedule {
+  delayMs: number | null;
+  keepPendingForceRetry: boolean;
+  clearBusyBanner: boolean;
+}
+
+export function computeEquipmentQueueRetrySchedule(
+  params: ComputeEquipmentQueueRetryScheduleParams,
+): EquipmentQueueRetrySchedule {
+  const { checkouts, returns, photos, isEditing, nowMs, cooldownUntilMs, pendingForceRetry } =
+    params;
+  let earliest: number | null = null;
+  let hasInFlight = false;
+
+  for (const c of checkouts) {
+    if (c.syncStatus === 'syncing') {
+      hasInFlight = true;
+      continue;
+    }
+    if (isEditing?.(c.id)) continue;
+    const eligible = pendingForceRetry
+      ? c.retryable && !isEquipmentQueueIdempotencyExpired(c, nowMs)
+      : isQueuedEquipmentMutationAutoRetryEligible(c, nowMs);
+    if (!eligible) continue;
+    const due = pendingForceRetry ? nowMs : (c.nextRetryAt ?? nowMs);
+    earliest = earliest === null ? due : Math.min(earliest, due);
+  }
+  for (const r of returns) {
+    if (r.syncStatus === 'syncing') {
+      hasInFlight = true;
+      continue;
+    }
+    const eligible = pendingForceRetry
+      ? r.retryable && !isEquipmentQueueIdempotencyExpired(r, nowMs)
+      : isQueuedEquipmentMutationAutoRetryEligible(r, nowMs);
+    if (!eligible) continue;
+    const due = pendingForceRetry ? nowMs : (r.nextRetryAt ?? nowMs);
+    earliest = earliest === null ? due : Math.min(earliest, due);
+  }
+  for (const p of photos) {
+    if (p.syncStatus === 'syncing') {
+      hasInFlight = true;
+      continue;
+    }
+    const eligible = pendingForceRetry
+      ? p.retryable
+      : isQueuedEquipmentPhotoAutoRetryEligible(p);
+    if (!eligible) continue;
+    const due = pendingForceRetry ? nowMs : (p.nextRetryAt ?? nowMs);
+    earliest = earliest === null ? due : Math.min(earliest, due);
+  }
+
+  if (earliest === null) {
+    return {
+      delayMs: null,
+      keepPendingForceRetry: pendingForceRetry && hasInFlight,
+      clearBusyBanner: !hasInFlight,
+    };
+  }
+  return {
+    delayMs: Math.max(0, Math.max(earliest, cooldownUntilMs) - nowMs),
+    keepPendingForceRetry: pendingForceRetry,
+    clearBusyBanner: false,
+  };
+}
+
 export interface QueuedEquipmentCheckoutDraft {
   id: string;
   idempotencyKey: string;
@@ -1919,6 +1995,19 @@ function parseQueuedCheckout(
     if (parsed) queuedPhotos.push(parsed);
   }
 
+  const hasExplicitCheckedOutAt = Object.prototype.hasOwnProperty.call(r, 'checkedOutAt');
+  const parsedCheckedOutAt = parseOptionalIsoInstant(r.checkedOutAt);
+  const canBackfillLegacyCreatedAt =
+    !hasExplicitCheckedOutAt &&
+    !resolvedOutcomeUnknown &&
+    parsedFirstSentAt === null &&
+    r.attempts === 0 &&
+    r.createdAt >= 0 &&
+    r.createdAt < 8_640_000_000_000_000;
+  const checkedOutAt =
+    parsedCheckedOutAt ??
+    (canBackfillLegacyCreatedAt ? new Date(r.createdAt).toISOString() : null);
+
   return {
     id,
     idempotencyKey: r.idempotencyKey.trim(),
@@ -1933,7 +2022,7 @@ function parseQueuedCheckout(
       r.custodianName as string | undefined,
       EQUIPMENT_CHECKOUT_CUSTODIAN_NAME_MAX,
     ),
-    checkedOutAt: parseOptionalIsoInstant(r.checkedOutAt),
+    checkedOutAt,
     expectedReturnDate,
     checkoutCondition: r.checkoutCondition as EquipmentCondition,
     dailyRentalRate,
