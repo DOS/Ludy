@@ -1013,6 +1013,7 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     varianceMemo: z.strictObject({
       status: z.enum(['ok', 'no_data']),
       hasData: z.boolean(),
+      skippedReason: z.enum(['period_too_large']).nullable(),
       materialCount: z.number().int().nonnegative(),
       moderateCount: z.number().int().nonnegative(),
       alignedCount: z.number().int().nonnegative(),
@@ -1045,6 +1046,7 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     }),
     closeSummary: z.strictObject({
       dataCompleteness: zVyLyCloseSummaryCompleteness,
+      skippedReason: z.enum(['period_too_large']).nullable(),
       revenueTotal: zVyLySignedDecimalAmount.nullable(),
       otherIncomeTotal: zVyLySignedDecimalAmount.nullable(),
       cogsOrExpenseTotal: zVyLySignedDecimalAmount.nullable(),
@@ -1063,7 +1065,7 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
       filingStatus: zTaxFilingLifecycleState,
       missingSourceCount: z.number().int().nonnegative(),
       internalWarningCount: z.number().int().nonnegative(),
-      draftSha256: z.string().regex(/^[0-9a-f]{64}$/),
+      draftSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
     }),
     capitalizationGuard: z.strictObject({
       totalCandidates: z.number().int().nonnegative(),

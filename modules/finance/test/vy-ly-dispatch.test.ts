@@ -1344,6 +1344,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       varianceMemo: {
         status: 'ok' as const,
         hasData: true,
+        skippedReason: null,
         materialCount: 1,
         moderateCount: 0,
         alignedCount: 2,
@@ -1386,6 +1387,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       },
       closeSummary: {
         dataCompleteness: 'partial' as const,
+        skippedReason: null,
         revenueTotal: '100000000',
         otherIncomeTotal: '0',
         cogsOrExpenseTotal: '60000000',

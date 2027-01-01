@@ -1372,13 +1372,17 @@ export function VyLyDraftProposalCard({
               <span className="font-medium text-foreground">
                 {t('vyLyDraftCloseIntelVarianceHeading')}
               </span>
-              <Badge variant={draft.varianceMemo.materialCount > 0 ? 'warning' : 'outline'}>
-                {t('vyLyDraftCloseIntelVarianceCounts', {
-                  material: String(draft.varianceMemo.materialCount),
-                  moderate: String(draft.varianceMemo.moderateCount),
-                  aligned: String(draft.varianceMemo.alignedCount),
-                })}
-              </Badge>
+              {draft.varianceMemo.skippedReason !== null ? (
+                <Badge variant="warning">{t('vyLyDraftCloseIntelSkippedTooLarge')}</Badge>
+              ) : (
+                <Badge variant={draft.varianceMemo.materialCount > 0 ? 'warning' : 'outline'}>
+                  {t('vyLyDraftCloseIntelVarianceCounts', {
+                    material: String(draft.varianceMemo.materialCount),
+                    moderate: String(draft.varianceMemo.moderateCount),
+                    aligned: String(draft.varianceMemo.alignedCount),
+                  })}
+                </Badge>
+              )}
             </div>
             <dl className="grid gap-3 sm:grid-cols-3">
               <div>
@@ -1494,14 +1498,20 @@ export function VyLyDraftProposalCard({
                 {t('vyLyDraftCloseIntelSummaryHeading')}
               </span>
               <div className="flex flex-wrap gap-1.5">
-                <Badge variant="outline">
-                  {t(riskBandKey(draft.closeSummary.riskBand))}
-                </Badge>
-                <Badge variant={draft.closeSummary.periodLocked ? 'default' : 'outline'}>
-                  {draft.closeSummary.periodLocked
-                    ? t('vyLyDraftCloseIntelLocked')
-                    : t('vyLyDraftCloseIntelUnlocked')}
-                </Badge>
+                {draft.closeSummary.skippedReason !== null ? (
+                  <Badge variant="warning">{t('vyLyDraftCloseIntelSkippedTooLarge')}</Badge>
+                ) : (
+                  <>
+                    <Badge variant="outline">
+                      {t(riskBandKey(draft.closeSummary.riskBand))}
+                    </Badge>
+                    <Badge variant={draft.closeSummary.periodLocked ? 'default' : 'outline'}>
+                      {draft.closeSummary.periodLocked
+                        ? t('vyLyDraftCloseIntelLocked')
+                        : t('vyLyDraftCloseIntelUnlocked')}
+                    </Badge>
+                  </>
+                )}
               </div>
             </div>
             <dl className="grid gap-3 sm:grid-cols-3">

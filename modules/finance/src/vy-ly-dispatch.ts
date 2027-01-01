@@ -4346,19 +4346,39 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
   const effBooks = await effectiveBooksRegime(queryCtx, legalEntityId, bounds.last);
   const regime = effBooks.regime;
 
-  const varianceMemo = await computeVarianceMemo(queryCtx, {
-    period: input.month,
-    legalEntityId,
-  });
+  let varianceMemoSkippedReason: 'period_too_large' | null = null;
+  let varianceMemo: Awaited<ReturnType<typeof computeVarianceMemo>> | null = null;
+  try {
+    varianceMemo = await computeVarianceMemo(queryCtx, {
+      period: input.month,
+      legalEntityId,
+    });
+  } catch (err) {
+    if (err instanceof DomainError && err.code === 'PERIOD_TOO_LARGE') {
+      varianceMemoSkippedReason = 'period_too_large';
+    } else {
+      throw err;
+    }
+  }
   const trends = await computeCashflowTaxTrends(queryCtx, {
     period: input.month,
     lookbackMonths,
     legalEntityId,
   });
-  const closeSummary = await computeCloseSummaryDraft(queryCtx, {
-    period: input.month,
-    legalEntityId,
-  });
+  let closeSummarySkippedReason: 'period_too_large' | null = null;
+  let closeSummary: Awaited<ReturnType<typeof computeCloseSummaryDraft>> | null = null;
+  try {
+    closeSummary = await computeCloseSummaryDraft(queryCtx, {
+      period: input.month,
+      legalEntityId,
+    });
+  } catch (err) {
+    if (err instanceof DomainError && err.code === 'PERIOD_TOO_LARGE') {
+      closeSummarySkippedReason = 'period_too_large';
+    } else {
+      throw err;
+    }
+  }
   const capGuard = await financeCapitalizationGuard(queryCtx, {
     period: input.month,
     legalEntityId,
@@ -4377,9 +4397,11 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
 
   const stock1381Dec = money(stockClose.balance1381);
   const hasAnyData =
-    varianceMemo.hasData ||
+    varianceMemoSkippedReason !== null ||
+    closeSummarySkippedReason !== null ||
+    (varianceMemo?.hasData ?? false) ||
     trends.hasData ||
-    closeSummary.dataCompleteness !== 'no_data' ||
+    (closeSummary !== null && closeSummary.dataCompleteness !== 'no_data') ||
     capGuard.summary.totalCandidates > 0 ||
     tbRollForward.summary.noBalanceCount < tbRollForward.summary.trackedAccountCount ||
     tbRollForward.summary.totalEvidenceCount > 0 ||
@@ -4438,7 +4460,7 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
   };
 
   let maxAbsDeltaDec = money('0');
-  for (const item of varianceMemo.items) {
+  for (const item of varianceMemo?.items ?? []) {
     if (item.deltaAmount === null) continue;
     const absDec = money(item.deltaAmount).abs();
     if (absDec.greaterThan(maxAbsDeltaDec)) {
@@ -4447,14 +4469,14 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
   }
 
   let varianceTaxGlDeltaSumDec = money('0');
-  for (const item of varianceMemo.taxGlItems) {
+  for (const item of varianceMemo?.taxGlItems ?? []) {
     if (item.deltaAmount === null) continue;
     if (item.materiality === 'material' || item.materiality === 'zero_baseline') {
       varianceTaxGlDeltaSumDec = varianceTaxGlDeltaSumDec.plus(money(item.deltaAmount).abs());
     }
   }
 
-  const flaggedItems: VyLyVarianceMemoFlaggedItem[] = varianceMemo.items
+  const flaggedItems: VyLyVarianceMemoFlaggedItem[] = (varianceMemo?.items ?? [])
     .filter(
       (i) =>
         i.materiality === 'material' ||
@@ -4512,9 +4534,15 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
       .plus(stockExposureDec)
       .plus(varianceTaxGlDeltaSumDec.toDecimalPlaces(4, Decimal.ROUND_HALF_UP)),
   );
+  const varMaterialCount = varianceMemo?.counts.material ?? 0;
+  const varModerateCount = varianceMemo?.counts.moderate ?? 0;
+  const varZeroBaselineCount = varianceMemo?.counts.zeroBaseline ?? 0;
+  const csCompleteness = closeSummary?.dataCompleteness ?? 'no_data';
+  const csRiskBand = closeSummary?.review.riskBand ?? 'no_data';
+
   const itemCount =
-    varianceMemo.counts.material +
-    varianceMemo.counts.zeroBaseline +
+    varMaterialCount +
+    varZeroBaselineCount +
     trends.counts.high +
     capGuard.summary.totalCandidates +
     tbRollForward.summary.attentionRequiredCount +
@@ -4526,10 +4554,22 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
   const stockWarningLabelVi = stockClose.applies
     ? `${roundMoney4(stockClose.balance1381)} ${currency}`
     : 'không';
+  const varBriefEn = varianceMemoSkippedReason
+    ? `variance skipped (${varianceMemoSkippedReason})`
+    : `variance ${varMaterialCount} material / ${varModerateCount} moderate`;
+  const varBriefVi = varianceMemoSkippedReason
+    ? `giải trình bỏ qua (${varianceMemoSkippedReason})`
+    : `giải trình ${varMaterialCount} trọng yếu / ${varModerateCount} trung bình`;
+  const csBriefEn = closeSummarySkippedReason
+    ? `close summary skipped (${closeSummarySkippedReason})`
+    : `close summary ${csCompleteness} (${csRiskBand})`;
+  const csBriefVi = closeSummarySkippedReason
+    ? `tóm tắt bỏ qua (${closeSummarySkippedReason})`
+    : `tóm tắt ${csCompleteness} (${csRiskBand})`;
   const reviewBrief = (
     lang === 'en'
-      ? `Period ${input.month}: variance ${varianceMemo.counts.material} material / ${varianceMemo.counts.moderate} moderate, trends ${trends.counts.high} high / ${trends.counts.medium} medium, close summary ${closeSummary.dataCompleteness} (${closeSummary.review.riskBand}), cap guard ${capGuard.summary.totalCandidates} (${canonical(capAtRiskDec)} ${currency}), TB roll-forward ${tbRollForward.summary.attentionRequiredCount} attention, 1381 warning ${stockWarningLabelEn}. Review only.`
-      : `Kỳ ${input.month}: giải trình ${varianceMemo.counts.material} trọng yếu / ${varianceMemo.counts.moderate} trung bình, xu hướng ${trends.counts.high} cao / ${trends.counts.medium} trung bình, tóm tắt ${closeSummary.dataCompleteness} (${closeSummary.review.riskBand}), vốn hóa ${capGuard.summary.totalCandidates} (${canonical(capAtRiskDec)} ${currency}), chứng từ CDKT ${tbRollForward.summary.attentionRequiredCount} cần bổ sung, cảnh báo 1381 ${stockWarningLabelVi}. Chỉ rà soát.`
+      ? `Period ${input.month}: ${varBriefEn}, trends ${trends.counts.high} high / ${trends.counts.medium} medium, ${csBriefEn}, cap guard ${capGuard.summary.totalCandidates} (${canonical(capAtRiskDec)} ${currency}), TB roll-forward ${tbRollForward.summary.attentionRequiredCount} attention, 1381 warning ${stockWarningLabelEn}. Review only.`
+      : `Kỳ ${input.month}: ${varBriefVi}, xu hướng ${trends.counts.high} cao / ${trends.counts.medium} trung bình, ${csBriefVi}, vốn hóa ${capGuard.summary.totalCandidates} (${canonical(capAtRiskDec)} ${currency}), chứng từ CDKT ${tbRollForward.summary.attentionRequiredCount} cần bổ sung, cảnh báo 1381 ${stockWarningLabelVi}. Chỉ rà soát.`
   ).slice(0, 600);
 
   // Strictly zero-PII aggregate projection: zero company name, tax code, vendor/party names,
@@ -4546,14 +4586,15 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     localizationPack: locale.localizationPack,
     regime,
     varianceMemo: {
-      status: varianceMemo.status,
-      hasData: varianceMemo.hasData,
-      materialCount: varianceMemo.counts.material,
-      moderateCount: varianceMemo.counts.moderate,
-      alignedCount: varianceMemo.counts.aligned,
-      zeroBaselineCount: varianceMemo.counts.zeroBaseline,
-      missingSourceCount: varianceMemo.counts.missingSource,
-      totalCount: varianceMemo.counts.total,
+      status: varianceMemo?.status ?? 'no_data',
+      hasData: varianceMemo?.hasData ?? false,
+      skippedReason: varianceMemoSkippedReason,
+      materialCount: varMaterialCount,
+      moderateCount: varModerateCount,
+      alignedCount: varianceMemo?.counts.aligned ?? 0,
+      zeroBaselineCount: varZeroBaselineCount,
+      missingSourceCount: varianceMemo?.counts.missingSource ?? 0,
+      totalCount: varianceMemo?.counts.total ?? 0,
       maxAbsDeltaAmount: nonNegativeMoney4(canonical(maxAbsDeltaDec)),
       flaggedItems,
     },
@@ -4579,26 +4620,27 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
       alertCodes,
     },
     closeSummary: {
-      dataCompleteness: closeSummary.dataCompleteness,
-      revenueTotal: roundMoney4OrNull(closeSummary.financials.revenueTotal),
-      otherIncomeTotal: roundMoney4OrNull(closeSummary.financials.otherIncomeTotal),
-      cogsOrExpenseTotal: roundMoney4OrNull(closeSummary.financials.cogsOrExpenseTotal),
-      interimProfitLoss: roundMoney4OrNull(closeSummary.financials.interimProfitLoss),
-      vatPayable: nonNegativeMoney4OrNull(closeSummary.financials.vatPayable),
-      vatCreditCarriedForward: nonNegativeMoney4OrNull(closeSummary.financials.vatCreditCarriedForward),
-      pitPayable: nonNegativeMoney4OrNull(closeSummary.financials.pitPayable),
-      citPayable: nonNegativeMoney4OrNull(closeSummary.financials.citPayable),
-      fctPayable: nonNegativeMoney4OrNull(closeSummary.financials.fctPayable),
-      totalTaxPayable: nonNegativeMoney4OrNull(closeSummary.financials.totalTaxPayable),
-      periodLocked: closeSummary.review.periodLocked,
-      riskBand: closeSummary.review.riskBand,
-      hardBlockers: closeSummary.review.hardBlockers,
-      highCount: closeSummary.review.highCount,
-      mediumCount: closeSummary.review.mediumCount,
-      filingStatus: closeSummary.review.filingStatus,
-      missingSourceCount: closeSummary.missingSources.length,
-      internalWarningCount: closeSummary.internalWarningsVi.length,
-      draftSha256: closeSummary.draftSha256,
+      dataCompleteness: csCompleteness,
+      skippedReason: closeSummarySkippedReason,
+      revenueTotal: roundMoney4OrNull(closeSummary?.financials.revenueTotal),
+      otherIncomeTotal: roundMoney4OrNull(closeSummary?.financials.otherIncomeTotal),
+      cogsOrExpenseTotal: roundMoney4OrNull(closeSummary?.financials.cogsOrExpenseTotal),
+      interimProfitLoss: roundMoney4OrNull(closeSummary?.financials.interimProfitLoss),
+      vatPayable: nonNegativeMoney4OrNull(closeSummary?.financials.vatPayable),
+      vatCreditCarriedForward: nonNegativeMoney4OrNull(closeSummary?.financials.vatCreditCarriedForward),
+      pitPayable: nonNegativeMoney4OrNull(closeSummary?.financials.pitPayable),
+      citPayable: nonNegativeMoney4OrNull(closeSummary?.financials.citPayable),
+      fctPayable: nonNegativeMoney4OrNull(closeSummary?.financials.fctPayable),
+      totalTaxPayable: nonNegativeMoney4OrNull(closeSummary?.financials.totalTaxPayable),
+      periodLocked: closeSummary?.review.periodLocked ?? false,
+      riskBand: csRiskBand,
+      hardBlockers: closeSummary?.review.hardBlockers ?? 0,
+      highCount: closeSummary?.review.highCount ?? 0,
+      mediumCount: closeSummary?.review.mediumCount ?? 0,
+      filingStatus: closeSummary?.review.filingStatus ?? 'not_filed',
+      missingSourceCount: closeSummary?.missingSources.length ?? 0,
+      internalWarningCount: closeSummary?.internalWarningsVi.length ?? 0,
+      draftSha256: closeSummary?.draftSha256 ?? null,
     },
     capitalizationGuard: {
       totalCandidates: capGuard.summary.totalCandidates,
@@ -4640,7 +4682,7 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     autoFilingAllowed: false,
   });
 
-  const title = `Vy -> Ly: Giải trình đóng sổ & kiểm tra vốn hóa kỳ ${input.month} (${varianceMemo.counts.material} lệch trọng yếu, ${capGuard.summary.totalCandidates} vốn hóa, ${tbRollForward.summary.attentionRequiredCount} CDKT thiếu) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const title = `Vy -> Ly: Giải trình đóng sổ & kiểm tra vốn hóa kỳ ${input.month} (${varMaterialCount} lệch trọng yếu, ${capGuard.summary.totalCandidates} vốn hóa, ${tbRollForward.summary.attentionRequiredCount} CDKT thiếu) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
   const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
   const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   if (!actorUserId) {
@@ -4671,9 +4713,11 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     lookback_months: lookbackMonths,
     as_of_date: effectiveAsOf,
     proposal_id: inserted.id,
-    variance_material_count: varianceMemo.counts.material,
+    variance_material_count: varMaterialCount,
+    variance_skipped_reason: varianceMemoSkippedReason,
     trends_high_count: trends.counts.high,
-    close_summary_completeness: closeSummary.dataCompleteness,
+    close_summary_completeness: csCompleteness,
+    close_summary_skipped_reason: closeSummarySkippedReason,
     cap_guard_candidates: capGuard.summary.totalCandidates,
     cap_guard_at_risk: canonical(capAtRiskDec),
     tb_attention_count: tbRollForward.summary.attentionRequiredCount,

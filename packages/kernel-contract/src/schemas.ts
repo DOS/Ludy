@@ -2036,6 +2036,7 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     varianceMemo: z.object({
       status: z.enum(['ok', 'no_data']),
       hasData: z.boolean(),
+      skippedReason: z.enum(['period_too_large']).nullable(),
       materialCount: z.number().int().nonnegative(),
       moderateCount: z.number().int().nonnegative(),
       alignedCount: z.number().int().nonnegative(),
@@ -2104,6 +2105,7 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     }),
     closeSummary: z.object({
       dataCompleteness: z.enum(['complete', 'partial', 'no_data']),
+      skippedReason: z.enum(['period_too_large']).nullable(),
       revenueTotal: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
       otherIncomeTotal: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
       cogsOrExpenseTotal: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
@@ -2122,7 +2124,7 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
       filingStatus: z.enum(['not_filed', 'filed', 'receipt_stored']),
       missingSourceCount: z.number().int().nonnegative(),
       internalWarningCount: z.number().int().nonnegative(),
-      draftSha256: z.string().regex(/^[0-9a-f]{64}$/),
+      draftSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
     }),
     capitalizationGuard: z.object({
       totalCandidates: z.number().int().nonnegative(),

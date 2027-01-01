@@ -1534,6 +1534,7 @@ export const inboxGet = defineQuery({
           varianceMemo: {
             status: parsedVyLyDraft.varianceMemo.status,
             hasData: parsedVyLyDraft.varianceMemo.hasData,
+            skippedReason: parsedVyLyDraft.varianceMemo.skippedReason,
             materialCount: parsedVyLyDraft.varianceMemo.materialCount,
             moderateCount: parsedVyLyDraft.varianceMemo.moderateCount,
             alignedCount: parsedVyLyDraft.varianceMemo.alignedCount,
@@ -1574,6 +1575,7 @@ export const inboxGet = defineQuery({
           },
           closeSummary: {
             dataCompleteness: parsedVyLyDraft.closeSummary.dataCompleteness,
+            skippedReason: parsedVyLyDraft.closeSummary.skippedReason,
             revenueTotal: parsedVyLyDraft.closeSummary.revenueTotal,
             otherIncomeTotal: parsedVyLyDraft.closeSummary.otherIncomeTotal,
             cogsOrExpenseTotal: parsedVyLyDraft.closeSummary.cogsOrExpenseTotal,

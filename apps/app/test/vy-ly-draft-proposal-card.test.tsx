@@ -653,6 +653,7 @@ function makeCloseIntelDraft(overrides: Partial<CloseIntelDraft> = {}): CloseInt
     varianceMemo: {
       status: 'ok',
       hasData: true,
+      skippedReason: null,
       materialCount: 1,
       moderateCount: 1,
       alignedCount: 2,
@@ -695,6 +696,7 @@ function makeCloseIntelDraft(overrides: Partial<CloseIntelDraft> = {}): CloseInt
     },
     closeSummary: {
       dataCompleteness: 'partial',
+      skippedReason: null,
       revenueTotal: '100000000',
       otherIncomeTotal: '0',
       cogsOrExpenseTotal: '60000000',
@@ -768,7 +770,7 @@ describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => 
     expect(viHtml).toContain('vy-ly-close-intel-1381-warning');
     expect(viHtml).toContain('vy-ly-close-intel-flagged-items');
     expect(viHtml).toContain('vy-ly-close-intel-alert-codes');
-    expect(viHtml).toContain('GTGT đầu ra (3331)');
+    expect(viHtml).toContain('GTGT đầu ra');
     expect(viHtml).toContain('Số dư tiền cuối kỳ âm');
     expect(viHtml).toContain('2026-11');
     expect(viHtml).toContain('/$slug/accounting/month-end');
@@ -779,7 +781,7 @@ describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => 
 
     const enHtml = renderCard('en', makeCloseIntelDraft());
     expect(enHtml).toContain('Circular 99 account 1381 shortage warning');
-    expect(enHtml).toContain('Output VAT (3331)');
+    expect(enHtml).toContain('Output VAT');
     expect(enHtml).toContain('Negative ending cash');
     expect(enHtml).toContain('Cashflow &amp; tax trends (6m)');
     expect(enHtml).toContain('Executive close summary draft');

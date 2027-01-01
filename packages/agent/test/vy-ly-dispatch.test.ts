@@ -3655,6 +3655,71 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(ownNameSummary.kind).toBe('close_intelligence_and_cap_guard_pack');
     expect(ownNameSummary.month).toBe('2026-11');
 
+    // Trend phrases in both VI ("và" / "&") and EN ("&" / "and") route deterministically.
+    for (const [lang, phrase] of [
+      ['vi', 'Xu hướng dòng tiền và thuế tháng 11/2026'],
+      ['vi', 'Xu hướng dòng tiền & thuế 3 tháng cho 2026-11'],
+      ['en', 'Cashflow & tax trends for 2026-11'],
+      ['en', 'Cashflow and tax trends for 2026-11'],
+    ] as const) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: lang,
+        taskText: phrase,
+      });
+      expect(res.kind, phrase).toBe('close_intelligence_and_cap_guard_pack');
+      expect(res.month, phrase).toBe('2026-11');
+    }
+
+    // Vietnamese lookback word orders ("xu hướng dòng tiền & thuế 3 tháng", "3 tháng qua", "3 tháng vừa qua").
+    for (const phrase of [
+      'Xu hướng dòng tiền & thuế 3 tháng cho 2026-11',
+      'Xu hướng dòng tiền và thuế 3 tháng qua cho 2026-11',
+      'Xu hướng dòng tiền và thuế 3 tháng vừa qua cho 2026-11',
+    ]) {
+      const execFn = vi.fn(async () => ({
+        kind: 'close_intelligence_and_cap_guard_pack' as const,
+        status: 'prepared' as const,
+        legalEntityId: '22222222-2222-4222-8222-222222222222',
+        idempotencyKey: 'ci-pack-vilb-0001',
+        packKey: null,
+        currency: 'VND',
+        itemCount: 1,
+        totalAmount: '0',
+        createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+        reusedProposalIds: [],
+        skippedCount: 0,
+        failedCount: 0,
+        postedEntriesCreated: 0 as const,
+        outboundSendsCreated: 0 as const,
+        bankTransfersCreated: 0 as const,
+        requiresHumanApproval: true as const,
+        tainted: true,
+      }));
+      await orchestrateVyToLyDispatch(
+        {
+          runtime: makeRuntimePort(
+            async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+            execFn,
+          ),
+          executeReadTool: vi.fn(async () => ({ ok: true })),
+          config: null,
+        },
+        {
+          taskText: phrase,
+          idempotencyKey: 'ci-pack-vilb-0001',
+          language: 'vi',
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+        },
+      );
+      expect(execFn.mock.calls[0]?.[1], phrase).toMatchObject({
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: '2026-11',
+        lookbackMonths: 3,
+      });
+    }
+
     // Relative / day-month dates must NOT be stripped or misread as lookbackMonths.
     const threeMonthsAgo = deterministicVyLyDispatchPlanFallback({
       ...baseFacts,
