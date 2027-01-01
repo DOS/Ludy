@@ -86,7 +86,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
     await admin((c) =>
       c.query(
         `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
-         VALUES ($1, $2, 'company', $3)`,
+         VALUES ($1, $2, 'organization', $3)`,
         [orgId, id, name],
       ),
     );

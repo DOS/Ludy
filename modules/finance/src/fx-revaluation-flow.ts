@@ -5,7 +5,7 @@
 // grouped strictly by (legalEntityId, currency).
 // Zero party names, zero party UUIDs, zero individual invoice details, zero auto-posting of
 // FX revaluation vouchers, and zero outbound sends.
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
 import {
   daysInCalendarMonth,
@@ -263,14 +263,15 @@ async function findFlowFxRevaluationCandidates(
     : sql``;
 
   for (let batch = 0; batch < MAX_ENTITY_BATCHES && results.length < input.limit; batch += 1) {
-    const cursorFilter =
+    const cursorFilter: RawBuilder<unknown> =
       cursor === null
         ? sql``
         : cursor.isDefault
           ? sql`AND ((le.is_default AND le.id > ${cursor.id}::uuid) OR NOT le.is_default)`
           : sql`AND NOT le.is_default AND le.id > ${cursor.id}::uuid`;
 
-    const { rows: entityRows } = await sql<{ id: string; is_default: boolean }>`
+    const queryResult: { rows: Array<{ id: string; is_default: boolean }> } =
+      await sql<{ id: string; is_default: boolean }>`
       SELECT le.id, le.is_default
       FROM ludy_kernel.legal_entity le
       WHERE le.org_id = ${ctx.orgId}::uuid
@@ -286,6 +287,7 @@ async function findFlowFxRevaluationCandidates(
         )
       ORDER BY le.is_default DESC, le.id ASC
       LIMIT ${ENTITY_BATCH_SIZE}`.execute(ctx.trx);
+    const entityRows = queryResult.rows;
 
     if (entityRows.length === 0) break;
 
