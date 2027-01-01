@@ -19,7 +19,7 @@ import {
   type HrVyOpsDispatchResult,
   type HrVyOpsReadinessResult,
 } from '@ludy/kernel-contract';
-import { CredentialVault, Runtime, SUBJECT_WRAP_INFO, SubjectVault, defineQuery, parseVaultKey } from '@ludy/kernel-runtime';
+import { CredentialVault, DomainError, Runtime, SUBJECT_WRAP_INFO, SubjectVault, defineQuery, parseVaultKey } from '@ludy/kernel-runtime';
 import { hrCommands, hrManifest, hrQueries } from '../src/index.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -2017,6 +2017,71 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(latePostRes.pack.months.find((m) => m.month === '2026-01')!.delta).toBeNull();
     }
     expect(JSON.stringify(latePostRes)).not.toContain('777777');
+
+    // Case 5c: Partial ledger failure (annual + 1 month throw PERIOD_TOO_LARGE) with solo prior-year opening balance.
+    const partialLedgerRt = (() => {
+      const shippedWithFinance = ['kernel', 'hr', 'finance'] as const;
+      const partialStub = defineQuery({
+        name: 'finance.ledger.period',
+        input: zHouseholdS1aGet,
+        access: ['owner', 'admin'],
+        handler: async (_ctx, inp) => {
+          if (inp.period === '2026' || inp.period === '2026-06') {
+            throw new DomainError('PERIOD_TOO_LARGE', 400, 'Period too large');
+          }
+          const isJan = inp.period === '2026-01';
+          return {
+            trialBalance: {
+              rows: [
+                {
+                  accountCode: '3335',
+                  accountName: 'PIT payable',
+                  parentCode: '333',
+                  level: 2,
+                  openingDebit: '0',
+                  openingCredit: isJan ? '777777' : '0',
+                  debit: isJan ? '3777777' : '0',
+                  credit: isJan ? '3000000' : '0',
+                  closingDebit: '0',
+                  closingCredit: '0',
+                },
+              ],
+            },
+          };
+        },
+      });
+      return new Runtime(createDb(appPool), {
+        manifests: [kernelManifest.tables, hrManifest.tables],
+        subjectVault: new SubjectVault(
+          new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO),
+        ),
+        readAuditKey: randomBytes(32),
+      }).register({
+        commands: [...buildKernelCommands({ shippedModules: shippedWithFinance }), ...hrCommands],
+        queries: [
+          ...kernelQueries({
+            inboundDomain: null,
+            apps: { shipped: shippedWithFinance, deployment: shippedWithFinance, entitlements: async () => ['full'] },
+          }),
+          ...hrQueries,
+          partialStub,
+        ],
+      });
+    })();
+    const partialRes = await partialLedgerRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: safeOrgId, idempotencyKey: `hr-vy-pit-part-${randomUUID().slice(0, 8)}` },
+    );
+    expect(partialRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (partialRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(partialRes.pack.glAvailable).toBe(false);
+      expect(partialRes.pack.totals.gl3335OpeningCredit).toBeNull();
+      expect(partialRes.pack.totals.gl3335AnnualCredit).toBeNull();
+      expect(partialRes.pack.totals.annualDelta).toBeNull();
+      expect(partialRes.pack.months.find((m) => m.month === '2026-01')!.gl3335Debit).toBeNull();
+    }
+    expect(JSON.stringify(partialRes)).not.toContain('777777');
 
     // Case 6: Multi-payer months (2026-01 & 2026-02 with 2 employees each) + solo December (543219.00),
     // so totalsSuppressed is false and glAvailable is true. Both posted-unpaid and unposted solo December

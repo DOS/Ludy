@@ -123,6 +123,7 @@ export interface HrVyOpsPlanFacts {
   readonly language: 'vi' | 'en';
   readonly todayIso: string;
   readonly defaultMonth: string;
+  readonly explicitMonth?: string | null | undefined;
 }
 
 export interface HrVyOpsPlanPrompt {
@@ -369,10 +370,10 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
-// Strip full calendar dates and month-year expressions regardless of preceding words so
-// filing-deadline dates never masquerade as the PIT reconciliation tax year.
-const PIT_FULL_DATE_RE =
-  /(?:\bngay\s+(?:3[01]|[12]\d|0?[1-9])\s+thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d(?!\d)|\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])[/-](?:1[0-2]|0?[1-9])[/-]20[2-9]\d(?!\d)|\b20[2-9]\d-(?:1[0-2]|0[1-9])(?:-(?:3[01]|[12]\d|0[1-9]))?(?!\d)|\b(?:1[0-2]|0?[1-9])\/20[2-9]\d(?!\d))/gi;
+// Strip deadline/filing dates (including dd/mm nam yyyy) regardless of connectors, while keeping
+// standalone tax-period month-year strings like "thang 12/2025" available when not a deadline.
+const PIT_DEADLINE_ONLY_DATE_RE =
+  /(?:\b(?:han\s+nop|han|truoc(?:\s+(?:ngay|thang))?|deadline|due(?:\s+(?:date|by|on))?|before|by)\b[^.\n,]{0,20}?(?:ngay\s+(?:3[01]|[12]\d|0?[1-9])\s+thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d(?!\d)|(?:3[01]|[12]\d|0?[1-9])[/-](?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|thang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|(?:3[01]|[12]\d|0?[1-9])\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+20[2-9]\d(?!\d)|20[2-9]\d-(?:1[0-2]|0[1-9])(?:-(?:3[01]|[12]\d|0[1-9]))?(?!\d)|(?:1[0-2]|0?[1-9])\/20[2-9]\d(?!\d))|\bngay\s+(?:3[01]|[12]\d|0?[1-9])\s+thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])[/-](?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s*,\s*|\s+)20[2-9]\d(?!\d))/gi;
 
 function defaultPitAnnualTaxYearMonth(todayIso: string): string {
   const curYear = Number(todayIso.slice(0, 4));
@@ -386,6 +387,12 @@ function defaultPitAnnualTaxYearMonth(todayIso: string): string {
 function extractTaxYearMonth(normalizedText: string, todayIso: string): string | null {
   const curYear = Number(todayIso.slice(0, 4));
   if (!Number.isInteger(curYear)) return null;
+  // Check Q1/quy 1 filing season BEFORE labelledYear so "quy 1 nam 2027" maps to tax year 2026.
+  const q1Year = normalizedText.match(/\b(?:q1|quy\s*1)\s*(?:nam\s*)?(20[2-9]\d)\b/);
+  if (q1Year) {
+    const filingYear = Number(q1Year[1]);
+    if (filingYear - 1 >= 2020 && filingYear - 1 <= 2099) return `${filingYear - 1}-12`;
+  }
   // Prefer an explicit tax-year label ("nam 2024", "for 2024", "year 2024", "ky 2024", "fy 2024")
   // over relative words like "nam truoc" or "last year" (e.g. "nam 2024 voi nam truoc").
   const labelledYear = normalizedText.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
@@ -398,6 +405,10 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   }
   if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
     if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
+  }
+  const monthYear = normalizedText.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
+  if (monthYear) {
+    return `${monthYear[1]}-12`;
   }
   const bareYear = normalizedText.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
   if (bareYear) {
@@ -511,9 +522,9 @@ function extractSignals(
     matchedTopics.length === 1 &&
     matchedTopics[0] === 'pit_annual_reconcile_pack'
   ) {
-    // Strip full calendar dates and month-year phrases and ignore relative/year-less months
-    // so only an explicit tax year overrides defaultPitAnnualTaxYearMonth(todayIso).
-    const pitNorm = text.replace(PIT_FULL_DATE_RE, ' ');
+    // Strip deadline dates and ignore relative/year-less months so only an explicit
+    // tax year (or non-deadline month-year like "thang 12/2025") overrides the filing-season default.
+    const pitNorm = text.replace(PIT_DEADLINE_ONLY_DATE_RE, ' ');
     extractedMonth = extractTaxYearMonth(pitNorm, todayIso);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
@@ -688,7 +699,7 @@ export function deterministicHrVyOpsPlanFallback(
   }
 
   if (kind === 'pit_annual_reconcile_pack') {
-    const month = signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso);
+    const month = facts.explicitMonth ?? signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso);
     const taxYear = month.slice(0, 4);
     return {
       kind,
@@ -722,7 +733,7 @@ export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOps
   const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
   const effectiveDefaultMonth =
     signals.matchedTopics.length === 1 && signals.matchedTopics[0] === 'pit_annual_reconcile_pack'
-      ? defaultPitAnnualTaxYearMonth(facts.todayIso)
+      ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
       : facts.defaultMonth;
 
   const system = [
@@ -786,7 +797,7 @@ export function validateHrVyOpsDispatchPlanOutput(
       month: usesMonthParam(output.kind)
         ? (output.month ??
           (output.kind === 'pit_annual_reconcile_pack'
-            ? defaultPitAnnualTaxYearMonth(facts.todayIso)
+            ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
             : facts.defaultMonth))
         : null,
       horizonDays: output.kind === 'probation_contract_renewal_pack' ? (output.horizonDays ?? 30) : 30,
@@ -871,10 +882,9 @@ export async function planHrVyOpsDispatch(
       // Deterministic checks decide: never allow model output to override the extracted pack or period.
       const expectedKind = signals.matchedTopics[0]!;
       const expectedMonth = usesMonthParam(expectedKind)
-        ? (signals.month ??
-          (expectedKind === 'pit_annual_reconcile_pack'
-            ? defaultPitAnnualTaxYearMonth(facts.todayIso)
-            : facts.defaultMonth))
+        ? (expectedKind === 'pit_annual_reconcile_pack'
+            ? (facts.explicitMonth ?? signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
+            : (signals.month ?? facts.defaultMonth))
         : null;
       const expectedHorizon = expectedKind === 'probation_contract_renewal_pack' ? (signals.horizonDays ?? 30) : 30;
       const expectedJourney = expectedKind === 'onboarding_offboarding_gaps_pack' ? signals.journeyFilter : 'all';

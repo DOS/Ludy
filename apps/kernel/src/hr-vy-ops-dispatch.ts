@@ -118,6 +118,7 @@ export async function runHrVyOpsDispatchRpc(
       language,
       todayIso,
       defaultMonth,
+      ...(input.month !== undefined ? { explicitMonth: input.month } : {}),
     };
 
     let planned: HrVyOpsPlanResponse;

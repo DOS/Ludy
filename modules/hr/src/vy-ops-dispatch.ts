@@ -2015,11 +2015,11 @@ async function buildPitAnnualReconcilePack(
   // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed
   // or when the previous December had a single-taxpayer cohort.
   const anyMonthSuppressed = states.some((s) => s.suppressed);
-  const suppressAllMonthGl = anyMonthSuppressed || totalsSuppressed || prevYearUnsafe;
-  // Also null all eight annual GL totals when any tax-year month is suppressed so remittance timing
-  // (closingCredit / unpaidRemaining / credit - debit) or a single unposted solo month (annualDelta)
-  // cannot reconstruct a solo taxpayer even when totalsSuppressed is false.
-  const suppressAnnualGl = anyMonthSuppressed || prevYearUnsafe;
+  const suppressAllMonthGl = !core.glAvailable || anyMonthSuppressed || totalsSuppressed || prevYearUnsafe;
+  // Also null all eight annual GL totals when GL is unavailable/partial or any tax-year month is
+  // suppressed so partial ledger sums, remittance timing, or a single unposted solo month never
+  // reconstruct a solo taxpayer or misreport unchecked balances as zero.
+  const suppressAnnualGl = !core.glAvailable || anyMonthSuppressed || prevYearUnsafe;
 
   let mismatchMonths = 0;
   let unpostedMonths = 0;

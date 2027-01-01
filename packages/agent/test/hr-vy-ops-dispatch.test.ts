@@ -884,9 +884,34 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Đối chiếu quyết toán thuế TNCN năm 2024 với năm trước',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    // Standalone non-deadline month-year preserves its tax year, while Q1 filing year resolves to YYYY - 1.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN tháng 12/2025',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'PIT finalization Q1 2027',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'quyết toán TNCN quý 1 năm 2027',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     // Deadline phrases and relative "this month" must not hijack tax year in filing season.
     for (const promptText of [
       'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',
+      'Quyết toán thuế TNCN, hạn nộp 31/3 năm 2027',
       'Quyết toán thuế TNCN, hạn chót tháng 3 năm 2027',
       'Quyết toán thuế TNCN, hạn nộp là ngày 31 tháng 3 năm 2027',
       'Quyết toán thuế TNCN, hạn nộp ngày 31 tháng 3 năm 2027',
