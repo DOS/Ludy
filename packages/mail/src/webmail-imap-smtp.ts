@@ -58,6 +58,56 @@ export interface UidSequenceChunk {
 
 export type GuardedTlsConnectFn = typeof guardedTlsConnect;
 
+export interface ImapFolderPriorState {
+  uidvalidity: number | null;
+  uidnext: number | null;
+  highestmodseq: string | null;
+  knownUids: readonly number[];
+  flagSweepOffset?: number;
+  condstoreAfterUid?: number;
+  condstoreTargetModseq?: string | null;
+}
+
+export interface ImapFolderSyncOptions {
+  maxMessages?: number;
+  maxRawBytes?: number;
+  isSentFolder?: boolean;
+  isCustomFolder?: boolean;
+  syncCeilingMs?: number;
+}
+
+export interface ImapFolderSyncResult {
+  state: WebmailFolderSyncState;
+  upserts: WebmailSyncedRawMessage[];
+  deletedUids: number[];
+  flagUpdates: WebmailFlagUpdate[];
+  nextFlagSweepOffset: number;
+  nextCondstoreAfterUid: number;
+  nextCondstoreTargetModseq: string | null;
+  hasMore: boolean;
+}
+
+export interface ImapSyncSession {
+  listFoldersDetailed(options?: { deadlineMs?: number }): Promise<{
+    folders: WebmailFolderSummary[];
+    foldersComplete: boolean;
+  }>;
+  syncFolder(
+    folderName: string,
+    priorState: ImapFolderPriorState,
+    opts?: ImapFolderSyncOptions,
+  ): Promise<ImapFolderSyncResult>;
+  close(): Promise<void>;
+}
+
+interface ActiveImapConnection {
+  socket: tls.TLSSocket;
+  reader: LineSocketReader;
+  nextTag: () => string;
+  supportsSpecialUse: boolean;
+  supportsCondstore: boolean;
+}
+
 export interface ImapSmtpConnectorOptions {
   /** Per-operation timeout in ms for connect and control/search/flag commands (default 15,000 ms). */
   timeoutMs?: number;
@@ -187,6 +237,20 @@ function assertSmtpEnvelopeAddress(value: string, label: string): string {
   return trimmed;
 }
 
+function isImapAuthError(error: unknown): boolean {
+  return error instanceof DomainError && error.code === 'MAILBOX_AUTH_FAILED';
+}
+
+function isExamineRejectedError(error: unknown): boolean {
+  return (
+    error instanceof DomainError &&
+    error.code === 'MAILBOX_SYNC_FAILED' &&
+    typeof error.details === 'object' &&
+    error.details !== null &&
+    (error.details as { examineFailed?: unknown }).examineFailed === true
+  );
+}
+
 function escapeImapQuoted(value: string): string {
   assertNoControlChars(value, 'IMAP argument');
   return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -194,7 +258,7 @@ function escapeImapQuoted(value: string): string {
 
 class LineSocketReader {
   private readonly socket: tls.TLSSocket;
-  private readonly overallDeadline: number | null;
+  private overallDeadline: number | null;
   private deadline: number;
   private buffer: Buffer = Buffer.alloc(0);
   private closed = false;
@@ -211,9 +275,18 @@ class LineSocketReader {
     this.socket.on('close', this.onClose);
   }
 
+  setOverallDeadline(deadline: number | null): void {
+    this.overallDeadline = deadline;
+  }
+
   setOperationTimeout(ms: number): void {
     const opDeadline = Date.now() + ms;
     this.deadline = this.overallDeadline !== null ? Math.min(opDeadline, this.overallDeadline) : opDeadline;
+  }
+
+  isUsable(): boolean {
+    const destroyed = Boolean((this.socket as { destroyed?: boolean }).destroyed);
+    return !this.closed && this.error === null && !destroyed;
   }
 
   remainingOverallMs(): number | null {
@@ -735,41 +808,27 @@ export class LudyMailImapSmtpConnector {
     }
   }
 
-  /** Reads the greeting, logs in and lists the folders on an open IMAP connection (tags A001 to A004). */
-  private async loginAndListFoldersDetailed(
+  /** Lists folders on an authenticated IMAP connection using RFC 6154 SPECIAL-USE when supported. */
+  private async listFoldersOnConnection(
     socket: tls.TLSSocket,
     reader: LineSocketReader,
-    secret: WebmailImapSmtpSecret,
+    nextTag: () => string,
+    supportsSpecialUse: boolean,
   ): Promise<{ folders: WebmailFolderSummary[]; foldersComplete: boolean }> {
-    const greeting = await reader.nextLine();
-    if (!greeting.toUpperCase().startsWith('* OK')) {
-      throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
-    }
-    reader.setOperationTimeout(this.timeoutMs);
-    socket.write(`A001 LOGIN ${escapeImapQuoted(secret.username)} ${escapeImapQuoted(secret.password)}\r\n`);
-    const login = await readImapTagged(reader, 'A001');
-    if (login.status !== 'OK') {
-      throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
-    }
-    reader.setOperationTimeout(this.timeoutMs);
-    socket.write('A002 CAPABILITY\r\n');
-    const capability = await readImapTagged(reader, 'A002');
-    const supportsSpecialUse = capability.untagged.some(
-      (line) => /^\* CAPABILITY /i.test(line) && line.toUpperCase().split(/\s+/).includes('SPECIAL-USE'),
-    );
-
     // RFC 6154: a server may send special-use attributes only when asked. Fall back to the plain LIST when it refuses.
     let listLines: string[] | null = null;
     if (supportsSpecialUse) {
       reader.setOperationTimeout(this.timeoutMs);
-      socket.write('A003 LIST "" "*" RETURN (SPECIAL-USE)\r\n');
-      const extended = await readImapTagged(reader, 'A003');
+      const extTag = nextTag();
+      socket.write(`${extTag} LIST "" "*" RETURN (SPECIAL-USE)\r\n`);
+      const extended = await readImapTagged(reader, extTag);
       if (extended.status === 'OK') listLines = extended.untagged;
     }
     if (listLines === null) {
       reader.setOperationTimeout(this.timeoutMs);
-      socket.write('A004 LIST "" "*"\r\n');
-      const list = await readImapTagged(reader, 'A004');
+      const plainTag = nextTag();
+      socket.write(`${plainTag} LIST "" "*"\r\n`);
+      const list = await readImapTagged(reader, plainTag);
       if (list.status !== 'OK') {
         throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP LIST command failed');
       }
@@ -778,12 +837,235 @@ export class LudyMailImapSmtpConnector {
     return buildImapFolderSummariesWithCompleteness(listLines);
   }
 
+  /** Reads the greeting, logs in, and negotiates post-login capabilities on an open IMAP connection. */
+  private async loginAndCapabilities(
+    socket: tls.TLSSocket,
+    reader: LineSocketReader,
+    nextTag: () => string,
+    secret: WebmailImapSmtpSecret,
+  ): Promise<{ supportsSpecialUse: boolean; supportsCondstore: boolean }> {
+    reader.setOperationTimeout(this.timeoutMs);
+    const greeting = await reader.nextLine();
+    if (!greeting.toUpperCase().startsWith('* OK')) {
+      throw new DomainError('MAILBOX_AUTH_FAILED', 503, 'Unexpected IMAP server greeting');
+    }
+    reader.setOperationTimeout(this.timeoutMs);
+    const loginTag = nextTag();
+    socket.write(`${loginTag} LOGIN ${escapeImapQuoted(secret.username)} ${escapeImapQuoted(secret.password)}\r\n`);
+    const login = await readImapTagged(reader, loginTag);
+    if (login.status !== 'OK') {
+      throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
+    }
+    reader.setOperationTimeout(this.timeoutMs);
+    const capTag = nextTag();
+    socket.write(`${capTag} CAPABILITY\r\n`);
+    const capability = await readImapTagged(reader, capTag);
+    const capTokens = new Set<string>();
+    for (const line of capability.untagged) {
+      if (/^\* CAPABILITY /i.test(line)) {
+        for (const token of line.toUpperCase().split(/\s+/)) capTokens.add(token);
+      }
+    }
+    return {
+      supportsSpecialUse: capTokens.has('SPECIAL-USE'),
+      supportsCondstore: capTokens.has('CONDSTORE'),
+    };
+  }
+
+  /** Reads the greeting, logs in and lists the folders on an open IMAP connection (tags A001 to A004). */
+  private async loginAndListFoldersDetailed(
+    socket: tls.TLSSocket,
+    reader: LineSocketReader,
+    secret: WebmailImapSmtpSecret,
+  ): Promise<{ folders: WebmailFolderSummary[]; foldersComplete: boolean }> {
+    let tagSeq = 1;
+    const nextTag = () => `A${String(tagSeq++).padStart(3, '0')}`;
+    const caps = await this.loginAndCapabilities(socket, reader, nextTag, secret);
+    return this.listFoldersOnConnection(socket, reader, nextTag, caps.supportsSpecialUse);
+  }
+
   private async loginAndListFolders(
     socket: tls.TLSSocket,
     reader: LineSocketReader,
     secret: WebmailImapSmtpSecret,
   ): Promise<WebmailFolderSummary[]> {
     return (await this.loginAndListFoldersDetailed(socket, reader, secret)).folders;
+  }
+
+  /**
+   * Opens a reusable IMAP session that logs in once and executes folder listing plus multiple
+   * folder syncs over a single TLS connection (#14296). Reconnects only on a dropped/tainted
+   * socket or protocol error (never after MAILBOX_AUTH_FAILED). Call `close()` in a `finally` block.
+   */
+  openSyncSession(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    options?: { deadlineMs?: number },
+  ): ImapSyncSession {
+    this.assertConfig(config);
+    assertNoControlChars(secret.username, 'IMAP username');
+    assertNoControlChars(secret.password, 'IMAP password');
+
+    let active: ActiveImapConnection | null = null;
+    let closed = false;
+    const sessionDeadline = options?.deadlineMs ?? null;
+
+    const dropConnection = (sendLogout: boolean): void => {
+      const conn = active;
+      active = null;
+      if (!conn) return;
+      if (sendLogout && conn.reader.isUsable()) {
+        try {
+          conn.socket.write(`${conn.nextTag()} LOGOUT\r\n`);
+        } catch {
+          // Ignore write errors while tearing down.
+        }
+      }
+      conn.reader.dispose();
+      conn.socket.destroy();
+    };
+
+    const effectiveDeadline = (localDeadline: number): number =>
+      sessionDeadline !== null ? Math.min(localDeadline, sessionDeadline) : localDeadline;
+
+    const ensureConnection = async (
+      overallDeadline: number,
+    ): Promise<{ conn: ActiveImapConnection; reused: boolean }> => {
+      if (closed) {
+        throw new DomainError('MAILBOX_CONNECTION_CLOSED', 503, 'IMAP sync session is closed');
+      }
+      if (active && active.reader.isUsable()) {
+        active.reader.setOverallDeadline(overallDeadline);
+        active.reader.setOperationTimeout(this.timeoutMs);
+        return { conn: active, reused: true };
+      }
+      dropConnection(false);
+      const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
+      const socket = await this.connectFn({
+        host: config.imapHost,
+        port: config.imapPort,
+        mode: 'implicit',
+        timeoutMs: connectTimeoutMs,
+        ...this.tlsTestOverrides,
+      });
+      const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
+      let tagSeq = 1;
+      const nextTag = () => `S${String(tagSeq++).padStart(3, '0')}`;
+      try {
+        const caps = await this.loginAndCapabilities(socket, reader, nextTag, secret);
+        const conn: ActiveImapConnection = {
+          socket,
+          reader,
+          nextTag,
+          supportsSpecialUse: caps.supportsSpecialUse,
+          supportsCondstore: caps.supportsCondstore,
+        };
+        active = conn;
+        return { conn, reused: false };
+      } catch (error) {
+        reader.dispose();
+        socket.destroy();
+        throw error;
+      }
+    };
+
+    return {
+      listFoldersDetailed: async (listOpts?: { deadlineMs?: number }) => {
+        const overallDeadline = effectiveDeadline(listOpts?.deadlineMs ?? Date.now() + this.syncCeilingMs);
+        const { conn, reused } = await ensureConnection(overallDeadline);
+        try {
+          const result = await this.listFoldersOnConnection(
+            conn.socket,
+            conn.reader,
+            conn.nextTag,
+            conn.supportsSpecialUse,
+          );
+          conn.reader.setOverallDeadline(sessionDeadline);
+          return result;
+        } catch (error) {
+          dropConnection(false);
+          if (reused && !isImapAuthError(error) && Date.now() < overallDeadline) {
+            const fresh = await ensureConnection(overallDeadline);
+            try {
+              const result = await this.listFoldersOnConnection(
+                fresh.conn.socket,
+                fresh.conn.reader,
+                fresh.conn.nextTag,
+                fresh.conn.supportsSpecialUse,
+              );
+              fresh.conn.reader.setOverallDeadline(sessionDeadline);
+              return result;
+            } catch (retryError) {
+              dropConnection(false);
+              throw retryError;
+            }
+          }
+          throw error;
+        }
+      },
+      syncFolder: async (
+        folderName: string,
+        priorState: ImapFolderPriorState,
+        opts?: ImapFolderSyncOptions,
+      ): Promise<ImapFolderSyncResult> => {
+        assertNoControlChars(folderName, 'IMAP folder');
+        const effectiveSyncCeilingMs =
+          opts?.syncCeilingMs !== undefined && Number.isFinite(opts.syncCeilingMs) && opts.syncCeilingMs > 0
+            ? Math.min(Math.floor(opts.syncCeilingMs), this.syncCeilingMs)
+            : this.syncCeilingMs;
+        const overallDeadline = effectiveDeadline(Date.now() + effectiveSyncCeilingMs);
+
+        const attempt = async (allowReconnectOnExamineError: boolean): Promise<ImapFolderSyncResult> => {
+          const { conn, reused } = await ensureConnection(overallDeadline);
+          let examineFinished = false;
+          try {
+            const { result, connectionReusable } = await this.syncFolderOnConnection(
+              conn.socket,
+              conn.reader,
+              conn.nextTag,
+              conn.supportsCondstore,
+              folderName,
+              priorState,
+              opts,
+              effectiveSyncCeilingMs,
+              () => {
+                examineFinished = true;
+              },
+            );
+            if (!connectionReusable) {
+              dropConnection(false);
+            } else {
+              conn.reader.setOverallDeadline(sessionDeadline);
+            }
+            return result;
+          } catch (error) {
+            // A tagged NO/BAD on EXAMINE leaves the IMAP connection synchronized for the next folder.
+            if (isExamineRejectedError(error) && conn.reader.isUsable()) {
+              conn.reader.setOverallDeadline(sessionDeadline);
+              throw error;
+            }
+            dropConnection(false);
+            if (
+              allowReconnectOnExamineError &&
+              reused &&
+              !examineFinished &&
+              !isImapAuthError(error) &&
+              Date.now() < overallDeadline
+            ) {
+              return attempt(false);
+            }
+            throw error;
+          }
+        };
+
+        return attempt(true);
+      },
+      close: async (): Promise<void> => {
+        if (closed) return;
+        closed = true;
+        dropConnection(true);
+      },
+    };
   }
 
   /** Verifies IMAP credentials over DNS-pinned IMAPS 993 and returns discovered mailbox folders plus listing completeness (#13850). */
@@ -1091,38 +1373,14 @@ export class LudyMailImapSmtpConnector {
     config: WebmailImapSmtpConfig,
     secret: WebmailImapSmtpSecret,
     folderName: string,
-    priorState: {
-      uidvalidity: number | null;
-      uidnext: number | null;
-      highestmodseq: string | null;
-      knownUids: readonly number[];
-      flagSweepOffset?: number;
-      condstoreAfterUid?: number;
-      condstoreTargetModseq?: string | null;
-    },
-    opts?: {
-      maxMessages?: number;
-      maxRawBytes?: number;
-      isSentFolder?: boolean;
-      isCustomFolder?: boolean;
-      syncCeilingMs?: number;
-    },
-  ): Promise<{
-    state: WebmailFolderSyncState;
-    upserts: WebmailSyncedRawMessage[];
-    deletedUids: number[];
-    flagUpdates: WebmailFlagUpdate[];
-    nextFlagSweepOffset: number;
-    nextCondstoreAfterUid: number;
-    nextCondstoreTargetModseq: string | null;
-    hasMore: boolean;
-  }> {
+    priorState: ImapFolderPriorState,
+    opts?: ImapFolderSyncOptions,
+  ): Promise<ImapFolderSyncResult> {
     this.assertConfig(config);
     assertNoControlChars(secret.username, 'IMAP username');
     assertNoControlChars(secret.password, 'IMAP password');
     assertNoControlChars(folderName, 'IMAP folder');
 
-    const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
     const effectiveSyncCeilingMs =
       opts?.syncCeilingMs !== undefined && Number.isFinite(opts.syncCeilingMs) && opts.syncCeilingMs > 0
         ? Math.min(Math.floor(opts.syncCeilingMs), this.syncCeilingMs)
@@ -1161,6 +1419,40 @@ export class LudyMailImapSmtpConnector {
         throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
       }
 
+      const { result, connectionReusable } = await this.syncFolderOnConnection(
+        socket,
+        reader,
+        nextTag,
+        supportsCondstore,
+        folderName,
+        priorState,
+        opts,
+        effectiveSyncCeilingMs,
+      );
+      if (connectionReusable) {
+        const logoutTag = nextTag();
+        socket.write(`${logoutTag} LOGOUT\r\n`);
+      }
+      return result;
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  private async syncFolderOnConnection(
+    socket: tls.TLSSocket,
+    reader: LineSocketReader,
+    nextTag: () => string,
+    supportsCondstore: boolean,
+    folderName: string,
+    priorState: ImapFolderPriorState,
+    opts: ImapFolderSyncOptions | undefined,
+    effectiveSyncCeilingMs: number,
+    onExamineOk?: () => void,
+  ): Promise<{ result: ImapFolderSyncResult; connectionReusable: boolean }> {
+    const maxMessages = Math.min(Math.max(opts?.maxMessages ?? 50, 1), 100);
+    {
       reader.setOperationTimeout(this.timeoutMs);
       const examineTag = nextTag();
       const examineSuffix = supportsCondstore ? ' (CONDSTORE)' : '';
@@ -1171,6 +1463,7 @@ export class LudyMailImapSmtpConnector {
           examineFailed: true,
         });
       }
+      onExamineOk?.();
 
       let existsCount: number | null = null;
       let uidvalidity: number | null = null;
@@ -1417,20 +1710,23 @@ export class LudyMailImapSmtpConnector {
           throw new EgressError('timeout', 'mail server timed out');
         }
         return {
-          state: {
-            providerFolderId: folderName,
-            uidvalidity,
-            uidnext,
-            highestmodseq: effectiveHighestModseq,
-            uidvalidityReset,
+          result: {
+            state: {
+              providerFolderId: folderName,
+              uidvalidity,
+              uidnext,
+              highestmodseq: effectiveHighestModseq,
+              uidvalidityReset,
+            },
+            upserts: [],
+            deletedUids,
+            flagUpdates,
+            nextFlagSweepOffset,
+            nextCondstoreAfterUid,
+            nextCondstoreTargetModseq,
+            hasMore: true,
           },
-          upserts: [],
-          deletedUids,
-          flagUpdates,
-          nextFlagSweepOffset,
-          nextCondstoreAfterUid,
-          nextCondstoreTargetModseq,
-          hasMore: true,
+          connectionReusable: false,
         };
       }
 
@@ -1489,11 +1785,13 @@ export class LudyMailImapSmtpConnector {
         let isFlagged = false;
         let internalDate: string | null = null;
         let overflowedOnWire = false;
+        let sawFetchTag = false;
 
         try {
           for (let guard = 0; guard < 200; guard += 1) {
             const line = await reader.nextLine();
             if (line.startsWith(`${fetchTag} `)) {
+              sawFetchTag = true;
               break;
             }
             const flagsMatch = /\bFLAGS\s+\(([^)]*)\)/i.exec(line);
@@ -1533,6 +1831,15 @@ export class LudyMailImapSmtpConnector {
           throw error;
         }
 
+        // Never reuse a socket whose FETCH completion tag was not consumed (leftover lines could desync the next EXAMINE).
+        if (!sawFetchTag && !overflowedOnWire) {
+          abortedEarly = true;
+          if (upserts.length === 0) {
+            throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP FETCH response exceeded line guard');
+          }
+          break;
+        }
+
         const providerMessageId = `imap:${folderName}:${uidvalidity ?? 0}:${uid}`;
         if (isOversized) {
           const stubBytes = buildOversizedMessageStub(rawBytes, reportedSize);
@@ -1569,36 +1876,31 @@ export class LudyMailImapSmtpConnector {
         }
       }
 
-      if (!abortedEarly) {
-        const logoutTag = nextTag();
-        socket.write(`${logoutTag} LOGOUT\r\n`);
-      }
-
       return {
-        state: {
-          providerFolderId: folderName,
-          uidvalidity,
-          uidnext,
-          highestmodseq: effectiveHighestModseq,
-          uidvalidityReset,
+        result: {
+          state: {
+            providerFolderId: folderName,
+            uidvalidity,
+            uidnext,
+            highestmodseq: effectiveHighestModseq,
+            uidvalidityReset,
+          },
+          upserts,
+          deletedUids,
+          flagUpdates,
+          nextFlagSweepOffset,
+          nextCondstoreAfterUid,
+          nextCondstoreTargetModseq,
+          hasMore:
+            hasMore ||
+            abortedEarly ||
+            stoppedForByteBudget ||
+            stoppedForTimeBudget ||
+            flagSweepIncomplete ||
+            condstoreHasNewerModseq,
         },
-        upserts,
-        deletedUids,
-        flagUpdates,
-        nextFlagSweepOffset,
-        nextCondstoreAfterUid,
-        nextCondstoreTargetModseq,
-        hasMore:
-          hasMore ||
-          abortedEarly ||
-          stoppedForByteBudget ||
-          stoppedForTimeBudget ||
-          flagSweepIncomplete ||
-          condstoreHasNewerModseq,
+        connectionReusable: !abortedEarly && !stoppedForTimeBudget && reader.isUsable(),
       };
-    } finally {
-      reader.dispose();
-      socket.destroy();
     }
   }
 
