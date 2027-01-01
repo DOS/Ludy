@@ -4778,13 +4778,55 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
       }
 
-      // deploy also skips auto-rolling on mismatched IPv6 or localhost upstreams.
-      for (const [i, badUpstream] of ['127.0.0.1:8080 [::1]:8081', '127.0.0.1:8080 localhost:8081'].entries()) {
+      // Deploy a valid second release so rollback tests below have a recorded previous release.
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      expect(deploy('v1.0.1', 'd', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' }).status).toBe(0);
+
+      // deploy and rollback reject invalid multi-upstream LUDY_UPSTREAM values before mutating running services (including with LUDY_ZERO_DOWNTIME=0).
+      for (const [i, badUpstream] of [
+        '127.0.0.1:8080 127.0.0.1:9081',
+        'http://[::1]:8080 http://[::1]:8081',
+        '127.0.0.1:8080 localhost:8081',
+        '127.0.0.1:8080 [::1]:8081',
+        '127.0.0.1:8080 127.0.0.1:8081\n[::1]:8081',
+      ].entries()) {
         writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="${badUpstream}"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
         writeFileSync(log, '');
-        const noAuto = deploy(`v1.1.${i}`, i === 0 ? 'b' : 'e', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
-        expect(noAuto.status, `${badUpstream}: ${noAuto.out}`).toBe(0);
-        expect(rawCalls().some((l) => l.includes('compose --profile rolling up'))).toBe(false);
+        const badDeploy = deploy(`v1.1.${i}`, i === 0 ? 'b' : 'e', {
+          STUB_SERVICES: SPLIT,
+          STUB_ROLLING_SERVICES: 'api-rolling',
+          ...(i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : {}),
+        });
+        expect(badDeploy.status, `deploy ${badUpstream}: ${badDeploy.out}`).toBe(2);
+        expect(badDeploy.out).toContain('IPv4 loopback');
+        expect(
+          rawCalls().some(
+            (l) =>
+              l.includes('migrate') ||
+              l.includes('up --detach --no-build --no-deps --wait --wait-timeout 600 db') ||
+              l.includes('compose up') ||
+              l.includes('compose run') ||
+              l.includes('compose rm') ||
+              l.includes('compose --profile rolling up'),
+          ),
+        ).toBe(false);
+
+        writeFileSync(log, '');
+        const badRollback = run(['rollback'], {
+          STUB_SERVICES: SPLIT,
+          STUB_ROLLING_SERVICES: 'api-rolling',
+        });
+        expect(badRollback.status, `rollback ${badUpstream}: ${badRollback.out}`).toBe(2);
+        expect(badRollback.out).toContain('IPv4 loopback');
+        expect(
+          rawCalls().some(
+            (l) =>
+              l.includes('compose up') ||
+              l.includes('compose run') ||
+              l.includes('compose rm') ||
+              l.includes('compose --profile rolling up'),
+          ),
+        ).toBe(false);
       }
 
       // 2. Port reservation: fail closed BEFORE db/migrate/Caddy/worker when either PORT or API_ROLLING_PORT is unreserved.

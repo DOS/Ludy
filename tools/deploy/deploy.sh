@@ -6690,11 +6690,34 @@ do_deploy() {
     done <<<"$app_specs"
   done
 
-  # Check loopback port reservation BEFORE starting db, running migrations, or recreating Caddy (#14147).
+  # Validate multi-upstream LUDY_UPSTREAM and check loopback port reservation BEFORE starting db, running migrations, or recreating Caddy (#14147).
   if zero_downtime_enabled || rolling_upstream_configured; then
-    local deploy_primary='' deploy_rolling=''
+    local deploy_primary='' deploy_rolling='' deploy_upstream=''
     deploy_primary="$(primary_api_port)"
     deploy_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    if rolling_upstream_configured; then
+      if ! valid_port "$deploy_primary"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid PORT"
+        die "$EXIT_USAGE" 'PORT must be a port between 1 and 65535; nothing running was changed'
+      fi
+      if ! valid_port "$deploy_rolling"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid API_ROLLING_PORT"
+        die "$EXIT_USAGE" 'API_ROLLING_PORT must be a port between 1 and 65535; nothing running was changed'
+      fi
+      if ((10#$deploy_primary == 10#$deploy_rolling)); then
+        restore_pre_activate "$current"
+        record "deploy $name failed: PORT equals API_ROLLING_PORT"
+        die "$EXIT_USAGE" 'API_ROLLING_PORT must differ from primary API PORT; nothing running was changed'
+      fi
+      deploy_upstream="$(setting_value LUDY_UPSTREAM '')"
+      if ! zero_downtime_upstream_valid "$deploy_upstream" "$deploy_primary" "$deploy_rolling"; then
+        restore_pre_activate "$current"
+        record "deploy $name failed: invalid multi-upstream LUDY_UPSTREAM"
+        die "$EXIT_USAGE" "deploy requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$deploy_primary)) and 127.0.0.1:$((10#$deploy_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first); nothing running was changed"
+      fi
+    fi
     if ! check_rolling_ports_reserved "$deploy_primary" "$deploy_rolling"; then
       restore_pre_activate "$current"
       record "deploy $name failed: loopback upstream ports not reserved"
@@ -6998,11 +7021,38 @@ do_rollback() {
   fi
   verify_rollback_storage "$rb_config" "${rb_proj:-ludy}" "$prev_img" "$previous" "$current" \
     "$cur_db_specs" "$cur_pgdata_sub" "$cur_files_specs" "$cur_keys_specs" "$cur_archive_specs"
-  # Fail before clearing pre-activate snapshot or touching auth/sandboxes/Caddy if loopback ports are unreserved (#14147).
+  # Validate multi-upstream LUDY_UPSTREAM and fail before clearing pre-activate snapshot or touching auth/sandboxes/Caddy if loopback ports are unreserved (#14147).
   if zero_downtime_enabled || rolling_upstream_configured; then
-    local rb_primary='' rb_rolling=''
+    local rb_primary='' rb_rolling='' rb_upstream=''
     rb_primary="$(primary_api_port)"
     rb_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    if rolling_upstream_configured; then
+      if ! valid_port "$rb_primary"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid PORT' \
+          'PORT must be a port between 1 and 65535; nothing running was changed' \
+          "$EXIT_USAGE"
+      fi
+      if ! valid_port "$rb_rolling"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid API_ROLLING_PORT' \
+          'API_ROLLING_PORT must be a port between 1 and 65535; nothing running was changed' \
+          "$EXIT_USAGE"
+      fi
+      if ((10#$rb_primary == 10#$rb_rolling)); then
+        abort_rollback_pre_services "$previous" "$current" \
+          'PORT equals API_ROLLING_PORT' \
+          'API_ROLLING_PORT must differ from primary API PORT; nothing running was changed' \
+          "$EXIT_USAGE"
+      fi
+      rb_upstream="$(setting_value LUDY_UPSTREAM '')"
+      if ! zero_downtime_upstream_valid "$rb_upstream" "$rb_primary" "$rb_rolling"; then
+        abort_rollback_pre_services "$previous" "$current" \
+          'invalid multi-upstream LUDY_UPSTREAM' \
+          "rollback to $previous requires LUDY_UPSTREAM to contain only IPv4 loopback upstreams 127.0.0.1:$((10#$rb_primary)) and 127.0.0.1:$((10#$rb_rolling)) (IPv6 [::1] and localhost are rejected; update .env and recreate Caddy first); nothing running was changed" \
+          "$EXIT_USAGE"
+      fi
+    fi
     if ! check_rolling_ports_reserved "$rb_primary" "$rb_rolling"; then
       abort_rollback_pre_services "$previous" "$current" \
         'loopback upstream ports not reserved' \
