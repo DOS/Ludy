@@ -1588,6 +1588,23 @@ export const zInboxVyLyDraftUnusualEntryItem = z.object({
   otherEntryDate: zLocalDate.nullable(),
 });
 
+const zInboxVyLyDraftBadDebtBucketItem = z.object({
+  band: z.enum(['not_due', 'under_6_months', 'months_6_to_12', 'years_1_to_2', 'years_2_to_3', 'years_3_plus']),
+  invoiceCount: z.number().int().nonnegative(),
+  amountDue: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+  referencePercent: z.string().regex(/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/).nullable(),
+  requiredProvision: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+});
+
+const zInboxVyLyDraftCashShortfallWeekItem = z.object({
+  week: z.number().int().min(1).max(13),
+  startDate: zLocalDate,
+  endDate: zLocalDate,
+  minBalance: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+  minDate: zLocalDate,
+  shortfall: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+});
+
 export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
   z.object({
     draftType: z.literal('ar_reminder_drafts'),
@@ -1716,6 +1733,47 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     itemCount: z.number().int().nonnegative(),
     taintedAiInput: z.boolean(),
     items: z.array(zInboxVyLyDraftUnusualEntryItem).max(30),
+  }),
+  z.object({
+    draftType: z.literal('bad_debt_and_cash_forecast_pack'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    regime: z.enum(['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme']),
+    badDebt: z.object({
+      expenseAccount: zAccountCode,
+      provisionAccount: zAccountCode,
+      ruleSource: z.string().max(120),
+      ruleExpired: z.boolean(),
+      overdueTotal: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      undatedReceivables: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      requiredProvision: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      bookedProvision: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      provisionDifference: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      provisionKind: z.enum(['top_up', 'release', 'none']),
+      truncated: z.boolean(),
+      buckets: z.array(zInboxVyLyDraftBadDebtBucketItem).max(6),
+    }),
+    cashForecast: z.object({
+      openingCash: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      day30Balance: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      day60Balance: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      day90Balance: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      lowDate: zLocalDate,
+      lowBalance: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      shortfallAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      overdueReceiptsNotCounted: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      unlinkedReceivablesNotCounted: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      includeTaxEstimates: z.boolean(),
+      hasDipAlert: z.boolean(),
+      truncated: z.boolean(),
+      shortfallWeeks: z.array(zInboxVyLyDraftCashShortfallWeekItem).max(13),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
   }),
 ]);
 export type InboxVyLyDraftPreview = z.infer<typeof zInboxVyLyDraftPreview>;

@@ -1188,7 +1188,7 @@ export const inboxGet = defineQuery({
             confidenceScore: item.confidenceScore,
           })),
         };
-      } else {
+      } else if (parsedVyLyDraft.draftType === 'books_health_and_unusual_entries_pack') {
         vyLyDraftPreview = {
           draftType: 'books_health_and_unusual_entries_pack',
           legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
@@ -1236,6 +1236,61 @@ export const inboxGet = defineQuery({
             otherEntryId: item.otherEntryId ? item.otherEntryId.toLowerCase() : null,
             otherEntryDate: item.otherEntryDate,
           })),
+        };
+      } else {
+        vyLyDraftPreview = {
+          draftType: 'bad_debt_and_cash_forecast_pack',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          regime: parsedVyLyDraft.regime,
+          badDebt: {
+            expenseAccount: parsedVyLyDraft.badDebt.expenseAccount,
+            provisionAccount: parsedVyLyDraft.badDebt.provisionAccount,
+            ruleSource: parsedVyLyDraft.badDebt.ruleSource,
+            ruleExpired: parsedVyLyDraft.badDebt.ruleExpired,
+            overdueTotal: parsedVyLyDraft.badDebt.overdueTotal,
+            undatedReceivables: parsedVyLyDraft.badDebt.undatedReceivables,
+            requiredProvision: parsedVyLyDraft.badDebt.requiredProvision,
+            bookedProvision: parsedVyLyDraft.badDebt.bookedProvision,
+            provisionDifference: parsedVyLyDraft.badDebt.provisionDifference,
+            provisionKind: parsedVyLyDraft.badDebt.provisionKind,
+            truncated: parsedVyLyDraft.badDebt.truncated,
+            buckets: parsedVyLyDraft.badDebt.buckets.map((bucket) => ({
+              band: bucket.band,
+              invoiceCount: bucket.invoiceCount,
+              amountDue: bucket.amountDue,
+              referencePercent: bucket.referencePercent,
+              requiredProvision: bucket.requiredProvision,
+            })),
+          },
+          cashForecast: {
+            openingCash: parsedVyLyDraft.cashForecast.openingCash,
+            day30Balance: parsedVyLyDraft.cashForecast.day30Balance,
+            day60Balance: parsedVyLyDraft.cashForecast.day60Balance,
+            day90Balance: parsedVyLyDraft.cashForecast.day90Balance,
+            lowDate: parsedVyLyDraft.cashForecast.lowDate,
+            lowBalance: parsedVyLyDraft.cashForecast.lowBalance,
+            shortfallAmount: parsedVyLyDraft.cashForecast.shortfallAmount,
+            overdueReceiptsNotCounted: parsedVyLyDraft.cashForecast.overdueReceiptsNotCounted,
+            unlinkedReceivablesNotCounted: parsedVyLyDraft.cashForecast.unlinkedReceivablesNotCounted,
+            includeTaxEstimates: parsedVyLyDraft.cashForecast.includeTaxEstimates,
+            hasDipAlert: parsedVyLyDraft.cashForecast.hasDipAlert,
+            truncated: parsedVyLyDraft.cashForecast.truncated,
+            shortfallWeeks: parsedVyLyDraft.cashForecast.shortfallWeeks.map((week) => ({
+              week: week.week,
+              startDate: week.startDate,
+              endDate: week.endDate,
+              minBalance: week.minBalance,
+              minDate: week.minDate,
+              shortfall: week.shortfall,
+            })),
+          },
+          reviewBrief: parsedVyLyDraft.reviewBrief,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
         };
       }
     }

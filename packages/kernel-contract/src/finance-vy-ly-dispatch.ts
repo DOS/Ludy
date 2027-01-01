@@ -2,7 +2,7 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 8 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 9 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
@@ -11,7 +11,10 @@
 //   6. vat_tie_audit_brief (reads finance.vat.period + finance.vat.ledger_tie; zero ledger post/send)
 //   7. bank_unmatched_triage_pack (unmatched open bank lines + TT133/TT99 suggestions; zero ledger post/transfer)
 //   8. books_health_and_unusual_entries_pack (reads finance.books_health.summary + finance.unusual_entries.list; zero post/send/auto-review-mark)
+//   9. bad_debt_and_cash_forecast_pack (reads finance.bad_debt.provision + finance.cash_forecast; zero post/send/transfer)
 import { z } from 'zod';
+import { zAccountingRegime } from './accounting-standards.ts';
+import { BAD_DEBT_KINDS } from './finance-bad-debt-provision.ts';
 import { zBooksHealthBand, zBooksHealthHintCode, zBooksHealthItemKey } from './finance-books-health.ts';
 import { zCloseAutopilotPackVersion, zCloseAutopilotStepKey } from './finance-close-autopilot.ts';
 import { zExpenseVarianceSourceKind } from './finance-expense-variance.ts';
@@ -20,6 +23,7 @@ import { TAX_RISK_BAND_VALUES } from './finance-month-end.ts';
 import { UNUSUAL_MAX_HITS, zUnusualControlGroup, zUnusualEntryRule } from './finance-unusual-entries.ts';
 import { zLyOpsToolName } from './ly-ops.ts';
 import { zNoticeLevel, zReminderStage } from './payment-reminder.ts';
+import { RECEIVABLE_REVIEW_BANDS } from './receivable-review.ts';
 import {
   zAccountCode,
   zConfidenceScore,
@@ -47,6 +51,7 @@ export const VY_LY_DISPATCH_KINDS = [
   'vat_tie_audit_brief',
   'bank_unmatched_triage_pack',
   'books_health_and_unusual_entries_pack',
+  'bad_debt_and_cash_forecast_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -67,6 +72,8 @@ export const VY_LY_VAT_FLAGGED_ITEMS_MAX = 30;
 export const VY_LY_BANK_UNMATCHED_ITEMS_MAX = 50;
 export const VY_LY_BOOKS_HEALTH_CHECKS_MAX = 10;
 export const VY_LY_UNUSUAL_ENTRIES_ITEMS_MAX = UNUSUAL_MAX_HITS;
+export const VY_LY_BAD_DEBT_BANDS_MAX = RECEIVABLE_REVIEW_BANDS.length;
+export const VY_LY_CASH_SHORTFALL_WEEKS_MAX = 13;
 export const VY_LY_NOTE_MAX_CHARS = 240;
 
 export const zVyLyDispatchKey = z
@@ -182,6 +189,21 @@ export const zVyLyBooksHealthAndUnusualEntriesPackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+const zVyLyForecastAsOfDate = zLocalDate.refine(
+  (d) => d >= '2000-01-01' && d <= '2100-12-31',
+  'between 2000-01-01 and 2100-12-31',
+);
+
+export const zVyLyBadDebtAndCashForecastPackInput = z.strictObject({
+  kind: z.literal('bad_debt_and_cash_forecast_pack'),
+  legalEntityId: zId.optional(),
+  asOfDate: zVyLyForecastAsOfDate.optional(),
+  includeTaxEstimates: z.boolean().optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
@@ -191,6 +213,7 @@ export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyVatTieAuditBriefInput,
   zVyLyBankUnmatchedTriagePackInput,
   zVyLyBooksHealthAndUnusualEntriesPackInput,
+  zVyLyBadDebtAndCashForecastPackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -329,6 +352,25 @@ export const zVyLyUnusualEntryBriefItem = z.strictObject({
   otherEntryDate: zLocalDate.nullable(),
 });
 export type VyLyUnusualEntryBriefItem = z.infer<typeof zVyLyUnusualEntryBriefItem>;
+
+export const zVyLyBadDebtBucketItem = z.strictObject({
+  band: z.enum(RECEIVABLE_REVIEW_BANDS),
+  invoiceCount: z.number().int().nonnegative(),
+  amountDue: zVyLyDecimalAmount,
+  referencePercent: z.string().regex(/^(?:100(?:\.0{1,2})?|\d{1,2}(?:\.\d{1,2})?)$/).nullable(),
+  requiredProvision: zVyLyDecimalAmount,
+});
+export type VyLyBadDebtBucketItem = z.infer<typeof zVyLyBadDebtBucketItem>;
+
+export const zVyLyCashShortfallWeekItem = z.strictObject({
+  week: z.number().int().min(1).max(VY_LY_CASH_SHORTFALL_WEEKS_MAX),
+  startDate: zLocalDate,
+  endDate: zLocalDate,
+  minBalance: zVyLySignedDecimalAmount,
+  minDate: zLocalDate,
+  shortfall: zVyLyDecimalAmount,
+});
+export type VyLyCashShortfallWeekItem = z.infer<typeof zVyLyCashShortfallWeekItem>;
 
 export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
   z.strictObject({
@@ -483,6 +525,53 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     outboundSendAllowed: z.literal(false),
     ledgerPostAllowed: z.literal(false),
     autoReviewMarkAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('bad_debt_and_cash_forecast_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    regime: zAccountingRegime,
+    badDebt: z.strictObject({
+      expenseAccount: zAccountCode,
+      provisionAccount: zAccountCode,
+      ruleSource: z.string().max(120),
+      ruleExpired: z.boolean(),
+      overdueTotal: zVyLyDecimalAmount,
+      undatedReceivables: zVyLyDecimalAmount,
+      requiredProvision: zVyLyDecimalAmount,
+      bookedProvision: zVyLySignedDecimalAmount,
+      provisionDifference: zVyLySignedDecimalAmount,
+      provisionKind: z.enum(BAD_DEBT_KINDS),
+      truncated: z.boolean(),
+      buckets: z.array(zVyLyBadDebtBucketItem).max(VY_LY_BAD_DEBT_BANDS_MAX),
+    }),
+    cashForecast: z.strictObject({
+      openingCash: zVyLySignedDecimalAmount,
+      day30Balance: zVyLySignedDecimalAmount,
+      day60Balance: zVyLySignedDecimalAmount,
+      day90Balance: zVyLySignedDecimalAmount,
+      lowDate: zLocalDate,
+      lowBalance: zVyLySignedDecimalAmount,
+      shortfallAmount: zVyLyDecimalAmount,
+      overdueReceiptsNotCounted: zVyLyDecimalAmount,
+      unlinkedReceivablesNotCounted: zVyLyDecimalAmount,
+      includeTaxEstimates: z.boolean(),
+      hasDipAlert: z.boolean(),
+      truncated: z.boolean(),
+      shortfallWeeks: z.array(zVyLyCashShortfallWeekItem).max(VY_LY_CASH_SHORTFALL_WEEKS_MAX),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+    bankTransferAllowed: z.literal(false),
   }),
 ]);
 export type VyLyDraftAckPayload = z.infer<typeof zVyLyDraftAckPayload>;
