@@ -1157,22 +1157,37 @@ async function flushPendingWritebacks(args: {
           };
         });
 
+      const releaseClaimedLease = async () => {
+        await executeWithCredential('mail.sync.writeback_fail', {
+          mailboxId,
+          threadId: item.threadId,
+          errorCode: 'MAILBOX_WRITEBACK_PROVIDER_UNAVAILABLE',
+          permanent: false,
+          appliedMoveGen: null,
+          appliedReadGen: null,
+          appliedFlagGen: null,
+        }).catch(() => undefined);
+      };
+
       try {
         let result: WebmailWritebackResult;
         if (ctx.provider === 'gmail') {
-          if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth') return { refreshedCredential, authFailed: false };
-          if (typeof deps.mailProviders.gmail.applyThreadChanges !== 'function') {
+          if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth' || typeof deps.mailProviders.gmail.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
             return { refreshedCredential, authFailed: false };
           }
           result = await deps.mailProviders.gmail.applyThreadChanges(activeSecret.accessToken, request);
         } else if (ctx.provider === 'outlook') {
-          if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth') return { refreshedCredential, authFailed: false };
-          if (typeof deps.mailProviders.outlook.applyThreadChanges !== 'function') {
+          if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth' || typeof deps.mailProviders.outlook.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
             return { refreshedCredential, authFailed: false };
           }
           result = await deps.mailProviders.outlook.applyThreadChanges(activeSecret.accessToken, request);
         } else if (ctx.provider === 'imap_smtp') {
-          if (activeSecret.kind !== 'imap_smtp') return { refreshedCredential, authFailed: false };
+          if (activeSecret.kind !== 'imap_smtp') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
           const imapConfig = imapConfigFromContext(ctx);
           const imapSecret: WebmailImapSmtpSecret = activeSecret;
           if (!imapSessionRef.current && typeof deps.mailProviders.imapSmtp.openSyncSession === 'function') {
@@ -1183,14 +1198,17 @@ async function flushPendingWritebacks(args: {
           } else if (typeof deps.mailProviders.imapSmtp.applyThreadChanges === 'function') {
             result = await deps.mailProviders.imapSmtp.applyThreadChanges(imapConfig, imapSecret, request);
           } else {
+            await releaseClaimedLease();
             return { refreshedCredential, authFailed: false };
           }
         } else if (ctx.provider === 'sandbox') {
           if (typeof deps.mailProviders.sandbox.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
             return { refreshedCredential, authFailed: false };
           }
           result = await deps.mailProviders.sandbox.applyThreadChanges(mailboxId, request);
         } else {
+          await releaseClaimedLease();
           return { refreshedCredential, authFailed: false };
         }
 

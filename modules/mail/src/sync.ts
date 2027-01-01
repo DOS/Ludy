@@ -887,6 +887,7 @@ export const mailSyncApply = defineCommand({
         if (existingMsg) matchedByRfcMessageId = true;
       }
 
+      let matchedMovedCandidate = false;
       // Reconcile a moved message whose provider assigned a new id (e.g. Outlook moving across folders):
       // when the old id is being deleted in the same sync batch (or a pending chunk of it) and both live
       // in the same conversation, update the existing row in place so message id, thread id, attachments,
@@ -921,6 +922,7 @@ export const mailSyncApply = defineCommand({
           .execute();
         if (movedCandidates.length === 1) {
           existingMsg = movedCandidates[0];
+          matchedMovedCandidate = true;
         }
       }
 
@@ -1505,7 +1507,9 @@ export const mailSyncApply = defineCommand({
         const suppressReadForUpsert =
           pendingState.read && (pendingState.readAt === null || existingMsg.created_at <= pendingState.readAt);
         const suppressFolderForUpsert =
-          pendingState.move && (pendingState.moveAt === null || existingMsg.created_at <= pendingState.moveAt);
+          !matchedMovedCandidate &&
+          pendingState.move &&
+          (pendingState.moveAt === null || existingMsg.created_at <= pendingState.moveAt);
         const suppressProviderIdForUpsert =
           !reconciledPendingSend && suppressFolderForUpsert && existingMsg.folder_id !== primaryFolderId;
         await ctx.trx
@@ -3040,7 +3044,7 @@ export const mailSyncWritebackAck = defineCommand({
           ...(readMatches ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
           ...(flagMatches ? { pending_flag: null, pending_flag_gen: null } : {}),
           ...nextCursorPatch,
-          writeback_lease_until: null,
+          ...(genStillCurrent ? { writeback_lease_until: null } : {}),
           ...(allCleared
             ? {
                 writeback_cursor_at: null,
@@ -3055,7 +3059,7 @@ export const mailSyncWritebackAck = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.threadId)
         .execute();
-    } else {
+    } else if (genStillCurrent) {
       await ctx.trx
         .updateTable('ludy_mail.thread')
         .set({
@@ -3155,8 +3159,15 @@ export const mailSyncWritebackFail = defineCommand({
       (clearRead ? null : thread.pending_read) !== null ||
       (clearFlag ? null : thread.pending_flag) !== null;
 
+    const clearedAny = clearMove || clearRead || clearFlag;
+    const nextAttempts = (giveUp && !stillPending) || clearedAny ? 0 : attempts;
     const backoffSeconds = Math.min(30 * 2 ** Math.min(attempts - 1, 10), 3600);
-    const nextAttemptAt = stillPending && !giveUp ? new Date(ctx.now.getTime() + backoffSeconds * 1000) : stillPending ? new Date(ctx.now.getTime() + 60_000) : null;
+    const nextAttemptAt =
+      stillPending && !giveUp
+        ? new Date(ctx.now.getTime() + backoffSeconds * 1000)
+        : stillPending
+          ? new Date(ctx.now.getTime() + (clearedAny ? 60_000 : backoffSeconds * 1000))
+          : null;
 
     await ctx.trx
       .updateTable('ludy_mail.thread')
@@ -3172,7 +3183,7 @@ export const mailSyncWritebackFail = defineCommand({
         ...(clearRead ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
         ...(clearFlag ? { pending_flag: null, pending_flag_gen: null } : {}),
         writeback_lease_until: null,
-        writeback_attempts: giveUp ? 0 : attempts,
+        writeback_attempts: nextAttempts,
         writeback_next_attempt_at: nextAttemptAt,
         writeback_last_error: errorCode,
         updated_at: ctx.now,
@@ -3184,7 +3195,7 @@ export const mailSyncWritebackFail = defineCommand({
     return zMailSyncWritebackFailResult.parse({
       mailboxId: input.mailboxId,
       threadId: input.threadId,
-      attempts: giveUp ? 0 : attempts,
+      attempts: nextAttempts,
       gaveUp: giveUp,
       nextAttemptAt: nextAttemptAt ? nextAttemptAt.toISOString() : null,
     });
