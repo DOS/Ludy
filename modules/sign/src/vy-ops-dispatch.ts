@@ -305,47 +305,47 @@ async function buildRenewalAndExpiryPack(
     Math.max(urgentExpiryCutoff.getTime(), horizonExpiryCutoff.getTime()),
   );
 
-  const [obligationRows, expiringRows] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_obligation as o')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
-      )
-      .select([
-        'o.expiry_date',
-        'o.renewal_notice_days',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('o.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
-      .where('o.status', '=', 'confirmed')
-      .where('o.superseded_by_envelope_id', 'is', null)
-      .where('o.expiry_date', 'is not', null)
-      .where('e.status', '=', 'completed')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where(
-        sql<boolean>`(o.expiry_date <= ${horizonEndYmd}::date OR (o.renewal_notice_days IS NOT NULL AND (o.expiry_date - o.renewal_notice_days) <= ${asOf}::date))`,
-      )
-      .orderBy('o.expiry_date', 'asc')
-      .limit(RENEWAL_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select(['e.expires_at', 'e.source_kind', 'e.retained_org_visible'])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where('e.expires_at', 'is not', null)
-      .where('e.expires_at', '>', now)
-      .where('e.expires_at', '<=', expiringScanCutoff)
-      .orderBy('e.expires_at', 'asc')
-      .limit(EXPIRING_SCAN_LIMIT + 1)
-      .execute(),
-  ]);
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const obligationRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_obligation as o')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+    )
+    .select([
+      'o.expiry_date',
+      'o.renewal_notice_days',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('o.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
+    .where('o.status', '=', 'confirmed')
+    .where('o.superseded_by_envelope_id', 'is', null)
+    .where('o.expiry_date', 'is not', null)
+    .where('e.status', '=', 'completed')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where(
+      sql<boolean>`(o.expiry_date <= ${horizonEndYmd}::date OR (o.renewal_notice_days IS NOT NULL AND (o.expiry_date - o.renewal_notice_days) <= ${asOf}::date))`,
+    )
+    .orderBy('o.expiry_date', 'asc')
+    .limit(RENEWAL_SCAN_LIMIT + 1)
+    .execute();
+
+  const expiringRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select(['e.expires_at', 'e.source_kind', 'e.retained_org_visible'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', 'in', ['sent', 'in_progress'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where('e.expires_at', 'is not', null)
+    .where('e.expires_at', '>', now)
+    .where('e.expires_at', '<=', expiringScanCutoff)
+    .orderBy('e.expires_at', 'asc')
+    .limit(EXPIRING_SCAN_LIMIT + 1)
+    .execute();
 
   let truncated = obligationRows.length > RENEWAL_SCAN_LIMIT || expiringRows.length > EXPIRING_SCAN_LIMIT;
   let upcomingRenewalsCount = 0;
@@ -443,54 +443,54 @@ async function buildRenewalAndExpiryPack(
 async function buildPostSealHandoffPack(
   ctx: CommandContext,
 ): Promise<SignVyOpsPostSealHandoffPack> {
-  const [pendingRows, skippedCountRow] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
-        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
-      )
-      .select([
-        'e.title',
-        'e.source_kind',
-        'e.retained_org_visible',
-        's.contract_direction',
-        's.sales_invoice_draft_id',
-        's.expense_bill_ref_id',
-        's.project_id',
-        's.crm_synced_at',
-        's.ops_status',
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '=', 'completed')
-      .where('e.seal_status', '=', 'sealed')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where((eb) =>
-        eb.or([
-          eb('s.ops_status', 'is', null),
-          eb('s.ops_status', '=', 'pending'),
-        ]),
-      )
-      .orderBy(sql`e.completed_at DESC NULLS LAST`)
-      .orderBy('e.id', 'desc')
-      .limit(POST_SEAL_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .innerJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
-        join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
-      )
-      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '=', 'completed')
-      .where('e.seal_status', '=', 'sealed')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where('s.ops_status', '=', 'skipped')
-      .executeTakeFirst(),
-  ]);
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const pendingRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .leftJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+      join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+    )
+    .select([
+      'e.title',
+      'e.source_kind',
+      'e.retained_org_visible',
+      's.contract_direction',
+      's.sales_invoice_draft_id',
+      's.expense_bill_ref_id',
+      's.project_id',
+      's.crm_synced_at',
+      's.ops_status',
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '=', 'completed')
+    .where('e.seal_status', '=', 'sealed')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where((eb) =>
+      eb.or([
+        eb('s.ops_status', 'is', null),
+        eb('s.ops_status', '=', 'pending'),
+      ]),
+    )
+    .orderBy(sql`e.completed_at DESC NULLS LAST`)
+    .orderBy('e.id', 'desc')
+    .limit(POST_SEAL_SCAN_LIMIT + 1)
+    .execute();
+
+  const skippedCountRow = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .innerJoin('ludy_sign.envelope_post_seal_state as s', (join) =>
+      join.onRef('s.org_id', '=', 'e.org_id').onRef('s.envelope_id', '=', 'e.id'),
+    )
+    .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '=', 'completed')
+    .where('e.seal_status', '=', 'sealed')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where('s.ops_status', '=', 'skipped')
+    .executeTakeFirst();
 
   const truncated = pendingRows.length > POST_SEAL_SCAN_LIMIT;
   let totalPending = 0;
@@ -556,91 +556,93 @@ async function buildStuckSignersAndInstallmentsPack(
   const horizonEndYmd = addDaysIso(asOf, horizonDays);
   const installmentScanEndYmd = addDaysIso(asOf, Math.max(horizonDays, 7));
 
-  const [windowedRows, stuckCountRow, stuckRows, installmentRows] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select(['e.status', 'e.sent_at', 'e.completed_at', 'e.source_kind', 'e.retained_org_visible'])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.sent_at', 'is not', null)
-      .where('e.sent_at', '>=', windowStart)
-      .where('e.status', '!=', 'draft')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('e.sent_at', 'desc')
-      .limit(PULSE_METRICS_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('ludy_sign.signer as st')
-            .select(sql`1`.as('one'))
-            .where('st.org_id', '=', ctx.orgId)
-            .whereRef('st.envelope_id', '=', 'e.id')
-            .where('st.signer_role', '!=', 'cc')
-            .where('st.status', '=', 'viewed')
-            .where('st.viewed_at', 'is not', null)
-            .where('st.viewed_at', '<=', stuckCutoff),
-        ),
-      )
-      .executeTakeFirst(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .innerJoin('ludy_sign.signer as st', (join) =>
-        join.onRef('st.org_id', '=', 'e.org_id').onRef('st.envelope_id', '=', 'e.id'),
-      )
-      .select([
-        'e.id',
-        'e.source_kind',
-        'e.retained_org_visible',
-        sql<Date>`pg_catalog.min(st.viewed_at)`.as('oldest_viewed_at'),
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where('st.signer_role', '!=', 'cc')
-      .where('st.status', '=', 'viewed')
-      .where('st.viewed_at', 'is not', null)
-      .where('st.viewed_at', '<=', stuckCutoff)
-      .groupBy(['e.id', 'e.source_kind', 'e.retained_org_visible'])
-      .orderBy(sql`pg_catalog.min(st.viewed_at) ASC`)
-      .limit(STUCK_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_installment as ei')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
-      )
-      .select([
-        'ei.amount',
-        'ei.currency',
-        'ei.due_date',
-        'ei.auto_remind_enabled',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('ei.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(ei.org_id, 'sign')`)
-      .where('ei.status', '=', 'pending')
-      .where('ei.due_date', 'is not', null)
-      .where('ei.due_date', '<=', installmentScanEndYmd)
-      .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('ei.due_date', 'asc')
-      .limit(INSTALLMENT_SCAN_LIMIT + 1)
-      .execute(),
-  ]);
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const windowedRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select(['e.status', 'e.sent_at', 'e.completed_at', 'e.source_kind', 'e.retained_org_visible'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.sent_at', 'is not', null)
+    .where('e.sent_at', '>=', windowStart)
+    .where('e.status', '!=', 'draft')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('e.sent_at', 'desc')
+    .limit(PULSE_METRICS_SCAN_LIMIT + 1)
+    .execute();
+
+  const stuckCountRow = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', 'in', ['sent', 'in_progress'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('ludy_sign.signer as st')
+          .select(sql`1`.as('one'))
+          .where('st.org_id', '=', ctx.orgId)
+          .whereRef('st.envelope_id', '=', 'e.id')
+          .where('st.signer_role', '!=', 'cc')
+          .where('st.status', '=', 'viewed')
+          .where('st.viewed_at', 'is not', null)
+          .where('st.viewed_at', '<=', stuckCutoff),
+      ),
+    )
+    .executeTakeFirst();
+
+  const stuckRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .innerJoin('ludy_sign.signer as st', (join) =>
+      join.onRef('st.org_id', '=', 'e.org_id').onRef('st.envelope_id', '=', 'e.id'),
+    )
+    .select([
+      'e.id',
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<Date>`pg_catalog.min(st.viewed_at)`.as('oldest_viewed_at'),
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', 'in', ['sent', 'in_progress'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where('st.signer_role', '!=', 'cc')
+    .where('st.status', '=', 'viewed')
+    .where('st.viewed_at', 'is not', null)
+    .where('st.viewed_at', '<=', stuckCutoff)
+    .groupBy(['e.id', 'e.source_kind', 'e.retained_org_visible'])
+    .orderBy(sql`pg_catalog.min(st.viewed_at) ASC`)
+    .limit(STUCK_SCAN_LIMIT + 1)
+    .execute();
+
+  const installmentRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_installment as ei')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+    )
+    .select([
+      'ei.amount',
+      'ei.currency',
+      'ei.due_date',
+      'ei.auto_remind_enabled',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('ei.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(ei.org_id, 'sign')`)
+    .where('ei.status', '=', 'pending')
+    .where('ei.due_date', 'is not', null)
+    .where('ei.due_date', '<=', installmentScanEndYmd)
+    .where('e.status', 'in', ['sent', 'in_progress', 'completed'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('ei.due_date', 'asc')
+    .limit(INSTALLMENT_SCAN_LIMIT + 1)
+    .execute();
 
   const pulseTruncated =
     windowedRows.length > PULSE_METRICS_SCAN_LIMIT || stuckRows.length > STUCK_SCAN_LIMIT;
@@ -794,66 +796,66 @@ async function buildObligationsAndMilestonesPack(
 ): Promise<SignVyOpsObligationsAndMilestonesPack> {
   const todayEpoch = dayEpochDays(asOf);
 
-  const [proposedRows, milestoneRows] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_obligation as o')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
-      )
-      .select([
-        'o.status',
-        'o.proposal_json',
-        'o.contract_value',
-        'o.currency',
-        'o.obligations_json',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('o.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
-      .where((eb) =>
-        eb.or([
-          eb('o.status', '=', 'proposed'),
-          eb.and([
-            eb('o.status', '=', 'confirmed'),
-            eb('o.proposal_json', 'is not', null),
-          ]),
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const proposedRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_obligation as o')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+    )
+    .select([
+      'o.status',
+      'o.proposal_json',
+      'o.contract_value',
+      'o.currency',
+      'o.obligations_json',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('o.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
+    .where((eb) =>
+      eb.or([
+        eb('o.status', '=', 'proposed'),
+        eb.and([
+          eb('o.status', '=', 'confirmed'),
+          eb('o.proposal_json', 'is not', null),
         ]),
-      )
-      .where('o.superseded_by_envelope_id', 'is', null)
-      .where('e.status', '=', 'completed')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('o.updated_at', 'desc')
-      .orderBy('o.id', 'asc')
-      .limit(OBLIGATIONS_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_obligation as o')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
-      )
-      .select([
-        'o.obligations_json',
-        'o.contract_value',
-        'o.currency',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('o.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
-      .where('o.status', '=', 'confirmed')
-      .where('o.superseded_by_envelope_id', 'is', null)
-      .where('e.status', '=', 'completed')
-      .where(sql<boolean>`o.obligations_json @> '[{"status":"pending"}]'::jsonb`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy(sql`o.next_pending_due_date ASC NULLS LAST`)
-      .orderBy('o.updated_at', 'desc')
-      .orderBy('o.id', 'asc')
-      .limit(OBLIGATIONS_SCAN_LIMIT + 1)
-      .execute(),
-  ]);
+      ]),
+    )
+    .where('o.superseded_by_envelope_id', 'is', null)
+    .where('e.status', '=', 'completed')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('o.updated_at', 'desc')
+    .orderBy('o.id', 'asc')
+    .limit(OBLIGATIONS_SCAN_LIMIT + 1)
+    .execute();
+
+  const milestoneRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_obligation as o')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+    )
+    .select([
+      'o.obligations_json',
+      'o.contract_value',
+      'o.currency',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('o.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
+    .where('o.status', '=', 'confirmed')
+    .where('o.superseded_by_envelope_id', 'is', null)
+    .where('e.status', '=', 'completed')
+    .where(sql<boolean>`o.obligations_json @> '[{"status":"pending"}]'::jsonb`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy(sql`o.next_pending_due_date ASC NULLS LAST`)
+    .orderBy('o.updated_at', 'desc')
+    .orderBy('o.id', 'asc')
+    .limit(OBLIGATIONS_SCAN_LIMIT + 1)
+    .execute();
 
   let truncated =
     proposedRows.length > OBLIGATIONS_SCAN_LIMIT ||
@@ -998,69 +1000,70 @@ async function buildBulkVelocityAndDepositHealthPack(
   const windowStart = new Date(now.getTime() - windowDays * 86_400_000);
   const todayEpoch = dayEpochDays(asOf);
 
-  const [analytics, bulkRows, depositRows] = await Promise.all([
-    computeSignAnalyticsSummary(ctx, windowDays, now, {
-      excludeConfidential: true,
-      allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
-      skipBreakdowns: true,
-    }),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select(['e.status', 'e.sent_at', 'e.completed_at', 'e.source_kind', 'e.retained_org_visible'])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.bulk_send_id', 'is not', null)
-      .where('e.sent_at', 'is not', null)
-      .where('e.sent_at', '>=', windowStart)
-      .where('e.status', '!=', 'draft')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('e.sent_at', 'desc')
-      .orderBy('e.id', 'desc')
-      .limit(BULK_VELOCITY_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_deposit as ed')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
-      )
-      .select([
-        'ed.amount',
-        'ed.currency',
-        'ed.due_days',
-        'ed.snapshot_frozen_at',
-        'ed.signer_notice_at',
-        'ed.signer_proof_file_id',
-        'e.completed_at',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('ed.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(ed.org_id, 'sign')`)
-      .where('ed.snapshot_frozen_at', 'is not', null)
-      .where('ed.amount', 'is not', null)
-      .where('e.status', '=', 'completed')
-      .where('e.completed_at', 'is not', null)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      // Exclude settled deposits in SQL before LIMIT (matching obligations.ts:2366-2375)
-      // so old unpaid deposits are never displaced by >500 settled rows.
-      // Scope note: cross-module finance payment collection settlement is intentionally not queried here.
-      .where(
-        sql<boolean>`NOT EXISTS (
-          SELECT 1
-          FROM ludy_sign.envelope_installment AS si
-          WHERE si.org_id = ed.org_id
-            AND si.envelope_id = ed.envelope_id
-            AND si.status IN ('paid', 'waived')
-            AND pg_catalog.upper(pg_catalog.btrim(si.memo_token)) = pg_catalog.upper(pg_catalog.btrim(ed.memo_token))
-        )`,
-      )
-      .orderBy('e.completed_at', 'desc')
-      .orderBy('e.id', 'desc')
-      .limit(DEPOSIT_SCAN_LIMIT + 1)
-      .execute(),
-  ]);
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const analytics = await computeSignAnalyticsSummary(ctx, windowDays, now, {
+    excludeConfidential: true,
+    allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+    skipBreakdowns: true,
+  });
+
+  const bulkRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select(['e.status', 'e.sent_at', 'e.completed_at', 'e.source_kind', 'e.retained_org_visible'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.bulk_send_id', 'is not', null)
+    .where('e.sent_at', 'is not', null)
+    .where('e.sent_at', '>=', windowStart)
+    .where('e.status', '!=', 'draft')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('e.sent_at', 'desc')
+    .orderBy('e.id', 'desc')
+    .limit(BULK_VELOCITY_SCAN_LIMIT + 1)
+    .execute();
+
+  const depositRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_deposit as ed')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+    )
+    .select([
+      'ed.amount',
+      'ed.currency',
+      'ed.due_days',
+      'ed.snapshot_frozen_at',
+      'ed.signer_notice_at',
+      'ed.signer_proof_file_id',
+      'e.completed_at',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('ed.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(ed.org_id, 'sign')`)
+    .where('ed.snapshot_frozen_at', 'is not', null)
+    .where('ed.amount', 'is not', null)
+    .where('e.status', '=', 'completed')
+    .where('e.completed_at', 'is not', null)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    // Exclude settled deposits in SQL before LIMIT (matching obligations.ts:2366-2375)
+    // so old unpaid deposits are never displaced by >500 settled rows.
+    // Scope note: cross-module finance payment collection settlement is intentionally not queried here.
+    .where(
+      sql<boolean>`NOT EXISTS (
+        SELECT 1
+        FROM ludy_sign.envelope_installment AS si
+        WHERE si.org_id = ed.org_id
+          AND si.envelope_id = ed.envelope_id
+          AND si.status IN ('paid', 'waived')
+          AND pg_catalog.upper(pg_catalog.btrim(si.memo_token)) = pg_catalog.upper(pg_catalog.btrim(ed.memo_token))
+      )`,
+    )
+    .orderBy('e.completed_at', 'desc')
+    .orderBy('e.id', 'desc')
+    .limit(DEPOSIT_SCAN_LIMIT + 1)
+    .execute();
 
   // Note: analytics and bulkRows use independent LIMIT 2001 scans; when >2000 envelopes exist in the window,
   // velocityTruncated is true and bulk counts reflect the newest 2000 bulk-sent envelopes.
@@ -1345,119 +1348,112 @@ async function buildDossierReadinessAndPlaybookPack(
     ),
   ];
 
-  const [
-    obligationRows,
-    fieldRows,
-    kycRows,
-    childFollowupRows,
-    parentEnvelopeRows,
-    parentDocRows,
-    depositRows,
-    postSealRows,
-    paidInstallmentRows,
-    docRows,
-    playbookRows,
-  ] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_obligation as o')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
-      )
-      .select([
-        'o.envelope_id',
-        'o.status',
-        'o.counterparty_tax_code',
-        'o.contract_value',
-        'o.currency',
-        'o.effective_date',
-        'o.expiry_date',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('o.org_id', '=', ctx.orgId)
-      .where('o.envelope_id', 'in', safeEnvIds)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.field as f')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
-      )
-      .select([
-        'f.id',
-        'f.envelope_id',
-        'f.field_type',
-        'f.field_key',
-        'f.label',
-        'f.value_text',
-        'f.attachment_file_id',
-        'f.attachment_filename',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('f.org_id', '=', ctx.orgId)
-      .where('f.envelope_id', 'in', safeEnvIds)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('f.page_number', 'asc')
-      .orderBy('f.created_at', 'asc')
-      .orderBy('f.id', 'asc')
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.kyc_check as kc')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
-      )
-      .select([
-        'kc.envelope_id',
-        'kc.field_id',
-        'kc.file_id',
-        'kc.status',
-        'kc.findings_json',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('kc.org_id', '=', ctx.orgId)
-      .where('kc.envelope_id', 'in', safeEnvIds)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select([
-        'e.id',
-        'e.parent_envelope_id',
-        'e.relationship_kind',
-        'e.status',
-        'e.seal_status',
-        'e.title',
-        'e.source_kind',
-        'e.retained_org_visible',
-        'e.source_file_id',
-        'e.sealed_file_id',
-        'e.certificate_file_id',
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.parent_envelope_id', 'in', safeEnvIds)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where((eb) =>
-        eb.or([
-          eb.and([
-            eb('e.relationship_kind', '=', 'termination'),
-            eb('e.status', '=', 'completed'),
-          ]),
-          eb('e.relationship_kind', '=', 'addendum'),
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const obligationRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_obligation as o')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+    )
+    .select([
+      'o.envelope_id',
+      'o.status',
+      'o.counterparty_tax_code',
+      'o.contract_value',
+      'o.currency',
+      'o.effective_date',
+      'o.expiry_date',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('o.org_id', '=', ctx.orgId)
+    .where('o.envelope_id', 'in', safeEnvIds)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .execute();
+
+  const fieldRows = await ctx.trx
+    .selectFrom('ludy_sign.field as f')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'f.org_id').onRef('e.id', '=', 'f.envelope_id'),
+    )
+    .select([
+      'f.id',
+      'f.envelope_id',
+      'f.field_type',
+      'f.field_key',
+      'f.label',
+      'f.value_text',
+      'f.attachment_file_id',
+      'f.attachment_filename',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('f.org_id', '=', ctx.orgId)
+    .where('f.envelope_id', 'in', safeEnvIds)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('f.page_number', 'asc')
+    .orderBy('f.created_at', 'asc')
+    .orderBy('f.id', 'asc')
+    .execute();
+
+  const kycRows = await ctx.trx
+    .selectFrom('ludy_sign.kyc_check as kc')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+    )
+    .select([
+      'kc.envelope_id',
+      'kc.field_id',
+      'kc.file_id',
+      'kc.status',
+      'kc.findings_json',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('kc.org_id', '=', ctx.orgId)
+    .where('kc.envelope_id', 'in', safeEnvIds)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .execute();
+
+  const childFollowupRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select([
+      'e.id',
+      'e.parent_envelope_id',
+      'e.relationship_kind',
+      'e.status',
+      'e.seal_status',
+      'e.title',
+      'e.source_kind',
+      'e.retained_org_visible',
+      'e.source_file_id',
+      'e.sealed_file_id',
+      'e.certificate_file_id',
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.parent_envelope_id', 'in', safeEnvIds)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where((eb) =>
+      eb.or([
+        eb.and([
+          eb('e.relationship_kind', '=', 'termination'),
+          eb('e.status', '=', 'completed'),
         ]),
-      )
-      .execute(),
+        eb('e.relationship_kind', '=', 'addendum'),
+      ]),
+    )
+    .execute();
+
+  const parentEnvelopeRows =
     parentIdsToCheck.length > 0
-      ? ctx.trx
+      ? await ctx.trx
           .selectFrom('ludy_sign.envelope as e')
           .select([
             'e.id',
@@ -1477,9 +1473,11 @@ async function buildDossierReadinessAndPlaybookPack(
           .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
           .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
           .execute()
-      : Promise.resolve([]),
+      : [];
+
+  const parentDocRows =
     parentIdsToCheck.length > 0
-      ? ctx.trx
+      ? await ctx.trx
           .selectFrom('ludy_sign.envelope_document as ed')
           .innerJoin('ludy_sign.envelope as e', (join) =>
             join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
@@ -1491,99 +1489,103 @@ async function buildDossierReadinessAndPlaybookPack(
           .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
           .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
           .execute()
-      : Promise.resolve([]),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_deposit as ed')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
-      )
-      .select([
-        'ed.envelope_id',
-        'ed.amount',
-        'ed.currency',
-        'ed.signer_proof_file_id',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('ed.org_id', '=', ctx.orgId)
-      .where('ed.envelope_id', 'in', safeEnvIds)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_post_seal_state as ps')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ps.org_id').onRef('e.id', '=', 'ps.envelope_id'),
-      )
-      .select([
-        'ps.envelope_id',
-        'ps.sales_invoice_draft_id',
-        'ps.expense_bill_ref_id',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('ps.org_id', '=', ctx.orgId)
-      .where('ps.envelope_id', 'in', safeEnvIds)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_installment as ei')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
-      )
-      .select(['ei.envelope_id', 'e.source_kind', 'e.retained_org_visible'])
-      .where('ei.org_id', '=', ctx.orgId)
-      .where('ei.envelope_id', 'in', safeEnvIds)
-      .where('ei.status', '=', 'paid')
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_document as ed')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
-      )
-      .select([
-        'ed.envelope_id',
-        'ed.doc_index',
-        'ed.file_id',
-        'ed.source_sha256',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('ed.org_id', '=', ctx.orgId)
-      .where('ed.envelope_id', 'in', safeEnvIds)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('ed.doc_index', 'asc')
-      .orderBy('ed.id', 'asc')
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.playbook_check as pc')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'pc.org_id').onRef('e.id', '=', 'pc.envelope_id'),
-      )
-      .select([
-        'pc.envelope_id',
-        'pc.source_sha256',
-        'pc.findings_json',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('pc.org_id', '=', ctx.orgId)
-      .where('pc.envelope_id', 'in', safeEnvIds)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('pc.updated_at', 'desc')
-      .orderBy('pc.id', 'asc')
-      .execute(),
-  ]);
+      : [];
+
+  const depositRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_deposit as ed')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+    )
+    .select([
+      'ed.envelope_id',
+      'ed.amount',
+      'ed.currency',
+      'ed.signer_proof_file_id',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('ed.org_id', '=', ctx.orgId)
+    .where('ed.envelope_id', 'in', safeEnvIds)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .execute();
+
+  const postSealRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_post_seal_state as ps')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'ps.org_id').onRef('e.id', '=', 'ps.envelope_id'),
+    )
+    .select([
+      'ps.envelope_id',
+      'ps.sales_invoice_draft_id',
+      'ps.expense_bill_ref_id',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('ps.org_id', '=', ctx.orgId)
+    .where('ps.envelope_id', 'in', safeEnvIds)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .execute();
+
+  const paidInstallmentRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_installment as ei')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+    )
+    .select(['ei.envelope_id', 'e.source_kind', 'e.retained_org_visible'])
+    .where('ei.org_id', '=', ctx.orgId)
+    .where('ei.envelope_id', 'in', safeEnvIds)
+    .where('ei.status', '=', 'paid')
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .execute();
+
+  const docRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_document as ed')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+    )
+    .select([
+      'ed.envelope_id',
+      'ed.doc_index',
+      'ed.file_id',
+      'ed.source_sha256',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('ed.org_id', '=', ctx.orgId)
+    .where('ed.envelope_id', 'in', safeEnvIds)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('ed.doc_index', 'asc')
+    .orderBy('ed.id', 'asc')
+    .execute();
+
+  const playbookRows = await ctx.trx
+    .selectFrom('ludy_sign.playbook_check as pc')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'pc.org_id').onRef('e.id', '=', 'pc.envelope_id'),
+    )
+    .select([
+      'pc.envelope_id',
+      'pc.source_sha256',
+      'pc.findings_json',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('pc.org_id', '=', ctx.orgId)
+    .where('pc.envelope_id', 'in', safeEnvIds)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('pc.updated_at', 'desc')
+    .orderBy('pc.id', 'asc')
+    .execute();
 
   const safeObligations = obligationRows.filter((row) => !isConfidentialEnvelopeRow(row));
   const obligationByEnv = new Map(safeObligations.map((row) => [row.envelope_id, row]));
@@ -1743,40 +1745,40 @@ async function buildDossierReadinessAndPlaybookPack(
   }> = [];
   for (let depth = 0; depth < 3 && ancestorFrontier.size > 0; depth += 1) {
     const ancestorIds = [...ancestorFrontier];
-    const [ancRows, ancDocs] = await Promise.all([
-      ctx.trx
-        .selectFrom('ludy_sign.envelope as e')
-        .select([
-          'e.id',
-          'e.parent_envelope_id',
-          'e.relationship_kind',
-          'e.status',
-          'e.seal_status',
-          'e.source_kind',
-          'e.retained_org_visible',
-          'e.source_file_id',
-          'e.sealed_file_id',
-          'e.certificate_file_id',
-        ])
-        .where('e.org_id', '=', ctx.orgId)
-        .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-        .where('e.id', 'in', ancestorIds)
-        .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-        .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-        .execute(),
-      ctx.trx
-        .selectFrom('ludy_sign.envelope_document as ed')
-        .innerJoin('ludy_sign.envelope as e', (join) =>
-          join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
-        )
-        .select(['ed.envelope_id', 'ed.file_id', 'e.source_kind', 'e.retained_org_visible'])
-        .where('ed.org_id', '=', ctx.orgId)
-        .where('ed.envelope_id', 'in', ancestorIds)
-        .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-        .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-        .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-        .execute(),
-    ]);
+    // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+    const ancRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select([
+        'e.id',
+        'e.parent_envelope_id',
+        'e.relationship_kind',
+        'e.status',
+        'e.seal_status',
+        'e.source_kind',
+        'e.retained_org_visible',
+        'e.source_file_id',
+        'e.sealed_file_id',
+        'e.certificate_file_id',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.id', 'in', ancestorIds)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute();
+
+    const ancDocs = await ctx.trx
+      .selectFrom('ludy_sign.envelope_document as ed')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+      )
+      .select(['ed.envelope_id', 'ed.file_id', 'e.source_kind', 'e.retained_org_visible'])
+      .where('ed.org_id', '=', ctx.orgId)
+      .where('ed.envelope_id', 'in', ancestorIds)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute();
     extraParentDocs.push(...ancDocs);
     const nextAncestorFrontier = new Set<string>();
     for (const anc of ancRows) {
@@ -2320,138 +2322,135 @@ async function buildApprovalsRedlinesAndKycPack(
   const nowMs = now.getTime();
   const windowStart = new Date(nowMs - windowDays * 86_400_000);
 
-  const [
-    approvalEnvRows,
-    redlineOpenRows,
-    redlineResolvedCountRows,
-    kycOpenRows,
-    kycMatchedCountRows,
-  ] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select([
-        'e.id',
-        'e.approval_status',
-        'e.approval_round',
-        'e.approval_requested_at',
-        'e.approval_decided_at',
-        'e.created_at',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '=', 'draft')
-      .where('e.approval_status', 'in', ['pending', 'changes_requested'])
-      .where('e.approval_round', '>', 0)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy(sql`COALESCE(e.approval_requested_at, e.created_at) ASC`)
-      .orderBy('e.id', 'asc')
-      .limit(APPROVAL_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_change_request as r')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
-      )
-      .select([
-        'r.envelope_id',
-        'r.status',
-        'r.created_at',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('r.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('r.status', '=', 'open')
-      .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('r.created_at', 'asc')
-      .orderBy('r.id', 'asc')
-      .limit(REDLINE_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope_change_request as r')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
-      )
-      .select([
-        'r.status',
-        'e.source_kind',
-        'e.retained_org_visible',
-        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
-      ])
-      .where('r.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('r.status', 'in', ['addressed', 'dismissed'])
-      .where(sql<boolean>`COALESCE(r.resolved_at, r.updated_at) >= ${windowStart}`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .groupBy(['r.status', 'e.source_kind', 'e.retained_org_visible'])
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.kyc_check as kc')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
-      )
-      .innerJoin('ludy_sign.field as f', (join) =>
-        join
-          .onRef('f.org_id', '=', 'kc.org_id')
-          .onRef('f.envelope_id', '=', 'kc.envelope_id')
-          .onRef('f.id', '=', 'kc.field_id')
-          .on('f.field_type', '=', 'attachment')
-          .onRef('f.attachment_file_id', '=', 'kc.file_id')
-          .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
-      )
-      .select([
-        'kc.envelope_id',
-        'kc.status',
-        'kc.checked_at',
-        'kc.updated_at',
-        'kc.created_at',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('kc.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('kc.status', 'in', ['pending', 'mismatch', 'needs_review'])
-      .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy(sql`COALESCE(kc.checked_at, kc.updated_at, kc.created_at) ASC`)
-      .orderBy('kc.id', 'asc')
-      .limit(KYC_SCAN_LIMIT + 1)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.kyc_check as kc')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
-      )
-      .innerJoin('ludy_sign.field as f', (join) =>
-        join
-          .onRef('f.org_id', '=', 'kc.org_id')
-          .onRef('f.envelope_id', '=', 'kc.envelope_id')
-          .onRef('f.id', '=', 'kc.field_id')
-          .on('f.field_type', '=', 'attachment')
-          .onRef('f.attachment_file_id', '=', 'kc.file_id')
-          .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
-      )
-      .select([
-        'e.source_kind',
-        'e.retained_org_visible',
-        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
-      ])
-      .where('kc.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('kc.status', '=', 'matched')
-      .where(sql<boolean>`COALESCE(kc.checked_at, kc.updated_at) >= ${windowStart}`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .groupBy(['e.source_kind', 'e.retained_org_visible'])
-      .execute(),
-  ]);
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const approvalEnvRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select([
+      'e.id',
+      'e.approval_status',
+      'e.approval_round',
+      'e.approval_requested_at',
+      'e.approval_decided_at',
+      'e.created_at',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '=', 'draft')
+    .where('e.approval_status', 'in', ['pending', 'changes_requested'])
+    .where('e.approval_round', '>', 0)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy(sql`COALESCE(e.approval_requested_at, e.created_at) ASC`)
+    .orderBy('e.id', 'asc')
+    .limit(APPROVAL_SCAN_LIMIT + 1)
+    .execute();
+
+  const redlineOpenRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_change_request as r')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
+    )
+    .select([
+      'r.envelope_id',
+      'r.status',
+      'r.created_at',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('r.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('r.status', '=', 'open')
+    .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('r.created_at', 'asc')
+    .orderBy('r.id', 'asc')
+    .limit(REDLINE_SCAN_LIMIT + 1)
+    .execute();
+
+  const redlineResolvedCountRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope_change_request as r')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
+    )
+    .select([
+      'r.status',
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+    ])
+    .where('r.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('r.status', 'in', ['addressed', 'dismissed'])
+    .where(sql<boolean>`COALESCE(r.resolved_at, r.updated_at) >= ${windowStart}`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .groupBy(['r.status', 'e.source_kind', 'e.retained_org_visible'])
+    .execute();
+
+  const kycOpenRows = await ctx.trx
+    .selectFrom('ludy_sign.kyc_check as kc')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+    )
+    .innerJoin('ludy_sign.field as f', (join) =>
+      join
+        .onRef('f.org_id', '=', 'kc.org_id')
+        .onRef('f.envelope_id', '=', 'kc.envelope_id')
+        .onRef('f.id', '=', 'kc.field_id')
+        .on('f.field_type', '=', 'attachment')
+        .onRef('f.attachment_file_id', '=', 'kc.file_id')
+        .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
+    )
+    .select([
+      'kc.envelope_id',
+      'kc.status',
+      'kc.checked_at',
+      'kc.updated_at',
+      'kc.created_at',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('kc.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('kc.status', 'in', ['pending', 'mismatch', 'needs_review'])
+    .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy(sql`COALESCE(kc.checked_at, kc.updated_at, kc.created_at) ASC`)
+    .orderBy('kc.id', 'asc')
+    .limit(KYC_SCAN_LIMIT + 1)
+    .execute();
+
+  const kycMatchedCountRows = await ctx.trx
+    .selectFrom('ludy_sign.kyc_check as kc')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+    )
+    .innerJoin('ludy_sign.field as f', (join) =>
+      join
+        .onRef('f.org_id', '=', 'kc.org_id')
+        .onRef('f.envelope_id', '=', 'kc.envelope_id')
+        .onRef('f.id', '=', 'kc.field_id')
+        .on('f.field_type', '=', 'attachment')
+        .onRef('f.attachment_file_id', '=', 'kc.file_id')
+        .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
+    )
+    .select([
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+    ])
+    .where('kc.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('kc.status', '=', 'matched')
+    .where(sql<boolean>`COALESCE(kc.checked_at, kc.updated_at) >= ${windowStart}`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .groupBy(['e.source_kind', 'e.retained_org_visible'])
+    .execute();
 
   let approvalsTruncated = approvalEnvRows.length > APPROVAL_SCAN_LIMIT;
   const safeApprovalEnvs = approvalEnvRows
@@ -3144,86 +3143,81 @@ async function buildVaultSealAndScheduledSendHealthPack(
       .orderBy('se.envelope_id', 'asc')
       .orderBy('se.seq', 'desc');
 
-  const [
-    statusRes,
-    obligationValueRes,
-    expiryRes,
-    playbookRiskRes,
-    kycRes,
-    sealConfigRow,
-    scheduledSendRows,
-    scheduledFailedRows,
-  ] = await Promise.all([
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select([
-        'e.status',
-        'e.source_kind',
-        'e.retained_org_visible',
-        sql<string>`pg_catalog.count(*)::text`.as('count'),
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '!=', 'voided')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .groupBy(['e.status', 'e.source_kind', 'e.retained_org_visible'])
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .innerJoin('ludy_sign.envelope_obligation as o', (join) =>
-        join.onRef('o.org_id', '=', 'e.org_id').onRef('o.envelope_id', '=', 'e.id'),
-      )
-      .select([
-        'e.status',
-        'o.currency',
-        'e.source_kind',
-        'e.retained_org_visible',
-        sql<string | null>`pg_catalog.sum(CASE WHEN o.contract_value >= 0 THEN o.contract_value ELSE 0 END)::text`.as('sum_value'),
-        sql<string>`pg_catalog.count(*)::text`.as('contract_count'),
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '!=', 'voided')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where('o.status', '=', 'confirmed')
-      .where('o.superseded_by_envelope_id', 'is', null)
-      .where('o.contract_value', 'is not', null)
-      .groupBy(['e.status', 'o.currency', 'e.source_kind', 'e.retained_org_visible'])
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .innerJoin('ludy_sign.envelope_obligation as o', (join) =>
-        join.onRef('o.org_id', '=', 'e.org_id').onRef('o.envelope_id', '=', 'e.id'),
-      )
-      .select([
-        sql<'overdue' | 'within30' | 'within60' | 'within90'>`CASE
-          WHEN o.expiry_date < ${asOf}::date THEN 'overdue'
-          WHEN o.expiry_date <= ${d30}::date THEN 'within30'
-          WHEN o.expiry_date <= ${d60}::date THEN 'within60'
-          ELSE 'within90'
-        END`.as('bucket'),
-        'o.currency',
-        'e.source_kind',
-        'e.retained_org_visible',
-        sql<string | null>`pg_catalog.sum(CASE WHEN o.contract_value >= 0 THEN o.contract_value ELSE 0 END)::text`.as('sum_value'),
-        sql<string>`pg_catalog.count(*)::text`.as('contract_count'),
-        sql<string>`pg_catalog.count(o.contract_value)::text`.as('valued_count'),
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '=', 'completed')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where('o.status', '=', 'confirmed')
-      .where('o.superseded_by_envelope_id', 'is', null)
-      .where('o.expiry_date', 'is not', null)
-      .where(sql<boolean>`o.expiry_date <= ${d90}::date`)
-      .groupBy([sql`1`, 'o.currency', 'e.source_kind', 'e.retained_org_visible'])
-      .execute(),
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  const statusRes = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select([
+      'e.status',
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<string>`pg_catalog.count(*)::text`.as('count'),
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '!=', 'voided')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .groupBy(['e.status', 'e.source_kind', 'e.retained_org_visible'])
+    .execute();
+
+  const obligationValueRes = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .innerJoin('ludy_sign.envelope_obligation as o', (join) =>
+      join.onRef('o.org_id', '=', 'e.org_id').onRef('o.envelope_id', '=', 'e.id'),
+    )
+    .select([
+      'e.status',
+      'o.currency',
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<string | null>`pg_catalog.sum(CASE WHEN o.contract_value >= 0 THEN o.contract_value ELSE 0 END)::text`.as('sum_value'),
+      sql<string>`pg_catalog.count(*)::text`.as('contract_count'),
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '!=', 'voided')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where('o.status', '=', 'confirmed')
+    .where('o.superseded_by_envelope_id', 'is', null)
+    .where('o.contract_value', 'is not', null)
+    .groupBy(['e.status', 'o.currency', 'e.source_kind', 'e.retained_org_visible'])
+    .execute();
+
+  const expiryRes = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .innerJoin('ludy_sign.envelope_obligation as o', (join) =>
+      join.onRef('o.org_id', '=', 'e.org_id').onRef('o.envelope_id', '=', 'e.id'),
+    )
+    .select([
+      sql<'overdue' | 'within30' | 'within60' | 'within90'>`CASE
+        WHEN o.expiry_date < ${asOf}::date THEN 'overdue'
+        WHEN o.expiry_date <= ${d30}::date THEN 'within30'
+        WHEN o.expiry_date <= ${d60}::date THEN 'within60'
+        ELSE 'within90'
+      END`.as('bucket'),
+      'o.currency',
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<string | null>`pg_catalog.sum(CASE WHEN o.contract_value >= 0 THEN o.contract_value ELSE 0 END)::text`.as('sum_value'),
+      sql<string>`pg_catalog.count(*)::text`.as('contract_count'),
+      sql<string>`pg_catalog.count(o.contract_value)::text`.as('valued_count'),
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '=', 'completed')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where('o.status', '=', 'confirmed')
+    .where('o.superseded_by_envelope_id', 'is', null)
+    .where('o.expiry_date', 'is not', null)
+    .where(sql<boolean>`o.expiry_date <= ${d90}::date`)
+    .groupBy([sql`1`, 'o.currency', 'e.source_kind', 'e.retained_org_visible'])
+    .execute();
+
+  const playbookRiskRes =
     expectedRuleCount === 0
-      ? Promise.resolve({
+      ? {
           rows: [] as Array<{
             source_kind: string;
             retained_org_visible: boolean | null;
@@ -3231,8 +3225,8 @@ async function buildVaultSealAndScheduledSendHealthPack(
             fail_findings: string;
             warn_findings: string;
           }>,
-        })
-      : sql<{
+        }
+      : await sql<{
           source_kind: string;
           retained_org_visible: boolean | null;
           open_risk_envelopes: string;
@@ -3321,63 +3315,66 @@ async function buildVaultSealAndScheduledSendHealthPack(
             AND agg.matched_rule_count = ${expectedRuleCount}
             AND (agg.fail_count > 0 OR agg.warn_count > 0)
           GROUP BY a.source_kind, a.retained_org_visible
-        `.execute(ctx.trx),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .innerJoin('ludy_sign.kyc_check as kc', (join) =>
-        join.onRef('kc.org_id', '=', 'e.org_id').onRef('kc.envelope_id', '=', 'e.id'),
-      )
-      .innerJoin('ludy_sign.field as f', (join) =>
-        join
-          .onRef('f.org_id', '=', 'kc.org_id')
-          .onRef('f.id', '=', 'kc.field_id')
-          .onRef('f.attachment_file_id', '=', 'kc.file_id'),
-      )
-      .select([
-        'kc.status',
-        'e.source_kind',
-        'e.retained_org_visible',
-        sql<string>`pg_catalog.count(*)::text`.as('count'),
-      ])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '!=', 'voided')
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where(sql<boolean>`ludy_sign.can_read_sign_file(kc.file_id)`)
-      .groupBy(['kc.status', 'e.source_kind', 'e.retained_org_visible'])
-      .execute(),
-    // Select strictly non-secret BYO seal status columns: never read cert serials, subjects, issuers,
-    // labels, CSC URLs, credential IDs, hints, or ciphertext into JS memory.
-    ctx.trx
-      .selectFrom('ludy_sign.org_seal_config')
-      .select(['mode', 'enabled', 'cert_valid_until'])
-      .where('org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(org_id, 'sign')`)
-      .executeTakeFirst(),
-    // Zero envelope IDs, titles, scheduled_by user IDs, or signer emails are selected.
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select(['e.scheduled_send_at', 'e.source_kind', 'e.retained_org_visible'])
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', '=', 'draft')
-      .where('e.scheduled_send_at', 'is not', null)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .orderBy('e.scheduled_send_at', 'asc')
-      .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
-      .execute(),
-    // Also count recent (30d) scheduled_send_failed events on still-draft unscheduled envelopes so
-    // missed/refused sends cleared by the worker sweep (scheduled_send_fail) remain visible.
-    ctx.trx
-      .with('latest_failed', latestFailedScheduledBase)
-      .selectFrom('latest_failed')
-      .selectAll()
-      .orderBy('occurred_at', 'asc')
-      .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
-      .execute(),
-  ]);
+        `.execute(ctx.trx);
+
+  const kycRes = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .innerJoin('ludy_sign.kyc_check as kc', (join) =>
+      join.onRef('kc.org_id', '=', 'e.org_id').onRef('kc.envelope_id', '=', 'e.id'),
+    )
+    .innerJoin('ludy_sign.field as f', (join) =>
+      join
+        .onRef('f.org_id', '=', 'kc.org_id')
+        .onRef('f.id', '=', 'kc.field_id')
+        .onRef('f.attachment_file_id', '=', 'kc.file_id'),
+    )
+    .select([
+      'kc.status',
+      'e.source_kind',
+      'e.retained_org_visible',
+      sql<string>`pg_catalog.count(*)::text`.as('count'),
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '!=', 'voided')
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where(sql<boolean>`ludy_sign.can_read_sign_file(kc.file_id)`)
+    .groupBy(['kc.status', 'e.source_kind', 'e.retained_org_visible'])
+    .execute();
+
+  // Select strictly non-secret BYO seal status columns: never read cert serials, subjects, issuers,
+  // labels, CSC URLs, credential IDs, hints, or ciphertext into JS memory.
+  const sealConfigRow = await ctx.trx
+    .selectFrom('ludy_sign.org_seal_config')
+    .select(['mode', 'enabled', 'cert_valid_until'])
+    .where('org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(org_id, 'sign')`)
+    .executeTakeFirst();
+
+  // Zero envelope IDs, titles, scheduled_by user IDs, or signer emails are selected.
+  const scheduledSendRows = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select(['e.scheduled_send_at', 'e.source_kind', 'e.retained_org_visible'])
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', '=', 'draft')
+    .where('e.scheduled_send_at', 'is not', null)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .orderBy('e.scheduled_send_at', 'asc')
+    .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
+    .execute();
+
+  // Also count recent (30d) scheduled_send_failed events on still-draft unscheduled envelopes so
+  // missed/refused sends cleared by the worker sweep (scheduled_send_fail) remain visible.
+  const scheduledFailedRows = await ctx.trx
+    .with('latest_failed', latestFailedScheduledBase)
+    .selectFrom('latest_failed')
+    .selectAll()
+    .orderBy('occurred_at', 'asc')
+    .limit(SCHEDULED_SEND_SCAN_LIMIT + 1)
+    .execute();
 
   const safeStatusRows = statusRes
     .filter((row) => !isConfidentialEnvelopeRow(row))
@@ -3977,10 +3974,10 @@ export const signVyOpsReadiness = defineQuery({
     assertSignVyOpsHumanManager(ctx, input.expectedOwnerUserId);
     await assertWholeOrgScope(ctx);
 
-    const [appEnabled, meta] = await Promise.all([
-      isSignAppEnabled(ctx),
-      readSignVyOpsAiMeta(ctx),
-    ]);
+    // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+    const appEnabled = await isSignAppEnabled(ctx);
+
+    const meta = await readSignVyOpsAiMeta(ctx);
 
     return zSignVyOpsReadinessResult.parse({
       coworkerKey: 'gm',
