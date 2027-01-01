@@ -200,8 +200,8 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
             `INSERT INTO ludy_finance.journal_line (
                org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
              ) VALUES
-               ($1, $2, 1, '331', $3::numeric, 0, $5, $4),
-               ($1, $2, 2, '6422', 0, $3::numeric, NULL, $4)`,
+               ($1, $2, 1, '6422', 0, $3::numeric, NULL, $4),
+               ($1, $2, 2, '331', $3::numeric, 0, $5, $4)`,
             [opts.orgId, revId, opts.totalVnd, opts.legalEntityId, opts.partyId],
           );
           await c.query(

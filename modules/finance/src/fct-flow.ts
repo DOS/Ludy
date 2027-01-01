@@ -259,11 +259,36 @@ async function evaluateEntityFctUnassessed(
   for (const spec of targetPeriods) {
     const report = await loadFctPeriodReport(ctx, spec.period, entity);
     const unassessedCount = spec.isQuarter ? 0 : report.candidates.length;
-    const draftCount = report.totals.draftCount;
-    const postedCount = report.totals.postedCount;
-    const voidedCount = report.totals.voidedCount;
-    const assessmentCount = report.totals.count;
+    let draftCount = report.totals.draftCount;
+    let postedCount = report.totals.postedCount;
+    let voidedCount = report.totals.voidedCount;
+    let assessmentCount = report.totals.count;
     const filingLifecycle = report.filingLifecycle;
+
+    // When a period exceeds FCT_ASSESSMENT_LIMIT (500), compute exact status counts directly in SQL
+    // so older drafts or posted rows beyond the report cap never get dropped before bucket classification.
+    if (report.assessments.length >= FCT_ASSESSMENT_LIMIT) {
+      const { rows: countRows } = await sql<{
+        draft_count: string;
+        posted_count: string;
+        voided_count: string;
+      }>`
+        SELECT
+          pg_catalog.count(*) FILTER (WHERE a.status = 'draft')::text AS draft_count,
+          pg_catalog.count(*) FILTER (WHERE a.status = 'posted')::text AS posted_count,
+          pg_catalog.count(*) FILTER (WHERE a.status = 'voided')::text AS voided_count
+        FROM ludy_finance.fct_assessment a
+        WHERE a.org_id = ${ctx.orgId}::uuid
+          AND a.legal_entity_id = ${entity}::uuid
+          AND a.period = ${spec.period}`.execute(ctx.trx);
+      const counts = countRows[0];
+      if (counts) {
+        draftCount = Number(counts.draft_count);
+        postedCount = Number(counts.posted_count);
+        voidedCount = Number(counts.voided_count);
+        assessmentCount = draftCount + postedCount;
+      }
+    }
 
     const buckets = classifyFctUnassessedBuckets({
       unassessedCount,

@@ -2525,15 +2525,16 @@ describe('Wave 48-1 finance.fct.unassessed_due trigger and template (#14297)', (
       invoiceSeries: 'SG-01',
       freeText: 'Confidential SaaS renewal contract',
     });
-    expect(res.recordId).toBe(ENTITY_ID);
-    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
-    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', period: null, bucket: null });
+    expect(res).toEqual({
+      eventType: 'finance.fct.unassessed_due',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
     const serialized = JSON.stringify(res);
     for (const secret of [
       '77',
       '999999999',
-      '12',
-      '8',
       '55555555',
       DOC_ID,
       PARTY_ID,
@@ -2542,6 +2543,11 @@ describe('Wave 48-1 finance.fct.unassessed_due trigger and template (#14297)', (
       'INV-SECRET-2027',
       'SG-01',
       'Confidential SaaS renewal contract',
+      'unassessedCount',
+      'unassessedTotalVnd',
+      'draftCount',
+      'postedCount',
+      'totalTaxVnd',
     ]) {
       expect(serialized).not.toContain(secret);
     }
