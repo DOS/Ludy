@@ -2396,3 +2396,107 @@ describe('Wave 47-2 finance.stock_lot.expiring_soon trigger & starter template (
     expect(validateFlowTriggerConfig('finance.stock_lot.expiring_soon', { warnDays: 45 })).toBeNull();
   });
 });
+
+describe('Wave 47-4 PDPL-safe hr.compliance_doc.expiring_soon trigger and template (#14274)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000991';
+  const EMP_ID = '00000000-0000-4000-8000-000000000992';
+  const FILE_ID = '00000000-0000-4000-8000-000000000993';
+
+  it('marks hr.compliance_doc.expiring_soon confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.compliance_doc.expiring_soon'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'complianceDoc.bucket',
+      'complianceDoc.expiredCertCount',
+      'complianceDoc.expiredDocCount',
+      'complianceDoc.expiringCertCount',
+      'complianceDoc.expiringDocCount',
+      'complianceDoc.legalEntityId',
+      'complianceDoc.missingMandatoryDocCount',
+    ]);
+  });
+
+  it('normalizes hr.compliance_doc.expiring_soon (snake_case) while stripping employee PII, CCCDs, and file names', () => {
+    const res = normalizeTriggerEvent('hr.compliance_doc.expiring_soon', {
+      legal_entity_id: ENTITY_ID,
+      expired_cert_count: 2,
+      expiring_cert_count: 3,
+      expired_doc_count: 1,
+      expiring_doc_count: 4,
+      missing_mandatory_doc_count: 5,
+      bucket: 'expired',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      cccd: '079090001234',
+      certificateNo: 'CERT-SECRET-99',
+      fileId: FILE_ID,
+      fileName: 'cccd-front-secret.pdf',
+      title: 'Work Permit Secret',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.compliance_doc.expiring_soon',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        expiredCertCount: 2,
+        expiringCertCount: 3,
+        expiredDocCount: 1,
+        expiringDocCount: 4,
+        missingMandatoryDocCount: 5,
+        bucket: 'expired',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      EMP_ID,
+      FILE_ID,
+      'Nguyen Van Secret',
+      '079090001234',
+      'CERT-SECRET-99',
+      'cccd-front-secret.pdf',
+      'Work Permit Secret',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('hr.compliance_doc.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      bucket: 'critical',
+    });
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers compliance_doc_expiring_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('compliance_doc_expiring_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.compliance_doc.expiring_soon');
+    expect(tpl!.triggerConfig).toEqual({ horizonDays: 30 });
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/\bHỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+
+    expect(getDefaultFlowTriggerConfig('hr.compliance_doc.expiring_soon')).toEqual({
+      horizonDays: 30,
+    });
+    expect(validateFlowTriggerConfig('hr.compliance_doc.expiring_soon', { horizonDays: 60 })).toBeNull();
+    expect(validateFlowTriggerConfig('hr.compliance_doc.expiring_soon', { horizonDays: 61 })).not.toBeNull();
+  });
+});

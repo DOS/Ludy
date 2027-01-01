@@ -1444,6 +1444,7 @@ export const vi = {
       hr_overtime_cap_warning: 'Cảnh báo trần làm thêm giờ - Điều 107 (định kỳ)',
       hr_shift_staffing_gap: 'Thiếu nhân sự theo định biên ca (định kỳ)',
       hr_leave_carryover_expiring: 'Phép năm chuyển tiếp sắp hết hạn quý 1 (định kỳ)',
+      hr_compliance_doc_expiring_soon: 'Chứng chỉ & hồ sơ nhân sự sắp hết hạn / còn thiếu (định kỳ)',
       kernel_conversation_inbound_recorded: 'Nhận tin nhắn mới từ khách hàng',
       kernel_proposal_original_flagged: 'Hóa đơn gốc XML cần kiểm tra',
       social_variant_outperforming: 'Bài đăng có tương tác vượt trội',
@@ -66934,6 +66935,8 @@ export const vi = {
         shift_staffing_gaps_eval: 'Đánh giá cảnh báo thiếu nhân sự theo định biên ca (truy vấn chỉ đọc hệ thống)',
         leave_carryover_expiring: 'Tổng hợp cảnh báo phép năm chuyển tiếp sắp hết hạn quý 1 (không chứa PII) cho Ludy Flows',
         leave_carryover_expiring_eval: 'Đánh giá cảnh báo phép năm chuyển tiếp sắp hết hạn quý 1 (truy vấn chỉ đọc hệ thống)',
+        compliance_doc_expiring: 'Tổng hợp cảnh báo chứng chỉ, hồ sơ tuân thủ sắp hết hạn và hồ sơ hội nhập còn thiếu (không chứa PII) cho Ludy Flows',
+        compliance_doc_expiring_eval: 'Đánh giá cảnh báo chứng chỉ, hồ sơ tuân thủ sắp hết hạn và hồ sơ hội nhập còn thiếu (truy vấn chỉ đọc hệ thống)',
       },
       probation: {
         ai_status: 'Kiểm tra trạng thái AI trước khi tạo nháp đánh giá thử việc',

@@ -1875,6 +1875,43 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
+    templateKey: 'compliance_doc_expiring_review',
+    titleVi: 'Chứng chỉ & hồ sơ nhân sự sắp hết hạn / còn thiếu -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'Compliance certificates & onboarding docs expiring/missing -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra chứng chỉ lao động, giấy phép hành nghề, giấy khám sức khỏe sắp hết hạn hoặc đã quá hạn, cùng các hồ sơ hội nhập bắt buộc còn thiếu của nhân viên đang làm việc. Chỉ dùng số đếm tổng hợp và mức cảnh báo không chứa dữ liệu cá nhân (không chứa tên nhân viên, mã nhân viên, số CCCD hay tên tệp); việc đánh giá dữ liệu chỉ dành cho chủ sở hữu và quản trị viên. Tạo đầu việc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự động thu hồi chứng chỉ hay chấm dứt hợp đồng, và không gửi tin nhắn ra ngoài.',
+    descriptionEn:
+      'Periodically checks active employee certificates, work permits, health checks approaching or past expiry, and missing mandatory onboarding documents. Uses strictly non-PII aggregate counts and urgency buckets (zero employee names, zero employee UUIDs, zero CCCDs, zero file names); alert evaluation is restricted to owners and admins. Creates a content-free R1 internal review task and dispatches a link-only notice to owners and admins. Zero AI calls, zero auto-revoke or termination, and zero outbound messages.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.compliance_doc.expiring_soon',
+    triggerConfig: { horizonDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_compliance_doc_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát chứng chỉ và hồ sơ nhân sự sắp hết hạn hoặc còn thiếu',
+          description:
+            'Có chứng chỉ, tài liệu tuân thủ sắp hết hạn/đã quá hạn hoặc hồ sơ hội nhập bắt buộc còn thiếu trong pháp nhân. Mở Ludy Nhân sự (Chứng chỉ & Đào tạo / Hồ sơ tài liệu nhân sự) để rà soát và xử lý thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ, số CCCD hay tên tệp; hệ thống không tự động thu hồi chứng chỉ, không chấm dứt hợp đồng và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
     templateKey: 'depreciation_due_review',
     titleVi: 'Khấu hao TSCĐ & phân bổ CCDC đến hạn -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Fixed asset & prepaid depreciation due -> Summary & review task',

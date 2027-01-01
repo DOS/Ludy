@@ -104,6 +104,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'hr.overtime.cap_warning',
   'hr.shift.staffing_gap',
   'hr.leave.carryover_expiring',
+  'hr.compliance_doc.expiring_soon',
   'schedule.cron',
 ] as const;
 export type FlowScheduleTriggerEvent = (typeof FLOW_SCHEDULE_TRIGGER_EVENTS)[number];
@@ -468,6 +469,7 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
   'hr.overtime.cap_warning': [],
   'hr.shift.staffing_gap': [],
   'hr.leave.carryover_expiring': [{ kind: 'integer', key: 'horizonDays', min: 1, max: 30, defaultValue: 30 }],
+  'hr.compliance_doc.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 1, max: 60, defaultValue: 30 }],
 };
 
 export function daysInCalendarMonth(year: number, month: number): number {
@@ -985,6 +987,34 @@ export const zHrFlowLeaveCarryoverExpiring = z.strictObject({
   bucket: z.enum(HR_LEAVE_CARRYOVER_EXPIRY_BUCKETS),
 });
 export type HrFlowLeaveCarryoverExpiring = z.infer<typeof zHrFlowLeaveCarryoverExpiring>;
+
+export const HR_COMPLIANCE_DOC_EXPIRY_BUCKETS = [
+  'missing_mandatory',
+  'expiring_soon',
+  'expired',
+] as const;
+export type HrComplianceDocExpiryBucket = (typeof HR_COMPLIANCE_DOC_EXPIRY_BUCKETS)[number];
+
+export const zHrFlowComplianceDocExpiringInput = z.strictObject({
+  asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  horizonDays: z.number().int().min(1).max(60).optional().default(30),
+  legalEntityId: zId.nullable().optional(),
+});
+export type HrFlowComplianceDocExpiringInput = z.input<typeof zHrFlowComplianceDocExpiringInput>;
+
+// Strictly non-PII aggregate projection for Ludy Flows hr.compliance_doc.expiring_soon trigger (#14274).
+// Contains per-legalEntityId aggregate counts and bucket ONLY
+// (zero employee names, zero employee UUIDs, zero CCCDs, zero certificate numbers, and zero file names or IDs).
+export const zHrFlowComplianceDocExpiring = z.strictObject({
+  legalEntityId: zId,
+  expiredCertCount: z.number().int().min(0),
+  expiringCertCount: z.number().int().min(0),
+  expiredDocCount: z.number().int().min(0),
+  expiringDocCount: z.number().int().min(0),
+  missingMandatoryDocCount: z.number().int().min(0),
+  bucket: z.enum(HR_COMPLIANCE_DOC_EXPIRY_BUCKETS),
+});
+export type HrFlowComplianceDocExpiring = z.infer<typeof zHrFlowComplianceDocExpiring>;
 
 const zIdempotencyKey = z.string().min(1).max(128).optional();
 
