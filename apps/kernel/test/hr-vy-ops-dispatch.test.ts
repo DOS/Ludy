@@ -892,7 +892,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
 
   it('routes natural-language offboarding, expenses, and commission prompt to Pack #11 with taintedAiInput (#14336)', async () => {
     const oecResult: HrVyOpsDispatchResult = {
-      ...baseResult,
+      ...dispatchOk,
       kind: 'offboarding_expenses_and_commission_pack',
       pack: {
         kind: 'offboarding_expenses_and_commission_pack',

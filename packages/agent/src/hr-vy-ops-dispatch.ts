@@ -123,7 +123,7 @@ const CONTRACTORS_RECRUITING_RE =
 const CONTRACTORS_RECRUITING_PROBATION_COLLISION_RE =
   /(?:(?:phu\s+luc|bang\s+ke|mau)\s+05[- ]?2(?:\/bk[- ]?qtt[- ]?tncn)?\b|\boffer\s+(?:sap\s+)?het\s+han\b)/g;
 const OFFBOARDING_EXPENSES_COMMISSION_RE =
-  /(?:offboarding\s*,?\s+expenses?\s+(?:&|and)\s+commissions?|nghi\s+viec\s*,?\s+hoan\s+ung\s+(?:&|va)\s+hoa\s+hong|quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement|\bhoan\s+ung(?:\s+chi\s+phi)?\b|chi\s+phi\s+nhan\s+vien|quy\s+lat\s+vat|petty\s+cash|staff\s+expenses?|expense\s+claims?|(?<!trip\s)\bexpenses?\b|duplicate\s+(?:receipts?|expenses?|invoices?)|(?<!tap\s)\btrung\s+(?:hoa\s+don|bien\s+lai|chi\s+phi)\b|\bsoft[- ]?cap\b|\bhoa\s+hong(?:\s+ban\s+hang)?\b|truy\s+thu\s+hoa\s+hong|sales\s+commissions?|\bcommissions?\b|\bclawbacks?\b)/;
+  /(?:offboarding\s*,?\s+expenses?\s+(?:&|and)\s+commissions?|nghi\s+viec\s*,?\s+hoan\s+ung\s+(?:&|va)\s+hoa\s+hong|quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement|\bhoan\s+ung(?:\s+chi\s+phi)?\b(?!\s+(?:chi\s+phi\s+)?cong\s+tac(?!\s+vien))|chi\s+phi\s+nhan\s+vien|quy\s+lat\s+vat|petty\s+cash|staff\s+expenses?|(?<!trip\s)\bexpense\s+claims?|(?<!trip\s)(?<!payroll\s)\bexpenses?\b|duplicate\s+(?:receipts?|expenses?|invoices?)|(?<!tap\s)\btrung\s+(?:hoa\s+don|bien\s+lai|chi\s+phi)\b|\bsoft[- ]?cap\b|\bhoa\s+hong(?:\s+ban\s+hang)?\b|truy\s+thu\s+hoa\s+hong|sales\s+commissions?|\bcommissions?\b|\bclawbacks?\b)/;
 // Strip pack #11 compound phrases that share a generic word with JOURNEY_RE ("nghi viec", "offboarding")
 // or ATTENDANCE_RE ("approval") while keeping genuine dual-intent prompts ambiguous.
 const OFFBOARDING_EXPENSES_JOURNEY_COLLISION_RE =

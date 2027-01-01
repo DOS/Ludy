@@ -4434,11 +4434,11 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       `INSERT INTO ludy_hr.payroll_employee
          (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, tax_code_sealed, national_id_sealed, insurance_number_sealed, created_by)
        VALUES
-         ($1, $2, $7, 'Secret Exit Alpha', 'ended', '2026-10-15'::date, NULL, NULL, 'ludy:s1:id-1', NULL, $8),
-         ($1, $3, $7, 'Secret Exit Undisclosed', 'active', NULL, NULL, 'ludy:s1:tax-u', NULL, 'ludy:s1:bhxh-u', $8),
+         ($1, $2, $7, 'Secret Exit Alpha', 'ended', '2026-10-15'::date, NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000001:id1', NULL, $8),
+         ($1, $3, $7, 'Secret Exit Undisclosed', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000002:taxu', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000002:bhxhu', $8),
          ($1, $4, $7, 'Erased Exit', 'ended', '2026-10-12'::date, pg_catalog.now(), NULL, NULL, NULL, $8),
-         ($1, $5, $7, 'Secret Staff Beta', 'active', NULL, NULL, 'ludy:s1:tax-b', NULL, 'ludy:s1:bhxh-b', $8),
-         ($1, $6, $7, 'Secret Staff Gamma', 'active', NULL, NULL, 'ludy:s1:tax-g', NULL, 'ludy:s1:bhxh-g', $8)`,
+         ($1, $5, $7, 'Secret Staff Beta', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000003:taxb', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000003:bhxhb', $8),
+         ($1, $6, $7, 'Secret Staff Gamma', 'active', NULL, NULL, 'ludy:s1:00000000-0000-4000-8000-000000000004:taxg', NULL, 'ludy:s1:00000000-0000-4000-8000-000000000004:bhxhg', $8)`,
       [orgId, eExit1, eExitUndisclosed, eExitErased, eStaff1, eStaff2, entityId, owner],
     );
 

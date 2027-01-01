@@ -1434,6 +1434,26 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Business trip expense claims pending approval for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt hoàn ứng công tác phí tháng 2026-10',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review payroll expenses for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Review expense claims pending approval for 2026-10',
         language: 'en',
       }).kind,
