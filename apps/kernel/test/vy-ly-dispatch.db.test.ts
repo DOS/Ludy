@@ -26,6 +26,7 @@ import {
   VY_LY_READINESS_QUERY,
   zInboxVyLyDraftPreview,
   type InboxDetail,
+  type InboxItem,
   type VyLyDispatchResult,
   type VyLyReadinessResult,
 } from '@ludy/kernel-contract';
@@ -235,6 +236,54 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       ),
     );
     return { supplierId, docId, paymentId };
+  }
+
+  const VY_LY_DRAFT_REDACTED_TITLE = 'Vy -> Ly: Bản nháp rà soát (chỉ chủ sở hữu hoặc quản trị viên)';
+
+  async function assertVyLyDraftRedacted(orgId: string, nonAdminId: string, proposalId: string, privilegedId?: string) {
+    const listed = await rt.query<InboxItem[]>(
+      'kernel.inbox.list',
+      { ids: [proposalId] },
+      { actor: asUser(nonAdminId), orgId },
+    );
+    expect(listed).toHaveLength(1);
+    const listItem = listed[0]!;
+    expect(listItem.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    expect(listItem.title).not.toMatch(/\d/);
+    expect(listItem.total).toBeNull();
+    expect(listItem.issueDate).toBeNull();
+    expect(listItem.confidenceReasons ?? []).not.toContain('high_value_amount');
+
+    const detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: proposalId },
+      { actor: asUser(nonAdminId), orgId },
+    );
+    expect(detail.vyLyDraft).toBeNull();
+    expect(detail.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    expect(detail.title).not.toMatch(/\d/);
+    expect(detail.total).toBeNull();
+    expect(detail.issueDate).toBeNull();
+    expect(detail.confidenceReasons ?? []).not.toContain('high_value_amount');
+
+    if (privilegedId) {
+      const privListed = await rt.query<InboxItem[]>(
+        'kernel.inbox.list',
+        { ids: [proposalId] },
+        { actor: asUser(privilegedId), orgId },
+      );
+      expect(privListed).toHaveLength(1);
+      const privDetail = await rt.query<InboxDetail>(
+        'kernel.inbox.get',
+        { id: proposalId },
+        { actor: asUser(privilegedId), orgId },
+      );
+      expect(privDetail.vyLyDraft).not.toBeNull();
+      expect(privDetail.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
+      expect(privListed[0]!.title).toBe(privDetail.title);
+      expect(privDetail.total).toBe(privDetail.vyLyDraft!.totalAmount);
+      expect(privDetail.issueDate).toBe(privDetail.vyLyDraft!.asOfDate);
+    }
   }
 
   beforeAll(async () => {
@@ -514,13 +563,16 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       ),
     ).toBeNull();
 
-    // Verify Inbox detail preview: owner sees itemized vyLyDraft with partyName; member sees null.
+    // Verify Inbox detail preview & list metadata gating (#14310): owner/admin see full metadata; member/viewer see redacted metadata.
+    const adminA = await person('admin-a');
     const memberA = await person('member-a');
+    const viewerA = await person('viewer-a');
     await admin((c) =>
-      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
-        orgA,
-        memberA,
-      ]),
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin'), ($1, $3, 'member'), ($1, $4, 'viewer')`,
+        [orgA, adminA, memberA, viewerA],
+      ),
     );
     const arDetailOwner = await rt.query<InboxDetail>(
       'kernel.inbox.get',
@@ -550,12 +602,10 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     if (apDetailOwner.vyLyDraft?.draftType === 'ap_payout_batch_draft') {
       expect(apDetailOwner.vyLyDraft.items[0]?.partyName).toBe('NCC VyLy');
     }
-    const arDetailMember = await rt.query<InboxDetail>(
-      'kernel.inbox.get',
-      { id: arRes1.createdProposalIds[0]! },
-      { actor: asUser(memberA), orgId: orgA },
-    );
-    expect(arDetailMember.vyLyDraft).toBeNull();
+    await assertVyLyDraftRedacted(orgA, memberA, arRes1.createdProposalIds[0]!, adminA);
+    await assertVyLyDraftRedacted(orgA, viewerA, arRes1.createdProposalIds[0]!, ownerA);
+    await assertVyLyDraftRedacted(orgA, memberA, apRes.createdProposalIds[0]!, adminA);
+    await assertVyLyDraftRedacted(orgA, viewerA, apRes.createdProposalIds[0]!, ownerA);
 
     await expect(
       rt.execute(
@@ -1250,6 +1300,17 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(taxDetail.vyLyDraft.hasData).toBe(true);
       expect(taxDetail.vyLyDraft.riskBand).not.toBe('no_data');
     }
+
+    // Member cannot read vyLyDraft preview, total, or aggregate counts in title (#14310).
+    const w37Member = await person('w37-member');
+    await admin((c) =>
+      c.query(`INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role) VALUES ($1, $2, 'member')`, [
+        orgId,
+        w37Member,
+      ]),
+    );
+    await assertVyLyDraftRedacted(orgId, w37Member, recRes.createdProposalIds[0]!, owner);
+    await assertVyLyDraftRedacted(orgId, w37Member, populatedTax.createdProposalIds[0]!, owner);
   });
 
   it('Wave 38-5: dispatches vat_tie_audit_brief and bank_unmatched_triage_pack with exact decimals, no_data gating, zero PII, RBAC, and zero side effects (#13798)', async () => {
@@ -1401,13 +1462,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(vatDetail.vyLyDraft.indicator35).toBe('0');
     }
 
-    // Member cannot inspect vyLyDraft preview.
-    const vatDetailMember = await rt.query<InboxDetail>(
-      'kernel.inbox.get',
-      { id: vatRes.createdProposalIds[0]! },
-      { actor: asUser(member), orgId },
-    );
-    expect(vatDetailMember.vyLyDraft).toBeNull();
+    // Member cannot inspect vyLyDraft preview, total, or aggregate counts in title (#14310).
+    await assertVyLyDraftRedacted(orgId, member, vatRes.createdProposalIds[0]!, owner);
 
     // Idempotent replay reuses the existing VAT proposal.
     const vatReplay = await rt.execute<VyLyDispatchResult>(
@@ -1501,6 +1557,10 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     if (bankPartialDetail.vyLyDraft?.draftType === 'bank_unmatched_triage_pack') {
       expect(bankPartialDetail.vyLyDraft.totalOpenCount).toBe(3);
     }
+
+    // Member cannot inspect vyLyDraft preview, total, or aggregate counts in title (#14310).
+    await assertVyLyDraftRedacted(orgId, member, bankRes.createdProposalIds[0]!, owner);
+    await assertVyLyDraftRedacted(orgId, member, bankPartialRes.createdProposalIds[0]!, owner);
 
     // Zero auto-posting or voucher creation occurred.
     expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
@@ -1718,13 +1778,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(storedPayload.outboundSendAllowed).toBe(false);
     expect(storedPayload.requiresHumanApproval).toBe(true);
 
-    // Member cannot inspect vyLyDraft preview.
-    const memberDetail = await rt.query<InboxDetail>(
-      'kernel.inbox.get',
-      { id: res.createdProposalIds[0]! },
-      { actor: asUser(member), orgId },
-    );
-    expect(memberDetail.vyLyDraft).toBeNull();
+    // Member cannot inspect vyLyDraft preview, total, or aggregate counts in title (#14310).
+    await assertVyLyDraftRedacted(orgId, member, res.createdProposalIds[0]!, owner);
 
     // Idempotent replay reuses the existing proposal.
     const replay = await rt.execute<VyLyDispatchResult>(
@@ -2086,13 +2141,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(storedPayload.bankTransferAllowed).toBe(false);
     expect(storedPayload.requiresHumanApproval).toBe(true);
 
-    // Member cannot inspect vyLyDraft preview.
-    const memberDetail = await rt.query<InboxDetail>(
-      'kernel.inbox.get',
-      { id: res.createdProposalIds[0]! },
-      { actor: asUser(member), orgId },
-    );
-    expect(memberDetail.vyLyDraft).toBeNull();
+    // Member cannot inspect vyLyDraft preview, total, or aggregate counts in title (#14310).
+    await assertVyLyDraftRedacted(orgId, member, res.createdProposalIds[0]!, owner);
 
     // Idempotent replay reuses the existing proposal.
     const replay = await rt.execute<VyLyDispatchResult>(
@@ -2458,13 +2508,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(res.totalAmount).toBe((expectedExposure + 20_000_000n).toString());
     }
 
-    // Member cannot read vyLyDraft preview.
-    const memberDetail = await rt.query<InboxDetail>(
-      'kernel.inbox.get',
-      { id: res.createdProposalIds[0]! },
-      { actor: asUser(member), orgId },
-    );
-    expect(memberDetail.vyLyDraft).toBeNull();
+    // Member cannot read vyLyDraft preview, total, or aggregate counts in title (#14310).
+    await assertVyLyDraftRedacted(orgId, member, res.createdProposalIds[0]!, owner);
 
     // Stored proposal enforces false side-effect flags.
     const storedPayload = await admin(
@@ -3019,13 +3064,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(res.totalAmount).toBe('120000000');
     }
 
-    // Member cannot read vyLyDraft preview.
-    const memberDetail = await rt.query<InboxDetail>(
-      'kernel.inbox.get',
-      { id: res.createdProposalIds[0]! },
-      { actor: asUser(member), orgId },
-    );
-    expect(memberDetail.vyLyDraft).toBeNull();
+    // Member cannot read vyLyDraft preview, total, or aggregate counts in title (#14310).
+    await assertVyLyDraftRedacted(orgId, member, res.createdProposalIds[0]!, owner);
 
     // Idempotent replay reuses the existing proposal.
     const replay = await rt.execute<VyLyDispatchResult>(
@@ -3636,13 +3676,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(hhDetail.vyLyDraft.missingInvoices.missingCount).toBe(1);
     }
 
-    // Member cannot read vyLyDraft preview.
-    const memberDetail = await rt.query<InboxDetail>(
-      'kernel.inbox.get',
-      { id: res.createdProposalIds[0]! },
-      { actor: asUser(member), orgId },
-    );
-    expect(memberDetail.vyLyDraft).toBeNull();
+    // Member cannot read vyLyDraft preview, total, or aggregate counts in title (#14310).
+    await assertVyLyDraftRedacted(orgId, member, res.createdProposalIds[0]!, owner);
 
     // Idempotent replay reuses the existing proposal.
     const replay = await rt.execute<VyLyDispatchResult>(
