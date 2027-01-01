@@ -41,7 +41,12 @@ body:has(.ludy-desktop-drag-strip):not(:has([data-testid='global-top-bar'], [dat
   padding-top: 2.5rem;
 }
 
-/* Electron drag regions ignore z-index, so overlays, backdrops, drawers, popovers, and menus declare no-drag explicitly. */
+body:has(.ludy-desktop-drag-strip):not(:has([data-testid='global-top-bar'], [data-testid='phone-header'])) .min-h-screen,
+body:has(.ludy-desktop-drag-strip):not(:has([data-testid='global-top-bar'], [data-testid='phone-header'])) .min-h-dvh {
+  min-height: calc(100dvh - 2.5rem);
+}
+
+/* Electron drag regions ignore z-index, so overlays, backdrops, drawers, popovers, menus, and full-screen studios declare no-drag explicitly. */
 [data-slot='sheet-overlay'],
 [data-slot='sheet-content'],
 [data-slot='dialog-overlay'],
@@ -49,13 +54,14 @@ body:has(.ludy-desktop-drag-strip):not(:has([data-testid='global-top-bar'], [dat
 [data-slot='popover-content'],
 [data-slot='dropdown-menu-content'],
 [data-slot='menu-content'],
-[data-slot='tooltip-content'] {
+[data-slot='tooltip-content'],
+[data-testid='sign-prepare-studio'] {
   -webkit-app-region: no-drag;
 }
 
-body:has([data-slot='sheet-content'], [data-slot='dialog-content']) [data-testid='global-top-bar'],
-body:has([data-slot='sheet-content'], [data-slot='dialog-content']) [data-testid='phone-header'],
-body:has([data-slot='sheet-content'], [data-slot='dialog-content']) .ludy-desktop-drag-strip {
+body:has([data-slot='sheet-content'], [data-slot='dialog-content'], [data-testid='sign-prepare-studio']) [data-testid='global-top-bar'],
+body:has([data-slot='sheet-content'], [data-slot='dialog-content'], [data-testid='sign-prepare-studio']) [data-testid='phone-header'],
+body:has([data-slot='sheet-content'], [data-slot='dialog-content'], [data-testid='sign-prepare-studio']) .ludy-desktop-drag-strip {
   -webkit-app-region: no-drag;
 }
 

@@ -2,6 +2,7 @@
 // Unit and SSR checks for Global Top Bar (#4926): fixed cluster order, module/role quick-create gating,
 // Vy permission & AI budget meter degradation, and accessible landmarks.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { AiMeter } from '@ludy/kernel-contract';
@@ -14,6 +15,7 @@ const apiState = vi.hoisted(() => ({ current: null as unknown as QueryClient }))
 
 vi.mock('../src/lib/auth.ts', () => ({
   getConfig: () => ({ modules: ['kernel', 'finance', 'notes', 'projects', 'crm', 'sign'], supportUrl: 'mailto:support@example.com' }),
+  serverHasConfig: () => Promise.resolve(false),
 }));
 
 vi.mock('../src/lib/api-base.ts', () => ({
@@ -55,6 +57,8 @@ vi.mock('../src/lib/api.ts', async () => {
 
 const { GlobalTopBar } = await import('../src/components/global-top-bar.tsx');
 const { DesktopDragStrip } = await import('../src/components/desktop-drag-strip.tsx');
+const { BootFailed } = await import('../src/components/boot-failed.tsx');
+const { ServerUnreachable } = await import('../src/components/server-unreachable.tsx');
 const { PhoneHeader } = await import('../src/components/phone-header.tsx');
 const { Logo, LogoMark } = await import('../src/components/ui.tsx');
 const { VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
@@ -548,10 +552,20 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       expect(macPhoneHtml.match(/<button[^>]*data-testid="phone-vy-btn"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
       expect(macPhoneHtml.match(/<button[^>]*data-testid="phone-search"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
 
-      // Fallback drag strip for non-org screens (/login, /mfa, /onboarding, error/not-found) renders only on macOS Desktop.
+      // Fallback drag strip for non-org screens (/login, /mfa, /onboarding, error/not-found) and boot/offline screens renders only on macOS Desktop.
       const macStripHtml = render('vi', <DesktopDragStrip />);
       expect(macStripHtml).toContain('data-testid="desktop-drag-strip"');
       expect(macStripHtml).toContain('[-webkit-app-region:drag]');
+      expect(render('vi', <BootFailed />)).toContain('data-testid="desktop-drag-strip"');
+      expect(render('vi', <ServerUnreachable />)).toContain('data-testid="desktop-drag-strip"');
+
+      // Full-screen eSign studio and modal/sheet CSS rules declare no-drag and subtract drag-strip height from min-h-screen/dvh.
+      const stylesCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+      expect(stylesCss).toContain("[data-testid='sign-prepare-studio']");
+      expect(stylesCss).toContain('-webkit-app-region: no-drag;');
+      expect(stylesCss).toContain('min-height: calc(100dvh - 2.5rem);');
+      const studioSrc = readFileSync(new URL('../src/components/sign/sign-prepare-studio.tsx', import.meta.url), 'utf8');
+      expect(studioSrc).toContain("hasDesktopInsetTitleBar() && 'pl-[76px] lg:pl-[76px]'");
 
       Object.defineProperty(globalThis, 'window', {
         configurable: true,
@@ -559,6 +573,8 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
         value: { ludyWorkspace: { hasInsetTitleBar: false } },
       });
       expect(render('vi', <DesktopDragStrip />)).toBe('');
+      expect(render('vi', <BootFailed />)).not.toContain('data-testid="desktop-drag-strip"');
+      expect(render('vi', <ServerUnreachable />)).not.toContain('data-testid="desktop-drag-strip"');
       expect(
         render(
           'vi',
