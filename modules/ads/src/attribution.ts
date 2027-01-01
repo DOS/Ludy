@@ -283,7 +283,8 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
     .select('base_currency')
     .where('org_id', '=', ctx.orgId)
     .executeTakeFirst();
-  const baseCurrency = tenantRow?.base_currency?.trim().toUpperCase() || 'VND';
+  const normalizedBaseCurrency = tenantRow?.base_currency?.trim().toUpperCase() ?? '';
+  const baseCurrency = /^[A-Z]{3}$/.test(normalizedBaseCurrency) ? normalizedBaseCurrency : 'VND';
   const { crmAvailable, deals } = await readWonDeals(ctx, attributionTimeZone);
   for (const deal of deals) {
     if (deal.wonOn < from || deal.wonOn > to) continue;
@@ -349,6 +350,7 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
     from,
     to,
     crmAvailable,
+    wonAmountCurrency: baseCurrency,
     campaigns: allCampaigns.slice(0, limit),
     truncated: allCampaigns.length > limit,
     unlinkedAds: allUnlinked.slice(0, ADS_ATTRIBUTION_UNLINKED_ADS_MAX),
