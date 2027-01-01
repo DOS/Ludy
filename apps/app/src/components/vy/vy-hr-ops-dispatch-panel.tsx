@@ -263,6 +263,16 @@ function TimesheetSignoffBadges({ pack }: { pack: HrVyOpsTimesheetSignoffExcepti
           count: String(pack.exceptions.missingCheckoutCount),
         })}
       </Badge>
+      {pack.exceptions.snapshotMissingCheckoutCount > 0 ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('timesheetExceptions.snapshotMissingCheckoutBadge', {
+            count: String(pack.exceptions.snapshotMissingCheckoutCount),
+          })}
+        </Badge>
+      ) : null}
+      {pack.truncated ? (
+        <Badge variant="secondary">{t('timesheetExceptions.truncatedBadge')}</Badge>
+      ) : null}
       <Badge variant="outline" className="tabular-nums">
         {t('timesheetExceptions.lateEarlyBadge', {
           late: String(pack.exceptions.lateCount),

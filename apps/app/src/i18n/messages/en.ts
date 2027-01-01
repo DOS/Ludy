@@ -83335,6 +83335,8 @@ export const en = {
         },
         signoffBadge: 'Pending {pending} / disputed {disputed} / confirmed {confirmed}',
         missingCheckoutBadge: 'Missing checkout: {count}',
+        snapshotMissingCheckoutBadge: 'Snapshot missing checkout: {count}',
+        truncatedBadge: 'Partial data',
         lateEarlyBadge: 'Late {late} / early {early}',
         anomalyBadge: 'Geofence / kiosk anomalies: {count}',
         suppressedDeptsBadge: 'Depts suppressed (PDPL): {count}',

@@ -671,6 +671,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     const badges = container.querySelector('[data-testid="vy-hr-ops-timesheet-badges"]');
     expect(badges).not.toBeNull();
     expect(badges!.textContent).toContain('Đã phát hành');
+    expect(badges!.textContent).toContain('Snapshot thiếu check-out: 1');
     expect(badges!.textContent).toContain('Điều 107 >40h/tháng: 1');
     expect(badges!.textContent).toContain('D1: C1 / K1 / T1');
     expect(badges!.textContent).toContain('D2: ẩn (bảo vệ PDPL)');

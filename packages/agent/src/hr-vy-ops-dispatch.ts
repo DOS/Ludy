@@ -95,7 +95,7 @@ const ATTENDANCE_RE =
 const ATTENDANCE_TRIAGE_EXPLICIT_RE =
   /(?:duyet don|don tu|triage|nghi phep|leave\s+requests?|doi ca|shift\s+swap|cong tac|business\s+trip|approval\s+triage|overtime\s+requests?|time\s*off|attendance\s+correction)/;
 const TIMESHEET_SIGNOFF_RE =
-  /(?:xac nhan\s+(?:bang\s+)?cong|chot\s+(?:bang\s+)?cong|ky\s+cong|khieu nai\s+(?:bang\s+)?cong|ngoai le\s+cham\s+cong|di muon\s+ve som|thieu\s+check[- ]?out|quen\s+check[- ]?out|dieu\s*107|art\.?\s*107|vuot\s+tran\s+(?:ot|tang ca)|timesheet\s+sign[- ]?off|timesheet\s+exceptions?|unconfirmed\s+timesheets?|disputed\s+timesheets?|missing\s+check[- ]?outs?|late\/early|ot\s+cap\s+warnings?)/;
+  /(?:(?:xac nhan|chot|khieu nai)\s+(?:bang\s+)?cong(?!\s+(?:tac|no|doan|van|viec|ty)\b)\b|(?<!dang\s)\bky\s+cong(?!\s+(?:tac|no|doan|van|viec|ty)\b)\b|ngoai le\s+cham\s+cong|di muon\s+ve som|thieu\s+check[- ]?out|quen\s+check[- ]?out|dieu\s*107|art\.?\s*107|vuot\s+tran\s+(?:ot|tang ca)|timesheet\s+sign[- ]?off|timesheet\s+exceptions?|unconfirmed\s+timesheets?|disputed\s+timesheets?|missing\s+check[- ]?outs?|late\/early|ot\s+cap\s+warnings?)/;
 // Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account/reconcile context
 // for bare numeric codes (141/334/338/3335) or bare insurance acronyms so unrelated HR prompts never regress.
 const PIT_ANNUAL_EXCLUDE_RE = /05\/qtt[- ]?tncn/;

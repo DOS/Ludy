@@ -1361,5 +1361,36 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(emptyRes.pack.signoff.total).toBe(0);
       expect(emptyRes.pack.suppressedDepartmentCount).toBe(1);
     }
+
+    // Stale snapshot blocker: clean attendance logs + confirmed row + missing_checkout_count = 1
+    // must still report totalBlockers >= 1, canLockTimesheet = false, and stage a draft task.
+    const staleMonth = '2026-09';
+    const stalePeriodId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, published_at, published_by, created_by)
+       VALUES ($1, $2, $3, $4, 'published', now(), $5, $5)`,
+      [orgId, stalePeriodId, entityId, staleMonth, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_confirmation
+         (org_id, id, legal_entity_id, period_id, employee_id, department_id,
+          late_count, early_leave_count, missing_checkout_count, status, confirmed_at, confirmed_by)
+       VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 1, 'confirmed', now(), $7)`,
+      [orgId, randomUUID(), entityId, stalePeriodId, empM1, deptMultiId, owner],
+    );
+    const staleRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month: staleMonth },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ts-stale-${randomUUID().slice(0, 8)}` },
+    );
+    expect(staleRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (staleRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(staleRes.pack.canLockTimesheet).toBe(false);
+      expect(staleRes.pack.exceptions.missingCheckoutCount).toBe(1);
+      expect(staleRes.pack.exceptions.snapshotMissingCheckoutCount).toBe(1);
+      expect(staleRes.pack.exceptions.totalBlockers).toBe(1);
+    }
+    expect(staleRes.draftTasks).toHaveLength(1);
+    expect(staleRes.summaryVi).toContain('snapshot: 1');
   });
 });

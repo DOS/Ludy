@@ -1597,8 +1597,6 @@ async function buildTimesheetSignoffExceptionsPack(
   const isGlobalPack = wb.result.isGlobalPack;
   const anomalyKindMap = new Map<HrAttendanceWorkbenchAnomalyKind, number>();
   const art107Map = new Map<HrOtCapWarningCode, number>();
-  let missingCheckoutCount = 0;
-  let geofenceKioskAnomalyCount = 0;
   let pendingCorrectionCount = 0;
   let pendingOvertimeCount = 0;
   let timesheetDisputeCount = 0;
@@ -1610,12 +1608,10 @@ async function buildTimesheetSignoffExceptionsPack(
     acc.observedEmpIds.add(item.employeeId);
     switch (item.bucket) {
       case 'missing_checkout': {
-        missingCheckoutCount += 1;
         acc.missingCheckoutCount += 1;
         break;
       }
       case 'geofence_kiosk_anomaly': {
-        geofenceKioskAnomalyCount += 1;
         acc.geofenceKioskAnomalyCount += 1;
         if (item.anomalyKind && VALID_ANOMALY_KINDS.has(item.anomalyKind)) {
           anomalyKindMap.set(item.anomalyKind, (anomalyKindMap.get(item.anomalyKind) ?? 0) + 1);
@@ -1716,9 +1712,14 @@ async function buildTimesheetSignoffExceptionsPack(
     if (count > 0) art107Warnings.push({ code, count });
   }
 
+  // Reuse uncapped non-erased prePayrollReadiness counts for missing checkouts (which also include
+  // active employees with stale timesheet_confirmation.missing_checkout_count > 0 that block lock)
+  // and geofence/kiosk anomalies. Corrections and OT stay on liveItems to guarantee erased_at IS NULL.
+  const effectiveMissingCheckoutCount = wb.result.prePayrollReadiness.missingCheckoutCount;
+  const effectiveGeofenceKioskCount = wb.result.prePayrollReadiness.geofenceKioskAnomalyCount;
   const totalBlockers =
-    missingCheckoutCount +
-    geofenceKioskAnomalyCount +
+    effectiveMissingCheckoutCount +
+    effectiveGeofenceKioskCount +
     pendingCorrectionCount +
     pendingOvertimeCount +
     tsCore.counts.disputed +
@@ -1745,8 +1746,8 @@ async function buildTimesheetSignoffExceptionsPack(
     },
     exceptions: {
       totalBlockers,
-      missingCheckoutCount,
-      geofenceKioskAnomalyCount,
+      missingCheckoutCount: effectiveMissingCheckoutCount,
+      geofenceKioskAnomalyCount: effectiveGeofenceKioskCount,
       pendingCorrectionCount,
       pendingOvertimeCount,
       timesheetDisputeCount,
@@ -2038,9 +2039,19 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       const otEn = pack.isGlobalPack
         ? ''
         : `, Art. 107 OT: ${pack.exceptions.otCapRiskCount} breach/${pack.exceptions.otCapNearRiskCount} near-cap`;
+      const snapVi =
+        pack.exceptions.snapshotMissingCheckoutCount > 0
+          ? ` (snapshot: ${pack.exceptions.snapshotMissingCheckoutCount})`
+          : '';
+      const snapEn =
+        pack.exceptions.snapshotMissingCheckoutCount > 0
+          ? ` (snapshot: ${pack.exceptions.snapshotMissingCheckoutCount})`
+          : '';
+      const truncVi = pack.truncated ? ', dữ liệu rút gọn' : '';
+      const truncEn = pack.truncated ? ', partial data' : '';
       return {
-        summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL).`,
-        summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL).`,
+        summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out${snapVi}, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL)${truncVi}.`,
+        summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout${snapEn}, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL)${truncEn}.`,
       };
     }
   }

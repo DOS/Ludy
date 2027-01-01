@@ -760,6 +760,31 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         language: 'en',
       }).kind,
     ).toBeNull();
+    // Regression guards: Vietnamese phrases with "cong tac" / "cong no" / "dang ky cong doan" must not misroute.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt đơn đăng ký công tác',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Xác nhận công tác',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt công nợ',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'đăng ký công đoàn',
+      }).kind,
+    ).toBeNull();
     // Outbound LLM prompt contains zero employee names, dispute reasons, or salaries.
     const built = buildHrVyOpsDispatchPlanPrompt({
       ...FACTS,

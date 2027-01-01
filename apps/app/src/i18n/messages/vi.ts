@@ -83341,6 +83341,8 @@ export const vi = {
         },
         signoffBadge: 'Chờ {pending} / khiếu nại {disputed} / xác nhận {confirmed}',
         missingCheckoutBadge: 'Thiếu check-out: {count}',
+        snapshotMissingCheckoutBadge: 'Snapshot thiếu check-out: {count}',
+        truncatedBadge: 'Dữ liệu rút gọn',
         lateEarlyBadge: 'Trễ {late} / về sớm {early}',
         anomalyBadge: 'Bất thường GPS / kiosk: {count}',
         suppressedDeptsBadge: 'Ẩn phòng ban (PDPL): {count}',
