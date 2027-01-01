@@ -2337,17 +2337,32 @@ export class LudyMailImapSmtpConnector {
     if (moveTo) {
       const flagsApplied = !hasDeferredMessages && (request.isRead != null || request.isFlagged != null);
       try {
+        const foldersToMove: Array<{
+          folderName: string;
+          expectedUv: number | null;
+          moveMsgs: WebmailWritebackRequest['messages'][number][];
+        }> = [];
         for (const [folderName, msgs] of byFolder) {
-        const moveMsgs = msgs.filter(
-          (m) =>
-            m.eligibleForMove !== false &&
-            (m.folderKind !== 'sent' || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam'),
-        );
-        if (moveMsgs.length === 0) continue;
-        const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
-        await selectFolderChecked(folderName, expectedUv, { flagsApplied });
+          const moveMsgs = msgs.filter(
+            (m) =>
+              m.eligibleForMove !== false &&
+              (m.folderKind !== 'sent' || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam'),
+          );
+          if (moveMsgs.length === 0) continue;
+          foldersToMove.push({ folderName, expectedUv: msgs[0]?.expectedUidvalidity ?? null, moveMsgs });
+        }
+        for (let fIdx = 0; fIdx < foldersToMove.length; fIdx += 1) {
+        const { folderName, expectedUv, moveMsgs } = foldersToMove[fIdx]!;
+        const hasLaterFolder = fIdx < foldersToMove.length - 1;
+        // On UIDPLUS fallback (!supportsMove), a later message may reuse a stale target copy that
+        // has not received Pass-1 flags yet, so keep flagsApplied false on source SELECT failure.
+        await selectFolderChecked(folderName, expectedUv, {
+          flagsApplied: caps.supportsMove && flagsApplied,
+        });
 
-        for (const msg of moveMsgs) {
+        for (let mIdx = 0; mIdx < moveMsgs.length; mIdx += 1) {
+          const msg = moveMsgs[mIdx]!;
+          const hasLaterMoveMsg = hasLaterFolder || mIdx < moveMsgs.length - 1;
           const uid = msg.providerUid!;
           if (folderName === moveTo.providerFolderId) {
             movedMessages.push({
@@ -2381,7 +2396,7 @@ export class LudyMailImapSmtpConnector {
                 msg.rfcMessageId,
                 sourceMeta,
               );
-              if (moveMsgs[moveMsgs.length - 1] !== msg) {
+              if (mIdx < moveMsgs.length - 1) {
                 await selectFolderChecked(folderName, expectedUv, { flagsApplied });
               }
             }
@@ -2428,9 +2443,11 @@ export class LudyMailImapSmtpConnector {
                   await applyFlagStoreBatch([copyUid.dstUid], '\\Flagged', request.isFlagged);
                 }
               }
-              await selectFolderChecked(folderName, expectedUv, { flagsApplied });
+              await selectFolderChecked(folderName, expectedUv, {
+                flagsApplied: !hasLaterMoveMsg && flagsApplied,
+              });
             } else {
-              await selectFolderChecked(folderName, expectedUv, { flagsApplied });
+              await selectFolderChecked(folderName, expectedUv, { flagsApplied: false });
               reader.setOperationTimeout(this.timeoutMs);
               const copyTag = nextTag();
               socket.write(`${copyTag} UID COPY ${uid} ${escapeImapQuoted(moveTo.providerFolderId)}\r\n`);
@@ -2451,7 +2468,9 @@ export class LudyMailImapSmtpConnector {
                   msg.rfcMessageId,
                   sourceMeta,
                 );
-                await selectFolderChecked(folderName, expectedUv, { flagsApplied });
+                await selectFolderChecked(folderName, expectedUv, {
+                  flagsApplied: !hasLaterMoveMsg && flagsApplied,
+                });
               }
             }
 
