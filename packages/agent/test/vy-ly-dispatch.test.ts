@@ -2997,6 +2997,53 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }).month,
     ).toBe('2026');
 
+    // Compact legal citation (TT48/2019/TT-BTC) must never leak 2019 as reporting period.
+    const compactCitation = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động theo TT48/2019/TT-BTC',
+    });
+    expect(compactCitation.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(compactCitation.month).toBeNull();
+
+    const compactCitationYear = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động năm 2026 theo TT48/2019/TT-BTC',
+    });
+    expect(compactCitationYear.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(compactCitationYear.month).toBe('2026');
+
+    const compactCitationAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'working_capital_and_inventory_health_pack',
+        month: '2026',
+        stage: null,
+        readTools: ['ly_receivables_aging', 'ly_payables_open'],
+        rationale: 'Prepare review-only working capital (top-3 concentration) and inventory health brief for 2026.',
+      },
+      { ...midQuarterFacts, language: 'en', taskText: 'Working capital for 2026 per TT48/2019/TT-BTC' },
+    );
+    expect(compactCitationAi.kind).toBe('ok');
+    if (compactCitationAi.kind === 'ok') {
+      expect(compactCitationAi.plan.month).toBe('2026');
+    }
+
+    // Comparison baseline year is stripped cleanly before year extraction.
+    const vsLastYear = deterministicVyLyDispatchPlanFallback({
+      ...midQuarterFacts,
+      taskText: 'Báo cáo vốn lưu động năm nay so với năm ngoái',
+    });
+    expect(vsLastYear.kind).toBe('working_capital_and_inventory_health_pack');
+    expect(vsLastYear.month).toBe('2026');
+
+    // Future period not yet started returns null clarification.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...midQuarterFacts,
+        language: 'en',
+        taskText: 'Working capital for 2099-Q4',
+      }).kind,
+    ).toBeNull();
+
     // Dual customer + supplier wording routes to Pack #11 instead of generic AP/AR conflict.
     const bothSides = deterministicVyLyDispatchPlanFallback({
       ...baseFacts,

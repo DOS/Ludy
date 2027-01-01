@@ -24,6 +24,7 @@ import {
   VY_LY_DISPATCH_LOOKUP_QUERY,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_READINESS_QUERY,
+  zInboxVyLyDraftPreview,
   type InboxDetail,
   type VyLyDispatchResult,
   type VyLyReadinessResult,
@@ -2825,6 +2826,20 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       ),
     ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
 
+    // Future period not yet started is rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'working_capital_and_inventory_health_pack',
+          period: '2099-Q4',
+          legalEntityId: entityId,
+          idempotencyKey: 'w47-wc-future-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PERIOD', status: 422 });
+
     // Empty org returns status 'empty' with zero proposals.
     const emptyRes = await rt.execute<VyLyDispatchResult>(
       VY_LY_DISPATCH_COMMAND,
@@ -2976,6 +2991,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       { actor: asUser(owner), orgId },
     );
     expect(detail.vyLyDraft?.draftType).toBe('working_capital_and_inventory_health_pack');
+    expect(() => zInboxVyLyDraftPreview.parse(detail.vyLyDraft)).not.toThrow();
     const serialized = JSON.stringify(detail.vyLyDraft);
     expect(serialized).not.toContain(secretCustomerName);
     expect(serialized).not.toContain(secretCustomerTax);

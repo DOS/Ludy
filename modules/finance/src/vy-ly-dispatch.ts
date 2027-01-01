@@ -97,12 +97,13 @@ import {
   suggestDisbursementBatch,
   type DisbursementCandidate,
 } from './domain/disbursement-advisor.ts';
+import { ledgerPeriod } from './domain/ledger-reports.ts';
 import { canonical } from './domain/money.ts';
 import { lockCovers, monthBounds } from './domain/month-close.ts';
 import { invoicesForStage, noticeLevel, totalOf, type NoticeLevel } from './domain/payment-reminder.ts';
 import { REFERENCE_PERCENT } from './domain/receivable-review.ts';
 import { financeExpenseVariance } from './expense-variance.ts';
-import { readFiscalYearEndMonth } from './fiscal-year.ts';
+import { fiscalYearEndMonthForPeriod, readFiscalYearEndMonth } from './fiscal-year.ts';
 import { financeInventoryHealthWorkbench } from './inventory-health.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
@@ -3275,6 +3276,15 @@ async function handleWorkingCapitalAndInventoryHealthPackDispatch(
       : undefined;
   const periodInput =
     input.period ?? (clampedAsOf !== undefined ? clampedAsOf.slice(0, 7) : dbToday.slice(0, 7));
+  const fyEndMonth = await fiscalYearEndMonthForPeriod(queryCtx, periodInput, legalEntityId);
+  const { from: periodFrom } = ledgerPeriod(periodInput, fyEndMonth);
+  if (periodFrom > dbToday) {
+    throw new DomainError(
+      'INVALID_PERIOD',
+      422,
+      'Kỳ báo cáo chưa bắt đầu; vui lòng chọn kỳ hiện tại hoặc kỳ trước đó',
+    );
+  }
   const lang = input.lang ?? 'vi';
 
   // Run sequentially on ctx.trx (single pg.Client inside command transaction).
@@ -3507,7 +3517,8 @@ async function handleWorkingCapitalAndInventoryHealthPackDispatch(
     proposal_id: inserted.id,
     dso_days: wc.ratios.dsoDays,
     dpo_days: wc.ratios.dpoDays,
-    dio_days: inv.gl.dioDays,
+    dio_days: wc.ratios.dioDays,
+    inv_dio_days: inv.gl.dioDays,
     watchlist_count: wc.watchlistSummary.totalCount,
     slow_dead_count: inv.aging.slowDeadTotalCount,
     negative_stock_count: inv.cogsHealth.negativeStockCount,

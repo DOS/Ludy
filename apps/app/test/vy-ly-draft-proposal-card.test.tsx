@@ -431,7 +431,7 @@ function makeWcInventoryDraft(overrides: Partial<WcInventoryDraft> = {}): WcInve
       truncated: false,
     },
     inventoryHealth: {
-      costingMethod: 'weighted_average',
+      costingMethod: 'monthly_weighted_average',
       glInventoryGross: '80000000',
       glInventoryNet: '75000000',
       existingProvision: '5000000',

@@ -662,6 +662,13 @@ function resolveYearlessQuarter(
   return endMonth < currentMonth ? `${curYear}-Q${quarter}` : `${curYear - 1}-Q${quarter}`;
 }
 
+function periodStartMonth(period: string): string {
+  const q = period.match(/^(\d{4})-Q([1-4])$/);
+  if (q) return `${q[1]}-${String((Number(q[2]) - 1) * 3 + 1).padStart(2, '0')}`;
+  if (/^\d{4}$/.test(period)) return `${period}-01`;
+  return period;
+}
+
 function periodEndMonth(period: string): string {
   const q = period.match(/^(\d{4})-Q([1-4])$/);
   if (!q) return period;
@@ -705,7 +712,7 @@ function extractCitExpensePeriodCandidates(
   // direct comparison baselines ("so với tháng 9/2026", "vs Q2 2026", "so với tháng 10 năm ngoái",
   // "vs September 2026") before extracting the target reporting period.
   const legalCitationRe =
-    /\b(?:nghi\s+dinh|thong\s+tu|luat|quyet\s+dinh|cong\s+van|nd|tt|qd|cv)\s+(?:so\s+)?\d{1,4}\/\d{4}(?:\/[a-z0-9-]+)?\b/gi;
+    /\b(?:nghi\s+dinh|thong\s+tu|luat|quyet\s+dinh|cong\s+van|nd|tt|qd|cv)\s*(?:so\s+)?\d{1,4}\/\d{4}(?:\/[a-z0-9-]+)?\b/gi;
   const rollingAvgBaselineRe =
     /\b(?:so\s+voi|compared\s+(?:to|with)|vs\.?)\s+(?:muc\s+|the\s+)?(?:(?:trung\s+binh|binh\s+quan)(?:\s+cua)?\s+\d{1,2}\s+thang(?:\s+(?:truoc|gan\s+nhat|lien\s+truoc))?|\d{1,2}\s+thang\s+(?:truoc|gan\s+nhat|lien\s+truoc)|(?:(?:past|last|prior)\s+)?\d{1,2}[- ]?months?\s+(?:average|avg)|(?:average|avg)(?:\s+of)?(?:\s+the)?(?:\s+(?:past|last|prior))?\s+\d{1,2}\s+months?(?:\s+ago)?|(?:(?:the\s+)?(?:past|last|prior)\s+)?\d{1,2}\s+months?(?:\s+ago)?|(?:cung\s+ky\s+)?nam\s+(?:ngoai|truoc)|(?:same\s+(?:period|month|quarter)\s+)?last\s+year)\b/gi;
   const rawRollingAvgBaselineRe =
@@ -907,7 +914,7 @@ function extractWcInventoryPeriodCandidates(
 ): { period: string | null; ambiguous: boolean } {
   const cleaned = rawText
     .replace(
-      /\b(?:nghi\s+dinh|nghị\s+định|thong\s+tu|thông\s+tư|luat|luật|quyet\s+dinh|quyết\s+định|cong\s+van|công\s+văn|nd|nđ|tt|qd|qđ|cv)\s+(?:so\s+|số\s+)?\d{1,4}\/\d{4}(?:\/[\p{L}0-9-]+)?\b/giu,
+      /\b(?:nghi\s+dinh|nghị\s+định|thong\s+tu|thông\s+tư|luat|luật|quyet\s+dinh|quyết\s+định|cong\s+van|công\s+văn|nd|nđ|tt|qd|qđ|cv)\s*(?:so\s+|số\s+)?\d{1,4}\/\d{4}(?:\/[\p{L}0-9-]+)?\b/giu,
       ' ',
     )
     .replace(/\[DPHTK:[^\]]*\]/gi, ' ')
@@ -935,13 +942,17 @@ function extractWcInventoryPeriodCandidates(
         /\b(?:in|for|of|by|from|to|month\s+of)\s+may\b|\bmay\s+(?:20\d{2}|[1-3]?\d)\b/i.test(
           normalizedCleaned,
         )));
+  const normalizedWithoutBaselines = normalizeTextForMatch(cleaned).replace(
+    /\b(?:so\s+voi|compared\s+(?:to|with)|vs\.?)\s+(?:cung\s+ky\s+)?(?:nam\s+(?:ngoai|truoc|nay)|(?:last|this)\s+year|20\d{2})\b/gi,
+    ' ',
+  );
   if (!hasMonthOrQuarterWord) {
     const curYear = Number(todayIso.slice(0, 4));
-    const bareYears = (normalizedCleaned.match(/\b20\d{2}\b/g) ?? []).filter((y) =>
+    const bareYears = (normalizedWithoutBaselines.match(/\b20\d{2}\b/g) ?? []).filter((y) =>
       /^20\d{2}$/.test(y),
     );
-    const hasThisYear = /\b(?:nam\s+nay|this\s+year)\b/i.test(normalizedCleaned);
-    const hasLastYear = /\b(?:nam\s+(?:ngoai|truoc)|last\s+year)\b/i.test(normalizedCleaned);
+    const hasThisYear = /\b(?:nam\s+nay|this\s+year)\b/i.test(normalizedWithoutBaselines);
+    const hasLastYear = /\b(?:nam\s+(?:ngoai|truoc)|last\s+year)\b/i.test(normalizedWithoutBaselines);
     const yearCandidates = new Set<string>(bareYears);
     if (hasThisYear) yearCandidates.add(String(curYear));
     if (hasLastYear) yearCandidates.add(String(curYear - 1));
@@ -1081,6 +1092,17 @@ export function deterministicVyLyDispatchPlanFallback(
       };
     }
     const targetPeriod = parsedPeriod.period;
+    if (targetPeriod !== null && periodStartMonth(targetPeriod) > facts.todayIso.slice(0, 7)) {
+      return {
+        kind: null,
+        month: null,
+        stage: null,
+        readTools: [],
+        rationale: isEn
+          ? 'This period has not started yet; please specify a current or past period for the working capital and inventory health briefing.'
+          : 'Kỳ báo cáo này chưa bắt đầu; vui lòng chọn kỳ hiện tại hoặc kỳ trước đó cho báo cáo vốn lưu động và sức khỏe tồn kho.',
+      };
+    }
     return {
       kind: 'working_capital_and_inventory_health_pack',
       month: targetPeriod,
@@ -1457,9 +1479,16 @@ export function validateVyLyDispatchPlanOutput(
     if (taskPeriod.ambiguous) {
       return { kind: 'none', reason: 'ambiguous_month' };
     }
-    if (taskPeriod.period !== null && output.month !== taskPeriod.period) {
-      month = taskPeriod.period;
-      finalRationale = wcInventoryRationale(taskPeriod.period);
+    if (taskPeriod.period !== null) {
+      if (periodStartMonth(taskPeriod.period) > currentMonth) {
+        return { kind: 'none', reason: 'unended_period' };
+      }
+      if (output.month !== taskPeriod.period) {
+        month = taskPeriod.period;
+        finalRationale = wcInventoryRationale(taskPeriod.period);
+      }
+    } else if (month !== null && periodStartMonth(month) > currentMonth) {
+      return { kind: 'none', reason: 'unended_period' };
     }
     if (month !== null) {
       const rationalePeriod = extractWcInventoryPeriodCandidates(

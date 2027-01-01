@@ -1889,7 +1889,7 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
       truncated: z.boolean(),
     }),
     inventoryHealth: z.object({
-      costingMethod: z.enum(['weighted_average', 'fifo']),
+      costingMethod: z.enum(['monthly_weighted_average', 'moving_average', 'fifo']),
       glInventoryGross: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
       glInventoryNet: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
       existingProvision: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
