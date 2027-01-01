@@ -162,7 +162,7 @@ describe('vy helpers', () => {
 });
 
 describe('GlobalTopBar and VyDrawerBody SSR', () => {
-  it('maintains slim 40px height and fixed right cluster order (AI meter -> Vy -> + -> Bell) across Home, Notifications, Apps, and Settings (#13300, #13345)', () => {
+  it('maintains slim 40px height and fixed right cluster order (AI meter -> Vy -> + -> Bell -> What\'s New) across Home, Notifications, Apps, and Settings (#13300, #13345, #14200)', () => {
     const items = buildQuickCreateItems({
       modules: ['kernel', 'finance', 'notes', 'projects'],
       role: 'owner',
@@ -204,15 +204,19 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       const idxVy = html.indexOf('data-testid="topbar-vy-btn"');
       const idxPlus = html.indexOf('data-testid="shell-quick-capture-btn"');
       const idxBell = html.indexOf('data-testid="topbar-notifications-link"');
+      const idxWhatsNew = html.indexOf('data-testid="topbar-whats-new-btn"');
       expect(html).not.toContain('data-testid="topbar-settings-link"');
       expect(html).not.toContain('data-testid="account-menu-trigger"');
       expect(idxAi).toBeGreaterThan(-1);
       expect(idxVy).toBeGreaterThan(idxAi);
       expect(idxPlus).toBeGreaterThan(idxVy);
       expect(idxBell).toBeGreaterThan(idxPlus);
+      expect(idxWhatsNew).toBeGreaterThan(idxBell);
       expect(html).toContain('data-testid="topbar-notifications-badge"');
       expect(html).toContain('<span class="sr-only">Thông báo (3)</span>');
-      expect(html).toMatch(/data-testid="topbar-notifications-link"[^>]*class="[^"]*\bsize-7\b/);
+      expect(html).toMatch(/data-testid="topbar-notifications-slot"[^>]*class="[^"]*\bw-16\b[^"]*\bjustify-end\b/);
+      expect(html).toMatch(/data-testid="topbar-notifications-link"[^>]*class="[^"]*\bh-7\b[^"]*\bw-auto\b/);
+      expect(html).not.toMatch(/data-testid="topbar-notifications-badge"[^>]*class="[^"]*\babsolute\b/);
       if (pathname === '/acme/notifications') {
         expect(html).toMatch(/aria-current="page"[^>]*data-testid="topbar-notifications-link"|data-testid="topbar-notifications-link"[^>]*aria-current="page"/);
       } else {
@@ -249,7 +253,9 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(memberHtml).toContain('data-vy-allowed="false"');
     expect(memberHtml).not.toContain('data-testid="shell-quick-capture-btn"');
     expect(memberHtml).toContain('data-testid="topbar-notifications-link"');
+    expect(memberHtml).toMatch(/data-testid="topbar-notifications-link"[^>]*class="[^"]*\bsize-7\b/);
     expect(memberHtml).not.toContain('data-testid="topbar-notifications-badge"');
+    expect(memberHtml).toContain('data-testid="topbar-whats-new-btn"');
     expect(memberHtml).toContain('<span class="sr-only">Alerts</span>');
     expect(memberHtml).toContain('data-testid="topbar-ai-meter"');
     expect(memberHtml).not.toContain('href="/acme/ai-usage"');
@@ -390,6 +396,10 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
     expect(vyTopBarHtml).toContain('href="/acme/vy"');
     expect(vyTopBarHtml).toContain('data-testid="topbar-home-link"');
     expect(vyTopBarHtml).toContain('data-testid="topbar-notifications-link"');
+    expect(vyTopBarHtml).toContain('data-testid="topbar-whats-new-btn"');
+    expect(vyTopBarHtml.indexOf('data-testid="topbar-whats-new-btn"')).toBeGreaterThan(
+      vyTopBarHtml.indexOf('data-testid="topbar-notifications-link"'),
+    );
     expect(vyTopBarHtml).not.toContain('data-testid="account-menu-trigger"');
 
     const hiddenPhoneHtml = render(

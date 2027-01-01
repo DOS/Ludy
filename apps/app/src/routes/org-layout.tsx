@@ -1687,6 +1687,7 @@ export function OrgLayout() {
           unreadNotices={workUnread}
           aiMeter={aiMeter.data}
           identityPending={me.isPending && !me.data}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
         />
         <PhoneHeader
           slug={slug}

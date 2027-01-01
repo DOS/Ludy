@@ -17,6 +17,7 @@ import { DesktopNotetakerPill } from './desktop-notetaker-controls.tsx';
 import { NotificationCenterPopover } from './notification-center-popover.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { Logo } from './ui.tsx';
+import { WhatsNewPopover } from './whats-new-popover.tsx';
 
 export interface GlobalTopBarProps {
   slug: string;
@@ -36,13 +37,14 @@ export interface GlobalTopBarProps {
   aiMeter?: AiMeter | undefined;
   canViewAiBudgets: boolean;
   identityPending?: boolean | undefined;
+  onOpenShortcuts?: (() => void) | undefined;
   headerRef?: Ref<HTMLElement>;
   toggleRef?: Ref<HTMLButtonElement>;
 }
 
 const iconLinkClass = (active: boolean) =>
   cn(
-    'relative inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors motion-reduce:transition-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+    'relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg transition-colors motion-reduce:transition-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
     active ? 'bg-primary/15 text-foreground' : 'text-muted-foreground',
   );
 
@@ -75,6 +77,7 @@ export function GlobalTopBar({
   aiMeter,
   canViewAiBudgets,
   identityPending = false,
+  onOpenShortcuts,
   headerRef,
   toggleRef,
 }: GlobalTopBarProps) {
@@ -176,7 +179,7 @@ export function GlobalTopBar({
         </Tooltip>
       </div>
 
-      {/* Right compact utility cluster: desktop Notetaker pill -> conditional AI budget pill -> slim icon-only Vy (non-/vy) -> + quick create -> Notifications bell */}
+      {/* Right compact utility cluster: conditional pills (Notetaker, AI meter, Vy on non-/vy) strictly left of locked [+], [Bell], [What's New & Help] */}
       <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
         <DesktopNotetakerPill slug={slug} />
         {showAiPill &&
@@ -270,13 +273,20 @@ export function GlobalTopBar({
           />
         ) : null}
 
-        <NotificationCenterPopover
-          slug={slug}
-          bellLabel={bellLabel}
-          unreadNotices={unreadNotices}
-          active={notificationsSelected}
-          triggerClassName={iconLinkClass(notificationsSelected)}
-        />
+        <div
+          data-testid="topbar-notifications-slot"
+          className="flex w-16 shrink-0 items-center justify-end"
+        >
+          <NotificationCenterPopover
+            slug={slug}
+            bellLabel={bellLabel}
+            unreadNotices={unreadNotices}
+            active={notificationsSelected}
+            triggerClassName={iconLinkClass(notificationsSelected)}
+          />
+        </div>
+
+        <WhatsNewPopover slug={slug} onOpenShortcuts={onOpenShortcuts} />
       </div>
     </header>
   );
