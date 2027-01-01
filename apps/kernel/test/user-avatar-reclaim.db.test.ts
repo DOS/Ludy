@@ -449,6 +449,12 @@ suite('user avatar storage reclamation on PostgreSQL (#13919)', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
     expect(await fileRow(org.orgId, ownerFileId)).not.toBeNull();
 
+    // Valid empty clear call by member only affects member's own avatar and leaves owner's intact.
+    const memberClear = await clearAvatar(member, org.slug);
+    expect(memberClear.status).toBe(200);
+    expect(memberClear.body).toEqual({ userId: member.userId, avatarFileId: null });
+    expect(await fileRow(org.orgId, ownerFileId)).not.toBeNull();
+
     // 2. If another tenant_member row references the same avatar file, owner's replace keeps it intact.
     await admin(async (c) => {
       await c.query('ALTER TABLE ludy_kernel.tenant_member DISABLE TRIGGER tenant_member_avatar_guard');
@@ -506,7 +512,8 @@ suite('user avatar storage reclamation on PostgreSQL (#13919)', () => {
       previous_file_reclaimed: false,
     });
 
-    // 4. Avatar file referenced by an extraction row is not deleted on clear.
+    // 4. Avatar file referenced by an extraction row is not deleted on clear (defense-in-depth).
+    // Note: version is assigned by extraction_assign_version trigger.
     const upOwnerExtract = await uploadAvatar(owner, org.slug, PNG_E, 'owner-e.png');
     expect(upOwnerExtract.status).toBe(200);
     const ownerExtractFileId = String(upOwnerExtract.body?.avatarFileId);

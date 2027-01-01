@@ -152,8 +152,12 @@ async function reclaimSupersededAvatarFile(
     await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
     return deleted.rows.length > 0;
   } catch (error) {
-    await sql`ROLLBACK TO SAVEPOINT avatar_file_reclaim`.execute(trx);
-    await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
+    try {
+      await sql`ROLLBACK TO SAVEPOINT avatar_file_reclaim`.execute(trx);
+      await sql`RELEASE SAVEPOINT avatar_file_reclaim`.execute(trx);
+    } catch {
+      // Ignore savepoint cleanup errors so fatal connection errors are never masked.
+    }
     // Keep the row intact if another table still holds a RESTRICT/NO ACTION FK to it.
     if ((error as { code?: string } | null)?.code === '23503') {
       return false;
@@ -221,7 +225,15 @@ export const setMyAvatar = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('sha256', '=', input.sha256)
         .forUpdate()
-        .executeTakeFirstOrThrow();
+        .executeTakeFirst();
+
+      if (!existing) {
+        throw new DomainError(
+          'CONFLICT',
+          409,
+          'Tệp ảnh vừa được thay đổi; hãy thử tải lại ảnh đại diện',
+        );
+      }
 
       if (existing.source !== 'user_avatar' || existing.erased_at !== null || existing.created_by !== userId) {
         throw new DomainError(
