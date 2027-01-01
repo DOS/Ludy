@@ -134,7 +134,7 @@ export interface SentCopyScheduleRequest {
   hostKey: string;
   messageId: string;
   estimatedBytes: number;
-  run: () => Promise<void>;
+  save: () => Promise<void>;
 }
 
 export interface SentCopyScheduler {
@@ -176,7 +176,7 @@ export function createSentCopyScheduler(options: SentCopySchedulerOptions = {}):
     activeTotal += 1;
     activeHosts.add(req.hostKey);
     const task = req
-      .run()
+      .save()
       .catch(() => undefined)
       .finally(() => {
         activeTotal -= 1;
@@ -1863,7 +1863,7 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
         hostKey: imapConfig.imapHost.toLowerCase(),
         messageId,
         estimatedBytes: Buffer.byteLength(sentCopyRaw, 'utf8'),
-        run: deferredSaveTask,
+        save: deferredSaveTask,
       });
       if (!scheduled) {
         // Fall back inline when the scheduler backlog is full so bursts never drop a Sent copy (#13943).

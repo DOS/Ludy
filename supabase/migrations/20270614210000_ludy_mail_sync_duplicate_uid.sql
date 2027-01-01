@@ -56,6 +56,6 @@ DROP POLICY IF EXISTS mailbox_visibility_delete ON ludy_mail.imap_duplicate_uid;
 CREATE POLICY mailbox_visibility_delete ON ludy_mail.imap_duplicate_uid AS RESTRICTIVE FOR DELETE TO ludy_tenant
   USING (ludy_kernel.ctx_actor_type() = 'system' AND ludy_kernel.ctx_agent_id() IS NULL);
 
-REVOKE ALL ON TABLE ludy_mail.imap_duplicate_uid FROM PUBLIC;
+REVOKE ALL ON TABLE ludy_mail.imap_duplicate_uid FROM PUBLIC, ludy_tenant;
 GRANT SELECT, INSERT, DELETE ON TABLE ludy_mail.imap_duplicate_uid TO ludy_tenant;
 GRANT UPDATE (kept_folder_id, kept_uid, updated_at) ON TABLE ludy_mail.imap_duplicate_uid TO ludy_tenant;

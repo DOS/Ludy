@@ -2614,16 +2614,16 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     });
 
     // Two different hosts run in parallel immediately.
-    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm1', estimatedBytes: 10, run: makeTask('a1') })).toBe(true);
-    expect(scheduler.schedule({ hostKey: 'fast-b.test', messageId: 'm2', estimatedBytes: 10, run: makeTask('b1') })).toBe(true);
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm1', estimatedBytes: 10, save: makeTask('a1') })).toBe(true);
+    expect(scheduler.schedule({ hostKey: 'fast-b.test', messageId: 'm2', estimatedBytes: 10, save: makeTask('b1') })).toBe(true);
     expect(started).toEqual(['a1', 'b1']);
 
     // Second copy for the same host queues behind a1 instead of consuming the other slot or racing on the host.
-    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm3', estimatedBytes: 10, run: makeTask('a2') })).toBe(true);
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm3', estimatedBytes: 10, save: makeTask('a2') })).toBe(true);
     expect(started).toEqual(['a1', 'b1']);
 
     // Backlog byte cap rejects oversized pending work so runMailSendJob falls back inline.
-    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm4', estimatedBytes: 200, run: makeTask('a3') })).toBe(false);
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'm4', estimatedBytes: 200, save: makeTask('a3') })).toBe(false);
 
     // Completing a1 starts a2 automatically.
     resolvers.get('a1')!();
@@ -2631,7 +2631,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(started).toEqual(['a1', 'b1', 'a2']);
 
     // Queue one more copy and verify drain logs dropped queued messageId.
-    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'drop-12345678', estimatedBytes: 10, run: makeTask('a4') })).toBe(true);
+    expect(scheduler.schedule({ hostKey: 'slow-a.test', messageId: 'drop-12345678', estimatedBytes: 10, save: makeTask('a4') })).toBe(true);
     const warnings: string[] = [];
     const origWarn = console.warn;
     console.warn = (...args: unknown[]) => {
@@ -2728,7 +2728,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
         mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
         scheduleSentCopy(req) {
           expect(req.hostKey).toBe('imap.slow.test');
-          scheduled.push(req.run);
+          scheduled.push(req.save);
           return true;
         },
       },
@@ -2776,7 +2776,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
           sandbox: new LudyMailSandboxConnector(),
         },
         scheduleSentCopy(req) {
-          disconnectedScheduled.push(req.run);
+          disconnectedScheduled.push(req.save);
           return true;
         },
       },
