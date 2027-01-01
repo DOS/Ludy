@@ -4785,6 +4785,8 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       // deploy and rollback reject invalid multi-upstream LUDY_UPSTREAM values before mutating running services (including with LUDY_ZERO_DOWNTIME=0, quoted '#', and multiline overrides).
       for (const [i, badEnv] of [
         'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:9081"',
+        'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081 127.0.0.1:9999"',
+        'LUDY_UPSTREAM="127.0.0.1:9999"',
         'LUDY_UPSTREAM="http://[::1]:8080 http://[::1]:8081"',
         'LUDY_UPSTREAM="127.0.0.1:8080 localhost:8081"',
         'LUDY_UPSTREAM="127.0.0.1:8080 [::1]:8081"',
@@ -4794,12 +4796,14 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         'LUDY_UPSTREAM="127.0.0.1:8080-8081"',
         'BAD_BACKENDS="127.0.0.1:8080 [::1]:8081"\nLUDY_UPSTREAM="${BAD_BACKENDS}"',
       ].entries()) {
+        const extraEnv =
+          i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : i === 1 || i === 2 ? { LUDY_ZERO_DOWNTIME: '1' } : {};
         writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\n${badEnv}\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
         writeFileSync(log, '');
         const badDeploy = deploy(`v1.1.${i}`, i === 0 ? 'b' : 'e', {
           STUB_SERVICES: SPLIT,
           STUB_ROLLING_SERVICES: 'api-rolling',
-          ...(i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : {}),
+          ...extraEnv,
         });
         expect(badDeploy.status, `deploy ${badEnv}: ${badDeploy.out}`).toBe(2);
         expect(badDeploy.out).toContain('IPv4 loopback');
@@ -4819,7 +4823,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         const badRollback = run(['rollback'], {
           STUB_SERVICES: SPLIT,
           STUB_ROLLING_SERVICES: 'api-rolling',
-          ...(i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : {}),
+          ...extraEnv,
         });
         expect(badRollback.status, `rollback ${badEnv}: ${badRollback.out}`).toBe(2);
         expect(badRollback.out).toContain('IPv4 loopback');
@@ -4833,6 +4837,47 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
           ),
         ).toBe(false);
       }
+
+      // Shell env override adding a 3rd unreserved target with LUDY_ZERO_DOWNTIME=1 also fails closed before mutating anything (#14240).
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      const envOverrideDeploy = deploy('v1.1.98', '7', {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        LUDY_ZERO_DOWNTIME: '1',
+        LUDY_UPSTREAM: '127.0.0.1:8080 127.0.0.1:8081 127.0.0.1:9999',
+      });
+      expect(envOverrideDeploy.status, envOverrideDeploy.out).toBe(2);
+      expect(envOverrideDeploy.out).toContain('IPv4 loopback');
+      expect(
+        rawCalls().some(
+          (l) =>
+            l.includes('migrate') ||
+            l.includes('up --detach --no-build --no-deps --wait --wait-timeout 600 db') ||
+            l.includes('compose up') ||
+            l.includes('compose run') ||
+            l.includes('compose rm') ||
+            l.includes('compose --profile rolling up'),
+        ),
+      ).toBe(false);
+      writeFileSync(log, '');
+      const envOverrideRollback = run(['rollback'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        LUDY_ZERO_DOWNTIME: '1',
+        LUDY_UPSTREAM: '127.0.0.1:8080 127.0.0.1:8081 127.0.0.1:9999',
+      });
+      expect(envOverrideRollback.status, envOverrideRollback.out).toBe(2);
+      expect(envOverrideRollback.out).toContain('IPv4 loopback');
+      expect(
+        rawCalls().some(
+          (l) =>
+            l.includes('compose up') ||
+            l.includes('compose run') ||
+            l.includes('compose rm') ||
+            l.includes('compose --profile rolling up'),
+        ),
+      ).toBe(false);
 
       // Valid interpolated LUDY_UPSTREAM resolves against .env / shell variables and succeeds on deploy and rollback.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:\${PORT} 127.0.0.1:\${API_ROLLING_PORT}"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
@@ -4935,6 +4980,19 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(unreservedDeploy.status, unreservedDeploy.out).toBe(2);
       expect(unreservedDeploy.out).toContain('not reserved against unprivileged host-local binds');
       expect(rawCalls().some((l) => l.includes('migrate') || l.includes('up --detach --no-build --no-deps --wait --wait-timeout 600 db') || l.includes('compose --profile rolling up'))).toBe(false);
+
+      // Port 65535 must fail closed without suggesting invalid sysctl value 65536 (#14240).
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=65535\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:65535 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      const maxPortReload = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_UNPRIV_PORT_START: '8082',
+      });
+      expect(maxPortReload.status, maxPortReload.out).toBe(2);
+      expect(maxPortReload.out).toContain('port 65535 cannot be reserved');
+      expect(maxPortReload.out).not.toContain('65536');
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
 
       // Even with LUDY_ZERO_DOWNTIME=0, a multi-upstream LUDY_UPSTREAM must refuse unreserved ports before Caddy starts.
       writeFileSync(log, '');
