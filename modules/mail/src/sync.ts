@@ -597,6 +597,9 @@ export const mailSyncApply = defineCommand({
         }
       }
     }
+    // Flush UIDVALIDITY-reset rekeys before processing the message loop so re-downloaded messages in the same
+    // apply batch immediately re-attach to their preserved linked threads (#13850).
+    await flushRemovedImapThreadKeys();
 
     if (input.clearedDeltaFolderIds.length > 0) {
       await ctx.trx
@@ -831,56 +834,60 @@ export const mailSyncApply = defineCommand({
             keptPfid !== undefined && deletedUidByFolder.get(keptPfid)?.has(keptUidStr) === true;
           const keptUidNum = Number(keptUidStr);
           if (
-            !keptWasDeleted &&
-            !isSpamOrTrashKind(keptKind) &&
-            (keptKind === 'custom' || primaryKind === 'custom') &&
             !(kept.folder_id === primaryFolderId && keptUidStr === String(msg.providerUid)) &&
             Number.isSafeInteger(keptUidNum) &&
             keptUidNum > 0 &&
             Number.isSafeInteger(msg.providerUid) &&
             msg.providerUid > 0
           ) {
-            if (keptKind === 'custom' && primaryKind !== 'custom') {
+            if (keptWasDeleted) {
+              // Message left and returned with a new UID between syncs: update the existing row in place
+              // (without aliasing the deleted UID) so message id, thread id, links, and pii_erased_at survive (#13850).
               existingMsg = kept;
               matchedInboundSystemPromotion = true;
-            } else {
-              await ctx.trx
-                .insertInto('ludy_mail.imap_duplicate_uid')
-                .values({
-                  org_id: ctx.orgId,
-                  mailbox_id: mailbox.id,
-                  folder_id: primaryFolderId,
-                  duplicate_uid: String(msg.providerUid),
-                  kept_folder_id: kept.folder_id,
-                  kept_uid: keptUidStr,
-                  created_at: ctx.now,
-                  updated_at: ctx.now,
-                })
-                .onConflict((oc) =>
-                  oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
+            } else if (!isSpamOrTrashKind(keptKind) && (keptKind === 'custom' || primaryKind === 'custom')) {
+              if (keptKind === 'custom' && primaryKind !== 'custom') {
+                existingMsg = kept;
+                matchedInboundSystemPromotion = true;
+              } else {
+                await ctx.trx
+                  .insertInto('ludy_mail.imap_duplicate_uid')
+                  .values({
+                    org_id: ctx.orgId,
+                    mailbox_id: mailbox.id,
+                    folder_id: primaryFolderId,
+                    duplicate_uid: String(msg.providerUid),
                     kept_folder_id: kept.folder_id,
                     kept_uid: keptUidStr,
+                    created_at: ctx.now,
                     updated_at: ctx.now,
-                  }),
-                )
-                .execute();
-              await ctx.trx
-                .insertInto('ludy_mail.thread_folder')
-                .values({
-                  org_id: ctx.orgId,
-                  mailbox_id: mailbox.id,
-                  folder_id: primaryFolderId,
-                  thread_id: kept.thread_id,
-                  last_message_at: sentAt,
-                })
-                .onConflict((oc) =>
-                  oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
-                    last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
-                  }),
-                )
-                .execute();
-              affectedThreads.add(kept.thread_id);
-              continue;
+                  })
+                  .onConflict((oc) =>
+                    oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
+                      kept_folder_id: kept.folder_id,
+                      kept_uid: keptUidStr,
+                      updated_at: ctx.now,
+                    }),
+                  )
+                  .execute();
+                await ctx.trx
+                  .insertInto('ludy_mail.thread_folder')
+                  .values({
+                    org_id: ctx.orgId,
+                    mailbox_id: mailbox.id,
+                    folder_id: primaryFolderId,
+                    thread_id: kept.thread_id,
+                    last_message_at: sentAt,
+                  })
+                  .onConflict((oc) =>
+                    oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                      last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+                    }),
+                  )
+                  .execute();
+                affectedThreads.add(kept.thread_id);
+                continue;
+              }
             }
           }
         }
@@ -924,12 +931,17 @@ export const mailSyncApply = defineCommand({
           }
         }
         threadRow = await ctx.trx
-          .selectFrom('ludy_mail.thread')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('provider_thread_id', 'in', candidateKeys)
-          .where('message_count', '=', 0)
+          .selectFrom('ludy_mail.thread as t')
+          .select('t.id')
+          .where('t.org_id', '=', ctx.orgId)
+          .where('t.mailbox_id', '=', mailbox.id)
+          .where('t.provider_thread_id', 'in', candidateKeys)
+          .where(sql<boolean>`NOT EXISTS (
+            SELECT 1 FROM ludy_mail.message m
+            WHERE m.org_id = t.org_id
+              AND m.mailbox_id = t.mailbox_id
+              AND m.thread_id = t.id
+          )`)
           .executeTakeFirst();
       }
 

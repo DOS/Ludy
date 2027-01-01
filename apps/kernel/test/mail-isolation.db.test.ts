@@ -3304,5 +3304,116 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows.map((r) => r.provider_folder_id),
     );
     expect(caseKFolders).toEqual(['INBOX', 'Sent']);
+
+    // Case L: UIDVALIDITY reset + re-downloaded message in the SAME mail.sync.apply keeps thread_id and link.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'ResetFolder', name: 'ResetFolder', kind: 'custom', sortOrder: 105, imapUidvalidity: 7 }],
+        messages: [makeInbound('ResetFolder', 161, '<reset-linked@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const resetDealId = randomUUID();
+    const resetThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:ResetFolder:7:161'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, resetDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          {
+            providerFolderId: 'ResetFolder',
+            name: 'ResetFolder',
+            kind: 'custom',
+            sortOrder: 105,
+            imapUidvalidity: 8,
+            uidvalidityReset: true,
+          },
+        ],
+        messages: [
+          {
+            ...makeInbound('ResetFolder', 1, '<reset-linked@example.com>'),
+            providerMessageId: 'imap:ResetFolder:8:1',
+            providerThreadId: 'imap:ResetFolder:8:1',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseL = await withAdmin(async (c) =>
+      (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:ResetFolder:8:1'`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(caseL).toEqual([{ thread_id: resetThreadId }]);
+
+    // Case M: Inbound message removed & returned to INBOX with a new UID in the same batch updates in place,
+    // keeping message.id, thread_id, thread_link, and pii_erased_at (without aliasing the deleted UID).
+    await worker.execute(
+      'mail.sync.apply',
+      { mailboxId: box.id, messages: [makeInbound('INBOX', 171, '<returned-uid@example.com>')] },
+      { actor: sysActor, orgId },
+    );
+    const caseMSeed = await withAdmin(async (c) => {
+      const row = (
+        await c.query<{ id: string; thread_id: string }>(
+          `UPDATE ludy_mail.message
+           SET pii_erased_at = now()
+           WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:171'
+           RETURNING id, thread_id`,
+          [orgId],
+        )
+      ).rows[0]!;
+      return row;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('INBOX', 172, '<returned-uid@example.com>')],
+        deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 171 }],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseM = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{ id: string; thread_id: string; provider_uid: string; pii_erased_at: string | null }>(
+          `SELECT id, thread_id, provider_uid, pii_erased_at::text
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<returned-uid@example.com>'`,
+          [orgId],
+        )
+      ).rows;
+      const aliases = (
+        await c.query(
+          `SELECT id FROM ludy_mail.imap_duplicate_uid WHERE org_id = $1 AND duplicate_uid = 171`,
+          [orgId],
+        )
+      ).rows;
+      return { msgs, aliases };
+    });
+    expect(caseM.msgs).toHaveLength(1);
+    expect(caseM.msgs[0]?.id).toBe(caseMSeed.id);
+    expect(caseM.msgs[0]?.thread_id).toBe(caseMSeed.thread_id);
+    expect(caseM.msgs[0]?.provider_uid).toBe('172');
+    expect(caseM.msgs[0]?.pii_erased_at).not.toBeNull();
+    expect(caseM.aliases).toHaveLength(0);
   });
 });
