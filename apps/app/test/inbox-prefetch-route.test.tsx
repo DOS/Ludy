@@ -123,6 +123,16 @@ vi.mock('../src/lib/api.ts', async () => {
                   return { slug: testState.slug, role: 'owner', permissions: [], inboundAddress: 'hd@example.com' };
                 }
                 if (route === 'files.recent') return [];
+                if (route === 'files.staged') return { items: [], nextCursor: null, totalCount: 0 };
+                if (route === 'inbox.hidden') return { count: 0 };
+                if (route === 'inbox.raised') return { items: [], total: 0 };
+                if (route === 'inbox.originals') return { items: [], total: 0 };
+                if (route === 'marketplace.staged') return [];
+                if (route === 'marketplace.columnsFiles') return [];
+                if (route === 'marketplace.incomeStaged') return [];
+                if (route === 'bank.openLines') return { accounts: [] };
+                if (route === 'social.attentionInbox') return { total: 0 };
+                if (route === 'inbound.recent') return [];
                 if (route === 'accountRules.list') return [];
                 if (route === 'inbox.list') {
                   const status = String(input?.status ?? 'pending');
