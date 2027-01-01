@@ -5,9 +5,9 @@
 // - Embedded FilterBar (accent-insensitive search + status pills), stacked mobile-friendly DataTable with deal and
 //   customer links, OrderSettlementChip, conditional Finance invoice status badge (gracefully hidden when Finance is
 //   off or unavailable), and cursor pagination. Works fully with Finance off and AI off; zero coworker chat buttons.
-import { useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import {
   ORDER_LINE_INVOICE_ORDERS_MAX,
@@ -45,13 +45,27 @@ import { GrantServicePackDialog } from '../components/service-pack-dialogs.tsx';
 import { CodeText, DataTable, Empty, ErrorText, Field, LoadError, MoneyText, RowsSkeleton, ScreenTitle, TableSkeleton } from '../components/ui.tsx';
 import { useLocaleSetting } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { copyTextToClipboard } from '../lib/sign-hash.ts';
 import { formatDate, formatMoney } from '../lib/format.ts';
 import type { Locale } from '../i18n/locale.ts';
 import { useModulesVersion } from '../lib/org-modules.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultSalesOrderGetInput,
+  normalizeSalesOrderId,
+  opensOrderDetailDialog,
+  prefetchSalesOrder,
+  scheduleIdleSalesOrderWarm,
+  selectIdleWarmSalesOrderIds,
+  type HoverPrefetchScheduler,
+} from '../lib/sales-orders-prefetch.ts';
 import { foldWord } from '../lib/search-fold.ts';
 import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 
 function OrderWorkspaceInvoiceAction({
   orderId,
@@ -487,6 +501,195 @@ export function SalesOrdersPage() {
   const cancelledKnown = Boolean(activeUnfiltered) || statusFilter === 'cancelled';
   const rows = useMemo(() => filterSalesOrders(loadedRows, search, statusFilter), [loadedRows, search, statusFilter]);
 
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
+  const orgMatchesSlugRef = useRef(orgMatchesSlug);
+  orgMatchesSlugRef.current = orgMatchesSlug;
+  const detailRows = useMemo(() => rows.filter(opensOrderDetailDialog), [rows]);
+  const visibleOrdersById = useMemo(() => {
+    const map = new Map<string, SalesOrderSummary>();
+    for (const item of detailRows) {
+      const normalized = normalizeSalesOrderId(item.id);
+      if (normalized && !map.has(normalized)) map.set(normalized, item);
+    }
+    return map;
+  }, [detailRows]);
+  const visibleOrdersByIdRef = useRef<ReadonlyMap<string, SalesOrderSummary>>(visibleOrdersById);
+  visibleOrdersByIdRef.current = visibleOrdersById;
+  const pendingPrefetchRef = useRef<{ id: string; org: string; epoch: number } | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const triggerSalesOrderPrefetch = useCallback(
+    (
+      orderId: string,
+      expectedOrg: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      const normalizedId = normalizeSalesOrderId(orderId);
+      if (!normalizedId) return Promise.resolve();
+      const targetOrder = visibleOrdersByIdRef.current.get(normalizedId);
+      if (!targetOrder) return Promise.resolve();
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (!orgMatchesSlugRef.current) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      return prefetchSalesOrder(
+        {
+          queryClient: activeQueryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => {
+            if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+            return captureCurrentOrg();
+          },
+          isCancelled: () => {
+            if (activeSlugRef.current !== expectedOrg) return true;
+            if (!orgMatchesSlugRef.current) return true;
+            if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return true;
+            return captureCurrentOrg() !== expectedOrg;
+          },
+          getQueryOptions: (id) =>
+            orpc.crm.salesOrders.get.queryOptions({ input: defaultSalesOrderGetInput(id) }),
+          getEpoch: () => getCacheEpoch(activeQueryClient),
+          expectedVersion: targetOrder.version,
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+        },
+        normalizedId,
+      );
+    },
+    [activeQueryClient],
+  );
+
+  const warmFilterKey = JSON.stringify({
+    slug,
+    statusFilter,
+    search: search.trim(),
+  });
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((orderId) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.id !== orderId) return;
+      if (!visibleOrdersByIdRef.current.has(orderId)) return;
+      void triggerSalesOrderPrefetch(orderId, pending.org, pending.epoch);
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerSalesOrderPrefetch]);
+
+  useEffect(() => {
+    return () => {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    };
+  }, [slug, cacheEpoch, warmFilterKey]);
+
+  const scheduleSalesOrderPrefetch = useCallback(
+    (orderId: string) => {
+      if (!orgMatchesSlugRef.current) return;
+      const normalizedId = normalizeSalesOrderId(orderId);
+      if (!normalizedId || !visibleOrdersByIdRef.current.has(normalizedId)) return;
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        id: normalizedId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(normalizedId);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelSalesOrderPrefetch = useCallback((orderId?: string) => {
+    const normalizedId = orderId !== undefined ? normalizeSalesOrderId(orderId) : undefined;
+    if (orderId !== undefined && !normalizedId) return;
+    if (normalizedId === undefined || pendingPrefetchRef.current?.id === normalizedId) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(normalizedId ?? undefined);
+  }, []);
+
+  const openOrderDetail = useCallback(
+    (order: SalesOrderSummary) => {
+      const normalizedId = normalizeSalesOrderId(order.id);
+      const targetId = normalizedId ?? order.id;
+      cancelSalesOrderPrefetch(order.id);
+      const detailKey = orpc.crm.salesOrders.get.queryOptions({
+        input: defaultSalesOrderGetInput(targetId),
+      }).queryKey;
+      const cached = activeQueryClient.getQueryData(detailKey) as { version?: unknown } | undefined;
+      if (typeof cached?.version === 'number' && cached.version !== order.version) {
+        void activeQueryClient.invalidateQueries({ queryKey: detailKey, exact: true });
+      }
+      setCancellingInDialog(false);
+      setCancelReason('');
+      setDetailOrderId(targetId);
+    },
+    [activeQueryClient, cancelSalesOrderPrefetch],
+  );
+
+  const listReadyForWarm =
+    orgMatchesSlug &&
+    !ordersQuery.isPending &&
+    !ordersQuery.isFetching &&
+    !ordersQuery.isPlaceholderData &&
+    !ordersQuery.error &&
+    detailRows.length > 0;
+  const idleWarmIds = useMemo(() => selectIdleWarmSalesOrderIds(detailRows), [detailRows]);
+  const idleWarmKey = idleWarmIds
+    .map((id) => `${id}@${visibleOrdersById.get(id)?.version ?? ''}`)
+    .join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  // Idle-warm `crm.salesOrders.get` for up to 2 visible sales orders using the exact query options
+  // read by the detail dialog, skipping hidden tabs, Save-Data, and empty lists.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleSalesOrderWarm({
+      ids: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) =>
+        triggerSalesOrderPrefetch(targetId, originSlug, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        }),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+    triggerSalesOrderPrefetch,
+  ]);
+
   const confirmedOrderIds = useMemo(
     () => loadedRows.filter((order) => order.status === 'confirmed').map((order) => order.id),
     [loadedRows],
@@ -753,8 +956,55 @@ export function SalesOrdersPage() {
                     ? t(`orders.invoiceState.${invoiceState}`)
                     : null;
 
+              const rowOpensDetail = opensOrderDetailDialog(order);
+
               return (
-                <TableRow key={order.id} data-testid="order-workspace-row">
+                <TableRow
+                  key={order.id}
+                  data-testid="order-workspace-row"
+                  onPointerEnter={
+                    rowOpensDetail
+                      ? (e) => {
+                          if (e.pointerType === 'touch') return;
+                          scheduleSalesOrderPrefetch(order.id);
+                        }
+                      : undefined
+                  }
+                  onPointerLeave={rowOpensDetail ? () => cancelSalesOrderPrefetch(order.id) : undefined}
+                  onFocus={
+                    rowOpensDetail
+                      ? (e) => {
+                          if (
+                            typeof Node !== 'undefined' &&
+                            e.relatedTarget instanceof Node &&
+                            typeof e.currentTarget.contains === 'function' &&
+                            e.currentTarget.contains(e.relatedTarget)
+                          ) {
+                            return;
+                          }
+                          const targetEl =
+                            typeof Element !== 'undefined' && e.target instanceof Element ? e.target : null;
+                          if (targetEl?.closest?.('[data-slot="popover-content"]')) return;
+                          scheduleSalesOrderPrefetch(order.id);
+                        }
+                      : undefined
+                  }
+                  onBlur={
+                    rowOpensDetail
+                      ? (e) => {
+                          if (
+                            typeof Node !== 'undefined' &&
+                            e.relatedTarget instanceof Node &&
+                            typeof e.currentTarget.contains === 'function' &&
+                            e.currentTarget.contains(e.relatedTarget)
+                          ) {
+                            return;
+                          }
+                          cancelSalesOrderPrefetch(order.id);
+                        }
+                      : undefined
+                  }
+                >
                   <TableCell className="text-sm">
                     <div className="flex flex-col gap-0.5">
                       {order.dealId ? (
@@ -780,11 +1030,7 @@ export function SalesOrdersPage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setCancellingInDialog(false);
-                            setCancelReason('');
-                            setDetailOrderId(order.id);
-                          }}
+                          onClick={() => openOrderDetail(order)}
                           className={`inline-flex w-fit items-center rounded-sm font-medium text-foreground outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50 ${PHONE_TARGET}`}
                           data-testid="order-workspace-open-link"
                         >
@@ -945,17 +1191,13 @@ export function SalesOrdersPage() {
                           {copiedOrderId === order.id ? t('orders.paymentLink.copiedShort') : t('orders.paymentLink.copyLinkShort')}
                         </Button>
                       )}
-                      {!order.dealId && !order.conversationId && (
+                      {rowOpensDetail && (
                         <Button
                           type="button"
                           size="sm"
                           variant="outline"
                           className={PHONE_TARGET}
-                          onClick={() => {
-                            setCancellingInDialog(false);
-                            setCancelReason('');
-                            setDetailOrderId(order.id);
-                          }}
+                          onClick={() => openOrderDetail(order)}
                           data-testid="order-workspace-detail-btn"
                         >
                           {t('ordersWorkspace.openDetails')}
