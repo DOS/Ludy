@@ -1259,6 +1259,7 @@ async function flushPendingWritebacks(args: {
         }
 
         if (isPermanentAuthError(error)) {
+          // mail.sync.apply atomically clears held writeback_lease_until leases when setting needs_reauth.
           await executeWithCredential('mail.sync.apply', {
             mailboxId,
             mailboxStatus: 'needs_reauth',
