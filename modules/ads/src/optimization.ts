@@ -52,7 +52,7 @@ import { addDays, todayIn } from './domain.ts';
 import { committedInMonth, countedFor, type Commitment, type CommittedCap } from './launch-caps.ts';
 import { committedLaunches, ownCommitments } from './launch-ledger.ts';
 import { launchAccountOf, launchSelect } from './launch-run.ts';
-import { BUDGET_KINDS, budgetProblem, heldValues, objectStatusOf, statusProblem, stopConditions, unclearOpen } from './manage-rules.ts';
+import { BUDGET_KINDS, budgetProblem, heldValues, judgedFrom, objectStatusOf, statusProblem, stopConditions, unclearOpen } from './manage-rules.ts';
 import { changesOf, changesOfMany, objectsOf, objectsOfMany, type ChangeRecord, type ManagedObject } from './manage-state.ts';
 import { lockedSetting } from './write.ts';
 
@@ -198,10 +198,125 @@ function parseNonNegResultValue(value: unknown): Decimal | null {
 }
 
 const ZERO_DECIMAL_CURRENCIES = new Set(['VND', 'JPY', 'KRW', 'IDR']);
+const CapDecimal = Decimal.clone({ precision: 40 });
+
+function monthlyOwnSum(heldDays: readonly Decimal[], candidate: Decimal): Decimal {
+  return heldDays.reduce((sum, h) => sum.plus(h.gt(candidate) ? h : candidate), new CapDecimal(0));
+}
+
+// Pure Decimal headroom solver mirroring `manage.ts` (`manageCapsProblems` / `judgedFrom` /
+// `ownAround`): returns the largest daily budget B >= 0 (rounded down to currency decimals) such
+// that `committedProblems(plan(B), [...others, ...ownAround(ownSegs, from, windowEnd, B)], matchingCaps)`
+// is empty, or `null` when no matching cap applies.
+export function maxDailyBudgetAllowedForLaunch(params: {
+  adAccountId: string;
+  currency: string;
+  from: string;
+  windowEnd: string;
+  others: readonly Commitment[];
+  ownSegs: readonly Commitment[];
+  matchingCaps: readonly CommittedCap[];
+}): string | null {
+  if (params.matchingCaps.length === 0) return null;
+  const zero = new CapDecimal(0);
+  const dayBeforeFrom = addDays(params.from, -1);
+  const ownBeforeFrom: Commitment[] = [];
+  const ownHeldByDay = new Map<string, Decimal>();
+
+  for (const seg of params.ownSegs) {
+    if (seg.startOn < params.from) {
+      ownBeforeFrom.push(seg.endOn >= params.from ? { ...seg, endOn: dayBeforeFrom } : seg);
+    }
+    const segStart = seg.startOn < params.from ? params.from : seg.startOn;
+    const segEnd = seg.endOn < params.windowEnd ? seg.endOn : params.windowEnd;
+    if (segStart <= segEnd) {
+      const held = new CapDecimal(seg.dailyBudget);
+      for (let d = segStart; d <= segEnd; d = addDays(d, 1)) {
+        const seen = ownHeldByDay.get(d);
+        if (!seen || held.gt(seen)) ownHeldByDay.set(d, held);
+      }
+    }
+  }
+
+  const combined = [...params.others, ...ownBeforeFrom];
+  const decimals = ZERO_DECIMAL_CURRENCIES.has(params.currency.toUpperCase()) ? 0 : 2;
+  const unit = decimals === 0 ? new CapDecimal(1) : new CapDecimal(`0.${'0'.repeat(decimals - 1)}1`);
+  let maxAllowed: Decimal | null = null;
+
+  const tightenMax = (current: Decimal | null, candidate: Decimal): Decimal => {
+    const floored = CapDecimal.max(zero, candidate).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
+    return current === null ? floored : CapDecimal.min(current, floored);
+  };
+
+  const planDays: string[] = [];
+  const monthHeldDays = new Map<string, Decimal[]>();
+  for (let d = params.from; d <= params.windowEnd; d = addDays(d, 1)) {
+    planDays.push(d);
+    const month = d.slice(0, 7);
+    let bucket = monthHeldDays.get(month);
+    if (!bucket) {
+      bucket = [];
+      monthHeldDays.set(month, bucket);
+    }
+    bucket.push(ownHeldByDay.get(d) ?? zero);
+  }
+  const planMonths = daysByMonth(params.from, params.windowEnd);
+
+  for (const cap of params.matchingCaps) {
+    if (cap.currency !== params.currency) continue;
+    if (cap.scope === 'account' && cap.adAccountId !== params.adAccountId) continue;
+    const counted = countedFor(combined, cap.scope, cap.currency, params.adAccountId);
+    const limit = new CapDecimal(cap.amount);
+    if (cap.period === 'daily') {
+      for (const day of planDays) {
+        const committed = counted
+          .filter((o) => o.startOn <= day && day <= o.endOn)
+          .reduce((sum, o) => sum.plus(o.dailyBudget), zero);
+        const ownHeld = ownHeldByDay.get(day) ?? zero;
+        if (committed.plus(ownHeld).gt(limit)) {
+          maxAllowed = tightenMax(maxAllowed, zero);
+        } else {
+          maxAllowed = tightenMax(maxAllowed, limit.minus(committed));
+        }
+      }
+    } else {
+      const monthsOf = new Map(counted.map((o) => [o, daysByMonth(o.startOn, o.endOn)] as const));
+      for (const [month, days] of planMonths) {
+        if (days <= 0) continue;
+        const committed = committedInMonth(counted, month, monthsOf);
+        const remaining = limit.minus(committed);
+        const heldDays = (monthHeldDays.get(month) ?? []).slice().sort((a, b) => a.cmp(b));
+        let suffixSum = heldDays.reduce((sum, h) => sum.plus(h), zero);
+        if (remaining.lt(suffixSum)) {
+          maxAllowed = tightenMax(maxAllowed, zero);
+          continue;
+        }
+        // Water-filling: find max B >= 0 such that sum(max(B, held_i)) <= remaining.
+        let candidate: Decimal | null = null;
+        for (let j = 0; j < heldDays.length; j++) {
+          const h = heldDays[j]!;
+          if (j > 0 && h.times(j).plus(suffixSum).gt(remaining)) {
+            candidate = remaining.minus(suffixSum).div(j);
+            break;
+          }
+          suffixSum = suffixSum.minus(h);
+        }
+        if (candidate === null) candidate = remaining.div(days);
+        candidate = CapDecimal.max(zero, candidate).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
+        while (candidate.gt(zero) && monthlyOwnSum(heldDays, candidate).gt(remaining)) {
+          candidate = CapDecimal.max(zero, candidate.minus(unit));
+        }
+        maxAllowed = tightenMax(maxAllowed, candidate);
+      }
+    }
+  }
+  return maxAllowed ? maxAllowed.toFixed(decimals) : null;
+}
 
 // Mirrors `manage.ts` (`manageCapsProblems` / `judgedFrom` / `ownAround`) to compute the maximum
 // total daily budget a live launch can hold without violating any active org/account daily or monthly
-// spend cap after accounting for OTHER launches' existing commitments.
+// spend cap after accounting for OTHER launches' existing commitments and this launch's own held
+// commitments.
 async function computeMaxDailyBudgetAllowedForLaunch(
   ctx: Db,
   params: {
@@ -215,58 +330,21 @@ async function computeMaxDailyBudgetAllowedForLaunch(
   },
 ): Promise<string | null> {
   if (params.matchingCaps.length === 0) return null;
-  const from = params.today > params.startOn ? addDays(params.today, -1) : params.startOn;
+  const from = judgedFrom(params.today, params.startOn);
   const windowEnd = params.endOn > from ? params.endOn : from;
   const [others, ownSegs] = await Promise.all([
     committedLaunches(ctx, params.currency, params.startOn, windowEnd, params.launchId),
     ownCommitments(ctx, params.launchId, params.currency, params.startOn, windowEnd),
   ]);
-  const dayBeforeFrom = addDays(from, -1);
-  const ownBeforeFrom: Commitment[] = [];
-  for (const seg of ownSegs) {
-    if (seg.startOn < from) {
-      ownBeforeFrom.push({
-        ...seg,
-        endOn: seg.endOn < dayBeforeFrom ? seg.endOn : dayBeforeFrom,
-      });
-    }
-  }
-  const combined = [...others, ...ownBeforeFrom];
-  const decimals = ZERO_DECIMAL_CURRENCIES.has(params.currency.toUpperCase()) ? 0 : 2;
-  const zero = new Decimal(0);
-  let maxAllowed: Decimal | null = null;
-
-  const tightenMax = (current: Decimal | null, candidate: Decimal): Decimal => {
-    const floored = Decimal.max(zero, candidate).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
-    return current === null ? floored : Decimal.min(current, floored);
-  };
-
-  const planDays: string[] = [];
-  for (let d = from; d <= windowEnd; d = addDays(d, 1)) planDays.push(d);
-  const planMonths = daysByMonth(from, windowEnd);
-
-  for (const cap of params.matchingCaps) {
-    if (cap.currency !== params.currency) continue;
-    if (cap.scope === 'account' && cap.adAccountId !== params.adAccountId) continue;
-    const counted = countedFor(combined, cap.scope, cap.currency, params.adAccountId);
-    const limit = new Decimal(cap.amount);
-    if (cap.period === 'daily') {
-      for (const day of planDays) {
-        const committed = counted
-          .filter((o) => o.startOn <= day && day <= o.endOn)
-          .reduce((sum, o) => sum.plus(o.dailyBudget), zero);
-        maxAllowed = tightenMax(maxAllowed, limit.minus(committed));
-      }
-    } else {
-      const monthsOf = new Map(counted.map((o) => [o, daysByMonth(o.startOn, o.endOn)] as const));
-      for (const [month, days] of planMonths) {
-        if (days <= 0) continue;
-        const committed = committedInMonth(counted, month, monthsOf);
-        maxAllowed = tightenMax(maxAllowed, Decimal.max(zero, limit.minus(committed)).div(days));
-      }
-    }
-  }
-  return maxAllowed ? maxAllowed.toFixed(decimals) : null;
+  return maxDailyBudgetAllowedForLaunch({
+    adAccountId: params.adAccountId,
+    currency: params.currency,
+    from,
+    windowEnd,
+    others,
+    ownSegs,
+    matchingCaps: params.matchingCaps,
+  });
 }
 
 // Resolves a single conversion key using fixed precedence across CONVERSION_RESULT_KEYS:
