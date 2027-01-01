@@ -11,6 +11,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import type { ExtractClient } from '@ludy/extract-contract';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity, type ExportBatch } from '@ludy/kernel';
 import type {
   MailAttachmentFinderItem,
@@ -19,11 +20,27 @@ import type {
   MailFolderView,
   MailMailboxMemberView,
   MailMailboxView,
+  MailSyncImapStateView,
   MailThreadDetailView,
   MailThreadListResult,
 } from '@ludy/kernel-contract';
-import { LocalDiskStore, Runtime, mailKey, sha256Hex } from '@ludy/kernel-runtime';
+import {
+  CredentialVault,
+  LocalDiskStore,
+  Runtime,
+  generateVaultKey,
+  mailKey,
+  parseVaultKey,
+  sha256Hex,
+} from '@ludy/kernel-runtime';
+import {
+  LudyMailSandboxConnector,
+  mailCredentialBinding,
+  type LudyMailImapSmtpConnector,
+  type WebmailSyncedRawMessage,
+} from '@ludy/mail';
 import { mailCommands, mailQueries } from '@ludy/mod-mail';
+import { runMailSyncJob } from '../src/mail-worker.ts';
 import { orgPurgeCommand } from '../src/org-purge.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 import { contextToken } from './invariant/fixtures/context-token.ts';
@@ -4613,5 +4630,232 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     });
     expect(sentTrashCheck[0]?.pii_erased_at).not.toBeNull();
     expect(sentTrashCheck[1]?.pii_erased_at).not.toBeNull();
+  });
+
+  it('writes at most 1 mail.sync.apply audit row on idle IMAP sync and skips redundant folder/unread updates (#14295)', async () => {
+    const owner = await newUser('owner-imap-noop-audit');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'IMAP No-op Audit Org');
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const mailboxId = randomUUID();
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'idle@example.com', password: 'secret' }),
+      mailCredentialBinding(orgId, mailboxId, 'imap_smtp'),
+    );
+    await api.execute(
+      'mail.mailbox.connect',
+      {
+        mailboxId,
+        provider: 'imap_smtp',
+        emailAddress: 'idle@example.com',
+        displayName: 'Idle IMAP',
+        imapHost: 'imap.example.com',
+        imapPort: 993,
+        smtpHost: 'smtp.example.com',
+        smtpPort: 587,
+        credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64') },
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    const sysFolders = [
+      { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+      { providerFolderId: 'Sent', name: 'Sent', kind: 'sent' as const, sortOrder: 20 },
+      { providerFolderId: 'Archive', name: 'Archive', kind: 'archive' as const, sortOrder: 30 },
+      { providerFolderId: 'Trash', name: 'Trash', kind: 'trash' as const, sortOrder: 40 },
+      { providerFolderId: 'Spam', name: 'Spam', kind: 'spam' as const, sortOrder: 50 },
+    ];
+    const customFolders = Array.from({ length: 10 }, (_, i) => ({
+      providerFolderId: `Projects/P${i}`,
+      name: `P${i}`,
+      kind: 'custom' as const,
+      sortOrder: 100 + i,
+    }));
+    const allFolders = [...sysFolders, ...customFolders];
+    let inboxUidnext = 2;
+    let inboxHighestmodseq = '100';
+    let inboxUpserts: WebmailSyncedRawMessage[] = [];
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async verifyAndListFolders() {
+        return allFolders;
+      },
+      async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+        return {
+          state: {
+            providerFolderId: folderName,
+            uidvalidity: 10,
+            uidnext: folderName === 'INBOX' ? inboxUidnext : 2,
+            highestmodseq: folderName === 'INBOX' ? inboxHighestmodseq : '100',
+            uidvalidityReset: false,
+          },
+          upserts: folderName === 'INBOX' ? inboxUpserts : [],
+          deletedUids: [],
+          flagUpdates: [],
+          nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const extractStub: ExtractClient = {
+      async extract(kind) {
+        expect(kind).toBe('mail_mime');
+        return {
+          ok: true,
+          kind: 'mail_mime',
+          message: {
+            from: { address: 'sender@partner.test', name: 'Sender' },
+            to: [{ address: 'idle@example.com', name: null }],
+            cc: [],
+            bcc: [],
+            replyTo: [],
+            subject: 'Real new mail',
+            messageId: '<noop-audit-1@partner.test>',
+            inReplyTo: null,
+            references: [],
+            sentAt: new Date(Date.UTC(2026, 11, 10, 9)).toISOString(),
+            bodyText: 'New message body',
+            sanitizedHtml: null,
+            hasRemoteImages: false,
+            strippedTrackingPixels: 0,
+            attachments: [],
+            truncatedAttachments: 0,
+            automated: false,
+            multipleFrom: false,
+            authResults: [],
+          },
+        } as never;
+      },
+    };
+
+    const deps = {
+      workerDb: createDb(workerPool),
+      runtime: worker,
+      store: blobStore,
+      extract: extractStub,
+      broker,
+      mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+    };
+    const countSyncAudit = async () =>
+      withAdmin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ cnt: string }>(
+                `SELECT count(*)::text AS cnt FROM ludy_kernel.audit_event
+                 WHERE org_id = $1 AND command = 'mail.sync.apply'`,
+                [orgId],
+              )
+            ).rows[0]?.cnt ?? '0',
+          ),
+      );
+    const folderTimestamps = async () =>
+      withAdmin(
+        async (c) =>
+          (
+            await c.query<{ provider_folder_id: string; updated_at: Date; unread_count: number }>(
+              `SELECT provider_folder_id, updated_at, unread_count
+               FROM ludy_mail.folder
+               WHERE org_id = $1 AND mailbox_id = $2
+               ORDER BY provider_folder_id`,
+              [orgId, mailboxId],
+            )
+          ).rows.map((r) => ({
+            provider_folder_id: r.provider_folder_id,
+            updated_at: r.updated_at.toISOString(),
+            unread_count: r.unread_count,
+          })),
+      );
+    const lastSyncedAt = async () =>
+      withAdmin(
+        async (c) =>
+          (
+            await c.query<{ last_synced_at: Date | null }>(
+              `SELECT last_synced_at FROM ludy_mail.mailbox_account WHERE org_id = $1 AND id = $2`,
+              [orgId, mailboxId],
+            )
+          ).rows[0]?.last_synced_at ?? null,
+      );
+
+    // Pass 1: creates 5 system + 10 custom folders (15 mail.sync.apply audit rows).
+    await runMailSyncJob(deps, { orgId, mailboxId });
+    const afterPass1Count = await countSyncAudit();
+    expect(afterPass1Count).toBe(15);
+    const stateAfterPass1 = await worker.query<MailSyncImapStateView>(
+      'mail.sync.imap_state',
+      { mailboxId },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    expect(stateAfterPass1.folders.find((f) => f.providerFolderId === 'Projects/P0')).toMatchObject({
+      name: 'P0',
+      sortOrder: 100,
+    });
+    const tsAfterPass1 = await folderTimestamps();
+    const syncedAfterPass1 = await lastSyncedAt();
+    expect(syncedAfterPass1).not.toBeNull();
+
+    // Pass 2: no server change -> at most 1 mail.sync.apply audit row (not 15), last_synced_at moves forward,
+    // and zero ludy_mail.folder rows are touched (no redundant folder UPDATE or refreshFolderUnreadCounts).
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await runMailSyncJob(deps, { orgId, mailboxId });
+    expect((await countSyncAudit()) - afterPass1Count).toBeLessThanOrEqual(1);
+    expect(await folderTimestamps()).toEqual(tsAfterPass1);
+    const syncedAfterPass2 = await lastSyncedAt();
+    expect(syncedAfterPass2 && syncedAfterPass1 ? syncedAfterPass2.getTime() > syncedAfterPass1.getTime() : false).toBe(true);
+
+    // Direct mail.sync.apply with unchanged folder metadata also skips folder updates & refreshFolderUnreadCounts.
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId,
+        folders: allFolders.map((f) => ({
+          ...f,
+          imapUidvalidity: 10,
+          imapUidnext: 2,
+          imapHighestmodseq: '100',
+        })),
+      },
+      { actor: { type: 'system', component: 'mail.sync' }, orgId },
+    );
+    expect(await folderTimestamps()).toEqual(tsAfterPass1);
+
+    // Pass 3: 1 new email in INBOX is stored, audited with upserted: 1, and updates INBOX unread_count.
+    const beforePass3Count = await countSyncAudit();
+    inboxUidnext = 3;
+    inboxHighestmodseq = '101';
+    inboxUpserts = [
+      {
+        providerMessageId: 'imap:INBOX:10:2',
+        providerThreadId: 'imap:INBOX:10:2',
+        providerFolderIds: ['INBOX'],
+        providerUid: 2,
+        isRead: false,
+        isFlagged: false,
+        rawRfc822: Buffer.from(
+          'From: Sender <sender@partner.test>\r\nTo: idle@example.com\r\nSubject: Real new mail\r\nMessage-ID: <noop-audit-1@partner.test>\r\n\r\nNew message body',
+          'utf8',
+        ),
+      },
+    ];
+    await runMailSyncJob(deps, { orgId, mailboxId });
+    expect((await countSyncAudit()) - beforePass3Count).toBe(1);
+    const latestAudit = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ detail: { upserted?: number; deleted?: number; flagUpdated?: number } | null }>(
+            `SELECT detail FROM ludy_kernel.audit_event
+             WHERE org_id = $1 AND command = 'mail.sync.apply'
+             ORDER BY occurred_at DESC, id DESC LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]?.detail ?? null,
+    );
+    expect(latestAudit).toMatchObject({ upserted: 1, deleted: 0, flagUpdated: 0 });
+    const inboxAfterPass3 = (await folderTimestamps()).find((f) => f.provider_folder_id === 'INBOX');
+    expect(inboxAfterPass3?.unread_count).toBe(1);
   });
 });

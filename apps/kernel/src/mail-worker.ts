@@ -1103,6 +1103,7 @@ async function syncSingleMailbox(
 
     // Prune deleted or renamed IMAP custom folders BEFORE syncing the remaining folders so a renamed folder B
     // does not alias its messages onto stale rows from dead folder A (#13850).
+    let prunedCustomFolders = false;
     if (
       foldersComplete &&
       discovered.length > 0 &&
@@ -1123,6 +1124,7 @@ async function syncSingleMailbox(
         },
         { actor: SYSTEM_SYNC_ACTOR, orgId },
       );
+      prunedCustomFolders = true;
     }
     // Always sync discovered IMAP system folders first (merging any saved UID/MODSEQ state), ignoring
     // synthetic local-only folders that do not exist on the IMAP server. User folders (kind: 'custom')
@@ -1269,7 +1271,9 @@ async function syncSingleMailbox(
       ...systemFoldersToSync.slice(0, startFolderIdx),
     ];
 
-    let committedAnyFolder = false;
+    let processedAnyFolder = false;
+    let flushedAnyChange = prunedCustomFolders;
+    let lastFlushedCursor: string | null = ctx.syncCursor ?? null;
     let systemFoldersCompleted = systemFoldersToSync.length === 0;
     const syncAndApplyOneImapFolder = async (
       f: (typeof systemFoldersToSync)[number],
@@ -1302,7 +1306,7 @@ async function syncSingleMailbox(
       } catch (error) {
         if (
           allowSkipOnExamineFailure &&
-          committedAnyFolder &&
+          processedAnyFolder &&
           error instanceof DomainError &&
           error.code === 'MAILBOX_AUTH_FAILED'
         ) {
@@ -1323,7 +1327,7 @@ async function syncSingleMailbox(
         }
         // If at least one earlier folder already committed and the shared mailbox deadline expired on a later folder,
         // stop cleanly (the cursor from the previous flush already points to this folder for the next pass).
-        if (committedAnyFolder && error instanceof EgressError && error.code === 'timeout' && Date.now() >= mailboxSyncDeadline) {
+        if (processedAnyFolder && error instanceof EgressError && error.code === 'timeout' && Date.now() >= mailboxSyncDeadline) {
           return 'timeout_stop';
         }
         const errnoCode =
@@ -1402,10 +1406,32 @@ async function syncSingleMailbox(
           uidvalidityReset: false,
         },
       ];
+      const prevState = stateByProviderId.get(f.providerFolderId);
+      const uidvalidityReset = res.state.uidvalidityReset ?? false;
+      const normalizedName = baseFolderMeta.name.slice(0, 200);
+      const hasFolderChange =
+        !prevState ||
+        uidvalidityReset ||
+        res.upserts.length > 0 ||
+        res.deletedUids.length > 0 ||
+        res.flagUpdates.length > 0 ||
+        prevState.kind !== baseFolderMeta.kind ||
+        (prevState.name !== undefined && prevState.name !== normalizedName) ||
+        (prevState.sortOrder !== undefined && prevState.sortOrder !== baseFolderMeta.sortOrder) ||
+        (prevState.imapUidvalidity ?? null) !== (res.state.uidvalidity ?? null) ||
+        (prevState.imapUidnext ?? null) !== (res.state.uidnext ?? null) ||
+        (prevState.imapHighestmodseq ?? null) !== (res.state.highestmodseq ?? null);
+
+      if (!hasFolderChange) {
+        processedAnyFolder = true;
+        return 'ok';
+      }
+
       const deletedProviderUids = res.deletedUids.map((uid) => ({
         providerFolderId: f.providerFolderId,
         uid,
       }));
+      const cursorToSave = serializeImapCursor();
 
       await applyParsedSyncBatch({
         deps,
@@ -1419,10 +1445,12 @@ async function syncSingleMailbox(
         deletedProviderMessageIds: [],
         deletedProviderUids,
         flagUpdates: res.flagUpdates,
-        nextCursor: serializeImapCursor(),
+        nextCursor: cursorToSave,
         maxRawBufferBytes,
       });
-      committedAnyFolder = true;
+      processedAnyFolder = true;
+      flushedAnyChange = true;
+      lastFlushedCursor = cursorToSave;
       return 'ok';
     };
 
@@ -1459,14 +1487,13 @@ async function syncSingleMailbox(
 
     if (!authFailed && systemFoldersCompleted && customFoldersToSync.length > 0) {
       const customStart = nextCustomFolderOffset;
-      let needsCursorFlush = false;
       for (
         let i = 0;
         i < customFoldersToSync.length && i < MAIL_IMAP_MAX_CUSTOM_FOLDERS_PER_PASS;
         i += 1
       ) {
         const remainingMailboxMs = mailboxSyncDeadline - Date.now();
-        if (committedAnyFolder && remainingMailboxMs < minFolderSliceMs) {
+        if (processedAnyFolder && remainingMailboxMs < minFolderSliceMs) {
           break;
         }
         const idx = (customStart + i) % customFoldersToSync.length;
@@ -1474,16 +1501,19 @@ async function syncSingleMailbox(
         const prevCustomOffset = nextCustomFolderOffset;
         nextCustomFolderOffset = (idx + 1) % customFoldersToSync.length;
         const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, true);
-        if (outcome === 'ok') {
-          needsCursorFlush = false;
-        } else if (outcome === 'skipped') {
-          if (nextCustomFolderOffset !== prevCustomOffset) needsCursorFlush = true;
+        if (outcome === 'ok' || outcome === 'skipped') {
+          continue;
         } else {
           nextCustomFolderOffset = prevCustomOffset;
           break;
         }
       }
-      if (needsCursorFlush) {
+    }
+    if (!authFailed) {
+      const finalCursor = serializeImapCursor();
+      const cursorChanged = finalCursor !== lastFlushedCursor;
+      const shouldAdvanceLastSyncedAt = !flushedAnyChange && (processedAnyFolder || cursorChanged);
+      if (cursorChanged || shouldAdvanceLastSyncedAt) {
         await deps.runtime.execute(
           'mail.sync.apply',
           {
@@ -1493,7 +1523,7 @@ async function syncSingleMailbox(
             deletedProviderMessageIds: [],
             deletedProviderUids: [],
             flagUpdates: [],
-            nextCursor: serializeImapCursor(),
+            ...(cursorChanged ? { nextCursor: finalCursor } : {}),
           },
           { actor: SYSTEM_SYNC_ACTOR, orgId },
         );
