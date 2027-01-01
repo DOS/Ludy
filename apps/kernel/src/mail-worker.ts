@@ -885,6 +885,8 @@ async function applyParsedSyncBatch(args: {
                 ? { pendingDeletedProviderUids: deletedProviderUids.slice(0, 500) }
                 : {}),
               flagUpdates: [],
+              ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
+              ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
               ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
             },
             { actor: SYSTEM_SYNC_ACTOR, orgId },
@@ -1154,6 +1156,7 @@ async function syncSingleMailbox(
     const priorCondstoreTargets: Record<string, string> = {};
     let priorNextFolderIndex = 0;
     let priorCustomFolderOffset = 0;
+    let priorCustomTurnDue = false;
     if (ctx.syncCursor) {
       try {
         const parsed = JSON.parse(ctx.syncCursor) as {
@@ -1163,6 +1166,7 @@ async function syncSingleMailbox(
           condstoreTargets?: Record<string, unknown>;
           nextFolderIndex?: unknown;
           customFolderOffset?: unknown;
+          customTurnDue?: unknown;
         };
         if (parsed && parsed.v === 1) {
           if (parsed.flagOffsets && typeof parsed.flagOffsets === 'object') {
@@ -1196,6 +1200,9 @@ async function syncSingleMailbox(
           ) {
             priorCustomFolderOffset = parsed.customFolderOffset;
           }
+          if (typeof parsed.customTurnDue === 'boolean') {
+            priorCustomTurnDue = parsed.customTurnDue;
+          }
         }
       } catch {
         // Ignore legacy or non-JSON sync_cursor values.
@@ -1207,10 +1214,12 @@ async function syncSingleMailbox(
     let nextFolderIndex = 0;
     let nextCustomFolderOffset =
       customFoldersToSync.length > 0 ? priorCustomFolderOffset % customFoldersToSync.length : 0;
+    let nextCustomTurnDue = false;
     const initialCustomFolderOffset = nextCustomFolderOffset;
     const serializeImapCursor = (
       folderIndexValue = nextFolderIndex,
       customFolderOffsetValue = nextCustomFolderOffset,
+      customTurnDueValue = nextCustomTurnDue,
     ) => {
       const build = (flagOffsets: Record<string, number>) =>
         JSON.stringify({
@@ -1220,6 +1229,7 @@ async function syncSingleMailbox(
           ...(Object.keys(nextCondstoreTargets).length > 0 ? { condstoreTargets: nextCondstoreTargets } : {}),
           ...(folderIndexValue > 0 ? { nextFolderIndex: folderIndexValue } : {}),
           ...(customFolderOffsetValue > 0 ? { customFolderOffset: customFolderOffsetValue } : {}),
+          ...(customTurnDueValue ? { customTurnDue: true } : {}),
         });
       const full = build(nextFlagOffsets);
       if (full.length <= MAIL_MAX_CURSOR_CHARS) return full;
@@ -1283,7 +1293,8 @@ async function syncSingleMailbox(
       f: (typeof systemFoldersToSync)[number],
       remainingMailboxMs: number,
       allowSkipOnExamineFailure: boolean,
-    ): Promise<'ok' | 'skipped' | 'timeout_stop' | 'custom_error_stop'> => {
+      treatAuthAsThrottle = false,
+    ): Promise<'ok' | 'skipped' | 'timeout_stop' | 'throttle_stop' | 'auth_failed'> => {
       let res: Awaited<ReturnType<LudyMailImapSmtpConnector['syncFolder']>>;
       try {
         res = await deps.mailProviders.imapSmtp.syncFolder(
@@ -1310,16 +1321,17 @@ async function syncSingleMailbox(
       } catch (error) {
         if (
           allowSkipOnExamineFailure &&
-          processedAnyFolder &&
+          (processedAnyFolder || treatAuthAsThrottle) &&
           error instanceof DomainError &&
           error.code === 'MAILBOX_AUTH_FAILED'
         ) {
-          // A login NO (e.g. NO [LIMIT] throttle) or 503 greeting on a custom folder after system folders just
-          // authenticated cleanly must stop the custom loop without marking the whole mailbox needs_reauth (#13850).
+          // A login NO (e.g. NO [LIMIT] throttle) or 503 greeting on a custom folder after verifyAndListFolders
+          // (or system folders) just authenticated cleanly must stop the custom loop without marking the whole
+          // mailbox needs_reauth (#13850, #14304).
           console.warn(
             `[mail-sync] stopping IMAP custom folders on auth/throttle error for ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
           );
-          return 'custom_error_stop';
+          return 'throttle_stop';
         }
         if (isPermanentAuthError(error)) {
           await deps.runtime.execute(
@@ -1327,7 +1339,7 @@ async function syncSingleMailbox(
             { mailboxId, mailboxStatus: 'needs_reauth' },
             { actor: SYSTEM_SYNC_ACTOR, orgId },
           );
-          return 'custom_error_stop';
+          return 'auth_failed';
         }
         // If at least one earlier folder already committed and the shared mailbox deadline expired on a later folder,
         // stop cleanly (the cursor from the previous flush already points to this folder for the next pass).
@@ -1438,7 +1450,9 @@ async function syncSingleMailbox(
       // Persist the pass-start rotation offsets on per-folder flushes so a single changed folder does not
       // trigger an extra empty cursor-reset apply at pass end when the remaining folders finish idle (#14295).
       // Mid-pass budget stops and custom-folder batch rotations still commit via the single post-loop flush.
-      const cursorToSave = serializeImapCursor(startFolderIdx, initialCustomFolderOffset);
+      const cursorToSave = treatAuthAsThrottle
+        ? serializeImapCursor(startFolderIdx, nextCustomFolderOffset, false)
+        : serializeImapCursor(startFolderIdx, initialCustomFolderOffset, false);
 
       await applyParsedSyncBatch({
         deps,
@@ -1462,37 +1476,135 @@ async function syncSingleMailbox(
     };
 
     // Sync, extract, and flush one IMAP folder at a time within maxRawBufferBytes so raw payloads
-    // never accumulate across multiple folders in worker RAM.
+    // never accumulate across multiple folders in worker RAM. When a previous slow pass could not
+    // finish all system folders or ran out of budget before custom folders, give custom folders a
+    // bounded first slice so they are never starved (#14304).
     let authFailed = false;
-    for (let pos = 0; pos < orderedSystemFolders.length; pos += 1) {
-      const f = orderedSystemFolders[pos]!;
-      const remainingMailboxMs = mailboxSyncDeadline - Date.now();
-      if (pos > 0 && remainingMailboxMs < minFolderSliceMs) {
-        systemFoldersCompleted = false;
-        break;
+    let stoppedByThrottle = false;
+    let ranCustomFolderFirst = false;
+    let customFirstError: unknown;
+    let needsCustomCursorFlush = false;
+    if (priorCustomTurnDue && customFoldersToSync.length > 0) {
+      const customStart = nextCustomFolderOffset;
+      const customBudgetMs = Math.max(minFolderSliceMs, Math.floor(mailboxBudgetMs / 2));
+      const customDeadline = Math.min(mailboxSyncDeadline, Date.now() + customBudgetMs);
+      nextFolderIndex = startFolderIdx;
+      nextCustomTurnDue = false;
+      for (
+        let i = 0;
+        i < customFoldersToSync.length && i < MAIL_IMAP_MAX_CUSTOM_FOLDERS_PER_PASS;
+        i += 1
+      ) {
+        const remainingCustomMs = customDeadline - Date.now();
+        if (i > 0 && remainingCustomMs < minFolderSliceMs) {
+          break;
+        }
+        const idx = (customStart + i) % customFoldersToSync.length;
+        const f = customFoldersToSync[idx]!;
+        const prevCustomOffset = nextCustomFolderOffset;
+        nextCustomFolderOffset = (idx + 1) % customFoldersToSync.length;
+        const hadFlagOffset = Object.hasOwn(nextFlagOffsets, f.providerFolderId);
+        const prevFlagOffset = nextFlagOffsets[f.providerFolderId];
+        const hadCondstoreAfter = Object.hasOwn(nextCondstoreAfterUids, f.providerFolderId);
+        const prevCondstoreAfter = nextCondstoreAfterUids[f.providerFolderId];
+        const hadCondstoreTarget = Object.hasOwn(nextCondstoreTargets, f.providerFolderId);
+        const prevCondstoreTarget = nextCondstoreTargets[f.providerFolderId];
+        let outcome: Awaited<ReturnType<typeof syncAndApplyOneImapFolder>>;
+        try {
+          outcome = await syncAndApplyOneImapFolder(f, Math.max(1, remainingCustomMs), true, true);
+        } catch (error) {
+          // Do not let an extraction/apply error in a custom-first slice trap Inbox/Sent behind
+          // customTurnDue=true: restore this folder's watermarks, advance past it, flush the
+          // cursor before entering the system loop, sync system folders, and then rethrow.
+          if (hadFlagOffset) nextFlagOffsets[f.providerFolderId] = prevFlagOffset!;
+          else delete nextFlagOffsets[f.providerFolderId];
+          if (hadCondstoreAfter) nextCondstoreAfterUids[f.providerFolderId] = prevCondstoreAfter!;
+          else delete nextCondstoreAfterUids[f.providerFolderId];
+          if (hadCondstoreTarget) nextCondstoreTargets[f.providerFolderId] = prevCondstoreTarget!;
+          else delete nextCondstoreTargets[f.providerFolderId];
+          customFirstError = error;
+          ranCustomFolderFirst = true;
+          needsCustomCursorFlush = true;
+          break;
+        }
+        if (outcome === 'ok') {
+          ranCustomFolderFirst = true;
+          needsCustomCursorFlush = false;
+        } else if (outcome === 'skipped') {
+          ranCustomFolderFirst = true;
+          needsCustomCursorFlush = true;
+        } else {
+          nextCustomFolderOffset = prevCustomOffset;
+          if (outcome === 'auth_failed') {
+            authFailed = true;
+          } else if (outcome === 'throttle_stop') {
+            stoppedByThrottle = true;
+            if (!processedAnyFolder) needsCustomCursorFlush = true;
+          }
+          break;
+        }
       }
-      // Record the next folder index before flushing so if we stop early after this folder, the next pass
-      // resumes directly on the remaining system folders; once all finish in this pass, reset to 0.
-      const prevNextFolderIndex = nextFolderIndex;
-      nextFolderIndex =
-        pos + 1 < orderedSystemFolders.length ? (startFolderIdx + pos + 1) % systemFoldersToSync.length : 0;
-      const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, false);
-      if (outcome === 'custom_error_stop') {
-        authFailed = true;
-        systemFoldersCompleted = false;
-        break;
-      }
-      if (outcome === 'timeout_stop') {
-        nextFolderIndex = prevNextFolderIndex;
-        systemFoldersCompleted = false;
-        break;
-      }
-      if (pos + 1 === orderedSystemFolders.length) {
-        systemFoldersCompleted = true;
+      // Persist cleared customTurnDue and advanced customFolderOffset BEFORE entering the system loop
+      // so a subsequent timeout/throw from INBOX cannot trap the next pass in the custom-first slice.
+      const customFirstCursor = serializeImapCursor();
+      if (!authFailed && (needsCustomCursorFlush || (ranCustomFolderFirst && customFirstCursor !== lastFlushedCursor))) {
+        await deps.runtime.execute(
+          'mail.sync.apply',
+          {
+            mailboxId,
+            folders: [],
+            messages: [],
+            deletedProviderMessageIds: [],
+            deletedProviderUids: [],
+            flagUpdates: [],
+            nextCursor: customFirstCursor,
+          },
+          { actor: SYSTEM_SYNC_ACTOR, orgId },
+        );
+        flushedAnyChange = true;
+        lastFlushedCursor = customFirstCursor;
+        needsCustomCursorFlush = false;
       }
     }
 
-    if (!authFailed && systemFoldersCompleted && customFoldersToSync.length > 0) {
+    if (!authFailed && !stoppedByThrottle) {
+      for (let pos = 0; pos < orderedSystemFolders.length; pos += 1) {
+        const f = orderedSystemFolders[pos]!;
+        const remainingMailboxMs = mailboxSyncDeadline - Date.now();
+        if ((pos > 0 || processedAnyFolder || ranCustomFolderFirst) && remainingMailboxMs < minFolderSliceMs) {
+          systemFoldersCompleted = false;
+          break;
+        }
+        // Record the next folder index (and customTurnDue when system folders remain) so if we stop
+        // early after this folder, the post-loop flush grants custom folders a turn before resuming
+        // the remaining system folders; once all finish in this pass, reset both.
+        const prevNextFolderIndex = nextFolderIndex;
+        const prevNextCustomTurnDue = nextCustomTurnDue;
+        nextFolderIndex =
+          pos + 1 < orderedSystemFolders.length ? (startFolderIdx + pos + 1) % systemFoldersToSync.length : 0;
+        nextCustomTurnDue =
+          pos + 1 < orderedSystemFolders.length && customFoldersToSync.length > 0;
+        const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, false);
+        if (outcome === 'auth_failed') {
+          authFailed = true;
+          systemFoldersCompleted = false;
+          break;
+        }
+        if (outcome === 'timeout_stop' || outcome === 'throttle_stop') {
+          nextFolderIndex = prevNextFolderIndex;
+          nextCustomTurnDue = prevNextCustomTurnDue;
+          systemFoldersCompleted = false;
+          if (outcome === 'throttle_stop') stoppedByThrottle = true;
+          break;
+        }
+        if (pos + 1 === orderedSystemFolders.length) {
+          systemFoldersCompleted = true;
+        }
+      }
+    }
+
+    let ranCustomFolderAfterSystem = false;
+    if (!authFailed && !stoppedByThrottle && systemFoldersCompleted && !ranCustomFolderFirst && customFoldersToSync.length > 0) {
       const customStart = nextCustomFolderOffset;
       for (
         let i = 0;
@@ -1509,12 +1621,25 @@ async function syncSingleMailbox(
         nextCustomFolderOffset = (idx + 1) % customFoldersToSync.length;
         const outcome = await syncAndApplyOneImapFolder(f, remainingMailboxMs, true);
         if (outcome === 'ok' || outcome === 'skipped') {
+          ranCustomFolderAfterSystem = true;
           continue;
         } else {
           nextCustomFolderOffset = prevCustomOffset;
+          if (outcome === 'auth_failed') authFailed = true;
+          else if (outcome === 'throttle_stop') stoppedByThrottle = true;
           break;
         }
       }
+    }
+    if (
+      !authFailed &&
+      !stoppedByThrottle &&
+      customFoldersToSync.length > 0 &&
+      !ranCustomFolderFirst &&
+      !ranCustomFolderAfterSystem &&
+      !nextCustomTurnDue
+    ) {
+      nextCustomTurnDue = true;
     }
     if (!authFailed) {
       const finalCursor = serializeImapCursor();
@@ -1535,6 +1660,9 @@ async function syncSingleMailbox(
           { actor: SYSTEM_SYNC_ACTOR, orgId },
         );
       }
+    }
+    if (!authFailed && customFirstError !== undefined) {
+      throw customFirstError;
     }
     return;
   }

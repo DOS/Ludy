@@ -1744,99 +1744,163 @@ export const mailSyncApply = defineCommand({
       }
     }
 
-    for (const delUid of input.deletedProviderUids) {
-      const fid = folderIdByProvider.get(delUid.providerFolderId);
-      if (!fid) continue;
-      const delUidStr = String(delUid.uid);
-
-      // If this deleted UID was itself a duplicate alias, drop the alias row and mark its folder for pruning
-      // if no other message or alias remains there (#13850).
-      const deletedAlias = await ctx.trx
-        .selectFrom('ludy_mail.imap_duplicate_uid as d')
-        .innerJoin('ludy_mail.message as km', (join) =>
-          join
-            .onRef('km.org_id', '=', 'd.org_id')
-            .onRef('km.mailbox_id', '=', 'd.mailbox_id')
-            .onRef('km.folder_id', '=', 'd.kept_folder_id')
-            .onRef('km.provider_uid', '=', 'd.kept_uid'),
-        )
-        .select('km.thread_id')
-        .where('d.org_id', '=', ctx.orgId)
-        .where('d.mailbox_id', '=', mailbox.id)
-        .where('d.folder_id', '=', fid)
-        .where('d.duplicate_uid', '=', delUidStr)
-        .executeTakeFirst();
-      await ctx.trx
-        .deleteFrom('ludy_mail.imap_duplicate_uid')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('folder_id', '=', fid)
-        .where('duplicate_uid', '=', delUidStr)
-        .execute();
-      if (deletedAlias) {
-        markPruneCandidate(deletedAlias.thread_id, fid);
-        affectedThreads.add(deletedAlias.thread_id);
+    if (input.deletedProviderUids.length > 0) {
+      const deletedUidPairs = new Map<string, { folderId: string; uidStr: string }>();
+      for (const delUid of input.deletedProviderUids) {
+        const fid = folderIdByProvider.get(delUid.providerFolderId);
+        if (!fid) continue;
+        const uidStr = String(delUid.uid);
+        deletedUidPairs.set(`${fid}:${uidStr}`, { folderId: fid, uidStr });
       }
-
-      // If surviving non-deleted duplicate aliases point to this kept UID, promote one deterministically onto the
-      // existing message row instead of deleting it, so PDPL erasure flags, stored HTML, thread, stars,
-      // and links are never lost or resurrected (#13943).
-      if (await promoteKeptUidToAlias({ keptFolderId: fid, keptUidStr: delUidStr })) {
-        continue;
-      }
-      await ctx.trx
-        .deleteFrom('ludy_mail.imap_duplicate_uid')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('kept_folder_id', '=', fid)
-        .where('kept_uid', '=', delUidStr)
-        .execute();
-
-      const erasedToDetach = await ctx.trx
-        .selectFrom('ludy_mail.message')
-        .select([
-          'id',
-          'thread_id',
-          'folder_id',
-          'provider_message_id',
-          'rfc_message_id',
-          'from_address',
-          'sent_at',
-          'provider_uid',
-        ])
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('folder_id', '=', fid)
-        .where('provider_uid', '=', delUidStr)
-        .where('status', '<>', 'draft')
-        .where('pii_erased_at', 'is not', null)
-        .execute();
-      if (erasedToDetach.length > 0) {
-        await detachErasedMessages(erasedToDetach.map((r) => r.id));
-        deleted += erasedToDetach.length;
-        for (const row of erasedToDetach) {
-          affectedThreads.add(row.thread_id);
-          markPruneCandidate(row.thread_id, row.folder_id);
-          pruneCustomIfAllGoneThreads.add(row.thread_id);
-          recordRemovedImapRow(row);
+      if (deletedUidPairs.size > 0) {
+        const allDelFolderIds: string[] = [];
+        const allDelUids: string[] = [];
+        for (const pair of deletedUidPairs.values()) {
+          allDelFolderIds.push(pair.folderId);
+          allDelUids.push(pair.uidStr);
         }
-      }
-      const removed = await ctx.trx
-        .deleteFrom('ludy_mail.message')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('folder_id', '=', fid)
-        .where('provider_uid', '=', delUidStr)
-        .where('status', '<>', 'draft')
-        .where('pii_erased_at', 'is', null)
-        .returning(['thread_id', 'folder_id', 'provider_message_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
-        .execute();
-      deleted += removed.length;
-      for (const row of removed) {
-        affectedThreads.add(row.thread_id);
-        markPruneCandidate(row.thread_id, row.folder_id);
-        pruneCustomIfAllGoneThreads.add(row.thread_id);
-        recordRemovedImapRow(row);
+
+        // Drop deleted UIDs that are themselves duplicate aliases in one set-based CTE and mark their
+        // folders for pruning if no other message or alias remains there (#13850).
+        const deletedAliases = await sql<{ folder_id: string; thread_id: string }>`
+          WITH deleted_alias AS (
+            DELETE FROM ludy_mail.imap_duplicate_uid d
+            USING ROWS FROM (pg_catalog.unnest(${allDelFolderIds}::uuid[]), pg_catalog.unnest(${allDelUids}::bigint[])) AS del(folder_id, uid)
+            WHERE d.org_id = ${ctx.orgId}::uuid
+              AND d.mailbox_id = ${mailbox.id}::uuid
+              AND d.folder_id = del.folder_id
+              AND d.duplicate_uid = del.uid
+            RETURNING d.org_id, d.mailbox_id, d.folder_id, d.kept_folder_id, d.kept_uid
+          )
+          SELECT DISTINCT da.folder_id, km.thread_id
+          FROM deleted_alias da
+          JOIN ludy_mail.message km
+            ON km.org_id = da.org_id
+           AND km.mailbox_id = da.mailbox_id
+           AND km.folder_id = da.kept_folder_id
+           AND km.provider_uid = da.kept_uid`.execute(ctx.trx);
+        for (const row of deletedAliases.rows) {
+          markPruneCandidate(row.thread_id, row.folder_id);
+          affectedThreads.add(row.thread_id);
+        }
+
+        // Query only deleted (folder_id, uid) pairs that actually have surviving duplicate aliases and run
+        // deterministic promotion strictly for those kept messages (#13943).
+        const keptWithAliases = await sql<{
+          kept_folder_id: string;
+          kept_uid: string;
+        }>`
+          SELECT DISTINCT d.kept_folder_id, d.kept_uid
+          FROM ludy_mail.imap_duplicate_uid d
+          JOIN ROWS FROM (pg_catalog.unnest(${allDelFolderIds}::uuid[]), pg_catalog.unnest(${allDelUids}::bigint[])) AS del(folder_id, uid)
+            ON d.kept_folder_id = del.folder_id
+           AND d.kept_uid = del.uid
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.mailbox_id = ${mailbox.id}::uuid
+          ORDER BY d.kept_folder_id, d.kept_uid`.execute(ctx.trx);
+
+        const promotedKeys = new Set<string>();
+        for (const kept of keptWithAliases.rows) {
+          const keptUidStr = String(kept.kept_uid);
+          if (
+            await promoteKeptUidToAlias({
+              keptFolderId: kept.kept_folder_id,
+              keptUidStr,
+            })
+          ) {
+            promotedKeys.add(`${kept.kept_folder_id}:${keptUidStr}`);
+          }
+        }
+
+        // For non-promoted deleted pairs, drop any dangling kept-side alias rows, detach PDPL-erased
+        // tombstones (preserving non-PII match fields), and delete non-erased rows in batched statements.
+        const nonPromotedFolderIds: string[] = [];
+        const nonPromotedUids: string[] = [];
+        for (const [key, pair] of deletedUidPairs) {
+          if (promotedKeys.has(key)) continue;
+          nonPromotedFolderIds.push(pair.folderId);
+          nonPromotedUids.push(pair.uidStr);
+        }
+
+        if (nonPromotedFolderIds.length > 0) {
+          if (keptWithAliases.rows.length > promotedKeys.size) {
+            const unpromotedFolderIds: string[] = [];
+            const unpromotedUids: string[] = [];
+            for (const kept of keptWithAliases.rows) {
+              const keptUidStr = String(kept.kept_uid);
+              const key = `${kept.kept_folder_id}:${keptUidStr}`;
+              if (!promotedKeys.has(key)) {
+                unpromotedFolderIds.push(kept.kept_folder_id);
+                unpromotedUids.push(keptUidStr);
+              }
+            }
+            await sql`
+              DELETE FROM ludy_mail.imap_duplicate_uid d
+              USING ROWS FROM (pg_catalog.unnest(${unpromotedFolderIds}::uuid[]), pg_catalog.unnest(${unpromotedUids}::bigint[])) AS del(folder_id, uid)
+              WHERE d.org_id = ${ctx.orgId}::uuid
+                AND d.mailbox_id = ${mailbox.id}::uuid
+                AND d.kept_folder_id = del.folder_id
+                AND d.kept_uid = del.uid`.execute(ctx.trx);
+          }
+
+          const erasedToDetach = await sql<{
+            id: string;
+            thread_id: string;
+            folder_id: string;
+            provider_message_id: string | null;
+            rfc_message_id: string | null;
+            from_address: string | null;
+            sent_at: Date | null;
+            provider_uid: string | null;
+          }>`
+            SELECT m.id, m.thread_id, m.folder_id, m.provider_message_id, m.rfc_message_id,
+                   m.from_address, m.sent_at, m.provider_uid::text AS provider_uid
+            FROM ludy_mail.message m
+            JOIN ROWS FROM (pg_catalog.unnest(${nonPromotedFolderIds}::uuid[]), pg_catalog.unnest(${nonPromotedUids}::bigint[])) AS del(folder_id, uid)
+              ON m.folder_id = del.folder_id
+             AND m.provider_uid = del.uid
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.mailbox_id = ${mailbox.id}::uuid
+              AND m.status <> 'draft'
+              AND m.pii_erased_at IS NOT NULL`.execute(ctx.trx);
+          if (erasedToDetach.rows.length > 0) {
+            await detachErasedMessages(erasedToDetach.rows.map((r) => r.id));
+            deleted += erasedToDetach.rows.length;
+            for (const row of erasedToDetach.rows) {
+              affectedThreads.add(row.thread_id);
+              markPruneCandidate(row.thread_id, row.folder_id);
+              pruneCustomIfAllGoneThreads.add(row.thread_id);
+              recordRemovedImapRow(row);
+            }
+          }
+
+          const removed = await sql<{
+            thread_id: string;
+            folder_id: string;
+            provider_message_id: string | null;
+            rfc_message_id: string | null;
+            from_address: string | null;
+            sent_at: Date | null;
+            provider_uid: string | null;
+          }>`
+            DELETE FROM ludy_mail.message m
+            USING ROWS FROM (pg_catalog.unnest(${nonPromotedFolderIds}::uuid[]), pg_catalog.unnest(${nonPromotedUids}::bigint[])) AS del(folder_id, uid)
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.mailbox_id = ${mailbox.id}::uuid
+              AND m.folder_id = del.folder_id
+              AND m.provider_uid = del.uid
+              AND m.status <> 'draft'
+              AND m.pii_erased_at IS NULL
+            RETURNING m.thread_id, m.folder_id, m.provider_message_id, m.rfc_message_id,
+                      m.from_address, m.sent_at, m.provider_uid::text AS provider_uid`.execute(ctx.trx);
+          deleted += removed.rows.length;
+          for (const row of removed.rows) {
+            affectedThreads.add(row.thread_id);
+            markPruneCandidate(row.thread_id, row.folder_id);
+            pruneCustomIfAllGoneThreads.add(row.thread_id);
+            recordRemovedImapRow(row);
+          }
+        }
       }
     }
 
