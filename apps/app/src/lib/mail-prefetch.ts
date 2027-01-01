@@ -4,7 +4,13 @@
 // MailPage (`orpc.mail.threadGet.queryOptions({ input: { threadId } })`).
 // Never prefetches HTML preview tickets (`/api/mail/message-preview`), remote images,
 // external trackers, or attachment bodies/downloads.
-import { hashKey, type FetchQueryOptions, type QueryClient, type QueryKey } from '@tanstack/react-query';
+import {
+  hashKey,
+  type FetchQueryOptions,
+  type Query,
+  type QueryClient,
+  type QueryKey,
+} from '@tanstack/react-query';
 import { getCacheEpoch } from './cache-epoch.ts';
 import {
   createHoverPrefetchScheduler,
@@ -93,320 +99,8 @@ export function mailThreadScopeKey(scope: MailThreadPrefetchScope): string {
   ]);
 }
 
-function parseNormalizedScope(scope: MailThreadPrefetchScope): {
-  orgId: string;
-  userId: string;
-  mailboxId: string;
-  threadId: string;
-  sessionEpoch: number;
-  key: string;
-} | null {
-  const orgId = normalizeOrgScope(scope.orgId);
-  const mailboxId = normalizeMailUuid(scope.mailboxId);
-  const threadId = normalizeMailUuid(scope.threadId);
-  if (!orgId || !mailboxId || !threadId) return null;
-  const userId = normalizeUserScope(scope.userId);
-  const sessionEpoch = normalizeEpochScope(scope.sessionEpoch);
-  const key = mailThreadScopeKey({ orgId, userId, mailboxId, threadId, sessionEpoch });
-  return { orgId, userId, mailboxId, threadId, sessionEpoch, key };
-}
-
-interface ScopedCacheEntry<TValue> {
-  readonly orgId: string;
-  readonly userId: string;
-  readonly mailboxId: string;
-  readonly threadId: string;
-  readonly sessionEpoch: number;
-  readonly value: TValue;
-  readonly expiresAt: number;
-}
-
-interface ScopedInFlightEntry<TValue> {
-  readonly orgId: string;
-  readonly userId: string;
-  readonly mailboxId: string;
-  readonly threadId: string;
-  readonly sessionEpoch: number;
-  readonly controller: AbortController;
-  readonly token: number;
-  readonly promise: Promise<TValue | undefined>;
-}
-
-export interface MailThreadPrefetchCacheOptions {
-  readonly maxEntries?: number | undefined;
-  readonly ttlMs?: number | undefined;
-  readonly now?: (() => number) | undefined;
-}
-
-export interface MailThreadPrefetchCache<TValue = unknown> {
-  get: (scope: MailThreadPrefetchScope) => TValue | undefined;
-  has: (scope: MailThreadPrefetchScope) => boolean;
-  set: (scope: MailThreadPrefetchScope, value: TValue) => void;
-  getOrFetch: (
-    scope: MailThreadPrefetchScope,
-    fetcher: (signal: AbortSignal) => Promise<TValue>,
-  ) => Promise<TValue | undefined>;
-  abort: (scope: MailThreadPrefetchScope) => boolean;
-  invalidateThread: (orgId: string, mailboxId: string, threadId: string, userId?: string | null) => void;
-  invalidateMailbox: (orgId: string, mailboxId: string, userId?: string | null) => void;
-  invalidateOrg: (orgId: string) => void;
-  invalidateUser: (userId: string) => void;
-  invalidateAll: () => void;
-  size: () => number;
-  inFlightCount: () => number;
-}
-
-export function createMailThreadPrefetchCache<TValue = unknown>(
-  options: MailThreadPrefetchCacheOptions = {},
-): MailThreadPrefetchCache<TValue> {
-  const maxEntries = Math.max(1, options.maxEntries ?? MAIL_PREFETCH_MAX_ENTRIES);
-  const ttlMs = Math.max(0, options.ttlMs ?? MAIL_PREFETCH_TTL_MS);
-  const now = options.now ?? Date.now;
-
-  const entries = new Map<string, ScopedCacheEntry<TValue>>();
-  const inFlight = new Map<string, ScopedInFlightEntry<TValue>>();
-  const keyVersions = new Map<string, number>();
-  let globalEpoch = 0;
-  let nextToken = 1;
-
-  const bumpKeyVersion = (key: string) => {
-    keyVersions.set(key, (keyVersions.get(key) ?? 0) + 1);
-  };
-
-  const pruneExpired = (nowMs: number) => {
-    for (const [key, entry] of entries) {
-      if (nowMs >= entry.expiresAt) {
-        entries.delete(key);
-      }
-    }
-  };
-
-  const evictOverflow = () => {
-    while (entries.size > maxEntries) {
-      const oldestKey = entries.keys().next().value;
-      if (oldestKey === undefined) break;
-      entries.delete(oldestKey);
-    }
-  };
-
-  const deleteByPredicate = (
-    matches: (entry: {
-      orgId: string;
-      userId: string;
-      mailboxId: string;
-      threadId: string;
-      sessionEpoch: number;
-    }) => boolean,
-  ) => {
-    for (const [key, entry] of entries) {
-      if (matches(entry)) {
-        entries.delete(key);
-        bumpKeyVersion(key);
-      }
-    }
-    for (const [key, flight] of inFlight) {
-      if (matches(flight)) {
-        inFlight.delete(key);
-        bumpKeyVersion(key);
-        flight.controller.abort();
-      }
-    }
-  };
-
-  const get = (scope: MailThreadPrefetchScope): TValue | undefined => {
-    const norm = parseNormalizedScope(scope);
-    if (!norm) return undefined;
-    const entry = entries.get(norm.key);
-    if (!entry) return undefined;
-    if (now() >= entry.expiresAt) {
-      entries.delete(norm.key);
-      return undefined;
-    }
-    // Refresh LRU recency.
-    entries.delete(norm.key);
-    entries.set(norm.key, entry);
-    return entry.value;
-  };
-
-  const has = (scope: MailThreadPrefetchScope): boolean => {
-    const norm = parseNormalizedScope(scope);
-    if (!norm) return false;
-    const entry = entries.get(norm.key);
-    if (!entry) return false;
-    if (now() >= entry.expiresAt) {
-      entries.delete(norm.key);
-      return false;
-    }
-    return true;
-  };
-
-  const set = (scope: MailThreadPrefetchScope, value: TValue): void => {
-    const norm = parseNormalizedScope(scope);
-    if (!norm || ttlMs <= 0) return;
-    const nowMs = now();
-    pruneExpired(nowMs);
-    entries.delete(norm.key);
-    entries.set(norm.key, {
-      orgId: norm.orgId,
-      userId: norm.userId,
-      mailboxId: norm.mailboxId,
-      threadId: norm.threadId,
-      sessionEpoch: norm.sessionEpoch,
-      value,
-      expiresAt: nowMs + ttlMs,
-    });
-    evictOverflow();
-  };
-
-  const getOrFetch = (
-    scope: MailThreadPrefetchScope,
-    fetcher: (signal: AbortSignal) => Promise<TValue>,
-  ): Promise<TValue | undefined> => {
-    const norm = parseNormalizedScope(scope);
-    if (!norm) return Promise.resolve(undefined);
-
-    const cached = get(scope);
-    if (cached !== undefined) {
-      return Promise.resolve(cached);
-    }
-
-    const existing = inFlight.get(norm.key);
-    if (existing) {
-      return existing.promise;
-    }
-
-    const startEpoch = globalEpoch;
-    const startVersion = keyVersions.get(norm.key) ?? 0;
-    const token = nextToken++;
-    const controller = new AbortController();
-
-    const promise = (async (): Promise<TValue | undefined> => {
-      try {
-        const value = await fetcher(controller.signal);
-        if (
-          controller.signal.aborted ||
-          globalEpoch !== startEpoch ||
-          (keyVersions.get(norm.key) ?? 0) !== startVersion
-        ) {
-          return undefined;
-        }
-        set(scope, value);
-        return value;
-      } catch {
-        // Opportunistic prefetch must never surface unhandled rejections.
-        return undefined;
-      } finally {
-        const current = inFlight.get(norm.key);
-        if (current && current.token === token) {
-          inFlight.delete(norm.key);
-        }
-      }
-    })();
-
-    inFlight.set(norm.key, {
-      orgId: norm.orgId,
-      userId: norm.userId,
-      mailboxId: norm.mailboxId,
-      threadId: norm.threadId,
-      sessionEpoch: norm.sessionEpoch,
-      controller,
-      token,
-      promise,
-    });
-    return promise;
-  };
-
-  const abort = (scope: MailThreadPrefetchScope): boolean => {
-    const norm = parseNormalizedScope(scope);
-    if (!norm) return false;
-    const flight = inFlight.get(norm.key);
-    if (!flight) return false;
-    inFlight.delete(norm.key);
-    bumpKeyVersion(norm.key);
-    flight.controller.abort();
-    return true;
-  };
-
-  const invalidateThread = (
-    orgId: string,
-    mailboxId: string,
-    threadId: string,
-    userId?: string | null,
-  ): void => {
-    const normOrg = normalizeOrgScope(orgId);
-    const normMailbox = normalizeMailUuid(mailboxId);
-    const normThread = normalizeMailUuid(threadId);
-    if (!normOrg || !normMailbox || !normThread) return;
-    const filterUser = userId === undefined ? undefined : normalizeUserScope(userId);
-    deleteByPredicate(
-      (entry) =>
-        entry.orgId === normOrg &&
-        entry.mailboxId === normMailbox &&
-        entry.threadId === normThread &&
-        (filterUser === undefined || entry.userId === filterUser),
-    );
-  };
-
-  const invalidateMailbox = (
-    orgId: string,
-    mailboxId: string,
-    userId?: string | null,
-  ): void => {
-    const normOrg = normalizeOrgScope(orgId);
-    const normMailbox = normalizeMailUuid(mailboxId);
-    if (!normOrg || !normMailbox) return;
-    const filterUser = userId === undefined ? undefined : normalizeUserScope(userId);
-    deleteByPredicate(
-      (entry) =>
-        entry.orgId === normOrg &&
-        entry.mailboxId === normMailbox &&
-        (filterUser === undefined || entry.userId === filterUser),
-    );
-  };
-
-  const invalidateOrg = (orgId: string): void => {
-    const normOrg = normalizeOrgScope(orgId);
-    if (!normOrg) return;
-    deleteByPredicate((entry) => entry.orgId === normOrg);
-  };
-
-  const invalidateUser = (userId: string): void => {
-    const normUser = normalizeUserScope(userId);
-    deleteByPredicate((entry) => entry.userId === normUser);
-  };
-
-  const invalidateAll = (): void => {
-    globalEpoch += 1;
-    entries.clear();
-    keyVersions.clear();
-    const flights = Array.from(inFlight.values());
-    inFlight.clear();
-    for (const flight of flights) {
-      flight.controller.abort();
-    }
-  };
-
-  return {
-    get,
-    has,
-    set,
-    getOrFetch,
-    abort,
-    invalidateThread,
-    invalidateMailbox,
-    invalidateOrg,
-    invalidateUser,
-    invalidateAll,
-    size: () => {
-      pruneExpired(now());
-      return entries.size;
-    },
-    inFlightCount: () => inFlight.size,
-  };
-}
-
-// Per-QueryClient registry bridging strict (orgId, userId, epoch, mailboxId, threadId) LRU + AbortController
-// tracking with TanStack Query's live `mail.threadGet` cache entries.
+// Per-QueryClient registry bridging strict (orgSlug, userId, epoch, mailboxId, threadId) LRU,
+// error backoff, and cancellation tracking with TanStack Query's live `mail.threadGet` cache.
 interface RegistryLruMeta {
   readonly scopeKey: string;
   readonly orgSlug: string;
@@ -430,6 +124,7 @@ interface RegistryInFlightMeta {
   readonly token: number;
   readonly queryKey: QueryKey;
   readonly queryHash: string;
+  cancelled: boolean;
 }
 
 interface ClientPrefetchState {
@@ -438,6 +133,7 @@ interface ClientPrefetchState {
   lru: Map<string, RegistryLruMeta>;
   byThreadId: Map<string, RegistryLruMeta>;
   inFlight: Map<string, RegistryInFlightMeta>;
+  errorBackoffByScope: Map<string, number>;
 }
 
 const activeClients = new Map<QueryClient, ClientPrefetchState>();
@@ -452,6 +148,7 @@ function getOrCreateClientState(queryClient: QueryClient): ClientPrefetchState {
       lru: new Map(),
       byThreadId: new Map(),
       inFlight: new Map(),
+      errorBackoffByScope: new Map(),
     };
     activeClients.set(queryClient, state);
     return state;
@@ -466,11 +163,23 @@ function getOrCreateClientState(queryClient: QueryClient): ClientPrefetchState {
 function clearClientState(state: ClientPrefetchState): void {
   state.lru.clear();
   state.byThreadId.clear();
+  state.errorBackoffByScope.clear();
   const flights = Array.from(state.inFlight.values());
   state.inFlight.clear();
   for (const flight of flights) {
+    flight.cancelled = true;
     flight.controller.abort();
   }
+}
+
+function queryHasObservers(
+  queryClient: QueryClient,
+  queryHash: string,
+): boolean {
+  const cache =
+    typeof queryClient.getQueryCache === 'function' ? queryClient.getQueryCache() : undefined;
+  const q = cache && typeof cache.get === 'function' ? cache.get(queryHash) : undefined;
+  return Boolean(q && typeof q.getObserversCount === 'function' && q.getObserversCount() > 0);
 }
 
 function deleteRegistryEntry(
@@ -484,21 +193,17 @@ function deleteRegistryEntry(
   }) => boolean,
   options?: { removeUnobserved?: boolean },
 ): void {
-  const cache =
-    typeof queryClient.getQueryCache === 'function' ? queryClient.getQueryCache() : undefined;
   for (const [scopeKey, meta] of state.lru) {
     if (!matches(meta)) continue;
     state.lru.delete(scopeKey);
+    state.errorBackoffByScope.delete(scopeKey);
     if (state.byThreadId.get(meta.threadId)?.scopeKey === scopeKey) {
       state.byThreadId.delete(meta.threadId);
     }
     let removed = false;
-    if (options?.removeUnobserved && cache && typeof cache.get === 'function') {
-      const q = cache.get(meta.queryHash);
-      if (q && typeof q.getObserversCount === 'function' && q.getObserversCount() === 0) {
-        queryClient.removeQueries({ queryKey: meta.queryKey, exact: true });
-        removed = true;
-      }
+    if (options?.removeUnobserved && !queryHasObservers(queryClient, meta.queryHash)) {
+      queryClient.removeQueries({ queryKey: meta.queryKey, exact: true });
+      removed = true;
     }
     if (!removed && typeof queryClient.invalidateQueries === 'function') {
       void queryClient.invalidateQueries({
@@ -510,8 +215,24 @@ function deleteRegistryEntry(
   }
   for (const [scopeKey, flight] of state.inFlight) {
     if (!matches(flight)) continue;
+    flight.cancelled = true;
     state.inFlight.delete(scopeKey);
-    flight.controller.abort();
+    state.errorBackoffByScope.delete(scopeKey);
+    if (queryHasObservers(queryClient, flight.queryHash)) {
+      // A user already opened this thread and joined the in-flight fetch.
+      // Never abort their promise; mark invalidated so TanStack Query refreshes cleanly.
+      if (typeof queryClient.invalidateQueries === 'function') {
+        void queryClient.invalidateQueries({ queryKey: flight.queryKey, exact: true });
+      }
+    } else {
+      if (typeof queryClient.cancelQueries === 'function') {
+        void queryClient.cancelQueries(
+          { queryKey: flight.queryKey, exact: true },
+          { revert: true },
+        );
+      }
+      flight.controller.abort();
+    }
   }
 }
 
@@ -521,8 +242,11 @@ function pruneAndEvictRegistry(
   nowMs: number,
   maxEntries: number,
 ): void {
-  const cache =
-    typeof queryClient.getQueryCache === 'function' ? queryClient.getQueryCache() : undefined;
+  for (const [scopeKey, expiresAt] of state.errorBackoffByScope) {
+    if (nowMs >= expiresAt) {
+      state.errorBackoffByScope.delete(scopeKey);
+    }
+  }
   for (const [scopeKey, meta] of state.lru) {
     if (nowMs >= meta.expiresAt) {
       state.lru.delete(scopeKey);
@@ -540,36 +264,11 @@ function pruneAndEvictRegistry(
       if (state.byThreadId.get(oldest.threadId)?.scopeKey === oldestKey) {
         state.byThreadId.delete(oldest.threadId);
       }
-      if (cache && typeof cache.get === 'function') {
-        const q = cache.get(oldest.queryHash);
-        if (q && typeof q.getObserversCount === 'function' && q.getObserversCount() === 0) {
-          queryClient.removeQueries({ queryKey: oldest.queryKey, exact: true });
-        }
+      if (!queryHasObservers(queryClient, oldest.queryHash)) {
+        queryClient.removeQueries({ queryKey: oldest.queryKey, exact: true });
       }
     }
   }
-}
-
-export function invalidateMailPrefetchThread(
-  queryClient: QueryClient,
-  orgSlug: string,
-  mailboxId: string,
-  threadId: string,
-): void {
-  const state = activeClients.get(queryClient);
-  if (!state) return;
-  const normOrg = normalizeOrgScope(orgSlug);
-  const normMailbox = normalizeMailUuid(mailboxId);
-  const normThread = normalizeMailUuid(threadId);
-  if (!normOrg || !normMailbox || !normThread) return;
-  deleteRegistryEntry(
-    queryClient,
-    state,
-    (entry) =>
-      entry.orgSlug === normOrg &&
-      entry.mailboxId === normMailbox &&
-      entry.threadId === normThread,
-  );
 }
 
 export function invalidateMailPrefetchMailbox(
@@ -618,38 +317,6 @@ export function invalidateAllMailPrefetch(queryClient?: QueryClient): void {
     clearClientState(state);
   }
   activeClients.clear();
-}
-
-export interface MailStreamEventLike {
-  readonly type: string;
-  readonly mailboxId?: string | null | undefined;
-  readonly threadId?: string | null | undefined;
-}
-
-/**
- * Invalidate prefetched Mail thread entries for a realtime `mail.*` SSE event.
- * Non-mail events are ignored.
- */
-export function invalidateMailPrefetchForEvent(
-  queryClient: QueryClient,
-  orgSlug: string | null | undefined,
-  event: MailStreamEventLike,
-): boolean {
-  if (!event || typeof event.type !== 'string' || !event.type.startsWith('mail.')) return false;
-  const normOrg = normalizeOrgScope(orgSlug);
-  if (!normOrg) return false;
-  const normMailbox = normalizeMailUuid(event.mailboxId);
-  const normThread = normalizeMailUuid(event.threadId);
-  if (normMailbox && normThread) {
-    invalidateMailPrefetchThread(queryClient, normOrg, normMailbox, normThread);
-    return true;
-  }
-  if (normMailbox) {
-    invalidateMailPrefetchMailbox(queryClient, normOrg, normMailbox);
-    return true;
-  }
-  invalidateMailPrefetchOrg(queryClient, normOrg);
-  return true;
 }
 
 export interface MailThreadWarmCandidate {
@@ -924,8 +591,12 @@ export async function prefetchMailThread<
     return;
   }
 
-  // TanStack Query v5 unconditionally sets `isInvalidated: true` on `case 'error'`,
-  // so gate opportunistic error retries solely on `errorUpdatedAt` within `staleTime`.
+  // Gate opportunistic retries on registry backoff (cleared on cancellation/invalidation)
+  // rather than leaving errorUpdateCount > 0 on the shared QueryClient entry.
+  const errorBackoffUntil = clientState.errorBackoffByScope.get(scopeKey);
+  if (!crossScopeCached && errorBackoffUntil !== undefined && nowMs < errorBackoffUntil) {
+    return;
+  }
   if (
     !crossScopeCached &&
     state?.status === 'error' &&
@@ -962,6 +633,7 @@ export async function prefetchMailThread<
   let invalidatedDuringFetch = false;
   let fetchSucceeded = false;
   let queryAfterIsInvalidated = false;
+  let queryStarted: Query | undefined;
 
   const unsubscribe =
     cache && typeof cache.subscribe === 'function'
@@ -978,7 +650,7 @@ export async function prefetchMailThread<
 
   const controller = new AbortController();
   const token = clientState.nextToken++;
-  clientState.inFlight.set(scopeKey, {
+  const flight: RegistryInFlightMeta = {
     scopeKey,
     orgSlug,
     userId,
@@ -989,7 +661,9 @@ export async function prefetchMailThread<
     token,
     queryKey,
     queryHash,
-  });
+    cancelled: false,
+  };
+  clientState.inFlight.set(scopeKey, flight);
 
   try {
     const defaultRetry =
@@ -1041,17 +715,18 @@ export async function prefetchMailThread<
       staleTime,
       retry,
     });
+    // Capture the exact Query instance started by this prefetch so stale-scope cleanup
+    // never removes a replacement query created after an epoch bump or org switch.
+    queryStarted = cache && typeof cache.get === 'function' ? cache.get(queryHash) : undefined;
     // In query-core, Query.invalidate() is a no-op when state.isInvalidated is already true.
     // Clear the flag immediately once our fetch starts so any mid-flight invalidation still dispatches.
-    const activeQuery =
-      cache && typeof cache.get === 'function' ? cache.get(queryHash) : undefined;
     if (
-      activeQuery &&
-      activeQuery.state.fetchStatus === 'fetching' &&
-      activeQuery.state.isInvalidated &&
-      typeof activeQuery.setState === 'function'
+      queryStarted &&
+      queryStarted.state.fetchStatus === 'fetching' &&
+      queryStarted.state.isInvalidated &&
+      typeof queryStarted.setState === 'function'
     ) {
-      activeQuery.setState({ isInvalidated: false });
+      queryStarted.setState({ isInvalidated: false });
     }
     await prefetchPromise;
     const queryAfter =
@@ -1071,10 +746,27 @@ export async function prefetchMailThread<
   const sameOrg = orgSlug === deps.getCurrentOrg();
   const currentEpochNow = deps.getEpoch ? deps.getEpoch() : getCacheEpoch(deps.queryClient);
   const sameEpoch = currentEpochNow === originEpoch;
+  const queryAfter =
+    cache && typeof cache.get === 'function' ? cache.get(queryHash) : undefined;
+  const hasObservers = Boolean(
+    queryAfter &&
+      typeof queryAfter.getObserversCount === 'function' &&
+      queryAfter.getObserversCount() > 0,
+  );
 
-  if (sameOrg && sameEpoch && !controller.signal.aborted) {
+  // Stale org or epoch (e.g., bumpCacheEpoch / org switch mid-flight): remove only the exact
+  // unobserved Query instance this prefetch started so old data cannot linger in memory.
+  if (!sameOrg || !sameEpoch) {
+    if (queryAfter && queryAfter === queryStarted && !hasObservers) {
+      deps.queryClient.removeQueries({ queryKey, exact: true });
+    }
+    return;
+  }
+
+  if (!flight.cancelled && !controller.signal.aborted) {
     if (fetchSucceeded && !invalidatedDuringFetch && !queryAfterIsInvalidated) {
       const doneMs = (deps.now ?? Date.now)();
+      clientState.errorBackoffByScope.delete(scopeKey);
       const meta: RegistryLruMeta = {
         scopeKey,
         orgSlug,
@@ -1090,28 +782,51 @@ export async function prefetchMailThread<
       clientState.lru.set(scopeKey, meta);
       clientState.byThreadId.set(threadId, meta);
       pruneAndEvictRegistry(deps.queryClient, clientState, doneMs, maxEntries);
-    } else {
-      try {
-        if (invalidatedDuringFetch) {
-          await deps.queryClient.invalidateQueries({ queryKey, exact: true });
-        } else if (wasInvalidated && !fetchSucceeded && !queryAfterIsInvalidated) {
-          await deps.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
-        }
-      } catch {
-        // Opportunistic prefetch must never break navigation or surface unhandled rejections.
-      }
+      return;
     }
-  } else if (sameOrg && sameEpoch && controller.signal.aborted) {
-    const hasNewerFlight = Array.from(clientState.inFlight.values()).some(
-      (flight) => flight.queryHash === queryHash,
-    );
-    const hasNewerEntry = clientState.byThreadId.get(threadId)?.queryHash === queryHash;
-    if (!hasNewerFlight && !hasNewerEntry) {
-      try {
+
+    if (!fetchSucceeded && !hasObservers && queryAfter?.state.data === undefined) {
+      // Remove empty errored query so a subsequent open shows loading instead of a dead link
+      // (`errorUpdateCount > 0 && data === undefined`), while throttling opportunistic retries.
+      const doneMs = (deps.now ?? Date.now)();
+      clientState.errorBackoffByScope.set(scopeKey, doneMs + staleTime);
+      deps.queryClient.removeQueries({ queryKey, exact: true });
+      return;
+    }
+
+    try {
+      if (invalidatedDuringFetch) {
+        await deps.queryClient.invalidateQueries({ queryKey, exact: true });
+      } else if (wasInvalidated && !fetchSucceeded && !queryAfterIsInvalidated) {
         await deps.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
-      } catch {
-        // Opportunistic prefetch must never break navigation or surface unhandled rejections.
       }
+    } catch {
+      // Opportunistic prefetch must never break navigation or surface unhandled rejections.
+    }
+    return;
+  }
+
+  // Cancelled or aborted during flight: never record error backoff or leave an empty error state.
+  if (!hasObservers && queryAfter?.state.data === undefined) {
+    if (queryAfter && queryAfter === queryStarted) {
+      deps.queryClient.removeQueries({ queryKey, exact: true });
+    }
+    return;
+  }
+
+  const hasNewerFlight = Array.from(clientState.inFlight.values()).some(
+    (entry) => entry.queryHash === queryHash,
+  );
+  const hasNewerEntry = clientState.byThreadId.get(threadId)?.queryHash === queryHash;
+  if (!hasNewerFlight && !hasNewerEntry) {
+    try {
+      await deps.queryClient.invalidateQueries({
+        queryKey,
+        exact: true,
+        refetchType: hasObservers ? 'active' : 'none',
+      });
+    } catch {
+      // Opportunistic prefetch must never break navigation or surface unhandled rejections.
     }
   }
 }

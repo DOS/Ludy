@@ -13,13 +13,10 @@ import {
   MAIL_PREFETCH_MAX_ENTRIES,
   MAIL_PREFETCH_TTL_MS,
   createHoverPrefetchScheduler,
-  createMailThreadPrefetchCache,
   defaultMailThreadGetInput,
   invalidateAllMailPrefetch,
-  invalidateMailPrefetchForEvent,
   invalidateMailPrefetchMailbox,
   invalidateMailPrefetchOrg,
-  invalidateMailPrefetchThread,
   mailThreadHoverKey,
   mailThreadScopeKey,
   normalizeMailUuid,
@@ -191,118 +188,6 @@ describe('UUID normalization, scope keys, connection checks, and idle target sel
   });
 });
 
-describe('createMailThreadPrefetchCache (#14292)', () => {
-  it('enforces bounded LRU eviction and TTL expiry', () => {
-    let clock = 1_000;
-    const cache = createMailThreadPrefetchCache<string>({
-      maxEntries: 2,
-      ttlMs: 5_000,
-      now: () => clock,
-    });
-
-    const s1 = { orgId: 'acme', userId: 'u1', mailboxId: MB_A, threadId: T_1, sessionEpoch: 1 };
-    const s2 = { orgId: 'acme', userId: 'u1', mailboxId: MB_A, threadId: T_2, sessionEpoch: 1 };
-    const s3 = { orgId: 'acme', userId: 'u1', mailboxId: MB_A, threadId: T_3, sessionEpoch: 1 };
-
-    cache.set(s1, 'one');
-    cache.set(s2, 'two');
-    // Touch s1 so s2 becomes LRU oldest.
-    expect(cache.get(s1)).toBe('one');
-    cache.set(s3, 'three');
-
-    expect(cache.size()).toBe(2);
-    expect(cache.has(s1)).toBe(true);
-    expect(cache.has(s2)).toBe(false);
-    expect(cache.has(s3)).toBe(true);
-
-    clock = 6_001;
-    expect(cache.get(s1)).toBeUndefined();
-    expect(cache.size()).toBe(0);
-  });
-
-  it('isolates cache entries across orgId, userId, sessionEpoch, mailboxId, and threadId', () => {
-    const cache = createMailThreadPrefetchCache<string>();
-    const base = { orgId: 'org-a', userId: 'u1', mailboxId: MB_A, threadId: T_1, sessionEpoch: 1 };
-    cache.set(base, 'secret-a');
-
-    expect(cache.get(base)).toBe('secret-a');
-    expect(cache.get({ ...base, orgId: 'org-b' })).toBeUndefined();
-    expect(cache.get({ ...base, userId: 'u2' })).toBeUndefined();
-    expect(cache.get({ ...base, sessionEpoch: 2 })).toBeUndefined();
-    expect(cache.get({ ...base, mailboxId: MB_B })).toBeUndefined();
-    expect(cache.get({ ...base, threadId: T_2 })).toBeUndefined();
-  });
-
-  it('dedupes in-flight fetches and aborts cleanly on invalidation without storing stale values', async () => {
-    const cache = createMailThreadPrefetchCache<string>();
-    const scope = { orgId: 'acme', userId: 'u1', mailboxId: MB_A, threadId: T_1, sessionEpoch: 1 };
-
-    let resolveFetch!: (val: string) => void;
-    let capturedSignal!: AbortSignal;
-    let callCount = 0;
-
-    const fetcher = (signal: AbortSignal) => {
-      callCount += 1;
-      capturedSignal = signal;
-      return new Promise<string>((resolve) => {
-        resolveFetch = resolve;
-      });
-    };
-
-    const p1 = cache.getOrFetch(scope, fetcher);
-    const p2 = cache.getOrFetch(scope, fetcher);
-    expect(callCount).toBe(1);
-    expect(cache.inFlightCount()).toBe(1);
-
-    cache.invalidateThread('acme', MB_A, T_1);
-    expect(capturedSignal.aborted).toBe(true);
-    expect(cache.inFlightCount()).toBe(0);
-
-    resolveFetch('stale-value');
-    const [r1, r2] = await Promise.all([p1, p2]);
-    expect(r1).toBeUndefined();
-    expect(r2).toBeUndefined();
-    expect(cache.has(scope)).toBe(false);
-  });
-
-  it('supports mailbox, org, user, and global invalidation with AbortController cancellation', async () => {
-    const cache = createMailThreadPrefetchCache<string>();
-    const sA1 = { orgId: 'org-a', userId: 'u1', mailboxId: MB_A, threadId: T_1, sessionEpoch: 1 };
-    const sB1 = { orgId: 'org-a', userId: 'u1', mailboxId: MB_B, threadId: T_2, sessionEpoch: 1 };
-    const sOrgB = { orgId: 'org-b', userId: 'u2', mailboxId: MB_A, threadId: T_3, sessionEpoch: 1 };
-
-    cache.set(sA1, 'a1');
-    cache.set(sB1, 'b1');
-    cache.set(sOrgB, 'orgb');
-
-    cache.invalidateMailbox('org-a', MB_A);
-    expect(cache.has(sA1)).toBe(false);
-    expect(cache.has(sB1)).toBe(true);
-    expect(cache.has(sOrgB)).toBe(true);
-
-    cache.invalidateOrg('org-a');
-    expect(cache.has(sB1)).toBe(false);
-    expect(cache.has(sOrgB)).toBe(true);
-
-    let abortedOnClear = false;
-    const inflightPromise = cache.getOrFetch(
-      { orgId: 'org-b', userId: 'u2', mailboxId: MB_A, threadId: T_4, sessionEpoch: 1 },
-      (signal) => {
-        signal.addEventListener('abort', () => {
-          abortedOnClear = true;
-        });
-        return new Promise<string>(() => undefined);
-      },
-    );
-    expect(cache.inFlightCount()).toBe(1);
-    cache.invalidateAll();
-    expect(abortedOnClear).toBe(true);
-    expect(cache.size()).toBe(0);
-    expect(cache.inFlightCount()).toBe(0);
-    void inflightPromise;
-  });
-});
-
 describe('prefetchMailThread (#14292)', () => {
   afterEach(() => {
     invalidateAllMailPrefetch();
@@ -314,7 +199,6 @@ describe('prefetchMailThread (#14292)', () => {
     const queryFn = vi.fn(async () => ({ thread: { id: T_1, mailboxId: MB_A } }));
     const getQueryOptions = (threadId: string) => ({ queryKey: mailThreadQueryKey(threadId), queryFn });
 
-    // SSR
     stubBrowserEnv({ hasWindow: false });
     await prefetchMailThread(
       { queryClient: qc, orgSlug: 'acme', userId: 'u1', mailboxId: MB_A, getCurrentOrg: () => 'acme', getQueryOptions },
@@ -322,7 +206,6 @@ describe('prefetchMailThread (#14292)', () => {
     );
     expect(queryFn).not.toHaveBeenCalled();
 
-    // Org mismatch
     stubBrowserEnv({ hasWindow: true });
     await prefetchMailThread(
       { queryClient: qc, orgSlug: 'acme', userId: 'u1', mailboxId: MB_A, getCurrentOrg: () => 'other', getQueryOptions },
@@ -330,14 +213,12 @@ describe('prefetchMailThread (#14292)', () => {
     );
     expect(queryFn).not.toHaveBeenCalled();
 
-    // Mailbox mismatch
     await prefetchMailThread(
       { queryClient: qc, orgSlug: 'acme', userId: 'u1', mailboxId: MB_A, getCurrentOrg: () => 'acme', getQueryOptions },
       makeTarget({ mailboxId: MB_B }),
     );
     expect(queryFn).not.toHaveBeenCalled();
 
-    // Hidden tab
     stubBrowserEnv({ visibilityState: 'hidden' });
     await prefetchMailThread(
       { queryClient: qc, orgSlug: 'acme', userId: 'u1', mailboxId: MB_A, getCurrentOrg: () => 'acme', getQueryOptions },
@@ -345,7 +226,6 @@ describe('prefetchMailThread (#14292)', () => {
     );
     expect(queryFn).not.toHaveBeenCalled();
 
-    // Save-data
     stubBrowserEnv({ saveData: true });
     await prefetchMailThread(
       { queryClient: qc, orgSlug: 'acme', userId: 'u1', mailboxId: MB_A, getCurrentOrg: () => 'acme', getQueryOptions },
@@ -353,7 +233,6 @@ describe('prefetchMailThread (#14292)', () => {
     );
     expect(queryFn).not.toHaveBeenCalled();
 
-    // Slow 2g
     stubBrowserEnv({ effectiveType: '2g' });
     await prefetchMailThread(
       { queryClient: qc, orgSlug: 'acme', userId: 'u1', mailboxId: MB_A, getCurrentOrg: () => 'acme', getQueryOptions },
@@ -362,23 +241,31 @@ describe('prefetchMailThread (#14292)', () => {
     expect(queryFn).not.toHaveBeenCalled();
   });
 
-  it('reuses fresh cache hits and refetches when thread metadata changes (unread/flag/updatedAt)', async () => {
+  it('dedupes in-flight requests, reuses fresh cache hits, and refetches on metadata mismatch', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let version = 1;
-    const queryFn = vi.fn(async () => ({
-      thread: {
-        id: T_1,
-        mailboxId: MB_A,
-        unreadCount: version === 1 ? 1 : 0,
-        isFlagged: version >= 3,
-        isImportant: false,
-        messageCount: 2,
-        lastMessageAt: '2026-12-20T10:00:00.000Z',
-        updatedAt: `2026-12-20T10:00:0${version}.000Z`,
-      },
-      messages: [],
-    }));
+    let resolveFirst!: (v: unknown) => void;
+    const queryFn = vi.fn(() => {
+      if (version === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return Promise.resolve({
+        thread: {
+          id: T_1,
+          mailboxId: MB_A,
+          unreadCount: 0,
+          isFlagged: true,
+          isImportant: false,
+          messageCount: 2,
+          lastMessageAt: '2026-12-20T10:00:00.000Z',
+          updatedAt: '2026-12-20T10:00:02.000Z',
+        },
+        messages: [],
+      });
+    });
     const deps = {
       queryClient: qc,
       orgSlug: 'acme',
@@ -389,16 +276,32 @@ describe('prefetchMailThread (#14292)', () => {
     };
 
     const t1 = makeTarget({ updatedAt: '2026-12-20T10:00:01.000Z', unreadCount: 1 });
-    await prefetchMailThread(deps, t1);
+    const p1 = prefetchMailThread(deps, t1);
+    const p2 = prefetchMailThread(deps, t1);
     expect(queryFn).toHaveBeenCalledTimes(1);
+
+    resolveFirst({
+      thread: {
+        id: T_1,
+        mailboxId: MB_A,
+        unreadCount: 1,
+        isFlagged: false,
+        isImportant: false,
+        messageCount: 2,
+        lastMessageAt: '2026-12-20T10:00:00.000Z',
+        updatedAt: '2026-12-20T10:00:01.000Z',
+      },
+      messages: [],
+    });
+    await Promise.all([p1, p2]);
 
     // Same metadata within TTL -> cache hit, no extra fetch.
     await prefetchMailThread(deps, t1);
     expect(queryFn).toHaveBeenCalledTimes(1);
 
-    // Metadata changed (unreadCount flipped) -> invalidates and refetches.
+    // Metadata changed -> invalidates and refetches.
     version = 2;
-    await prefetchMailThread(deps, makeTarget({ updatedAt: '2026-12-20T10:00:02.000Z', unreadCount: 0 }));
+    await prefetchMailThread(deps, makeTarget({ updatedAt: '2026-12-20T10:00:02.000Z', unreadCount: 0, isFlagged: true }));
     expect(queryFn).toHaveBeenCalledTimes(2);
   });
 
@@ -440,11 +343,11 @@ describe('prefetchMailThread (#14292)', () => {
     expect(qc.getQueryData<{ thread: { owner: string } }>(mailThreadQueryKey(T_1))?.thread.owner).toBe('user-2');
   });
 
-  it('aborts in-flight fetch on invalidation helpers and SSE mail.* events', async () => {
+  it('aborts unobserved in-flight prefetch on mailbox invalidation without leaving empty error state', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let capturedSignal: AbortSignal | undefined;
-    let resolveFn!: (v: unknown) => void;
+    let rejectFn!: (err: unknown) => void;
 
     const p = prefetchMailThread(
       {
@@ -457,8 +360,11 @@ describe('prefetchMailThread (#14292)', () => {
           queryKey: mailThreadQueryKey(threadId),
           queryFn: ({ signal }: { signal: AbortSignal }) => {
             capturedSignal = signal;
-            return new Promise((resolve) => {
-              resolveFn = resolve;
+            return new Promise((_resolve, reject) => {
+              rejectFn = reject;
+              signal.addEventListener('abort', () => {
+                reject(new DOMException('aborted', 'AbortError'));
+              });
             });
           },
         }),
@@ -466,36 +372,121 @@ describe('prefetchMailThread (#14292)', () => {
       makeTarget(),
     );
 
-    // Non-mail event is ignored.
-    expect(invalidateMailPrefetchForEvent(qc, 'acme', { type: 'crm.deal.updated', mailboxId: MB_A, threadId: T_1 })).toBe(false);
-    expect(capturedSignal?.aborted).toBe(false);
-
-    // Matching mail.* event aborts in-flight request.
-    expect(invalidateMailPrefetchForEvent(qc, 'acme', { type: 'mail.message.received', mailboxId: MB_A, threadId: T_1 })).toBe(true);
+    invalidateMailPrefetchMailbox(qc, 'acme', MB_A);
     expect(capturedSignal?.aborted).toBe(true);
-
-    resolveFn({ thread: { id: T_1, mailboxId: MB_A }, messages: [] });
+    rejectFn(new DOMException('aborted', 'AbortError'));
     await p;
-    expect(qc.getQueryState(mailThreadQueryKey(T_1))?.isInvalidated).toBe(true);
 
-    // Already-cached entry is also marked invalidated on matching mail.* event.
-    await prefetchMailThread(
+    // Empty aborted query must be removed (errorUpdateCount === 0 / undefined state).
+    expect(qc.getQueryState(mailThreadQueryKey(T_1))).toBeUndefined();
+  });
+
+  it('does NOT abort an in-flight prefetch if an observer joined mid-flight', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let capturedSignal: AbortSignal | undefined;
+    let resolveFn!: (v: unknown) => void;
+
+    const makeOpts = (threadId: string) => ({
+      queryKey: mailThreadQueryKey(threadId),
+      queryFn: ({ signal }: { signal: AbortSignal }) => {
+        capturedSignal = signal;
+        return new Promise((resolve, reject) => {
+          resolveFn = resolve;
+          signal.addEventListener('abort', () => {
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        });
+      },
+    });
+
+    const p = prefetchMailThread(
       {
         queryClient: qc,
         orgSlug: 'acme',
         userId: 'u1',
         mailboxId: MB_A,
         getCurrentOrg: () => 'acme',
-        getQueryOptions: (threadId: string) => ({
-          queryKey: mailThreadQueryKey(threadId),
-          queryFn: async () => ({ thread: { id: threadId, mailboxId: MB_A }, messages: [] }),
-        }),
+        getQueryOptions: makeOpts,
       },
       makeTarget(),
     );
+
+    // User opens the thread and joins the in-flight fetch before invalidation fires.
+    const observer = new QueryObserver(qc, makeOpts(T_1));
+    const unsub = observer.subscribe(() => undefined);
+    try {
+      invalidateMailPrefetchMailbox(qc, 'acme', MB_A);
+      expect(capturedSignal?.aborted).toBe(false);
+
+      resolveFn({ thread: { id: T_1, mailboxId: MB_A }, messages: [] });
+      await p;
+      expect(qc.getQueryData(mailThreadQueryKey(T_1))).toEqual({
+        thread: { id: T_1, mailboxId: MB_A },
+        messages: [],
+      });
+    } finally {
+      unsub();
+    }
+  });
+
+  it('removes empty errored query after failed opportunistic prefetch and throttles retry for staleTime', async () => {
+    stubBrowserEnv();
+    let clock = 10_000;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: 2, retryDelay: 0 } } });
+    const queryFn = vi.fn(async () => {
+      throw new Error('network error');
+    });
+    const deps = {
+      queryClient: qc,
+      orgSlug: 'acme',
+      userId: 'u1',
+      mailboxId: MB_A,
+      now: () => clock,
+      getCurrentOrg: () => 'acme',
+      getQueryOptions: (threadId: string) => ({ queryKey: mailThreadQueryKey(threadId), queryFn }),
+    };
+
+    await prefetchMailThread(deps, makeTarget());
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    // Removed so opening the thread later shows loading instead of errorUpdateCount > 0 dead link.
+    expect(qc.getQueryState(mailThreadQueryKey(T_1))).toBeUndefined();
+
+    // Retry suppressed during backoff window.
+    await prefetchMailThread(deps, makeTarget());
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    // Allowed again once TTL backoff expires.
+    clock += MAIL_PREFETCH_TTL_MS + 1;
+    await prefetchMailThread(deps, makeTarget());
+    expect(queryFn).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached entries on mailbox switch and removes unobserved entries on org switch', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const makeOpts = (threadId: string) => ({
+      queryKey: mailThreadQueryKey(threadId),
+      queryFn: async () => ({ thread: { id: threadId, mailboxId: MB_A }, messages: [] }),
+    });
+    const deps = {
+      queryClient: qc,
+      orgSlug: 'acme',
+      userId: 'u1',
+      mailboxId: MB_A,
+      getCurrentOrg: () => 'acme',
+      getQueryOptions: makeOpts,
+    };
+
+    await prefetchMailThread(deps, makeTarget({ threadId: T_1 }));
     expect(qc.getQueryState(mailThreadQueryKey(T_1))?.isInvalidated).toBe(false);
-    expect(invalidateMailPrefetchForEvent(qc, 'acme', { type: 'mail.thread.updated', mailboxId: MB_A, threadId: T_1 })).toBe(true);
+    invalidateMailPrefetchMailbox(qc, 'acme', MB_A);
     expect(qc.getQueryState(mailThreadQueryKey(T_1))?.isInvalidated).toBe(true);
+
+    await prefetchMailThread(deps, makeTarget({ threadId: T_2 }));
+    expect(qc.getQueryData(mailThreadQueryKey(T_2))).toBeDefined();
+    invalidateMailPrefetchOrg(qc, 'acme');
+    expect(qc.getQueryData(mailThreadQueryKey(T_2))).toBeUndefined();
   });
 
   it('evicts oldest unobserved entries past maxEntries while keeping observed entries', async () => {
@@ -522,11 +513,9 @@ describe('prefetchMailThread (#14292)', () => {
       await prefetchMailThread(deps, makeTarget({ threadId: T_2 }));
       await prefetchMailThread(deps, makeTarget({ threadId: T_3 }));
 
-      // T_1 has an active observer so eviction must not delete it from TanStack Query.
       expect(qc.getQueryData(mailThreadQueryKey(T_1))).toBeDefined();
       expect(qc.getQueryData(mailThreadQueryKey(T_3))).toBeDefined();
 
-      // Now verify unobserved oldest (T_2) is evicted when T_4 arrives.
       await prefetchMailThread(deps, makeTarget({ threadId: T_4 }));
       expect(qc.getQueryData(mailThreadQueryKey(T_2))).toBeUndefined();
       expect(qc.getQueryData(mailThreadQueryKey(T_4))).toBeDefined();
@@ -535,7 +524,7 @@ describe('prefetchMailThread (#14292)', () => {
     }
   });
 
-  it('drops stale writes when cache epoch bumps mid-flight', async () => {
+  it('removes unobserved query started before a mid-flight cache epoch bump', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let resolveFn!: (v: unknown) => void;
@@ -563,33 +552,12 @@ describe('prefetchMailThread (#14292)', () => {
     expect(bumpCacheEpoch(qc)).toBeGreaterThan(startEpoch);
     resolveFn({ thread: { id: T_1, mailboxId: MB_A }, messages: [] });
     await p;
-    invalidateMailPrefetchThread(qc, 'acme', MB_A, T_1);
-    invalidateMailPrefetchMailbox(qc, 'acme', MB_A);
-    invalidateMailPrefetchOrg(qc, 'acme');
     expect(qc.getQueryData(mailThreadQueryKey(T_1))).toBeUndefined();
   });
 
-  it('skips retries while opportunistic (0 observers) and keeps constants sensible', async () => {
-    stubBrowserEnv();
+  it('keeps constants bounded and sensible', () => {
     expect(MAIL_PREFETCH_MAX_ENTRIES).toBeGreaterThan(0);
     expect(MAIL_PREFETCH_TTL_MS).toBeGreaterThanOrEqual(30_000);
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: 2, retryDelay: 0 } } });
-    const queryFn = vi.fn(async () => {
-      throw new Error('network error');
-    });
-    await prefetchMailThread(
-      {
-        queryClient: qc,
-        orgSlug: 'acme',
-        userId: 'u1',
-        mailboxId: MB_A,
-        getCurrentOrg: () => 'acme',
-        getQueryOptions: (threadId: string) => ({ queryKey: mailThreadQueryKey(threadId), queryFn }),
-      },
-      makeTarget(),
-    );
-    expect(queryFn).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -647,7 +615,6 @@ describe('createHoverPrefetchScheduler and scheduleIdleMailWarm (#14292)', () =>
     expect(warmed).toEqual([T_1, T_2]);
     handle.cancel();
 
-    // Cancel before idle fires.
     const cancelledWarm = vi.fn();
     const handle2 = scheduleIdleMailWarm({
       targets: [makeTarget({ threadId: T_1 })],
@@ -657,7 +624,6 @@ describe('createHoverPrefetchScheduler and scheduleIdleMailWarm (#14292)', () =>
     expect(cancelIdle).toHaveBeenCalledWith(7);
     expect(cancelledWarm).not.toHaveBeenCalled();
 
-    // Fallback to setTimeout when requestIdleCallback is missing.
     stubBrowserEnv();
     const fallbackWarmed: string[] = [];
     scheduleIdleMailWarm({
@@ -672,7 +638,6 @@ describe('createHoverPrefetchScheduler and scheduleIdleMailWarm (#14292)', () =>
     await Promise.resolve();
     expect(fallbackWarmed).toEqual([T_2]);
 
-    // Skips when saveData is true.
     stubBrowserEnv({ saveData: true });
     const skippedWarm = vi.fn();
     scheduleIdleMailWarm({

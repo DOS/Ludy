@@ -39,6 +39,7 @@ const apiMockState = vi.hoisted(() => ({
   foldersByMailbox: {} as Record<string, MailFolderView[]>,
   threadsByMailbox: {} as Record<string, MailThreadSummaryView[]>,
   threadGetCalls: [] as string[],
+  failThreadIds: new Set<string>(),
   previewTicketCalls: [] as string[],
   attachmentDownloadCalls: [] as string[],
 }));
@@ -164,6 +165,9 @@ vi.mock('../src/lib/api.ts', async () => {
           'threadGet',
           async ({ threadId }) => {
             apiMockState.threadGetCalls.push(threadId);
+            if (apiMockState.failThreadIds.has(threadId)) {
+              throw new Error('TEMPORARY_NETWORK_ERROR');
+            }
             const mb = apiMockState.threadsByMailbox[MB_2]?.some((t) => t.id === threadId) ? MB_2 : MB_1;
             return {
               thread: makeThread(threadId, mb),
@@ -352,6 +356,7 @@ describe('MailPage prefetch wiring and MailThreadList handlers (#14292)', () => 
     routeMockState.search = { mailbox: MB_1, thread: T_1 };
     routeMockState.navigate.mockClear();
     apiMockState.threadGetCalls = [];
+    apiMockState.failThreadIds.clear();
     apiMockState.previewTicketCalls = [];
     apiMockState.attachmentDownloadCalls = [];
     apiMockState.mailboxes = [makeMailbox(MB_1, 'a@acme.test'), makeMailbox(MB_2, 'b@acme.test')];
@@ -492,6 +497,27 @@ describe('MailPage prefetch wiring and MailThreadList handlers (#14292)', () => 
     });
     expect(routeMockState.navigate).toHaveBeenCalled();
     expect(mockQueryClient.getQueryState(t3Key)?.isInvalidated).toBe(true);
+  });
+
+  it('clears failed background prefetch so opening the thread later starts clean', async () => {
+    apiMockState.failThreadIds.add(T_2);
+    await mountMailPage();
+
+    await act(async () => {
+      for (const cb of idleCallbacks.splice(0)) cb();
+      await flush();
+    });
+
+    const t2Key = ['mail', 'threadGet', { threadId: T_2 }] as const;
+    expect(apiMockState.threadGetCalls).toContain(T_2);
+    expect(mockQueryClient.getQueryState(t2Key)).toBeUndefined();
+
+    apiMockState.failThreadIds.delete(T_2);
+    await act(async () => {
+      workspaceCapture.latest!.onSelectThread?.(T_2);
+      await flush();
+    });
+    expect(routeMockState.navigate).toHaveBeenCalled();
   });
 
   it('wires MailThreadList pointer/focus handlers in grid and listbox modes without breaking mobile targets', async () => {
