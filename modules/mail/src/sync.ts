@@ -1017,29 +1017,6 @@ export const mailSyncApply = defineCommand({
         }
       }
 
-      // Reverse-reference match: if a root email moved across folders (or returned after UIDVALIDITY reset)
-      // while a reply survived in Sent or another folder, rejoin the surviving conversation instead of
-      // splitting it and stranding its CRM/task links (#13850).
-      if (!threadRow && msg.rfcMessageId) {
-        const childMsg = await ctx.trx
-          .selectFrom('ludy_mail.message')
-          .select('thread_id')
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('status', '<>', 'draft')
-          .where((eb) =>
-            eb.or([
-              eb('in_reply_to', '=', msg.rfcMessageId!),
-              sql<boolean>`${msg.rfcMessageId} = ANY(references_ids)`,
-            ]),
-          )
-          .limit(1)
-          .executeTakeFirst();
-        if (childMsg) {
-          threadRow = { id: childMsg.thread_id };
-        }
-      }
-
       const isExistingThread = Boolean(threadRow);
       if (!threadRow) {
         threadRow = await ctx.trx

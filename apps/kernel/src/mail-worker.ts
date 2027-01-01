@@ -1300,6 +1300,19 @@ async function syncSingleMailbox(
           },
         );
       } catch (error) {
+        if (
+          allowSkipOnExamineFailure &&
+          committedAnyFolder &&
+          error instanceof DomainError &&
+          error.code === 'MAILBOX_AUTH_FAILED'
+        ) {
+          // A login NO (e.g. NO [LIMIT] throttle) or 503 greeting on a custom folder after system folders just
+          // authenticated cleanly must stop the custom loop without marking the whole mailbox needs_reauth (#13850).
+          console.warn(
+            `[mail-sync] stopping IMAP custom folders on auth/throttle error for ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
+          );
+          return 'custom_error_stop';
+        }
         if (isPermanentAuthError(error)) {
           await deps.runtime.execute(
             'mail.sync.apply',
@@ -1323,17 +1336,6 @@ async function syncSingleMailbox(
           errnoCode === 'ENETRESET' ||
           errnoCode === 'ECONNREFUSED' ||
           errnoCode === 'EHOSTUNREACH';
-        if (
-          allowSkipOnExamineFailure &&
-          error instanceof DomainError &&
-          error.code === 'MAILBOX_AUTH_FAILED'
-        ) {
-          // Transient 503 greeting/throttle on a custom folder login must stop the custom loop without marking needs_reauth (#13850).
-          console.warn(
-            `[mail-sync] stopping IMAP custom folders on transient auth error for ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
-          );
-          return 'custom_error_stop';
-        }
         if (
           allowSkipOnExamineFailure &&
           (error instanceof EgressError ||

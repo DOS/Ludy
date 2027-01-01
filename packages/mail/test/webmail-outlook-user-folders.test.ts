@@ -450,5 +450,23 @@ describe('Outlook sync of the user own folders (#13844)', () => {
     expect(underTrashBatch.foldersComplete).toBe(true);
     expect(underTrashBatch.skippedProviderFolderIds).toContain('deleted-sub');
     expect(underTrashBatch.skippedProviderFolderIds).not.toContain('live-sub');
+
+    // Early pendingItems drain pass must still report skippedProviderFolderIds so skipped folders are not re-created (#13850).
+    const drainCursor = JSON.stringify({
+      pendingItems: [
+        {
+          id: 'p-1',
+          conversationId: 'c-1',
+          providerFolderId: 'inbox-1',
+          isRead: false,
+          isFlagged: false,
+          receivedDateTime: null,
+          direction: 'inbound',
+        },
+      ],
+    });
+    const drainBatch = await underTrash.connector.syncIncremental('tok', drainCursor, { folderDeltaLinks: {} });
+    expect(drainBatch.skippedProviderFolderIds).toContain('deleted-sub');
+    expect(drainBatch.skippedProviderFolderIds).not.toContain('live-sub');
   });
 });

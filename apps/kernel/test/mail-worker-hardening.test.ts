@@ -3373,4 +3373,87 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(synced).toEqual(['INBOX', 'Projects/A']);
     expect(statuses).not.toContain('needs_reauth');
   });
+
+  it('does not mark mailbox needs_reauth on 401 login NO throttle during custom folder sync after INBOX succeeded (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const statuses: Array<string | undefined> = [];
+    const synced: string[] = [];
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: {
+          async appOn() {
+            return true;
+          },
+          async query(name: string) {
+            if (name === 'mail.mailbox.worker_context') {
+              return {
+                mailboxId: MAILBOX_ID,
+                scope: 'private',
+                ownerUserId: null,
+                provider: 'imap_smtp',
+                emailAddress: 'inbox@example.com',
+                status: 'active',
+                syncCursor: null,
+                lastSyncedAt: null,
+                imapHost: 'imap.example.com',
+                imapPort: 993,
+                smtpHost: 'smtp.example.com',
+                smtpPort: 587,
+                credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+              } satisfies MailMailboxWorkerContextView;
+            }
+            if (name === 'mail.sync.imap_state') return { folders: [] };
+            throw new Error(`unexpected query ${name}`);
+          },
+          async execute(name: string, input: MailSyncApplyInput) {
+            expect(name).toBe('mail.sync.apply');
+            statuses.push(input.mailboxStatus);
+            return { mailboxId: MAILBOX_ID, upserted: 0, deleted: 0, flagUpdated: 0 };
+          },
+        } as unknown as Runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: {
+          sandbox: new LudyMailSandboxConnector(),
+          imapSmtp: {
+            provider: 'imap_smtp' as const,
+            async verifyAndListFolders() {
+              return [
+                { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+                { providerFolderId: 'Projects/A', name: 'Projects/A', kind: 'custom' as const, sortOrder: 100 },
+                { providerFolderId: 'Projects/B', name: 'Projects/B', kind: 'custom' as const, sortOrder: 101 },
+              ];
+            },
+            async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+              synced.push(folderName);
+              if (folderName === 'Projects/A') {
+                throw new DomainError('MAILBOX_AUTH_FAILED', 401, 'IMAP login rejected by server');
+              }
+              return {
+                state: { providerFolderId: folderName, uidvalidity: 1, uidnext: 2, highestmodseq: null, uidvalidityReset: false },
+                upserts: [],
+                deletedUids: [],
+                flagUpdates: [],
+                nextFlagSweepOffset: 0,
+                nextCondstoreAfterUid: 0,
+                nextCondstoreTargetModseq: null,
+                hasMore: false,
+              };
+            },
+          } as unknown as LudyMailImapSmtpConnector,
+        },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(synced).toEqual(['INBOX', 'Projects/A']);
+    expect(statuses).not.toContain('needs_reauth');
+  });
 });

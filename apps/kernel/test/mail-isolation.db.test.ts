@@ -3416,63 +3416,6 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(caseM.msgs[0]?.pii_erased_at).not.toBeNull();
     expect(caseM.aliases).toHaveLength(0);
 
-    // Case N: Root m1 in INBOX + reply m2 in Sent + thread_link; delete m1 from INBOX and sync m1 in Projects.
-    // Reverse-reference lookup rejoins m1 to m2's thread instead of splitting the linked conversation.
-    await worker.execute(
-      'mail.sync.apply',
-      {
-        mailboxId: box.id,
-        messages: [
-          { ...makeInbound('INBOX', 181, '<root-stay-linked@example.com>'), sentAt: tRoot, subject: 'Root msg' },
-          {
-            ...makeOutbound('Sent', 182, '<reply-stay-linked@example.com>', true),
-            sentAt: tReply,
-            inReplyTo: '<root-stay-linked@example.com>',
-            referencesIds: ['<root-stay-linked@example.com>'],
-            subject: 'Re: Root msg',
-          },
-        ],
-      },
-      { actor: sysActor, orgId },
-    );
-    const caseNDealId = randomUUID();
-    const caseNThreadId = await withAdmin(async (c) => {
-      const tid = (
-        await c.query<{ thread_id: string }>(
-          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:181'`,
-          [orgId],
-        )
-      ).rows[0]!.thread_id;
-      await c.query(
-        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
-         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
-        [orgId, box.id, tid, caseNDealId, owner.id],
-      );
-      return tid;
-    });
-    await worker.execute(
-      'mail.sync.apply',
-      { mailboxId: box.id, deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 181 }] },
-      { actor: sysActor, orgId },
-    );
-    await worker.execute(
-      'mail.sync.apply',
-      {
-        mailboxId: box.id,
-        messages: [{ ...makeInbound('Projects', 183, '<root-stay-linked@example.com>'), sentAt: tRoot, subject: 'Root msg' }],
-      },
-      { actor: sysActor, orgId },
-    );
-    const caseN = await withAdmin(async (c) =>
-      (
-        await c.query<{ thread_id: string }>(
-          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:183'`,
-          [orgId],
-        )
-      ).rows,
-    );
-    expect(caseN).toEqual([{ thread_id: caseNThreadId }]);
-
     // Case O: Outbound custom-folder email removed & returned with a new UID keeps message.id and thread_id.
     await worker.execute(
       'mail.sync.apply',

@@ -941,6 +941,7 @@ export class LudyMailOutlookConnector {
       }
       return {
         folders,
+        ...(skippedFolderIds.size > 0 ? { skippedProviderFolderIds: [...skippedFolderIds] } : {}),
         upserts,
         deletedProviderMessageIds,
         flagUpdates,
