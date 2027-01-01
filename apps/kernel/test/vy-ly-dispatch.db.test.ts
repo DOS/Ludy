@@ -2348,7 +2348,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '1561', 25000000::numeric, 0, $3, $4),
+         VALUES ($1, $2, 1, '156', 25000000::numeric, 0, $3, $4),
                 ($1, $2, 2, '331', 0, 25000000::numeric, $3, $4)`,
         [orgId, docEntryId, vendorId, entityId],
       );
@@ -2531,7 +2531,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '1561', 25000000::numeric, 0, $3, $4),
+         VALUES ($1, $2, 1, '156', 25000000::numeric, 0, $3, $4),
                 ($1, $2, 2, '331', 0, 25000000::numeric, $3, $4)`,
         [qOrgId, qEntryId, qVendorId, qEntityId],
       );
@@ -2611,7 +2611,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
-         VALUES ($1, $2, 1, '1561', 2000000::numeric, 0, $3, $4),
+         VALUES ($1, $2, 1, '156', 2000000::numeric, 0, $3, $4),
                 ($1, $2, 2, '331', 0, 2000000::numeric, $3, $4)`,
         [qSmallOrgId, eId, vId, qSmallEntityId],
       );
