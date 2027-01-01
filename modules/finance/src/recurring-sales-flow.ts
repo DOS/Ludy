@@ -35,6 +35,7 @@ export interface FlowRecurringSalesDueCandidate {
   readonly horizonDays: number;
   readonly currency: string;
   readonly bucket: RecurringSalesDueBucketKey;
+  readonly matchingBuckets: readonly RecurringSalesDueBucketKey[];
   readonly activeScheduleCount: number;
   readonly pausedScheduleCount: number;
   readonly endedScheduleCount: number;
@@ -72,7 +73,9 @@ function classifyRecurringSalesBuckets(summary: {
   if (summary.overdueUnissuedDraftCount > 0) buckets.push('overdue');
   if (summary.failedRunCount > 0) buckets.push('failed_runs');
   if (summary.dueTodayCount > 0) buckets.push('due_today');
-  if (buckets.length === 0 && (summary.dueWithinHorizonCount > 0 || summary.unissuedDraftCount > 0)) {
+  const hasFutureDue = summary.dueWithinHorizonCount > summary.dueTodayCount;
+  const hasCurrentUnissued = summary.unissuedDraftCount > summary.overdueUnissuedDraftCount;
+  if (hasFutureDue || hasCurrentUnissued) {
     buckets.push('upcoming');
   }
   return buckets;
@@ -107,27 +110,50 @@ async function evaluateEntityRecurringSalesDue(
   }
 
   const period = summary.asOfDate.slice(0, 7);
-  // Honor preferredBucket only when it is genuinely active in the authoritative DB summary
-  // so dispatch preserves the exact triggered bucket without letting callers spoof urgency.
-  let bucket: RecurringSalesDueBucketKey | null = null;
-  if (preferredBucket && buckets.includes(preferredBucket)) {
+  // Strict bucket pinning on dispatch: when preferredBucket is supplied, require that exact
+  // bucket to still be active in the authoritative DB summary so a stale trigger never runs
+  // under one bucket's dedup key with another bucket's content.
+  if (preferredBucket !== null) {
+    if (!buckets.includes(preferredBucket)) {
+      return null;
+    }
     const preferredKey = compactRecurringSalesRunKey(entity, preferredBucket, period);
-    if (!excludedRunKeys.has(preferredKey)) {
-      bucket = preferredBucket;
+    if (excludedRunKeys.has(preferredKey)) {
+      return null;
     }
+    return {
+      legalEntityId: entity,
+      hasData: true,
+      status: 'active',
+      asOfDate: summary.asOfDate,
+      period,
+      horizonDays: summary.horizonDays,
+      currency,
+      bucket: preferredBucket,
+      matchingBuckets: [preferredBucket],
+      activeScheduleCount: summary.activeScheduleCount,
+      pausedScheduleCount: summary.pausedScheduleCount,
+      endedScheduleCount: summary.endedScheduleCount,
+      dueTodayCount: summary.dueTodayCount,
+      dueWithinHorizonCount: summary.dueWithinHorizonCount,
+      dueWithinHorizonTotal: summary.dueWithinHorizonTotal,
+      unissuedCount: summary.unissuedDraftCount,
+      unissuedTotal: summary.unissuedDraftTotal,
+      overdueCount: summary.overdueUnissuedDraftCount,
+      failedRunCount: summary.failedRunCount,
+      needsReview: true,
+      truncated,
+      runKey: preferredKey,
+    };
   }
-  if (bucket === null) {
-    for (const candidateBucket of buckets) {
-      const candidateKey = compactRecurringSalesRunKey(entity, candidateBucket, period);
-      if (!excludedRunKeys.has(candidateKey)) {
-        bucket = candidateBucket;
-        break;
-      }
-    }
-  }
-  if (bucket === null) {
+
+  const matchingBuckets = buckets.filter(
+    (b) => !excludedRunKeys.has(compactRecurringSalesRunKey(entity, b, period)),
+  );
+  if (matchingBuckets.length === 0) {
     return null;
   }
+  const bucket = matchingBuckets[0]!;
   const runKey = compactRecurringSalesRunKey(entity, bucket, period);
 
   // Strictly emit non-PII aggregate counts and canonical decimal.js totals.
@@ -141,6 +167,7 @@ async function evaluateEntityRecurringSalesDue(
     horizonDays: summary.horizonDays,
     currency,
     bucket,
+    matchingBuckets,
     activeScheduleCount: summary.activeScheduleCount,
     pausedScheduleCount: summary.pausedScheduleCount,
     endedScheduleCount: summary.endedScheduleCount,

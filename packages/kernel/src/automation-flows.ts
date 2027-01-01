@@ -1759,6 +1759,7 @@ interface FlowRecurringSalesDueCandidateShape {
   readonly horizonDays: number;
   readonly currency: string;
   readonly bucket: 'overdue' | 'failed_runs' | 'due_today' | 'upcoming';
+  readonly matchingBuckets?: readonly ('overdue' | 'failed_runs' | 'due_today' | 'upcoming')[];
   readonly activeScheduleCount: number;
   readonly pausedScheduleCount: number;
   readonly endedScheduleCount: number;
@@ -14247,51 +14248,61 @@ async function evaluateFlowScheduleCandidates(
             if (!row.hasData || !row.runKey) {
               continue;
             }
-            // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
-            // never consume the (legalEntityId, bucket, period) dedup key (#14219).
-            const triggerMap = new Map<string, unknown>([
-              ['recurringSales.legalEntityId', row.legalEntityId],
-              ['recurringSales.asOfDate', row.asOfDate],
-              ['recurringSales.period', row.period],
-              ['recurringSales.horizonDays', row.horizonDays],
-              ['recurringSales.currency', row.currency],
-              ['recurringSales.bucket', row.bucket],
-              ['recurringSales.bucketLabel', flowRecurringSalesBucketLabel(row.bucket, 'vi')],
-              ['recurringSales.activeScheduleCount', row.activeScheduleCount],
-              ['recurringSales.pausedScheduleCount', row.pausedScheduleCount],
-              ['recurringSales.endedScheduleCount', row.endedScheduleCount],
-              ['recurringSales.dueTodayCount', row.dueTodayCount],
-              ['recurringSales.dueWithinHorizonCount', row.dueWithinHorizonCount],
-              ['recurringSales.dueWithinHorizonTotal', row.dueWithinHorizonTotal],
-              ['recurringSales.unissuedCount', row.unissuedCount],
-              ['recurringSales.unissuedTotal', row.unissuedTotal],
-              ['recurringSales.overdueCount', row.overdueCount],
-              ['recurringSales.failedRunCount', row.failedRunCount],
-              ['recurringSales.needsReview', row.needsReview],
-              ['recurringSales.truncated', row.truncated],
-              ['recurringSales.hasData', row.hasData],
-            ]);
-            if (
-              !evaluateFlowConditions(
-                flowConditions,
-                triggerMap,
-                FLOW_TRIGGER_SPECS['finance.recurring_sales.due'].fields,
-              )
-            ) {
-              continue;
+            // Evaluate flow conditions per active, non-excluded bucket in priority order
+            // so a rejected higher-priority bucket never masks a lower-priority matching bucket
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14271).
+            const candidateBuckets =
+              row.matchingBuckets && row.matchingBuckets.length > 0
+                ? row.matchingBuckets
+                : [row.bucket];
+            const compactEntity = row.legalEntityId.replace(/-/g, '').toLowerCase();
+            for (const candidateBucket of candidateBuckets) {
+              const triggerMap = new Map<string, unknown>([
+                ['recurringSales.legalEntityId', row.legalEntityId],
+                ['recurringSales.asOfDate', row.asOfDate],
+                ['recurringSales.period', row.period],
+                ['recurringSales.horizonDays', row.horizonDays],
+                ['recurringSales.currency', row.currency],
+                ['recurringSales.bucket', candidateBucket],
+                ['recurringSales.bucketLabel', flowRecurringSalesBucketLabel(candidateBucket, 'vi')],
+                ['recurringSales.activeScheduleCount', row.activeScheduleCount],
+                ['recurringSales.pausedScheduleCount', row.pausedScheduleCount],
+                ['recurringSales.endedScheduleCount', row.endedScheduleCount],
+                ['recurringSales.dueTodayCount', row.dueTodayCount],
+                ['recurringSales.dueWithinHorizonCount', row.dueWithinHorizonCount],
+                ['recurringSales.dueWithinHorizonTotal', row.dueWithinHorizonTotal],
+                ['recurringSales.unissuedCount', row.unissuedCount],
+                ['recurringSales.unissuedTotal', row.unissuedTotal],
+                ['recurringSales.overdueCount', row.overdueCount],
+                ['recurringSales.failedRunCount', row.failedRunCount],
+                ['recurringSales.needsReview', row.needsReview],
+                ['recurringSales.truncated', row.truncated],
+                ['recurringSales.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.recurring_sales.due'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = `${compactEntity}:${candidateBucket}:${row.period}`;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.recurring_sales.due',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  bucket: candidateBucket,
+                },
+              });
+              break;
             }
-            const idempotencyKey = `${keyPrefix}${row.runKey}`;
-            if (await alreadyHasRun(idempotencyKey)) continue;
-            candidates.push({
-              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-              triggerEventType: 'finance.recurring_sales.due',
-              idempotencyKey,
-              rawPayload: {
-                legalEntityId: row.legalEntityId,
-                asOfDate: row.asOfDate,
-                bucket: row.bucket,
-              },
-            });
           }
 
           if (rsRows.length < pageSize) break;

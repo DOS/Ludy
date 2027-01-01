@@ -453,6 +453,7 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
       horizonDays: 14,
       currency: 'VND',
       bucket: 'overdue',
+      matchingBuckets: ['overdue', 'due_today', 'upcoming'],
       activeScheduleCount: 2,
       pausedScheduleCount: 1,
       endedScheduleCount: 0,
@@ -491,7 +492,7 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
       expect(evalSerialized).not.toContain(secret);
     }
 
-    // 7. excludeRunKeys applies before limit and falls through to the next matching urgency bucket.
+    // 7. excludeRunKeys applies before limit and falls through to the next matching urgency bucket (including upcoming).
     const excluded = await worker.query<FlowRecurringSalesDueCandidate[]>(
       'finance.flow.recurring_sales_due_candidates_eval',
       {
@@ -501,6 +502,7 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
         excludeRunKeys: [
           compactRecurringSalesRunKey(entityA1, 'overdue', periodYm),
           compactRecurringSalesRunKey(entityA1, 'due_today', periodYm),
+          compactRecurringSalesRunKey(entityA1, 'upcoming', periodYm),
         ],
       },
       { orgId: orgA, actor: asSystem },
@@ -518,6 +520,20 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
     );
     expect(fallthrough).toHaveLength(1);
     expect(fallthrough[0]!.bucket).toBe('due_today');
+    expect(fallthrough[0]!.matchingBuckets).toEqual(['due_today', 'upcoming']);
+
+    // Stale preferredBucket must return [] rather than silently falling through to another bucket.
+    const stalePinned = await worker.query<FlowRecurringSalesDueCandidate[]>(
+      'finance.flow.recurring_sales_due_candidates_eval',
+      {
+        legalEntityId: entityA1,
+        horizonDays: 14,
+        preferredBucket: 'failed_runs',
+        limit: 1,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(stalePinned).toEqual([]);
 
     // 8. Cross-org lookup rejected with LEGAL_ENTITY_NOT_ALLOWED.
     await expect(
@@ -619,8 +635,8 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
       }
     }
 
-    // Deduplication: when overdue + due_today are both present, repeat sweep emits due_today once,
-    // then yields 0 candidates once both matching buckets have been dispatched.
+    // Deduplication: overdue + due_today + upcoming are active; failed_runs joins after seeding failure;
+    // repeat sweep yields 0 candidates once all active buckets have been dispatched.
     const sweepDueToday = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -674,6 +690,27 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
         triggerEventType: 'finance.recurring_sales.due',
         rawPayload: sweepFailedAfterOverdue.candidates[0]!.rawPayload,
         idempotencyKey: sweepFailedAfterOverdue.candidates[0]!.idempotencyKey,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+
+    // upcoming is NOT suppressed by overdue/due_today/failed_runs when a future schedule exists inside horizon.
+    const sweepUpcoming = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepUpcoming.candidates).toHaveLength(1);
+    expect(sweepUpcoming.candidates[0]!.idempotencyKey).toContain(':upcoming:');
+    await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: sweepUpcoming.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.recurring_sales.due',
+        rawPayload: sweepUpcoming.candidates[0]!.rawPayload,
+        idempotencyKey: sweepUpcoming.candidates[0]!.idempotencyKey,
         deferAiSteps: true,
       },
       { orgId: orgA, actor: asSystem },
@@ -833,6 +870,66 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
     );
     expect(escalated.candidates).toHaveLength(1);
     expect(escalated.candidates[0]!.idempotencyKey).toContain(':failed_runs:');
+
+    // Verify condition on recurringSales.bucket matches due_today even while an overdue draft exists.
+    const bucketCondOrg = (await createOrg(app, asUser(ownerA), 'RS Bucket Condition Org')).orgId;
+    const bucketCondEntity = await admin(async (c) =>
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [bucketCondOrg])).rows[0]!.id,
+    );
+    const bucketCondInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'recurring_sales_due_review', enable: false, legalEntityId: bucketCondEntity },
+      { orgId: bucketCondOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: bucketCondInstalled.id,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'recurringSales.bucket', op: 'eq', value: 'due_today' }],
+        },
+      },
+      { orgId: bucketCondOrg, actor: asUser(ownerA) },
+    );
+    const bucketCondFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: bucketCondInstalled.id },
+      { orgId: bucketCondOrg, actor: asUser(ownerA) },
+    );
+    const bcSchedId = await seedSchedule({
+      orgId: bucketCondOrg,
+      legalEntityId: bucketCondEntity,
+      name: 'Due Today Behind Overdue',
+      status: 'active',
+      nextRunOn: todayIso,
+      unitPrice: '500000',
+      createdBy: ownerA,
+    });
+    await seedOverdueDraftRun({
+      orgId: bucketCondOrg,
+      legalEntityId: bucketCondEntity,
+      scheduleId: bcSchedId,
+      billingPeriod: addDaysUtc(todayIso, -1).slice(0, 7),
+      invoiceDate: addDaysUtc(todayIso, -1),
+      subtotal: '500000',
+      vatAmount: '50000',
+      total: '550000',
+      buyerName: 'Bucket Condition Co',
+      createdBy: ownerA,
+    });
+    const bcSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: bucketCondFlow.id, limit: 10 },
+      { orgId: bucketCondOrg, actor: asSystem },
+    );
+    expect(bcSweep.candidates).toHaveLength(1);
+    expect(bcSweep.candidates[0]!.idempotencyKey).toContain(':due_today:');
+    expect(bcSweep.candidates[0]!.rawPayload).toEqual({
+      legalEntityId: bucketCondEntity,
+      asOfDate: todayIso,
+      bucket: 'due_today',
+    });
 
     // Multi-entity pagination past 50 empty entities (55 empty + 1 active entity #56).
     const activeEntity = randomUUID();
