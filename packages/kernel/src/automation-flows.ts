@@ -9835,7 +9835,8 @@ async function loadDryRunSamples(
           SELECT
             ce.le_id,
             ce.target_year,
-            ce.expires_on
+            ce.expires_on,
+            (ce.expires_on < ${asOfDate}::date) AS is_overdue
           FROM committed_entries ce
           INNER JOIN taken_q1 tq
             ON tq.id = ce.id
@@ -9848,12 +9849,12 @@ async function loadDryRunSamples(
           SELECT
             ar.le_id,
             ar.target_year,
-            (ar.expires_on < ${asOfDate}::date) AS is_overdue,
-            COUNT(*) FILTER (WHERE ar.expires_on >= ${asOfDate}::date)::integer AS expiring_soon_cnt,
-            COUNT(*) FILTER (WHERE ar.expires_on < ${asOfDate}::date)::integer AS expired_unprocessed_cnt,
+            ar.is_overdue,
+            COUNT(*) FILTER (WHERE NOT ar.is_overdue)::integer AS expiring_soon_cnt,
+            COUNT(*) FILTER (WHERE ar.is_overdue)::integer AS expired_unprocessed_cnt,
             MIN(ar.expires_on) AS earliest_exp
           FROM at_risk ar
-          GROUP BY ar.le_id, ar.target_year, (ar.expires_on < ${asOfDate}::date)
+          GROUP BY ar.le_id, ar.target_year, ar.is_overdue
         )
         SELECT
           g.le_id AS legal_entity_id,
@@ -14546,7 +14547,7 @@ async function evaluateFlowScheduleCandidates(
           })
           .map((row) => ({
             row,
-            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.toYear}:${row.bucket}`,
+            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.toYear}:${row.bucket}:${row.earliestExpiryOn.replaceAll('-', '')}`,
           }));
         if (entries.length === 0) break;
 
