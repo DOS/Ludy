@@ -104,7 +104,6 @@ import { RecordingChip } from './components/recording-chip.tsx';
 import { RecordingHost } from './components/recording-host.tsx';
 import { RoutePendingSkeleton } from './components/route-pending-skeleton.tsx';
 import { Toaster } from './components/toaster.tsx';
-import { VersionBanner } from './components/version-banner.tsx';
 import { parseSignBulkSearch } from './lib/sign-bulk-search.ts';
 import { parseSignTemplatesSearch } from './lib/sign-templates-search.ts';
 import {
@@ -401,7 +400,6 @@ function requireInstalledOutside(matches: readonly { fullPath: unknown }[]) {
 const rootRoute = createRootRoute({
   component: () => (
     <>
-      <VersionBanner />
       <Outlet />
       {/* The recording bar and the recorder's host (#3197): a recording can run on any screen, so they live above the org layout. */}
       <RecordingChip />

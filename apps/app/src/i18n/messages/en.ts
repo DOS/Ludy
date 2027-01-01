@@ -36,8 +36,6 @@ export const en = {
     serverReconnecting: 'Reconnecting automatically...',
     serverChecking: 'Checking the connection...',
     serverRetryStopped: 'Automatic retries have stopped. Check your connection, then select Retry now.',
-    newVersion: '{brand} has a new version being rolled out. Reload the page; if this message stays, try again in a few minutes.',
-    newVersionReload: 'Reload',
     configLoadFailed: 'Could not load the configuration',
     reload: 'Reload',
     signOut: 'Sign out',
