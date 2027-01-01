@@ -569,6 +569,37 @@ describe('MailPage prefetch wiring and MailThreadList handlers (#14292)', () => 
     expect(countCalls(T_3)).toBe(2);
   });
 
+  it('re-warms top-2 threads after mark-read invalidates mail queries even when idleWarmKey is unchanged', async () => {
+    await mountMailPage();
+    await act(async () => {
+      for (const cb of idleCallbacks.splice(0)) cb();
+      await flush();
+    });
+
+    const countCalls = (threadId: string) =>
+      apiMockState.threadGetCalls.filter((id) => id === threadId).length;
+    expect(countCalls(T_2)).toBe(1);
+    expect(countCalls(T_3)).toBe(1);
+
+    // Mark the already-open T_1 as read (T_1 is excluded from idleWarmKey, so the key stays identical).
+    await act(async () => {
+      workspaceCapture.latest!.onMarkThreadsRead?.([T_1]);
+      await flush();
+    });
+
+    const t2Key = ['mail', 'threadGet', { threadId: T_2 }] as const;
+    expect(mockQueryClient.getQueryState(t2Key)?.isInvalidated).toBe(true);
+    expect(idleCallbacks.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      for (const cb of idleCallbacks.splice(0)) cb();
+      await flush();
+    });
+
+    expect(countCalls(T_2)).toBe(2);
+    expect(countCalls(T_3)).toBe(2);
+  });
+
   it('clears failed background prefetch so opening the thread later starts clean', async () => {
     apiMockState.failThreadIds.add(T_2);
     await mountMailPage();

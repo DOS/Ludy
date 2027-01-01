@@ -622,6 +622,47 @@ describe('prefetchMailThread (#14292)', () => {
     }
   });
 
+  it('skips expiry eviction when QueryClient data was refreshed after the prefetch completed', async () => {
+    stubBrowserEnv();
+    let clock = 10_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const makeOpts = (threadId: string) => ({
+      queryKey: mailThreadQueryKey(threadId),
+      queryFn: async () => ({ thread: { id: threadId, mailboxId: MB_A }, messages: [] }),
+    });
+    const deps = {
+      queryClient: qc,
+      orgSlug: 'acme',
+      userId: 'user-1',
+      mailboxId: MB_A,
+      maxEntries: 10,
+      now: () => clock,
+      getCurrentOrg: () => 'acme',
+      getQueryOptions: makeOpts,
+    };
+
+    try {
+      await prefetchMailThread(deps, makeTarget({ threadId: T_1 }));
+
+      // Simulate an observer opening T_1, refetching newer data, and closing T_1.
+      const observer = new QueryObserver(qc, makeOpts(T_1));
+      const unsub = observer.subscribe(() => undefined);
+      clock += 10_000;
+      await qc.refetchQueries({ queryKey: mailThreadQueryKey(T_1), exact: true });
+      unsub();
+
+      // Registry entry is now expired, but QueryClient holds newer dataUpdatedAt.
+      clock = 10_000 + MAIL_PREFETCH_TTL_MS + 1;
+      await prefetchMailThread(deps, makeTarget({ threadId: T_2 }));
+
+      expect(qc.getQueryData(mailThreadQueryKey(T_1))).toBeDefined();
+      expect(qc.getQueryData(mailThreadQueryKey(T_2))).toBeDefined();
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
   it('removes unobserved query started before a mid-flight cache epoch bump', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

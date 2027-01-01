@@ -111,6 +111,7 @@ interface RegistryLruMeta {
   readonly queryKey: QueryKey;
   readonly queryHash: string;
   readonly expiresAt: number;
+  readonly dataUpdatedAt: number;
 }
 
 interface RegistryInFlightMeta {
@@ -247,14 +248,14 @@ function pruneAndEvictRegistry(
       state.errorBackoffByScope.delete(scopeKey);
     }
   }
-  const evicted: RegistryLruMeta[] = [];
+  const evicted: Array<{ meta: RegistryLruMeta; isExpired: boolean }> = [];
   for (const [scopeKey, meta] of state.lru) {
     if (nowMs >= meta.expiresAt) {
       state.lru.delete(scopeKey);
       if (state.byThreadId.get(meta.threadId)?.scopeKey === scopeKey) {
         state.byThreadId.delete(meta.threadId);
       }
-      evicted.push(meta);
+      evicted.push({ meta, isExpired: true });
     }
   }
   while (state.lru.size > maxEntries) {
@@ -266,7 +267,7 @@ function pruneAndEvictRegistry(
       if (state.byThreadId.get(oldest.threadId)?.scopeKey === oldestKey) {
         state.byThreadId.delete(oldest.threadId);
       }
-      evicted.push(oldest);
+      evicted.push({ meta: oldest, isExpired: false });
     }
   }
   if (evicted.length === 0) return;
@@ -275,13 +276,17 @@ function pruneAndEvictRegistry(
   for (const flight of state.inFlight.values()) activeHashes.add(flight.queryHash);
   const cache =
     typeof queryClient.getQueryCache === 'function' ? queryClient.getQueryCache() : undefined;
-  for (const meta of evicted) {
+  for (const { meta, isExpired } of evicted) {
     if (activeHashes.has(meta.queryHash)) continue;
     const q = cache && typeof cache.get === 'function' ? cache.get(meta.queryHash) : undefined;
     if (!q) continue;
     const hasObservers =
       typeof q.getObserversCount === 'function' && q.getObserversCount() > 0;
-    if (!hasObservers && q.state?.fetchStatus !== 'fetching') {
+    const refreshedAfterPrefetch =
+      isExpired &&
+      typeof q.state?.dataUpdatedAt === 'number' &&
+      q.state.dataUpdatedAt > meta.dataUpdatedAt;
+    if (!hasObservers && q.state?.fetchStatus !== 'fetching' && !refreshedAfterPrefetch) {
       queryClient.removeQueries({ queryKey: meta.queryKey, exact: true });
     }
   }
@@ -793,6 +798,7 @@ export async function prefetchMailThread<
         queryKey,
         queryHash,
         expiresAt: doneMs + staleTime,
+        dataUpdatedAt: queryAfter?.state.dataUpdatedAt ?? 0,
       };
       clientState.lru.delete(scopeKey);
       clientState.lru.set(scopeKey, meta);
