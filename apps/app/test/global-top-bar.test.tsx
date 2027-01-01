@@ -54,6 +54,7 @@ vi.mock('../src/lib/api.ts', async () => {
 });
 
 const { GlobalTopBar } = await import('../src/components/global-top-bar.tsx');
+const { DesktopDragStrip } = await import('../src/components/desktop-drag-strip.tsx');
 const { PhoneHeader } = await import('../src/components/phone-header.tsx');
 const { Logo, LogoMark } = await import('../src/components/ui.tsx');
 const { VyDrawerBody } = await import('../src/components/vy-drawer.tsx');
@@ -526,6 +527,53 @@ describe('GlobalTopBar and VyDrawerBody SSR', () => {
       expect(searchBtnOpen).toContain('[-webkit-app-region:no-drag]');
       const rightClusterOpen = macHtml.match(/<div[^>]*data-testid="topbar-utility-cluster"[^>]*>/)?.[0] ?? '';
       expect(rightClusterOpen).toContain('[-webkit-app-region:no-drag]');
+
+      // PhoneHeader (reached via narrow width or page zoom) gets matching inset, drag, and no-drag classes on macOS only.
+      const macPhoneHtml = render(
+        'vi',
+        <PhoneHeader
+          slug="acme"
+          orgName="Acme"
+          attention={false}
+          onOpenMenu={() => undefined}
+          onOpenPalette={() => undefined}
+          onOpenVy={() => undefined}
+          gmName="Vy"
+        />,
+      );
+      const phoneHeaderOpen = macPhoneHtml.match(/<header[^>]*data-testid="phone-header"[^>]*>/)?.[0] ?? '';
+      expect(phoneHeaderOpen).toContain('pl-[76px]');
+      expect(phoneHeaderOpen).toContain('[-webkit-app-region:drag]');
+      expect(macPhoneHtml.match(/<a[^>]*data-testid="phone-home-link"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
+      expect(macPhoneHtml.match(/<button[^>]*data-testid="phone-vy-btn"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
+      expect(macPhoneHtml.match(/<button[^>]*data-testid="phone-search"[^>]*>/)?.[0] ?? '').toContain('[-webkit-app-region:no-drag]');
+
+      // Fallback drag strip for non-org screens (/login, /mfa, /onboarding, error/not-found) renders only on macOS Desktop.
+      const macStripHtml = render('vi', <DesktopDragStrip />);
+      expect(macStripHtml).toContain('data-testid="desktop-drag-strip"');
+      expect(macStripHtml).toContain('[-webkit-app-region:drag]');
+
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: { ludyWorkspace: { hasInsetTitleBar: false } },
+      });
+      expect(render('vi', <DesktopDragStrip />)).toBe('');
+      expect(
+        render(
+          'vi',
+          <PhoneHeader
+            slug="acme"
+            orgName="Acme"
+            attention={false}
+            onOpenMenu={() => undefined}
+            onOpenPalette={() => undefined}
+          />,
+        ),
+      ).not.toContain('[-webkit-app-region:drag]');
+
+      delete (globalThis as { window?: unknown }).window;
+      expect(render('vi', <DesktopDragStrip />)).toBe('');
     } finally {
       restoreWindow();
     }

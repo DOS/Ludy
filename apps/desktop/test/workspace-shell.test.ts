@@ -638,6 +638,8 @@ describe('Workspace Shell', () => {
     expect(decodedHtml).toContain('lang="vi"');
     expect(decodedHtml).toContain('Không thể kết nối tới Ludy');
     expect(decodedHtml).toContain('Offline:');
+    expect(decodedHtml).toContain('class="titlebar-drag"');
+    expect(decodedHtml).toContain('-webkit-app-region:drag');
     // Window is shown even though ready-to-show never fired
     expect(win.show).toHaveBeenCalledTimes(1);
 

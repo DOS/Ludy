@@ -108,6 +108,7 @@ import {
 } from '../lib/vy-floating-dock.ts';
 import { OPEN_VY_DRAWER_EVENT, type OpenVyDrawerDetail } from '../lib/home-vy.ts';
 import {
+  hasDesktopInsetTitleBar,
   isLudyDesktop,
   isSafeWorkspaceRoute,
   onDesktopNavigateRoute,
@@ -1654,7 +1655,12 @@ export function OrgLayout() {
           e.preventDefault();
           main.current?.focus();
         }}
-        className="sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:left-2 focus-visible:z-50 focus-visible:rounded-lg focus-visible:border focus-visible:border-ring focus-visible:bg-background focus-visible:px-4 focus-visible:py-3 focus-visible:text-sm focus-visible:font-medium focus-visible:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+        className={cn(
+          'sr-only focus-visible:not-sr-only focus-visible:fixed focus-visible:top-2 focus-visible:z-50 focus-visible:rounded-lg focus-visible:border focus-visible:border-ring focus-visible:bg-background focus-visible:px-4 focus-visible:py-3 focus-visible:text-sm focus-visible:font-medium focus-visible:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+          hasDesktopInsetTitleBar()
+            ? 'focus-visible:left-[76px] [-webkit-app-region:no-drag]'
+            : 'focus-visible:left-2',
+        )}
       >
         {t('skipToContent')}
       </a>

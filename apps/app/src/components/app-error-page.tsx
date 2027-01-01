@@ -26,6 +26,7 @@ import {
 } from '../lib/oauth-login.ts';
 import { wipeQueryCache } from '../lib/query-cache-idb.ts';
 import { signOut } from '../lib/session-actions.ts';
+import { DesktopDragStrip } from './desktop-drag-strip.tsx';
 import { Logo, ScreenTitle } from './ui.tsx';
 
 export interface AppErrorPageProps {
@@ -167,6 +168,7 @@ export function AppErrorPage({
 
     return (
       <main className="flex min-h-full items-center justify-center bg-background px-4 py-12">
+        <DesktopDragStrip />
         <Card className="relative block w-full max-w-md p-6 text-left">
           <div className="flex items-center justify-between gap-2">
             <Logo />
@@ -201,6 +203,7 @@ export function AppErrorPage({
 
   return (
     <main className="flex min-h-full items-center justify-center bg-background px-4">
+      <DesktopDragStrip />
       <div className="max-w-md text-center">
         <ScreenTitle name={t('error')} />
         <h1 className="text-lg font-semibold text-foreground">{t('error')}</h1>
