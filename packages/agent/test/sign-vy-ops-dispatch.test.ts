@@ -58,7 +58,7 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(built.prompt).toContain('renewal_and_expiry_pack');
   });
 
-  it('routes all 6 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+  it('routes all 7 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
     expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
       kind: 'renewal_and_expiry_pack',
       horizonDays: 30,
@@ -422,6 +422,54 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
         language: 'en',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát hồ sơ chờ duyệt nội bộ, sửa điều khoản và KYC trong 90 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check stalled internal approvals and open clause redlines',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check KYC checks and pending counterparty change requests',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check pending approvals and renewals together',
+        language: 'en',
+      }).kind,
+    ).toBe('renewal_and_expiry_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check internal approvals and renewals together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(hasSingleSignVyOpsTopic('Check stalled internal approvals and KYC')).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check audit dossier readiness and Playbook risks')).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check signing velocity and deposit health')).toBe(true);
     expect(hasSingleSignVyOpsTopic(FACTS.taskText)).toBe(true);

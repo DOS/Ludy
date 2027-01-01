@@ -30,6 +30,7 @@ import {
   type SignDossierTaxAuditPiece,
   type SignPlaybookSeverityContract,
   type SignVyOpsAlertKind,
+  type SignVyOpsApprovalsRedlinesAndKycPack,
   type SignVyOpsBulkVelocityAndDepositHealthPack,
   type SignVyOpsCurrencyTotals,
   type SignVyOpsDayBucket,
@@ -45,6 +46,9 @@ import {
   type SignVyOpsObligationsAndMilestonesPack,
   type SignVyOpsPackPayload,
   type SignVyOpsPostSealHandoffPack,
+  type SignVyOpsPreSendAgeBucket,
+  type SignVyOpsPreSendAlertItem,
+  type SignVyOpsPreSendBlockerKind,
   type SignVyOpsReadinessInput,
   type SignVyOpsReadinessResult,
   type SignVyOpsRenewalAlertItem,
@@ -104,12 +108,16 @@ const OBLIGATIONS_SCAN_LIMIT = 500;
 const BULK_VELOCITY_SCAN_LIMIT = 2000;
 const DEPOSIT_SCAN_LIMIT = 500;
 const DOSSIER_SCAN_LIMIT = 500;
+const APPROVAL_SCAN_LIMIT = 500;
+const APPROVAL_STEP_SCAN_LIMIT = 2500;
+const REDLINE_SCAN_LIMIT = 1000;
+const KYC_SCAN_LIMIT = 1000;
 const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 6 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
+  'Vy sẵn sàng tổng hợp 7 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
 const SIGN_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 6 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
+  'Vy is ready to prepare 7 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
 const SIGN_READINESS_HINT_OFF_VI =
   'Ứng dụng Ký kết (eSign) hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const SIGN_READINESS_HINT_OFF_EN =
@@ -2245,6 +2253,374 @@ async function buildDossierReadinessAndPlaybookPack(
   };
 }
 
+const PRE_SEND_BLOCKER_RANK: Readonly<Record<SignVyOpsPreSendBlockerKind, number>> = {
+  kyc_mismatch: 0,
+  approval_changes_requested: 1,
+  approval_pending_stalled: 2,
+  redlines_open: 3,
+  kyc_needs_review: 4,
+  kyc_pending: 5,
+};
+
+function preSendAgeBucketOf(ageHours: number): SignVyOpsPreSendAgeBucket {
+  if (ageHours < 24) return 'lt_24h';
+  if (ageHours < SIGN_STUCK_VIEWED_HOURS) return 'h24_48';
+  if (ageHours < EXPIRING_SOON_URGENT_HOURS) return 'h48_72';
+  if (ageHours < 24 * 7) return 'd3_7';
+  return 'd8_plus';
+}
+
+function ageHoursSince(raw: Date | string | null | undefined, nowMs: number): number {
+  if (raw === null || raw === undefined) return 0;
+  const ms = new Date(raw).getTime();
+  if (!Number.isFinite(ms) || ms >= nowMs) return 0;
+  return Math.floor((nowMs - ms) / 3_600_000);
+}
+
+async function buildApprovalsRedlinesAndKycPack(
+  ctx: CommandContext,
+  windowDays: 30 | 90,
+  now: Date,
+): Promise<SignVyOpsApprovalsRedlinesAndKycPack> {
+  const nowMs = now.getTime();
+  const windowStart = new Date(nowMs - windowDays * 86_400_000);
+
+  const [
+    approvalEnvRows,
+    redlineOpenRows,
+    redlineResolvedCountRows,
+    kycOpenRows,
+    kycMatchedCountRows,
+  ] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select([
+        'e.id',
+        'e.approval_status',
+        'e.approval_round',
+        'e.approval_requested_at',
+        'e.created_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.status', '=', 'draft')
+      .where('e.approval_status', 'in', ['pending', 'changes_requested'])
+      .where('e.approval_round', '>', 0)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy(sql`COALESCE(e.approval_requested_at, e.created_at) ASC`)
+      .orderBy('e.id', 'asc')
+      .limit(APPROVAL_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_change_request as r')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
+      )
+      .select([
+        'r.envelope_id',
+        'r.status',
+        'r.created_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('r.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('r.status', '=', 'open')
+      .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('r.created_at', 'asc')
+      .orderBy('r.id', 'asc')
+      .limit(REDLINE_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_change_request as r')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'r.org_id').onRef('e.id', '=', 'r.envelope_id'),
+      )
+      .select([
+        'r.status',
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
+      .where('r.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('r.status', 'in', ['addressed', 'dismissed'])
+      .where(sql<boolean>`COALESCE(r.resolved_at, r.updated_at) >= ${windowStart}`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .groupBy(['r.status', 'e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.kyc_check as kc')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+      )
+      .innerJoin('ludy_sign.field as f', (join) =>
+        join
+          .onRef('f.org_id', '=', 'kc.org_id')
+          .onRef('f.envelope_id', '=', 'kc.envelope_id')
+          .onRef('f.id', '=', 'kc.field_id')
+          .on('f.field_type', '=', 'attachment')
+          .onRef('f.attachment_file_id', '=', 'kc.file_id'),
+      )
+      .select([
+        'kc.envelope_id',
+        'kc.status',
+        'kc.checked_at',
+        'kc.updated_at',
+        'kc.created_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('kc.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('kc.status', 'in', ['pending', 'mismatch', 'needs_review'])
+      .where('e.status', 'in', ['draft', 'sent', 'in_progress'])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy(sql`COALESCE(kc.checked_at, kc.updated_at, kc.created_at) ASC`)
+      .orderBy('kc.id', 'asc')
+      .limit(KYC_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.kyc_check as kc')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'kc.org_id').onRef('e.id', '=', 'kc.envelope_id'),
+      )
+      .innerJoin('ludy_sign.field as f', (join) =>
+        join
+          .onRef('f.org_id', '=', 'kc.org_id')
+          .onRef('f.envelope_id', '=', 'kc.envelope_id')
+          .onRef('f.id', '=', 'kc.field_id')
+          .on('f.field_type', '=', 'attachment')
+          .onRef('f.attachment_file_id', '=', 'kc.file_id'),
+      )
+      .select([
+        'e.source_kind',
+        'e.retained_org_visible',
+        sql<string>`pg_catalog.count(*)::text`.as('cnt'),
+      ])
+      .where('kc.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('kc.status', '=', 'matched')
+      .where(sql<boolean>`COALESCE(kc.checked_at, kc.updated_at) >= ${windowStart}`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .groupBy(['e.source_kind', 'e.retained_org_visible'])
+      .execute(),
+  ]);
+
+  let approvalsTruncated = approvalEnvRows.length > APPROVAL_SCAN_LIMIT;
+  const safeApprovalEnvs = approvalEnvRows
+    .slice(0, APPROVAL_SCAN_LIMIT)
+    .filter((row) => !isConfidentialEnvelopeRow(row));
+  const safeApprovalEnvByRound = new Map<string, number>();
+  for (const row of safeApprovalEnvs) {
+    safeApprovalEnvByRound.set(row.id, row.approval_round);
+  }
+
+  let approvalStepsTruncated = false;
+  let pendingStepsCount = 0;
+  let waitingStepsCount = 0;
+  if (safeApprovalEnvs.length > 0) {
+    const stepRows = await ctx.trx
+      .selectFrom('ludy_sign.envelope_approval_step as s')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 's.org_id').onRef('e.id', '=', 's.envelope_id'),
+      )
+      .select([
+        's.envelope_id',
+        's.round',
+        's.status',
+        'e.approval_round',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('s.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('s.envelope_id', 'in', safeApprovalEnvs.map((r) => r.id))
+      .where('s.round', '>', 0)
+      .where(sql<boolean>`s.round = e.approval_round`)
+      .where('s.status', 'in', ['pending', 'waiting'])
+      .where('e.status', '=', 'draft')
+      .where('e.approval_status', '=', 'pending')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .limit(APPROVAL_STEP_SCAN_LIMIT + 1)
+      .execute();
+    approvalStepsTruncated = stepRows.length > APPROVAL_STEP_SCAN_LIMIT;
+    for (const step of stepRows.slice(0, APPROVAL_STEP_SCAN_LIMIT)) {
+      if (isConfidentialEnvelopeRow(step)) continue;
+      if (safeApprovalEnvByRound.get(step.envelope_id) !== step.round) continue;
+      if (step.status === 'pending') pendingStepsCount += 1;
+      else if (step.status === 'waiting') waitingStepsCount += 1;
+    }
+  }
+  approvalsTruncated = approvalsTruncated || approvalStepsTruncated;
+
+  const blockersByEnv = new Map<
+    string,
+    { blockers: Set<SignVyOpsPreSendBlockerKind>; maxAgeHours: number }
+  >();
+  const recordBlocker = (
+    envId: string,
+    blocker: SignVyOpsPreSendBlockerKind,
+    ageHours: number,
+  ): void => {
+    const existing = blockersByEnv.get(envId);
+    if (existing) {
+      existing.blockers.add(blocker);
+      if (ageHours > existing.maxAgeHours) existing.maxAgeHours = ageHours;
+    } else {
+      blockersByEnv.set(envId, { blockers: new Set([blocker]), maxAgeHours: ageHours });
+    }
+  };
+
+  let pendingEnvelopesCount = 0;
+  let changesRequestedEnvelopesCount = 0;
+  let stalledOver48hEnvelopesCount = 0;
+  let stalledOver72hEnvelopesCount = 0;
+  let maxPendingHours: number | null = null;
+
+  for (const row of safeApprovalEnvs) {
+    const ageHours = ageHoursSince(row.approval_requested_at ?? row.created_at, nowMs);
+    if (row.approval_status === 'pending') {
+      pendingEnvelopesCount += 1;
+      if (maxPendingHours === null || ageHours > maxPendingHours) {
+        maxPendingHours = ageHours;
+      }
+      if (ageHours >= SIGN_STUCK_VIEWED_HOURS) {
+        stalledOver48hEnvelopesCount += 1;
+        recordBlocker(row.id, 'approval_pending_stalled', ageHours);
+      }
+      if (ageHours >= EXPIRING_SOON_URGENT_HOURS) {
+        stalledOver72hEnvelopesCount += 1;
+      }
+    } else if (row.approval_status === 'changes_requested') {
+      changesRequestedEnvelopesCount += 1;
+      recordBlocker(row.id, 'approval_changes_requested', ageHours);
+    }
+  }
+
+  const redlinesTruncated = redlineOpenRows.length > REDLINE_SCAN_LIMIT;
+  const openRedlineEnvIds = new Set<string>();
+  let openRequestsCount = 0;
+  let oldestOpenHours: number | null = null;
+  for (const row of redlineOpenRows.slice(0, REDLINE_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    openRequestsCount += 1;
+    openRedlineEnvIds.add(row.envelope_id);
+    const ageHours = ageHoursSince(row.created_at, nowMs);
+    if (oldestOpenHours === null || ageHours > oldestOpenHours) {
+      oldestOpenHours = ageHours;
+    }
+    recordBlocker(row.envelope_id, 'redlines_open', ageHours);
+  }
+
+  let addressedRequestsCount = 0;
+  let dismissedRequestsCount = 0;
+  for (const row of redlineResolvedCountRows) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    const cnt = Number(row.cnt ?? 0);
+    if (!Number.isFinite(cnt) || cnt < 0) continue;
+    if (row.status === 'addressed') addressedRequestsCount += cnt;
+    else if (row.status === 'dismissed') dismissedRequestsCount += cnt;
+  }
+
+  const kycTruncated = kycOpenRows.length > KYC_SCAN_LIMIT;
+  const openKycEnvIds = new Set<string>();
+  let pendingChecksCount = 0;
+  let mismatchChecksCount = 0;
+  let needsReviewChecksCount = 0;
+  for (const row of kycOpenRows.slice(0, KYC_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    openKycEnvIds.add(row.envelope_id);
+    const ageHours = ageHoursSince(row.checked_at ?? row.updated_at ?? row.created_at, nowMs);
+    if (row.status === 'mismatch') {
+      mismatchChecksCount += 1;
+      recordBlocker(row.envelope_id, 'kyc_mismatch', ageHours);
+    } else if (row.status === 'needs_review') {
+      needsReviewChecksCount += 1;
+      recordBlocker(row.envelope_id, 'kyc_needs_review', ageHours);
+    } else if (row.status === 'pending') {
+      pendingChecksCount += 1;
+      recordBlocker(row.envelope_id, 'kyc_pending', ageHours);
+    }
+  }
+
+  let matchedChecksCount = 0;
+  for (const row of kycMatchedCountRows) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    const cnt = Number(row.cnt ?? 0);
+    if (Number.isFinite(cnt) && cnt > 0) matchedChecksCount += cnt;
+  }
+
+  const rawAlerts = [...blockersByEnv.values()].map((entry) => {
+    const blockers = [...entry.blockers].sort(
+      (a, b) => PRE_SEND_BLOCKER_RANK[a] - PRE_SEND_BLOCKER_RANK[b],
+    );
+    return {
+      blockers,
+      bestRank: PRE_SEND_BLOCKER_RANK[blockers[0]!],
+      maxAgeHours: entry.maxAgeHours,
+    };
+  });
+  rawAlerts.sort((a, b) => {
+    if (a.bestRank !== b.bestRank) return a.bestRank - b.bestRank;
+    if (b.maxAgeHours !== a.maxAgeHours) return b.maxAgeHours - a.maxAgeHours;
+    return b.blockers.length - a.blockers.length;
+  });
+
+  const alertsTruncated = rawAlerts.length > SIGN_VY_OPS_ALERTS_MAX;
+  const attentionAliases: SignVyOpsPreSendAlertItem[] = rawAlerts
+    .slice(0, SIGN_VY_OPS_ALERTS_MAX)
+    .map((item, idx) => ({
+      alias: `S${idx + 1}`,
+      blockers: item.blockers,
+      ageBucket: preSendAgeBucketOf(item.maxAgeHours),
+    }));
+
+  const anyTruncated = approvalsTruncated || redlinesTruncated || kycTruncated || alertsTruncated;
+
+  return {
+    kind: 'approvals_redlines_and_kyc_pack',
+    windowDays,
+    approvals: {
+      pendingEnvelopesCount,
+      changesRequestedEnvelopesCount,
+      pendingStepsCount,
+      waitingStepsCount,
+      stalledOver48hEnvelopesCount,
+      stalledOver72hEnvelopesCount,
+      maxPendingHours,
+      truncated: approvalsTruncated,
+    },
+    redlines: {
+      envelopesWithOpenRedlinesCount: openRedlineEnvIds.size,
+      openRequestsCount,
+      addressedRequestsCount,
+      dismissedRequestsCount,
+      oldestOpenHours,
+      truncated: redlinesTruncated,
+    },
+    kyc: {
+      envelopesWithOpenKycCount: openKycEnvIds.size,
+      pendingChecksCount,
+      matchedChecksCount,
+      mismatchChecksCount,
+      needsReviewChecksCount,
+      truncated: kycTruncated,
+    },
+    attentionAliases,
+    truncated: anyTruncated,
+  };
+}
+
 function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
@@ -2394,6 +2770,49 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       }
       return tasks;
     }
+    case 'approvals_redlines_and_kyc_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      const approvalBlockerCount =
+        pack.approvals.stalledOver48hEnvelopesCount + pack.approvals.changesRequestedEnvelopesCount;
+      if (approvalBlockerCount > 0) {
+        tasks.push({
+          key: 'sign.approvals_review',
+          titleVi: `Xử lý ${approvalBlockerCount} hồ sơ phê duyệt nội bộ kẹt hoặc cần chỉnh sửa`,
+          titleEn: `Review ${approvalBlockerCount} stalled or changes-requested internal approval(s)`,
+          priority:
+            pack.approvals.changesRequestedEnvelopesCount > 0 ||
+            pack.approvals.stalledOver72hEnvelopesCount > 0
+              ? 'high'
+              : 'medium',
+          count: approvalBlockerCount,
+        });
+      }
+      if (pack.redlines.envelopesWithOpenRedlinesCount > 0) {
+        tasks.push({
+          key: 'sign.redlines_review',
+          titleVi: `Giải quyết ${pack.redlines.openRequestsCount} yêu cầu sửa điều khoản đang mở (${pack.redlines.envelopesWithOpenRedlinesCount} hồ sơ)`,
+          titleEn: `Resolve ${pack.redlines.openRequestsCount} open clause redline(s) across ${pack.redlines.envelopesWithOpenRedlinesCount} envelope(s)`,
+          priority:
+            pack.redlines.oldestOpenHours !== null &&
+            pack.redlines.oldestOpenHours >= SIGN_STUCK_VIEWED_HOURS
+              ? 'high'
+              : 'medium',
+          count: pack.redlines.openRequestsCount,
+        });
+      }
+      const kycOpenCount =
+        pack.kyc.mismatchChecksCount + pack.kyc.needsReviewChecksCount + pack.kyc.pendingChecksCount;
+      if (kycOpenCount > 0) {
+        tasks.push({
+          key: 'sign.kyc_checks_review',
+          titleVi: `Đối soát ${kycOpenCount} kiểm tra KYC (${pack.kyc.mismatchChecksCount} lệch, ${pack.kyc.needsReviewChecksCount} cần xem, ${pack.kyc.pendingChecksCount} chờ)`,
+          titleEn: `Review ${kycOpenCount} KYC check(s) (${pack.kyc.mismatchChecksCount} mismatch, ${pack.kyc.needsReviewChecksCount} needs review, ${pack.kyc.pendingChecksCount} pending)`,
+          priority: pack.kyc.mismatchChecksCount > 0 ? 'high' : 'medium',
+          count: kycOpenCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -2447,6 +2866,15 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       return {
         summaryVi: `Hồ sơ kiểm toán & Playbook (${pack.windowDays} ngày): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} đủ 4 chứng từ (thiếu HĐ ${m.contract}, nghiệm thu ${m.acceptance}, hóa đơn ${m.invoice} [cần đối chiếu thủ công], UNC/CK ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} hồ sơ còn hiệu lực, ${pack.playbook.envelopesWithRiskFindingsCount} hồ sơ có rủi ro (${r.critical} nghiêm trọng, ${r.warn} cảnh báo, ${r.info} thông tin).`,
         summaryEn: `Audit dossier & Playbook (${pack.windowDays}d): ${pack.dossier.taxMatrixCompleteCount}/${pack.dossier.taxMatrixApplicableCount} complete 4-piece dossiers (missing contract ${m.contract}, acceptance ${m.acceptance}, invoice ${m.invoice} [manual verification required], bank proof ${m.bankProof}); Playbook ${pack.playbook.checkedFreshEnvelopesCount} fresh-checked, ${pack.playbook.envelopesWithRiskFindingsCount} with risks (${r.critical} critical, ${r.warn} warn, ${r.info} info).`,
+      };
+    }
+    case 'approvals_redlines_and_kyc_pack': {
+      const a = pack.approvals;
+      const r = pack.redlines;
+      const k = pack.kyc;
+      return {
+        summaryVi: `Duyệt nội bộ, sửa điều khoản & KYC (${pack.windowDays} ngày): ${a.pendingEnvelopesCount} hồ sơ chờ duyệt (${a.stalledOver48hEnvelopesCount} kẹt >48h, ${a.changesRequestedEnvelopesCount} cần sửa); ${r.openRequestsCount} yêu cầu sửa điều khoản đang mở (${r.envelopesWithOpenRedlinesCount} hồ sơ); KYC ${k.mismatchChecksCount} lệch, ${k.needsReviewChecksCount} cần xem, ${k.pendingChecksCount} chờ.`,
+        summaryEn: `Approvals, redlines & KYC (${pack.windowDays}d): ${a.pendingEnvelopesCount} pending approvals (${a.stalledOver48hEnvelopesCount} stalled >48h, ${a.changesRequestedEnvelopesCount} changes requested); ${r.openRequestsCount} open redlines (${r.envelopesWithOpenRedlinesCount} envelopes); KYC ${k.mismatchChecksCount} mismatch, ${k.needsReviewChecksCount} needs review, ${k.pendingChecksCount} pending.`,
       };
     }
   }
@@ -2518,6 +2946,9 @@ export const signVyOpsDispatch = defineCommand({
         break;
       case 'dossier_readiness_and_playbook_pack':
         pack = await buildDossierReadinessAndPlaybookPack(ctx, asOf, windowDays);
+        break;
+      case 'approvals_redlines_and_kyc_pack':
+        pack = await buildApprovalsRedlinesAndKycPack(ctx, windowDays, now);
         break;
     }
 

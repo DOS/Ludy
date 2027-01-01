@@ -508,7 +508,7 @@ suite('sign.vy_ops.dispatch dossier_readiness_and_playbook_pack DB integration (
       {},
       { actor: browser(ownerA), orgId: orgA },
     );
-    expect(readiness.supportedPacks).toHaveLength(6);
+    expect(readiness.supportedPacks).toHaveLength(7);
     expect(readiness.supportedPacks).toContain('dossier_readiness_and_playbook_pack');
 
     // Omitted windowDays defaults to 90 for Pack #6 (quarterly tax audit).

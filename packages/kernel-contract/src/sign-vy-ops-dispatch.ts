@@ -5,7 +5,7 @@
 // - No separate eSign chat drawer or "Hoi ..." buttons exist anywhere.
 // - Strictly whole-org owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed,
 //   and branch_scope_sealed_closed enforced).
-// - All 6 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
+// - All 7 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
 //   decimal totals, ephemeral aliases (S1..Sn), and day buckets. Excludes hr_contract, meeting_minutes,
 //   and retained_org_visible = false everywhere. Zero envelope IDs, titles, signer names, emails, or clauses.
 // - Zero auto-send, zero auto-sign, zero signing-token minting.
@@ -22,6 +22,7 @@ export const SIGN_VY_OPS_DISPATCH_KINDS = [
   'obligations_and_milestones_pack',
   'bulk_velocity_and_deposit_health_pack',
   'dossier_readiness_and_playbook_pack',
+  'approvals_redlines_and_kyc_pack',
 ] as const;
 export type SignVyOpsDispatchKind = (typeof SIGN_VY_OPS_DISPATCH_KINDS)[number];
 export const zSignVyOpsDispatchKind = z.enum(SIGN_VY_OPS_DISPATCH_KINDS);
@@ -65,7 +66,7 @@ export const zSignVyOpsReadinessResult = z.strictObject({
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
-  supportedPacks: z.array(zSignVyOpsDispatchKind).min(1).max(6),
+  supportedPacks: z.array(zSignVyOpsDispatchKind).min(1).max(7),
   actionHintVi: z.string().min(1).max(300),
   actionHintEn: z.string().min(1).max(300),
 });
@@ -296,6 +297,62 @@ export type SignVyOpsDossierReadinessAndPlaybookPack = z.infer<
   typeof zSignVyOpsDossierReadinessAndPlaybookPack
 >;
 
+export const SIGN_VY_OPS_PRE_SEND_BLOCKER_KINDS = [
+  'approval_pending_stalled',
+  'approval_changes_requested',
+  'redlines_open',
+  'kyc_mismatch',
+  'kyc_needs_review',
+  'kyc_pending',
+] as const;
+export type SignVyOpsPreSendBlockerKind = (typeof SIGN_VY_OPS_PRE_SEND_BLOCKER_KINDS)[number];
+
+export const SIGN_VY_OPS_PRE_SEND_AGE_BUCKETS = ['lt_24h', 'h24_48', 'h48_72', 'd3_7', 'd8_plus'] as const;
+export type SignVyOpsPreSendAgeBucket = (typeof SIGN_VY_OPS_PRE_SEND_AGE_BUCKETS)[number];
+
+export const zSignVyOpsPreSendAlertItem = z.strictObject({
+  alias: z.string().regex(/^S\d{1,3}$/),
+  blockers: z.array(z.enum(SIGN_VY_OPS_PRE_SEND_BLOCKER_KINDS)).min(1).max(6),
+  ageBucket: z.enum(SIGN_VY_OPS_PRE_SEND_AGE_BUCKETS),
+});
+export type SignVyOpsPreSendAlertItem = z.infer<typeof zSignVyOpsPreSendAlertItem>;
+
+export const zSignVyOpsApprovalsRedlinesAndKycPack = z.strictObject({
+  kind: z.literal('approvals_redlines_and_kyc_pack'),
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+  approvals: z.strictObject({
+    pendingEnvelopesCount: z.number().int().nonnegative(),
+    changesRequestedEnvelopesCount: z.number().int().nonnegative(),
+    pendingStepsCount: z.number().int().nonnegative(),
+    waitingStepsCount: z.number().int().nonnegative(),
+    stalledOver48hEnvelopesCount: z.number().int().nonnegative(),
+    stalledOver72hEnvelopesCount: z.number().int().nonnegative(),
+    maxPendingHours: z.number().int().nonnegative().nullable(),
+    truncated: z.boolean(),
+  }),
+  redlines: z.strictObject({
+    envelopesWithOpenRedlinesCount: z.number().int().nonnegative(),
+    openRequestsCount: z.number().int().nonnegative(),
+    addressedRequestsCount: z.number().int().nonnegative(),
+    dismissedRequestsCount: z.number().int().nonnegative(),
+    oldestOpenHours: z.number().int().nonnegative().nullable(),
+    truncated: z.boolean(),
+  }),
+  kyc: z.strictObject({
+    envelopesWithOpenKycCount: z.number().int().nonnegative(),
+    pendingChecksCount: z.number().int().nonnegative(),
+    matchedChecksCount: z.number().int().nonnegative(),
+    mismatchChecksCount: z.number().int().nonnegative(),
+    needsReviewChecksCount: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+  }),
+  attentionAliases: z.array(zSignVyOpsPreSendAlertItem).max(SIGN_VY_OPS_ALERTS_MAX),
+  truncated: z.boolean(),
+});
+export type SignVyOpsApprovalsRedlinesAndKycPack = z.infer<
+  typeof zSignVyOpsApprovalsRedlinesAndKycPack
+>;
+
 export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsRenewalExpiryPack,
   zSignVyOpsPostSealHandoffPack,
@@ -303,6 +360,7 @@ export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsObligationsAndMilestonesPack,
   zSignVyOpsBulkVelocityAndDepositHealthPack,
   zSignVyOpsDossierReadinessAndPlaybookPack,
+  zSignVyOpsApprovalsRedlinesAndKycPack,
 ]);
 export type SignVyOpsPackPayload = z.infer<typeof zSignVyOpsPackPayload>;
 
