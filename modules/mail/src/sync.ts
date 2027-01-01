@@ -356,6 +356,34 @@ export const mailSyncApply = defineCommand({
       removedImapRowsByThread.clear();
     };
 
+    const restoreOrphanedThreadPlacements = async (threadIds: readonly string[]): Promise<void> => {
+      if (threadIds.length === 0) return;
+      // Restore placements for live threads moved into a deleted/renamed folder (or whose last alias was removed)
+      // while message.folder_id still points to a surviving folder. Ignore sent/drafts placements because
+      // mail.thread.move keeps them when moving an INBOX thread into a custom folder (#13850).
+      await sql`
+        INSERT INTO ludy_mail.thread_folder (org_id, mailbox_id, folder_id, thread_id, last_message_at)
+        SELECT m.org_id, m.mailbox_id, m.folder_id, m.thread_id, MAX(COALESCE(m.sent_at, m.created_at))
+        FROM ludy_mail.message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.mailbox_id = ${mailbox.id}::uuid
+          AND m.thread_id = ANY(${[...threadIds]}::uuid[])
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_mail.thread_folder tf
+            JOIN ludy_mail.folder f
+              ON f.org_id = tf.org_id
+             AND f.mailbox_id = tf.mailbox_id
+             AND f.id = tf.folder_id
+            WHERE tf.org_id = m.org_id
+              AND tf.mailbox_id = m.mailbox_id
+              AND tf.thread_id = m.thread_id
+              AND f.kind NOT IN ('sent', 'drafts')
+          )
+        GROUP BY m.org_id, m.mailbox_id, m.folder_id, m.thread_id
+        ON CONFLICT (org_id, mailbox_id, folder_id, thread_id) DO NOTHING`.execute(ctx.trx);
+    };
+
     const promoteKeptUidToAlias = async (args: {
       keptFolderId: string;
       keptUidStr: string;
@@ -1430,23 +1458,7 @@ export const mailSyncApply = defineCommand({
           RETURNING tf.thread_id`.execute(ctx.trx);
         const droppedTfThreadIds = [...new Set(droppedTf.rows.map((r) => r.thread_id))];
         if (droppedTfThreadIds.length > 0) {
-          // Restore placements for live threads moved into the deleted/renamed folder via mail.thread.move(targetFolderId),
-          // where message.folder_id still points to INBOX or another surviving folder (#13850).
-          await sql`
-            INSERT INTO ludy_mail.thread_folder (org_id, mailbox_id, folder_id, thread_id, last_message_at)
-            SELECT m.org_id, m.mailbox_id, m.folder_id, m.thread_id, MAX(COALESCE(m.sent_at, m.created_at))
-            FROM ludy_mail.message m
-            WHERE m.org_id = ${ctx.orgId}::uuid
-              AND m.mailbox_id = ${mailbox.id}::uuid
-              AND m.thread_id = ANY(${droppedTfThreadIds}::uuid[])
-              AND NOT EXISTS (
-                SELECT 1 FROM ludy_mail.thread_folder tf
-                WHERE tf.org_id = m.org_id
-                  AND tf.mailbox_id = m.mailbox_id
-                  AND tf.thread_id = m.thread_id
-              )
-            GROUP BY m.org_id, m.mailbox_id, m.folder_id, m.thread_id
-            ON CONFLICT (org_id, mailbox_id, folder_id, thread_id) DO NOTHING`.execute(ctx.trx);
+          await restoreOrphanedThreadPlacements(droppedTfThreadIds);
           for (const tid of droppedTfThreadIds) affectedThreads.add(tid);
         }
         const deletedFolders = await sql<{ id: string }>`
@@ -1652,6 +1664,10 @@ export const mailSyncApply = defineCommand({
           .where('folder_id', '=', folderId)
           .execute();
       }
+    }
+    if (candidatePruneFolders.size > 0) {
+      const prunedThreadIds = [...new Set([...candidatePruneFolders.values()].map((c) => c.threadId))];
+      await restoreOrphanedThreadPlacements(prunedThreadIds);
     }
 
     if (pruneCustomIfAllGoneThreads.size > 0) {

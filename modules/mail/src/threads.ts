@@ -1028,6 +1028,17 @@ export const mailThreadList = defineQuery({
             AND f.kind = ${folderKind}
         )`);
       }
+    } else {
+      // Never show empty preserved linked threads (or draft-only shells invisible to the caller) in unfiltered lists (#13850).
+      q = q.where(sql<boolean>`(
+        t.message_count > 0
+        OR EXISTS (
+          SELECT 1 FROM ludy_mail.message m
+          WHERE m.org_id = t.org_id
+            AND m.mailbox_id = t.mailbox_id
+            AND m.thread_id = t.id
+        )
+      )`);
     }
 
     if (input.unreadOnly) {

@@ -335,7 +335,8 @@ const DEFINITE_SEND_FAILURE_CODES = new Set([
 
 function isPermanentAuthError(error: unknown): boolean {
   if (!(error instanceof DomainError)) return false;
-  if (error.code === 'OAUTH_EXPIRED' || error.code === 'MAILBOX_AUTH_FAILED') return true;
+  if (error.code === 'OAUTH_EXPIRED') return true;
+  if (error.code === 'MAILBOX_AUTH_FAILED') return error.status === 401;
   if (error.code === 'OAUTH_REFRESH_FAILED') {
     return error.status === 400 || error.status === 401 || error.status === 403;
   }
@@ -1322,6 +1323,17 @@ async function syncSingleMailbox(
           errnoCode === 'ENETRESET' ||
           errnoCode === 'ECONNREFUSED' ||
           errnoCode === 'EHOSTUNREACH';
+        if (
+          allowSkipOnExamineFailure &&
+          error instanceof DomainError &&
+          error.code === 'MAILBOX_AUTH_FAILED'
+        ) {
+          // Transient 503 greeting/throttle on a custom folder login must stop the custom loop without marking needs_reauth (#13850).
+          console.warn(
+            `[mail-sync] stopping IMAP custom folders on transient auth error for ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
+          );
+          return 'custom_error_stop';
+        }
         if (
           allowSkipOnExamineFailure &&
           (error instanceof EgressError ||

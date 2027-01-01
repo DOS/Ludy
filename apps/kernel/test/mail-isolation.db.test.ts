@@ -2600,6 +2600,12 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     ]);
     expect(midState.tf).toHaveLength(0);
     expect(midState.links).toEqual([{ target_id: dealId }]);
+    const unfilteredMid = await api.query<MailThreadListResult>(
+      'mail.thread.list',
+      { mailboxId: box.id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(unfilteredMid.items.some((item) => item.id === seeded.m1.thread_id)).toBe(false);
 
     // Destination folder is read on a later pass with a new Outlook id -> re-attaches to same thread & links.
     await worker.execute(
@@ -3235,5 +3241,68 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows.map((r) => r.provider_folder_id),
     );
     expect(caseJFolders).toEqual(['INBOX', 'Projects']);
+
+    // Case K: Thread with INBOX + Sent reply moved via mail.thread.move(targetFolderId) to a custom folder;
+    // when that custom folder is pruned, INBOX placement is restored despite the Sent placement staying.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'MoveTarget', name: 'MoveTarget', kind: 'custom', sortOrder: 104, imapUidvalidity: 7 }],
+        messages: [
+          { ...makeInbound('INBOX', 151, '<replied-move@example.com>'), sentAt: tRoot, subject: 'Replied thread' },
+          {
+            ...makeOutbound('Sent', 152, '<replied-move-reply@example.com>', true),
+            sentAt: tReply,
+            inReplyTo: '<replied-move@example.com>',
+            referencesIds: ['<replied-move@example.com>'],
+            subject: 'Re: Replied thread',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseKMeta = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:151'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      const moveFolderId = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND provider_folder_id = 'MoveTarget'`,
+          [orgId, box.id],
+        )
+      ).rows[0]!.id;
+      return { tid, moveFolderId };
+    });
+    await api.execute(
+      'mail.thread.move',
+      { threadId: caseKMeta.tid, targetFolderId: caseKMeta.moveFolderId },
+      { actor: asUser(owner.id), orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        pruneMissingCustomFolders: true,
+        presentProviderFolderIds: ['INBOX', 'Sent', 'Projects', 'Clients', 'NewName'],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseKFolders = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.thread_folder tf
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE tf.org_id = $1 AND tf.thread_id = $2
+           ORDER BY f.provider_folder_id`,
+          [orgId, caseKMeta.tid],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(caseKFolders).toEqual(['INBOX', 'Sent']);
   });
 });
