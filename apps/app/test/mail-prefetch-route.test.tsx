@@ -14,7 +14,7 @@ import type {
 } from '@ludy/kernel-contract';
 import type { MailWorkspaceProps } from '../src/components/mail/mail-workspace.tsx';
 import { MailThreadList } from '../src/components/mail/mail-thread-list.tsx';
-import { invalidateAllMailPrefetch } from '../src/lib/mail-prefetch.ts';
+import { invalidateAllMailPrefetch, MAIL_PREFETCH_TTL_MS } from '../src/lib/mail-prefetch.ts';
 import { ROUTE_PREFETCH_DELAY_MS } from '../src/lib/route-prefetch.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
@@ -42,6 +42,8 @@ const apiMockState = vi.hoisted(() => ({
   failThreadIds: new Set<string>(),
   previewTicketCalls: [] as string[],
   attachmentDownloadCalls: [] as string[],
+  deferThreadList: false,
+  pendingThreadListResolvers: [] as Array<() => void>,
 }));
 
 const workspaceCapture = vi.hoisted(() => ({
@@ -156,10 +158,17 @@ vi.mock('../src/lib/api.ts', async () => {
         ),
         threadList: makeQuery<{ mailboxId?: string }, MailThreadListResult>(
           'threadList',
-          async (input) => ({
-            items: apiMockState.threadsByMailbox[input.mailboxId ?? MB_1] ?? [],
-            nextCursor: null,
-          }),
+          async (input) => {
+            if (apiMockState.deferThreadList) {
+              await new Promise<void>((resolve) => {
+                apiMockState.pendingThreadListResolvers.push(resolve);
+              });
+            }
+            return {
+              items: apiMockState.threadsByMailbox[input.mailboxId ?? MB_1] ?? [],
+              nextCursor: null,
+            };
+          },
         ),
         threadGet: makeQuery<{ threadId: string }, MailThreadDetailView>(
           'threadGet',
@@ -359,6 +368,8 @@ describe('MailPage prefetch wiring and MailThreadList handlers (#14292)', () => 
     apiMockState.failThreadIds.clear();
     apiMockState.previewTicketCalls = [];
     apiMockState.attachmentDownloadCalls = [];
+    apiMockState.deferThreadList = false;
+    apiMockState.pendingThreadListResolvers = [];
     apiMockState.mailboxes = [makeMailbox(MB_1, 'a@acme.test'), makeMailbox(MB_2, 'b@acme.test')];
     apiMockState.foldersByMailbox = {
       [MB_1]: [makeFolder(F_INBOX_1, MB_1)],
@@ -497,6 +508,65 @@ describe('MailPage prefetch wiring and MailThreadList handlers (#14292)', () => 
     });
     expect(routeMockState.navigate).toHaveBeenCalled();
     expect(mockQueryClient.getQueryState(t3Key)?.isInvalidated).toBe(true);
+  });
+
+  it('does not re-warm unchanged top-2 threads on 10s background polls after TTL, but re-warms when metadata changes', async () => {
+    await mountMailPage();
+    await act(async () => {
+      for (const cb of idleCallbacks.splice(0)) cb();
+      await flush();
+    });
+
+    const countCalls = (threadId: string) =>
+      apiMockState.threadGetCalls.filter((id) => id === threadId).length;
+    expect(countCalls(T_2)).toBe(1);
+    expect(countCalls(T_3)).toBe(1);
+
+    // Defer threadList polls so isFetching: true and isFetching: false commit in separate acts.
+    apiMockState.deferThreadList = true;
+    // Advance across multiple 10s background threadList polls beyond MAIL_PREFETCH_TTL_MS.
+    const pollTicks = Math.ceil(MAIL_PREFETCH_TTL_MS / 10_000) + 1;
+    for (let i = 0; i < pollTicks; i += 1) {
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+        await flush();
+      });
+      await act(async () => {
+        const resolvers = apiMockState.pendingThreadListResolvers.splice(0);
+        expect(resolvers.length).toBeGreaterThan(0);
+        for (const resolve of resolvers) resolve();
+        await flush();
+      });
+      expect(idleCallbacks).toHaveLength(0);
+    }
+
+    expect(countCalls(T_2)).toBe(1);
+    expect(countCalls(T_3)).toBe(1);
+
+    // When a poll returns updated metadata for T_2, idle warming should re-warm T_2.
+    apiMockState.threadsByMailbox[MB_1] = [
+      makeThread(T_1, MB_1),
+      makeThread(T_2, MB_1, { updatedAt: '2026-12-20T10:05:00.000Z', unreadCount: 2 }),
+      makeThread(T_3, MB_1),
+      makeThread(T_4, MB_1),
+    ];
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+      await flush();
+    });
+    await act(async () => {
+      for (const resolve of apiMockState.pendingThreadListResolvers.splice(0)) resolve();
+      await flush();
+    });
+    expect(idleCallbacks.length).toBeGreaterThan(0);
+    await act(async () => {
+      for (const cb of idleCallbacks.splice(0)) cb();
+      await flush();
+    });
+
+    expect(countCalls(T_2)).toBe(2);
+    // T_3 is also past MAIL_PREFETCH_TTL_MS when the idleWarmKey change re-runs the effect.
+    expect(countCalls(T_3)).toBe(2);
   });
 
   it('clears failed background prefetch so opening the thread later starts clean', async () => {

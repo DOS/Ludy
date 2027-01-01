@@ -1163,7 +1163,6 @@ export function MailPage() {
     Boolean(activeMailboxId) &&
     !attachmentsViewActive &&
     !threadsQuery.isPending &&
-    !threadsQuery.isFetching &&
     !threadsQuery.isPlaceholderData &&
     !threadsQuery.error &&
     mergedContractThreads.length > 0;

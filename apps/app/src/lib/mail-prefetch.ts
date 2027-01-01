@@ -247,12 +247,14 @@ function pruneAndEvictRegistry(
       state.errorBackoffByScope.delete(scopeKey);
     }
   }
+  const evicted: RegistryLruMeta[] = [];
   for (const [scopeKey, meta] of state.lru) {
     if (nowMs >= meta.expiresAt) {
       state.lru.delete(scopeKey);
       if (state.byThreadId.get(meta.threadId)?.scopeKey === scopeKey) {
         state.byThreadId.delete(meta.threadId);
       }
+      evicted.push(meta);
     }
   }
   while (state.lru.size > maxEntries) {
@@ -264,9 +266,23 @@ function pruneAndEvictRegistry(
       if (state.byThreadId.get(oldest.threadId)?.scopeKey === oldestKey) {
         state.byThreadId.delete(oldest.threadId);
       }
-      if (!queryHasObservers(queryClient, oldest.queryHash)) {
-        queryClient.removeQueries({ queryKey: oldest.queryKey, exact: true });
-      }
+      evicted.push(oldest);
+    }
+  }
+  if (evicted.length === 0) return;
+  const activeHashes = new Set<string>();
+  for (const entry of state.lru.values()) activeHashes.add(entry.queryHash);
+  for (const flight of state.inFlight.values()) activeHashes.add(flight.queryHash);
+  const cache =
+    typeof queryClient.getQueryCache === 'function' ? queryClient.getQueryCache() : undefined;
+  for (const meta of evicted) {
+    if (activeHashes.has(meta.queryHash)) continue;
+    const q = cache && typeof cache.get === 'function' ? cache.get(meta.queryHash) : undefined;
+    if (!q) continue;
+    const hasObservers =
+      typeof q.getObserversCount === 'function' && q.getObserversCount() > 0;
+    if (!hasObservers && q.state?.fetchStatus !== 'fetching') {
+      queryClient.removeQueries({ queryKey: meta.queryKey, exact: true });
     }
   }
 }
@@ -785,7 +801,12 @@ export async function prefetchMailThread<
       return;
     }
 
-    if (!fetchSucceeded && !hasObservers && queryAfter?.state.data === undefined) {
+    if (
+      !fetchSucceeded &&
+      !hasObservers &&
+      queryAfter?.state.status === 'error' &&
+      queryAfter.state.data === undefined
+    ) {
       // Remove empty errored query so a subsequent open shows loading instead of a dead link
       // (`errorUpdateCount > 0 && data === undefined`), while throttling opportunistic retries.
       const doneMs = (deps.now ?? Date.now)();
