@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for hover/focus-intent and idle top-voucher prefetch helpers (#14236).
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { bumpCacheEpoch, getCacheEpoch } from '../src/lib/cache-epoch.ts';
 import { ROUTE_PREFETCH_MIN_STALE_TIME_MS } from '../src/lib/route-prefetch.ts';
@@ -49,6 +49,7 @@ function makeQueryClient() {
 
 describe('vouchers-prefetch helpers (#14236)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -396,6 +397,105 @@ describe('vouchers-prefetch helpers (#14236)', () => {
     resolveFetch({ draftWatermark: false });
     await promise;
     expect(qc.getQueryState(queryKey)?.isInvalidated).toBe(true);
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv();
+    const qc = makeQueryClient();
+    qc.mount();
+    try {
+      const key = ['vouchers', 'printPayload', { id: V1 }];
+      qc.setQueryData(key, { draftWatermark: false });
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchVoucherQuery(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => getCacheEpoch(qc),
+          getQueryOptions: (id) => ({
+            queryKey: ['vouchers', 'printPayload', { id }],
+            queryFn: async () => {
+              fetchCalls += 1;
+              return { draftWatermark: true };
+            },
+          }),
+        },
+        V1,
+      );
+
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      const keyCancel = ['vouchers', 'printPayload', { id: V2 }];
+      qc.setQueryData(keyCancel, { draftWatermark: false });
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchVoucherQuery(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => getCacheEpoch(qc),
+          getQueryOptions: (id) => ({
+            queryKey: ['vouchers', 'printPayload', { id }],
+            queryFn: async () => ({ draftWatermark: true }),
+          }),
+        },
+        V2,
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+
+      // Directly exercise the dataUpdateCount > dataUpdateCountBefore guard and restore branch
+      // when prefetchQuery settles with status 'success', isInvalidated false, and unchanged dataUpdateCount.
+      onlineManager.setOnline(true);
+      const keyNoOp = ['vouchers', 'printPayload', { id: V3 }];
+      qc.setQueryData(keyNoOp, { draftWatermark: false });
+      await qc.invalidateQueries({ queryKey: keyNoOp, exact: true });
+      const dataUpdateCountBefore = qc.getQueryState(keyNoOp)?.dataUpdateCount ?? 0;
+      const prefetchSpy = vi.spyOn(qc, 'prefetchQuery').mockImplementationOnce(async () => {
+        qc.getQueryCache().find({ queryKey: keyNoOp, exact: true })?.setState({ isInvalidated: false });
+      });
+      try {
+        await prefetchVoucherQuery(
+          {
+            queryClient: qc,
+            orgSlug: 'acme',
+            getCurrentOrg: () => 'acme',
+            getEpoch: () => getCacheEpoch(qc),
+            getQueryOptions: (id) => ({
+              queryKey: ['vouchers', 'printPayload', { id }],
+              queryFn: async () => ({ draftWatermark: true }),
+            }),
+          },
+          V3,
+        );
+      } finally {
+        prefetchSpy.mockRestore();
+      }
+      expect(qc.getQueryState(keyNoOp)?.status).toBe('success');
+      expect(qc.getQueryState(keyNoOp)?.dataUpdateCount).toBe(dataUpdateCountBefore);
+      expect(qc.getQueryState(keyNoOp)?.isInvalidated).toBe(true);
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
   });
 
   it('prefetchVoucherDetail runs only requested read-only queries and omits expectedReversed on journal.get', async () => {
