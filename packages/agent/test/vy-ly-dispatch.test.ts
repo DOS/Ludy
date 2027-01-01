@@ -3191,4 +3191,235 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'wc-inv-asof-0001',
     );
   });
+
+  it('Wave 47-6: guards CIT Pack #10 against sequenced AP actions, cites varianceMonth for quarterly rationales, and strips deadline dates from WC asOfDate (#14276)', async () => {
+    // 1. Sequenced AP actions must NOT route to Pack #10 (VI & EN, including close wording).
+    for (const [language, taskText] of [
+      ['vi', 'Kiểm tra chứng từ TNDN rồi thanh toán cho nhà cung cấp'],
+      ['vi', 'Rà soát chi phí được trừ sau đó thanh toán cho nhà cung cấp'],
+      ['en', 'Review CIT evidence then pay suppliers'],
+      ['en', 'Check expense variance then pay the vendors'],
+      ['en', 'Close books and check CIT evidence then pay suppliers'],
+      ['en', 'Close month-end books and check CIT evidence then pay suppliers'],
+    ] as const) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).not.toBe('cit_evidence_and_expense_variance_pack');
+      expect(res.kind, taskText).toBe('ap_payout_batch_draft');
+    }
+
+    // 2. Quarterly CIT rationales explicitly reference varianceMonth (last month of the quarter) in VI & EN.
+    const viQuarter = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát chứng từ TNDN quý 3/2026',
+    });
+    expect(viQuarter.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viQuarter.month).toBe('2026-Q3');
+    expect(viQuarter.rationale).toContain('2026-Q3');
+    expect(viQuarter.rationale).toContain('2026-09');
+
+    const enQuarter = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Prepare CIT evidence and expense variance for 2026-Q3',
+    });
+    expect(enQuarter.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(enQuarter.month).toBe('2026-Q3');
+    expect(enQuarter.rationale).toContain('2026-Q3');
+    expect(enQuarter.rationale).toContain('2026-09');
+
+    // Monthly rationale stays scoped to the single month.
+    const enMonth = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Prepare CIT evidence for 2026-10',
+    });
+    expect(enMonth.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(enMonth.month).toBe('2026-10');
+    expect(enMonth.rationale).toContain('2026-10');
+
+    // 3. AI validator accepts quarterly rationale citing varianceMonth (2026-09) and replaces mismatched months (2026-08).
+    const okQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-09.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(okQuarterlyAi.kind).toBe('ok');
+    if (okQuarterlyAi.kind === 'ok') {
+      expect(okQuarterlyAi.plan.month).toBe('2026-Q3');
+      expect(okQuarterlyAi.plan.rationale).toContain('2026-09');
+    }
+
+    const badQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-12.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(badQuarterlyAi.kind).toBe('ok');
+    if (badQuarterlyAi.kind === 'ok') {
+      expect(badQuarterlyAi.plan.month).toBe('2026-Q3');
+      expect(badQuarterlyAi.plan.rationale).toContain('2026-09');
+      expect(badQuarterlyAi.plan.rationale).not.toContain('2026-12');
+    }
+
+    const unsafeQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-08.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(unsafeQuarterlyAi).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    const partialDateQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-09-15.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(partialDateQuarterlyAi.kind).toBe('ok');
+    if (partialDateQuarterlyAi.kind === 'ok') {
+      expect(partialDateQuarterlyAi.plan.rationale).not.toContain('2026-09-15');
+      expect(partialDateQuarterlyAi.plan.rationale).toContain('2026-09');
+    }
+
+    // 4. Deferred PR #14280 P2: deadline dates matching a selected month do NOT hijack WC asOfDate.
+    const execute = vi.fn(async () => ({
+      kind: 'working_capital_and_inventory_health_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'wc-inv-deadline-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '1000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true,
+    }));
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Working capital for November 2026, deadline 2026-11-15',
+        idempotencyKey: 'wc-inv-deadline-0001',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026-11',
+      }),
+      'wc-inv-deadline-0001',
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.not.objectContaining({ asOfDate: expect.anything() }),
+      'wc-inv-deadline-0001',
+    );
+
+    execute.mockClear();
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Báo cáo vốn lưu động tháng 11/2026, hạn nộp 2026-11-15',
+        idempotencyKey: 'wc-inv-deadline-vi-01',
+        language: 'vi',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'working_capital_and_inventory_health_pack',
+        period: '2026-11',
+      }),
+      'wc-inv-deadline-vi-01',
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.not.objectContaining({ asOfDate: expect.anything() }),
+      'wc-inv-deadline-vi-01',
+    );
+  });
 });
