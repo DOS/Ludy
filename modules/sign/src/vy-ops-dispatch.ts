@@ -763,6 +763,7 @@ async function buildObligationsAndMilestonesPack(
         join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
       )
       .select([
+        'o.status',
         'o.proposal_json',
         'o.contract_value',
         'o.currency',
@@ -772,7 +773,15 @@ async function buildObligationsAndMilestonesPack(
       ])
       .where('o.org_id', '=', ctx.orgId)
       .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
-      .where('o.status', '=', 'proposed')
+      .where((eb) =>
+        eb.or([
+          eb('o.status', '=', 'proposed'),
+          eb.and([
+            eb('o.status', '=', 'confirmed'),
+            eb('o.proposal_json', 'is not', null),
+          ]),
+        ]),
+      )
       .where('o.superseded_by_envelope_id', 'is', null)
       .where('e.status', '=', 'completed')
       .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
@@ -841,15 +850,22 @@ async function buildObligationsAndMilestonesPack(
 
   for (const row of proposedRows.slice(0, OBLIGATIONS_SCAN_LIMIT)) {
     if (isConfidentialEnvelopeRow(row)) continue;
+    // Defense-in-depth: skip confirmed records that have no valid pending re-proposal payload.
+    const isConfirmedReproposal = row.status === 'confirmed';
+    const proposal = parseStoredProposal(row.proposal_json);
+    if (isConfirmedReproposal && proposal === null) continue;
     pendingProposalsCount += 1;
 
-    const proposal = parseStoredProposal(row.proposal_json);
     const storedItems = parseStoredObligationItems(row.obligations_json);
     proposedMilestonesCount +=
-      proposal && proposal.obligations.length > 0 ? proposal.obligations.length : storedItems.length;
+      proposal && proposal.obligations.length > 0
+        ? proposal.obligations.length
+        : isConfirmedReproposal
+          ? 0
+          : storedItems.length;
 
     const proposalValue = proposal?.contractValue ?? null;
-    const rawValue = proposalValue ?? row.contract_value;
+    const rawValue = proposalValue ?? (isConfirmedReproposal ? null : row.contract_value);
     const rawCurrency =
       proposal !== null && proposal.contractValue !== null ? proposal.currency : row.currency;
     const amt = safeNonNegativeDecimal(rawValue);

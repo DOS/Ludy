@@ -553,6 +553,134 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
     expect(res.draftTasks[0]?.titleEn).toBe('Review 1 pending obligation proposal(s)');
   });
 
+  it('includes pending re-proposals on confirmed records without double-counting confirmed items (#14215)', async () => {
+    const { trx, queries } = createFakeTrx((compiled) => {
+      if (compiled.sql.includes('ctx_le_scope')) {
+        return { rows: [{ whole_org: true }] };
+      }
+      if (compiled.sql.includes('envelope_obligation') && compiled.parameters.includes('proposed')) {
+        return {
+          rows: [
+            // Confirmed record with a pending re-proposal (1 proposed milestone).
+            {
+              status: 'confirmed',
+              proposal_json: {
+                counterpartyName: 'SECRET-REPROPOSAL-PARTY',
+                contractValue: '12000000.00',
+                currency: 'VND',
+                obligations: [
+                  { id: 'rp1', title: 'SECRET-REPROPOSED-ITEM', pageNumber: 1, quoteExcerpt: 'SECRET-Q' },
+                ],
+              },
+              contract_value: '10000000.00',
+              currency: 'VND',
+              obligations_json: [
+                { id: 'c1', title: 'CONFIRMED-OLD-1', status: 'pending' },
+                { id: 'c2', title: 'CONFIRMED-OLD-2', status: 'pending' },
+              ],
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+            // Confirmed record with empty re-proposal obligations and null contractValue must NOT fall
+            // back to confirmed obligations_json or confirmed contract_value.
+            {
+              status: 'confirmed',
+              proposal_json: {
+                counterpartyName: 'SECRET-EMPTY-REPROP',
+                contractValue: null,
+                currency: 'VND',
+                obligations: [],
+              },
+              contract_value: '7777777.00',
+              currency: 'VND',
+              obligations_json: [
+                { id: 'c3', title: 'CONFIRMED-OLD-3', status: 'pending' },
+              ],
+              source_kind: 'standalone',
+              retained_org_visible: true,
+            },
+            // Defense-in-depth: confirmed record with unparseable non-null proposal_json must be ignored.
+            {
+              status: 'confirmed',
+              proposal_json: 'not-valid-json',
+              contract_value: '66666666.00',
+              currency: 'VND',
+              obligations_json: [{ id: 'c5', title: 'CONFIRMED-BAD-REPROP', status: 'pending' }],
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+            // Defense-in-depth: confirmed record with proposal_json = null must be ignored.
+            {
+              status: 'confirmed',
+              proposal_json: null,
+              contract_value: '99999999.00',
+              currency: 'VND',
+              obligations_json: [{ id: 'c4', title: 'CONFIRMED-NO-REPROP', status: 'pending' }],
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+            // Confidential confirmed re-proposal must remain excluded.
+            {
+              status: 'confirmed',
+              proposal_json: {
+                counterpartyName: 'SECRET-HR-REPROP',
+                contractValue: '88888888.00',
+                currency: 'VND',
+                obligations: [{ id: 'hr1', title: 'SECRET-HR-ITEM', pageNumber: 1, quoteExcerpt: 'HR-Q' }],
+              },
+              contract_value: '88888888.00',
+              currency: 'VND',
+              obligations_json: [],
+              source_kind: 'hr_contract',
+              retained_org_visible: true,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+      kind: 'obligations_and_milestones_pack',
+      windowDays: 30,
+      horizonDays: 30,
+      stageTasks: false,
+      language: 'en',
+      taintedAiInput: false,
+    });
+
+    const proposalQuery = queries.find(
+      (q) => q.sql.includes('envelope_obligation') && q.parameters.includes('proposed'),
+    );
+    expect(proposalQuery).toBeDefined();
+    expect(proposalQuery!.parameters).toContain('confirmed');
+    expect(proposalQuery!.sql.toLowerCase()).toContain('proposal_json" is not null');
+    assertExplicitSourceKindAllowlist(queries, 2);
+
+    expect(res.pack.kind).toBe('obligations_and_milestones_pack');
+    if (res.pack.kind === 'obligations_and_milestones_pack') {
+      expect(res.pack.counts.pendingProposalsCount).toBe(2);
+      expect(res.pack.counts.proposedMilestonesCount).toBe(1);
+      expect(res.pack.totalsByCurrency).toEqual([
+        { currency: 'VND', proposedTotal: '12000000', dueMilestoneContractTotal: '0' },
+      ]);
+    }
+    expect(res.draftTasks[0]?.titleEn).toBe('Review 2 pending obligation proposal(s)');
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      'SECRET-REPROPOSAL-PARTY',
+      'SECRET-REPROPOSED-ITEM',
+      'SECRET-HR-REPROP',
+      'SECRET-HR-ITEM',
+      '7777777',
+      '66666666',
+      '99999999',
+      '88888888',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+  });
+
   it('fails closed with branch_scope_sealed_closed when ctx_le_scope does not include *', async () => {
     const { trx } = createFakeTrx((compiled) => {
       if (compiled.sql.includes('ctx_le_scope')) {

@@ -1688,27 +1688,47 @@ async function buildTimesheetSignoffExceptionsPack(
       return { acc, headcount, suppressed, blockerScore };
     });
 
-  // Complementary suppression: when exactly one department is suppressed (so org total - visible
-  // departments would reconstruct that solo department's exact counts), also suppress the smallest
-  // visible department(s) before sorting and aliasing D1..Dn. Org-level totals stay intact.
+  // Complementary suppression: ensure org total - visible departments can never isolate a single
+  // department or single employee, even when two or more departments are directly suppressed
+  // (for example, two solo departments where only one has confirmations or observations).
+  // Org-level totals stay intact for human owner/admin callers.
   const directSuppressed = deptRows.filter((r) => r.suppressed);
-  if (directSuppressed.length === 1) {
-    const candidates = deptRows
-      .filter((r) => !r.suppressed)
-      .sort((a, b) => {
-        if (a.headcount !== b.headcount) return a.headcount - b.headcount;
-        if (a.blockerScore !== b.blockerScore) return a.blockerScore - b.blockerScore;
-        if (a.acc.departmentId === null && b.acc.departmentId !== null) return 1;
-        if (a.acc.departmentId !== null && b.acc.departmentId === null) return -1;
-        return compareStrings(a.acc.departmentId ?? '', b.acc.departmentId ?? '');
-      });
+  if (directSuppressed.length > 0) {
     let suppressedCount = directSuppressed.length;
-    let suppressedHeadcount = directSuppressed[0]!.headcount;
-    for (const candidate of candidates) {
-      if (suppressedCount >= 2 && suppressedHeadcount > 1) break;
-      candidate.suppressed = true;
-      suppressedCount += 1;
-      suppressedHeadcount += candidate.headcount;
+    let suppressedHeadcount = directSuppressed.reduce((sum, r) => sum + r.headcount, 0);
+    let suppressedConfirmed = directSuppressed.reduce(
+      (sum, r) => sum + r.acc.confirmedHeadcount,
+      0,
+    );
+    const suppressedObservedEmpIds = new Set<string>();
+    for (const r of directSuppressed) {
+      for (const empId of r.acc.observedEmpIds) suppressedObservedEmpIds.add(empId);
+    }
+
+    const isComplementarySafe = (): boolean =>
+      suppressedCount >= 2 &&
+      suppressedHeadcount > 1 &&
+      suppressedConfirmed !== 1 &&
+      suppressedObservedEmpIds.size !== 1;
+
+    if (!isComplementarySafe()) {
+      const candidates = deptRows
+        .filter((r) => !r.suppressed)
+        .sort((a, b) => {
+          if (a.headcount !== b.headcount) return a.headcount - b.headcount;
+          if (a.blockerScore !== b.blockerScore) return a.blockerScore - b.blockerScore;
+          if (a.acc.departmentId === null && b.acc.departmentId !== null) return 1;
+          if (a.acc.departmentId !== null && b.acc.departmentId === null) return -1;
+          return compareStrings(a.acc.departmentId ?? '', b.acc.departmentId ?? '');
+        });
+      for (const candidate of candidates) {
+        if (isComplementarySafe()) break;
+        candidate.suppressed = true;
+        suppressedCount += 1;
+        suppressedHeadcount += candidate.headcount;
+        suppressedConfirmed += candidate.acc.confirmedHeadcount;
+        for (const empId of candidate.acc.observedEmpIds) suppressedObservedEmpIds.add(empId);
+      }
     }
   }
 
@@ -1761,6 +1781,29 @@ async function buildTimesheetSignoffExceptionsPack(
   // Reuse uncapped non-erased prePayrollReadiness counts for missing checkouts (which also include
   // active employees with stale timesheet_confirmation.missing_checkout_count > 0 that block lock)
   // and geofence/kiosk anomalies. Corrections and OT stay on liveItems to guarantee erased_at IS NULL.
+  // Pending/disputed confirmations belonging to erased employees still block hr.timesheet_period.lock
+  // until the period is locked, so surface only an anonymized count signal with zero PII or details.
+  let retainedLockBlockerCount = 0;
+  if (tsCore.hasPeriod && tsCore.periodStatus !== 'locked') {
+    const { rows: retainedRows } = await sql<{ cnt: string }>`
+      SELECT pg_catalog.count(*)::text AS cnt
+      FROM ludy_hr.timesheet_confirmation tc
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = tc.org_id
+        AND e.id = tc.employee_id
+      INNER JOIN ludy_hr.timesheet_period tp
+        ON tp.org_id = tc.org_id
+        AND tp.id = tc.period_id
+      WHERE tc.org_id = ${ctx.orgId}::uuid
+        AND tp.legal_entity_id = ${entityId}::uuid
+        AND tp.month = ${month}
+        AND tc.status IN ('pending', 'disputed')
+        AND e.erased_at IS NOT NULL
+        AND ${legalEntityScopeSql('tp.legal_entity_id')}
+    `.execute(ctx.trx);
+    retainedLockBlockerCount = Number(retainedRows[0]?.cnt ?? 0);
+  }
+
   const effectiveMissingCheckoutCount = wb.result.prePayrollReadiness.missingCheckoutCount;
   const effectiveGeofenceKioskCount = wb.result.prePayrollReadiness.geofenceKioskAnomalyCount;
   const totalBlockers =
@@ -1769,7 +1812,8 @@ async function buildTimesheetSignoffExceptionsPack(
     pendingCorrectionCount +
     pendingOvertimeCount +
     tsCore.counts.disputed +
-    tsCore.counts.pending;
+    tsCore.counts.pending +
+    retainedLockBlockerCount;
 
   // PDPL note: headcount = 1 department buckets are suppressed directly (`suppressed: true`, all
   // breakdown fields null, sorted after unsuppressed departments before aliasing). Org-level
@@ -1797,6 +1841,7 @@ async function buildTimesheetSignoffExceptionsPack(
       pendingCorrectionCount,
       pendingOvertimeCount,
       timesheetDisputeCount,
+      retainedLockBlockerCount,
       lateCount,
       earlyLeaveCount,
       snapshotMissingCheckoutCount,
@@ -2519,15 +2564,28 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
     }
     case 'timesheet_signoff_and_exceptions_pack': {
       const count = pack.exceptions.totalBlockers;
-      if (count === 0 && pack.exceptions.otCapRiskCount === 0) return [];
-      const hasHigh = pack.signoff.disputed > 0 || pack.exceptions.otCapRiskCount > 0;
+      if (
+        count === 0 &&
+        pack.exceptions.otCapRiskCount === 0 &&
+        pack.exceptions.retainedLockBlockerCount === 0
+      ) {
+        return [];
+      }
+      const hasHigh =
+        pack.signoff.disputed > 0 ||
+        pack.exceptions.otCapRiskCount > 0 ||
+        pack.exceptions.retainedLockBlockerCount > 0;
       return [
         {
           key: 'timesheet.signoff_exceptions_review',
           titleVi: `Rà soát xác nhận công và ngoại lệ tháng ${pack.month} (${count} mục ẩn danh)`,
           titleEn: `Review timesheet signoff and exceptions for ${pack.month} (${count} anonymized items)`,
           priority: hasHigh ? 'high' : 'medium',
-          count: Math.max(count, pack.exceptions.otCapRiskCount),
+          count: Math.max(
+            count,
+            pack.exceptions.otCapRiskCount,
+            pack.exceptions.retainedLockBlockerCount,
+          ),
         },
       ];
     }
@@ -2678,11 +2736,19 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
         pack.exceptions.snapshotMissingCheckoutCount > 0
           ? ` (snapshot: ${pack.exceptions.snapshotMissingCheckoutCount})`
           : '';
+      const retainedVi =
+        pack.exceptions.retainedLockBlockerCount > 0
+          ? `, ${pack.exceptions.retainedLockBlockerCount} mục chặn chốt từ hồ sơ đã xóa (ẩn danh)`
+          : '';
+      const retainedEn =
+        pack.exceptions.retainedLockBlockerCount > 0
+          ? `, ${pack.exceptions.retainedLockBlockerCount} retained lock blocker(s) from erased record(s)`
+          : '';
       const truncVi = pack.truncated ? ', dữ liệu rút gọn' : '';
       const truncEn = pack.truncated ? ', partial data' : '';
       return {
-        summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out${snapVi}, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL)${truncVi}.`,
-        summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout${snapEn}, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL)${truncEn}.`,
+        summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out${snapVi}, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL)${retainedVi}${truncVi}.`,
+        summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout${snapEn}, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL)${retainedEn}${truncEn}.`,
       };
     }
     case 'pit_annual_reconcile_pack': {
