@@ -10909,9 +10909,14 @@ async function loadDryRunSamples(
                    AND repl.id <> d.id
                    AND repl.erased_at IS NULL
                    AND repl.status = 'valid'
-                   AND (
-                     repl.expires_on IS NULL
-                     OR repl.expires_on > (${asOfDate}::date + ${horizonDays}::integer)
+                    AND (
+                     CASE
+                       WHEN d.status = 'expired'
+                         OR (d.status = 'valid' AND d.expires_on IS NOT NULL AND d.expires_on < ${asOfDate}::date)
+                         THEN (repl.issued_on IS NULL OR repl.issued_on <= ${asOfDate}::date)
+                          AND (repl.expires_on IS NULL OR repl.expires_on >= ${asOfDate}::date)
+                       ELSE repl.expires_on IS NULL OR repl.expires_on > (${asOfDate}::date + ${horizonDays}::integer)
+                     END
                    )
               )
             )

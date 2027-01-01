@@ -1412,32 +1412,42 @@ export function VyLyDraftProposalCard({
             {t('vyLyDraftOpenStockScreen')}
           </Link>
         )}
-        {isTaxFiling && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Link
-              to="/$slug/portal-invoices"
-              params={{ slug }}
-              search={{ period: draft.period, legalEntityId: draft.legalEntityId }}
-              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {t('vyLyDraftOpenPortalListScreen')}
-            </Link>
-            <Link
-              to="/$slug/accounting/fct"
-              params={{ slug }}
-              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {t('vyLyDraftOpenFctScreen')}
-            </Link>
-            <Link
-              to="/$slug/accounting/tax-calendar"
-              params={{ slug }}
-              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {t('vyLyDraftOpenTaxCalendarScreen')}
-            </Link>
-          </div>
-        )}
+        {isTaxFiling && (() => {
+          const period = draft.period?.trim();
+          const legalEntityId = draft.legalEntityId?.trim();
+          const taxFilingSearch = {
+            ...(period ? { period } : {}),
+            ...(legalEntityId ? { legalEntityId } : {}),
+          };
+          return (
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to="/$slug/portal-invoices"
+                params={{ slug }}
+                search={taxFilingSearch}
+                className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('vyLyDraftOpenPortalListScreen')}
+              </Link>
+              <Link
+                to="/$slug/accounting/fct"
+                params={{ slug }}
+                search={taxFilingSearch}
+                className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('vyLyDraftOpenFctScreen')}
+              </Link>
+              <Link
+                to="/$slug/accounting/tax-calendar"
+                params={{ slug }}
+                search={taxFilingSearch}
+                className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('vyLyDraftOpenTaxCalendarScreen')}
+              </Link>
+            </div>
+          );
+        })()}
       </div>
     </ProposalSurface>
   );
