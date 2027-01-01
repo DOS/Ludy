@@ -252,6 +252,18 @@ export {
   compactMissingInvoicesRunKey,
   MISSING_INVOICES_BUCKET_KEYS,
 } from './missing-invoices-flow.ts';
+import {
+  documentRequestOverdueFlowQueries,
+} from './document-request-flow.ts';
+export type {
+  FlowDocumentRequestOverdueCandidate,
+  FlowDocumentRequestOverdueEntry,
+  DocumentRequestOverdueBucketKey,
+} from './document-request-flow.ts';
+export {
+  compactDocumentRequestOverdueRunKey,
+  DOCUMENT_REQUEST_OVERDUE_BUCKET_KEYS,
+} from './document-request-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';
 import { financeFxRevaluationQuery } from './fx-revaluation.ts';
@@ -1081,6 +1093,7 @@ export const financeQueries: FinanceQueryList = [
   ...stockLotFlowQueries,
   ...fctFlowQueries,
   ...missingInvoicesFlowQueries,
+  ...documentRequestOverdueFlowQueries,
   ...recurringSalesInvoiceQueries,
   financeUnusualEntriesQuery,
   financeQuarterSummaryQuery,

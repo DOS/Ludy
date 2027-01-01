@@ -2315,6 +2315,159 @@ async function fetchMissingInvoicesCandidateForDispatch(
   return row;
 }
 
+interface FlowDocumentRequestOverdueEntryShape {
+  readonly period: string;
+  readonly bucket: 'overdue_d8_plus' | 'overdue_d4_7' | 'overdue_d1_3';
+  readonly bucketRequestCount: number;
+  readonly overdueRequestCount: number;
+  readonly bucketD1to3Count: number;
+  readonly bucketD4to7Count: number;
+  readonly bucketD8PlusCount: number;
+  readonly openItemCount: number;
+  readonly pendingItemCount: number;
+  readonly receivedItemCount: number;
+  readonly receivedPendingReviewCount: number;
+  readonly reminderDueCount: number;
+  readonly hasActiveLinkCount: number;
+  readonly channelEmailCount: number;
+  readonly channelLinkCount: number;
+  readonly channelZaloCopyCount: number;
+  readonly maxDaysOverdue: number;
+  readonly oldestDueDate: string;
+  readonly runKey: string;
+}
+
+interface FlowDocumentRequestOverdueCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly bucket: 'overdue_d8_plus' | 'overdue_d4_7' | 'overdue_d1_3';
+  readonly matchingBuckets?: readonly ('overdue_d8_plus' | 'overdue_d4_7' | 'overdue_d1_3')[];
+  readonly matchingEntries?: readonly FlowDocumentRequestOverdueEntryShape[];
+  readonly bucketRequestCount: number;
+  readonly overdueRequestCount: number;
+  readonly bucketD1to3Count: number;
+  readonly bucketD4to7Count: number;
+  readonly bucketD8PlusCount: number;
+  readonly openItemCount: number;
+  readonly pendingItemCount: number;
+  readonly receivedItemCount: number;
+  readonly receivedPendingReviewCount: number;
+  readonly reminderDueCount: number;
+  readonly hasActiveLinkCount: number;
+  readonly channelEmailCount: number;
+  readonly channelLinkCount: number;
+  readonly channelZaloCopyCount: number;
+  readonly maxDaysOverdue: number;
+  readonly oldestDueDate: string;
+  readonly needsReview: boolean;
+  readonly runKey: string;
+}
+
+function flowDocumentRequestOverdueBucketLabel(
+  bucket: string,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    if (bucket === 'overdue_d8_plus') return '8+ days overdue';
+    if (bucket === 'overdue_d4_7') return '4-7 days overdue';
+    return '1-3 days overdue';
+  }
+  if (bucket === 'overdue_d8_plus') return 'Quá hạn 8+ ngày';
+  if (bucket === 'overdue_d4_7') return 'Quá hạn 4-7 ngày';
+  return 'Quá hạn 1-3 ngày';
+}
+
+function flowDocumentRequestOverdueFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  const period = String(triggerMap.get('documentRequest.period') ?? '');
+  const asOfDate = String(triggerMap.get('documentRequest.asOfDate') ?? '');
+  const bucket = String(triggerMap.get('documentRequest.bucket') ?? 'overdue_d1_3');
+  const bucketLabel = flowDocumentRequestOverdueBucketLabel(bucket, language);
+  const bucketRequestCount = Number(triggerMap.get('documentRequest.bucketRequestCount') ?? 0);
+  const overdueRequestCount = Number(triggerMap.get('documentRequest.overdueRequestCount') ?? 0);
+  const openItemCount = Number(triggerMap.get('documentRequest.openItemCount') ?? 0);
+  const receivedPendingReviewCount = Number(
+    triggerMap.get('documentRequest.receivedPendingReviewCount') ?? 0,
+  );
+  const reminderDueCount = Number(triggerMap.get('documentRequest.reminderDueCount') ?? 0);
+  const maxDaysOverdue = Number(triggerMap.get('documentRequest.maxDaysOverdue') ?? 0);
+  if (language === 'en') {
+    return `Overdue bank-line document requests ${period} (${bucketLabel}, as of ${asOfDate}): ${bucketRequestCount} in bucket (${overdueRequestCount} total overdue), ${openItemCount} open bank lines, ${receivedPendingReviewCount} with uploads awaiting review, ${reminderDueCount} reminder due, max ${maxDaysOverdue} days overdue. Zero recipient names/emails, bank line notes, or UUIDs; open Document Requests to review and manually approve any reminder.`;
+  }
+  return `Yêu cầu chứng từ sao kê quá hạn ${period} (${bucketLabel}, chốt ${asOfDate}): ${bucketRequestCount} yêu cầu trong nhóm (${overdueRequestCount} tổng quá hạn), ${openItemCount} dòng sao kê đang chờ, ${receivedPendingReviewCount} có tệp chờ duyệt, ${reminderDueCount} đến kỳ nhắc, trễ tối đa ${maxDaysOverdue} ngày. Không nêu tên/email người nhận, ghi chú sao kê hay mã UUID; mở Yêu cầu chứng từ để kiểm tra và duyệt gửi nhắc nhở thủ công.`;
+}
+
+async function fetchDocumentRequestOverdueCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  let asOfDate: string | null = null;
+  if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+    const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+    const parsed = new Date(Date.UTC(y, m - 1, d));
+    if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+      asOfDate = rawAsOfDate;
+    }
+  }
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'overdue_d8_plus' ||
+    rawBucket === 'overdue_d4_7' ||
+    rawBucket === 'overdue_d1_3'
+      ? rawBucket
+      : null;
+  const lookup = await ctx.query<FlowDocumentRequestOverdueCandidateShape[]>(
+    'finance.flow.document_request_overdue_eval',
+    {
+      legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
+      ...(preferredBucket ? { preferredBucket } : {}),
+      limit: 1,
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const row = lookup.value[0];
+  if (!row || !row.hasData) return null;
+  return row;
+}
+
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
   return language === 'en'
     ? (FLOW_MONTH_END_STATUS_LABELS_EN[status] ?? status)
@@ -4584,6 +4737,7 @@ async function hydrateTriggerSnapshot(
     readonly stockLotExpiringCandidate?: FlowStockLotExpiringCandidateShape | null | 'module_disabled';
     readonly fctUnassessedCandidate?: FlowFctUnassessedDueCandidateShape | null | 'module_disabled';
     readonly missingInvoicesCandidate?: FlowMissingInvoicesCandidateShape | null | 'module_disabled';
+    readonly documentRequestOverdueCandidate?: FlowDocumentRequestOverdueCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -6222,6 +6376,58 @@ async function hydrateTriggerSnapshot(
       values['missingInvoices.needsReview'] = candidate.needsReview;
       values['missingInvoices.truncated'] = candidate.truncated;
       values['missingInvoices.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.document_request.overdue': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.documentRequestOverdueCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate overdue counts and day-overdue bucket metadata (zero recipient names, emails, bank line notes, or link tokens).
+      values['documentRequest.legalEntityId'] = candidate.legalEntityId;
+      values['documentRequest.asOfDate'] = candidate.asOfDate;
+      values['documentRequest.period'] = candidate.period;
+      values['documentRequest.bucket'] = candidate.bucket;
+      values['documentRequest.bucketLabel'] = flowDocumentRequestOverdueBucketLabel(candidate.bucket, 'vi');
+      values['documentRequest.bucketRequestCount'] = candidate.bucketRequestCount;
+      values['documentRequest.overdueRequestCount'] = candidate.overdueRequestCount;
+      values['documentRequest.bucketD1to3Count'] = candidate.bucketD1to3Count;
+      values['documentRequest.bucketD4to7Count'] = candidate.bucketD4to7Count;
+      values['documentRequest.bucketD8PlusCount'] = candidate.bucketD8PlusCount;
+      values['documentRequest.openItemCount'] = candidate.openItemCount;
+      values['documentRequest.pendingItemCount'] = candidate.pendingItemCount;
+      values['documentRequest.receivedItemCount'] = candidate.receivedItemCount;
+      values['documentRequest.receivedPendingReviewCount'] = candidate.receivedPendingReviewCount;
+      values['documentRequest.reminderDueCount'] = candidate.reminderDueCount;
+      values['documentRequest.hasActiveLinkCount'] = candidate.hasActiveLinkCount;
+      values['documentRequest.channelEmailCount'] = candidate.channelEmailCount;
+      values['documentRequest.channelLinkCount'] = candidate.channelLinkCount;
+      values['documentRequest.channelZaloCopyCount'] = candidate.channelZaloCopyCount;
+      values['documentRequest.maxDaysOverdue'] = candidate.maxDaysOverdue;
+      values['documentRequest.oldestDueDate'] = candidate.oldestDueDate;
+      values['documentRequest.needsReview'] = candidate.needsReview;
+      values['documentRequest.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -8483,6 +8689,15 @@ export const flowDispatch = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const documentRequestOverdueCandidate =
+      input.triggerEventType === 'finance.document_request.overdue'
+        ? await fetchDocumentRequestOverdueCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -8506,6 +8721,7 @@ export const flowDispatch = defineCommand({
         ...(stockLotExpiringCandidate !== undefined ? { stockLotExpiringCandidate } : {}),
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
+        ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -8913,6 +9129,9 @@ export const flowDispatch = defineCommand({
           const isMissingInvoicesReview =
             input.triggerEventType === 'finance.missing_invoices.detected' &&
             step.actionType === 'ai.summarize';
+          const isDocumentRequestOverdueReview =
+            input.triggerEventType === 'finance.document_request.overdue' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -8965,9 +9184,11 @@ export const flowDispatch = defineCommand({
                                     ? flowFctUnassessedFallbackSummary(triggerMap, fallbackLang)
                                     : isMissingInvoicesReview
                                       ? flowMissingInvoicesFallbackSummary(triggerMap, fallbackLang)
-                                      : signStuckFallback
-                                        ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                                        : 'Ludy Flow deterministic fallback';
+                                      : isDocumentRequestOverdueReview
+                                        ? flowDocumentRequestOverdueFallbackSummary(triggerMap, fallbackLang)
+                                        : signStuckFallback
+                                          ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                                          : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -8988,7 +9209,8 @@ export const flowDispatch = defineCommand({
             isRecurringSalesDueReview ||
             isStockLotExpiringReview ||
             isFctUnassessedReview ||
-            isMissingInvoicesReview
+            isMissingInvoicesReview ||
+            isDocumentRequestOverdueReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -13032,6 +13254,39 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+  } else if (triggerEvent === 'finance.document_request.overdue') {
+    // Strict allowlist: keep only non-PII aggregate counts and day-overdue bucket metadata
+    // (excludes legalEntityId UUID, runKey, recipient names/emails, bank line notes, and link tokens).
+    const allowedDocumentRequestKeys = new Set([
+      'documentRequest.asOfDate',
+      'documentRequest.period',
+      'documentRequest.bucket',
+      'documentRequest.bucketLabel',
+      'documentRequest.bucketRequestCount',
+      'documentRequest.overdueRequestCount',
+      'documentRequest.bucketD1to3Count',
+      'documentRequest.bucketD4to7Count',
+      'documentRequest.bucketD8PlusCount',
+      'documentRequest.openItemCount',
+      'documentRequest.pendingItemCount',
+      'documentRequest.receivedItemCount',
+      'documentRequest.receivedPendingReviewCount',
+      'documentRequest.reminderDueCount',
+      'documentRequest.hasActiveLinkCount',
+      'documentRequest.channelEmailCount',
+      'documentRequest.channelLinkCount',
+      'documentRequest.channelZaloCopyCount',
+      'documentRequest.maxDaysOverdue',
+      'documentRequest.oldestDueDate',
+      'documentRequest.needsReview',
+      'documentRequest.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedDocumentRequestKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Overdue bank-line document requests review (period=${String(hydratedValues['documentRequest.period'] ?? '')}, asOfDate=${String(hydratedValues['documentRequest.asOfDate'] ?? '')}, bucket=${String(hydratedValues['documentRequest.bucket'] ?? '')}): bucketRequestCount=${String(hydratedValues['documentRequest.bucketRequestCount'] ?? 0)}, overdueRequestCount=${String(hydratedValues['documentRequest.overdueRequestCount'] ?? 0)}, openItemCount=${String(hydratedValues['documentRequest.openItemCount'] ?? 0)}, receivedPendingReviewCount=${String(hydratedValues['documentRequest.receivedPendingReviewCount'] ?? 0)}, reminderDueCount=${String(hydratedValues['documentRequest.reminderDueCount'] ?? 0)}, maxDaysOverdue=${String(hydratedValues['documentRequest.maxDaysOverdue'] ?? 0)}. Zero recipient names/emails, bank line notes, link tokens, or UUIDs provided. Human reviews and manually approves reminders (finance.document_request.remind); zero auto-send.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -13471,6 +13726,15 @@ export const flowAiPreflight = defineCommand({
             flow.legal_entity_id,
           )
         : undefined;
+    const documentRequestOverdueCandidate =
+      triggerEvent === 'finance.document_request.overdue'
+        ? await fetchDocumentRequestOverdueCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -13494,6 +13758,7 @@ export const flowAiPreflight = defineCommand({
         ...(stockLotExpiringCandidate !== undefined ? { stockLotExpiringCandidate } : {}),
         ...(fctUnassessedCandidate !== undefined ? { fctUnassessedCandidate } : {}),
         ...(missingInvoicesCandidate !== undefined ? { missingInvoicesCandidate } : {}),
+        ...(documentRequestOverdueCandidate !== undefined ? { documentRequestOverdueCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -13554,6 +13819,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.stock_lot.expiring_soon' &&
       triggerEvent !== 'finance.fct.unassessed_due' &&
       triggerEvent !== 'finance.missing_invoices.detected' &&
+      triggerEvent !== 'finance.document_request.overdue' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
@@ -13631,7 +13897,9 @@ export const flowAiPreflight = defineCommand({
                                 ? flowFctUnassessedFallbackSummary(snapshot.trigger, language)
                                 : triggerEvent === 'finance.missing_invoices.detected'
                                   ? flowMissingInvoicesFallbackSummary(snapshot.trigger, language)
-                                  : undefined;
+                                  : triggerEvent === 'finance.document_request.overdue'
+                                    ? flowDocumentRequestOverdueFallbackSummary(snapshot.trigger, language)
+                                    : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
@@ -13643,7 +13911,8 @@ export const flowAiPreflight = defineCommand({
           triggerEvent === 'finance.recurring_sales.due' ||
           triggerEvent === 'finance.stock_lot.expiring_soon' ||
           triggerEvent === 'finance.fct.unassessed_due' ||
-          triggerEvent === 'finance.missing_invoices.detected'
+          triggerEvent === 'finance.missing_invoices.detected' ||
+          triggerEvent === 'finance.document_request.overdue'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -16022,6 +16291,175 @@ async function evaluateFlowScheduleCandidates(
 
           if (minvRows.length < pageSize) break;
           const last: FlowMissingInvoicesCandidateShape = minvRows[minvRows.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+        }
+        break;
+      }
+
+      case 'finance.document_request.overdue': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:docreq:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const lookup: Lookup<FlowDocumentRequestOverdueCandidateShape[]> =
+            await ctx.query<FlowDocumentRequestOverdueCandidateShape[]>(
+              'finance.flow.document_request_overdue_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
+              },
+            );
+          if (lookup.status !== 'ok') {
+            break;
+          }
+          const docReqRows: FlowDocumentRequestOverdueCandidateShape[] = lookup.value;
+          if (docReqRows.length === 0) break;
+
+          for (const row of docReqRows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions per active, non-excluded bucket in priority order
+            // so a rejected higher-priority bucket never masks a lower-priority match
+            // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14334).
+            const candidateEntries: readonly FlowDocumentRequestOverdueEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      bucketRequestCount: row.bucketRequestCount,
+                      overdueRequestCount: row.overdueRequestCount,
+                      bucketD1to3Count: row.bucketD1to3Count,
+                      bucketD4to7Count: row.bucketD4to7Count,
+                      bucketD8PlusCount: row.bucketD8PlusCount,
+                      openItemCount: row.openItemCount,
+                      pendingItemCount: row.pendingItemCount,
+                      receivedItemCount: row.receivedItemCount,
+                      receivedPendingReviewCount: row.receivedPendingReviewCount,
+                      reminderDueCount: row.reminderDueCount,
+                      hasActiveLinkCount: row.hasActiveLinkCount,
+                      channelEmailCount: row.channelEmailCount,
+                      channelLinkCount: row.channelLinkCount,
+                      channelZaloCopyCount: row.channelZaloCopyCount,
+                      maxDaysOverdue: row.maxDaysOverdue,
+                      oldestDueDate: row.oldestDueDate,
+                      runKey: row.runKey,
+                    },
+                  ];
+            for (const entry of candidateEntries) {
+              const triggerMap = new Map<string, unknown>([
+                ['documentRequest.legalEntityId', row.legalEntityId],
+                ['documentRequest.asOfDate', row.asOfDate],
+                ['documentRequest.period', entry.period],
+                ['documentRequest.bucket', entry.bucket],
+                ['documentRequest.bucketLabel', flowDocumentRequestOverdueBucketLabel(entry.bucket, 'vi')],
+                ['documentRequest.bucketRequestCount', entry.bucketRequestCount],
+                ['documentRequest.overdueRequestCount', entry.overdueRequestCount],
+                ['documentRequest.bucketD1to3Count', entry.bucketD1to3Count],
+                ['documentRequest.bucketD4to7Count', entry.bucketD4to7Count],
+                ['documentRequest.bucketD8PlusCount', entry.bucketD8PlusCount],
+                ['documentRequest.openItemCount', entry.openItemCount],
+                ['documentRequest.pendingItemCount', entry.pendingItemCount],
+                ['documentRequest.receivedItemCount', entry.receivedItemCount],
+                ['documentRequest.receivedPendingReviewCount', entry.receivedPendingReviewCount],
+                ['documentRequest.reminderDueCount', entry.reminderDueCount],
+                ['documentRequest.hasActiveLinkCount', entry.hasActiveLinkCount],
+                ['documentRequest.channelEmailCount', entry.channelEmailCount],
+                ['documentRequest.channelLinkCount', entry.channelLinkCount],
+                ['documentRequest.channelZaloCopyCount', entry.channelZaloCopyCount],
+                ['documentRequest.maxDaysOverdue', entry.maxDaysOverdue],
+                ['documentRequest.oldestDueDate', entry.oldestDueDate],
+                ['documentRequest.needsReview', row.needsReview],
+                ['documentRequest.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.document_request.overdue'].fields,
+                )
+              ) {
+                continue;
+              }
+              const bucketRunKey = entry.runKey;
+              const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.document_request.overdue',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  asOfDate: row.asOfDate,
+                  period: entry.period,
+                  bucket: entry.bucket,
+                },
+              });
+              break;
+            }
+          }
+
+          if (docReqRows.length < pageSize) break;
+          const last: FlowDocumentRequestOverdueCandidateShape = docReqRows[docReqRows.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
         }
         break;
