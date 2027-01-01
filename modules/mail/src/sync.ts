@@ -322,6 +322,40 @@ export const mailSyncApply = defineCommand({
           )`.execute(ctx.trx);
     };
 
+    type RemovedImapRow = {
+      thread_id: string;
+      rfc_message_id: string | null;
+      from_address: string | null;
+      sent_at: Date | null;
+      provider_uid: string | null;
+    };
+    const removedImapRowsByThread = new Map<string, RemovedImapRow[]>();
+    const recordRemovedImapRow = (row: RemovedImapRow): void => {
+      if (!row.rfc_message_id || !row.from_address) return;
+      let list = removedImapRowsByThread.get(row.thread_id);
+      if (!list) {
+        list = [];
+        removedImapRowsByThread.set(row.thread_id, list);
+      }
+      list.push(row);
+    };
+    const flushRemovedImapThreadKeys = async (): Promise<void> => {
+      for (const rows of removedImapRowsByThread.values()) {
+        rows.sort((a, b) => {
+          const aTime = a.sent_at ? a.sent_at.getTime() : Number.POSITIVE_INFINITY;
+          const bTime = b.sent_at ? b.sent_at.getTime() : Number.POSITIVE_INFINITY;
+          if (aTime !== bTime) return aTime - bTime;
+          const aUid = a.provider_uid ? BigInt(a.provider_uid) : BigInt(Number.MAX_SAFE_INTEGER);
+          const bUid = b.provider_uid ? BigInt(b.provider_uid) : BigInt(Number.MAX_SAFE_INTEGER);
+          if (aUid < bUid) return -1;
+          if (aUid > bUid) return 1;
+          return 0;
+        });
+        await rekeyMovedImapLinkedThread(rows[0]!);
+      }
+      removedImapRowsByThread.clear();
+    };
+
     const promoteKeptUidToAlias = async (args: {
       keptFolderId: string;
       keptUidStr: string;
@@ -527,11 +561,11 @@ export const mailSyncApply = defineCommand({
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', '=', upsertedFolder.id)
           .where('provider_uid', 'is not', null)
-          .returning(['thread_id', 'rfc_message_id', 'from_address'])
+          .returning(['thread_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
           .execute();
         for (const row of dropped) {
           affectedThreads.add(row.thread_id);
-          await rekeyMovedImapLinkedThread(row);
+          recordRemovedImapRow(row);
         }
       }
     }
@@ -702,6 +736,24 @@ export const mailSyncApply = defineCommand({
               }),
             )
             .execute();
+          if (existingKind === 'custom' || primaryKind === 'custom') {
+            await ctx.trx
+              .insertInto('ludy_mail.thread_folder')
+              .values({
+                org_id: ctx.orgId,
+                mailbox_id: mailbox.id,
+                folder_id: primaryFolderId,
+                thread_id: existingMsg.thread_id,
+                last_message_at: existingMsg.sent_at ?? sentAt,
+              })
+              .onConflict((oc) =>
+                oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                  last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+                }),
+              )
+              .execute();
+            affectedThreads.add(existingMsg.thread_id);
+          }
           continue;
         }
       }
@@ -784,6 +836,22 @@ export const mailSyncApply = defineCommand({
                   }),
                 )
                 .execute();
+              await ctx.trx
+                .insertInto('ludy_mail.thread_folder')
+                .values({
+                  org_id: ctx.orgId,
+                  mailbox_id: mailbox.id,
+                  folder_id: primaryFolderId,
+                  thread_id: kept.thread_id,
+                  last_message_at: sentAt,
+                })
+                .onConflict((oc) =>
+                  oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                    last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+                  }),
+                )
+                .execute();
+              affectedThreads.add(kept.thread_id);
               continue;
             }
           }
@@ -1221,7 +1289,23 @@ export const mailSyncApply = defineCommand({
       if (!fid) continue;
       const delUidStr = String(delUid.uid);
 
-      // If this deleted UID was itself a duplicate alias, drop the alias row.
+      // If this deleted UID was itself a duplicate alias, drop the alias row and mark its folder for pruning
+      // if no other message or alias remains there (#13850).
+      const deletedAlias = await ctx.trx
+        .selectFrom('ludy_mail.imap_duplicate_uid as d')
+        .innerJoin('ludy_mail.message as km', (join) =>
+          join
+            .onRef('km.org_id', '=', 'd.org_id')
+            .onRef('km.mailbox_id', '=', 'd.mailbox_id')
+            .onRef('km.folder_id', '=', 'd.kept_folder_id')
+            .onRef('km.provider_uid', '=', 'd.kept_uid'),
+        )
+        .select('km.thread_id')
+        .where('d.org_id', '=', ctx.orgId)
+        .where('d.mailbox_id', '=', mailbox.id)
+        .where('d.folder_id', '=', fid)
+        .where('d.duplicate_uid', '=', delUidStr)
+        .executeTakeFirst();
       await ctx.trx
         .deleteFrom('ludy_mail.imap_duplicate_uid')
         .where('org_id', '=', ctx.orgId)
@@ -1229,6 +1313,10 @@ export const mailSyncApply = defineCommand({
         .where('folder_id', '=', fid)
         .where('duplicate_uid', '=', delUidStr)
         .execute();
+      if (deletedAlias) {
+        markPruneCandidate(deletedAlias.thread_id, fid);
+        affectedThreads.add(deletedAlias.thread_id);
+      }
 
       // If surviving non-deleted duplicate aliases point to this kept UID, promote one deterministically onto the
       // existing message row instead of deleting it, so PDPL erasure flags, stored HTML, thread, stars,
@@ -1251,14 +1339,14 @@ export const mailSyncApply = defineCommand({
         .where('folder_id', '=', fid)
         .where('provider_uid', '=', delUidStr)
         .where('status', '<>', 'draft')
-        .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address'])
+        .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
         .execute();
       deleted += removed.length;
       for (const row of removed) {
         affectedThreads.add(row.thread_id);
         markPruneCandidate(row.thread_id, row.folder_id);
         pruneCustomIfAllGoneThreads.add(row.thread_id);
-        await rekeyMovedImapLinkedThread(row);
+        recordRemovedImapRow(row);
       }
     }
 
@@ -1318,16 +1406,16 @@ export const mailSyncApply = defineCommand({
           .where('mailbox_id', '=', mailbox.id)
           .where('folder_id', 'in', missingFolderIds)
           .where('status', 'not in', ['draft', 'queued', 'sending', 'ambiguous'])
-          .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address'])
+          .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address', 'sent_at', 'provider_uid'])
           .execute();
         deleted += removedFromFolders.length;
         for (const row of removedFromFolders) {
           affectedThreads.add(row.thread_id);
           markPruneCandidate(row.thread_id, row.folder_id);
           pruneCustomIfAllGoneThreads.add(row.thread_id);
-          await rekeyMovedImapLinkedThread(row);
+          recordRemovedImapRow(row);
         }
-        await sql`
+        const droppedTf = await sql<{ thread_id: string }>`
           DELETE FROM ludy_mail.thread_folder tf
           WHERE tf.org_id = ${ctx.orgId}::uuid
             AND tf.mailbox_id = ${mailbox.id}::uuid
@@ -1338,7 +1426,29 @@ export const mailSyncApply = defineCommand({
                 AND m.mailbox_id = tf.mailbox_id
                 AND m.folder_id = tf.folder_id
                 AND m.thread_id = tf.thread_id
-            )`.execute(ctx.trx);
+            )
+          RETURNING tf.thread_id`.execute(ctx.trx);
+        const droppedTfThreadIds = [...new Set(droppedTf.rows.map((r) => r.thread_id))];
+        if (droppedTfThreadIds.length > 0) {
+          // Restore placements for live threads moved into the deleted/renamed folder via mail.thread.move(targetFolderId),
+          // where message.folder_id still points to INBOX or another surviving folder (#13850).
+          await sql`
+            INSERT INTO ludy_mail.thread_folder (org_id, mailbox_id, folder_id, thread_id, last_message_at)
+            SELECT m.org_id, m.mailbox_id, m.folder_id, m.thread_id, MAX(COALESCE(m.sent_at, m.created_at))
+            FROM ludy_mail.message m
+            WHERE m.org_id = ${ctx.orgId}::uuid
+              AND m.mailbox_id = ${mailbox.id}::uuid
+              AND m.thread_id = ANY(${droppedTfThreadIds}::uuid[])
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_mail.thread_folder tf
+                WHERE tf.org_id = m.org_id
+                  AND tf.mailbox_id = m.mailbox_id
+                  AND tf.thread_id = m.thread_id
+              )
+            GROUP BY m.org_id, m.mailbox_id, m.folder_id, m.thread_id
+            ON CONFLICT (org_id, mailbox_id, folder_id, thread_id) DO NOTHING`.execute(ctx.trx);
+          for (const tid of droppedTfThreadIds) affectedThreads.add(tid);
+        }
         const deletedFolders = await sql<{ id: string }>`
           DELETE FROM ludy_mail.folder f
           WHERE f.org_id = ${ctx.orgId}::uuid
@@ -1510,17 +1620,30 @@ export const mailSyncApply = defineCommand({
       flagUpdated += 1;
     }
 
+    await flushRemovedImapThreadKeys();
+
     for (const { threadId, folderId } of candidatePruneFolders.values()) {
-      const stillPresent = await ctx.trx
-        .selectFrom('ludy_mail.message')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('thread_id', '=', threadId)
-        .where('folder_id', '=', folderId)
-        .limit(1)
-        .executeTakeFirst();
-      if (!stillPresent) {
+      const stillPresent = await sql<{ present: number }>`
+        SELECT 1 AS present
+        FROM ludy_mail.message m
+        WHERE m.org_id = ${ctx.orgId}::uuid
+          AND m.mailbox_id = ${mailbox.id}::uuid
+          AND m.thread_id = ${threadId}::uuid
+          AND m.folder_id = ${folderId}::uuid
+        UNION ALL
+        SELECT 1 AS present
+        FROM ludy_mail.imap_duplicate_uid d
+        JOIN ludy_mail.message km
+          ON km.org_id = d.org_id
+         AND km.mailbox_id = d.mailbox_id
+         AND km.folder_id = d.kept_folder_id
+         AND km.provider_uid = d.kept_uid
+        WHERE d.org_id = ${ctx.orgId}::uuid
+          AND d.mailbox_id = ${mailbox.id}::uuid
+          AND d.folder_id = ${folderId}::uuid
+          AND km.thread_id = ${threadId}::uuid
+        LIMIT 1`.execute(ctx.trx);
+      if (stillPresent.rows.length === 0) {
         await ctx.trx
           .deleteFrom('ludy_mail.thread_folder')
           .where('org_id', '=', ctx.orgId)

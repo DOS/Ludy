@@ -3140,5 +3140,100 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     });
     expect(caseH.oldFolder).toHaveLength(0);
     expect(caseH.msg).toEqual([{ thread_id: renameThreadId, provider_folder_id: 'NewName' }]);
+
+    // Case I: Multi-message linked IMAP thread (root m1 + reply m2) deleted root-first in INBOX, then synced in Projects.
+    // Must rekey by earliest message (m1) so both m1 and m2 stay in the original linked thread.
+    const tRoot = new Date(Date.UTC(2026, 11, 3, 8)).toISOString();
+    const tReply = new Date(Date.UTC(2026, 11, 3, 9)).toISOString();
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          { ...makeInbound('INBOX', 131, '<multi-root@example.com>'), sentAt: tRoot, subject: 'Multi root' },
+          {
+            ...makeInbound('INBOX', 132, '<multi-reply@example.com>'),
+            sentAt: tReply,
+            inReplyTo: '<multi-root@example.com>',
+            referencesIds: ['<multi-root@example.com>'],
+            subject: 'Re: Multi root',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const multiDealId = randomUUID();
+    const multiThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:131'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, multiDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [
+          { providerFolderId: 'INBOX', uid: 131 },
+          { providerFolderId: 'INBOX', uid: 132 },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          { ...makeInbound('Projects', 141, '<multi-root@example.com>'), sentAt: tRoot, subject: 'Multi root' },
+          {
+            ...makeInbound('Projects', 142, '<multi-reply@example.com>'),
+            sentAt: tReply,
+            inReplyTo: '<multi-root@example.com>',
+            referencesIds: ['<multi-root@example.com>'],
+            subject: 'Re: Multi root',
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const caseI = await withAdmin(async (c) =>
+      (
+        await c.query<{ rfc_message_id: string; thread_id: string }>(
+          `SELECT rfc_message_id, thread_id FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id IN ('<multi-root@example.com>', '<multi-reply@example.com>')
+           ORDER BY rfc_message_id`,
+          [orgId],
+        )
+      ).rows,
+    );
+    expect(caseI).toEqual([
+      { rfc_message_id: '<multi-reply@example.com>', thread_id: multiThreadId },
+      { rfc_message_id: '<multi-root@example.com>', thread_id: multiThreadId },
+    ]);
+
+    // Case J: Alias keeps thread_folder placement in the custom folder (visible in both Inbox and Projects).
+    const caseJFolders = await withAdmin(async (c) =>
+      (
+        await c.query<{ provider_folder_id: string }>(
+          `SELECT f.provider_folder_id
+           FROM ludy_mail.message m
+           JOIN ludy_mail.thread_folder tf ON tf.org_id = m.org_id AND tf.mailbox_id = m.mailbox_id AND tf.thread_id = m.thread_id
+           JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id
+           WHERE m.org_id = $1 AND m.rfc_message_id = '<inbound-dup@example.com>'
+           ORDER BY f.provider_folder_id`,
+          [orgId],
+        )
+      ).rows.map((r) => r.provider_folder_id),
+    );
+    expect(caseJFolders).toEqual(['INBOX', 'Projects']);
   });
 });
