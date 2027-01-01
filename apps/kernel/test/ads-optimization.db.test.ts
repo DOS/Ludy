@@ -69,9 +69,19 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     pageConnId: string;
   }
 
-  async function createTestOrg(tag: string, dailyCap = '5000000', monthlyCap = '100000000'): Promise<OrgFixture> {
+  async function createTestOrg(
+    tag: string,
+    dailyCap = '5000000',
+    monthlyCap = '100000000',
+    opts?: { baseCurrency?: string; accountCurrency?: string },
+  ): Promise<OrgFixture> {
+    const baseCurrency = opts?.baseCurrency ?? 'VND';
+    const accountCurrency = opts?.accountCurrency ?? 'VND';
     const owner = await person(`owner-${tag}`);
     const { orgId } = await createOrg(rt, asUser(owner), `Ads Flow ${tag}`);
+    if (baseCurrency !== 'VND') {
+      await rows(`UPDATE ludy_kernel.tenant SET base_currency = $2 WHERE org_id = $1`, [orgId, baseCurrency]);
+    }
     const entityId = (
       await rows<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true', [orgId])
     )[0]?.id as string;
@@ -93,14 +103,14 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     await rows(
       `INSERT INTO ludy_ads.ad_account
          (org_id, id, legal_entity_id, channel_connection_id, provider, external_account_id, name, backfill_from, synced_through, currency, time_zone, result_kind)
-       VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tai khoan Ca Phe Moc', '2026-01-01', $6::date, 'VND', $7, 'purchase')`,
-      [orgId, accountId, entityId, connId, extAccountId, today, ZONE],
+       VALUES ($1, $2, $3, $4, 'sandbox_ads', $5, 'Tai khoan Ca Phe Moc', '2026-01-01', $6::date, $8, $7, 'purchase')`,
+      [orgId, accountId, entityId, connId, extAccountId, today, ZONE, accountCurrency],
     );
     await rows(
       `INSERT INTO ludy_ads.ad_spend_cap (org_id, id, scope, period, amount, currency, set_by)
-       VALUES ($1, $2, 'org', 'daily', $4, 'VND', $6),
-              ($1, $3, 'org', 'monthly', $5, 'VND', $6)`,
-      [orgId, randomUUID(), randomUUID(), dailyCap, monthlyCap, owner],
+       VALUES ($1, $2, 'org', 'daily', $4, $7, $6),
+              ($1, $3, 'org', 'monthly', $5, $7, $6)`,
+      [orgId, randomUUID(), randomUUID(), dailyCap, monthlyCap, owner, accountCurrency],
     );
     await admin(async (c) => {
       await c.query('BEGIN');
@@ -133,6 +143,7 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     dailyBudget: string,
     objective: 'engagement' | 'traffic' | 'messenger' = 'engagement',
     forcedLaunchId?: string,
+    currency = 'VND',
   ): Promise<{ launchId: string; campaignExtId: string; adExtId: string }> {
     const draftId = randomUUID();
     const proposalId = randomUUID();
@@ -158,8 +169,8 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
       await c.query(
         `INSERT INTO ludy_ads.ad_launch
            (org_id, id, ad_account_id, legal_entity_id, draft_id, proposal_id, plan_hash, state, step, currency, daily_budget, start_on, end_on, amount, commit_until, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'live', 'live', 'VND', $8, $9, $10, $11, $10, $12)`,
-        [o.orgId, launchId, o.accountId, o.entityId, draftId, proposalId, PLAN_HASH, dailyBudget, startOn, endOn, maxSpend, o.owner],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'live', 'live', $13, $8, $9, $10, $11, $10, $12)`,
+        [o.orgId, launchId, o.accountId, o.entityId, draftId, proposalId, PLAN_HASH, dailyBudget, startOn, endOn, maxSpend, o.owner, currency],
       );
       await c.query(
         `INSERT INTO ludy_ads.ad_object
@@ -202,12 +213,13 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
       clicks: number;
       reach: number;
       results: Record<string, string | number>;
+      currency?: string;
     },
   ): Promise<void> {
     await rows(
       `INSERT INTO ludy_ads.ad_spend_day
          (org_id, id, ad_account_id, level, external_object_id, object_name, day, currency, spend, impressions, clicks, reach, results)
-       VALUES ($1, $2, $3, 'campaign', $4, $5, $6::date, 'VND', $7, $8, $9, $10, $11::jsonb)`,
+       VALUES ($1, $2, $3, 'campaign', $4, $5, $6::date, $12, $7, $8, $9, $10, $11::jsonb)`,
       [
         o.orgId,
         randomUUID(),
@@ -220,11 +232,20 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
         params.clicks,
         params.reach,
         JSON.stringify(params.results),
+        params.currency ?? 'VND',
       ],
     );
   }
 
-  async function seedWonDeal(opts: { orgId: string; ownerId: string; partyId: string; title: string; amount: string; closedAt: string }): Promise<void> {
+  async function seedWonDeal(opts: {
+    orgId: string;
+    ownerId: string;
+    partyId: string;
+    title: string;
+    amount: string;
+    closedAt: string;
+    currency?: string;
+  }): Promise<void> {
     let stageId = (await rows<{ id: string }>(`SELECT id FROM ludy_crm.pipeline_stage WHERE org_id = $1 AND kind = 'won' LIMIT 1`, [opts.orgId]))[0]?.id;
     if (!stageId) {
       stageId = randomUUID();
@@ -235,8 +256,8 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
     }
     await rows(
       `INSERT INTO ludy_crm.deal (org_id, id, party_id, title, amount, currency, stage_id, sort_key, closed_at, created_by, updated_by)
-       VALUES ($1, $2, $3, $4, $5, 'VND', $6, $7, $8::timestamptz, $9, $9)`,
-      [opts.orgId, randomUUID(), opts.partyId, opts.title, opts.amount, stageId, `a${randomUUID().slice(0, 6)}`, opts.closedAt, opts.ownerId],
+       VALUES ($1, $2, $3, $4, $5, $10, $6, $7, $8::timestamptz, $9, $9)`,
+      [opts.orgId, randomUUID(), opts.partyId, opts.title, opts.amount, stageId, `a${randomUUID().slice(0, 6)}`, opts.closedAt, opts.ownerId, opts.currency ?? 'VND'],
     );
   }
 
@@ -756,5 +777,150 @@ suite('Uy AI Ads Autopilot Slice 2 product flows (#13467)', () => {
       { actor: asUser(o.owner), orgId: o.orgId },
     );
     expect(settledSub.status).toBe('pending');
+  });
+
+  it('fails closed on CRM base_currency mismatch and computes exact ROAS when currencies match (#13504)', async () => {
+    const today = todayIn(ZONE, new Date());
+    const yesterdayIso = `${addDays(today, -1)}T03:00:00.000Z`;
+
+    // 1. USD-base org with a VND ad account: USD won-deal amounts must never be mixed into VND ROAS.
+    const mismatchOrg = await createTestOrg('usd-base-vnd-acct', '1000000', '100000000', {
+      baseCurrency: 'USD',
+      accountCurrency: 'VND',
+    });
+    await rt.execute<AdsOptimizationStateView>(
+      'ads.optimization.guardrails_set',
+      {
+        adAccountId: mismatchOrg.accountId,
+        targetCpaVnd: '150000',
+        maxZeroResultSpendVnd: '300000',
+        minRoas: '2.00',
+        scaleWinnerRoas: '3.00',
+      },
+      { actor: asUser(mismatchOrg.owner), orgId: mismatchOrg.orgId },
+    );
+    const mismatchLaunch = await seedLiveLaunch(mismatchOrg, 'mismatch', '100000', 'messenger', undefined, 'VND');
+    await seedSpendDay(mismatchOrg, {
+      externalObjectId: mismatchLaunch.campaignExtId,
+      objectName: 'Campaign Mismatch USD-VND',
+      day: addDays(today, -1),
+      spend: '300000',
+      impressions: 5000,
+      clicks: 120,
+      reach: 3500,
+      results: { message: '6' },
+      currency: 'VND',
+    });
+    const mismatchParty = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'USD Customer')`,
+      [mismatchOrg.orgId, mismatchParty],
+    );
+    await workerRt.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: mismatchOrg.pageConnId,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'thread_mismatch_1',
+            messageId: 'mid_mismatch_1',
+            direction: 'in',
+            contact: { id: 'cust_mismatch_1', name: 'USD Customer' },
+            text: 'Interested in coffee beans',
+            at: yesterdayIso,
+            referralAdId: mismatchLaunch.adExtId,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: mismatchOrg.orgId },
+    );
+    await rows(
+      `UPDATE ludy_kernel.conversation SET opened_at = $2::timestamptz, party_id = $3 WHERE org_id = $1 AND external_thread_id = 'thread_mismatch_1'`,
+      [mismatchOrg.orgId, yesterdayIso, mismatchParty],
+    );
+    await seedWonDeal({
+      orgId: mismatchOrg.orgId,
+      ownerId: mismatchOrg.owner,
+      partyId: mismatchParty,
+      title: 'USD Deal 100',
+      amount: '100.00',
+      closedAt: `${today}T02:00:00.000Z`,
+      currency: 'USD',
+    });
+
+    const mismatchEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(mismatchOrg.owner), orgId: mismatchOrg.orgId },
+      { adAccountId: mismatchOrg.accountId, language: 'en', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const mismatchMetric = mismatchEval.campaigns.find((c) => c.launchId === mismatchLaunch.launchId);
+    expect(mismatchMetric?.metrics.revenue).toBeNull();
+    expect(mismatchMetric?.metrics.roas).toBeNull();
+    expect(mismatchEval.proposals.find((p) => p.launchId === mismatchLaunch.launchId && p.reasonCode === 'roas_below_guardrail')).toBeUndefined();
+
+    // 2. Matching USD-base org with a USD ad account: preserves decimal cents and computes exact ROAS via decimal.js.
+    const matchUsdOrg = await createTestOrg('usd-base-usd-acct', '500.00', '10000.00', {
+      baseCurrency: 'USD',
+      accountCurrency: 'USD',
+    });
+    const matchUsdLaunch = await seedLiveLaunch(matchUsdOrg, 'matchusd', '25.00', 'messenger', undefined, 'USD');
+    await seedSpendDay(matchUsdOrg, {
+      externalObjectId: matchUsdLaunch.campaignExtId,
+      objectName: 'Campaign Match USD',
+      day: addDays(today, -1),
+      spend: '50.00',
+      impressions: 5000,
+      clicks: 120,
+      reach: 3500,
+      results: { message: '6' },
+      currency: 'USD',
+    });
+    const matchUsdParty = randomUUID();
+    await rows(
+      `INSERT INTO ludy_kernel.party (org_id, id, kind, name) VALUES ($1, $2, 'person', 'USD Matched Customer')`,
+      [matchUsdOrg.orgId, matchUsdParty],
+    );
+    await workerRt.execute(
+      'kernel.conversation.ingest',
+      {
+        connectionId: matchUsdOrg.pageConnId,
+        events: [
+          {
+            kind: 'direct',
+            threadId: 'thread_match_usd_1',
+            messageId: 'mid_match_usd_1',
+            direction: 'in',
+            contact: { id: 'cust_match_usd_1', name: 'USD Matched Customer' },
+            text: 'Ready to order',
+            at: yesterdayIso,
+            referralAdId: matchUsdLaunch.adExtId,
+          },
+        ],
+      },
+      { actor: SYSTEM, orgId: matchUsdOrg.orgId },
+    );
+    await rows(
+      `UPDATE ludy_kernel.conversation SET opened_at = $2::timestamptz, party_id = $3 WHERE org_id = $1 AND external_thread_id = 'thread_match_usd_1'`,
+      [matchUsdOrg.orgId, yesterdayIso, matchUsdParty],
+    );
+    await seedWonDeal({
+      orgId: matchUsdOrg.orgId,
+      ownerId: matchUsdOrg.owner,
+      partyId: matchUsdParty,
+      title: 'USD Deal 100.50',
+      amount: '100.50',
+      closedAt: `${today}T02:00:00.000Z`,
+      currency: 'USD',
+    });
+
+    const matchUsdEval = await runAdsOptimizationEvaluation(
+      { runtime: rt },
+      { actor: asUser(matchUsdOrg.owner), orgId: matchUsdOrg.orgId },
+      { adAccountId: matchUsdOrg.accountId, language: 'en', mode: 'deterministic', windowDays: 7, idempotencyKey: randomUUID() },
+    );
+    const matchUsdMetric = matchUsdEval.campaigns.find((c) => c.launchId === matchUsdLaunch.launchId);
+    expect(matchUsdMetric?.metrics.revenue).toBe('100.50');
+    expect(matchUsdMetric?.metrics.roas).toBe('2.01');
   });
 });
