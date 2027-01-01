@@ -83364,7 +83364,7 @@ export const vi = {
     },
     hrOpsDispatch: {
       heading: 'Điều phối vận hành Nhân sự (an toàn PDPL)',
-      subtitle: 'Tổng hợp 8 gói ẩn danh. Không gửi lương cá nhân, CCCD, mã BHXH, tên hay nội dung HĐ cho AI.',
+      subtitle: 'Tổng hợp 9 gói ẩn danh. Không gửi lương cá nhân, CCCD, mã BHXH, tên hay nội dung HĐ cho AI.',
       pdplBadge: 'Chỉ số đếm ẩn danh',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên',
       hrUnavailable: 'Ứng dụng Nhân sự hiện đang tắt hoặc bạn không có quyền quản trị.',
@@ -83411,6 +83411,33 @@ export const vi = {
         pit_annual_reconcile_pack: {
           title: 'Quyết toán TNCN (05/QTT-TNCN)',
           hint: 'Đối chiếu TK 3335, sẵn sàng 08/UQ & 03/TNCN (ẩn nhóm 1 người)',
+        },
+        payroll_budget_and_dept_cost_pack: {
+          title: 'Ngân sách & chi phí phòng ban',
+          hint: 'Ngân sách so với thực tế, mốc đột biến dòng tiền & phân bổ TT133/TT99 (ẩn nhóm 1 người)',
+        },
+      },
+      budgetCost: {
+        badgesLabel: 'Tóm tắt ngân sách quỹ lương và chi phí phòng ban ẩn danh',
+        budgetUnavailable: 'Chưa có bộ quy tắc dự báo cho tháng này',
+        totalsSuppressed: 'Ẩn tổng ngân sách (bảo vệ PDPL)',
+        costTotalsSuppressed: 'Ẩn tổng chi phí phòng ban (bảo vệ PDPL)',
+        offersSuppressed: 'Ẩn tổng offer đã cam kết (bảo vệ PDPL)',
+        statusBadge: 'Ngân sách: {status}',
+        varianceBadge: 'Chênh lệch: {amount} {currency}',
+        cashCliffBadge: 'Mốc đột biến 60 ngày: {count}',
+        scopesAlertBadge: 'Phạm vi: {over} vượt / {near} gần trần',
+        employerCostBadge: 'Chi phí lương đã chốt: {amount} {currency}',
+        noLockedRun: 'Chưa có bảng lương đã chốt để phân bổ',
+        fnSuppressed: '{code}: ẩn (bảo vệ PDPL)',
+        fnCost: '{code}: {amount}',
+        suppressedScopesBadge: 'Ẩn phạm vi (PDPL): {count}',
+        truncatedBadge: 'Dữ liệu rút gọn',
+        statuses: {
+          within_budget: 'Trong hạn mức',
+          near_cap: 'Gần trần',
+          over_budget: 'Vượt hạn mức',
+          no_budget: 'Chưa đặt hạn mức',
         },
       },
       pitAnnual: {

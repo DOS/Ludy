@@ -83358,7 +83358,7 @@ export const en = {
     },
     hrOpsDispatch: {
       heading: 'HR Operations Dispatch (PDPL-safe)',
-      subtitle: 'Run 8 anonymized packs. Zero individual salaries, IDs, BHXH, names, or contract text sent to AI.',
+      subtitle: 'Run 9 anonymized packs. Zero individual salaries, IDs, BHXH, names, or contract text sent to AI.',
       pdplBadge: 'Anonymized counts only',
       adminOnlyBadge: 'Owner / admin only',
       hrUnavailable: 'The HR app is currently disabled or you do not have admin access.',
@@ -83405,6 +83405,33 @@ export const en = {
         pit_annual_reconcile_pack: {
           title: 'Annual PIT (05/QTT-TNCN)',
           hint: 'GL 3335 tie-out, 08/UQ & 03/TNCN readiness (1-person cohorts suppressed)',
+        },
+        payroll_budget_and_dept_cost_pack: {
+          title: 'Payroll budget & dept cost',
+          hint: 'Budget vs actual, cash cliffs & TT133/TT99 cost allocation (1-person cohorts suppressed)',
+        },
+      },
+      budgetCost: {
+        badgesLabel: 'Anonymized payroll budget and department cost summary',
+        budgetUnavailable: 'Budget forecast rule unavailable for this month',
+        totalsSuppressed: 'Budget totals suppressed (PDPL)',
+        costTotalsSuppressed: 'Department cost totals suppressed (PDPL)',
+        offersSuppressed: 'Committed offers suppressed (PDPL)',
+        statusBadge: 'Budget: {status}',
+        varianceBadge: 'Variance: {amount} {currency}',
+        cashCliffBadge: '60d cash cliffs: {count}',
+        scopesAlertBadge: 'Scopes: {over} over / {near} near cap',
+        employerCostBadge: 'Locked payroll cost: {amount} {currency}',
+        noLockedRun: 'No locked payroll run for cost allocation',
+        fnSuppressed: '{code}: suppressed (PDPL)',
+        fnCost: '{code}: {amount}',
+        suppressedScopesBadge: 'Scopes suppressed (PDPL): {count}',
+        truncatedBadge: 'Partial data',
+        statuses: {
+          within_budget: 'Within budget',
+          near_cap: 'Near cap',
+          over_budget: 'Over budget',
+          no_budget: 'No budget',
         },
       },
       pitAnnual: {

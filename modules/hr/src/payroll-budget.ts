@@ -2047,6 +2047,12 @@ function buildBudgetDeterministicChecksLocal(input: {
   ];
 }
 
+export interface BudgetMonth0ContributorRef {
+  id: string;
+  departmentId: string | null;
+  workLocationId: string | null;
+}
+
 export interface ComputedBudgetForecastInternal {
   result: HrBudgetForecastResult;
   legalEntityName: string;
@@ -2054,6 +2060,8 @@ export interface ComputedBudgetForecastInternal {
   orgMonthlyCashBurnVnd: string;
   scopeEmployerBurdenByKey: Map<string, boolean>;
   resolveWorkLocationIdForLabel: (rawWorkLocation: string | null) => string | null;
+  month0NonZeroEmployees: BudgetMonth0ContributorRef[];
+  month0NonZeroOffers: BudgetMonth0ContributorRef[];
 }
 
 export interface ComputeBudgetForecastOptions {
@@ -3010,7 +3018,9 @@ async function computeBudgetForecastSnapshotInner(
     jobTitle: string;
   }
 
+  const startMonthLastDay = monthEndDate(startMonth);
   const scopedOffers: ScopedOffer[] = [];
+  const month0NonZeroOffers: BudgetMonth0ContributorRef[] = [];
   for (const offer of offersRaw) {
     const startOn = isoDate(offer.start_on);
     const fullGross = roundBudgetAmount(
@@ -3090,6 +3100,17 @@ async function computeBudgetForecastSnapshotInner(
       workLocationId: matchedWorkLocationId,
       jobTitle: offer.job_title,
     });
+    if (
+      startOn <= startMonthLastDay &&
+      (fullGross.greaterThan(ZERO) ||
+        (probationMonthlyGrossVnd !== null && money(probationMonthlyGrossVnd).greaterThan(ZERO)))
+    ) {
+      month0NonZeroOffers.push({
+        id: offer.candidate_id,
+        departmentId: offer.opening_department_id,
+        workLocationId: matchedWorkLocationId,
+      });
+    }
   }
 
   // Resolve unfilled planned hires per horizon month so scheduled leavers free seats after exit,
@@ -3754,12 +3775,33 @@ async function computeBudgetForecastSnapshotInner(
       .plus(money(month0.committedOfferEmployerBurdenVnd)),
   );
 
+  const month0NonZeroEmployees: BudgetMonth0ContributorRef[] = scopedEmployees
+    .filter((se) => {
+      const f = se.forecast;
+      if (f.endedOn !== null && f.endedOn < startMonthFirstDay) return false;
+      if (f.startOn !== null && f.startOn > startMonthLastDay) return false;
+      if (money(f.monthlyGrossVnd).greaterThan(ZERO)) return true;
+      if (f.probationMonthlyGrossVnd !== null && money(f.probationMonthlyGrossVnd).greaterThan(ZERO)) {
+        return true;
+      }
+      return f.scheduledRaises.some(
+        (r) => r.effectiveOn <= startMonthLastDay && money(r.newMonthlyGrossVnd).greaterThan(ZERO),
+      );
+    })
+    .map((se) => ({
+      id: se.forecast.id,
+      departmentId: se.departmentId,
+      workLocationId: se.workLocationId,
+    }));
+
   return {
     legalEntityName: entityRow?.name ?? legalEntityId,
     forbiddenTerms: [...forbiddenSet].slice(0, 300),
     orgMonthlyCashBurnVnd,
     scopeEmployerBurdenByKey,
     resolveWorkLocationIdForLabel: resolveOfferWorkLocationId,
+    month0NonZeroEmployees,
+    month0NonZeroOffers,
     result: {
       legalEntityId,
       fiscalYear,
