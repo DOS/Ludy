@@ -5828,16 +5828,19 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       items: Array<{
         threadId: string;
         writebackGen: number;
+        claimedLeaseUntil?: string | null;
         pendingMoveGen: number | null;
       }>;
     }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
     expect(claim1.items).toHaveLength(1);
     const firstItem = claim1.items[0]!;
+    expect(firstItem.claimedLeaseUntil).toBeTruthy();
 
     // Queue a newer move on the same thread while writeback 1 is in flight (supersedes gen & pendingMoveGen).
     await api.execute('mail.thread.move', { threadId: thread1Id, targetFolderKind: 'trash' }, { actor: asUser(owner.id), orgId });
 
-    // Ack with the stale gen and a cursor patch: lease MUST clear, cursor MUST stay null, newer move MUST remain pending.
+    // Ack with the stale gen, matching claimedLeaseUntil, and a cursor patch:
+    // lease MUST clear (no second worker claimed yet), cursor MUST stay null, newer move MUST remain pending.
     const staleAck = await worker.execute<{
       clearedMove: boolean;
       clearedRead: boolean;
@@ -5848,6 +5851,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         mailboxId: box.id,
         threadId: thread1Id,
         expectedWritebackGen: firstItem.writebackGen,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
         appliedMoveGen: firstItem.pendingMoveGen,
         nextMessageCursor: { createdAt: msg2CreatedAt.toISOString(), id: msg1Id },
       },
@@ -5878,10 +5882,46 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     // Immediate re-claim succeeds without waiting for the 300s lease expiry.
     const claim2 = await worker.execute<{
-      items: Array<{ threadId: string; targetFolderKind: string | null }>;
+      items: Array<{ threadId: string; targetFolderKind: string | null; claimedLeaseUntil?: string | null }>;
     }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
     expect(claim2.items).toHaveLength(1);
     expect(claim2.items[0]!.targetFolderKind).toBe('trash');
+    const secondLeaseUntil = claim2.items[0]!.claimedLeaseUntil!;
+
+    // A late ack or fail carrying worker 1's superseded claimedLeaseUntil MUST NOT clear worker 2's live lease.
+    await worker.execute(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        expectedWritebackGen: firstItem.writebackGen,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        appliedMoveGen: firstItem.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.writeback_fail',
+      {
+        mailboxId: box.id,
+        threadId: thread1Id,
+        claimedLeaseUntil: firstItem.claimedLeaseUntil,
+        errorCode: 'HTTP_503',
+        appliedMoveGen: firstItem.pendingMoveGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterLateFromFirst = await withAdmin(async (c) => {
+      return (
+        await c.query<{ writeback_lease_until: Date | null; writeback_attempts: number }>(
+          `SELECT writeback_lease_until, writeback_attempts
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, thread1Id],
+        )
+      ).rows[0]!;
+    });
+    expect(afterLateFromFirst.writeback_lease_until?.toISOString()).toBe(secondLeaseUntil);
+    expect(afterLateFromFirst.writeback_attempts).toBe(0);
 
     // (b) Concurrent mark_read and reverse-ordered batch flagUpdates complete without deadlock.
     await Promise.all([

@@ -522,6 +522,27 @@ export const mailSyncApply = defineCommand({
 
       if (survivingAliases.length === 0) return false;
 
+      // Lock parent thread once before updating the message row so lock order matches
+      // mail.thread.mark_read and writeback_ack (thread -> message).
+      const keptThreadRow = await ctx.trx
+        .selectFrom('ludy_mail.message')
+        .select('thread_id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('folder_id', '=', keptFolderId)
+        .where('provider_uid', '=', keptUidStr)
+        .where('status', '<>', 'draft')
+        .executeTakeFirst();
+      if (!keptThreadRow) return false;
+      await ctx.trx
+        .selectFrom('ludy_mail.thread')
+        .select('id')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', '=', keptThreadRow.thread_id)
+        .forUpdate()
+        .executeTakeFirst();
+
       let promotedAlias: { id: string; folder_id: string; duplicate_uid: string } | null = null;
       for (const alias of survivingAliases) {
         const aliasPfid = folderProviderById.get(alias.folder_id);
@@ -547,26 +568,6 @@ export const mailSyncApply = defineCommand({
           )
           .executeTakeFirst();
         if (conflict) continue;
-
-        // Lock parent thread before updating the message row so lock order matches mail.thread.mark_read and writeback_ack (thread -> message).
-        const keptThreadRow = await ctx.trx
-          .selectFrom('ludy_mail.message')
-          .select('thread_id')
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('folder_id', '=', keptFolderId)
-          .where('provider_uid', '=', keptUidStr)
-          .where('status', '<>', 'draft')
-          .executeTakeFirst();
-        if (!keptThreadRow) break;
-        await ctx.trx
-          .selectFrom('ludy_mail.thread')
-          .select('id')
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('id', '=', keptThreadRow.thread_id)
-          .forUpdate()
-          .executeTakeFirst();
 
         const promoted = await ctx.trx
           .updateTable('ludy_mail.message')
@@ -2802,6 +2803,7 @@ type ClaimedWritebackThreadRow = {
   pending_flag_gen: string | null;
   writeback_cursor_at: Date | null;
   writeback_cursor_id: string | null;
+  writeback_lease_until: Date | null;
   writeback_attempts: number;
 };
 
@@ -2860,6 +2862,7 @@ export const mailSyncWritebackClaim = defineCommand({
                   t.pending_flag_gen::text AS pending_flag_gen,
                   t.writeback_cursor_at,
                   t.writeback_cursor_id,
+                  t.writeback_lease_until,
                   t.writeback_attempts
       )
       SELECT c.*,
@@ -2996,6 +2999,7 @@ export const mailSyncWritebackClaim = defineCommand({
       items.push({
         threadId: t.id,
         writebackGen: Number(t.writeback_gen),
+        claimedLeaseUntil: (t.writeback_lease_until instanceof Date ? t.writeback_lease_until : leaseUntil).toISOString(),
         providerThreadId: t.provider_thread_id,
         pendingMoveFolderId: t.pending_move_folder_id,
         pendingMoveGen: t.pending_move_gen != null ? Number(t.pending_move_gen) : null,
@@ -3046,6 +3050,7 @@ export const mailSyncWritebackAck = defineCommand({
         'id',
         'provider_thread_id',
         'writeback_gen',
+        'writeback_lease_until',
         'pending_move_folder_id',
         'pending_move_gen',
         'pending_read',
@@ -3241,6 +3246,10 @@ export const mailSyncWritebackAck = defineCommand({
 
     const genStillCurrent =
       input.expectedWritebackGen == null || Number(thread.writeback_gen) === input.expectedWritebackGen;
+    const leaseStillOwned =
+      input.claimedLeaseUntil != null && thread.writeback_lease_until != null
+        ? thread.writeback_lease_until.getTime() === Date.parse(input.claimedLeaseUntil)
+        : genStillCurrent;
     const nextCursorPatch =
       genStillCurrent && input.nextMessageCursor !== undefined
         ? {
@@ -3264,7 +3273,7 @@ export const mailSyncWritebackAck = defineCommand({
           ...(readMatches ? { pending_read: null, pending_read_gen: null, pending_read_at: null } : {}),
           ...(flagMatches ? { pending_flag: null, pending_flag_gen: null } : {}),
           ...nextCursorPatch,
-          writeback_lease_until: null,
+          ...(leaseStillOwned ? { writeback_lease_until: null } : {}),
           ...(allCleared
             ? {
                 writeback_cursor_at: null,
@@ -3279,12 +3288,12 @@ export const mailSyncWritebackAck = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('id', '=', input.threadId)
         .execute();
-    } else {
+    } else if (genStillCurrent || leaseStillOwned) {
       await ctx.trx
         .updateTable('ludy_mail.thread')
         .set({
           ...nextCursorPatch,
-          writeback_lease_until: null,
+          ...(leaseStillOwned ? { writeback_lease_until: null } : {}),
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
@@ -3330,6 +3339,7 @@ export const mailSyncWritebackFail = defineCommand({
       .select([
         'id',
         'writeback_gen',
+        'writeback_lease_until',
         'pending_move_folder_id',
         'pending_move_gen',
         'pending_read',
@@ -3349,6 +3359,21 @@ export const mailSyncWritebackFail = defineCommand({
         mailboxId: input.mailboxId,
         threadId: input.threadId,
         attempts: 0,
+        gaveUp: false,
+        nextAttemptAt: null,
+      });
+    }
+
+    // Never let a late failure from an expired claim wipe another worker's active lease or backoff state.
+    if (
+      input.claimedLeaseUntil != null &&
+      thread.writeback_lease_until != null &&
+      thread.writeback_lease_until.getTime() !== Date.parse(input.claimedLeaseUntil)
+    ) {
+      return zMailSyncWritebackFailResult.parse({
+        mailboxId: input.mailboxId,
+        threadId: input.threadId,
+        attempts: thread.writeback_attempts,
         gaveUp: false,
         nextAttemptAt: null,
       });

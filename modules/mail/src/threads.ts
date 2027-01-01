@@ -824,7 +824,16 @@ export async function refreshFolderUnreadCounts(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   mailboxId: string,
 ): Promise<void> {
+  // Lock folders in ascending id order so concurrent mark_read / sync transactions never deadlock (40P01).
   await sql`
+    WITH ordered_folders AS MATERIALIZED (
+      SELECT f.id
+      FROM ludy_mail.folder f
+      WHERE f.org_id = ${ctx.orgId}::uuid
+        AND f.mailbox_id = ${mailboxId}::uuid
+      ORDER BY f.id ASC
+      FOR UPDATE
+    )
     UPDATE ludy_mail.folder f
        SET unread_count = COALESCE(
              (
@@ -842,8 +851,10 @@ export async function refreshFolderUnreadCounts(
              0
            ),
            updated_at = ${ctx.now}
+      FROM ordered_folders of_lock
      WHERE f.org_id = ${ctx.orgId}::uuid
-       AND f.mailbox_id = ${mailboxId}::uuid`.execute(ctx.trx);
+       AND f.mailbox_id = ${mailboxId}::uuid
+       AND f.id = of_lock.id`.execute(ctx.trx);
 }
 
 // ============================================================================
