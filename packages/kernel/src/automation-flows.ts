@@ -1443,6 +1443,10 @@ async function fetchStockLowCandidateForDispatch(
     rawBucket !== null && (STOCK_LOW_BUCKET_KEYS as readonly string[]).includes(rawBucket)
       ? (rawBucket as StockLowBucketKey)
       : null;
+  const asOfDate =
+    typeof ref.scalars.asOfDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(ref.scalars.asOfDate)
+      ? ref.scalars.asOfDate
+      : null;
   const leadDays =
     typeof triggerConfig.leadDays === 'number' &&
     Number.isInteger(triggerConfig.leadDays) &&
@@ -1469,7 +1473,8 @@ async function fetchStockLowCandidateForDispatch(
       (r) =>
         r.hasData &&
         (!itemId || r.itemId === itemId) &&
-        (!bucket || r.bucket === bucket),
+        (!bucket || r.bucket === bucket) &&
+        (!asOfDate || r.asOfDate.slice(0, 7) === asOfDate.slice(0, 7)),
     ) ?? null
   );
 }
@@ -10846,15 +10851,22 @@ async function collectTriggerAiContext(
     }
     sourceText = `Overdue supplier payables (TK 331) aggregate counts as of ${String(hydratedValues['payableOverdue.asOfDate'] ?? '')}, bucket ${String(hydratedValues['payableOverdue.bucket'] ?? '')}: bucketSupplierCount=${String(hydratedValues['payableOverdue.bucketSupplierCount'] ?? 0)}, bucketDocumentCount=${String(hydratedValues['payableOverdue.bucketDocumentCount'] ?? 0)}, maxDaysOverdue=${String(hydratedValues['payableOverdue.maxDaysOverdue'] ?? 0)}, oldestDueDate=${String(hydratedValues['payableOverdue.oldestDueDate'] ?? '')}, totalOverdueSupplierCount=${String(hydratedValues['payableOverdue.totalOverdueSupplierCount'] ?? 0)}, totalOverdueDocumentCount=${String(hydratedValues['payableOverdue.totalOverdueDocumentCount'] ?? 0)}, estimatedDueDates=${String(hydratedValues['payableOverdue.estimatedDueDates'] === true)}, truncated=${String(hydratedValues['payableOverdue.truncated'] === true)}. Zero supplier names, bank account numbers, amounts, or payment credentials provided. Human reviews and schedules supplier payment in Ludy Finance.`;
   } else if (triggerEvent === 'finance.advance.overdue') {
-    // Strictly aggregate counts and aging flags only (zero employee names, party UUIDs, or balances/amounts sent to LLM).
+    // Strict allowlist: aggregate counts and aging metadata only (excludes legalEntityId, employee names, party UUIDs, amounts, and any future fields).
+    const allowedAdvanceOverdueKeys = new Set([
+      'advanceOverdue.asOfDate',
+      'advanceOverdue.accountCode',
+      'advanceOverdue.bucket',
+      'advanceOverdue.bucketLabel',
+      'advanceOverdue.currency',
+      'advanceOverdue.bucketPersonCount',
+      'advanceOverdue.maxDaysOpen',
+      'advanceOverdue.totalOverduePersonCount',
+      'advanceOverdue.overSettledCount',
+      'advanceOverdue.truncated',
+      'advanceOverdue.hasData',
+    ]);
     for (const k of Object.keys(facts)) {
-      if (
-        !k.startsWith('advanceOverdue.') ||
-        k === 'advanceOverdue.bucketBalance' ||
-        k === 'advanceOverdue.totalOverdueBalance' ||
-        k === 'advanceOverdue.unnamedBalance' ||
-        k === 'advanceOverdue.overSettledTotal'
-      ) {
+      if (!allowedAdvanceOverdueKeys.has(k)) {
         delete facts[k];
       }
     }
@@ -12763,7 +12775,7 @@ async function evaluateFlowScheduleCandidates(
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
-            AND r.started_at >= pg_catalog.now() - interval '2 days'
+            AND r.started_at >= pg_catalog.now() - interval '35 days'
           ORDER BY r.started_at DESC
           LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
@@ -12772,38 +12784,96 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const lookup = await ctx.query<FlowStockLowCandidateShape[]>(
-          'finance.flow.low_stock_candidates_eval',
-          {
-            ...(flow.legal_entity_id !== null
-              ? { legalEntityId: flow.legal_entity_id }
-              : targetEntityIds
-                ? { legalEntityIds: targetEntityIds }
-                : {}),
-            ...(leadDays !== undefined ? { leadDays } : {}),
-            limit: Math.min(50, effectiveLimit * 5),
-            excludeRunKeys,
-          },
-        );
-        if (lookup.status !== 'ok') break;
-        for (const row of lookup.value) {
-          if (candidates.length >= effectiveLimit) break;
-          if (!row.hasData || !row.runKey) {
-            continue;
-          }
-          const idempotencyKey = `${keyPrefix}${row.runKey}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: 'finance.stock.low',
-            idempotencyKey,
-            rawPayload: {
-              legalEntityId: row.legalEntityId,
-              itemId: row.itemId,
-              asOfDate: row.asOfDate,
-              bucket: row.bucket,
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, Math.max(effectiveLimit * 5, 25));
+        const seenExcludeKeys = new Set(excludeRunKeys);
+        const MAX_SCAN_PAGES = 20;
+        for (let page = 0; page < MAX_SCAN_PAGES && candidates.length < effectiveLimit; page += 1) {
+          const lookup = await ctx.query<FlowStockLowCandidateShape[]>(
+            'finance.flow.low_stock_candidates_eval',
+            {
+              ...(flow.legal_entity_id !== null
+                ? { legalEntityId: flow.legal_entity_id }
+                : targetEntityIds
+                  ? { legalEntityIds: targetEntityIds }
+                  : {}),
+              ...(leadDays !== undefined ? { leadDays } : {}),
+              limit: pageSize,
+              excludeRunKeys,
             },
-          });
+          );
+          if (lookup.status !== 'ok') break;
+          const rows = lookup.value;
+          if (rows.length === 0) break;
+          let addedExcludeKey = false;
+          for (const row of rows) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            const normalizedRunKey = row.runKey.toLowerCase();
+            // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+            // never consume the monthly run key when stock drops further within the same bucket.
+            const triggerMap = new Map<string, unknown>([
+              ['stockLow.legalEntityId', row.legalEntityId],
+              ['stockLow.asOfDate', row.asOfDate],
+              ['stockLow.itemId', row.itemId],
+              ['stockLow.itemCode', row.itemCode],
+              ['stockLow.itemName', row.itemName],
+              ['stockLow.unit', row.unit],
+              ['stockLow.bucket', row.bucket],
+              ['stockLow.bucketLabel', formatStockLowBucketLabel(row.bucket, 'vi')],
+              ['stockLow.leadDays', row.leadDays],
+              ['stockLow.onHand', row.onHand],
+              ['stockLow.dailyOut', row.dailyOut],
+              ['stockLow.coverDays', row.coverDays],
+              ['stockLow.suggestedQuantity', row.suggestedQuantity],
+              ['stockLow.hasData', row.hasData],
+            ]);
+            if (
+              !evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['finance.stock.low'].fields,
+              )
+            ) {
+              if (!seenExcludeKeys.has(normalizedRunKey) && excludeRunKeys.length < 2000) {
+                seenExcludeKeys.add(normalizedRunKey);
+                excludeRunKeys.push(normalizedRunKey);
+                addedExcludeKey = true;
+              }
+              continue;
+            }
+            const idempotencyKey = `${keyPrefix}${row.runKey}`;
+            if (await alreadyHasRun(idempotencyKey)) {
+              if (!seenExcludeKeys.has(normalizedRunKey) && excludeRunKeys.length < 2000) {
+                seenExcludeKeys.add(normalizedRunKey);
+                excludeRunKeys.push(normalizedRunKey);
+                addedExcludeKey = true;
+              }
+              continue;
+            }
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'finance.stock.low',
+              idempotencyKey,
+              rawPayload: {
+                legalEntityId: row.legalEntityId,
+                itemId: row.itemId,
+                asOfDate: row.asOfDate,
+                bucket: row.bucket,
+              },
+            });
+            if (!seenExcludeKeys.has(normalizedRunKey) && excludeRunKeys.length < 2000) {
+              seenExcludeKeys.add(normalizedRunKey);
+              excludeRunKeys.push(normalizedRunKey);
+              addedExcludeKey = true;
+            }
+          }
+          if (rows.length < pageSize || !addedExcludeKey) break;
         }
         break;
       }

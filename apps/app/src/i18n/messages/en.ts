@@ -1084,6 +1084,9 @@ export const en = {
           '6': 'Saturday',
         },
         dayRangeHint: '{min, number} to {max, number} days',
+        optionalOrgDefaultHint:
+          'Optional ({min, number} to {max, number} days; leave blank to use organization default)',
+        orgDefaultPlaceholder: 'Org default',
         fields: {
           minOverdueDays: 'Minimum overdue days',
           minStaleDays: 'Minimum stale days',

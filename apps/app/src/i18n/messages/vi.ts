@@ -1114,6 +1114,9 @@ export const vi = {
           '6': 'Thứ bảy',
         },
         dayRangeHint: 'Từ {min, number} đến {max, number} ngày',
+        optionalOrgDefaultHint:
+          'Không bắt buộc (từ {min, number} đến {max, number} ngày; để trống để dùng mặc định của công ty)',
+        orgDefaultPlaceholder: 'Mặc định công ty',
         fields: {
           minOverdueDays: 'Số ngày quá hạn tối thiểu',
           minStaleDays: 'Số ngày im lặng tối thiểu',

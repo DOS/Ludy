@@ -2,6 +2,10 @@
 // Unit tests for Ludy Flows outbox trigger normalizers (#13571).
 import { describe, expect, it } from 'vitest';
 import {
+  getDefaultFlowTriggerConfig,
+  validateFlowTriggerConfig,
+} from '@ludy/kernel-contract';
+import {
   evaluateFlowConditions,
   validateConditionFields,
 } from '../src/automation-flow-dsl.ts';
@@ -1607,6 +1611,9 @@ describe('Wave 44-5 finance.stock.low trigger & starter template (#14168)', () =
     expect(String(steps[1]?.config.title)).toContain('stockLow.bucketLabel');
     expect(String(steps[1]?.config.description)).toContain('không tự tạo đơn đặt hàng');
     expect(steps.some((s) => /^(finance\.|crm\.|email\.|zalo\.)/i.test(s.actionType))).toBe(false);
+    expect(getDefaultFlowTriggerConfig('finance.stock.low')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.stock.low', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.stock.low', { leadDays: 20 })).toBeNull();
   });
 });
 
@@ -1721,12 +1728,12 @@ describe('Wave 44-1 finance.advance.overdue trigger & starter template (#14164)'
     expect(advanceOverdueBucket(91)).toBe('over_90');
     expect(advanceOverdueBucket(Number.NaN)).toBeNull();
 
-    expect(formatAdvanceOverdueBucketLabel('31_60', 'vi')).toBe('quá hạn 31-60 ngày');
-    expect(formatAdvanceOverdueBucketLabel('61_90', 'vi')).toBe('quá hạn 61-90 ngày');
-    expect(formatAdvanceOverdueBucketLabel('over_90', 'vi')).toBe('quá hạn trên 90 ngày');
-    expect(formatAdvanceOverdueBucketLabel('31_60', 'en')).toBe('31-60 days overdue');
-    expect(formatAdvanceOverdueBucketLabel('61_90', 'en')).toBe('61-90 days overdue');
-    expect(formatAdvanceOverdueBucketLabel('over_90', 'en')).toBe('over 90 days overdue');
+    expect(formatAdvanceOverdueBucketLabel('31_60', 'vi')).toBe('đã mở 31-60 ngày');
+    expect(formatAdvanceOverdueBucketLabel('61_90', 'vi')).toBe('đã mở 61-90 ngày');
+    expect(formatAdvanceOverdueBucketLabel('over_90', 'vi')).toBe('đã mở trên 90 ngày');
+    expect(formatAdvanceOverdueBucketLabel('31_60', 'en')).toBe('open 31-60 days');
+    expect(formatAdvanceOverdueBucketLabel('61_90', 'en')).toBe('open 61-90 days');
+    expect(formatAdvanceOverdueBucketLabel('over_90', 'en')).toBe('open over 90 days');
   });
 
   it('normalizes finance.advance.overdue without trusting caller amounts, employee names, or party UUIDs', () => {

@@ -345,7 +345,14 @@ export function TriggerConfigFields({
               key={spec.key}
               id={fieldId}
               label={label}
-              hint={t('builder.scheduleConfig.dayRangeHint', { min: spec.min, max: spec.max })}
+              hint={
+                spec.optional && spec.defaultValue === undefined
+                  ? t('builder.scheduleConfig.optionalOrgDefaultHint', {
+                      min: spec.min,
+                      max: spec.max,
+                    })
+                  : t('builder.scheduleConfig.dayRangeHint', { min: spec.min, max: spec.max })
+              }
             >
               {(ctrl) => (
                 <Input
@@ -357,7 +364,11 @@ export function TriggerConfigFields({
                   className="w-full max-md:min-h-11"
                   data-testid={`builder-trigger-config-${spec.key}`}
                   value={displayValue}
-                  placeholder={String(spec.defaultValue)}
+                  placeholder={
+                    spec.defaultValue !== undefined
+                      ? String(spec.defaultValue)
+                      : t('builder.scheduleConfig.orgDefaultPlaceholder')
+                  }
                   onChange={(e) => {
                     const trimmed = e.target.value.trim();
                     const nextVal: unknown =
