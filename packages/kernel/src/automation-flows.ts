@@ -7982,7 +7982,8 @@ export const flowDispatch = defineCommand({
             isSignStuckViewedDraft ||
             isBankBalanceMismatchReview ||
             isStockLowReview ||
-            isFxRevaluationReview
+            isFxRevaluationReview ||
+            isDepreciationDueReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =

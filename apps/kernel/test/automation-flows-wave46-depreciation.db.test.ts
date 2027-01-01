@@ -137,6 +137,41 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
     return id;
   }
 
+  async function seedLiveDeprLine(opts: {
+    orgId: string;
+    legalEntityId: string;
+    assetId: string;
+    month: string;
+    amount: string;
+    creditAccount: string;
+  }): Promise<void> {
+    const entryId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, 'Depr posted live', 'finance.depreciation', $4, $5)`,
+          [opts.orgId, entryId, `${opts.month}-01`, randomUUID(), opts.legalEntityId],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+           VALUES ($1, $2, 1, '6422', $3::numeric, 0, $4), ($1, $2, 2, $5, 0, $3::numeric, $4)`,
+          [opts.orgId, entryId, opts.amount, opts.legalEntityId, opts.creditAccount],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.depreciation_line (org_id, asset_id, month, amount, entry_id, legal_entity_id)
+           VALUES ($1, $2, $3::date, $4::numeric, $5, $6)`,
+          [opts.orgId, opts.assetId, `${opts.month}-01`, opts.amount, entryId, opts.legalEntityId],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+  }
+
   async function seedReversedDeprLine(opts: {
     orgId: string;
     legalEntityId: string;
@@ -291,9 +326,17 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
     expect(installed.triggerEvent).toBe('finance.depreciation.due');
     expect(installed.status).toBe('draft');
 
+    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
+    const targetMonth = targetWindow.period;
+    const prevMonth = shiftMonthYm(targetMonth, -1);
+    const singleWindowCfg =
+      targetWindow.monthEndDate >= todayIso
+        ? { leadDays: 15, graceDaysAfter: 0 }
+        : { leadDays: 0, graceDaysAfter: 15 };
+
     await app.execute(
       'kernel.flow.update',
-      { flowId: installed.id, triggerConfig: { leadDays: 15, graceDaysAfter: 15 } },
+      { flowId: installed.id, triggerConfig: singleWindowCfg },
       { orgId: orgA, actor: asUser(ownerA) },
     );
     const flow = await app.execute<FlowView>(
@@ -301,10 +344,6 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
       { flowId: installed.id },
       { orgId: orgA, actor: asUser(ownerA) },
     );
-
-    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
-    const targetMonth = targetWindow.period;
-    const prevMonth = shiftMonthYm(targetMonth, -1);
 
     // 1. Seed fixed asset starting prevMonth with no prior line -> due + unposted_prior_month_gap (1,000,000/mo).
     const faId = await seedAsset({
@@ -366,6 +405,75 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
     );
     expect(orgBEval).toEqual([]);
 
+    // Fully posted entity (live unreversed depreciation line for targetMonth) must NOT emit a candidate.
+    const postedOrg = (await createOrg(app, asUser(ownerB), 'Depr Fully Posted Org')).orgId;
+    const postedEntity = await admin(async (c) =>
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [postedOrg])).rows[0]!.id,
+    );
+    const postedAssetId = await seedAsset({
+      orgId: postedOrg,
+      legalEntityId: postedEntity,
+      kind: 'fixed_asset',
+      name: 'Fully Posted Current Asset',
+      cost: '12000000',
+      startMonth: targetMonth,
+      months: 12,
+    });
+    await seedLiveDeprLine({
+      orgId: postedOrg,
+      legalEntityId: postedEntity,
+      assetId: postedAssetId,
+      month: targetMonth,
+      amount: '1000000',
+      creditAccount: '2141',
+    });
+    const postedEval = await worker.query<FlowDepreciationDueCandidate[]>(
+      'finance.flow.depreciation_due_candidates_eval',
+      { legalEntityId: postedEntity, month: targetMonth, limit: 10 },
+      { orgId: postedOrg, actor: asSystem },
+    );
+    expect(postedEval).toEqual([]);
+
+    // Mid-month disposal warning (endedMonth = targetMonth) triggers review even when targetMonth line is already posted.
+    const disposalOrg = (await createOrg(app, asUser(ownerB), 'Depr Mid-Month Disposal Org')).orgId;
+    const disposalEntity = await admin(async (c) =>
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [disposalOrg])).rows[0]!.id,
+    );
+    const disposalAssetId = await seedAsset({
+      orgId: disposalOrg,
+      legalEntityId: disposalEntity,
+      kind: 'fixed_asset',
+      name: 'Disposed Mid-Month Asset',
+      cost: '12000000',
+      startMonth: targetMonth,
+      months: 12,
+      endedMonth: targetMonth,
+      endReason: 'Mid-month disposal test',
+      endedBy: ownerB,
+    });
+    await seedLiveDeprLine({
+      orgId: disposalOrg,
+      legalEntityId: disposalEntity,
+      assetId: disposalAssetId,
+      month: targetMonth,
+      amount: '1000000',
+      creditAccount: '2141',
+    });
+    const disposalEval = await worker.query<FlowDepreciationDueCandidate[]>(
+      'finance.flow.depreciation_due_candidates_eval',
+      { legalEntityId: disposalEntity, month: targetMonth, limit: 10 },
+      { orgId: disposalOrg, actor: asSystem },
+    );
+    expect(disposalEval).toHaveLength(1);
+    expect(disposalEval[0]).toMatchObject({
+      dueCount: 0,
+      postedCount: 1,
+      warningAnomalyCount: 1,
+      blockingAnomalyCount: 0,
+      hasAnomalies: true,
+      needsReview: true,
+    });
+
     // 4. Mid-month / non-window suppression check (when today is not month-end day).
     if (todayIso !== targetWindow.monthEndDate) {
       await app.execute(
@@ -381,7 +489,7 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
       expect(midMonthSweep.candidates).toEqual([]);
       await app.execute(
         'kernel.flow.update',
-        { flowId: flow.id, triggerConfig: { leadDays: 15, graceDaysAfter: 15 } },
+        { flowId: flow.id, triggerConfig: singleWindowCfg },
         { orgId: orgA, actor: asUser(ownerA) },
       );
     }
@@ -575,7 +683,7 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
     );
     await app.execute(
       'kernel.flow.update',
-      { flowId: installedA2.id, triggerConfig: { leadDays: 15, graceDaysAfter: 15 } },
+      { flowId: installedA2.id, triggerConfig: singleWindowCfg },
       { orgId: orgA, actor: asUser(ownerA) },
     );
     const flowA2 = await app.execute<FlowView>(
@@ -638,6 +746,10 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
     );
     const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
     const targetMonth = targetWindow.period;
+    const singleWindowCfg =
+      targetWindow.monthEndDate >= todayIso
+        ? { leadDays: 15, graceDaysAfter: 0 }
+        : { leadDays: 0, graceDaysAfter: 15 };
 
     const installed = await app.execute<FlowView>(
       'kernel.flow.install_template',
@@ -648,7 +760,7 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
       'kernel.flow.update',
       {
         flowId: installed.id,
-        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        triggerConfig: singleWindowCfg,
         conditions: {
           combinator: 'and',
           rules: [{ kind: 'rule', field: 'depreciation.dueCount', op: 'gte', value: 2 }],
@@ -740,7 +852,7 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
     );
     await app.execute(
       'kernel.flow.update',
-      { flowId: manyInstalled.id, triggerConfig: { leadDays: 15, graceDaysAfter: 15 } },
+      { flowId: manyInstalled.id, triggerConfig: singleWindowCfg },
       { orgId: orgMany, actor: asUser(ownerMany) },
     );
     const manyFlow = await app.execute<FlowView>(
