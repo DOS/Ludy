@@ -41501,6 +41501,7 @@ export const vi = {
     vyLyDraftBooksHealthOk: 'Ổn',
     vyLyDraftBooksHealthUnusualHeading: 'Bút toán bất thường đã ghi sổ',
     vyLyDraftBooksHealthNoUnusual: 'Không có bút toán bất thường nào trong tháng này.',
+    vyLyDraftBooksHealthAllReviewed: 'Không còn bút toán bất thường nào chưa xem lại trong tháng này.',
     vyLyDraftBooksHealthRuleCol: 'Quy tắc',
     vyLyDraftBooksHealthMoreHits: 'Còn {count} bút toán bất thường khác chưa hiển thị.',
     vyLyDraftBooksHealthReviewedCount: 'Đã đánh dấu xem lại {count} bút toán bất thường.',

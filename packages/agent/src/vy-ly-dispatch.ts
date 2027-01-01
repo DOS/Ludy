@@ -226,7 +226,7 @@ export interface VyLyValidatedPlan {
 
 export type VyLyPlanValidation =
   | { kind: 'ok'; plan: VyLyValidatedPlan }
-  | { kind: 'none' }
+  | { kind: 'none'; reason?: 'ambiguous_month' | undefined }
   | { kind: 'refused'; code: 'EMPTY' | 'AI_OUTPUT_UNSAFE' | 'INVALID_KIND' };
 
 export interface VyLyDispatchPlanResponse {
@@ -254,6 +254,7 @@ function allowedRationaleFigures(
   facts: VyLyDispatchPlanFacts,
   plannedMonth?: string | null,
   plannedKind?: VyLyAgentDispatchKind | null,
+  extraMonths?: readonly string[],
 ): string[] {
   const nums = new Set<string>();
   if (plannedKind === 'bad_debt_and_cash_forecast_pack') {
@@ -275,6 +276,9 @@ function allowedRationaleFigures(
   addMonth(facts.defaultMonth);
   addMonth(previousMonthOf(facts.todayIso.slice(0, 7)));
   addMonth(plannedMonth);
+  if (extraMonths) {
+    for (const m of extraMonths) addMonth(m);
+  }
   for (const part of facts.todayIso.split('-')) {
     if (part) {
       nums.add(part);
@@ -289,6 +293,7 @@ function isUnsafeRationale(
   facts: VyLyDispatchPlanFacts,
   plannedMonth?: string | null,
   plannedKind?: VyLyAgentDispatchKind | null,
+  extraMonths?: readonly string[],
 ): boolean {
   if (hasStealthControls(text) || hasInvisibleFormat(text)) return true;
   const normalized = text.normalize('NFKC');
@@ -302,7 +307,7 @@ function isUnsafeRationale(
   if (AUTONOMOUS_EXECUTION_CLAIM_RE.test(normalizeTextForMatch(normalized))) return true;
   if (hasNumberWords(normalized) || hasUngroundedMoneyOrScaleWords(normalized)) return true;
   if (hasNegativeNumberSign(normalized)) return true;
-  const allowed = allowedRationaleFigures(facts, plannedMonth, plannedKind);
+  const allowed = allowedRationaleFigures(facts, plannedMonth, plannedKind, extraMonths);
   if (draftFiguresOutside(normalized, allowed).length > 0) return true;
   return false;
 }
@@ -325,12 +330,273 @@ function previousMonthOf(month: string): string {
   return `${year}-${String(m - 1).padStart(2, '0')}`;
 }
 
+function extractAllMonthsFromText(
+  text: string,
+  language: 'vi' | 'en' = 'vi',
+): { months: string[]; ambiguousDate: boolean } {
+  const seen = new Set<string>();
+  const months: string[] = [];
+  const add = (m: string) => {
+    if (!seen.has(m)) {
+      seen.add(m);
+      months.push(m);
+    }
+  };
+  let ambiguousDate = false;
+  // Detect quarter mentions ("quy 4/2026", "Q4/2026", "2026-Q4") and strip them before MM/YYYY scanning
+  // so "quy 4/2026" is never misread as April 2026.
+  const quarterRe = /(?:\b(?:quy|q)\s*[1-4]\s*(?:[/-]|nam)?\s*20\d{2}\b|\b20\d{2}-q[1-4]\b)/g;
+  if (quarterRe.test(text)) {
+    ambiguousDate = true;
+  }
+  const withoutQuarters = text.replace(quarterRe, ' ');
+  for (const ym of withoutQuarters.matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])\b/g)) {
+    add(`${ym[1]}-${ym[2]}`);
+  }
+  // Parse full A/B/YYYY dates as whole tokens before bare MM/YYYY so US dates (10/31/2026)
+  // are never misread from their trailing MM/YYYY fragment.
+  const fullSlash = [
+    ...withoutQuarters.matchAll(/\b(0?[1-9]|[12]\d|3[01])\/(0?[1-9]|[12]\d|3[01])\/(20\d{2})\b/g),
+  ];
+  const forceMmDd = fullSlash.some((m) => Number(m[2]) > 12);
+  const forceDdMm = fullSlash.some((m) => Number(m[1]) > 12);
+  if (fullSlash.length > 0) {
+    if (forceMmDd && forceDdMm) {
+      ambiguousDate = true;
+    } else {
+      for (const m of fullSlash) {
+        const a = Number(m[1]);
+        const b = Number(m[2]);
+        const monthNum = forceMmDd
+          ? a
+          : forceDdMm
+            ? b
+            : a === b
+              ? a
+              : language === 'vi'
+                ? b
+                : 0;
+        if (monthNum >= 1 && monthNum <= 12) {
+          add(`${m[3]}-${String(monthNum).padStart(2, '0')}`);
+        } else {
+          ambiguousDate = true;
+        }
+      }
+    }
+  }
+  // Only match bare MM/YYYY tokens that are not the tail of a full A/B/YYYY date.
+  for (const mmyyyy of withoutQuarters.matchAll(/(?<!\d\/)\b(0?[1-9]|1[0-2])\/(20\d{2})\b/g)) {
+    add(`${mmyyyy[2]}-${mmyyyy[1]!.padStart(2, '0')}`);
+  }
+  return { months, ambiguousDate };
+}
+
+function stripDeadlineDates(normalizedText: string): string {
+  // Remove deadline dates and deadline months (with optional connectors like "ngay", "la", "is", "in", "end of")
+  // so deadlines never hijack the target accounting month, while accounting terms ("ngan han", "dai han", "qua han")
+  // and date ranges stay intact.
+  const monthNames =
+    '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
+  return normalizedText
+    .replace(
+      /(?<!(?:ngan|dai|trung|qua)\s)\bhan\s+(?:ngay\s+)?(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})\b/g,
+      ' ',
+    )
+    .replace(
+      new RegExp(
+        `(?:(?<!(?:ngan|dai|trung|qua)\\s)\\b(?:han\\s+(?:nop|chot|cuoi)|han\\s*:)|\\b(?:truoc|due(?:\\s+(?:date|by|on))?|deadline|before|by))\\s*(?:la|is|vao|in)?\\s*:?\\s*(?:(?:end\\s+of|cuoi)\\s+)?(?:(?:ngay\\s+)?(?:\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\/\\d{1,2}\\/\\d{4}|\\d{1,2}\\s+thang\\s+(?:0?[1-9]|1[0-2])(?:\\s*(?:nam|\\/|-)\\s*20\\d{2})?|\\d{1,2}(?:st|nd|rd|th)?(?:\\s+of)?\\s+${monthNames}(?:\\s*,?\\s*20\\d{2})?)|20\\d{2}-(?:0[1-9]|1[0-2])|(?:0?[1-9]|1[0-2])\\/20\\d{2}|thang\\s+nay|this\\s+month|current\\s+month|thang\\s+(?:0?[1-9]|1[0-2])(?:\\s*(?:nam|\\/|-)\\s*20\\d{2})?|${monthNames}(?:\\s+(?:of\\s+|,\\s*)?20\\d{2}|\\s+(?:0?[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)?(?:\\s*,?\\s*20\\d{2})?)?)\\b`,
+        'g',
+      ),
+      ' ',
+    );
+}
+
 function extractMonthFromText(text: string, defaultMonth: string): string {
   const ym = text.match(/\b(20\d{2})-(0[1-9]|1[0-2])\b/);
   if (ym) return `${ym[1]}-${ym[2]}`;
   const mmyyyy = text.match(/\b(0?[1-9]|1[0-2])\/(20\d{2})\b/);
   if (mmyyyy) return `${mmyyyy[2]}-${mmyyyy[1]!.padStart(2, '0')}`;
   return defaultMonth;
+}
+
+const EN_MONTH_NUM: Readonly<Record<string, number>> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function normalizeTwoDigitYear(rawYear: string): string {
+  return rawYear.length === 2 ? `20${rawYear}` : rawYear;
+}
+
+function extractExplicitBooksHealthMonths(
+  normalizedText: string,
+  language: 'vi' | 'en' = 'vi',
+): { months: string[]; ambiguousDate: boolean } {
+  const cleaned = stripDeadlineDates(normalizedText);
+  const extracted = extractAllMonthsFromText(cleaned, language);
+  const seen = new Set<string>();
+  const months: string[] = [];
+  const add = (m: string) => {
+    if (!seen.has(m)) {
+      seen.add(m);
+      months.push(m);
+    }
+  };
+  for (const m of extracted.months) {
+    add(m);
+  }
+  // Handle coordinated Vietnamese month lists with a trailing year (e.g. "thang 9 va 10 nam 2025", "thang 9-10 nam 2026").
+  for (const vnList of cleaned.matchAll(
+    /\bthang\s+(0?[1-9]|1[0-2])((?:\s*(?:,|va|den|-)\s*(?:0?[1-9]|1[0-2])\b)+)\s*(?:nam\s+|\/|-|\.|,|\s+\(?)(20\d{2})\b/g,
+  )) {
+    const year = vnList[3]!;
+    add(`${year}-${vnList[1]!.padStart(2, '0')}`);
+    for (const extra of (vnList[2] ?? '').matchAll(/\b(0?[1-9]|1[0-2])\b/g)) {
+      add(`${year}-${extra[1]!.padStart(2, '0')}`);
+    }
+  }
+  // Handle Vietnamese single month with explicit 4-digit year ("thang 10 nam 2025", "thang 10.2025", "thang 10 (2025)", "thang 10 2025")
+  // or compact 2-digit year strictly after "/" with no spaces ("thang 10/25") so "thang 9-10" and "thang 9, 10" stay month lists.
+  for (const vn of cleaned.matchAll(
+    /\bthang\s+(0?[1-9]|1[0-2])(?:\/(\d{2})\b|(?:\s*(?:nam|\/|-|\.|,)\s*|\s+\(?)(20\d{2})(?:\)|\b))/g,
+  )) {
+    const rawYear = vn[2] ?? vn[3]!;
+    add(`${normalizeTwoDigitYear(rawYear)}-${vn[1]!.padStart(2, '0')}`);
+  }
+  // Run English month-plus-year scan only for English prompts so diacritic-stripped Vietnamese words
+  // (e.g. "may" from "máy", "sep" from "sếp") are never misread as English months.
+  if (language === 'en') {
+    for (const enYear of cleaned.matchAll(
+      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)|\s+(?:of\s+)?|\s*,\s*|\s*\()(20\d{2})(?:\)|\b)/g,
+    )) {
+      const mNum = EN_MONTH_NUM[enYear[1]!];
+      if (mNum) add(`${enYear[2]}-${String(mNum).padStart(2, '0')}`);
+    }
+  }
+  return { months, ambiguousDate: extracted.ambiguousDate };
+}
+
+function resolveRecentEndedOrCurrentMonth(monthNum: number, currentMonth: string): string {
+  const curYear = Number(currentMonth.slice(0, 4));
+  const curMonth = Number(currentMonth.slice(5, 7));
+  const year = monthNum <= curMonth ? curYear : curYear - 1;
+  return `${year}-${String(monthNum).padStart(2, '0')}`;
+}
+
+function subtractMonths(month: string, count: number): string {
+  const year = Number(month.slice(0, 4));
+  const m = Number(month.slice(5, 7));
+  const total = year * 12 + (m - 1) - count;
+  const targetYear = Math.floor(total / 12);
+  const targetMonth = (total % 12) + 1;
+  return `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
+}
+
+function resolveBooksHealthCandidates(
+  normalizedText: string,
+  todayIso: string,
+  language: 'vi' | 'en' = 'vi',
+): { months: string[]; explicitMonths: string[]; ambiguousDate: boolean } {
+  const currentMonth = todayIso.slice(0, 7);
+  const curYear = Number(currentMonth.slice(0, 4));
+  const lastEndedMonth = previousMonthOf(currentMonth);
+  const cleaned = stripDeadlineDates(normalizedText);
+  const explicit = extractExplicitBooksHealthMonths(normalizedText, language);
+  const seen = new Set<string>();
+  const months: string[] = [];
+  const explicitSet = new Set<string>();
+  const add = (m: string, isExplicit: boolean) => {
+    if (isExplicit) explicitSet.add(m);
+    if (!seen.has(m)) {
+      seen.add(m);
+      months.push(m);
+    }
+  };
+  // 1. Explicit-year months (YYYY-MM, MM/YYYY, date ranges minus deadlines, coordinated lists, "thang M nam YYYY", "Month YYYY").
+  for (const m of explicit.months) {
+    add(m, true);
+  }
+  // Remove coordinated explicit-year Vietnamese month lists (and compact "thang 10/25") before scanning yearless mentions.
+  const withoutExplicitLists = cleaned.replace(
+    /\bthang\s+(?:0?[1-9]|1[0-2])(?:\/\d{2}\b|(?:\s*(?:,|va|den|-)\s*(?:0?[1-9]|1[0-2])\b)*\s*(?:nam\s+(?:20\d{2}|ngoai|truoc)|(?:\/|-|\.|,)\s*20\d{2}\b|\s+\(?(?:20\d{2})\)?\b))/g,
+    ' ',
+  );
+  // 2. Vietnamese "thang M nam ngoai" / "thang M nam truoc" -> previous calendar year (explicit relative year).
+  for (const vnLastYear of cleaned.matchAll(
+    /\bthang\s+(0?[1-9]|1[0-2])\s+nam\s+(?:ngoai|truoc)\b/g,
+  )) {
+    add(`${curYear - 1}-${vnLastYear[1]!.padStart(2, '0')}`, true);
+  }
+  // 3. English "Month last year" -> previous calendar year (explicit relative year, English only).
+  if (language === 'en') {
+    for (const enLastYear of cleaned.matchAll(
+      /(?<!\d\s)(?<!\d(?:st|nd|rd|th)\s)(?<!\d(?:st|nd|rd|th)\s+of\s)\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+last\s+year\b/g,
+    )) {
+      const mNum = EN_MONTH_NUM[enLastYear[1]!];
+      if (mNum) add(`${curYear - 1}-${String(mNum).padStart(2, '0')}`, true);
+    }
+  }
+  // 4. "N thang truoc" / "N months ago".
+  for (const nAgo of withoutExplicitLists.matchAll(/\b(\d{1,2})\s+(?:thang truoc|months?\s+ago)\b/g)) {
+    const n = Number(nAgo[1]);
+    if (n >= 1 && n <= 24) add(subtractMonths(currentMonth, n), true);
+  }
+  // 5. Singular relative months (skipping "N thang truoc").
+  if (/(?<!\d\s)\b(?:thang truoc|last month|previous month)\b/.test(withoutExplicitLists)) {
+    add(lastEndedMonth, true);
+  }
+  if (/\b(?:thang nay|this month|current month)\b/.test(withoutExplicitLists)) {
+    add(currentMonth, true);
+  }
+  // 6. Yearless Vietnamese "thang M" (including coordinated lists like "thang 9 va 10", "thang 9-10", "thang 9, 10",
+  // and leftover non-deadline day-month ranges like "tu ngay 1 thang 10 den ngay 31 thang 10").
+  for (const vnShort of withoutExplicitLists.matchAll(
+    /\bthang\s+(0?[1-9]|1[0-2])\b((?:\s*(?:,|va|den|-)\s*(?:0?[1-9]|1[0-2])\b)*)/g,
+  )) {
+    add(resolveRecentEndedOrCurrentMonth(Number(vnShort[1]), currentMonth), false);
+    const tail = vnShort[2] ?? '';
+    for (const extra of tail.matchAll(/\b(0?[1-9]|1[0-2])\b/g)) {
+      add(resolveRecentEndedOrCurrentMonth(Number(extra[1]), currentMonth), false);
+    }
+  }
+  // 7-8. Yearless English month names run only for English prompts so diacritic-stripped Vietnamese words
+  // (e.g. "sep" from "sếp") are never misread as English months. Deadlines are already stripped above,
+  // so leftover day-month ranges like "from October 1 to October 31" resolve as inferred candidates.
+  if (language === 'en') {
+    for (const enShort of withoutExplicitLists.matchAll(
+      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?!\s*(?:of\s+|,\s*|\()?\s*20\d{2}|\s+last\s+year\b)/g,
+    )) {
+      const mNum = EN_MONTH_NUM[enShort[1]!];
+      if (mNum) add(resolveRecentEndedOrCurrentMonth(mNum, currentMonth), false);
+    }
+    // Accept yearless "May" only after prepositions ("for May", "in May", "of May") so modal "may" never triggers.
+    if (/\b(?:for|in|of)\s+may\b(?!\s*(?:of\s+|,\s*|\()?\s*20\d{2}|\s+last\s+year\b)/.test(withoutExplicitLists)) {
+      add(resolveRecentEndedOrCurrentMonth(5, currentMonth), false);
+    }
+  }
+  return { months, explicitMonths: [...explicitSet], ambiguousDate: explicit.ambiguousDate };
 }
 
 function extractVatPeriodFromText(text: string, defaultMonth: string): string {
@@ -377,6 +643,44 @@ export function deterministicVyLyDispatchPlanFallback(
   const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|\b131\b)/.test(text);
   const matchesOverdueOnly = /(?:qua han|overdue)/.test(text);
 
+  const matchesApAction = /(?:chi tra|thanh toan ncc|chi ho|lo chi|payout|supplier payment|ap batch)/.test(text);
+  const matchesSequencedApAction = /\b(?:roi|sau do|then)\s+(?:thanh toan (?:cho )?nha cung cap|pay (?:the )?(?:suppliers?|vendors?))\b/.test(text);
+  const matchesArAction = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder)/.test(text);
+
+  // Route review-only books-health requests before the generic AP/AR conflict check so mixed
+  // supplier/customer wording (e.g. unusual entries for vendors and customers) resolves cleanly.
+  // Payment actions still win and conflict checks continue to reject mixed AP/AR action requests.
+  if (
+    matchesBooksHealth &&
+    !matchesBadDebtCash &&
+    !matchesApAction &&
+    !matchesSequencedApAction &&
+    !matchesArAction
+  ) {
+    const resolved = resolveBooksHealthCandidates(text, facts.todayIso, facts.language);
+    if (resolved.ambiguousDate || resolved.months.length > 1) {
+      return {
+        kind: null,
+        month: null,
+        stage: null,
+        readTools: [],
+        rationale: isEn
+          ? 'Request mentions multiple or ambiguous dates/months; please clarify one accounting month for books health review.'
+          : 'Yêu cầu nhắc đến nhiều tháng hoặc ngày chưa rõ định dạng; vui lòng chọn rõ một tháng kế toán để kiểm tra sức khỏe sổ sách.',
+      };
+    }
+    const month = resolved.months[0] ?? previousMonthOf(facts.todayIso.slice(0, 7));
+    return {
+      kind: 'books_health_and_unusual_entries_pack',
+      month,
+      stage: null,
+      readTools: ['ly_unusual_entries'],
+      rationale: isEn
+        ? `Prepare a review-only books health and unusual entries pack for ${month}; nothing is posted or marked reviewed.`
+        : `Lập báo cáo sức khỏe sổ sách và bút toán bất thường tháng ${month} để rà soát; chưa ghi sổ hay đánh dấu đã xem.`,
+    };
+  }
+
   // Disambiguate AP vs AR before generic overdue keywords; return null if both AP and AR conflict.
   if (matchesAp && matchesArStrong) {
     return {
@@ -390,8 +694,6 @@ export function deterministicVyLyDispatchPlanFallback(
     };
   }
 
-  const matchesApAction = /(?:chi tra|thanh toan ncc|chi ho|lo chi|payout|supplier payment|ap batch)/.test(text);
-  const matchesArAction = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder)/.test(text);
   if (matchesBadDebtCash && !matchesApAction && !matchesArAction) {
     return {
       kind: 'bad_debt_and_cash_forecast_pack',
@@ -401,19 +703,6 @@ export function deterministicVyLyDispatchPlanFallback(
       rationale: isEn
         ? 'Prepare a review-only bad-debt provision and 13-week cash shortfall brief; nothing is posted, sent, or transferred.'
         : 'Lập báo cáo dự phòng nợ xấu và cảnh báo thiếu hụt tiền 13 tuần để rà soát; chưa ghi sổ, gửi hay chuyển khoản.',
-    };
-  }
-
-  if (matchesBooksHealth && !matchesApAction && !matchesArAction) {
-    const month = extractMonthFromText(text, previousMonthOf(facts.todayIso.slice(0, 7)));
-    return {
-      kind: 'books_health_and_unusual_entries_pack',
-      month,
-      stage: null,
-      readTools: ['ly_unusual_entries'],
-      rationale: isEn
-        ? `Prepare a review-only books health and unusual entries pack for ${month}; nothing is posted or marked reviewed.`
-        : `Lập báo cáo sức khỏe sổ sách và bút toán bất thường tháng ${month} để rà soát; chưa ghi sổ hay đánh dấu đã xem.`,
     };
   }
 
@@ -600,7 +889,24 @@ export function validateVyLyDispatchPlanOutput(
       return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
     }
   }
-  if (isUnsafeRationale(rationale, facts, output.month, output.kind)) {
+  const normalizedTaskForMonth =
+    output.kind === 'books_health_and_unusual_entries_pack'
+      ? normalizeTextForMatch(sanitizeTaskText(facts.taskText))
+      : '';
+  const booksHealthResolved =
+    output.kind === 'books_health_and_unusual_entries_pack'
+      ? resolveBooksHealthCandidates(normalizedTaskForMonth, facts.todayIso, facts.language)
+      : { months: [], explicitMonths: [], ambiguousDate: false };
+  const booksHealthCandidates = booksHealthResolved.months;
+  if (
+    isUnsafeRationale(
+      rationale,
+      facts,
+      output.month,
+      output.kind,
+      booksHealthCandidates,
+    )
+  ) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
 
@@ -613,6 +919,10 @@ export function validateVyLyDispatchPlanOutput(
 
   const currentMonth = facts.todayIso.slice(0, 7);
   const lastEndedMonth = previousMonthOf(currentMonth);
+  const booksHealthRationale = (targetMonth: string) =>
+    facts.language === 'en'
+      ? `Prepare a review-only books health and unusual entries pack for ${targetMonth}; nothing is posted or marked reviewed.`
+      : `Lập báo cáo sức khỏe sổ sách và bút toán bất thường tháng ${targetMonth} để rà soát; chưa ghi sổ hay đánh dấu đã xem.`;
   let month =
     output.kind === 'month_end_close_pack' ||
     output.kind === 'tax_risk_audit_brief' ||
@@ -620,22 +930,63 @@ export function validateVyLyDispatchPlanOutput(
     output.kind === 'vat_tie_audit_brief'
       ? (output.month ?? facts.defaultMonth)
       : output.kind === 'books_health_and_unusual_entries_pack'
-        ? (output.month ?? lastEndedMonth)
+        ? (output.month ??
+          (!booksHealthResolved.ambiguousDate && booksHealthCandidates.length === 1
+            ? booksHealthCandidates[0]!
+            : lastEndedMonth))
         : null;
   let finalRationale = rationale;
-  if (
-    output.kind === 'books_health_and_unusual_entries_pack' &&
-    month !== null &&
-    month >= currentMonth
-  ) {
-    const taskHasExplicitMonth =
-      extractMonthFromText(normalizeTextForMatch(sanitizeTaskText(facts.taskText)), '') !== '';
-    if (!taskHasExplicitMonth) {
+  if (output.kind === 'books_health_and_unusual_entries_pack') {
+    const rationaleMonths = resolveBooksHealthCandidates(
+      normalizeTextForMatch(rationale),
+      facts.todayIso,
+      facts.language,
+    ).months;
+    if (booksHealthResolved.ambiguousDate) {
+      // Never override a valid closed AI month on ambiguous numeric A/B/YYYY dates.
+      if (output.month === null || output.month >= currentMonth) {
+        return { kind: 'none', reason: 'ambiguous_month' };
+      }
+      if (rationaleMonths.some((m) => m !== output.month)) {
+        finalRationale = booksHealthRationale(output.month);
+      }
+    } else if (booksHealthCandidates.length === 1) {
+      const targetMonth = booksHealthCandidates[0]!;
+      const isExplicitCandidate = booksHealthResolved.explicitMonths.includes(targetMonth);
+      // Only force-override a valid closed AI month when the candidate has an explicit year;
+      // for an inferred year, preserve a closed AI month matching the same month number.
+      const keepAiYear =
+        !isExplicitCandidate &&
+        output.month !== null &&
+        output.month < currentMonth &&
+        output.month.slice(5, 7) === targetMonth.slice(5, 7);
+      if (keepAiYear) {
+        if (rationaleMonths.some((m) => m !== output.month)) {
+          finalRationale = booksHealthRationale(output.month!);
+        }
+      } else if (output.month !== targetMonth || rationaleMonths.some((m) => m !== targetMonth)) {
+        month = targetMonth;
+        finalRationale = booksHealthRationale(targetMonth);
+      }
+    } else if (booksHealthCandidates.length > 1) {
+      if (output.month !== null && booksHealthCandidates.includes(output.month)) {
+        if (rationaleMonths.some((m) => m !== output.month)) {
+          finalRationale = booksHealthRationale(output.month);
+        }
+      } else {
+        const matchingRationaleMonths = rationaleMonths.filter((m) =>
+          booksHealthCandidates.includes(m),
+        );
+        if (matchingRationaleMonths.length === 1) {
+          month = matchingRationaleMonths[0]!;
+          finalRationale = booksHealthRationale(month);
+        } else {
+          return { kind: 'none', reason: 'ambiguous_month' };
+        }
+      }
+    } else if (month !== null && month >= currentMonth) {
       month = lastEndedMonth;
-      finalRationale =
-        facts.language === 'en'
-          ? `Prepare a review-only books health and unusual entries pack for ${lastEndedMonth}; nothing is posted or marked reviewed.`
-          : `Lập báo cáo sức khỏe sổ sách và bút toán bất thường tháng ${lastEndedMonth} để rà soát; chưa ghi sổ hay đánh dấu đã xem.`;
+      finalRationale = booksHealthRationale(lastEndedMonth);
     }
   }
   const stage =
@@ -730,6 +1081,12 @@ export async function planVyToLyDispatch(
       };
     }
     if (checked.kind === 'none') {
+      const clarifyRationale =
+        checked.reason === 'ambiguous_month'
+          ? facts.language === 'en'
+            ? 'Request is ambiguous about the accounting month; please specify one month to prepare the brief.'
+            : 'Yêu cầu chưa rõ tháng kế toán cần rà soát; vui lòng chọn rõ một tháng để lập báo cáo.'
+          : fallback.rationale;
       return {
         ai: 'used',
         plan: {
@@ -737,7 +1094,7 @@ export async function planVyToLyDispatch(
           month: null,
           stage: null,
           readTools: [],
-          rationale: fallback.rationale,
+          rationale: clarifyRationale,
         },
         fallback: true,
         tainted: false,

@@ -41474,6 +41474,7 @@ export const en = {
     vyLyDraftBooksHealthOk: 'OK',
     vyLyDraftBooksHealthUnusualHeading: 'Unusual posted entries',
     vyLyDraftBooksHealthNoUnusual: 'No unusual posted entries in this month.',
+    vyLyDraftBooksHealthAllReviewed: 'No unreviewed unusual entries remaining in this month.',
     vyLyDraftBooksHealthRuleCol: 'Rule',
     vyLyDraftBooksHealthMoreHits: '{count} additional open unusual entries not listed.',
     vyLyDraftBooksHealthReviewedCount: '{count} unusual entries already marked reviewed.',
