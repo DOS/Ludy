@@ -49,6 +49,7 @@ export function VyLyDraftProposalCard({
   const t = useTranslations('inboxDetail');
   const tVat = useTranslations('vat');
   const tBooksHealth = useTranslations('booksHealth');
+  const tCitEvidence = useTranslations('citEvidence');
   const tUnusualRules = useTranslations('financeOverview.unusual.intelligence.filters');
   const tAgingBand = useTranslations('financeOverview.receivableReview.band');
   const f = useFormat();
@@ -60,6 +61,7 @@ export function VyLyDraftProposalCard({
   const isBankTriage = draft.draftType === 'bank_unmatched_triage_pack';
   const isBooksHealth = draft.draftType === 'books_health_and_unusual_entries_pack';
   const isBadDebtCash = draft.draftType === 'bad_debt_and_cash_forecast_pack';
+  const isCitExpense = draft.draftType === 'cit_evidence_and_expense_variance_pack';
 
   const sourceLabel = isAr
     ? t('vyLyDraftArCardSource')
@@ -75,7 +77,9 @@ export function VyLyDraftProposalCard({
               ? t('vyLyDraftBooksHealthCardSource')
               : isBadDebtCash
                 ? t('vyLyDraftBadDebtCashCardSource')
-                : t('vyLyDraftRecurringCardSource');
+                : isCitExpense
+                  ? t('vyLyDraftCitExpenseCardSource')
+                  : t('vyLyDraftRecurringCardSource');
   const noSideEffectsLabel = isAr
     ? t('vyLyDraftArNoSideEffects')
     : isAp
@@ -90,7 +94,9 @@ export function VyLyDraftProposalCard({
               ? t('vyLyDraftBooksHealthNoSideEffects')
               : isBadDebtCash
                 ? t('vyLyDraftBadDebtCashNoSideEffects')
-                : t('vyLyDraftRecurringNoSideEffects');
+                : isCitExpense
+                  ? t('vyLyDraftCitExpenseNoSideEffects')
+                  : t('vyLyDraftRecurringNoSideEffects');
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="vy-ly-draft-proposal-card">
@@ -140,7 +146,9 @@ export function VyLyDraftProposalCard({
                   ? t('vyLyDraftVatTieDiffLabel')
                   : isBadDebtCash
                     ? t('vyLyDraftBadDebtExposureLabel')
-                    : t('vyLyDraftTotalAmount')}
+                    : isCitExpense
+                      ? t('vyLyDraftCitExpenseExposureLabel')
+                      : t('vyLyDraftTotalAmount')}
           </dt>
           <dd className="mt-1 text-base font-semibold text-foreground tabular-nums">
             {isTaxRisk
@@ -164,7 +172,9 @@ export function VyLyDraftProposalCard({
                   ? t('vyLyDraftBooksHealthBandLabel')
                   : isBadDebtCash
                     ? t('vyLyDraftBadDebtAccountsLabel')
-                    : isRecurring
+                    : isCitExpense
+                      ? t('vyLyDraftPeriodLabel')
+                      : isRecurring
                     ? t('vyLyDraftMonthLabel')
                     : isVatTie
                       ? t('vyLyDraftPeriodLabel')
@@ -181,7 +191,9 @@ export function VyLyDraftProposalCard({
                   ? tBooksHealth(`bands.${draft.band}`)
                   : isBadDebtCash
                     ? `${ACCOUNTING_STANDARD_META[draft.regime].shortLabel} · ${draft.badDebt.provisionAccount}/${draft.badDebt.expenseAccount}`
-                    : isRecurring
+                    : isCitExpense
+                      ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
+                      : isRecurring
                     ? draft.month
                     : isVatTie
                       ? draft.period
@@ -860,6 +872,137 @@ export function VyLyDraftProposalCard({
         </div>
       )}
 
+      {isCitExpense && (
+        <div className="space-y-3">
+          {draft.reviewBrief && (
+            <p className="text-xs text-muted-foreground">{draft.reviewBrief}</p>
+          )}
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftCitEvidenceSummaryHeading', { period: draft.period })}
+              </span>
+              {draft.citEvidence.sourceTruncated && (
+                <Badge variant="warning">{t('vyLyDraftCitEvidenceTruncated')}</Badge>
+              )}
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCitEvidenceScannedLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.citEvidence.scannedDocumentCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCitEvidenceFlaggedLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.citEvidence.flaggedInvoiceCount} ({draft.citEvidence.incompleteInvoiceCount})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCitEvidenceMissingItemsLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.citEvidence.missingItemCount}/{draft.citEvidence.totalRequiredItems}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCitEvidenceExposureLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.citEvidence.totalCitExposure, draft.currency)}
+                </dd>
+              </div>
+            </dl>
+            {draft.currency !== 'VND' ? (
+              <p className="text-subtle-foreground" data-testid="vy-ly-cit-skipped-non-vnd">
+                {t('vyLyDraftCitEvidenceSkippedNonVnd', { currency: draft.currency })}
+              </p>
+            ) : draft.citEvidence.categories.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {draft.citEvidence.categories.map((cat) => (
+                  <Badge key={cat.category} variant="outline" className="tabular-nums">
+                    {tCitEvidence(`categories.${cat.category}`)}: {cat.invoiceCount}
+                  </Badge>
+                ))}
+              </div>
+            ) : draft.citEvidence.sourceTruncated ? (
+              <p className="text-subtle-foreground">{t('vyLyDraftCitEvidenceTruncatedNoMatches')}</p>
+            ) : (
+              <p className="text-subtle-foreground">{t('vyLyDraftCitEvidenceClean')}</p>
+            )}
+          </div>
+          <div>
+            <p className="text-xs font-medium text-muted-foreground">
+              {t('vyLyDraftExpenseVarianceHeading', { month: draft.expenseVariance.month })}
+            </p>
+            {draft.expenseVariance.missingPrevious && draft.expenseVariance.missingAverage ? (
+              <p className="mt-2 text-sm text-warning" data-testid="vy-ly-expense-variance-no-basis">
+                {t('vyLyDraftExpenseVarianceNoBasis')}
+              </p>
+            ) : (
+              <>
+                {(draft.expenseVariance.missingPrevious || draft.expenseVariance.missingAverage) && (
+                  <p className="mt-1 text-xs text-warning" data-testid="vy-ly-expense-variance-partial-basis">
+                    {t('vyLyDraftExpenseVariancePartialBasis')}
+                  </p>
+                )}
+                {draft.expenseVariance.lines.length === 0 ? (
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {t('vyLyDraftExpenseVarianceEmpty')}
+                  </p>
+                ) : (
+              <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
+                <TableHeader>
+                  <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
+                      {t('vyLyDraftAccountCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1.5 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftExpenseActualCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1.5 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftExpenseChangeCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftExpensePercentCol')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {draft.expenseVariance.lines.map((line) => (
+                    <TableRow key={line.accountCode}>
+                      <TableCell className="px-0 py-2 text-xs text-foreground">
+                        <span className="font-mono">{line.accountCode}</span>
+                        {line.accountName ? ` - ${line.accountName}` : ''}
+                      </TableCell>
+                      <TableCell className="px-2 py-2 text-right font-medium text-foreground tabular-nums">
+                        {f.money(line.amount, draft.currency)}
+                      </TableCell>
+                      <TableCell className="px-2 py-2 text-right text-foreground tabular-nums">
+                        {line.changeAmount !== null ? f.money(line.changeAmount, draft.currency) : '-'}
+                      </TableCell>
+                      <TableCell className="px-0 py-2 text-right text-muted-foreground tabular-nums">
+                        {line.percent !== null
+                          ? `${line.direction === 'up' ? '+' : '-'}${line.percent}%`
+                          : line.isNew
+                            ? t('vyLyDraftExpenseNewBadge')
+                            : '-'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+              </>
+            )}
+            {draft.expenseVariance.moreFlagged > 0 && (
+              <p className="mt-2 text-xs text-subtle-foreground">
+                {t('vyLyDraftExpenseVarianceMore', { count: String(draft.expenseVariance.moreFlagged) })}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground font-mono">
           {t('vyLyDraftDispatchKey')}: {draft.dispatchKey}
@@ -919,7 +1062,7 @@ export function VyLyDraftProposalCard({
             {t('vyLyDraftOpenBankScreen')}
           </Link>
         )}
-        {(isBooksHealth || isBadDebtCash) && (
+        {(isBooksHealth || isBadDebtCash || isCitExpense) && (
           <Link
             to="/$slug/accounting"
             params={{ slug }}

@@ -2151,4 +2151,538 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
     expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
   });
+
+  it('Wave 46-2: dispatches cit_evidence_and_expense_variance_pack with zero-PII aggregates, decimal math, monthly/quarterly periods, auth/cross-org/cross-entity/unended-month/kill-switch safety, and zero side effects (#14245)', async () => {
+    const owner = await person('w46-owner');
+    const member = await person('w46-member');
+    const accountant = await person('w46-acct');
+    const otherOwner = await person('w46-other-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `W46Org ${randomUUID().slice(0, 6)}`);
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), `W46Other ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
+        [orgId, member, accountant],
+      ),
+    );
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const branchEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'Branch W46', 'branch', $2) RETURNING id`,
+            [orgId, owner],
+          )
+        ).rows[0]!.id,
+    );
+    const otherEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [otherOrgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    await rt.execute(
+      'kernel.member.role.assign',
+      {
+        userId: accountant,
+        roleKey: 'finance.entity_chief_accountant',
+        legalEntityId: branchEntityId,
+      },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const dbToday = await admin(
+      async (c) => (await c.query<{ d: string }>(`SELECT CURRENT_DATE::text AS d`)).rows[0]!.d,
+    );
+    const shiftMonth = (ym: string, delta: number) => {
+      const [y, m] = ym.split('-').map(Number) as [number, number];
+      const idx = y * 12 + (m - 1) + delta;
+      return `${Math.floor(idx / 12)}-${String((idx % 12) + 1).padStart(2, '0')}`;
+    };
+    const currentMonth = dbToday.slice(0, 7);
+    const targetMonth = shiftMonth(currentMonth, -2);
+    const prevMonth = shiftMonth(targetMonth, -1);
+    // Ensure a quarter that is guaranteed completely ended (previous calendar year Q4).
+    const endedQuarter = `${Number(currentMonth.slice(0, 4)) - 1}-Q4`;
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          period: targetMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w46-cit-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+
+    // Ordinary member rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          period: targetMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w46-cit-member-01',
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Entity-scoped chief accountant blocked on unassigned entity (LEGAL_ENTITY_NOT_ALLOWED)
+    // and blocked on assigned entity (FORBIDDEN, owner/admin only).
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          period: targetMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w46-cit-xent-0001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          period: targetMonth,
+          legalEntityId: branchEntityId,
+          idempotencyKey: 'w46-cit-acct-0001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-org legalEntityId fails closed.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          period: targetMonth,
+          legalEntityId: otherEntityId,
+          idempotencyKey: 'w46-cit-xorg-0001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    // Unended current month fails fast with MONTH_NOT_ENDED (422).
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          period: currentMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w46-cit-unended-1',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'MONTH_NOT_ENDED', status: 422 });
+
+    // Empty org returns 'empty' with zero proposals.
+    const emptyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: targetMonth,
+        legalEntityId: entityId,
+        idempotencyKey: 'cit-empty-0001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyRes.status).toBe('empty');
+    expect(emptyRes.createdProposalIds).toEqual([]);
+    expect(emptyRes.totalAmount).toBe('0');
+
+    // Seed confidential purchase invoice (25,000,000 VND cash, triggers non_cash_over_threshold)
+    // booked to 1561 so 6422 variance is isolated cleanly (prevMonth 10,000,000 -> targetMonth 30,000,000 = +20,000,000).
+    const secretVendorName = 'Confidential Supplier Tran Thi X';
+    const secretTaxCode = '0319876543';
+    const secretMemo = 'Secret Executive Retainer Memo Z';
+    const secretInvoiceNo = 'SECRET-INV-9988';
+    const vendorId = randomUUID();
+    const docId = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, tax_code, email)
+         VALUES ($1, $2, 'organization', $3, $4, $5)`,
+        [orgId, vendorId, secretVendorName, secretTaxCode, `w46-${vendorId.slice(0, 8)}@example.test`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, payment_method)
+         VALUES ($1, $2, $3, $4, 'C26TZZ', $5, $6::date, 'VND', 25000000::numeric, 0, 25000000::numeric, 'purchase', 'cash')`,
+        [orgId, docId, entityId, vendorId, secretInvoiceNo, `${targetMonth}-12`],
+      );
+      const docEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, $5, 'finance.purchase_document', $6)`,
+        [orgId, docEntryId, entityId, `${targetMonth}-12`, secretMemo, docId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '156', 25000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '331', 0, 25000000::numeric, $3, $4)`,
+        [orgId, docEntryId, vendorId, entityId],
+      );
+      await syncPeriodBalanceDelta(c, orgId, docEntryId);
+
+      const prevEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, $5, 'finance.journal_voucher', $6)`,
+        [orgId, prevEntryId, entityId, `${prevMonth}-15`, secretMemo, randomUUID()],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 10000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '1121', 0, 10000000::numeric, NULL, $4)`,
+        [orgId, prevEntryId, vendorId, entityId],
+      );
+      await syncPeriodBalanceDelta(c, orgId, prevEntryId);
+
+      const curEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, $5, 'finance.journal_voucher', $6)`,
+        [orgId, curEntryId, entityId, `${targetMonth}-18`, secretMemo, randomUUID()],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '6422', 30000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '1121', 0, 30000000::numeric, NULL, $4)`,
+        [orgId, curEntryId, vendorId, entityId],
+      );
+      await syncPeriodBalanceDelta(c, orgId, curEntryId);
+      await c.query('COMMIT');
+    });
+
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
+    const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
+    const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
+
+    const res = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: targetMonth,
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w46-cit-active-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(res.status).toBe('prepared');
+    expect(res.createdProposalIds).toHaveLength(1);
+    expect(res.postedEntriesCreated).toBe(0);
+    expect(res.outboundSendsCreated).toBe(0);
+    expect(res.bankTransfersCreated).toBe(0);
+
+    const detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(detail.vyLyDraft?.draftType).toBe('cit_evidence_and_expense_variance_pack');
+    const serialized = JSON.stringify(detail.vyLyDraft);
+    expect(serialized).not.toContain(secretVendorName);
+    expect(serialized).not.toContain(secretTaxCode);
+    expect(serialized).not.toContain(secretMemo);
+    expect(serialized).not.toContain(secretInvoiceNo);
+
+    if (detail.vyLyDraft?.draftType === 'cit_evidence_and_expense_variance_pack') {
+      const citRate = detail.vyLyDraft.citEvidence.citRate;
+      const toMicros = (s: string) => {
+        const [i, f = ''] = s.split('.');
+        return BigInt(i! + f.padEnd(6, '0').slice(0, 6));
+      };
+      const expectedExposure = ((25_000_000n * toMicros(citRate)) + 500_000n) / 1_000_000n;
+      expect(detail.vyLyDraft.citEvidence.scannedDocumentCount).toBe(1);
+      expect(detail.vyLyDraft.citEvidence.flaggedInvoiceCount).toBe(1);
+      expect(detail.vyLyDraft.citEvidence.totalCitExposure).toBe(expectedExposure.toString());
+      expect(detail.vyLyDraft.citEvidence.categories).toEqual([
+        { category: 'non_cash_over_threshold', invoiceCount: 1 },
+      ]);
+      expect(detail.vyLyDraft.expenseVariance.month).toBe(targetMonth);
+      expect(detail.vyLyDraft.expenseVariance.lines).toHaveLength(1);
+      expect(detail.vyLyDraft.expenseVariance.lines[0]).toMatchObject({
+        accountCode: '6422',
+        amount: '30000000',
+        basisAmount: '10000000',
+        changeAmount: '20000000',
+        percent: '200.0',
+        direction: 'up',
+        against: 'previous',
+        isNew: false,
+      });
+      expect(detail.vyLyDraft.totalAmount).toBe((expectedExposure + 20_000_000n).toString());
+      expect(res.totalAmount).toBe((expectedExposure + 20_000_000n).toString());
+    }
+
+    // Member cannot read vyLyDraft preview.
+    const memberDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(member), orgId },
+    );
+    expect(memberDetail.vyLyDraft).toBeNull();
+
+    // Stored proposal enforces false side-effect flags.
+    const storedPayload = await admin(
+      async (c) =>
+        (
+          await c.query<{ payload: Record<string, unknown> }>(
+            `SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+            [orgId, res.createdProposalIds[0]!],
+          )
+        ).rows[0]!.payload,
+    );
+    expect(storedPayload.ledgerPostAllowed).toBe(false);
+    expect(storedPayload.outboundSendAllowed).toBe(false);
+    expect(storedPayload.bankTransferAllowed).toBe(false);
+    expect(storedPayload.requiresHumanApproval).toBe(true);
+
+    // Idempotent replay reuses the existing proposal.
+    const replay = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: targetMonth,
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w46-cit-active-01',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(replay.status).toBe('reused');
+    expect(replay.reusedProposalIds).toEqual(res.createdProposalIds);
+
+    // Quarterly period deduplicates cross-period invoices dated in month 1 and posted in month 2.
+    const { orgId: qOrgId } = await createOrg(rt, asUser(owner), `W46QOrg ${randomUUID().slice(0, 6)}`);
+    await setLyEntitlement(qOrgId, 'active', true);
+    const qEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [qOrgId],
+          )
+        ).rows[0]!.id,
+    );
+    const qYear = Number(currentMonth.slice(0, 4)) - 1;
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const qVendorId = randomUUID();
+      const qDocId = randomUUID();
+      const qEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'organization', 'Cross Period Supplier Q', $3)`,
+        [qOrgId, qVendorId, `q-${qVendorId.slice(0, 8)}@example.test`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, payment_method)
+         VALUES ($1, $2, $3, $4, 'C26TQP', 'QP-CROSS-1', $5::date, 'VND', 25000000::numeric, 0, 25000000::numeric, 'purchase', 'cash')`,
+        [qOrgId, qDocId, qEntityId, qVendorId, `${qYear}-10-15`],
+      );
+      // Posted in month 2 of the same quarter (2026-11) while invoice_date is month 1 (2026-10).
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Cross period entry Q', 'finance.purchase_document', $5)`,
+        [qOrgId, qEntryId, qEntityId, `${qYear}-11-10`, qDocId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '156', 25000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '331', 0, 25000000::numeric, $3, $4)`,
+        [qOrgId, qEntryId, qVendorId, qEntityId],
+      );
+      await syncPeriodBalanceDelta(c, qOrgId, qEntryId);
+      await c.query('COMMIT');
+    });
+    const qRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: endedQuarter,
+        legalEntityId: qEntityId,
+        lang: 'en',
+        idempotencyKey: 'cit-quarter-01',
+      },
+      { actor: asUser(owner), orgId: qOrgId, idempotencyKey: randomUUID() },
+    );
+    expect(qRes.status).toBe('prepared');
+    const qDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: qRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId: qOrgId },
+    );
+    expect(qDetail.vyLyDraft?.draftType).toBe('cit_evidence_and_expense_variance_pack');
+    if (qDetail.vyLyDraft?.draftType === 'cit_evidence_and_expense_variance_pack') {
+      const toMicros = (s: string) => {
+        const [i, f = ''] = s.split('.');
+        return BigInt(i! + f.padEnd(6, '0').slice(0, 6));
+      };
+      const expectedQExposure = ((25_000_000n * toMicros(qDetail.vyLyDraft.citEvidence.citRate)) + 500_000n) / 1_000_000n;
+      expect(qDetail.vyLyDraft.citEvidence.monthsCovered).toEqual([
+        `${qYear}-10`,
+        `${qYear}-11`,
+        `${qYear}-12`,
+      ]);
+      expect(qDetail.vyLyDraft.citEvidence.scannedDocumentCount).toBe(1);
+      expect(qDetail.vyLyDraft.citEvidence.flaggedInvoiceCount).toBe(1);
+      expect(qDetail.vyLyDraft.citEvidence.categories).toEqual([
+        { category: 'non_cash_over_threshold', invoiceCount: 1 },
+      ]);
+      expect(qDetail.vyLyDraft.citEvidence.totalCitExposure).toBe(expectedQExposure.toString());
+      expect(qDetail.vyLyDraft.expenseVariance.month).toBe(`${qYear}-12`);
+    }
+
+    // Below-threshold invoice dated in month 1 and posted in month 2 of the same quarter
+    // must NOT be spuriously flagged as cross_period_accrual.
+    const { orgId: qSmallOrgId } = await createOrg(rt, asUser(owner), `W46QSmall ${randomUUID().slice(0, 6)}`);
+    await setLyEntitlement(qSmallOrgId, 'active', true);
+    const qSmallEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [qSmallOrgId],
+          )
+        ).rows[0]!.id,
+    );
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const vId = randomUUID();
+      const dId = randomUUID();
+      const eId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'organization', 'Small Cross Period Q', $3)`,
+        [qSmallOrgId, vId, `qs-${vId.slice(0, 8)}@example.test`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, payment_method)
+         VALUES ($1, $2, $3, $4, 'C26TQS', 'QS-SMALL-1', $5::date, 'VND', 2000000::numeric, 0, 2000000::numeric, 'purchase', 'bank_transfer')`,
+        [qSmallOrgId, dId, qSmallEntityId, vId, `${qYear}-10-30`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Small cross period Q', 'finance.purchase_document', $5)`,
+        [qSmallOrgId, eId, qSmallEntityId, `${qYear}-11-02`, dId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '156', 2000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '331', 0, 2000000::numeric, $3, $4)`,
+        [qSmallOrgId, eId, vId, qSmallEntityId],
+      );
+      await syncPeriodBalanceDelta(c, qSmallOrgId, eId);
+      await c.query('COMMIT');
+    });
+    const qSmallRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: endedQuarter,
+        legalEntityId: qSmallEntityId,
+        lang: 'en',
+        idempotencyKey: 'cit-qsmall-001',
+      },
+      { actor: asUser(owner), orgId: qSmallOrgId, idempotencyKey: randomUUID() },
+    );
+    expect(qSmallRes.status).toBe('prepared');
+    const qSmallDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: qSmallRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId: qSmallOrgId },
+    );
+    if (qSmallDetail.vyLyDraft?.draftType === 'cit_evidence_and_expense_variance_pack') {
+      expect(qSmallDetail.vyLyDraft.citEvidence.scannedDocumentCount).toBe(1);
+      expect(qSmallDetail.vyLyDraft.citEvidence.flaggedInvoiceCount).toBe(0);
+      expect(qSmallDetail.vyLyDraft.citEvidence.totalCitExposure).toBe('0');
+      expect(qSmallDetail.vyLyDraft.citEvidence.categories).toEqual([]);
+    }
+
+    // Kill switch skips AI while routing deterministically.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'finance', 'wave46-test', $2)`,
+        [orgId, owner],
+      ),
+    );
+    const killOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: {
+          query: (name, qInput) => rt.query(name, qInput, { actor: asUser(owner), orgId }),
+          execute: (name, cInput, key) =>
+            rt.execute(name, cInput, { actor: asUser(owner), orgId, idempotencyKey: key ?? randomUUID() }),
+        },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => {
+          throw new Error('AI generator must not run when kill switch is engaged');
+        },
+      },
+      {
+        taskText: `Kiểm tra chứng từ TNDN và biến động chi phí ${targetMonth}`,
+        idempotencyKey: 'w46-cit-killsw-01',
+        legalEntityId: entityId,
+        todayIso: dbToday,
+        defaultMonth: currentMonth,
+      },
+    );
+    expect(killOut.status).toBe('prepared');
+    expect(killOut.dispatched).toBe(true);
+    expect(killOut.ai).toBe('off');
+    if (killOut.dispatched) {
+      expect(killOut.killSwitched).toBe(true);
+      expect(killOut.result.kind).toBe('cit_evidence_and_expense_variance_pack');
+      expect(killOut.result.postedEntriesCreated).toBe(0);
+      expect(killOut.result.outboundSendsCreated).toBe(0);
+      expect(killOut.result.bankTransfersCreated).toBe(0);
+    }
+
+    // Zero writes to journal_entry or cash_voucher.
+    expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
+    expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
+  });
 });

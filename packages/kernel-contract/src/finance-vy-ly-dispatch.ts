@@ -2,7 +2,7 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 9 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 10 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
@@ -12,12 +12,14 @@
 //   7. bank_unmatched_triage_pack (unmatched open bank lines + TT133/TT99 suggestions; zero ledger post/transfer)
 //   8. books_health_and_unusual_entries_pack (reads finance.books_health.summary + finance.unusual_entries.list; zero post/send/auto-review-mark)
 //   9. bad_debt_and_cash_forecast_pack (reads finance.bad_debt.provision + finance.cash_forecast; zero post/send/transfer)
+//  10. cit_evidence_and_expense_variance_pack (reads evaluateCitExpenseEvidencePeriod + financeExpenseVariance; zero post/send/transfer)
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
 import { BAD_DEBT_KINDS } from './finance-bad-debt-provision.ts';
 import { zBooksHealthBand, zBooksHealthHintCode, zBooksHealthItemKey } from './finance-books-health.ts';
+import { CIT_EVIDENCE_CATEGORY_VALUES, zCitEvidenceCategory } from './finance-cit-evidence.ts';
 import { zCloseAutopilotPackVersion, zCloseAutopilotStepKey } from './finance-close-autopilot.ts';
-import { zExpenseVarianceSourceKind } from './finance-expense-variance.ts';
+import { EXPENSE_VARIANCE_MAX_LINES, zExpenseVarianceSourceKind } from './finance-expense-variance.ts';
 import { zCloseMonth } from './finance-month-close.ts';
 import { TAX_RISK_BAND_VALUES } from './finance-month-end.ts';
 import { UNUSUAL_MAX_HITS, zUnusualControlGroup, zUnusualEntryRule } from './finance-unusual-entries.ts';
@@ -52,6 +54,7 @@ export const VY_LY_DISPATCH_KINDS = [
   'bank_unmatched_triage_pack',
   'books_health_and_unusual_entries_pack',
   'bad_debt_and_cash_forecast_pack',
+  'cit_evidence_and_expense_variance_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -74,6 +77,8 @@ export const VY_LY_BOOKS_HEALTH_CHECKS_MAX = 10;
 export const VY_LY_UNUSUAL_ENTRIES_ITEMS_MAX = UNUSUAL_MAX_HITS;
 export const VY_LY_BAD_DEBT_BANDS_MAX = RECEIVABLE_REVIEW_BANDS.length;
 export const VY_LY_CASH_SHORTFALL_WEEKS_MAX = 13;
+export const VY_LY_CIT_EVIDENCE_CATEGORIES_MAX = CIT_EVIDENCE_CATEGORY_VALUES.length;
+export const VY_LY_EXPENSE_VARIANCE_ITEMS_MAX = EXPENSE_VARIANCE_MAX_LINES;
 export const VY_LY_NOTE_MAX_CHARS = 240;
 
 export const zVyLyDispatchKey = z
@@ -204,6 +209,19 @@ export const zVyLyBadDebtAndCashForecastPackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+export const zVyLyCitExpensePackPeriod = z
+  .string()
+  .regex(/^20\d{2}-(?:0[1-9]|1[0-2]|Q[1-4])$/, 'YYYY-MM or YYYY-Qn');
+
+export const zVyLyCitEvidenceAndExpenseVariancePackInput = z.strictObject({
+  kind: z.literal('cit_evidence_and_expense_variance_pack'),
+  period: zVyLyCitExpensePackPeriod,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
@@ -214,6 +232,7 @@ export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyBankUnmatchedTriagePackInput,
   zVyLyBooksHealthAndUnusualEntriesPackInput,
   zVyLyBadDebtAndCashForecastPackInput,
+  zVyLyCitEvidenceAndExpenseVariancePackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -371,6 +390,26 @@ export const zVyLyCashShortfallWeekItem = z.strictObject({
   shortfall: zVyLyDecimalAmount,
 });
 export type VyLyCashShortfallWeekItem = z.infer<typeof zVyLyCashShortfallWeekItem>;
+
+export const zVyLyCitEvidenceCategoryCountItem = z.strictObject({
+  category: zCitEvidenceCategory,
+  invoiceCount: z.number().int().nonnegative(),
+});
+export type VyLyCitEvidenceCategoryCountItem = z.infer<typeof zVyLyCitEvidenceCategoryCountItem>;
+
+export const zVyLyExpenseVarianceBriefItem = z.strictObject({
+  accountCode: z.string().min(1).max(20),
+  accountName: z.string().max(160).nullable(),
+  amount: zVyLySignedDecimalAmount,
+  basisAmount: zVyLySignedDecimalAmount.nullable(),
+  changeAmount: zVyLySignedDecimalAmount.nullable(),
+  percent: z.string().regex(/^\d{1,24}(?:\.\d{1,4})?$/).nullable(),
+  direction: z.enum(['up', 'down']),
+  against: z.enum(['previous', 'average']),
+  isNew: z.boolean(),
+  vouchers: z.number().int().nonnegative(),
+});
+export type VyLyExpenseVarianceBriefItem = z.infer<typeof zVyLyExpenseVarianceBriefItem>;
 
 export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
   z.strictObject({
@@ -563,6 +602,53 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
       hasDipAlert: z.boolean(),
       truncated: z.boolean(),
       shortfallWeeks: z.array(zVyLyCashShortfallWeekItem).max(VY_LY_CASH_SHORTFALL_WEEKS_MAX),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+    bankTransferAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('cit_evidence_and_expense_variance_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    period: zVyLyCitExpensePackPeriod,
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    regime: zAccountingRegime,
+    citEvidence: z.strictObject({
+      monthsCovered: z.array(z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/)).min(1).max(3),
+      scannedDocumentCount: z.number().int().nonnegative(),
+      flaggedInvoiceCount: z.number().int().nonnegative(),
+      completeInvoiceCount: z.number().int().nonnegative(),
+      pendingReviewInvoiceCount: z.number().int().nonnegative(),
+      waitingClientInvoiceCount: z.number().int().nonnegative(),
+      incompleteInvoiceCount: z.number().int().nonnegative(),
+      totalRequiredItems: z.number().int().nonnegative(),
+      uploadedItemCount: z.number().int().nonnegative(),
+      receivedPendingReviewItemCount: z.number().int().nonnegative(),
+      waitingClientItemCount: z.number().int().nonnegative(),
+      missingItemCount: z.number().int().nonnegative(),
+      totalCitExposure: zVyLyDecimalAmount,
+      citRate: z.string().regex(/^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/),
+      sourceTruncated: z.boolean(),
+      categories: z.array(zVyLyCitEvidenceCategoryCountItem).max(VY_LY_CIT_EVIDENCE_CATEGORIES_MAX),
+    }),
+    expenseVariance: z.strictObject({
+      month: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/),
+      previousMonth: z.string().regex(/^(?:1999|20\d{2})-(?:0[1-9]|1[0-2])$/),
+      thresholdAmount: zVyLyDecimalAmount,
+      thresholdPercent: z.string().regex(/^\d{1,3}(?:\.\d{1,2})?$/),
+      missingPrevious: z.boolean(),
+      missingAverage: z.boolean(),
+      moreFlagged: z.number().int().nonnegative(),
+      lines: z.array(zVyLyExpenseVarianceBriefItem).max(VY_LY_EXPENSE_VARIANCE_ITEMS_MAX),
     }),
     reviewBrief: z.string().max(600).nullable(),
     totalAmount: zVyLyDecimalAmount,
