@@ -17,15 +17,12 @@ CREATE TABLE IF NOT EXISTS ludy_mail.imap_duplicate_uid (
   UNIQUE (org_id, mailbox_id, folder_id, duplicate_uid),
   CHECK (folder_id <> kept_folder_id OR duplicate_uid <> kept_uid),
   FOREIGN KEY (org_id, mailbox_id) REFERENCES ludy_mail.mailbox_account (org_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (org_id, folder_id) REFERENCES ludy_mail.folder (org_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (org_id, kept_folder_id) REFERENCES ludy_mail.folder (org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (org_id, mailbox_id, folder_id) REFERENCES ludy_mail.folder (org_id, mailbox_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (org_id, mailbox_id, kept_folder_id) REFERENCES ludy_mail.folder (org_id, mailbox_id, id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS imap_duplicate_uid_folder_idx
-  ON ludy_mail.imap_duplicate_uid (org_id, folder_id);
-
-CREATE INDEX IF NOT EXISTS imap_duplicate_uid_kept_folder_idx
-  ON ludy_mail.imap_duplicate_uid (org_id, kept_folder_id);
+  ON ludy_mail.imap_duplicate_uid (org_id, mailbox_id, folder_id);
 
 CREATE INDEX IF NOT EXISTS imap_duplicate_uid_kept_idx
   ON ludy_mail.imap_duplicate_uid (org_id, mailbox_id, kept_folder_id, kept_uid);
