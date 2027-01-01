@@ -16,7 +16,7 @@ import {
   type AdvanceOverdueBucketKey,
 } from '@ludy/kernel';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
 import { staffAdvanceAccountForRegime, staffAdvances } from './advance-list.ts';
 import { canonical } from './domain/money.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
@@ -126,7 +126,7 @@ async function findFlowOverdueAdvanceCandidates(
     const advances = await staffAdvances(ctx, { legalEntityId: entity, asOf });
     const bucketAgg = new Map<
       AdvanceOverdueBucketKey,
-      { balance: Decimal; personCount: number; maxDaysOpen: number }
+      { balance: DecimalValue; personCount: number; maxDaysOpen: number }
     >();
     for (const b of PRIORITY_BUCKET_ORDER) {
       bucketAgg.set(b, { balance: new Decimal(0), personCount: 0, maxDaysOpen: 0 });
