@@ -382,6 +382,8 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
   const dom = createScopedDomHarness();
 
   beforeEach(() => {
+    vi.stubGlobal('self', {});
+    vi.stubGlobal('scrollTo', () => undefined);
     state.qc.clear();
     state.fctQueries.length = 0;
     state.taxCalendarQueries.length = 0;
@@ -392,6 +394,7 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
 
   afterEach(async () => {
     await dom.teardownScopedDom();
+    vi.unstubAllGlobals();
     state.qc.clear();
   });
 
