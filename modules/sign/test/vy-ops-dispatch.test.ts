@@ -581,21 +581,32 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
               source_kind: 'crm_quote',
               retained_org_visible: true,
             },
-            // Confirmed record with empty re-proposal obligations must NOT fall back to confirmed obligations_json.
+            // Confirmed record with empty re-proposal obligations and null contractValue must NOT fall
+            // back to confirmed obligations_json or confirmed contract_value.
             {
               status: 'confirmed',
               proposal_json: {
                 counterpartyName: 'SECRET-EMPTY-REPROP',
-                contractValue: '3000000.00',
+                contractValue: null,
                 currency: 'VND',
                 obligations: [],
               },
-              contract_value: '3000000.00',
+              contract_value: '7777777.00',
               currency: 'VND',
               obligations_json: [
                 { id: 'c3', title: 'CONFIRMED-OLD-3', status: 'pending' },
               ],
               source_kind: 'standalone',
+              retained_org_visible: true,
+            },
+            // Defense-in-depth: confirmed record with unparseable non-null proposal_json must be ignored.
+            {
+              status: 'confirmed',
+              proposal_json: 'not-valid-json',
+              contract_value: '66666666.00',
+              currency: 'VND',
+              obligations_json: [{ id: 'c5', title: 'CONFIRMED-BAD-REPROP', status: 'pending' }],
+              source_kind: 'crm_quote',
               retained_org_visible: true,
             },
             // Defense-in-depth: confirmed record with proposal_json = null must be ignored.
@@ -651,7 +662,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       expect(res.pack.counts.pendingProposalsCount).toBe(2);
       expect(res.pack.counts.proposedMilestonesCount).toBe(1);
       expect(res.pack.totalsByCurrency).toEqual([
-        { currency: 'VND', proposedTotal: '15000000', dueMilestoneContractTotal: '0' },
+        { currency: 'VND', proposedTotal: '12000000', dueMilestoneContractTotal: '0' },
       ]);
     }
     expect(res.draftTasks[0]?.titleEn).toBe('Review 2 pending obligation proposal(s)');
@@ -661,6 +672,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       'SECRET-REPROPOSED-ITEM',
       'SECRET-HR-REPROP',
       'SECRET-HR-ITEM',
+      '7777777',
+      '66666666',
       '99999999',
       '88888888',
     ]) {

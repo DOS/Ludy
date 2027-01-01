@@ -1781,10 +1781,10 @@ async function buildTimesheetSignoffExceptionsPack(
   // Reuse uncapped non-erased prePayrollReadiness counts for missing checkouts (which also include
   // active employees with stale timesheet_confirmation.missing_checkout_count > 0 that block lock)
   // and geofence/kiosk anomalies. Corrections and OT stay on liveItems to guarantee erased_at IS NULL.
-  // Pending/disputed confirmations belonging to erased employees still block hr.timesheet_period.lock,
-  // so surface only an anonymized count signal with zero PII or per-employee details.
+  // Pending/disputed confirmations belonging to erased employees still block hr.timesheet_period.lock
+  // until the period is locked, so surface only an anonymized count signal with zero PII or details.
   let retainedLockBlockerCount = 0;
-  if (tsCore.hasPeriod) {
+  if (tsCore.hasPeriod && tsCore.periodStatus !== 'locked') {
     const { rows: retainedRows } = await sql<{ cnt: string }>`
       SELECT pg_catalog.count(*)::text AS cnt
       FROM ludy_hr.timesheet_confirmation tc

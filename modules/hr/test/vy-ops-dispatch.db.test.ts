@@ -1688,6 +1688,26 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     for (const secret of ['42', '13', '9']) {
       expect(erasedContentSerialized, `leaked erased metric: ${secret}`).not.toContain(secret);
     }
+
+    // Once the period is force-locked, the retained erased confirmation no longer blocks locking.
+    await adminPool.query(
+      `UPDATE ludy_hr.timesheet_period
+       SET status = 'locked', locked_at = now(), locked_by = $2
+       WHERE org_id = $1 AND id = $3`,
+      [erasedOrgId, owner, erasedPeriodId],
+    );
+    const lockedErasedRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month },
+      { actor: asUser(owner), orgId: erasedOrgId, idempotencyKey: `hr-vy-ts-14215-lk-${randomUUID().slice(0, 8)}` },
+    );
+    expect(lockedErasedRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (lockedErasedRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(lockedErasedRes.pack.periodStatus).toBe('locked');
+      expect(lockedErasedRes.pack.exceptions.retainedLockBlockerCount).toBe(0);
+      expect(lockedErasedRes.pack.exceptions.totalBlockers).toBe(0);
+    }
+    expect(lockedErasedRes.draftTasks).toHaveLength(0);
   });
 
   it('enforces RBAC, PDPL single-person + complementary suppression, AI-off determinism, and zero PII for pit_annual_reconcile_pack (#14190)', async () => {

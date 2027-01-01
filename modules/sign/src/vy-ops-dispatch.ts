@@ -850,12 +850,12 @@ async function buildObligationsAndMilestonesPack(
 
   for (const row of proposedRows.slice(0, OBLIGATIONS_SCAN_LIMIT)) {
     if (isConfidentialEnvelopeRow(row)) continue;
-    // Defense-in-depth: skip confirmed records that have no pending re-proposal payload.
+    // Defense-in-depth: skip confirmed records that have no valid pending re-proposal payload.
     const isConfirmedReproposal = row.status === 'confirmed';
-    if (isConfirmedReproposal && row.proposal_json === null) continue;
+    const proposal = parseStoredProposal(row.proposal_json);
+    if (isConfirmedReproposal && proposal === null) continue;
     pendingProposalsCount += 1;
 
-    const proposal = parseStoredProposal(row.proposal_json);
     const storedItems = parseStoredObligationItems(row.obligations_json);
     proposedMilestonesCount +=
       proposal && proposal.obligations.length > 0
@@ -865,7 +865,7 @@ async function buildObligationsAndMilestonesPack(
           : storedItems.length;
 
     const proposalValue = proposal?.contractValue ?? null;
-    const rawValue = proposalValue ?? row.contract_value;
+    const rawValue = proposalValue ?? (isConfirmedReproposal ? null : row.contract_value);
     const rawCurrency =
       proposal !== null && proposal.contractValue !== null ? proposal.currency : row.currency;
     const amt = safeNonNegativeDecimal(rawValue);
