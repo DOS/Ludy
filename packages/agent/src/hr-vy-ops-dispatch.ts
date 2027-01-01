@@ -384,37 +384,40 @@ function defaultPitAnnualTaxYearMonth(todayIso: string): string {
   return `${curYear}-12`;
 }
 
+const Q1_FILING_SEASON_RE = /\b(?:q1|quy\s+1|quy1)(?:\s*[-/]\s*|\s+nam\s+|\s+)(20[2-9]\d)\b/;
+
 function extractTaxYearMonth(normalizedText: string, todayIso: string): string | null {
   const curYear = Number(todayIso.slice(0, 4));
   if (!Number.isInteger(curYear)) return null;
-  // Check Q1/quy 1 filing season BEFORE labelledYear so "quy 1 nam 2027" maps to tax year 2026.
-  const q1Year = normalizedText.match(/\b(?:q1|quy\s*1)\s*(?:nam\s*)?(20[2-9]\d)\b/);
+  const q1Year = normalizedText.match(Q1_FILING_SEASON_RE);
+  const withoutQ1 = normalizedText.replace(new RegExp(Q1_FILING_SEASON_RE.source, 'g'), ' ');
+  // Prefer an explicit tax-year label ("nam 2024", "for 2024", "year 2024", "ky 2024", "fy 2024")
+  // outside any Q1/quy 1 filing-season clause so "nam 2024, nop bo sung quy 1 nam 2027" resolves
+  // to 2024-12 while standalone "quy 1 nam 2027" still maps to tax year 2026.
+  const labelledYear = withoutQ1.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
+  if (labelledYear) {
+    return `${labelledYear[1]}-12`;
+  }
+  const isoMonth = withoutQ1.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
+  if (isoMonth) {
+    return `${isoMonth[1]}-12`;
+  }
+  const monthYear = withoutQ1.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
+  if (monthYear) {
+    return `${monthYear[1]}-12`;
+  }
   if (q1Year) {
     const filingYear = Number(q1Year[1]);
     if (filingYear - 1 >= 2020 && filingYear - 1 <= 2099) return `${filingYear - 1}-12`;
   }
-  // Prefer an explicit tax-year label ("nam 2024", "for 2024", "year 2024", "ky 2024", "fy 2024")
-  // over relative words like "nam truoc" or "last year" (e.g. "nam 2024 voi nam truoc").
-  const labelledYear = normalizedText.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
-  if (labelledYear) {
-    return `${labelledYear[1]}-12`;
-  }
-  if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(normalizedText)) {
+  if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(withoutQ1)) {
     const prev = curYear - 1;
     if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
   }
-  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
+  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(withoutQ1)) {
     if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
   }
-  const isoMonth = normalizedText.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
-  if (isoMonth) {
-    return `${isoMonth[1]}-12`;
-  }
-  const monthYear = normalizedText.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
-  if (monthYear) {
-    return `${monthYear[1]}-12`;
-  }
-  const bareYear = normalizedText.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
+  const bareYear = withoutQ1.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
   if (bareYear) {
     return `${bareYear[1]}-12`;
   }

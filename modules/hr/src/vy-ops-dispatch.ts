@@ -80,6 +80,7 @@ import {
   evaluateArt20OverdueConversion,
   money,
   parseIsoCalendarDate,
+  toMoney,
 } from '@ludy/l10n-vn';
 import {
   DomainError,
@@ -1810,6 +1811,26 @@ async function buildTimesheetSignoffExceptionsPack(
   };
 }
 
+interface PitSnapshotMonthRow {
+  month: string;
+  frozenRunCount: number;
+  empCount: number;
+  conCount: number;
+  empPit: string;
+  conPit: string;
+}
+
+interface PitSnapshotRow {
+  annual_emp_count: number;
+  annual_con_count: number;
+  annual_emp_pit: string;
+  annual_con_pit: string;
+  prior_emp_count: number;
+  prior_con_count: number;
+  has_solo_prior_month: boolean;
+  months: PitSnapshotMonthRow[] | string;
+}
+
 async function buildPitAnnualReconcilePack(
   ctx: CommandContext,
   entityId: string,
@@ -1819,143 +1840,222 @@ async function buildPitAnnualReconcilePack(
   const fromMonth = `${taxYear}-01`;
   const toMonth = `${taxYear}-12`;
 
-  // Strictly SQL-aggregated contributor counts run sequentially on ctx.trx (zero employee or contractor UUIDs leave PostgreSQL).
-  // Count distinct contributors with non-zero PIT so single-taxpayer cohorts are always suppressed
-  // even when other staff/contractors exist with 0 PIT withheld.
-  const [empMonthRes, conMonthRes, empAnnualRes, conAnnualRes] = [
-    await sql<{ month: string; cnt: string }>`
-      SELECT r.month, pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
+  // Single SQL statement / MVCC snapshot for PIT sums, frozen run counts, distinct contributor
+  // counts (zero employee/contractor UUIDs leave PostgreSQL), and all-prior-year (< taxYear-01)
+  // PDPL safety aggregates. Prevents READ COMMITTED races between totals and contributor counts
+  // from ever bypassing solo-cohort suppression.
+  const snapshotRes = await sql<PitSnapshotRow>`
+    WITH emp_lines AS (
+      SELECT r.month, l.employee_id, l.pit
       FROM ludy_hr.payroll_run r
       INNER JOIN ludy_hr.payroll_line l
         ON l.org_id = r.org_id
         AND l.legal_entity_id = r.legal_entity_id
         AND l.run_id = r.id
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.legal_entity_id = ${entityId}::uuid
+        AND r.status IN ('approved', 'paid', 'closed')
+        AND r.month <= ${toMonth}
+        AND l.status = 'calculated'
+        AND ${legalEntityScopeSql('r.legal_entity_id')}
+        AND ${legalEntityScopeSql('l.legal_entity_id')}
+    ),
+    frozen_runs AS (
+      SELECT r.month, pg_catalog.count(DISTINCT r.id)::int AS frozen_run_count
+      FROM ludy_hr.payroll_run r
       WHERE r.org_id = ${ctx.orgId}::uuid
         AND r.legal_entity_id = ${entityId}::uuid
         AND r.status IN ('approved', 'paid', 'closed')
         AND r.month >= ${fromMonth}
         AND r.month <= ${toMonth}
-        AND l.status = 'calculated'
-        AND l.pit <> 0
         AND ${legalEntityScopeSql('r.legal_entity_id')}
-        AND ${legalEntityScopeSql('l.legal_entity_id')}
       GROUP BY r.month
-    `.execute(ctx.trx),
-    await sql<{ month: string; cnt: string }>`
-      SELECT cp.payout_month AS month, pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
+    ),
+    con_payouts AS (
+      SELECT cp.payout_month AS month, cp.contractor_id, cp.pit_amount
       FROM ludy_hr.contractor_payout cp
       WHERE cp.org_id = ${ctx.orgId}::uuid
         AND cp.legal_entity_id = ${entityId}::uuid
         AND cp.status IN ('approved', 'paid')
-        AND cp.payout_month >= ${fromMonth}
         AND cp.payout_month <= ${toMonth}
-        AND cp.pit_amount <> 0
         AND ${legalEntityScopeSql('cp.legal_entity_id')}
-      GROUP BY cp.payout_month
-    `.execute(ctx.trx),
-    await sql<{ cnt: string }>`
-      SELECT pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
-      FROM ludy_hr.payroll_run r
-      INNER JOIN ludy_hr.payroll_line l
-        ON l.org_id = r.org_id
-        AND l.legal_entity_id = r.legal_entity_id
-        AND l.run_id = r.id
-      WHERE r.org_id = ${ctx.orgId}::uuid
-        AND r.legal_entity_id = ${entityId}::uuid
-        AND r.status IN ('approved', 'paid', 'closed')
-        AND r.month >= ${fromMonth}
-        AND r.month <= ${toMonth}
-        AND l.status = 'calculated'
-        AND l.pit <> 0
-        AND ${legalEntityScopeSql('r.legal_entity_id')}
-        AND ${legalEntityScopeSql('l.legal_entity_id')}
-    `.execute(ctx.trx),
-    await sql<{ cnt: string }>`
-      SELECT pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
-      FROM ludy_hr.contractor_payout cp
-      WHERE cp.org_id = ${ctx.orgId}::uuid
-        AND cp.legal_entity_id = ${entityId}::uuid
-        AND cp.status IN ('approved', 'paid')
-        AND cp.payout_month >= ${fromMonth}
-        AND cp.payout_month <= ${toMonth}
-        AND cp.pit_amount <> 0
-        AND ${legalEntityScopeSql('cp.legal_entity_id')}
-    `.execute(ctx.trx),
-  ];
-  // Guard opening/closing/annual GL and monthly GL figures whenever GL is available and any
-  // prior-year month had a single-taxpayer cohort (covers both unpaid opening balances and
-  // late-posted prior-year accruals booked in January with a zero opening balance).
-  let prevYearUnsafe = false;
-  if (core.glAvailable) {
-    const prevFrom = `${taxYear - 1}-01`;
-    const prevTo = `${taxYear - 1}-12`;
-    const prevEmpMonthRes = await sql<{ month: string; cnt: string }>`
-      SELECT r.month, pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
-      FROM ludy_hr.payroll_run r
-      INNER JOIN ludy_hr.payroll_line l
-        ON l.org_id = r.org_id
-        AND l.legal_entity_id = r.legal_entity_id
-        AND l.run_id = r.id
-      WHERE r.org_id = ${ctx.orgId}::uuid
-        AND r.legal_entity_id = ${entityId}::uuid
-        AND r.status IN ('approved', 'paid', 'closed')
-        AND r.month >= ${prevFrom}
-        AND r.month <= ${prevTo}
-        AND l.status = 'calculated'
-        AND l.pit <> 0
-        AND ${legalEntityScopeSql('r.legal_entity_id')}
-        AND ${legalEntityScopeSql('l.legal_entity_id')}
-      GROUP BY r.month
-    `.execute(ctx.trx);
-    const prevConMonthRes = await sql<{ month: string; cnt: string }>`
-      SELECT cp.payout_month AS month, pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
-      FROM ludy_hr.contractor_payout cp
-      WHERE cp.org_id = ${ctx.orgId}::uuid
-        AND cp.legal_entity_id = ${entityId}::uuid
-        AND cp.status IN ('approved', 'paid')
-        AND cp.payout_month >= ${prevFrom}
-        AND cp.payout_month <= ${prevTo}
-        AND cp.pit_amount <> 0
-        AND ${legalEntityScopeSql('cp.legal_entity_id')}
-      GROUP BY cp.payout_month
-    `.execute(ctx.trx);
-    const prevMonths = new Set<string>([
-      ...prevEmpMonthRes.rows.map((r) => r.month),
-      ...prevConMonthRes.rows.map((r) => r.month),
-    ]);
-    const prevEmpByMonth = new Map<string, number>();
-    for (const r of prevEmpMonthRes.rows) prevEmpByMonth.set(r.month, Number(r.cnt ?? 0));
-    const prevConByMonth = new Map<string, number>();
-    for (const r of prevConMonthRes.rows) prevConByMonth.set(r.month, Number(r.cnt ?? 0));
-    for (const pm of prevMonths) {
-      const pe = prevEmpByMonth.get(pm) ?? 0;
-      const pc = prevConByMonth.get(pm) ?? 0;
-      if (pe === 1 || pc === 1 || pe + pc === 1) {
-        prevYearUnsafe = true;
-        break;
-      }
-    }
-  }
+    ),
+    emp_cur_month AS (
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT employee_id) FILTER (WHERE pit <> 0)::int AS emp_count,
+        pg_catalog.coalesce(pg_catalog.sum(pit), 0)::text AS emp_pit
+      FROM emp_lines
+      WHERE month >= ${fromMonth}
+      GROUP BY month
+    ),
+    con_cur_month AS (
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT contractor_id) FILTER (WHERE pit_amount <> 0)::int AS con_count,
+        pg_catalog.coalesce(pg_catalog.sum(pit_amount), 0)::text AS con_pit
+      FROM con_payouts
+      WHERE month >= ${fromMonth}
+      GROUP BY month
+    ),
+    cur_months AS (
+      SELECT month FROM frozen_runs
+      UNION
+      SELECT month FROM emp_cur_month
+      UNION
+      SELECT month FROM con_cur_month
+    ),
+    cur_month_rows AS (
+      SELECT
+        cm.month,
+        pg_catalog.coalesce(fr.frozen_run_count, 0)::int AS frozen_run_count,
+        pg_catalog.coalesce(em.emp_count, 0)::int AS emp_count,
+        pg_catalog.coalesce(cn.con_count, 0)::int AS con_count,
+        pg_catalog.coalesce(em.emp_pit, '0') AS emp_pit,
+        pg_catalog.coalesce(cn.con_pit, '0') AS con_pit
+      FROM cur_months cm
+      LEFT JOIN frozen_runs fr ON fr.month = cm.month
+      LEFT JOIN emp_cur_month em ON em.month = cm.month
+      LEFT JOIN con_cur_month cn ON cn.month = cm.month
+    ),
+    annual_counts AS (
+      SELECT
+        (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month >= ${fromMonth} AND pit <> 0) AS annual_emp_count,
+        (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month >= ${fromMonth} AND pit_amount <> 0) AS annual_con_count,
+        (SELECT pg_catalog.coalesce(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month >= ${fromMonth}) AS annual_emp_pit,
+        (SELECT pg_catalog.coalesce(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month >= ${fromMonth}) AS annual_con_pit,
+        (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month < ${fromMonth} AND pit <> 0) AS prior_emp_count,
+        (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month < ${fromMonth} AND pit_amount <> 0) AS prior_con_count
+    ),
+    prior_emp_month AS (
+      SELECT month, pg_catalog.count(DISTINCT employee_id)::int AS emp_count
+      FROM emp_lines
+      WHERE month < ${fromMonth} AND pit <> 0
+      GROUP BY month
+    ),
+    prior_con_month AS (
+      SELECT month, pg_catalog.count(DISTINCT contractor_id)::int AS con_count
+      FROM con_payouts
+      WHERE month < ${fromMonth} AND pit_amount <> 0
+      GROUP BY month
+    ),
+    prior_months AS (
+      SELECT month FROM prior_emp_month
+      UNION
+      SELECT month FROM prior_con_month
+    ),
+    prior_safety AS (
+      SELECT
+        pg_catalog.coalesce(
+          pg_catalog.bool_or(
+            pg_catalog.coalesce(pe.emp_count, 0) = 1
+            OR pg_catalog.coalesce(pc.con_count, 0) = 1
+            OR pg_catalog.coalesce(pe.emp_count, 0) + pg_catalog.coalesce(pc.con_count, 0) = 1
+          ),
+          false
+        ) AS has_solo_prior_month
+      FROM prior_months pm
+      LEFT JOIN prior_emp_month pe ON pe.month = pm.month
+      LEFT JOIN prior_con_month pc ON pc.month = pm.month
+    )
+    SELECT
+      ac.annual_emp_count,
+      ac.annual_con_count,
+      ac.annual_emp_pit,
+      ac.annual_con_pit,
+      ac.prior_emp_count,
+      ac.prior_con_count,
+      ps.has_solo_prior_month,
+      pg_catalog.coalesce(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object(
+              'month', cmr.month,
+              'frozenRunCount', cmr.frozen_run_count,
+              'empCount', cmr.emp_count,
+              'conCount', cmr.con_count,
+              'empPit', cmr.emp_pit,
+              'conPit', cmr.con_pit
+            )
+            ORDER BY cmr.month ASC
+          )
+          FROM cur_month_rows cmr
+        ),
+        '[]'::jsonb
+      ) AS months
+    FROM annual_counts ac
+    CROSS JOIN prior_safety ps
+  `.execute(ctx.trx);
 
-  const empByMonth = new Map<string, number>();
-  for (const r of empMonthRes.rows) empByMonth.set(r.month, Number(r.cnt ?? 0));
-  const conByMonth = new Map<string, number>();
-  for (const r of conMonthRes.rows) conByMonth.set(r.month, Number(r.cnt ?? 0));
+  const snapshot = snapshotRes.rows[0];
+  const rawMonths = snapshot?.months ?? [];
+  const parsedMonths: PitSnapshotMonthRow[] =
+    typeof rawMonths === 'string' ? (JSON.parse(rawMonths) as PitSnapshotMonthRow[]) : rawMonths;
+  const snapshotByMonth = new Map<string, PitSnapshotMonthRow>();
+  for (const m of parsedMonths) snapshotByMonth.set(m.month, m);
 
-  const annualEmpCount = Number(empAnnualRes.rows[0]?.cnt ?? 0);
-  const annualConCount = Number(conAnnualRes.rows[0]?.cnt ?? 0);
+  const annualEmpCount = Number(snapshot?.annual_emp_count ?? 0);
+  const annualConCount = Number(snapshot?.annual_con_count ?? 0);
+  const priorEmpCount = Number(snapshot?.prior_emp_count ?? 0);
+  const priorConCount = Number(snapshot?.prior_con_count ?? 0);
+  const hasSoloPriorMonth = Boolean(snapshot?.has_solo_prior_month ?? false);
+
+  const employeePitTotalDec = money(snapshot?.annual_emp_pit ?? '0');
+  const contractorPitTotalDec = money(snapshot?.annual_con_pit ?? '0');
+  const expectedTotalPitDec = employeePitTotalDec.plus(contractorPitTotalDec);
+
+  // Guard opening/closing/annual GL and monthly GL figures whenever GL is available and ANY prior
+  // period (< taxYear-01) has a solo monthly cohort, solo cumulative cohort, or non-zero opening
+  // GL 3335 balance whose prior contributor count cannot be proven >= 2.
+  const hasOpeningBalance =
+    !money(core.gl3335OpeningCredit).isZero() || !money(core.gl3335OpeningDebit).isZero();
+  const prevYearUnsafe =
+    core.glAvailable &&
+    (hasSoloPriorMonth ||
+      priorEmpCount === 1 ||
+      priorConCount === 1 ||
+      priorEmpCount + priorConCount === 1 ||
+      (hasOpeningBalance && priorEmpCount + priorConCount < 2));
 
   const states = core.months.map((row) => {
-    const empCount = empByMonth.get(row.month) ?? 0;
-    const conCount = conByMonth.get(row.month) ?? 0;
+    const snap = snapshotByMonth.get(row.month);
+    const empCount = Number(snap?.empCount ?? 0);
+    const conCount = Number(snap?.conCount ?? 0);
+    const frozenRunCount = Number(snap?.frozenRunCount ?? 0);
+    const empPitDec = money(snap?.empPit ?? '0');
+    const conPitDec = money(snap?.conPit ?? '0');
+    const expectedPitDec = empPitDec.plus(conPitDec);
+    const glCreditDec = money(row.gl3335Credit);
+    const glDebitDec = money(row.gl3335Debit);
+    const deltaDec = expectedPitDec.minus(glCreditDec);
+    const monthStatus = expectedPitDec.equals(money(row.expectedPit))
+      ? row.status
+      : classifyPitAnnualStatus({
+          expectedPit: expectedPitDec,
+          glOpeningCredit: money(0),
+          glCredit: glCreditDec,
+          glDebit: glDebitDec,
+        });
     const combinedCount = empCount + conCount;
     const hasActivity =
-      empCount > 0 ||
-      conCount > 0 ||
-      !money(row.gl3335Credit).isZero() ||
-      !money(row.gl3335Debit).isZero();
+      empCount > 0 || conCount > 0 || !glCreditDec.isZero() || !glDebitDec.isZero();
     const suppressed = empCount === 1 || conCount === 1 || combinedCount === 1;
-    return { row, empCount, conCount, combinedCount, hasActivity, suppressed };
+    return {
+      row: {
+        ...row,
+        frozenRunCount,
+        employeePit: toMoney(empPitDec),
+        contractorPit: toMoney(conPitDec),
+        expectedPit: toMoney(expectedPitDec),
+        delta: toMoney(deltaDec),
+        status: monthStatus,
+      },
+      empCount,
+      conCount,
+      combinedCount,
+      hasActivity,
+      suppressed,
+    };
   });
 
   const directSuppressed = states.filter((s) => s.suppressed);
@@ -2063,11 +2163,16 @@ async function buildPitAnnualReconcilePack(
     };
   });
 
+  const glAnnualCreditDec = money(core.gl3335AnnualCredit);
+  const glAnnualDebitDec = money(core.gl3335AnnualDebit);
+  const annualDeltaDec = expectedTotalPitDec.minus(glAnnualCreditDec);
+  const rawUnpaidDec = expectedTotalPitDec.minus(glAnnualDebitDec);
+  const unpaidRemainingDec = rawUnpaidDec.isPositive() ? rawUnpaidDec : money(0);
   const status = classifyPitAnnualStatus({
-    expectedPit: money(core.expectedTotalPit),
+    expectedPit: expectedTotalPitDec,
     glOpeningCredit: money(core.gl3335OpeningCredit),
-    glCredit: money(core.gl3335AnnualCredit),
-    glDebit: money(core.gl3335AnnualDebit),
+    glCredit: glAnnualCreditDec,
+    glDebit: glAnnualDebitDec,
   });
 
   // Intentionally omit core.legalEntityName and core.glWarning to keep the payload free of raw text.
@@ -2094,17 +2199,17 @@ async function buildPitAnnualReconcilePack(
           unpaidRemaining: null,
         }
       : {
-          employeePitTotal: core.employeePitTotal,
-          contractorPitTotal: core.contractorPitTotal,
-          expectedTotalPit: core.expectedTotalPit,
+          employeePitTotal: toMoney(employeePitTotalDec),
+          contractorPitTotal: toMoney(contractorPitTotalDec),
+          expectedTotalPit: toMoney(expectedTotalPitDec),
           gl3335OpeningCredit: suppressAnnualGl ? null : core.gl3335OpeningCredit,
           gl3335OpeningDebit: suppressAnnualGl ? null : core.gl3335OpeningDebit,
           gl3335AnnualCredit: suppressAnnualGl ? null : core.gl3335AnnualCredit,
           gl3335AnnualDebit: suppressAnnualGl ? null : core.gl3335AnnualDebit,
           gl3335ClosingCredit: suppressAnnualGl ? null : core.gl3335ClosingCredit,
           gl3335ClosingDebit: suppressAnnualGl ? null : core.gl3335ClosingDebit,
-          annualDelta: suppressAnnualGl ? null : core.annualDelta,
-          unpaidRemaining: suppressAnnualGl ? null : core.unpaidRemaining,
+          annualDelta: suppressAnnualGl ? null : toMoney(annualDeltaDec),
+          unpaidRemaining: suppressAnnualGl ? null : toMoney(unpaidRemainingDec),
         },
     discrepancies: {
       mismatchMonths,
