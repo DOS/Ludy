@@ -24,7 +24,7 @@ import {
   type ProjectMilestoneVatRate,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, defaultSalesVatRate, money } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, money, reducedRateApplies } from '@ludy/l10n-vn';
 import { deriveDeterministicUuidV5, postSystemCommsMessage } from './automations.ts';
 import { projectsManifest } from './manifest.ts';
 import {
@@ -479,8 +479,27 @@ export async function executeMilestoneRequestBillingProposalCore(
       input.invoiceRef !== undefined && input.invoiceRef !== null && input.invoiceRef.trim() !== ''
         ? input.invoiceRef.trim().slice(0, PROJECT_MILESTONE_INVOICE_REF_MAX)
         : current.invoice_ref;
+    const proposalDate = vietnamToday(ctx.now);
     const vatRate: ProjectMilestoneVatRate =
-      input.vatRate ?? defaultSalesVatRate(vietnamToday(ctx.now));
+      input.vatRate ?? defaultSalesVatRate(proposalDate);
+    if (vatRate === '8%' && !reducedRateApplies(proposalDate) && current.billing_currency === 'VND') {
+      const financeOn =
+        ctx.installed('finance') && (!ctx.appEnabled || (await ctx.appEnabled('finance')));
+      if (financeOn) {
+        const tenant = await ctx.trx
+          .selectFrom('ludy_kernel.tenant')
+          .select('localization_pack')
+          .where('org_id', '=', ctx.orgId)
+          .executeTakeFirst();
+        if (tenant?.localization_pack !== 'global') {
+          throw new DomainError(
+            'MILESTONE_BILLING_VAT_OUTSIDE_REDUCED_PERIOD',
+            422,
+            `Thuế suất GTGT 8% không còn hiệu lực vào ngày ${proposalDate}. Vui lòng chọn thuế suất phù hợp (ví dụ 10%).`,
+          );
+        }
+      }
+    }
 
     const proposalPayload = {
       milestoneId: current.id,

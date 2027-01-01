@@ -39,7 +39,6 @@ import { ErrorText } from '../ui.tsx';
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { useCrossAppModuleEnabled } from '../../lib/cross-app-modules.ts';
-import { browserTimeZone } from '../../lib/my-work.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX, projectVatRateOptions } from '../../lib/projects.ts';
 import {
@@ -50,7 +49,6 @@ import {
 import {
   isTimeEntryEligibleForFinanceDraft,
   previewFinanceInvoiceDraft,
-  todayInTimeZone,
 } from '../../lib/projects-timesheet.ts';
 
 export interface ProjectTimeFinanceInvoiceDialogProps {
@@ -128,7 +126,6 @@ function ProjectTimeFinanceInvoiceDialogContent({
   const common = useTranslations('common');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const idPrefix = useId();
-  const timeZone = browserTimeZone();
 
   const financeEnabled = useCrossAppModuleEnabled('finance', true);
 
@@ -179,10 +176,8 @@ function ProjectTimeFinanceInvoiceDialogContent({
     activeCandidates.map((e) => e.id),
   );
   const [clientPartyId, setClientPartyId] = useState<string>(defaultClientPartyId ?? '');
-  const [invoiceDate, setInvoiceDate] = useState<string>(() => todayInTimeZone(timeZone));
-  const [vatRate, setVatRate] = useState<ProjectMilestoneVatRate>(() =>
-    defaultSalesVatRate(todayInTimeZone(timeZone)),
-  );
+  const [invoiceDate, setInvoiceDate] = useState<string>(() => vietnamToday());
+  const [vatRateDraft, setVatRateDraft] = useState<ProjectMilestoneVatRate | null>(null);
   const [groupBy, setGroupBy] = useState<ProjectTimeInvoiceGroupMode>('task');
   const [invoiceRef, setInvoiceRef] = useState<string>('');
   const [legalEntityId, setLegalEntityId] = useState<string>('');
@@ -233,8 +228,10 @@ function ProjectTimeFinanceInvoiceDialogContent({
   }, [activeCandidates, selectedIds]);
 
   const effectiveVatDate = isCalendarDate(invoiceDate) ? invoiceDate : vietnamToday();
+  const vatRate: ProjectMilestoneVatRate = vatRateDraft ?? defaultSalesVatRate(effectiveVatDate);
   const vatRateOptions = projectVatRateOptions(effectiveVatDate, vatRate);
   const selectedVatExpired = vatRate === '8%' && !reducedRateApplies(effectiveVatDate);
+  const vatWarningId = `${idPrefix}-vat-warning`;
 
   const preview = useMemo(
     () =>
@@ -649,8 +646,9 @@ function ProjectTimeFinanceInvoiceDialogContent({
                 <NativeSelect
                   id={`${idPrefix}-vat`}
                   value={vatRate}
+                  aria-describedby={selectedVatExpired ? vatWarningId : undefined}
                   onChange={(e) => {
-                    setVatRate(e.target.value as ProjectMilestoneVatRate);
+                    setVatRateDraft(e.target.value as ProjectMilestoneVatRate);
                     createDraftIdemRef.current.rotate();
                   }}
                   className="w-full text-xs [&>select]:min-h-11"
@@ -663,7 +661,7 @@ function ProjectTimeFinanceInvoiceDialogContent({
                   ))}
                 </NativeSelect>
                 {selectedVatExpired && (
-                  <p className="text-xs text-destructive" data-testid="finance-draft-vat-warning">
+                  <p id={vatWarningId} className="text-xs text-destructive" data-testid="finance-draft-vat-warning">
                     {t('vatReducedExpiredWarning', { date: effectiveVatDate })}
                   </p>
                 )}

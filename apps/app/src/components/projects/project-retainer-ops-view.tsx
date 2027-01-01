@@ -1437,6 +1437,11 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                     <NativeSelect
                       id={`${baseId}-vat`}
                       value={dialogState.vatRate}
+                      aria-describedby={
+                        dialogState.vatRate === '8%' && !reducedRateApplies(vietnamToday())
+                          ? `${baseId}-vat-warning`
+                          : undefined
+                      }
                       onChange={(e) =>
                         setDialogState((prev) =>
                           prev
@@ -1453,7 +1458,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                       ))}
                     </NativeSelect>
                     {dialogState.vatRate === '8%' && !reducedRateApplies(vietnamToday()) && (
-                      <p className="text-xs text-destructive" data-testid="retainer-ops-vat-warning">
+                      <p id={`${baseId}-vat-warning`} className="text-xs text-destructive" data-testid="retainer-ops-vat-warning">
                         {t('dialog.billing.vatReducedExpiredWarning', { date: vietnamToday() })}
                       </p>
                     )}

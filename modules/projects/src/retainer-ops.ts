@@ -1665,9 +1665,6 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
     }
 
     // 3. Execute idempotent rollover per project in ascending projectId order.
-    const resolvedVatRate: ProjectMilestoneVatRate =
-      input.vatRate ?? defaultSalesVatRate(vietnamToday(ctx.now));
-
     let createdCount = 0;
     let alreadyMaterializedCount = 0;
     let skippedCount = 0;

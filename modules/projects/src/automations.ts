@@ -2784,11 +2784,18 @@ export const projectAutomationProposalApprove = defineCommand({
           const draftDate = vietnamCalendarDay(ctx.now);
           const effectiveVatRate = parsed.data.vatRate ?? defaultSalesVatRate(draftDate);
           if (effectiveVatRate === '8%' && !reducedRateApplies(draftDate)) {
-            throw new DomainError(
-              'MILESTONE_BILLING_VAT_OUTSIDE_REDUCED_PERIOD',
-              422,
-              `Thuế suất GTGT 8% không còn hiệu lực vào ngày ${draftDate}. Vui lòng từ chối đề xuất này và tạo đề xuất mới với thuế suất phù hợp (ví dụ 10%).`,
-            );
+            const tenant = await ctx.trx
+              .selectFrom('ludy_kernel.tenant')
+              .select('localization_pack')
+              .where('org_id', '=', ctx.orgId)
+              .executeTakeFirst();
+            if (tenant?.localization_pack !== 'global') {
+              throw new DomainError(
+                'MILESTONE_BILLING_VAT_OUTSIDE_REDUCED_PERIOD',
+                422,
+                `Thuế suất GTGT 8% không còn hiệu lực vào ngày ${draftDate}. Vui lòng từ chối đề xuất này và tạo đề xuất mới với thuế suất phù hợp (ví dụ 10%).`,
+              );
+            }
           }
 
           const party = resolvedClientPartyId

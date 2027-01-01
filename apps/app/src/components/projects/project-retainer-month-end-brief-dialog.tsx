@@ -648,6 +648,11 @@ function ProjectRetainerMonthEndBriefDialogContent({
                             id={vatSelectId}
                             value={selectedVatRate}
                             disabled={isAnyActionPending}
+                            aria-describedby={
+                              selectedVatRate === '8%' && !reducedRateApplies(vietnamToday())
+                                ? `${vatSelectId}-warning`
+                                : undefined
+                            }
                             onChange={(e) =>
                               setSelectedVatRate(e.target.value as ProjectMilestoneVatRate)
                             }
@@ -661,7 +666,7 @@ function ProjectRetainerMonthEndBriefDialogContent({
                             ))}
                           </NativeSelect>
                           {selectedVatRate === '8%' && !reducedRateApplies(vietnamToday()) && (
-                            <p className="text-xs text-destructive" data-testid="retainer-brief-vat-warning">
+                            <p id={`${vatSelectId}-warning`} className="text-xs text-destructive" data-testid="retainer-brief-vat-warning">
                               {t('vatReducedExpiredWarning', { date: vietnamToday() })}
                             </p>
                           )}

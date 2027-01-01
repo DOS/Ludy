@@ -639,7 +639,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_UNEXPECTED_RATE', status: 422 });
 
-    // Create Finance e-invoice draft (grouped by task -> 1 line of 3,200,000 VND + 8% VAT = 3,456,000)
+    // Create Finance e-invoice draft (grouped by task -> 1 line of 3,200,000 VND + 10% VAT = 3,520,000)
     const draftRes = await execFull<ProjectTimeCreateFinanceInvoiceDraftResult>(
       env.orgId,
       env.owner.userId,
@@ -647,14 +647,14 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       {
         projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
-        vatRate: '8%',
+        vatRate: '10%',
         groupBy: 'task',
       },
     );
     expect(() => zProjectTimeCreateFinanceInvoiceDraftResult.parse(draftRes)).not.toThrow();
     expect(draftRes).toMatchObject({
       financeDraftState: 'draft',
-      financeDraftTotal: '3456000',
+      financeDraftTotal: '3520000',
       entryCount: 2,
       totalMinutes: 240,
       totalHours: '4.00',
@@ -676,7 +676,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     expect(monEntry.financeLiveStatus).toEqual({
       draftId: draftRes.financeDraftId,
       state: 'draft',
-      total: '3456000',
+      total: '3520000',
       invoiceNumber: null,
     });
 

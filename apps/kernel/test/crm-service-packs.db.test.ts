@@ -14,9 +14,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import {
-  QUOTE_DEFAULT_VAT,
-  type BookingMarkAttendedResult,
+import { QUOTE_DEFAULT_VAT } from '@ludy/kernel-contract';
+import type {
+  BookingMarkAttendedResult,
   CustomerServicePackDetail,
   CustomerServicePackView,
   Deal,
@@ -527,7 +527,7 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
       { name: 'Global 10-Session Pack', totalSessions: 10, price: '500', currency: 'USD', validityDays: 90 },
       { actor, orgId },
     );
-    const pack = await rt.execute<CustomerServicePackDetail>(
+    const pack = await rt.execute<CustomerServicePackView>(
       'crm.service_pack.grant',
       { partyId, templateId: tpl.id },
       { actor, orgId },

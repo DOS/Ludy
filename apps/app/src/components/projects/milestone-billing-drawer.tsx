@@ -659,6 +659,7 @@ function MilestoneBillingDrawerContent({
                     <NativeSelect
                       id={vatId}
                       value={vatRate}
+                      aria-describedby={selectedVatExpired ? `${vatId}-warning` : undefined}
                       onChange={(e) => setVatRate(e.target.value as ProjectMilestoneVatRate)}
                       className="w-full [&>select]:min-h-11 md:[&>select]:min-h-9"
                       data-testid="milestone-drawer-vat-select"
@@ -670,7 +671,7 @@ function MilestoneBillingDrawerContent({
                       ))}
                     </NativeSelect>
                     {selectedVatExpired && (
-                      <p className="text-xs text-destructive" data-testid="milestone-drawer-vat-warning">
+                      <p id={`${vatId}-warning`} className="text-xs text-destructive" data-testid="milestone-drawer-vat-warning">
                         {t('softwareMeta.milestoneBillingVatReducedExpiredWarning', { date: todayVn })}
                       </p>
                     )}

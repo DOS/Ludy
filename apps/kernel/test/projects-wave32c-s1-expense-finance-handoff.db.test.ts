@@ -680,7 +680,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       {
         projectId: usdProjId,
         expenseIds: [usdExp.expense.id],
-        vatRate: '8%',
+        vatRate: '10%',
         exchangeRate: '25400',
       },
     );
@@ -779,7 +779,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       {
         projectId: projId,
         expenseIds: [billable1.expense.id, billable2.expense.id],
-        vatRate: '8%',
+        vatRate: '10%',
       },
     );
     expect(() => zProjectExpenseCreatePassthroughInvoiceDraftResult.parse(drafted)).not.toThrow();
@@ -789,8 +789,8 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
     expect(drafted.financeDraftState).toBe('draft');
     expect(drafted.expenseCount).toBe(2);
     expect(drafted.totalAmount).toBe('6500000.0000');
-    // 6,500,000 * 1.08 = 7,020,000 VND
-    expect(drafted.financeDraftTotal).toBe('7020000');
+    // 6,500,000 * 1.10 = 7,150,000 VND
+    expect(drafted.financeDraftTotal).toBe('7150000');
     expect(drafted.marginSummary.unbilledExpenseAmount).toBe('0.0000');
 
     // 4. Double-billing and post-billing edit/delete return 409 PROJECT_EXPENSE_ALREADY_BILLED
@@ -827,7 +827,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       expenseId: billable1.expense.id,
       financeInvoiceDraftId: drafted.financeInvoiceDraftId,
       financeDraftState: 'draft',
-      financeDraftTotal: '7020000',
+      financeDraftTotal: '7150000',
     });
 
     // 5a. While the Finance draft still exists (even in 'draft' state), unmark_billed is refused
@@ -911,7 +911,7 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       {
         projectId: projId,
         expenseIds: [billable1.expense.id, billable2.expense.id],
-        vatRate: '8%',
+        vatRate: '10%',
       },
     );
     expect(rebilled.financeInvoiceDraftId).toBeTruthy();

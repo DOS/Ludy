@@ -922,6 +922,15 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
       });
       expect(afterRefusal.drafts).toBe(0);
 
+      // Explicit 8% on a new proposal on 2027-01-01 VN is also refused before queuing.
+      await expect(
+        rtFull.execute(
+          'projects.milestone.request_billing_proposal',
+          { projectId, milestoneId: msJanManual.id, vatRate: '8%' },
+          { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+        ),
+      ).rejects.toMatchObject({ code: 'MILESTONE_BILLING_VAT_OUTSIDE_REDUCED_PERIOD', status: 422 });
+
       // New proposals created on 2027-01-01 VN default to '10%'.
       const janManual = await rtFull.execute<ProjectMilestoneRequestBillingProposalResult>(
         'projects.milestone.request_billing_proposal',

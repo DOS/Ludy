@@ -152,9 +152,7 @@ function ProjectExpensePassthroughDialogContent({
   const idempotencyTrackerRef = useRef(createTimeEntryIdempotencyTracker());
 
   const [invoiceDate, setInvoiceDate] = useState<string>(() => vietnamToday());
-  const [vatRate, setVatRate] = useState<ProjectMilestoneVatRate>(() =>
-    defaultSalesVatRate(vietnamToday()),
-  );
+  const [vatRateDraft, setVatRateDraft] = useState<ProjectMilestoneVatRate | null>(null);
   const [clientPartyIdDraft, setClientPartyIdDraft] = useState<string | null>(null);
   const [invoiceRefDraft, setInvoiceRefDraft] = useState<string | null>(null);
   const [exchangeRate, setExchangeRate] = useState('');
@@ -180,7 +178,7 @@ function ProjectExpensePassthroughDialogContent({
     prevProjectIdRef.current = projectId;
     idempotencyTrackerRef.current.rotate();
     const today = vietnamToday();
-    setVatRate(defaultSalesVatRate(today));
+    setVatRateDraft(null);
     setClientPartyIdDraft(null);
     setInvoiceRefDraft(null);
     setInvoiceDate(today);
@@ -221,8 +219,10 @@ function ProjectExpensePassthroughDialogContent({
   const createDraftMutation = useMutation(orpc.projects.expenses.createPassthroughInvoiceDraft.mutationOptions());
 
   const effectiveVatDate = isCalendarDate(invoiceDate) ? invoiceDate : vietnamToday();
+  const vatRate: ProjectMilestoneVatRate = vatRateDraft ?? defaultSalesVatRate(effectiveVatDate);
   const vatRateOptions = projectVatRateOptions(effectiveVatDate, vatRate);
   const selectedVatExpired = vatRate === '8%' && !reducedRateApplies(effectiveVatDate);
+  const vatWarningId = `${idPrefix}-vat-warning`;
 
   const entities = effectiveFinanceEnabled ? (entitiesQuery.data ?? []) : [];
   const clientPartyId = clientPartyIdDraft ?? handoff?.clientPartyId ?? projectClientPartyId ?? '';
@@ -456,9 +456,10 @@ function ProjectExpensePassthroughDialogContent({
                     <NativeSelect
                       id={`${idPrefix}-vat`}
                       value={vatRate}
+                      aria-describedby={selectedVatExpired ? vatWarningId : undefined}
                       onChange={(e) => {
                         rotateOnEdit();
-                        setVatRate(e.target.value as ProjectMilestoneVatRate);
+                        setVatRateDraft(e.target.value as ProjectMilestoneVatRate);
                       }}
                       className="w-full text-xs [&>select]:min-h-11"
                       data-testid="expense-passthrough-vat-select"
@@ -470,7 +471,7 @@ function ProjectExpensePassthroughDialogContent({
                       ))}
                     </NativeSelect>
                     {selectedVatExpired && (
-                      <p className="text-xs text-destructive" data-testid="expense-passthrough-vat-warning">
+                      <p id={vatWarningId} className="text-xs text-destructive" data-testid="expense-passthrough-vat-warning">
                         {t('passthroughVatReducedExpiredWarning', { date: effectiveVatDate })}
                       </p>
                     )}
