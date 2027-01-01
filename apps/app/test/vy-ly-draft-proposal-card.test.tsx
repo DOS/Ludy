@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SSR rendering tests for VyLyDraftProposalCard books-health empty state (#14202):
-// distinguishes "no unreviewed findings remaining" from "no unusual entries" when
-// unusualReviewedCount > 0, and limits font-mono strictly to GL account codes.
+// SSR rendering tests for VyLyDraftProposalCard (#14202, #14214):
+// - books-health empty state distinguishes "no unreviewed findings remaining" from "no unusual entries"
+//   when unusualReviewedCount > 0, and limits font-mono strictly to GL account codes.
+// - bad_debt_and_cash_forecast_pack surfaces non-zero excluded AR balances in VI and EN.
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';

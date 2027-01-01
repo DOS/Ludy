@@ -633,11 +633,11 @@ export function deterministicVyLyDispatchPlanFallback(
   const isEn = facts.language === 'en';
 
   const matchesClose = /(?:khoa so|chot so|cuoi thang|month[- ]?end|close pack|autopilot|dong ky)/.test(text);
-  const matchesCloseExplicit = /(?:khoa so|chot so|month[- ]?end close|close month[- ]?end|close[- ]?pack|autopilot|dong ky|\bclose (?:the )?(?:month|books|period)\b)/.test(text);
+  const matchesCloseExplicit = /(?:khoa so|chot so(?!\s+(?:du phong|no|lieu|tien))|month[- ]?end clos(?:e|ing)|close[- ]?pack|autopilot|(?<!(?:hop|hoat|bien) )\bdong ky\b|\bclos(?:e|ing) (?:the )?(?:[a-z0-9-]+ ){0,2}(?:month(?:[- ]?end)?|books|period)\b)/.test(text);
   const matchesBooksHealthStrong = /(?:suc khoe so sach|books[- ]?health|unusual entr(?:y|ies)|but toan bat thuong)/.test(text);
   const matchesBooksHealthWeak = /(?:kiem tra so sach|ra soat but toan)/.test(text);
   const matchesBooksHealth = matchesBooksHealthStrong || (matchesBooksHealthWeak && !matchesClose);
-  const matchesBadDebtStrong = /(?:no xau|kho doi(?!\s+chieu)|du phong no|du phong phai thu|\b2293\b|bad[- ]?debt|doubtful[- ]?debt|allowance for (?:credit|doubtful)|credit loss|thieu hut tien|hut tien mat|cash[- ]?shortfall|13[- ]?week|13 tuan)/.test(text);
+  const matchesBadDebtStrong = /(?:no xau|kho doi(?!\s+(?:chieu(?!\s+(?:nay|mai|qua))|soat))|du phong no|du phong phai thu|\b2293\b|bad[- ]?debt|doubtful[- ]?debt|allowance for (?:credit|doubtful)|credit loss|thieu hut tien|hut tien mat|cash[- ]?shortfall|13[- ]?week|13 tuan)/.test(text);
   const matchesBadDebtWeak = /(?:du bao dong tien|cash[- ]?(?:flow[- ]?)?forecast)/.test(text);
   const matchesBadDebtCash = matchesBadDebtStrong || (matchesBadDebtWeak && !matchesClose);
   const matchesVatTie = /(?:doi chieu (?:thue )?gtgt|doi chieu vat|so khop (?:thue )?gtgt|vat[- ]?tie|vat ledger|reconcile vat|vat reconcile|01\/gtgt|\b133\b.*\b3331\b|\b3331\b.*\b133\b|kiem tra thue gtgt)/.test(text);
