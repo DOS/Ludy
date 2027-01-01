@@ -8,6 +8,7 @@ import {
   JOURNAL_VOUCHER_KIND,
   UNCLASSIFIED_ACCOUNT_CODE,
   VOUCHER_KIND,
+  vyLyDraftTitleForRole,
   zAgentPlaybookUpsertCommandInput,
   zAgentProfileInput,
   zSignatureStatus,
@@ -26,7 +27,6 @@ import {
 import type { AgentRisk, AgentScope, Database, MemberRole, OrgCoworkerKey } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type Actor, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { readAiMeterStatus, type BillingSnapshotPort } from './ai-budget.ts';
-import { vyLyDraftTitleForRole } from './vy-ly-draft-redaction.ts';
 import {
   approvalPolicies,
   liveApprovalCommands,

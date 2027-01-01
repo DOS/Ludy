@@ -5,10 +5,10 @@
 // coworkerChatCommands so coworker-chat-relay.db.test.ts keeps its 3-table invariant intact).
 // Channel names are PII and never logged to audit_event; only IDs and enum codes are audited.
 import { sql, type RawBuilder, type UpdateObject } from 'kysely';
-import { vyLyDraftTitleForRole } from './vy-ly-draft-redaction.ts';
 import {
   COWORKER_ROSTER,
   VY_CHANNEL_NAME_MAX_LEN,
+  vyLyDraftTitleForRole,
   columns,
   plainLine,
   tableWrite,

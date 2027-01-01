@@ -23,15 +23,18 @@ import {
   VY_LY_DISPATCH_COMMAND,
   VY_LY_DISPATCH_LOOKUP_QUERY,
   VY_LY_DRAFT_ACK_COMMAND,
+  VY_LY_DRAFT_REDACTED_TITLE,
   VY_LY_READINESS_QUERY,
   zInboxVyLyDraftPreview,
   type AgentProfile,
+  type FinanceRiskControlSummary,
   type InboxDetail,
   type InboxItem,
   type VyActivityListResult,
   type VyLyDispatchResult,
   type VyOutputsListResult,
   type VyLyReadinessResult,
+  type VyRoutineRunProposalsResult,
 } from '@ludy/kernel-contract';
 import {
   CredentialVault,
@@ -241,8 +244,6 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     return { supplierId, docId, paymentId };
   }
 
-  const VY_LY_DRAFT_REDACTED_TITLE = 'Vy -> Ly: Bản nháp rà soát (chỉ chủ sở hữu hoặc quản trị viên)';
-
   async function assertVyLyDraftRedacted(orgId: string, nonAdminId: string, proposalId: string, privilegedId?: string) {
     const listed = await rt.query<InboxItem[]>(
       'kernel.inbox.list',
@@ -274,21 +275,21 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       { coworkerKey: 'finance' },
       { actor: asUser(nonAdminId), orgId },
     );
-    for (const p of profile.pendingProposals.filter((row) => row.id === proposalId)) {
-      expect(p.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
-    }
+    const pendingMatch = profile.pendingProposals.find((row) => row.id === proposalId);
+    expect(pendingMatch).toBeDefined();
+    expect(pendingMatch!.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
     for (const a of profile.activity.filter((row) => row.subjectType === 'proposal' && row.subjectId === proposalId)) {
       expect(a.summary).toBe(VY_LY_DRAFT_REDACTED_TITLE);
     }
 
     const outputs = await rt.query<VyOutputsListResult>(
       'kernel.vy.outputs.list',
-      {},
+      { kind: 'proposal_draft', limit: 100 },
       { actor: asUser(nonAdminId), orgId },
     );
-    for (const o of outputs.items.filter((row) => row.proposalId === proposalId)) {
-      expect(o.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
-    }
+    const outputMatch = outputs.items.find((row) => row.proposalId === proposalId);
+    expect(outputMatch).toBeDefined();
+    expect(outputMatch!.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
 
     if (privilegedId) {
       const privListed = await rt.query<InboxItem[]>(
@@ -670,15 +671,141 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     for (const nonAdminId of [memberA, viewerA]) {
       const activity = await rt.query<VyActivityListResult>(
         'kernel.vy.activity.list',
-        {},
+        { limit: 100 },
         { actor: asUser(nonAdminId), orgId: orgA },
       );
       const decidedRow = activity.items.find((row) => row.proposalId === ackProposalId);
-      if (decidedRow) {
-        expect(decidedRow.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
-        expect(decidedRow.title).not.toMatch(/\d/);
-      }
+      expect(decidedRow).toBeDefined();
+      expect(decidedRow!.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+      expect(decidedRow!.title).not.toMatch(/\d/);
     }
+    const ownerActivity = await rt.query<VyActivityListResult>(
+      'kernel.vy.activity.list',
+      { limit: 100 },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    const ownerDecidedRow = ownerActivity.items.find((row) => row.proposalId === ackProposalId);
+    expect(ownerDecidedRow).toBeDefined();
+    expect(ownerDecidedRow!.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
+
+    // kernel.task.get redacts linked Vy -> Ly proposal title for non-admins (#14310).
+    const linkedTask = await rt.execute<{ id: string }>(
+      'kernel.task.create',
+      { title: 'Review draft', assigneePositionId: null, proposalId: ackProposalId },
+      { actor: asUser(memberA), orgId: orgA, idempotencyKey: randomUUID() },
+    );
+    for (const nonAdminId of [memberA, viewerA]) {
+      const taskView = await rt.query<{ proposal: { id: string; title: string } | null }>(
+        'kernel.task.get',
+        { id: linkedTask.id },
+        { actor: asUser(nonAdminId), orgId: orgA },
+      );
+      expect(taskView.proposal?.id).toBe(ackProposalId);
+      expect(taskView.proposal?.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    }
+    const ownerTaskView = await rt.query<{ proposal: { id: string; title: string } | null }>(
+      'kernel.task.get',
+      { id: linkedTask.id },
+      { actor: asUser(ownerA), orgId: orgA },
+    );
+    expect(ownerTaskView.proposal?.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
+
+    // kernel.notification.list redacts live proposal title for a demoted/non-admin recipient (#14310).
+    const notifId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.notification (org_id, id, user_id, kind, dedupe_key, subject_type, subject_id, legal_entity_id, detail)
+         VALUES ($1, $2, $3, 'kernel.approval_waiting', $4, 'kernel.proposal', $5, $6, '{}'::jsonb)`,
+        [orgA, notifId, memberA, `vyly-redaction-${notifId}`, ackProposalId, entityA],
+      ),
+    );
+    const notifs = await rt.query<{ items: Array<{ id: string; detail: Record<string, string> }> }>(
+      'kernel.notification.list',
+      {},
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    const notifRow = notifs.items.find((row) => row.id === notifId);
+    expect(notifRow).toBeDefined();
+    expect(notifRow!.detail.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+
+    // kernel.vy.routine.run.proposals redacts title, total, currency, and issueDate for non-admins (#14310).
+    const pendingApId = apRes.createdProposalIds[0]!;
+    const routineId = randomUUID();
+    const runId = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_routine (org_id, id, owner_user_id, name, instruction, schedule_kind, status, created_by)
+         VALUES ($1, $2, $3, 'Vy Ly redaction check', 'Check summary', 'manual', 'active', $3)`,
+        [orgA, routineId, memberA],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_routine_run (org_id, id, routine_id, owner_user_id, trigger_kind, scheduled_for, execution_mode, execution_owner, private_read, status)
+         VALUES ($1, $2, $3, $4, 'manual_run', now(), 'open_core_deterministic', 'worker', false, 'completed')`,
+        [orgA, runId, routineId, memberA],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.vy_routine_run_proposal (org_id, routine_run_id, proposal_id, coworker_key)
+         VALUES ($1, $2, $3, 'finance')`,
+        [orgA, runId, pendingApId],
+      );
+    });
+    const routineMember = await rt.query<VyRoutineRunProposalsResult>(
+      'kernel.vy.routine.run.proposals',
+      { runId },
+      { actor: asUser(memberA), orgId: orgA },
+    );
+    const memberProp = [
+      ...routineMember.batchEligibleItems,
+      ...routineMember.singleReviewItems,
+      ...routineMember.decidedItems,
+    ].find((row) => row.id === pendingApId);
+    expect(memberProp).toBeDefined();
+    expect(memberProp!.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    expect(memberProp!.total).toBeNull();
+    expect(memberProp!.currency).toBeNull();
+    expect(memberProp!.issueDate).toBeNull();
+
+    const routineAdmin = await rt.query<VyRoutineRunProposalsResult>(
+      'kernel.vy.routine.run.proposals',
+      { runId },
+      { actor: asUser(adminA), orgId: orgA },
+    );
+    const adminProp = [
+      ...routineAdmin.batchEligibleItems,
+      ...routineAdmin.singleReviewItems,
+      ...routineAdmin.decidedItems,
+    ].find((row) => row.id === pendingApId);
+    expect(adminProp).toBeDefined();
+    expect(adminProp!.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    expect(adminProp!.total).toBe('2000000');
+    expect(adminProp!.currency).toBe('VND');
+    expect(adminProp!.issueDate).toBe('2026-10-31');
+
+    // finance.risk_control.summary redacts stale pending Vy -> Ly proposal titles for non-admins (#14310).
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.proposal SET created_at = now() - interval '30 days' WHERE org_id = $1 AND id = $2`, [
+        orgA,
+        pendingApId,
+      ]),
+    );
+    for (const nonAdminId of [memberA, viewerA]) {
+      const risk = await rt.query<FinanceRiskControlSummary>(
+        'finance.risk_control.summary',
+        { legalEntityId: entityA, month: '2026-10' },
+        { actor: asUser(nonAdminId), orgId: orgA },
+      );
+      const staleRow = risk.stalePendingProposals.find((row) => row.proposalId === pendingApId);
+      expect(staleRow).toBeDefined();
+      expect(staleRow!.title).toBe(VY_LY_DRAFT_REDACTED_TITLE);
+    }
+    const adminRisk = await rt.query<FinanceRiskControlSummary>(
+      'finance.risk_control.summary',
+      { legalEntityId: entityA, month: '2026-10' },
+      { actor: asUser(adminA), orgId: orgA },
+    );
+    const adminStaleRow = adminRisk.stalePendingProposals.find((row) => row.proposalId === pendingApId);
+    expect(adminStaleRow).toBeDefined();
+    expect(adminStaleRow!.title).not.toBe(VY_LY_DRAFT_REDACTED_TITLE);
 
     expect(await countRows('ludy_finance.journal_entry', orgA)).toBe(beforeJournal);
     expect(await countRows('ludy_finance.payment_reminder_log', orgA)).toBe(beforeReminders);

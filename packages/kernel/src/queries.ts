@@ -12,6 +12,9 @@ import {
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
   VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  isRedactedVyLyDraft as isRedactedVyLyDraftForRole,
+  isVyLyDraftAdmin,
   zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
@@ -126,11 +129,6 @@ import { automationFlowQueries } from './automation-flows.ts';
 import { vyActivityQueries } from './vy-activity.ts';
 import { vyChannelQueries } from './vy-channels.ts';
 import { vyRoutineQueries } from './vy-routines.ts';
-import {
-  VY_LY_DRAFT_REDACTED_TITLE,
-  isRedactedVyLyDraft as isRedactedVyLyDraftForRole,
-  isVyLyDraftAdmin,
-} from './vy-ly-draft-redaction.ts';
 
 const ALL: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 

@@ -10,12 +10,12 @@
 // directly; steps with actor_type = 'agent' are recorded by worker/system contexts on the agent's behalf.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { vyLyDraftTitleForRole } from './vy-ly-draft-redaction.ts';
 import {
   COWORKER_BY_MODULE,
   COWORKER_ROSTER,
   isTodayAnnotation,
   todayCoworkerKey,
+  vyLyDraftTitleForRole,
   zId,
   zVyActivityDetailInput,
   zVyActivityListInput,

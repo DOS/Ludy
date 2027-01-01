@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import { BALANCE_CONFIRMATION_TOKEN_PATTERN } from '@ludy/kernel-contract';
+import { BALANCE_CONFIRMATION_TOKEN_PATTERN, VY_LY_DRAFT_ACK_COMMAND, VY_LY_DRAFT_PROPOSAL_KIND } from '@ludy/kernel-contract';
 import { Runtime, sha256Hex, type BlobStore } from '@ludy/kernel-runtime';
 import { financeCommands, financeQueries, summarizeBalanceDisputeWithAi } from '@ludy/mod-finance';
 import { createAuthenticator } from '../src/auth.ts';
@@ -381,6 +381,34 @@ suite('finance online balance confirmation link & Ly triage (#9888)', () => {
     expect(triage.aiUsed).toBe(false);
     expect(triage.matches.some((m) => m.source === 'bank_line' && m.id === bankLineId && m.matchReason === 'exact_delta')).toBe(true);
     expect(triage.deterministicSummary).toContain('Không tự động hạch toán');
+
+    // Vy -> Ly draft proposals must never be scanned or surfaced in dispute triage (#14310).
+    const vyLyPropId = randomUUID();
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.proposal (org_id, id, kind, command, status, title, payload, eligible_approvers, authors, legal_entity_id)
+         VALUES ($1, $2, $3, $4, 'pending', 'Vy -> Ly: Nhap nhac no SECRET 2500000 VND', $5::jsonb, ARRAY[$6]::uuid[], '[]'::jsonb, $7)`,
+        [
+          orgId,
+          vyLyPropId,
+          VY_LY_DRAFT_PROPOSAL_KIND,
+          VY_LY_DRAFT_ACK_COMMAND,
+          JSON.stringify({ totalAmount: '2500000' }),
+          ownerId,
+          legalEntityId,
+        ],
+      ),
+    );
+    const triageWithDraft = await workerRt.execute<{
+      matches: Array<{ source: string; id: string; matchReason: string }>;
+      deterministicSummary: string;
+    }>(
+      'finance.balance_confirmation.triage_dispute',
+      { requestId: created.id },
+      { actor: { type: 'system', component: 'finance.balance_confirmation' }, orgId },
+    );
+    expect(triageWithDraft.matches.some((m) => m.id === vyLyPropId)).toBe(false);
+    expect(triageWithDraft.deterministicSummary).not.toContain('SECRET');
 
     // Verify zero auto-booking
     const jeAfter = await admin(async (c) => {

@@ -4,7 +4,6 @@
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import { Decimal, type DecimalValue } from '@ludy/l10n-vn';
-import { VY_LY_DRAFT_REDACTED_TITLE, isRedactedVyLyDraft } from './vy-ly-draft-redaction.ts';
 import {
   ADVANCE_REFUND_KIND,
   ADVANCE_REQUEST_KIND,
@@ -22,6 +21,8 @@ import {
   VOUCHER_COMMAND,
   VOUCHER_KIND,
   VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  isRedactedVyLyDraft,
   VY_ROUTINE_MAX_PER_ORG,
   addCalendarDays,
   columns,
