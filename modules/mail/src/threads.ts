@@ -665,7 +665,7 @@ export async function recomputeThreadMetadata(
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailboxId)
         .where('id', '=', threadId)
-        .forUpdate()
+        .forNoKeyUpdate()
         .executeTakeFirst();
       // In a shared mailbox, never move private_draft_author_user_id from NULL to the caller:
       // RLS hides colleagues' private drafts, so claiming the thread would hide them (#13989).
@@ -824,7 +824,8 @@ export async function refreshFolderUnreadCounts(
   ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now'>,
   mailboxId: string,
 ): Promise<void> {
-  // Lock folders in ascending id order so concurrent mark_read / sync transactions never deadlock (40P01).
+  // Lock folders in ascending id order using FOR NO KEY UPDATE so concurrent mark_read / move / sync
+  // transactions serialize unread_count updates without conflicting with FK KEY SHARE locks (40P01).
   await sql`
     WITH ordered_folders AS MATERIALIZED (
       SELECT f.id
@@ -832,7 +833,7 @@ export async function refreshFolderUnreadCounts(
       WHERE f.org_id = ${ctx.orgId}::uuid
         AND f.mailbox_id = ${mailboxId}::uuid
       ORDER BY f.id ASC
-      FOR UPDATE
+      FOR NO KEY UPDATE
     )
     UPDATE ludy_mail.folder f
        SET unread_count = COALESCE(
@@ -1432,7 +1433,7 @@ export const mailThreadMarkRead = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.threadId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
@@ -1476,7 +1477,7 @@ export const mailThreadSetFlagged = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.threadId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
@@ -1517,7 +1518,7 @@ export const mailThreadSetImportant = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.threadId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
@@ -1553,7 +1554,7 @@ export const mailThreadMove = defineCommand({
       .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.threadId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
@@ -1855,7 +1856,7 @@ export const mailAttachmentReclassifyInline = defineCommand({
       .select('id')
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
 
     if (!mailbox) {
@@ -1880,7 +1881,7 @@ export const mailAttachmentReclassifyInline = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .where('id', '=', msgRef.thread_id)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
 
     if (!thread) {
@@ -1896,7 +1897,7 @@ export const mailAttachmentReclassifyInline = defineCommand({
       .where('thread_id', '=', thread.id)
       .where('status', 'in', ['received', 'sent'])
       .where('pii_erased_at', 'is', null)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
 
     if (!msg) {

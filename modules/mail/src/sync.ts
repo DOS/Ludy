@@ -236,7 +236,7 @@ export const mailSyncApply = defineCommand({
       .select(['id', 'status', 'auto_ai_triage_enabled', 'sync_cursor', 'last_synced_at'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.mailboxId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
 
     if (!mailbox || mailbox.status === 'disconnected' || mailbox.status === 'disconnecting') {
@@ -540,7 +540,7 @@ export const mailSyncApply = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('id', '=', keptThreadRow.thread_id)
-        .forUpdate()
+        .forNoKeyUpdate()
         .executeTakeFirst();
 
       let promotedAlias: { id: string; folder_id: string; duplicate_uid: string } | null = null;
@@ -856,7 +856,7 @@ export const mailSyncApply = defineCommand({
         .where('org_id', '=', ctx.orgId)
         .where('mailbox_id', '=', mailbox.id)
         .where('id', '=', threadId)
-        .forUpdate()
+        .forNoKeyUpdate()
         .executeTakeFirst();
       const state = {
         move: row?.pending_move_folder_id != null,
@@ -2370,7 +2370,7 @@ export const mailSyncApply = defineCommand({
         .where('mailbox_id', '=', mailbox.id)
         .where('id', 'in', flagThreadIds)
         .orderBy('id', 'asc')
-        .forUpdate()
+        .forNoKeyUpdate()
         .execute();
       for (const row of lockedThreads) {
         threadPendingCache.set(row.id, {
@@ -2742,7 +2742,7 @@ export const mailSyncApply = defineCommand({
             )
             AND writeback_lease_until IS NOT NULL
           ORDER BY id ASC
-          FOR UPDATE
+          FOR NO KEY UPDATE
         )
         UPDATE ludy_mail.thread t
         SET writeback_lease_until = NULL,
@@ -2839,7 +2839,7 @@ export const mailSyncWritebackClaim = defineCommand({
           )
         ORDER BY t.writeback_next_attempt_at ASC NULLS FIRST, t.updated_at ASC, t.id ASC
         LIMIT ${limit}
-        FOR UPDATE SKIP LOCKED
+        FOR NO KEY UPDATE SKIP LOCKED
       ),
       claimed AS (
         UPDATE ludy_mail.thread t
@@ -3061,7 +3061,7 @@ export const mailSyncWritebackAck = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .where('id', '=', input.threadId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
 
     if (!thread) {
@@ -3351,7 +3351,7 @@ export const mailSyncWritebackFail = defineCommand({
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .where('id', '=', input.threadId)
-      .forUpdate()
+      .forNoKeyUpdate()
       .executeTakeFirst();
 
     if (!thread) {
