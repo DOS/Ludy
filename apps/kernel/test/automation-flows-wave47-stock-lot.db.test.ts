@@ -379,7 +379,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
       needsReview: true,
     });
     expect(c1.runKey).toMatch(
-      new RegExp(`^${entityA1.replace(/-/g, '').toLowerCase()}:expired:${periodYm}:[0-9a-f]{16}$`),
+      new RegExp(`^${entityA1.replace(/-/g, '').toLowerCase()}:expired:${periodYm}:w30:[0-9a-f]{16}$`),
     );
 
     // Verify strictly zero supplier names, lot codes, item names, or internal lot/item UUIDs leaked.
@@ -649,7 +649,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     expect(sweep2.candidates[0]?.rawPayload.bucket).toBe('expiring');
   }, 60_000);
 
-  it('re-alerts on newly flagged or rolled-in lots in the same month, but ignores pure removals', async () => {
+  it('re-alerts on new, restocked, or widened-window lots in the same month, and ignores pure removals', async () => {
     const dynEntity = randomUUID();
     await admin(async (c) => {
       await c.query(
@@ -689,8 +689,19 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
       expiryDate: addDaysUtc(todayIso, 12),
       quantity: '5',
     });
+    // Existing lot at +45d: outside default 30d window, inside widened 60d window.
+    await seedTrackedItemAndLot({
+      orgId: orgA,
+      ownerId: ownerA,
+      legalEntityId: dynEntity,
+      code: 'DYN-W45',
+      name: 'Dynamic Lot W45',
+      lotCode: 'DYN-LOT-W45',
+      expiryDate: addDaysUtc(todayIso, 45),
+      quantity: '3',
+    });
 
-    // 1. First sweep surfaces expiring lot set {B, C} and dispatches it.
+    // 1. First sweep surfaces expiring lot set {B, C} at w30 and dispatches it.
     const sweep1 = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -698,7 +709,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     );
     expect(sweep1.candidates).toHaveLength(1);
     const firstKey = sweep1.candidates[0]!.idempotencyKey;
-    expect(firstKey).toMatch(/:expiring:\d{4}-\d{2}:[0-9a-f]{16}$/);
+    expect(firstKey).toMatch(/:expiring:\d{4}-\d{2}:w30:[0-9a-f]{16}$/);
     const dispatch1 = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
@@ -740,7 +751,67 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     );
     expect(sweepRemoved.candidates).toEqual([]);
 
-    // 4. Receiving a new expiring lot D in the same month MUST re-trigger with a distinct key.
+    // 4. Restocking the sold-out lot B (same lot ID, new positive move) MUST re-trigger.
+    await app.execute(
+      'finance.stock_move.record',
+      {
+        itemId: lotB.itemId,
+        date: todayIso,
+        quantity: '4',
+        lotId: lotB.lotId,
+      },
+      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+    );
+    const sweepRestocked = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepRestocked.candidates).toHaveLength(1);
+    const restockKey = sweepRestocked.candidates[0]!.idempotencyKey;
+    expect(restockKey).not.toBe(firstKey);
+    await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: sweepRestocked.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.stock_lot.expiring_soon',
+        rawPayload: sweepRestocked.candidates[0]!.rawPayload,
+        idempotencyKey: restockKey,
+        aiUnavailable: true,
+        aiUnavailableCode: 'AI_DISABLED',
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+
+    // 5. Widening warnDays 30 -> 60 MUST surface existing lot DYN-W45 (+45d) with :w60: key.
+    await app.execute<FlowView>(
+      'kernel.flow.update',
+      { flowId: flow.id, triggerConfig: { warnDays: 60 } },
+      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+    );
+    const sweepWidened = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepWidened.candidates).toHaveLength(1);
+    expect(sweepWidened.candidates[0]!.idempotencyKey).toMatch(/:expiring:\d{4}-\d{2}:w60:[0-9a-f]{16}$/);
+    await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: sweepWidened.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.stock_lot.expiring_soon',
+        rawPayload: sweepWidened.candidates[0]!.rawPayload,
+        idempotencyKey: sweepWidened.candidates[0]!.idempotencyKey,
+        aiUnavailable: true,
+        aiUnavailableCode: 'AI_DISABLED',
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+
+    // 6. Receiving a new expiring lot D in the same month MUST re-trigger with a distinct key.
     await seedTrackedItemAndLot({
       orgId: orgA,
       ownerId: ownerA,
@@ -758,7 +829,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     );
     expect(sweepNew.candidates).toHaveLength(1);
     expect(sweepNew.candidates[0]!.rawPayload.bucket).toBe('expiring');
-    expect(sweepNew.candidates[0]!.idempotencyKey).not.toBe(firstKey);
+    expect(sweepNew.candidates[0]!.idempotencyKey).not.toBe(restockKey);
   }, 60_000);
 
   it('evaluates flow.conditions per bucket without burning dedup keys or masking expiring bucket', async () => {

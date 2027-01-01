@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { STOCK_EXPIRING_MAX, zId, zStockExpiryWarnDays } from '@ludy/kernel-contract';
+import { zId, zStockExpiryWarnDays } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -41,32 +41,51 @@ export interface FlowStockLotExpiringCandidate {
   readonly runKey: string;
 }
 
-// One-way 16-hex SHA-256 digest of a bucket's flagged lot set (counts + sorted lot IDs).
-// Ensures newly expiring/expired lots trigger fresh alerts without exposing lot IDs or lot codes.
+interface UncappedFlaggedLotRow {
+  readonly lot_id: string;
+  readonly expiry_date: string;
+  readonly created_at: Date | string;
+  readonly updated_at: Date | string;
+  readonly last_in_at: Date | string | null;
+}
+
+function toIsoMs(value: Date | string | null | undefined): number {
+  if (!value) return 0;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+// One-way 16-hex SHA-256 digest of a bucket's uncapped flagged lot state
+// (lotId, expiryDate, latest positive receipt timestamp).
+// Changes when a lot is added, its expiry date is edited, or a sold-out lot is restocked,
+// without ever exposing lot IDs, lot codes, or supplier details.
 function lotSetFingerprint(
   bucket: StockLotExpiringBucketKey,
-  count: number,
-  lotIds: readonly string[],
+  lots: readonly UncappedFlaggedLotRow[],
 ): string {
-  const sorted = [...lotIds].sort();
+  const entries = lots
+    .map((l) => `${l.lot_id}|${l.expiry_date.slice(0, 10)}|${toIsoMs(l.last_in_at)}`)
+    .sort();
   return createHash('sha256')
-    .update(`${bucket}|${count}|${sorted.join(',')}`)
+    .update(`${bucket}|${entries.length}|${entries.join(',')}`)
     .digest('hex')
     .slice(0, 16);
 }
 
-// Compact UUID + urgency bucket + YYYY-MM (+ optional 16-hex SHA-256 lot-set fingerprint) run key
-// (<= 66 chars, fitting sched:<flowId>:lot:<runKey> <= 113 <= 160 chars) with zero supplier names,
+// Compact UUID + urgency bucket + YYYY-MM (+ optional w<warnDays> + 16-hex SHA-256 fingerprint) run key
+// (<= 71 chars, fitting sched:<flowId>:lot:<runKey> <= 118 <= 160 chars) with zero supplier names,
 // lot codes, item codes, item UUIDs, lot UUIDs, or monetary totals embedded.
 export function compactStockLotExpiringRunKey(
   legalEntityId: string,
   bucket: StockLotExpiringBucketKey,
   periodYm: string,
   fingerprint?: string,
+  warnDays?: number,
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
+  const warnPart = warnDays !== undefined ? `:w${warnDays}` : '';
   return fingerprint
-    ? `${compactEntity}:${bucket}:${periodYm}:${fingerprint}`
+    ? `${compactEntity}:${bucket}:${periodYm}${warnPart}:${fingerprint}`
     : `${compactEntity}:${bucket}:${periodYm}`;
 }
 
@@ -91,6 +110,7 @@ const lastRunEntrySchema = z.strictObject({
   legalEntityId: zId,
   bucket: z.enum(STOCK_LOT_EXPIRING_BUCKET_KEYS),
   startedAt: z.string().min(10).max(40),
+  warnDays: zStockExpiryWarnDays.nullable().optional(),
 });
 
 const flowStockLotExpiringCandidatesInput = z.strictObject({
@@ -106,72 +126,69 @@ const flowStockLotExpiringCandidatesInput = z.strictObject({
 
 // Returns true when at least one currently positive-balance lot in `bucket` is new relative to
 // the previous run for (entity, bucket): new month reminder, newly created lot, edited expiry
-// metadata, positive stock receipt after lastRunAt, or calendar roll-in into the bucket window.
+// metadata, positive stock receipt after lastRunAt, or calendar/warnDays roll-in into the window.
 // A pure removal (selling out a previously flagged lot) returns false so it never re-triggers.
-async function hasNewFlaggedLotSince(
+function hasNewFlaggedLotSince(
+  bucket: StockLotExpiringBucketKey,
+  lots: readonly UncappedFlaggedLotRow[],
+  params: {
+    period: string;
+    lastRunStartedAt: string;
+    lastWarnDays: number | null;
+  },
+): boolean {
+  const lastRunDate = vnDateFromIsoTimestamp(params.lastRunStartedAt);
+  const lastRunMs = Date.parse(params.lastRunStartedAt);
+  if (!lastRunDate || !Number.isFinite(lastRunMs)) return true;
+  if (lastRunDate.slice(0, 7) !== params.period) return true;
+  // Legacy run keys without :w<N> cannot prove whether warnDays widened; alert safely once.
+  if (bucket === 'expiring' && params.lastWarnDays === null) return true;
+
+  const lastCutoffDate =
+    bucket === 'expiring' && params.lastWarnDays !== null
+      ? addDaysIsoDate(lastRunDate, params.lastWarnDays)
+      : null;
+
+  for (const lot of lots) {
+    if (toIsoMs(lot.created_at) > lastRunMs) return true;
+    if (toIsoMs(lot.updated_at) > lastRunMs) return true;
+    if (toIsoMs(lot.last_in_at) > lastRunMs) return true;
+    const expiry = lot.expiry_date.slice(0, 10);
+    if (bucket === 'expired' && expiry >= lastRunDate) return true;
+    if (bucket === 'expiring' && lastCutoffDate !== null && expiry > lastCutoffDate) return true;
+  }
+  return false;
+}
+
+async function fetchUncappedFlaggedLots(
   ctx: QueryContext,
   entity: string,
-  bucket: StockLotExpiringBucketKey,
-  params: {
-    asOfDate: string;
-    cutoffDate: string;
-    period: string;
-    warnDays: number;
-    lastRunStartedAt: string;
-  },
-): Promise<boolean> {
-  const lastRunDate = vnDateFromIsoTimestamp(params.lastRunStartedAt);
-  if (!lastRunDate) return true;
-  if (lastRunDate.slice(0, 7) !== params.period) return true;
-
-  const bucketDateFilter: RawBuilder<unknown> =
-    bucket === 'expired'
-      ? sql`l.expiry_date < ${params.asOfDate}::date`
-      : sql`l.expiry_date >= ${params.asOfDate}::date AND l.expiry_date <= ${params.cutoffDate}::date`;
-
-  const lastCutoffDate = addDaysIsoDate(lastRunDate, params.warnDays);
-  const windowRollInFilter: RawBuilder<unknown> =
-    bucket === 'expired'
-      ? sql`l.expiry_date >= ${lastRunDate}::date`
-      : sql`l.expiry_date > ${lastCutoffDate}::date`;
-
-  const { rows } = await sql<{ has_new: boolean }>`
-    SELECT EXISTS (
-      SELECT 1
-      FROM ludy_finance.stock_lot l
-      JOIN ludy_finance.stock_item i ON i.org_id = l.org_id AND i.id = l.item_id
-      WHERE l.org_id = ${ctx.orgId}::uuid
-        AND l.legal_entity_id = ${entity}::uuid
-        AND l.active = true
-        AND i.active = true
-        AND i.track_lots = true
-        AND l.expiry_date IS NOT NULL
-        AND ${bucketDateFilter}
-        AND (
-          l.created_at > ${params.lastRunStartedAt}::timestamptz
-          OR l.updated_at > ${params.lastRunStartedAt}::timestamptz
-          OR ${windowRollInFilter}
-          OR EXISTS (
-            SELECT 1
-            FROM ludy_finance.stock_move m_in
-            WHERE m_in.org_id = l.org_id
-              AND m_in.legal_entity_id = l.legal_entity_id
-              AND m_in.item_id = l.item_id
-              AND m_in.lot_id = l.id
-              AND m_in.quantity > 0
-              AND m_in.created_at > ${params.lastRunStartedAt}::timestamptz
-          )
-        )
-        AND COALESCE((
-          SELECT pg_catalog.sum(m.quantity)
-          FROM ludy_finance.stock_move m
-          WHERE m.org_id = l.org_id
-            AND m.legal_entity_id = l.legal_entity_id
-            AND m.lot_id = l.id
-        ), 0) > 0
-    ) AS has_new`.execute(ctx.trx);
-
-  return rows[0]?.has_new === true;
+  cutoffDate: string,
+): Promise<UncappedFlaggedLotRow[]> {
+  const { rows } = await sql<UncappedFlaggedLotRow>`
+    SELECT
+      l.id::text AS lot_id,
+      l.expiry_date::text AS expiry_date,
+      l.created_at,
+      l.updated_at,
+      pg_catalog.max(m.created_at) FILTER (WHERE m.quantity > 0) AS last_in_at
+    FROM ludy_finance.stock_lot l
+    JOIN ludy_finance.stock_item i ON i.org_id = l.org_id AND i.id = l.item_id
+    JOIN ludy_finance.stock_move m
+      ON m.org_id = l.org_id
+     AND m.legal_entity_id = l.legal_entity_id
+     AND m.lot_id = l.id
+    WHERE l.org_id = ${ctx.orgId}::uuid
+      AND l.legal_entity_id = ${entity}::uuid
+      AND l.active = true
+      AND i.active = true
+      AND i.track_lots = true
+      AND l.expiry_date IS NOT NULL
+      AND l.expiry_date <= ${cutoffDate}::date
+    GROUP BY l.id, l.expiry_date, l.created_at, l.updated_at
+    HAVING COALESCE(pg_catalog.sum(m.quantity), 0) > 0
+    ORDER BY l.id ASC`.execute(ctx.trx);
+  return rows;
 }
 
 async function evaluateEntityStockLotExpiring(
@@ -182,20 +199,20 @@ async function evaluateEntityStockLotExpiring(
     warnDays: number;
     preferredBucket: StockLotExpiringBucketKey | null;
     excludedRunKeys: ReadonlySet<string>;
-    lastRunMap: ReadonlyMap<string, string>;
+    lastRunMap: ReadonlyMap<string, { startedAt: string; warnDays: number | null }>;
   },
 ): Promise<FlowStockLotExpiringCandidate | null> {
   const { asOfDate, warnDays, preferredBucket, excludedRunKeys, lastRunMap } = params;
   const period = asOfDate.slice(0, 7);
   const cutoffDate = addDaysIsoDate(asOfDate, warnDays);
 
-  // Reuse stockLotExpiring with STOCK_EXPIRING_MAX so we get exact full expiredCount/expiringCount
-  // and positive-balance lot IDs (up to 200) for one-way SHA-256 lot-set deduplication.
+  // Reuse stockLotExpiring with limit: 1 for authoritative expiredCount/expiringCount without
+  // transferring lot codes or names, and load uncapped positive-balance lot state for hashing.
   const summary = await stockLotExpiring.handler(ctx, {
     legalEntityId: entity,
     asOfDate,
     warnDays,
-    limit: STOCK_EXPIRING_MAX,
+    limit: 1,
   });
 
   const buckets = classifyStockLotExpiringBuckets(summary);
@@ -203,24 +220,24 @@ async function evaluateEntityStockLotExpiring(
     return null;
   }
 
-  const lotIdsByBucket: Record<StockLotExpiringBucketKey, string[]> = {
+  const flaggedLots = await fetchUncappedFlaggedLots(ctx, entity, cutoffDate);
+  const lotsByBucket: Record<StockLotExpiringBucketKey, UncappedFlaggedLotRow[]> = {
     expired: [],
     expiring: [],
   };
-  for (const lot of summary.lots) {
-    lotIdsByBucket[lot.status].push(lot.lotId);
+  for (const lot of flaggedLots) {
+    const expiry = lot.expiry_date.slice(0, 10);
+    if (expiry < asOfDate) lotsByBucket.expired.push(lot);
+    else lotsByBucket.expiring.push(lot);
   }
-  const countByBucket: Record<StockLotExpiringBucketKey, number> = {
-    expired: summary.expiredCount,
-    expiring: summary.expiringCount,
-  };
 
   const makeBucketKey = (b: StockLotExpiringBucketKey): string =>
     compactStockLotExpiringRunKey(
       entity,
       b,
       period,
-      lotSetFingerprint(b, countByBucket[b], lotIdsByBucket[b]),
+      lotSetFingerprint(b, lotsByBucket[b]),
+      warnDays,
     );
 
   // Strict bucket pinning on dispatch: when preferredBucket is supplied, require that exact
@@ -263,14 +280,12 @@ async function evaluateEntityStockLotExpiring(
     ) {
       continue;
     }
-    const lastRunStartedAt = lastRunMap.get(`${entity.toLowerCase()}:${b}`);
-    if (lastRunStartedAt) {
-      const hasNew = await hasNewFlaggedLotSince(ctx, entity, b, {
-        asOfDate,
-        cutoffDate,
+    const lastRun = lastRunMap.get(`${entity.toLowerCase()}:${b}`);
+    if (lastRun) {
+      const hasNew = hasNewFlaggedLotSince(b, lotsByBucket[b], {
         period,
-        warnDays,
-        lastRunStartedAt,
+        lastRunStartedAt: lastRun.startedAt,
+        lastWarnDays: lastRun.warnDays,
       });
       if (!hasNew) continue;
     }
@@ -321,12 +336,15 @@ async function findFlowStockLotExpiringCandidates(
   const warnDays = input.warnDays ?? (await readStockExpiryWarnDays(ctx));
   const cutoffDate = addDaysIsoDate(asOfDate, warnDays);
   const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
-  const lastRunMap = new Map<string, string>();
+  const lastRunMap = new Map<string, { startedAt: string; warnDays: number | null }>();
   for (const entry of input.lastRunByEntityBucket ?? []) {
     const k = `${entry.legalEntityId.toLowerCase()}:${entry.bucket}`;
     const prev = lastRunMap.get(k);
-    if (!prev || Date.parse(entry.startedAt) > Date.parse(prev)) {
-      lastRunMap.set(k, entry.startedAt);
+    if (!prev || Date.parse(entry.startedAt) > Date.parse(prev.startedAt)) {
+      lastRunMap.set(k, {
+        startedAt: entry.startedAt,
+        warnDays: entry.warnDays ?? null,
+      });
     }
   }
 

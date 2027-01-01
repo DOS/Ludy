@@ -14545,9 +14545,10 @@ async function evaluateFlowScheduleCandidates(
           legalEntityId: string;
           bucket: 'expired' | 'expiring';
           startedAt: string;
+          warnDays?: number | null;
         }> = [];
         const seenEntityBuckets = new Set<string>();
-        const lotKeyRe = /^([0-9a-f]{32}):(expired|expiring):\d{4}-\d{2}(?::[0-9a-f]{16})?$/;
+        const lotKeyRe = /^([0-9a-f]{32}):(expired|expiring):\d{4}-\d{2}(?::w(\d{1,3}))?(?::[0-9a-f]{16})?$/;
         for (const runRow of existingRuns) {
           if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
           const runKey = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
@@ -14556,6 +14557,11 @@ async function evaluateFlowScheduleCandidates(
           if (match && lastRunByEntityBucket.length < 500) {
             const hex = match[1]!;
             const b = match[2] as 'expired' | 'expiring';
+            const parsedWarn = match[3] ? Number(match[3]) : null;
+            const validWarn =
+              parsedWarn !== null && Number.isInteger(parsedWarn) && parsedWarn >= 1 && parsedWarn <= 365
+                ? parsedWarn
+                : null;
             const entityKey = `${hex}:${b}`;
             if (!seenEntityBuckets.has(entityKey)) {
               seenEntityBuckets.add(entityKey);
@@ -14568,6 +14574,7 @@ async function evaluateFlowScheduleCandidates(
                 legalEntityId: entityUuid,
                 bucket: b,
                 startedAt: startedAtIso,
+                warnDays: validWarn,
               });
             }
           }
