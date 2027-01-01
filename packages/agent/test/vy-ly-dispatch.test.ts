@@ -2653,6 +2653,62 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }).kind,
     ).toBeNull();
 
+    // Bare N-month-ago baselines and YoY "cùng kỳ năm ngoái" / "same quarter last year" baselines are stripped.
+    for (const [language, taskText, expected] of [
+      ['vi', 'Biến động chi phí so với 3 tháng trước', '2026-12'],
+      ['en', 'Expense variance vs 3 months ago', '2026-12'],
+      ['vi', 'Biến động chi phí tháng 10/2026 so với 3 tháng trước', '2026-10'],
+      ['vi', 'Biến động chi phí tháng 10 so với cùng kỳ năm ngoái', '2026-10'],
+      ['en', 'Expense variance Q3 2026 vs same quarter last year', '2026-Q3'],
+    ] as const) {
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          language,
+          todayIso: '2027-01-15',
+          defaultMonth: '2027-01',
+          taskText,
+        }).month,
+        taskText,
+      ).toBe(expected);
+      const val = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          month: expected,
+          stage: null,
+          readTools: ['ly_expense_variance'],
+          rationale: `Prepare CIT evidence brief for ${expected}.`,
+        },
+        { ...FACTS, language, todayIso: '2027-01-15', defaultMonth: '2027-01', taskText },
+      );
+      expect(val.kind, taskText).toBe('ok');
+      if (val.kind === 'ok') expect(val.plan.month, taskText).toBe(expected);
+    }
+
+    // Rationale mentioning a different period than the dispatched month is regenerated.
+    const mismatchedRationale = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-01.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence',
+      },
+    );
+    expect(mismatchedRationale.kind).toBe('ok');
+    if (mismatchedRationale.kind === 'ok') {
+      expect(mismatchedRationale.plan.month).toBe('2026-12');
+      expect(mismatchedRationale.plan.rationale).toContain('2026-12');
+      expect(mismatchedRationale.plan.rationale).not.toContain('2027-01');
+    }
+
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
     const okQuarter = validateVyLyDispatchPlanOutput(
       {

@@ -684,9 +684,9 @@ function extractCitExpensePeriodCandidates(
   const legalCitationRe =
     /\b(?:nghi\s+dinh|thong\s+tu|luat|quyet\s+dinh|cong\s+van|nd|tt|qd|cv)\s+(?:so\s+)?\d{1,4}\/\d{4}(?:\/[a-z0-9-]+)?\b/gi;
   const rollingAvgBaselineRe =
-    /\b(?:so\s+voi|compared\s+(?:to|with)|vs\.?)\s+(?:muc\s+|the\s+)?(?:(?:trung\s+binh|binh\s+quan)(?:\s+cua)?\s+\d{1,2}\s+thang(?:\s+(?:truoc|gan\s+nhat))?|(?:(?:past|last|prior)\s+)?\d{1,2}[- ]?months?\s+(?:average|avg)|(?:average|avg)(?:\s+of)?(?:\s+the)?(?:\s+(?:past|last|prior))?\s+\d{1,2}\s+months?(?:\s+ago)?)\b/gi;
+    /\b(?:so\s+voi|compared\s+(?:to|with)|vs\.?)\s+(?:muc\s+|the\s+)?(?:(?:trung\s+binh|binh\s+quan)(?:\s+cua)?\s+\d{1,2}\s+thang(?:\s+(?:truoc|gan\s+nhat|lien\s+truoc))?|\d{1,2}\s+thang\s+(?:truoc|gan\s+nhat|lien\s+truoc)|(?:(?:past|last|prior)\s+)?\d{1,2}[- ]?months?\s+(?:average|avg)|(?:average|avg)(?:\s+of)?(?:\s+the)?(?:\s+(?:past|last|prior))?\s+\d{1,2}\s+months?(?:\s+ago)?|(?:(?:the\s+)?(?:past|last|prior)\s+)?\d{1,2}\s+months?(?:\s+ago)?|(?:cung\s+ky\s+)?nam\s+(?:ngoai|truoc)|(?:same\s+(?:period|month|quarter)\s+)?last\s+year)\b/gi;
   const rawRollingAvgBaselineRe =
-    /\b(?:so\s+(?:với|voi)|compared\s+(?:to|with)|vs\.?)\s+(?:(?:mức|muc)\s+|the\s+)?(?:(?:trung\s+(?:bình|binh)|(?:bình|binh)\s+(?:quân|quan))(?:\s+(?:của|cua))?\s+\d{1,2}\s+(?:tháng|thang)(?:\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)))?|(?:(?:past|last|prior)\s+)?\d{1,2}[- ]?months?\s+(?:average|avg)|(?:average|avg)(?:\s+of)?(?:\s+the)?(?:\s+(?:past|last|prior))?\s+\d{1,2}\s+months?(?:\s+ago)?)\b/gi;
+    /\b(?:so\s+(?:với|voi)|compared\s+(?:to|with)|vs\.?)\s+(?:(?:mức|muc)\s+|the\s+)?(?:(?:trung\s+(?:bình|binh)|(?:bình|binh)\s+(?:quân|quan))(?:\s+(?:của|cua))?\s+\d{1,2}\s+(?:tháng|thang)(?:\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)|(?:liền|lien)\s+(?:trước|truoc)))?|\d{1,2}\s+(?:tháng|thang)\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)|(?:liền|lien)\s+(?:trước|truoc))|(?:(?:past|last|prior)\s+)?\d{1,2}[- ]?months?\s+(?:average|avg)|(?:average|avg)(?:\s+of)?(?:\s+the)?(?:\s+(?:past|last|prior))?\s+\d{1,2}\s+months?(?:\s+ago)?|(?:(?:the\s+)?(?:past|last|prior)\s+)?\d{1,2}\s+months?(?:\s+ago)?|(?:(?:cùng|cung)\s+(?:kỳ|ky)\s+)?(?:năm|nam)\s+(?:ngoái|ngoai|trước|truoc)|(?:same\s+(?:period|month|quarter)\s+)?last\s+year)\b/gi;
   const enMonthAlt =
     language === 'en'
       ? '|(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\\s+(?:of\\s+)?\\d{4}|\\s*,\\s*\\d{4}|\\s+(?:last|this)\\s+year)?)'
@@ -717,7 +717,7 @@ function extractCitExpensePeriodCandidates(
     let out = s.replace(avgRe, ' ').replace(re, ' ');
     if (/\bso\s+(?:sánh|sanh)\b/i.test(out)) {
       out = out.replace(
-        /\b(?:với|voi)\s+(?:(?:mức|muc)\s+|the\s+)?(?:trung\s+(?:bình|binh)|(?:bình|binh)\s+(?:quân|quan))(?:\s+(?:của|cua))?\s+\d{1,2}\s+(?:tháng|thang)(?:\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)))?\b/gi,
+        /\b(?:với|voi)\s+(?:(?:mức|muc)\s+|the\s+)?(?:(?:trung\s+(?:bình|binh)|(?:bình|binh)\s+(?:quân|quan))(?:\s+(?:của|cua))?\s+\d{1,2}\s+(?:tháng|thang)(?:\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)|(?:liền|lien)\s+(?:trước|truoc)))?|\d{1,2}\s+(?:tháng|thang)\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)|(?:liền|lien)\s+(?:trước|truoc))|(?:(?:cùng|cung)\s+(?:kỳ|ky)\s+)?(?:năm|nam)\s+(?:ngoái|ngoai|trước|truoc))\b/gi,
         ' ',
       );
       out = out.replace(withBaselineRe, ' ');
@@ -1321,6 +1321,19 @@ export function validateVyLyDispatchPlanOutput(
     } else if (month !== null && !isPeriodEnded(month, currentMonth)) {
       month = lastEndedMonth;
       finalRationale = citExpenseRationale(lastEndedMonth);
+    }
+    if (month !== null) {
+      const rationalePeriod = extractCitExpensePeriodCandidates(
+        finalRationale,
+        facts.todayIso,
+        facts.language,
+      );
+      if (
+        rationalePeriod.ambiguous ||
+        (rationalePeriod.period !== null && rationalePeriod.period !== month)
+      ) {
+        finalRationale = citExpenseRationale(month);
+      }
     }
   }
   if (output.kind === 'books_health_and_unusual_entries_pack') {
