@@ -2071,6 +2071,8 @@ export interface ComputedBudgetForecastInternal {
   month0NonZeroEmployees: BudgetMonth0ContributorRef[];
   month0NonZeroOffers: BudgetMonth0ContributorRef[];
   month0RunLineContributors: BudgetMonth0RunLineContributorRef[];
+  horizonCliffContributorsByMonthKind: Map<string, Set<string>>;
+  horizonCliffContributorsByKind: Map<string, Set<string>>;
 }
 
 export interface ComputeBudgetForecastOptions {
@@ -2586,6 +2588,26 @@ async function computeBudgetForecastSnapshotInner(
     jobTitle: string | null;
   }
 
+  const cliffHorizonMonthSet = new Set(horizonMonthKeys.slice(0, 3));
+  const horizonCliffContributorsByMonthKind = new Map<string, Set<string>>();
+  const horizonCliffContributorsByKind = new Map<string, Set<string>>();
+  const addHorizonCliffContributor = (ym: string, kind: string, personId: string): void => {
+    if (!cliffHorizonMonthSet.has(ym)) return;
+    const mk = `${ym}::${kind}`;
+    let mkSet = horizonCliffContributorsByMonthKind.get(mk);
+    if (!mkSet) {
+      mkSet = new Set<string>();
+      horizonCliffContributorsByMonthKind.set(mk, mkSet);
+    }
+    mkSet.add(personId);
+    let kSet = horizonCliffContributorsByKind.get(kind);
+    if (!kSet) {
+      kSet = new Set<string>();
+      horizonCliffContributorsByKind.set(kind, kSet);
+    }
+    kSet.add(personId);
+  };
+
   const scopedEmployees: ScopedActiveEmployee[] = [];
   for (const emp of employees) {
     const history = employmentsByEmp.get(emp.id) ?? [];
@@ -2776,6 +2798,9 @@ async function computeBudgetForecastSnapshotInner(
         });
         if (nextGross.greaterThan(prevGross) || (!prevInsured && nextInsured)) {
           raiseMonths.add(d.slice(0, 7));
+        }
+        if (endedOn === null || d <= endedOn) {
+          addHorizonCliffContributor(d.slice(0, 7), 'scheduled_raise', emp.id);
         }
       }
     }
@@ -2976,6 +3001,10 @@ async function computeBudgetForecastSnapshotInner(
         localizationPack,
         currency,
       });
+      const exitCost = exitGross.plus(money(exitBurden.employerBurdenTotalVnd));
+      if (exitCost.greaterThan(ZERO)) {
+        addHorizonCliffContributor(endedOn.slice(0, 7), 'scheduled_exit', emp.id);
+      }
       committedPipeline.push({
         itemKind: 'scheduled_exit',
         id: emp.id,
@@ -3056,6 +3085,13 @@ async function computeBudgetForecastSnapshotInner(
     const insured = offer.contract_type !== 'none';
 
     offerStartMonths.add(startOn.slice(0, 7));
+    const offerHasNonZeroComp =
+      fullGross.greaterThan(ZERO) ||
+      (probationMonthlyGrossVnd !== null && money(probationMonthlyGrossVnd).greaterThan(ZERO));
+    if (offerHasNonZeroComp) {
+      const offerCliffYm = startOn < startMonthFirstDay ? startMonth : startOn.slice(0, 7);
+      addHorizonCliffContributor(offerCliffYm, 'committed_offer', offer.candidate_id);
+    }
 
     const offerBurden = calculateEmployerStatutoryBurden({
       month: startOn.slice(0, 7) < startMonth ? startMonth : startOn.slice(0, 7),
@@ -3897,6 +3933,8 @@ async function computeBudgetForecastSnapshotInner(
     month0NonZeroEmployees,
     month0NonZeroOffers,
     month0RunLineContributors,
+    horizonCliffContributorsByMonthKind,
+    horizonCliffContributorsByKind,
     result: {
       legalEntityId,
       fiscalYear,

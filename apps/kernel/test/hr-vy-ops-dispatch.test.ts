@@ -689,6 +689,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
           utilizationCommittedPct: '60.00',
           utilizationForecastPct: '60.00',
         },
+        cashCliffsSuppressed: false,
         cashCliffCount60d: 0,
         cashCliffReasons: [],
         overBudgetScopeCount: 0,

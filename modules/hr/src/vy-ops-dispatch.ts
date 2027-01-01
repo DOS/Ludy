@@ -3009,6 +3009,7 @@ async function buildPayrollBudgetDeptCostPack(
   let budgetTotalsSuppressed = false;
   let committedOffersSuppressed = false;
   let budgetOrg = emptyBudgetOrgSummary();
+  let cashCliffsSuppressed = false;
   let cashCliffCount60d = 0;
   let cashCliffReasons: HrBudgetCliffReasonValue[] = [];
   let overBudgetScopeCount = 0;
@@ -3362,13 +3363,15 @@ async function buildPayrollBudgetDeptCostPack(
       utilizationForecastPct: hideOffers ? null : cm.utilizationForecastPct,
     };
 
-    // Neutralize cash-cliff count and reasons whenever month-0 actuals/offers are suppressed OR
-    // any month in the 60-day horizon [0..2] has a solo active employee, committed offer, raise,
-    // probation step-up, or exit (including month-over-month headcount delta of 1), closing the
-    // 10% threshold binary-search oracle via plannedMonthlyGrossVnd mutations.
+    // Neutralize cash-cliff count and reasons whenever month-0 actuals/offers are suppressed,
+    // orgWagedEmps has size 1 (contract run-rate baseline), or any month in the 60-day horizon
+    // [0..2] has a solo active employee, committed offer, raise (including allowance-driven
+    // scheduledRaises), probation step-up, or exit keyed by distinct person ID. This closes the
+    // 10% threshold binary-search oracle via plannedMonthlyGrossVnd mutations while flagging
+    // cashCliffsSuppressed so UI/summaries never emit a false all-clear.
     const horizonMonths = res.months.slice(0, 3);
-    const horizonMonthSet = new Set(horizonMonths.map((m) => m.month));
     const hasSoloHorizonCliffContributor = (() => {
+      if (orgWagedEmps.size === 1) return true;
       for (const m of horizonMonths) {
         if (m.activeHeadcount === 1 || m.committedOfferHeadcount === 1) return true;
       }
@@ -3378,29 +3381,16 @@ async function buildPayrollBudgetDeptCostPack(
         if (Math.abs(curr.committedOfferHeadcount - prev.committedOfferHeadcount) === 1) return true;
         if (Math.abs(curr.activeHeadcount - prev.activeHeadcount) === 1) return true;
       }
-      const countsByMonthKind = new Map<string, number>();
-      const countsByKind = new Map<string, number>();
-      for (const item of res.committedPipeline) {
-        const ym = item.effectiveOn.slice(0, 7);
-        if (!horizonMonthSet.has(ym)) continue;
-        const isNonZero =
-          isNonZeroMoneyString(item.monthlyEmployerCostDeltaVnd) ||
-          isNonZeroMoneyString(item.monthlyGrossDeltaVnd);
-        if (!isNonZero) continue;
-        const mk = `${ym}::${item.itemKind}`;
-        countsByMonthKind.set(mk, (countsByMonthKind.get(mk) ?? 0) + 1);
-        countsByKind.set(item.itemKind, (countsByKind.get(item.itemKind) ?? 0) + 1);
+      for (const ids of budgetComputed.horizonCliffContributorsByMonthKind.values()) {
+        if (ids.size === 1) return true;
       }
-      for (const cnt of countsByMonthKind.values()) {
-        if (cnt === 1) return true;
-      }
-      for (const cnt of countsByKind.values()) {
-        if (cnt === 1) return true;
+      for (const ids of budgetComputed.horizonCliffContributorsByKind.values()) {
+        if (ids.size === 1) return true;
       }
       return false;
     })();
-    const hideCashCliffs = hideOffers || hasSoloHorizonCliffContributor;
-    if (!hideCashCliffs) {
+    cashCliffsSuppressed = hideOffers || hasSoloHorizonCliffContributor;
+    if (!cashCliffsSuppressed) {
       cashCliffCount60d = res.cashCliffs60d.length;
       const cliffReasonSet = new Set<HrBudgetCliffReasonValue>();
       for (const marker of res.cashCliffs60d) {
@@ -3511,6 +3501,7 @@ async function buildPayrollBudgetDeptCostPack(
     budgetTotalsSuppressed,
     committedOffersSuppressed,
     budgetOrg,
+    cashCliffsSuppressed,
     cashCliffCount60d,
     cashCliffReasons,
     overBudgetScopeCount,
@@ -3774,7 +3765,20 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
       const issueCount =
         pack.overBudgetScopeCount + pack.nearCapScopeCount + pack.cashCliffCount60d;
       if (!pack.budgetAvailable && !pack.deptCost.hasLockedRun) return [];
-      if (issueCount === 0 && pack.budgetAvailable) return [];
+      if (issueCount === 0 && pack.budgetAvailable && !pack.cashCliffsSuppressed) return [];
+      // When cliffs are PDPL-suppressed and no unsuppressed scope alerts exist, emit a neutral
+      // review task gated strictly on the suppression flag (never on whether a cliff exists).
+      if (issueCount === 0 && pack.cashCliffsSuppressed) {
+        return [
+          {
+            key: 'budget_cost.review',
+            titleVi: `Rà soát ngân sách lương & phân bổ chi phí tháng ${pack.month} (mốc đột biến ẩn PDPL)`,
+            titleEn: `Review payroll budget and cost allocation for ${pack.month} (cash cliffs suppressed for PDPL)`,
+            priority: 'medium',
+            count: 1,
+          },
+        ];
+      }
       const count = issueCount > 0 ? issueCount : 1;
       return [
         {
@@ -3952,9 +3956,15 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       }
       const statusTag =
         pack.budgetTotalsSuppressed || pack.committedOffersSuppressed ? '' : ` (${pack.budgetOrg.status})`;
+      const cliffVi = pack.cashCliffsSuppressed
+        ? 'mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)'
+        : `${pack.cashCliffCount60d} mốc đột biến dòng tiền 60 ngày`;
+      const cliffEn = pack.cashCliffsSuppressed
+        ? '60d cash cliffs: suppressed (PDPL)'
+        : `${pack.cashCliffCount60d} 60d cash cliff(s)`;
       return {
-        summaryVi: `Ngân sách & chi phí phòng ban ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} phạm vi vượt hạn mức, ${pack.nearCapScopeCount} gần trần, ${pack.cashCliffCount60d} mốc đột biến dòng tiền 60 ngày, ${pack.deptCost.payrollRunCount} kỳ lương đã chốt${supVi}.`,
-        summaryEn: `Budget & dept cost ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} over-budget scope(s), ${pack.nearCapScopeCount} near cap, ${pack.cashCliffCount60d} 60d cash cliff(s), ${pack.deptCost.payrollRunCount} locked run(s)${supEn}.`,
+        summaryVi: `Ngân sách & chi phí phòng ban ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} phạm vi vượt hạn mức, ${pack.nearCapScopeCount} gần trần, ${cliffVi}, ${pack.deptCost.payrollRunCount} kỳ lương đã chốt${supVi}.`,
+        summaryEn: `Budget & dept cost ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} over-budget scope(s), ${pack.nearCapScopeCount} near cap, ${cliffEn}, ${pack.deptCost.payrollRunCount} locked run(s)${supEn}.`,
       };
     }
   }

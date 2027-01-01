@@ -444,9 +444,13 @@ function BudgetDeptCostBadges({ pack }: { pack: HrVyOpsPayrollBudgetDeptCostPack
         <Badge variant="secondary">{t('budgetCost.offersSuppressed')}</Badge>
       ) : null}
       {pack.budgetAvailable ? (
-        <Badge variant={pack.cashCliffCount60d > 0 ? 'warning' : 'outline'} className="tabular-nums">
-          {t('budgetCost.cashCliffBadge', { count: String(pack.cashCliffCount60d) })}
-        </Badge>
+        pack.cashCliffsSuppressed ? (
+          <Badge variant="secondary">{t('budgetCost.cashCliffSuppressed')}</Badge>
+        ) : (
+          <Badge variant={pack.cashCliffCount60d > 0 ? 'warning' : 'outline'} className="tabular-nums">
+            {t('budgetCost.cashCliffBadge', { count: String(pack.cashCliffCount60d) })}
+          </Badge>
+        )
       ) : null}
       {pack.budgetAvailable && (pack.overBudgetScopeCount > 0 || pack.nearCapScopeCount > 0) ? (
         <Badge variant={pack.overBudgetScopeCount > 0 ? 'destructive' : 'warning'} className="tabular-nums">

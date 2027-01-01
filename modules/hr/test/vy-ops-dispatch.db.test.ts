@@ -3774,15 +3774,18 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     if (clRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
       expect(clRes.pack.budgetTotalsSuppressed).toBe(false);
       expect(clRes.pack.committedOffersSuppressed).toBe(true);
+      expect(clRes.pack.cashCliffsSuppressed).toBe(true);
       expect(clRes.pack.budgetOrg.status).toBe('no_budget');
       expect(clRes.pack.cashCliffCount60d).toBe(0);
       expect(clRes.pack.cashCliffReasons).toEqual([]);
-      expect(clRes.summaryVi).toContain('0 mốc đột biến dòng tiền 60 ngày');
-      expect(clRes.summaryEn).toContain('0 60d cash cliff(s)');
+      expect(clRes.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
+      expect(clRes.summaryEn).toContain('60d cash cliffs: suppressed (PDPL)');
+      expect(clRes.summaryVi).not.toContain('0 mốc đột biến');
     }
 
     // Case 10b: Solo committed offer starting in month +1 (2026-11-05) leaves month-0 hideOffers false,
-    // yet horizon-wide cliff suppression MUST still neutralize cashCliffCount60d and cashCliffReasons (#14276).
+    // yet horizon-wide cliff suppression MUST still neutralize cashCliffCount60d and cashCliffReasons,
+    // set cashCliffsSuppressed = true (no false all-clear), and stage a neutral review task (#14276).
     const { orgId: cl2Org, entityId: cl2Entity } = await createBudgetCaseOrg('Vy Budget Future Cliff Oracle Org');
     const cl2Dept = randomUUID();
     await adminPool.query(
@@ -3832,20 +3835,81 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     const cl2Res = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
-      { kind: 'payroll_budget_and_dept_cost_pack', month, language: 'vi' },
+      { kind: 'payroll_budget_and_dept_cost_pack', month, stageTasks: true, language: 'vi' },
       { actor: asUser(owner), orgId: cl2Org, idempotencyKey: `hr-vy-bc-cliff2-${randomUUID().slice(0, 8)}` },
     );
     if (cl2Res.pack.kind === 'payroll_budget_and_dept_cost_pack') {
       expect(cl2Res.pack.budgetTotalsSuppressed).toBe(false);
       expect(cl2Res.pack.committedOffersSuppressed).toBe(false);
+      expect(cl2Res.pack.cashCliffsSuppressed).toBe(true);
       expect(cl2Res.pack.cashCliffCount60d).toBe(0);
       expect(cl2Res.pack.cashCliffReasons).toEqual([]);
-      expect(cl2Res.summaryVi).toContain('0 mốc đột biến dòng tiền 60 ngày');
-      expect(cl2Res.summaryEn).toContain('0 60d cash cliff(s)');
+      expect(cl2Res.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
+      expect(cl2Res.summaryEn).toContain('60d cash cliffs: suppressed (PDPL)');
+      expect(cl2Res.summaryVi).not.toContain('0 mốc đột biến');
+    }
+    expect(cl2Res.stagedTaskIds).toHaveLength(1);
+
+    // Case 10c: Solo recurring allowance starting in month +1 (2026-11-01) with zero offers and no
+    // headcount change MUST still suppress 60-day cash cliffs via person-keyed scheduledRaises (#14276).
+    const { orgId: cl3Org, entityId: cl3Entity } = await createBudgetCaseOrg('Vy Budget Allowance Cliff Org');
+    const cl3Dept = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Allowance Cliff Dept', 'ACL', 'admin', $4)`,
+      [cl3Org, cl3Dept, cl3Entity, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_budget_plan
+         (org_id, id, legal_entity_id, fiscal_year, period_month, scope_type, payroll_cap_vnd, employer_burden_included, status, created_by)
+       VALUES ($1, $2, $3, 2026, $4, 'org', 100000000.00, true, 'active', $5)`,
+      [cl3Org, randomUUID(), cl3Entity, month, owner],
+    );
+    const cl3Emp1 = randomUUID();
+    const cl3Emp2 = randomUUID();
+    const cl3Empl1 = randomUUID();
+    const cl3Empl2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Allowance One', 'active', $5),
+         ($1, $6, $3, $4, 'Allowance Two', 'active', $5)`,
+      [cl3Org, cl3Emp1, cl3Entity, cl3Dept, owner, cl3Emp2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5)`,
+      [cl3Org, cl3Empl1, cl3Entity, cl3Emp1, owner, cl3Empl2, cl3Emp2],
+    );
+    await seedLockedRunWithLines(cl3Org, cl3Entity, month, [
+      { employeeId: cl3Emp1, employmentId: cl3Empl1, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
+      { employeeId: cl3Emp2, employmentId: cl3Empl2, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
+    ]);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.recurring_allowance
+         (org_id, id, legal_entity_id, employee_id, code, label, amount, tax_exempt_amount, named_in_contract, active, effective_from, created_by)
+       VALUES ($1, $2, $3, $4, 'responsibility', 'Future Resp Allow', 12000000.00, 0.00, true, true, '2026-11-01'::date, $5)`,
+      [cl3Org, randomUUID(), cl3Entity, cl3Emp1, owner],
+    );
+    const cl3Res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month, language: 'vi' },
+      { actor: asUser(owner), orgId: cl3Org, idempotencyKey: `hr-vy-bc-cliff3-${randomUUID().slice(0, 8)}` },
+    );
+    if (cl3Res.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(cl3Res.pack.budgetTotalsSuppressed).toBe(false);
+      expect(cl3Res.pack.committedOffersSuppressed).toBe(false);
+      expect(cl3Res.pack.cashCliffsSuppressed).toBe(true);
+      expect(cl3Res.pack.cashCliffCount60d).toBe(0);
+      expect(cl3Res.pack.cashCliffReasons).toEqual([]);
+      expect(cl3Res.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
     }
 
     // Case 11: Solo cost-only employee (gross = 0, employer_cost != 0) with employer_burden_included = false
-    // across ALL scopes must still be registered in locByEmp so hasSoloBudgetBranchCostFnCell suppresses
+    // across ALL scopes must still be registered in locsByEmp so hasSoloBudgetBranchCostFnCell suppresses
     // budgetBranches (#14276).
     const { orgId: coOrg, entityId: coEntity } = await createBudgetCaseOrg('Vy Budget CostOnly BranchFn Org');
     const coX = randomUUID();

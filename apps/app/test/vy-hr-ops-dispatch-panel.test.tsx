@@ -851,8 +851,9 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
         utilizationCommittedPct: null,
         utilizationForecastPct: null,
       },
-      cashCliffCount60d: 1,
-      cashCliffReasons: ['committed_offers'],
+      cashCliffsSuppressed: true,
+      cashCliffCount60d: 0,
+      cashCliffReasons: [],
       overBudgetScopeCount: 1,
       nearCapScopeCount: 0,
       budgetDepartments: [],
@@ -918,6 +919,9 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
           utilizationForecastPct: '60.00',
         },
         overBudgetScopeCount: 0,
+        cashCliffsSuppressed: false,
+        cashCliffCount60d: 1,
+        cashCliffReasons: ['planned_hires'],
         deptCost: {
           ...budgetSuppressedPack.deptCost,
           totalsSuppressed: false,
@@ -983,7 +987,8 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(suppressedBadges).not.toBeNull();
     expect(suppressedBadges!.textContent).toContain('Ẩn tổng ngân sách (bảo vệ PDPL)');
     expect(suppressedBadges!.textContent).toContain('Ẩn tổng offer đã cam kết (bảo vệ PDPL)');
-    expect(suppressedBadges!.textContent).toContain('Mốc đột biến 60 ngày: 1');
+    expect(suppressedBadges!.textContent).toContain('Mốc đột biến 60 ngày: ẩn (PDPL)');
+    expect(suppressedBadges!.textContent).not.toContain('Mốc đột biến 60 ngày: 0');
     expect(suppressedBadges!.textContent).toContain('Ẩn tổng chi phí phòng ban (bảo vệ PDPL)');
     expect(suppressedBadges!.textContent).toContain('TT133: 6421 / TT99: 6411: ẩn (bảo vệ PDPL)');
     expect(suppressedBadges!.textContent).toContain('Ẩn phạm vi (PDPL): 4');
@@ -995,6 +1000,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     });
     await flush();
     const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-budget-cost-badges"]');
+    expect(unsuppressedBadges!.textContent).toContain('Mốc đột biến 60 ngày: 1');
     expect(unsuppressedBadges!.textContent).toContain('Ngân sách: Trong hạn mức');
     expect(unsuppressedBadges!.textContent).toContain('Chênh lệch: +80000000 VND');
     expect(unsuppressedBadges!.textContent).toContain('Chi phí lương đã chốt: 120000000 VND');
