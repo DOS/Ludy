@@ -83487,6 +83487,7 @@ export const vi = {
         statusBadge: 'Ngân sách: {status}',
         varianceBadge: 'Chênh lệch: {amount} {currency}',
         cashCliffBadge: 'Mốc đột biến 60 ngày: {count}',
+        cashCliffSuppressed: 'Mốc đột biến 60 ngày: ẩn (PDPL)',
         scopesAlertBadge: 'Phạm vi: {over} vượt / {near} gần trần',
         employerCostBadge: 'Chi phí lương đã chốt: {amount} {currency}',
         noLockedRun: 'Chưa có bảng lương đã chốt để phân bổ',

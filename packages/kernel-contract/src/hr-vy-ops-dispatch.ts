@@ -593,6 +593,7 @@ export const zHrVyOpsPayrollBudgetDeptCostPack = z.strictObject({
     utilizationCommittedPct: z.string().nullable(),
     utilizationForecastPct: z.string().nullable(),
   }),
+  cashCliffsSuppressed: z.boolean(),
   cashCliffCount60d: z.number().int().nonnegative(),
   cashCliffReasons: z.array(z.enum(HR_BUDGET_CLIFF_REASON_VALUES)).max(8),
   overBudgetScopeCount: z.number().int().nonnegative(),

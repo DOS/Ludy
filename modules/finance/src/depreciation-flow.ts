@@ -107,6 +107,7 @@ async function evaluateEntityDepreciationDue(
     return null;
   }
 
+  const truncated = (truncationProbe.rows[0]?.cnt ?? 0) > ASSET_PREFLIGHT_LIMIT;
   let blockingAnomalyCount = 0;
   let warningAnomalyCount = 0;
   for (const anomaly of report.anomalies) {
@@ -114,7 +115,10 @@ async function evaluateEntityDepreciationDue(
     else if (anomaly.severity === 'warning') warningAnomalyCount += 1;
   }
   const anomalyCount = report.anomalies.length;
+  // Retain the entity for human review when the 5,000-row scan cap is hit even if the oldest
+  // 5,000 rows are already posted or fully amortized, so newer due assets are never skipped.
   const needsReview =
+    truncated ||
     report.dueCount > 0 ||
     blockingAnomalyCount > 0 ||
     warningAnomalyCount > 0 ||
@@ -122,8 +126,6 @@ async function evaluateEntityDepreciationDue(
   if (!needsReview) {
     return null;
   }
-
-  const truncated = (truncationProbe.rows[0]?.cnt ?? 0) > ASSET_PREFLIGHT_LIMIT;
 
   // Strictly emit non-PII aggregate counts and canonical decimal.js totals.
   // Discard report.items and report.anomalies (which contain assetId, assetName, and account details).

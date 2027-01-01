@@ -83481,6 +83481,7 @@ export const en = {
         statusBadge: 'Budget: {status}',
         varianceBadge: 'Variance: {amount} {currency}',
         cashCliffBadge: '60d cash cliffs: {count}',
+        cashCliffSuppressed: '60d cash cliffs: suppressed (PDPL)',
         scopesAlertBadge: 'Scopes: {over} over / {near} near cap',
         employerCostBadge: 'Locked payroll cost: {amount} {currency}',
         noLockedRun: 'No locked payroll run for cost allocation',
