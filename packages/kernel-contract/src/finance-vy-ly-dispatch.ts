@@ -59,6 +59,19 @@ import { zStockCostingMethod } from './stock.ts';
 export const VY_LY_DISPATCH_COMMAND = 'finance.vy_ly.dispatch' as const;
 export const VY_LY_DRAFT_ACK_COMMAND = 'finance.vy_ly.draft_acknowledge' as const;
 export const VY_LY_DRAFT_PROPOSAL_KIND = 'finance.vy_ly_action_draft' as const;
+export const VY_LY_DRAFT_REDACTED_TITLE = 'Vy -> Ly: Bản nháp rà soát (chỉ chủ sở hữu hoặc quản trị viên)';
+
+export function isVyLyDraftAdmin(role: string | null | undefined): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+export function isRedactedVyLyDraft(kind: string, role: string | null | undefined): boolean {
+  return kind === VY_LY_DRAFT_PROPOSAL_KIND && !isVyLyDraftAdmin(role);
+}
+
+export function vyLyDraftTitleForRole(kind: string, title: string, role: string | null | undefined): string {
+  return isRedactedVyLyDraft(kind, role) ? VY_LY_DRAFT_REDACTED_TITLE : title;
+}
 export const VY_LY_READINESS_QUERY = 'finance.vy_ly.readiness' as const;
 export const VY_LY_DISPATCH_LOOKUP_QUERY = 'finance.vy_ly.dispatch_lookup' as const;
 

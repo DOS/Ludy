@@ -17,6 +17,7 @@ import {
   MESSENGER_MAX_MENTIONS,
   MESSENGER_MESSAGE_IMAGE_MAX_PIXELS,
   tableWrite,
+  vyLyDraftTitleForRole,
   zMessengerAppCard,
   zMessengerMentionCandidatesInput,
   zMessengerMessageChannelsInput,
@@ -419,7 +420,7 @@ export const messengerMessageList = defineQuery({
       approvalById.set(p.id, {
         id: p.id,
         kind: p.kind,
-        title: p.title,
+        title: vyLyDraftTitleForRole(p.kind, p.title, ctx.role),
         status: p.status as ProposalStatus,
         revision: p.revision,
       });
@@ -500,7 +501,7 @@ export const messengerMessageGet = defineQuery({
       ? {
           id: proposalRow.id,
           kind: proposalRow.kind,
-          title: proposalRow.title,
+          title: vyLyDraftTitleForRole(proposalRow.kind, proposalRow.title, ctx.role),
           status: proposalRow.status as ProposalStatus,
           revision: proposalRow.revision,
         }
@@ -1045,7 +1046,7 @@ export const messengerMessageSend = defineCommand({
       approvalCard = {
         id: proposal.id,
         kind: proposal.kind,
-        title: proposal.title,
+        title: vyLyDraftTitleForRole(proposal.kind, proposal.title, ctx.role),
         status: proposal.status as ProposalStatus,
         revision: proposal.revision,
       };
@@ -1402,7 +1403,7 @@ export const messengerMessageVyReply = defineCommand({
           existingApprovalCard = {
             id: existingProposal.id,
             kind: existingProposal.kind,
-            title: existingProposal.title,
+            title: vyLyDraftTitleForRole(existingProposal.kind, existingProposal.title, ctx.role),
             status: existingProposal.status as ProposalStatus,
             revision: existingProposal.revision,
           };
@@ -1437,7 +1438,7 @@ export const messengerMessageVyReply = defineCommand({
       approvalCard = {
         id: proposal.id,
         kind: proposal.kind,
-        title: proposal.title,
+        title: vyLyDraftTitleForRole(proposal.kind, proposal.title, ctx.role),
         status: proposal.status as ProposalStatus,
         revision: proposal.revision,
       };
