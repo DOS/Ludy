@@ -725,25 +725,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     );
     expect(dispatch1.status).toBe('succeeded');
 
-    // 2. Unchanged lot set returns [].
-    const sweepUnchanged = await worker.execute<FlowScheduleCandidatesResult>(
-      'kernel.flow.schedule_candidates',
-      { flowId: flow.id, limit: 10 },
-      { orgId: orgA, actor: asSystem },
-    );
-    expect(sweepUnchanged.candidates).toEqual([]);
-
-    // 3. Selling out lot B (pure removal) + note-only edit on lot C must NOT re-trigger.
-    await app.execute(
-      'finance.stock_move.record',
-      {
-        itemId: lotB.itemId,
-        date: todayIso,
-        quantity: '-5',
-        lotId: lotB.lotId,
-      },
-      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
-    );
+    // 2. Unchanged lot set (including standalone note-only edit on lot C) returns [].
     await app.execute(
       'finance.stock_lot.save',
       {
@@ -752,6 +734,24 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
         lotCode: 'DYN-LOT-C',
         expiryDate: addDaysUtc(todayIso, 12),
         note: 'Updated shelf label only',
+      },
+      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+    );
+    const sweepUnchanged = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepUnchanged.candidates).toEqual([]);
+
+    // 3. Selling out lot B (pure removal leaving already-alerted lot C) must NOT re-trigger.
+    await app.execute(
+      'finance.stock_move.record',
+      {
+        itemId: lotB.itemId,
+        date: todayIso,
+        quantity: '-5',
+        lotId: lotB.lotId,
       },
       { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
     );

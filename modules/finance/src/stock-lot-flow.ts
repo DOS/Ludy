@@ -45,6 +45,7 @@ interface UncappedFlaggedLotRow {
   readonly lot_id: string;
   readonly expiry_date: string;
   readonly created_at: Date | string;
+  readonly updated_at: Date | string;
   readonly last_in_at: Date | string | null;
 }
 
@@ -124,9 +125,12 @@ const flowStockLotExpiringCandidatesInput = z.strictObject({
 });
 
 // Returns true when at least one currently positive-balance lot in `bucket` is new relative to
-// the previous run for (entity, bucket): new month reminder, newly created lot, non-transfer
-// positive stock receipt after lastRunAt, or calendar/warnDays roll-in into the window.
-// Pure removals (sold-out lots), internal warehouse transfers, and note-only edits never re-trigger.
+// the previous run for (entity, bucket): new month reminder, newly created lot, edited expiry/active
+// metadata, non-transfer positive stock receipt after lastRunAt, or calendar/warnDays roll-in.
+// Pure removals (sold-out lots), internal warehouse transfers, transfer reversals, and standalone
+// note-only edits (same fingerprint) never re-trigger. Keeping this zero-migration trades off the
+// rare compound case of a note edit immediately after a different lot sells out in the same month
+// to ensure expiry corrections and reactivations are never suppressed.
 function hasNewFlaggedLotSince(
   bucket: StockLotExpiringBucketKey,
   lots: readonly UncappedFlaggedLotRow[],
@@ -150,6 +154,7 @@ function hasNewFlaggedLotSince(
 
   for (const lot of lots) {
     if (toIsoMs(lot.created_at) > lastRunMs) return true;
+    if (toIsoMs(lot.updated_at) > lastRunMs) return true;
     if (toIsoMs(lot.last_in_at) > lastRunMs) return true;
     const expiry = lot.expiry_date.slice(0, 10);
     if (bucket === 'expired' && expiry >= lastRunDate) return true;
@@ -168,13 +173,22 @@ async function fetchUncappedFlaggedLots(
       l.id::text AS lot_id,
       l.expiry_date::text AS expiry_date,
       l.created_at,
-      pg_catalog.max(m.created_at) FILTER (WHERE m.quantity > 0 AND m.source_type <> 'transfer') AS last_in_at
+      l.updated_at,
+      pg_catalog.max(m.created_at) FILTER (
+        WHERE m.quantity > 0
+          AND m.source_type <> 'transfer'
+          AND NOT (m.source_type = 'reversal' AND COALESCE(rev_orig.source_type, '') = 'transfer')
+      ) AS last_in_at
     FROM ludy_finance.stock_lot l
     JOIN ludy_finance.stock_item i ON i.org_id = l.org_id AND i.id = l.item_id
     JOIN ludy_finance.stock_move m
       ON m.org_id = l.org_id
      AND m.legal_entity_id = l.legal_entity_id
      AND m.lot_id = l.id
+    LEFT JOIN ludy_finance.stock_move rev_orig
+      ON m.source_type = 'reversal'
+     AND rev_orig.org_id = m.org_id
+     AND rev_orig.id = m.reverses_move_id
     WHERE l.org_id = ${ctx.orgId}::uuid
       AND l.legal_entity_id = ${entity}::uuid
       AND l.active = true
@@ -182,7 +196,7 @@ async function fetchUncappedFlaggedLots(
       AND i.track_lots = true
       AND l.expiry_date IS NOT NULL
       AND l.expiry_date <= ${cutoffDate}::date
-    GROUP BY l.id, l.expiry_date, l.created_at
+    GROUP BY l.id, l.expiry_date, l.created_at, l.updated_at
     HAVING COALESCE(pg_catalog.sum(m.quantity), 0) > 0
     ORDER BY l.id ASC`.execute(ctx.trx);
   return rows;
