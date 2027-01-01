@@ -384,4 +384,89 @@ describe('Outlook sync of the user own folders (#13844)', () => {
     });
     expect(batch.folderDeltaLinks).not.toHaveProperty('cust-1');
   });
+
+  it('sets foldersComplete=true only on a complete listing and preserves delta links when listing is truncated or incomplete (#13850)', async () => {
+    const complete = fakeGraph({ folders: [...SYSTEM, { id: 'cust-1', name: 'Cust 1' }] });
+    const okBatch = await complete.connector.syncIncremental('tok', null, {
+      folderDeltaLinks: { 'cust-1': `${GRAPH}/cust-1/messages/delta?$deltatoken=ok` },
+    });
+    expect(okBatch.foldersComplete).toBe(true);
+
+    // Transient failure on a well-known folder lookup -> foldersComplete must be false and unreturned links preserved.
+    const lookupFailed = fakeGraph({
+      folders: [...SYSTEM, { id: 'cust-1', name: 'Cust 1' }],
+      lookupStatus: { archive: 503 },
+    });
+    const lookupBatch = await lookupFailed.connector.syncIncremental('tok', null, {
+      folderDeltaLinks: { 'unseen-live': `${GRAPH}/unseen-live/messages/delta?$deltatoken=keep` },
+    });
+    expect(lookupBatch.foldersComplete).toBe(false);
+    expect(lookupBatch.folderDeltaLinks).not.toHaveProperty('unseen-live');
+
+    // Truncated listing (more than MAX_GRAPH_PAGES pages via @odata.nextLink) -> foldersComplete must be false and unseen link kept.
+    let page = 0;
+    const reply = (status: number, body: unknown) => ({
+      status,
+      headers: {},
+      body: Buffer.from(JSON.stringify(body), 'utf8'),
+    });
+    const truncatedConnector = new LudyMailOutlookConnector({
+      clientId: 'c',
+      clientSecret: 's',
+      requestFn: (async (url: string) => {
+        const lookup = /\/mailFolders\/([a-z]+)\?\$select=id$/.exec(url)?.[1];
+        if (lookup) return lookup === 'inbox' ? reply(200, { id: 'inbox-1' }) : reply(404, {});
+        if (/\/mailFolders\/([^/]+)\/messages\/delta/.test(url)) {
+          const id = /\/mailFolders\/([^/]+)\/messages\/delta/.exec(url)![1]!;
+          return reply(200, { value: [], '@odata.deltaLink': `${GRAPH}/${id}/messages/delta?$deltatoken=ok` });
+        }
+        if (/\/childFolders\?/.test(url)) return reply(200, { value: [] });
+        page += 1;
+        return reply(200, {
+          value: page === 1 ? [{ id: 'inbox-1', displayName: 'Inbox', childFolderCount: 0 }] : [{ id: `f-${page}`, displayName: `Folder ${page}`, childFolderCount: 0 }],
+          '@odata.nextLink': `${GRAPH}?$skip=${page}`,
+        });
+      }) as never,
+    });
+    const truncatedBatch = await truncatedConnector.syncIncremental('tok', null, {
+      folderDeltaLinks: { 'live-beyond-cap': `${GRAPH}/live-beyond-cap/messages/delta?$deltatoken=keep` },
+    });
+    expect(truncatedBatch.foldersComplete).toBe(false);
+    expect(truncatedBatch.folderDeltaLinks).not.toHaveProperty('live-beyond-cap');
+
+    // Empty folder listing (no inbox) -> never report complete.
+    const empty = fakeGraph({ folders: [] });
+    const emptyBatch = await empty.connector.syncIncremental('tok', null, {
+      folderDeltaLinks: { 'cust-1': `${GRAPH}/cust-1/messages/delta?$deltatoken=keep` },
+    });
+    expect(emptyBatch.foldersComplete).toBe(false);
+    expect(emptyBatch.folderDeltaLinks).not.toHaveProperty('cust-1');
+
+    // A custom folder moved under Deleted Items (trash-1) must be reported in skippedProviderFolderIds so worker pruning removes it (#13850).
+    const underTrash = fakeGraph({
+      folders: [...SYSTEM, { id: 'deleted-sub', name: 'OldFolder', parent: 'trash-1' }, { id: 'live-sub', name: 'Live' }],
+    });
+    const underTrashBatch = await underTrash.connector.syncIncremental('tok', null, { folderDeltaLinks: {} });
+    expect(underTrashBatch.foldersComplete).toBe(true);
+    expect(underTrashBatch.skippedProviderFolderIds).toContain('deleted-sub');
+    expect(underTrashBatch.skippedProviderFolderIds).not.toContain('live-sub');
+
+    // Early pendingItems drain pass must still report skippedProviderFolderIds so skipped folders are not re-created (#13850).
+    const drainCursor = JSON.stringify({
+      pendingItems: [
+        {
+          id: 'p-1',
+          conversationId: 'c-1',
+          providerFolderId: 'inbox-1',
+          isRead: false,
+          isFlagged: false,
+          receivedDateTime: null,
+          direction: 'inbound',
+        },
+      ],
+    });
+    const drainBatch = await underTrash.connector.syncIncremental('tok', drainCursor, { folderDeltaLinks: {} });
+    expect(drainBatch.skippedProviderFolderIds).toContain('deleted-sub');
+    expect(drainBatch.skippedProviderFolderIds).not.toContain('live-sub');
+  });
 });

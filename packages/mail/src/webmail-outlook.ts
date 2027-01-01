@@ -399,7 +399,12 @@ export class LudyMailOutlookConnector {
 
   private async discoverFolders(
     accessToken: string,
-  ): Promise<{ folders: WebmailFolderSummary[]; skippedFolderIds: ReadonlySet<string>; systemFoldersKnown: boolean }> {
+  ): Promise<{
+    folders: WebmailFolderSummary[];
+    skippedFolderIds: ReadonlySet<string>;
+    systemFoldersKnown: boolean;
+    foldersComplete: boolean;
+  }> {
     const MAX_GRAPH_PAGES = 20;
     const MAX_FOLDERS = 500;
     const { wellKnownById, complete } = await this.resolveWellKnownFolderIds(accessToken);
@@ -415,6 +420,7 @@ export class LudyMailOutlookConnector {
     ];
     let pagesFetched = 0;
     let customSort = 100;
+    let listingComplete = true;
 
     while (queue.length > 0 && pagesFetched < MAX_GRAPH_PAGES && folders.length < MAX_FOLDERS) {
       const next = queue.shift()!;
@@ -443,7 +449,10 @@ export class LudyMailOutlookConnector {
       }
 
       for (const item of res.data?.value ?? []) {
-        if (folders.length >= MAX_FOLDERS) break;
+        if (folders.length >= MAX_FOLDERS) {
+          listingComplete = false;
+          break;
+        }
         if (!item.id || !item.displayName || seenIds.has(item.id)) continue;
         seenIds.add(item.id);
         const fullName = next.prefix ? `${next.prefix}/${item.displayName}` : item.displayName;
@@ -459,22 +468,41 @@ export class LudyMailOutlookConnector {
           kind: cls.kind,
           sortOrder: cls.kind === 'custom' ? customSort++ : cls.sortOrder,
         });
-        if ((item.childFolderCount ?? 0) > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
-          queue.push({
-            url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,childFolderCount`,
-            prefix: fullName,
-            skipped: skipped || OUTLOOK_SKIPPED_SUBTREE_KINDS.has(cls.kind),
-          });
+        if ((item.childFolderCount ?? 0) > 0) {
+          if (pagesFetched + queue.length < MAX_GRAPH_PAGES) {
+            queue.push({
+              url: `https://graph.microsoft.com/v1.0/me/mailFolders/${encodeURIComponent(item.id)}/childFolders?$top=100&$select=id,displayName,childFolderCount`,
+              prefix: fullName,
+              skipped: skipped || OUTLOOK_SKIPPED_SUBTREE_KINDS.has(cls.kind),
+            });
+          } else {
+            listingComplete = false;
+          }
         }
       }
 
       const nextLink = res.data?.['@odata.nextLink'];
-      if (typeof nextLink === 'string' && nextLink.length > 0 && pagesFetched + queue.length < MAX_GRAPH_PAGES) {
-        queue.unshift({ url: nextLink, prefix: next.prefix, skipped: next.skipped });
+      if (typeof nextLink === 'string' && nextLink.length > 0) {
+        if (pagesFetched + queue.length < MAX_GRAPH_PAGES) {
+          queue.unshift({ url: nextLink, prefix: next.prefix, skipped: next.skipped });
+        } else {
+          listingComplete = false;
+        }
       }
     }
+    if (queue.length > 0) listingComplete = false;
 
-    return { folders: folders.sort((a, b) => a.sortOrder - b.sortOrder), skippedFolderIds, systemFoldersKnown: complete };
+    const foldersComplete =
+      complete &&
+      listingComplete &&
+      folders.some((f) => f.kind === 'inbox');
+
+    return {
+      folders: folders.sort((a, b) => a.sortOrder - b.sortOrder),
+      skippedFolderIds,
+      systemFoldersKnown: complete,
+      foldersComplete,
+    };
   }
 
   async sendMime(args: { accessToken: string; rawRfc822: string }): Promise<void> {
@@ -719,7 +747,7 @@ export class LudyMailOutlookConnector {
         ? Math.floor(opts.maxRawBytes)
         : null;
     const perFolderMode = opts?.folderDeltaLinks !== undefined;
-    const { folders, skippedFolderIds, systemFoldersKnown } = await this.discoverFolders(accessToken);
+    const { folders, skippedFolderIds, systemFoldersKnown, foldersComplete } = await this.discoverFolders(accessToken);
     const listedIds = new Set(folders.map((f) => f.providerFolderId));
 
     interface OutlookPendingItem {
@@ -851,7 +879,7 @@ export class LudyMailOutlookConnector {
         }
       }
       for (const id of Object.keys(externalDeltaByFolder)) {
-        if (!listedIds.has(id) || skippedFolderIds.has(id)) updates[id] = null;
+        if ((foldersComplete && !listedIds.has(id)) || skippedFolderIds.has(id)) updates[id] = null;
       }
       return updates;
     };
@@ -912,6 +940,7 @@ export class LudyMailOutlookConnector {
       }
       return {
         folders,
+        ...(skippedFolderIds.size > 0 ? { skippedProviderFolderIds: [...skippedFolderIds] } : {}),
         upserts,
         deletedProviderMessageIds,
         flagUpdates,
@@ -1151,9 +1180,9 @@ export class LudyMailOutlookConnector {
       await syncOneFolder(folder);
     }
 
-    // Links of folders that are gone would fill the cursor.
+    // Only clear links of folders missing from a complete listing; an incomplete listing must not drop live state.
     for (const id of Object.keys(nextDeltaByFolder)) {
-      if (!listedIds.has(id) || skippedFolderIds.has(id)) clearFolderLink(id);
+      if ((foldersComplete && !listedIds.has(id)) || skippedFolderIds.has(id)) clearFolderLink(id);
     }
 
     // Then the user's own folders, where Outlook rules file mail, each pass starting after the last one read.
@@ -1202,6 +1231,8 @@ export class LudyMailOutlookConnector {
     const serializedCursor = serializeCursor(nextPendingItems);
     return {
       folders,
+      foldersComplete,
+      ...(skippedFolderIds.size > 0 ? { skippedProviderFolderIds: [...skippedFolderIds] } : {}),
       upserts,
       deletedProviderMessageIds,
       flagUpdates,
