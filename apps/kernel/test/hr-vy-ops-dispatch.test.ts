@@ -498,6 +498,7 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
           pendingCorrectionCount: 0,
           pendingOvertimeCount: 1,
           timesheetDisputeCount: 1,
+          retainedLockBlockerCount: 0,
           lateCount: 2,
           earlyLeaveCount: 1,
           snapshotMissingCheckoutCount: 1,

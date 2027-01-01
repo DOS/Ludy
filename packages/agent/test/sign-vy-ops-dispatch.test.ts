@@ -144,6 +144,35 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Payment-milestone reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Installment-milestone reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Milestone-payment reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Milestone-installment reminders',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(hasSingleSignVyOpsTopic('Payment-milestone reminders')).toBe(true);
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Milestone payment reminders',
         language: 'en',
       }).kind,

@@ -1286,10 +1286,12 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
         resolved: 0,
       });
       expect(res.pack.exceptions).toMatchObject({
+        totalBlockers: 7,
         missingCheckoutCount: 1,
         geofenceKioskAnomalyCount: 1,
         pendingOvertimeCount: 1,
         timesheetDisputeCount: 2,
+        retainedLockBlockerCount: 1,
         lateCount: 8,
         earlyLeaveCount: 1,
         snapshotMissingCheckoutCount: 1,
@@ -1302,24 +1304,12 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
           { code: 'monthly_ot_exceeded', count: 1 },
         ]),
       );
-      expect(res.pack.suppressedDepartmentCount).toBe(2);
+      // Complementary suppression: 2 solo departments where only 1 has confirmations must also
+      // suppress the multi-person department so org totals minus visible rows cannot isolate it.
+      expect(res.pack.suppressedDepartmentCount).toBe(3);
       expect(res.pack.departments).toHaveLength(3);
-      expect(res.pack.departments[0]).toMatchObject({
-        alias: 'D1',
-        headcount: 2,
-        suppressed: false,
-        pendingCount: 1,
-        disputedCount: 1,
-        missingCheckoutCount: 1,
-        lateCount: 3,
-        earlyLeaveCount: 1,
-        geofenceKioskAnomalyCount: 1,
-        pendingOvertimeCount: 1,
-        art107WarningCount: 1,
-      });
-      for (const sup of [res.pack.departments[1], res.pack.departments[2]]) {
+      for (const sup of res.pack.departments) {
         expect(sup).toMatchObject({
-          headcount: 1,
           suppressed: true,
           pendingCount: null,
           confirmedCount: null,
@@ -1385,6 +1375,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(emptyRes.pack.hasPeriod).toBe(false);
       expect(emptyRes.pack.periodStatus).toBe('not_published');
       expect(emptyRes.pack.signoff.total).toBe(0);
+      expect(emptyRes.pack.exceptions.retainedLockBlockerCount).toBe(0);
       expect(emptyRes.pack.suppressedDepartmentCount).toBe(2);
     }
 
@@ -1417,6 +1408,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(staleRes.pack.exceptions.missingCheckoutCount).toBe(1);
       expect(staleRes.pack.exceptions.snapshotMissingCheckoutCount).toBe(1);
       expect(staleRes.pack.exceptions.totalBlockers).toBe(1);
+      expect(staleRes.pack.exceptions.retainedLockBlockerCount).toBe(0);
       expect(staleRes.pack.suppressedDepartmentCount).toBe(2);
       expect(staleRes.pack.departments[0]).toMatchObject({
         alias: 'D1',
@@ -1488,6 +1480,213 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     if (compRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
       expect(compRes.pack.suppressedDepartmentCount).toBe(2);
       expect(compRes.pack.departments.every((d) => d.suppressed && d.lateCount === null && d.disputedCount === null)).toBe(true);
+    }
+  });
+
+  it('prevents differencing with 2 masked departments and surfaces erased-employee lock blockers without PII (#14215)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-14215',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const month = '2026-11';
+
+    // 1. Two solo departments where ONLY 1 has confirmations + one 2-person department:
+    // all 3 departments must be suppressed so org totals minus visible rows cannot isolate the solo row.
+    const { orgId: oneConfOrgId } = await createOrg(rt, asUser(owner), 'Vy TS 2-Masked 1-Conf Org');
+    const oneConfEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [oneConfOrgId],
+      )
+    ).rows[0]!.id;
+    const dMulti = randomUUID();
+    const dSoloA = randomUUID();
+    const dSoloB = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Multi 14215', 'M1', 'production', $4),
+         ($1, $5, $3, 'Solo A 14215', 'SA', 'admin', $4),
+         ($1, $6, $3, 'Solo B 14215', 'SB', 'admin', $4)`,
+      [oneConfOrgId, dMulti, oneConfEntityId, owner, dSoloA, dSoloB],
+    );
+    const e1 = randomUUID();
+    const e2 = randomUUID();
+    const eSoloA = randomUUID();
+    const eSoloB = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Emp Multi 1', 'active', NULL, $5),
+         ($1, $6, $3, $4, 'Emp Multi 2', 'active', NULL, $5),
+         ($1, $7, $3, $8, 'Emp Solo A', 'active', NULL, $5),
+         ($1, $9, $3, $10, 'Emp Solo B', 'active', NULL, $5)`,
+      [oneConfOrgId, e1, oneConfEntityId, dMulti, owner, e2, eSoloA, dSoloA, eSoloB, dSoloB],
+    );
+    const periodOneConf = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, published_at, published_by, created_by)
+       VALUES ($1, $2, $3, $4, 'published', now(), $5, $5)`,
+      [oneConfOrgId, periodOneConf, oneConfEntityId, month, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_confirmation
+         (org_id, id, legal_entity_id, period_id, employee_id, department_id,
+          late_count, early_leave_count, missing_checkout_count, status)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 1, 0, 0, 'confirmed'),
+         ($1, $7, $3, $4, $8, $6, 2, 0, 0, 'confirmed'),
+         ($1, $9, $3, $4, $10, $11, 7, 3, 0, 'disputed')`,
+      [
+        oneConfOrgId,
+        randomUUID(), oneConfEntityId, periodOneConf, e1, dMulti,
+        randomUUID(), e2,
+        randomUUID(), eSoloA, dSoloA,
+      ],
+    );
+
+    const oneConfRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month },
+      { actor: asUser(owner), orgId: oneConfOrgId, idempotencyKey: `hr-vy-ts-14215-a1-${randomUUID().slice(0, 8)}` },
+    );
+    expect(oneConfRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (oneConfRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(oneConfRes.pack.suppressedDepartmentCount).toBe(3);
+      expect(oneConfRes.pack.departments).toHaveLength(3);
+      expect(
+        oneConfRes.pack.departments.every(
+          (d) =>
+            d.suppressed &&
+            d.pendingCount === null &&
+            d.confirmedCount === null &&
+            d.disputedCount === null &&
+            d.resolvedCount === null &&
+            d.missingCheckoutCount === null &&
+            d.lateCount === null &&
+            d.earlyLeaveCount === null,
+        ),
+      ).toBe(true);
+      // Verify no visible department exists to subtract from org totals.
+      expect(oneConfRes.pack.departments.filter((d) => !d.suppressed)).toHaveLength(0);
+      expect(oneConfRes.pack.signoff).toEqual({
+        total: 3,
+        pending: 0,
+        confirmed: 2,
+        disputed: 1,
+        resolved: 0,
+      });
+    }
+
+    // Adding a confirmation for the second solo department makes residual k = 2 across 2 masked
+    // departments, so the multi-person department stays visible again.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_confirmation
+         (org_id, id, legal_entity_id, period_id, employee_id, department_id,
+          late_count, early_leave_count, missing_checkout_count, status)
+       VALUES ($1, $2, $3, $4, $5, $6, 0, 0, 0, 'confirmed')`,
+      [oneConfOrgId, randomUUID(), oneConfEntityId, periodOneConf, eSoloB, dSoloB],
+    );
+    const twoConfRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month },
+      { actor: asUser(owner), orgId: oneConfOrgId, idempotencyKey: `hr-vy-ts-14215-a2-${randomUUID().slice(0, 8)}` },
+    );
+    expect(twoConfRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (twoConfRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(twoConfRes.pack.suppressedDepartmentCount).toBe(2);
+      expect(twoConfRes.pack.departments.filter((d) => !d.suppressed)).toHaveLength(1);
+      expect(twoConfRes.pack.departments[0]).toMatchObject({
+        alias: 'D1',
+        headcount: 2,
+        suppressed: false,
+        confirmedCount: 2,
+        lateCount: 3,
+      });
+    }
+
+    // 2. Erased-employee-only pending confirmation still blocks locking: keep erased details
+    // excluded from signoff counts while surfacing retainedLockBlockerCount + totalBlockers + task.
+    const { orgId: erasedOrgId } = await createOrg(rt, asUser(owner), 'Vy TS Erased Blocker Org');
+    const erasedEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [erasedOrgId],
+      )
+    ).rows[0]!.id;
+    const erasedEmpId = randomUUID();
+    const erasedName = 'Erased Only Blocker 14215';
+    const erasedReason = 'Private erased blocker note 14215';
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, display_name, status, ended_on, erased_at, created_by)
+       VALUES ($1, $2, $3, $4, 'ended', '2015-01-01'::date, now(), $5)`,
+      [erasedOrgId, erasedEmpId, erasedEntityId, erasedName, owner],
+    );
+    const erasedPeriodId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, published_at, published_by, created_by)
+       VALUES ($1, $2, $3, $4, 'published', now(), $5, $5)`,
+      [erasedOrgId, erasedPeriodId, erasedEntityId, month, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_confirmation
+         (org_id, id, legal_entity_id, period_id, employee_id,
+          late_count, early_leave_count, missing_checkout_count, status, dispute_reason)
+       VALUES ($1, $2, $3, $4, $5, 42, 13, 9, 'pending', $6)`,
+      [erasedOrgId, randomUUID(), erasedEntityId, erasedPeriodId, erasedEmpId, erasedReason],
+    );
+
+    const erasedRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month, stageTasks: true },
+      { actor: asUser(owner), orgId: erasedOrgId, idempotencyKey: `hr-vy-ts-14215-er-${randomUUID().slice(0, 8)}` },
+    );
+    expect(erasedRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (erasedRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(erasedRes.pack.canLockTimesheet).toBe(false);
+      expect(erasedRes.pack.signoff).toEqual({
+        total: 0,
+        pending: 0,
+        confirmed: 0,
+        disputed: 0,
+        resolved: 0,
+      });
+      expect(erasedRes.pack.exceptions).toMatchObject({
+        retainedLockBlockerCount: 1,
+        totalBlockers: 1,
+        lateCount: 0,
+        earlyLeaveCount: 0,
+        snapshotMissingCheckoutCount: 0,
+      });
+      expect(erasedRes.pack.departments).toHaveLength(0);
+    }
+    expect(erasedRes.draftTasks).toHaveLength(1);
+    expect(erasedRes.draftTasks[0]).toMatchObject({
+      key: 'timesheet.signoff_exceptions_review',
+      priority: 'high',
+      count: 1,
+    });
+    expect(erasedRes.stagedTaskIds).toHaveLength(1);
+    expect(erasedRes.summaryEn).toContain('retained lock blocker');
+    expect(erasedRes.summaryVi).toContain('hồ sơ đã xóa');
+
+    const erasedSerialized = JSON.stringify(erasedRes);
+    for (const secret of [erasedEmpId, erasedName, erasedReason]) {
+      expect(erasedSerialized, `leaked erased value: ${secret}`).not.toContain(secret);
+    }
+    const erasedContentSerialized = JSON.stringify({
+      pack: erasedRes.pack,
+      draftTasks: erasedRes.draftTasks,
+      summaryVi: erasedRes.summaryVi,
+      summaryEn: erasedRes.summaryEn,
+    });
+    for (const secret of ['42', '13', '9']) {
+      expect(erasedContentSerialized, `leaked erased metric: ${secret}`).not.toContain(secret);
     }
   });
 

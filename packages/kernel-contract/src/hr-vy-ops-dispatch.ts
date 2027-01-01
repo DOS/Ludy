@@ -437,6 +437,7 @@ export const zHrVyOpsTimesheetSignoffExceptionsPack = z.strictObject({
     pendingCorrectionCount: z.number().int().nonnegative(),
     pendingOvertimeCount: z.number().int().nonnegative(),
     timesheetDisputeCount: z.number().int().nonnegative(),
+    retainedLockBlockerCount: z.number().int().nonnegative(),
     lateCount: z.number().int().nonnegative(),
     earlyLeaveCount: z.number().int().nonnegative(),
     snapshotMissingCheckoutCount: z.number().int().nonnegative(),

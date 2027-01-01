@@ -585,6 +585,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
         pendingCorrectionCount: 0,
         pendingOvertimeCount: 1,
         timesheetDisputeCount: 2,
+        retainedLockBlockerCount: 0,
         lateCount: 3,
         earlyLeaveCount: 1,
         snapshotMissingCheckoutCount: 1,
