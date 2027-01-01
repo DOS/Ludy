@@ -602,7 +602,7 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
     mountMessengerAttachmentRoutes(msgApp, {
       runtime: msgRuntime,
       store,
-      directUploads: new ConcurrencyLimiter(2),
+      directUploads: new ConcurrencyLimiter({ total: 2 }),
       busy: () => new DomainError('BUSY', 503, 'busy'),
       readOrgHeader: () => orgId,
       resolveOrg: async () => orgId,
