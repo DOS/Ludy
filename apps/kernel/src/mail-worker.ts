@@ -1085,12 +1085,15 @@ async function flushPendingWritebacks(args: {
       const hasAction =
         moveTo !== null || item.pendingRead !== null || item.pendingFlag !== null;
 
+      const claimedLeaseField =
+        item.claimedLeaseUntil !== undefined ? { claimedLeaseUntil: item.claimedLeaseUntil } : {};
       const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
       if (!hasAction || (item.messages.length === 0 && !incompleteMove)) {
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
           expectedWritebackGen: item.writebackGen,
+          ...claimedLeaseField,
           appliedMoveGen: item.pendingMoveGen,
           appliedReadGen: item.pendingReadGen,
           appliedFlagGen: item.pendingFlagGen,
@@ -1103,6 +1106,7 @@ async function flushPendingWritebacks(args: {
           mailboxId,
           threadId: item.threadId,
           expectedWritebackGen: item.writebackGen,
+          ...claimedLeaseField,
           appliedMoveGen: null,
           appliedReadGen: null,
           appliedFlagGen: null,
@@ -1161,6 +1165,7 @@ async function flushPendingWritebacks(args: {
         await executeWithCredential('mail.sync.writeback_fail', {
           mailboxId,
           threadId: item.threadId,
+          ...claimedLeaseField,
           errorCode: 'MAILBOX_WRITEBACK_PROVIDER_UNAVAILABLE',
           permanent: false,
           appliedMoveGen: null,
@@ -1219,6 +1224,7 @@ async function flushPendingWritebacks(args: {
           mailboxId,
           threadId: item.threadId,
           expectedWritebackGen: item.writebackGen,
+          ...claimedLeaseField,
           appliedMoveGen: deferAck ? null : item.pendingMoveGen,
           movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
           movedMessages,
@@ -1230,6 +1236,7 @@ async function flushPendingWritebacks(args: {
           await executeWithCredential('mail.sync.writeback_fail', {
             mailboxId,
             threadId: item.threadId,
+            ...claimedLeaseField,
             errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
             permanent: false,
             appliedMoveGen: item.pendingMoveGen,
@@ -1250,6 +1257,7 @@ async function flushPendingWritebacks(args: {
             mailboxId,
             threadId: item.threadId,
             expectedWritebackGen: item.writebackGen,
+            ...claimedLeaseField,
             appliedMoveGen: null,
             movedFolderId: partialMoved.length > 0 && moveTo !== null ? item.pendingMoveFolderId : null,
             movedMessages: partialMoved.length > 0 ? mapMoved(partialMoved) : [],
@@ -1259,6 +1267,7 @@ async function flushPendingWritebacks(args: {
         }
 
         if (isPermanentAuthError(error)) {
+          // mail.sync.apply atomically clears held writeback_lease_until leases when setting needs_reauth.
           await executeWithCredential('mail.sync.apply', {
             mailboxId,
             mailboxStatus: 'needs_reauth',
@@ -1275,6 +1284,7 @@ async function flushPendingWritebacks(args: {
         await executeWithCredential('mail.sync.writeback_fail', {
           mailboxId,
           threadId: item.threadId,
+          ...claimedLeaseField,
           errorCode,
           permanent,
           appliedMoveGen: item.pendingMoveGen,
