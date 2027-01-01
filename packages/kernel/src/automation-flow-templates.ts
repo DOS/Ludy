@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (34 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (35 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14168, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1638,6 +1638,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát cảnh báo trần làm thêm giờ (Điều 107 BLLĐ)',
           description:
             'Có cảnh báo nhân sự sắp chạm hoặc vượt giới hạn làm thêm giờ theo Điều 107 BLLĐ 2019 (tháng/năm/12h ngày). Mở Ludy Nhân sự để kiểm tra chi tiết và chủ động điều phối ca làm hoặc phê duyệt thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ hay số liệu cá nhân; không tự từ chối đơn OT và không tự sửa lịch ca.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'stock_low_reorder_review',
+    titleVi: 'Hàng sắp hết theo tốc độ bán 8 tuần -> Tóm tắt & tạo việc rà soát đặt hàng',
+    titleEn: 'Low stock by 8-week velocity -> Summary & reorder review task',
+    descriptionVi:
+      'Định kỳ so sánh tốc độ bán 8 tuần gần nhất với thời gian giao hàng của nhà cung cấp để cảnh báo mặt hàng sắp hết. Hệ thống tóm tắt mức độ khẩn cấp (có mẫu dự phòng khi tắt AI, không gửi mã hàng, tên hàng hay số lượng thô cho AI), tạo đầu việc rà soát đặt hàng R1 và gửi thông báo chỉ kèm liên kết. Không tự tạo đơn đặt hàng hay gửi email/Zalo cho nhà cung cấp.',
+    descriptionEn:
+      'Periodically compares 8-week sales velocity against supplier lead days to flag low-stock items. Summarizes urgency (deterministic fallback when AI is off, excluding item names, SKU codes, and raw quantities from AI facts), creates an R1 reorder review task, and sends a link-only notice. Zero automatic purchase orders or outbound supplier emails/Zalo messages.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.stock.low',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_stock_low',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn mức độ cảnh báo sắp hết hàng dựa trên số ngày tồn kho dự kiến và thời gian giao hàng. Tuyệt đối không nêu mã hàng, tên hàng, tên nhà cung cấp hay số lượng thô.',
+        },
+      },
+      {
+        id: 'create_stock_low_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát đặt hàng lại {{trigger.stockLow.itemCode}} ({{trigger.stockLow.bucketLabel}})',
+          description:
+            '{{steps.summarize_stock_low.summary}}\nMặt hàng: {{trigger.stockLow.itemName}} ({{trigger.stockLow.itemCode}}). Tồn kho: {{trigger.stockLow.onHand}} {{trigger.stockLow.unit}}, bán TB: {{trigger.stockLow.dailyOut}}/ngày, còn khoảng {{trigger.stockLow.coverDays}} ngày (thời gian giao hàng {{trigger.stockLow.leadDays}} ngày). Đề xuất đặt thử: {{trigger.stockLow.suggestedQuantity}} {{trigger.stockLow.unit}}. Mở Ludy Tài chính (Hàng hóa / Sắp hết hàng) để kiểm tra nhà cung cấp và tự lập đơn đặt hàng. Hệ thống không tự tạo đơn đặt hàng hay gửi email/Zalo cho nhà cung cấp.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

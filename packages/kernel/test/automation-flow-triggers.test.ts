@@ -13,6 +13,7 @@ import {
   SIGN_ATTENTION_REASONS,
   SIGN_STUCK_VIEWED_HOURS,
   SIGN_STUCK_VIEWED_MS,
+  STOCK_LOW_BUCKET_KEYS,
   TAX_DEADLINE_BUCKET_KEYS,
   bankBalanceDriftBucket,
   evaluateMonthEndWindow,
@@ -20,9 +21,11 @@ import {
   formatBankBalanceLikelyCauseLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
+  formatStockLowBucketLabel,
   formatTaxDeadlineBucketLabel,
   monthEndPeriodBounds,
   normalizeTriggerEvent,
+  stockLowBucket,
   taxDeadlineBucket,
 } from '../src/automation-flow-triggers.ts';
 
@@ -1499,6 +1502,106 @@ describe('Wave 43-4 finance.bank.balance_mismatch trigger & starter template (#1
     expect(String(steps[1]?.config.title)).toContain('bankMismatch.driftBucketLabel');
     expect(String(steps[1]?.config.description)).toContain('không tự động');
     expect(steps.some((s) => /^finance\.(voucher|journal|reverse|bank)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 44-5 finance.stock.low trigger & starter template (#14168)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000445';
+  const ITEM_ID = '00000000-0000-4000-8000-000000000446';
+
+  it('buckets low-stock cover days using exact decimal onHand and formats VI/EN labels without em dashes', () => {
+    expect([...STOCK_LOW_BUCKET_KEYS]).toEqual([
+      'out_of_stock',
+      'critical',
+      'low',
+      'warning',
+    ]);
+    expect(stockLowBucket(0, '0')).toBe('out_of_stock');
+    expect(stockLowBucket(2, '-1.5')).toBe('out_of_stock');
+    expect(stockLowBucket(0, '0.5')).toBe('critical');
+    expect(stockLowBucket(1, '1')).toBe('critical');
+    expect(stockLowBucket(3, '3')).toBe('critical');
+    expect(stockLowBucket(4, '4')).toBe('low');
+    expect(stockLowBucket(7, '7')).toBe('low');
+    expect(stockLowBucket(8, '8')).toBe('warning');
+
+    for (const bucket of STOCK_LOW_BUCKET_KEYS) {
+      expect(formatStockLowBucketLabel(bucket, 'vi').length).toBeGreaterThan(0);
+      expect(formatStockLowBucketLabel(bucket, 'en').length).toBeGreaterThan(0);
+      expect(formatStockLowBucketLabel(bucket, 'vi')).not.toMatch(/[\u2013\u2014]/);
+      expect(formatStockLowBucketLabel(bucket, 'en')).not.toMatch(/[\u2013\u2014]/);
+    }
+  });
+
+  it('normalizes finance.stock.low without trusting caller item names, codes, quantities, or suppliers', () => {
+    const res = normalizeTriggerEvent('finance.stock.low', {
+      legal_entity_id: ENTITY_ID,
+      item_id: ITEM_ID,
+      asOfDate: '2027-01-01',
+      bucket: 'critical',
+      itemCode: 'SPOOF-SKU',
+      itemName: 'Injected item name',
+      onHand: '9999',
+      dailyOut: '500',
+      suggestedQuantity: '1000',
+      supplierName: 'Secret Supplier Co',
+      supplierEmail: 'supplier@secret.example',
+    });
+    expect(res.recordId).toBe(ITEM_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID, itemId: ITEM_ID });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-01', bucket: 'critical' });
+    const serialized = JSON.stringify(res);
+    expect(serialized).not.toContain('SPOOF-SKU');
+    expect(serialized).not.toContain('Injected item name');
+    expect(serialized).not.toContain('9999');
+    expect(serialized).not.toContain('Secret Supplier Co');
+    expect(serialized).not.toContain('supplier@secret.example');
+
+    const invalid = normalizeTriggerEvent('finance.stock.low', {
+      legalEntityId: ENTITY_ID,
+      itemId: 'not-a-uuid',
+      asOfDate: '01-01-2027',
+      bucket: 'arbitrary',
+    });
+    expect(invalid.recordId).toBe(ENTITY_ID);
+    expect(invalid.ids).toEqual({ legalEntityId: ENTITY_ID, itemId: null });
+    expect(invalid.scalars).toEqual({ asOfDate: null, bucket: null });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.stock.low'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('stockLow.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /supplier|email|party|price|cost|taxCode/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup stock_low_reorder_review template with AI-off fallback and zero auto-PO/sends', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('stock_low_reorder_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.stock.low');
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('stockLow.itemCode');
+    expect(String(steps[1]?.config.title)).toContain('stockLow.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự tạo đơn đặt hàng');
+    expect(steps.some((s) => /^(finance\.|crm\.|email\.|zalo\.)/i.test(s.actionType))).toBe(false);
   });
 });
 

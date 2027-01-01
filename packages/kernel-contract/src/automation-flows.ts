@@ -9,6 +9,7 @@ import {
 } from './hr-journey.ts';
 import { zHrOvertimeAnnualCapHours } from './hr-overtime.ts';
 import { zId } from './schemas.ts';
+import { STOCK_LEAD_DAYS_DEFAULT, STOCK_LEAD_DAYS_MAX } from './stock.ts';
 
 export const FLOW_STATUSES = ['draft', 'enabled', 'paused', 'archived'] as const;
 export type FlowStatus = (typeof FLOW_STATUSES)[number];
@@ -91,6 +92,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.recurring_expense.due',
   'finance.month_end.approaching',
   'finance.tax_deadline.approaching',
+  'finance.stock.low',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
@@ -420,6 +422,16 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
     { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
   ],
   'finance.tax_deadline.approaching': [{ kind: 'integer', key: 'horizonDays', min: 1, max: 14, defaultValue: 14 }],
+  'finance.stock.low': [
+    {
+      kind: 'integer',
+      key: 'leadDays',
+      min: 1,
+      max: STOCK_LEAD_DAYS_MAX,
+      defaultValue: STOCK_LEAD_DAYS_DEFAULT,
+      optional: true,
+    },
+  ],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
   'hr.journey.overdue': [
