@@ -509,8 +509,22 @@ suite('Ludy Flows Wave 47-4 compliance doc renewal suppression (#14293 item 1)',
       { actor: asUser(owner), orgId: orgRenew },
     );
     const liveFutureFlow = await appRt.execute<FlowView>(
-      'kernel.flow.install_template',
-      { templateKey: 'compliance_doc_expiring_review', enable: true, legalEntityId: liveFutureLe },
+      'kernel.flow.create',
+      {
+        name: 'HR Compliance Doc Future Issued Dry Run',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.compliance_doc.expiring_soon',
+        triggerConfig: { horizonDays: 30 },
+        legalEntityId: liveFutureLe,
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
       { actor: asUser(owner), orgId: orgRenew },
     );
 
