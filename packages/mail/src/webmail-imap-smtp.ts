@@ -20,6 +20,9 @@ import type {
   WebmailRawSendResult,
   WebmailSentLookupResult,
   WebmailSyncedRawMessage,
+  WebmailWritebackMovedMessage,
+  WebmailWritebackRequest,
+  WebmailWritebackResult,
 } from './webmail-types.ts';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -97,6 +100,10 @@ export interface ImapSyncSession {
     priorState: ImapFolderPriorState,
     opts?: ImapFolderSyncOptions,
   ): Promise<ImapFolderSyncResult>;
+  applyThreadChanges(
+    request: WebmailWritebackRequest,
+    opts?: { deadlineMs?: number },
+  ): Promise<WebmailWritebackResult>;
   close(): Promise<void>;
 }
 
@@ -106,6 +113,8 @@ interface ActiveImapConnection {
   nextTag: () => string;
   supportsSpecialUse: boolean;
   supportsCondstore: boolean;
+  supportsMove: boolean;
+  supportsUidPlus: boolean;
 }
 
 export interface ImapSmtpConnectorOptions {
@@ -476,18 +485,64 @@ class LineSocketReader {
   }
 }
 
-async function readImapTagged(reader: LineSocketReader, tag: string): Promise<{ status: string; untagged: string[] }> {
+async function readImapTagged(
+  reader: LineSocketReader,
+  tag: string,
+): Promise<{ status: string; untagged: string[]; taggedLine: string }> {
   const untagged: string[] = [];
   for (let i = 0; i < 1000; i += 1) {
     const line = await reader.nextLine();
     if (line.startsWith(`${tag} `)) {
       const rest = line.slice(tag.length + 1);
       const status = rest.split(/\s+/, 1)[0]?.toUpperCase() ?? '';
-      return { status, untagged };
+      return { status, untagged, taggedLine: rest };
     }
     untagged.push(line);
   }
   throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP server sent too many untagged lines');
+}
+
+function expandImapUidToken(raw: string, maxItems = 500): number[] | null {
+  const out: number[] = [];
+  for (const part of raw.split(',')) {
+    const range = /^(\d+):(\d+)$/.exec(part);
+    if (range?.[1] && range?.[2]) {
+      const a = Number(range[1]);
+      const b = Number(range[2]);
+      if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a <= 0 || b <= 0) return null;
+      const step = a <= b ? 1 : -1;
+      for (let u = a; step > 0 ? u <= b : u >= b; u += step) {
+        out.push(u);
+        if (out.length > maxItems) return null;
+      }
+    } else if (/^\d+$/.test(part)) {
+      const u = Number(part);
+      if (!Number.isSafeInteger(u) || u <= 0) return null;
+      out.push(u);
+      if (out.length > maxItems) return null;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+function parseImapCopyUid(
+  lines: readonly string[],
+  srcUid: number,
+): { uidvalidity: string; dstUid: number } | null {
+  for (const line of lines) {
+    const match = /\[COPYUID\s+(\d+)\s+([0-9:,]+)\s+([0-9:,]+)\]/i.exec(line);
+    if (!match?.[1] || !match[2] || !match[3]) continue;
+    const srcList = expandImapUidToken(match[2]);
+    const dstList = expandImapUidToken(match[3]);
+    if (!srcList || !dstList || srcList.length !== dstList.length) continue;
+    const idx = srcList.indexOf(srcUid);
+    if (idx >= 0 && dstList[idx] !== undefined) {
+      return { uidvalidity: match[1], dstUid: dstList[idx]! };
+    }
+  }
+  return null;
 }
 
 async function readSmtpResponse(reader: LineSocketReader): Promise<{ code: number; lines: string[] }> {
@@ -843,7 +898,12 @@ export class LudyMailImapSmtpConnector {
     reader: LineSocketReader,
     nextTag: () => string,
     secret: WebmailImapSmtpSecret,
-  ): Promise<{ supportsSpecialUse: boolean; supportsCondstore: boolean }> {
+  ): Promise<{
+    supportsSpecialUse: boolean;
+    supportsCondstore: boolean;
+    supportsMove: boolean;
+    supportsUidPlus: boolean;
+  }> {
     reader.setOperationTimeout(this.timeoutMs);
     const greeting = await reader.nextLine();
     if (!greeting.toUpperCase().startsWith('* OK')) {
@@ -869,6 +929,8 @@ export class LudyMailImapSmtpConnector {
     return {
       supportsSpecialUse: capTokens.has('SPECIAL-USE'),
       supportsCondstore: capTokens.has('CONDSTORE'),
+      supportsMove: capTokens.has('MOVE'),
+      supportsUidPlus: capTokens.has('UIDPLUS'),
     };
   }
 
@@ -959,6 +1021,8 @@ export class LudyMailImapSmtpConnector {
           nextTag,
           supportsSpecialUse: caps.supportsSpecialUse,
           supportsCondstore: caps.supportsCondstore,
+          supportsMove: caps.supportsMove,
+          supportsUidPlus: caps.supportsUidPlus,
         };
         active = conn;
         return { conn, reused: false };
@@ -1059,6 +1123,44 @@ export class LudyMailImapSmtpConnector {
         };
 
         return attempt(true);
+      },
+      applyThreadChanges: async (
+        request: WebmailWritebackRequest,
+        opts?: { deadlineMs?: number },
+      ): Promise<WebmailWritebackResult> => {
+        const overallDeadline = effectiveDeadline(opts?.deadlineMs ?? Date.now() + this.syncCeilingMs);
+        const { conn, reused } = await ensureConnection(overallDeadline);
+        try {
+          const result = await this.applyThreadChangesOnConnection(
+            conn.socket,
+            conn.reader,
+            conn.nextTag,
+            { supportsMove: conn.supportsMove, supportsUidPlus: conn.supportsUidPlus },
+            request,
+          );
+          conn.reader.setOverallDeadline(sessionDeadline);
+          return result;
+        } catch (error) {
+          dropConnection(false);
+          if (reused && !isImapAuthError(error) && Date.now() < overallDeadline && !(error instanceof DomainError && error.details?.permanent === true)) {
+            const fresh = await ensureConnection(overallDeadline);
+            try {
+              const result = await this.applyThreadChangesOnConnection(
+                fresh.conn.socket,
+                fresh.conn.reader,
+                fresh.conn.nextTag,
+                { supportsMove: fresh.conn.supportsMove, supportsUidPlus: fresh.conn.supportsUidPlus },
+                request,
+              );
+              fresh.conn.reader.setOverallDeadline(sessionDeadline);
+              return result;
+            } catch (retryError) {
+              dropConnection(false);
+              throw retryError;
+            }
+          }
+          throw error;
+        }
       },
       close: async (): Promise<void> => {
         if (closed) return;
@@ -1902,6 +2004,179 @@ export class LudyMailImapSmtpConnector {
         connectionReusable: !abortedEarly && !stoppedForTimeBudget && reader.isUsable(),
       };
     }
+  }
+
+  /**
+   * Pushes read/unread, flag/star, and folder move changes to an IMAP server (#13642).
+   * Uses RFC 6851 `UID MOVE` when advertised, falling back to `UID COPY` + `UID STORE +FLAGS (\Deleted)` + `EXPUNGE`.
+   */
+  async applyThreadChanges(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    this.assertConfig(config);
+    assertNoControlChars(secret.username, 'IMAP username');
+    assertNoControlChars(secret.password, 'IMAP password');
+    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const socket = await this.connectFn({
+      host: config.imapHost,
+      port: config.imapPort,
+      mode: 'implicit',
+      timeoutMs: Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now())),
+      ...this.tlsTestOverrides,
+    });
+    const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
+    let tagSeq = 1;
+    const nextTag = () => `W${String(tagSeq++).padStart(3, '0')}`;
+    try {
+      const caps = await this.loginAndCapabilities(socket, reader, nextTag, secret);
+      const result = await this.applyThreadChangesOnConnection(
+        socket,
+        reader,
+        nextTag,
+        { supportsMove: caps.supportsMove, supportsUidPlus: caps.supportsUidPlus },
+        request,
+      );
+      if (reader.isUsable()) {
+        socket.write(`${nextTag()} LOGOUT\r\n`);
+      }
+      return result;
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  private async applyThreadChangesOnConnection(
+    socket: tls.TLSSocket,
+    reader: LineSocketReader,
+    nextTag: () => string,
+    caps: { supportsMove: boolean; supportsUidPlus: boolean },
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    const moveTo = request.moveTo ?? null;
+    if (moveTo) {
+      assertNoControlChars(moveTo.providerFolderId, 'IMAP target folder');
+    }
+
+    const byFolder = new Map<string, WebmailWritebackRequest['messages'][number][]>();
+    for (const msg of request.messages) {
+      if (msg.providerUid == null || !Number.isSafeInteger(msg.providerUid) || msg.providerUid <= 0) {
+        continue;
+      }
+      assertNoControlChars(msg.providerFolderId, 'IMAP source folder');
+      const group = byFolder.get(msg.providerFolderId);
+      if (group) group.push(msg);
+      else byFolder.set(msg.providerFolderId, [msg]);
+    }
+
+    const movedMessages: WebmailWritebackMovedMessage[] = [];
+    for (const [folderName, msgs] of byFolder) {
+      reader.setOperationTimeout(this.timeoutMs);
+      const selectTag = nextTag();
+      socket.write(`${selectTag} SELECT ${escapeImapQuoted(folderName)}\r\n`);
+      const selectRes = await readImapTagged(reader, selectTag);
+      if (selectRes.status !== 'OK') {
+        const permanent = /NONEXISTENT|TRYCREATE|doesn't exist/i.test(selectRes.taggedLine);
+        throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `IMAP SELECT failed for ${folderName}`, {
+          permanent,
+        });
+      }
+
+      for (const msg of msgs) {
+        const uid = msg.providerUid!;
+
+        if (request.isRead != null) {
+          reader.setOperationTimeout(this.timeoutMs);
+          const op = request.isRead ? '+FLAGS.SILENT' : '-FLAGS.SILENT';
+          const tag = nextTag();
+          socket.write(`${tag} UID STORE ${uid} ${op} (\\Seen)\r\n`);
+          const res = await readImapTagged(reader, tag);
+          if (res.status === 'BAD') {
+            throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP STORE \\Seen failed', { permanent: false });
+          }
+        }
+
+        if (request.isFlagged != null) {
+          reader.setOperationTimeout(this.timeoutMs);
+          const op = request.isFlagged ? '+FLAGS.SILENT' : '-FLAGS.SILENT';
+          const tag = nextTag();
+          socket.write(`${tag} UID STORE ${uid} ${op} (\\Flagged)\r\n`);
+          const res = await readImapTagged(reader, tag);
+          if (res.status === 'BAD') {
+            throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP STORE \\Flagged failed', { permanent: false });
+          }
+        }
+
+        if (moveTo) {
+          if (
+            msg.folderKind === 'sent' &&
+            moveTo.folderKind !== 'trash' &&
+            moveTo.folderKind !== 'spam'
+          ) {
+            continue;
+          }
+          if (folderName === moveTo.providerFolderId) {
+            movedMessages.push({ messageId: msg.messageId, providerUid: uid });
+            continue;
+          }
+
+          if (caps.supportsMove) {
+            reader.setOperationTimeout(this.timeoutMs);
+            const moveTag = nextTag();
+            socket.write(`${moveTag} UID MOVE ${uid} ${escapeImapQuoted(moveTo.providerFolderId)}\r\n`);
+            const moveRes = await readImapTagged(reader, moveTag);
+            if (moveRes.status !== 'OK') {
+              const permanent = /TRYCREATE|NONEXISTENT|doesn't exist/i.test(moveRes.taggedLine);
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID MOVE failed', { permanent });
+            }
+            const copyUid = parseImapCopyUid([...moveRes.untagged, moveRes.taggedLine], uid);
+            movedMessages.push({
+              messageId: msg.messageId,
+              providerUid: copyUid ? copyUid.dstUid : null,
+              destinationUidvalidity: copyUid ? copyUid.uidvalidity : null,
+            });
+          } else {
+            reader.setOperationTimeout(this.timeoutMs);
+            const copyTag = nextTag();
+            socket.write(`${copyTag} UID COPY ${uid} ${escapeImapQuoted(moveTo.providerFolderId)}\r\n`);
+            const copyRes = await readImapTagged(reader, copyTag);
+            if (copyRes.status !== 'OK') {
+              const permanent = /TRYCREATE|NONEXISTENT|doesn't exist/i.test(copyRes.taggedLine);
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID COPY failed', { permanent });
+            }
+            const copyUid = parseImapCopyUid([...copyRes.untagged, copyRes.taggedLine], uid);
+
+            reader.setOperationTimeout(this.timeoutMs);
+            const delTag = nextTag();
+            socket.write(`${delTag} UID STORE ${uid} +FLAGS.SILENT (\\Deleted)\r\n`);
+            const delRes = await readImapTagged(reader, delTag);
+            if (delRes.status !== 'OK') {
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP STORE \\Deleted failed', {
+                permanent: false,
+              });
+            }
+
+            reader.setOperationTimeout(this.timeoutMs);
+            const expTag = nextTag();
+            socket.write(caps.supportsUidPlus ? `${expTag} UID EXPUNGE ${uid}\r\n` : `${expTag} EXPUNGE\r\n`);
+            const expRes = await readImapTagged(reader, expTag);
+            if (expRes.status !== 'OK') {
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP EXPUNGE failed', { permanent: false });
+            }
+
+            movedMessages.push({
+              messageId: msg.messageId,
+              providerUid: copyUid ? copyUid.dstUid : null,
+              destinationUidvalidity: copyUid ? copyUid.uidvalidity : null,
+            });
+          }
+        }
+      }
+    }
+
+    return { movedMessages };
   }
 
   /** SMTP does not guarantee idempotent sent-folder lookup; worker must mark crashed sends ambiguous. */

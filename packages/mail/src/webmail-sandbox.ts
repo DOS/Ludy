@@ -9,6 +9,9 @@ import type {
   WebmailSentLookupResult,
   WebmailSyncBatchResult,
   WebmailSyncedRawMessage,
+  WebmailWritebackMovedMessage,
+  WebmailWritebackRequest,
+  WebmailWritebackResult,
 } from './webmail-types.ts';
 
 export const SANDBOX_DEFAULT_FOLDERS: readonly WebmailFolderSummary[] = [
@@ -41,6 +44,7 @@ export class LudyMailSandboxConnector {
   readonly provider = 'sandbox' as const;
   private readonly inboundByMailbox = new Map<string, WebmailSyncedRawMessage[]>();
   private readonly sentByMailbox = new Map<string, SandboxSentRecord[]>();
+  private readonly writebacksByMailbox = new Map<string, WebmailWritebackRequest[]>();
   private readonly supportsSentLookup: boolean;
 
   constructor(options?: { supportsSentLookup?: boolean }) {
@@ -57,6 +61,64 @@ export class LudyMailSandboxConnector {
   /** Returns all messages sent through this sandbox instance for a mailbox key. */
   sentMessages(mailboxKey: string): readonly SandboxSentRecord[] {
     return this.sentByMailbox.get(mailboxKey) ?? [];
+  }
+
+  /** Returns all thread state writeback requests applied to this sandbox instance. */
+  writebacks(mailboxKey: string): readonly WebmailWritebackRequest[] {
+    return this.writebacksByMailbox.get(mailboxKey) ?? [];
+  }
+
+  /** Applies move/read/flag changes in the in-memory sandbox mailbox (#13642). */
+  async applyThreadChanges(
+    mailboxKey: string,
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    const log = this.writebacksByMailbox.get(mailboxKey) ?? [];
+    log.push(request);
+    this.writebacksByMailbox.set(mailboxKey, log);
+
+    const list = this.inboundByMailbox.get(mailboxKey) ?? [];
+    const targetIds = new Set(
+      request.messages
+        .map((m) => m.providerMessageId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    );
+    const movedMessages: WebmailWritebackMovedMessage[] = [];
+    const moveTo = request.moveTo ?? null;
+
+    for (const msg of list) {
+      if (!targetIds.has(msg.providerMessageId) && msg.providerThreadId !== request.providerThreadId) {
+        continue;
+      }
+      if (request.isRead != null) msg.isRead = request.isRead;
+      if (request.isFlagged != null) msg.isFlagged = request.isFlagged;
+      if (moveTo) {
+        const isSent = msg.providerFolderIds.includes('SENT');
+        if (!isSent || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam') {
+          msg.providerFolderIds = isSent
+            ? [moveTo.providerFolderId, 'SENT']
+            : [moveTo.providerFolderId];
+        }
+      }
+    }
+
+    if (moveTo) {
+      for (const msg of request.messages) {
+        if (
+          msg.folderKind === 'sent' &&
+          moveTo.folderKind !== 'trash' &&
+          moveTo.folderKind !== 'spam'
+        ) {
+          continue;
+        }
+        movedMessages.push({
+          messageId: msg.messageId,
+          ...(msg.providerMessageId ? { providerMessageId: msg.providerMessageId } : {}),
+        });
+      }
+    }
+
+    return { movedMessages };
   }
 
   async listFolders(): Promise<WebmailFolderSummary[]> {

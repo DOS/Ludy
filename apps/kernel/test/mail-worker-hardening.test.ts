@@ -4595,4 +4595,171 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     ).rejects.toThrow('boom');
     expect(errCloseCount).toBe(1);
   });
+
+  it('flushes pending writebacks in writebackOnly mode and records failures without aborting the batch (#13642)', async () => {
+    const broker = makeBroker();
+    const secret = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+    const sealed = broker.seal(JSON.stringify(secret), mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'));
+    const executed: Array<{ cmd: string; input: Record<string, unknown> }> = [];
+    let listCalls = 0;
+    let syncCalls = 0;
+    let wbCalls = 0;
+    const makeRuntime = () =>
+      ({
+        appOn: async () => true,
+        query: async (name: string) => {
+          if (name === 'mail.mailbox.worker_context') {
+            return {
+              mailboxId: MAILBOX_ID,
+              provider: 'imap_smtp',
+              status: 'active',
+              emailAddress: 'u@example.com',
+              imapHost: 'imap.example.com',
+              imapPort: 993,
+              smtpHost: 'smtp.example.com',
+              smtpPort: 465,
+              syncCursor: null,
+              keyId: sealed.keyId,
+              envelope: sealed.envelope.toString('base64'),
+              tokenExpiresAt: null,
+            };
+          }
+          if (name === 'mail.sync.writeback_pending') {
+            return {
+              items: [
+                {
+                  threadId: '00000000-0000-4000-8000-000000000101',
+                  providerThreadId: 'imap:INBOX:77:10',
+                  pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+                  pendingMoveGen: 3,
+                  targetFolderKind: 'archive',
+                  targetProviderFolderId: 'Archive',
+                  targetFolderMissing: false,
+                  pendingRead: true,
+                  pendingReadGen: 2,
+                  pendingFlag: null,
+                  pendingFlagGen: null,
+                  attempts: 0,
+                  messages: [
+                    {
+                      messageId: '00000000-0000-4000-8000-000000000301',
+                      folderId: '00000000-0000-4000-8000-000000000200',
+                      folderKind: 'inbox',
+                      providerFolderId: 'INBOX',
+                      providerMessageId: 'imap:INBOX:77:10',
+                      providerUid: 10,
+                    },
+                  ],
+                },
+                {
+                  threadId: '00000000-0000-4000-8000-000000000102',
+                  providerThreadId: 'imap:INBOX:77:11',
+                  pendingMoveFolderId: null,
+                  pendingMoveGen: null,
+                  targetFolderKind: null,
+                  targetProviderFolderId: null,
+                  targetFolderMissing: false,
+                  pendingRead: false,
+                  pendingReadGen: 1,
+                  pendingFlag: null,
+                  pendingFlagGen: null,
+                  attempts: 0,
+                  messages: [
+                    {
+                      messageId: '00000000-0000-4000-8000-000000000302',
+                      folderId: '00000000-0000-4000-8000-000000000200',
+                      folderKind: 'inbox',
+                      providerFolderId: 'INBOX',
+                      providerMessageId: 'imap:INBOX:77:11',
+                      providerUid: 11,
+                    },
+                  ],
+                },
+              ],
+            };
+          }
+          return null;
+        },
+        execute: async (cmd: string, input: Record<string, unknown>) => {
+          executed.push({ cmd, input });
+          return {};
+        },
+      }) as unknown as Runtime;
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      openSyncSession() {
+        return {
+          async listFoldersDetailed() {
+            listCalls += 1;
+            return { folders: [], foldersComplete: true };
+          },
+          async syncFolder() {
+            syncCalls += 1;
+            throw new Error('should not sync');
+          },
+          async applyThreadChanges() {
+            wbCalls += 1;
+            if (wbCalls === 2) {
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'temp failure', { permanent: false });
+            }
+            return {
+              movedMessages: [
+                {
+                  messageId: '00000000-0000-4000-8000-000000000301',
+                  providerUid: 55,
+                  destinationUidvalidity: '77',
+                },
+              ],
+            };
+          },
+          async close() {},
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime: makeRuntime(),
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID, writebackOnly: true },
+    );
+
+    expect(listCalls).toBe(0);
+    expect(syncCalls).toBe(0);
+    expect(wbCalls).toBe(2);
+    expect(executed).toHaveLength(2);
+    expect(executed[0]).toMatchObject({
+      cmd: 'mail.sync.writeback_ack',
+      input: {
+        mailboxId: MAILBOX_ID,
+        threadId: '00000000-0000-4000-8000-000000000101',
+        appliedMoveGen: 3,
+        movedFolderId: '00000000-0000-4000-8000-000000000201',
+        appliedReadGen: 2,
+        movedMessages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000301',
+            providerUid: 55,
+            providerMessageId: 'imap:Archive:77:55',
+          },
+        ],
+      },
+    });
+    expect(executed[1]).toMatchObject({
+      cmd: 'mail.sync.writeback_fail',
+      input: {
+        mailboxId: MAILBOX_ID,
+        threadId: '00000000-0000-4000-8000-000000000102',
+        errorCode: 'MAILBOX_WRITEBACK_FAILED',
+        permanent: false,
+        appliedReadGen: 1,
+      },
+    });
+  });
 });

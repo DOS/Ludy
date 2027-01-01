@@ -2036,4 +2036,180 @@ describe('@ludy/mail webmail connectors', () => {
     }
     expect(overflowConns).toBe(2);
   });
+
+  it('pushes move, read, and flag writebacks across Gmail, Outlook, IMAP, and Sandbox connectors (#13642)', async () => {
+    // 1. Gmail threads.modify with read/star/move + custom label removal + 404 idempotency
+    const gmailCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const gmail = new LudyMailGmailConnector({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: (async (url, init) => {
+        const body = init.body ? (JSON.parse(Buffer.from(init.body).toString('utf8')) as Record<string, unknown>) : {};
+        gmailCalls.push({ url, body });
+        if (url.includes('/threads/missing/modify')) {
+          return { status: 404, headers: {}, body: Buffer.from('{}') };
+        }
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 't1' })) };
+      }) as never,
+    });
+    const gmailRes = await gmail.applyThreadChanges('tok', {
+      providerThreadId: 't1',
+      messages: [
+        { messageId: 'm1', providerFolderId: 'Label_1', folderKind: 'custom', providerMessageId: 'gm1', providerUid: null },
+        { messageId: 'm2', providerFolderId: 'SENT', folderKind: 'sent', providerMessageId: 'gm2', providerUid: null },
+      ],
+      moveTo: { folderKind: 'archive', providerFolderId: 'ARCHIVE' },
+      isRead: true,
+      isFlagged: true,
+    });
+    expect(gmailCalls).toHaveLength(1);
+    expect(gmailCalls[0]!.url).toContain('/threads/t1/modify');
+    expect(gmailCalls[0]!.body).toEqual({
+      addLabelIds: ['STARRED'],
+      removeLabelIds: ['UNREAD', 'INBOX', 'SPAM', 'TRASH', 'Label_1'],
+    });
+    // Sent message stays in Sent on archive
+    expect(gmailRes.movedMessages).toEqual([{ messageId: 'm1' }]);
+    const missingRes = await gmail.applyThreadChanges('tok', {
+      providerThreadId: 'missing',
+      messages: [{ messageId: 'm3', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'gm3', providerUid: null }],
+      isRead: false,
+    });
+    expect(missingRes.movedMessages).toEqual([]);
+
+    // 2. Outlook combined PATCH (isRead + flag) before POST /move returning new Graph message id
+    const outlookCalls: Array<{ method: string; url: string; body: Record<string, unknown> }> = [];
+    const outlook = new LudyMailOutlookConnector({
+      clientId: 'cid',
+      clientSecret: 'csec',
+      requestFn: (async (url, init) => {
+        const body = init.body && init.body.byteLength > 0
+          ? (JSON.parse(Buffer.from(init.body).toString('utf8')) as Record<string, unknown>)
+          : {};
+        outlookCalls.push({ method: init.method ?? 'GET', url, body });
+        if (url.endsWith('/move')) {
+          return { status: 201, headers: {}, body: Buffer.from(JSON.stringify({ id: 'om1-moved' })) };
+        }
+        return { status: 200, headers: {}, body: Buffer.from(JSON.stringify({ id: 'om1' })) };
+      }) as never,
+    });
+    const outlookRes = await outlook.applyThreadChanges('tok', {
+      providerThreadId: 'conv-1',
+      messages: [
+        { messageId: 'm1', providerFolderId: 'inbox-id', folderKind: 'inbox', providerMessageId: 'om1', providerUid: null },
+      ],
+      moveTo: { folderKind: 'trash', providerFolderId: 'deleted-id' },
+      isRead: false,
+      isFlagged: true,
+    });
+    expect(outlookCalls).toHaveLength(2);
+    expect(outlookCalls[0]).toEqual({
+      method: 'PATCH',
+      url: 'https://graph.microsoft.com/v1.0/me/messages/om1',
+      body: { isRead: false, flag: { flagStatus: 'flagged' } },
+    });
+    expect(outlookCalls[1]).toEqual({
+      method: 'POST',
+      url: 'https://graph.microsoft.com/v1.0/me/messages/om1/move',
+      body: { destinationId: 'deleted-id' },
+    });
+    expect(outlookRes.movedMessages).toEqual([{ messageId: 'm1', providerMessageId: 'om1-moved' }]);
+
+    // 3. IMAP UID MOVE with COPYUID parsing (RFC 6851)
+    const moveCommands: string[] = [];
+    const imapMoveConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          moveCommands.push(line);
+          const upper = cmd.toUpperCase();
+          if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'SELECT') emit(`* 1 EXISTS\r\n${tag} OK [READ-WRITE] SELECT\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'STORE') emit(`${tag} OK STORE\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'MOVE') emit(`* OK [COPYUID 77 10 205]\r\n${tag} OK MOVE\r\n`);
+          else if (upper === 'LOGOUT') emit(`* BYE\r\n${tag} OK LOGOUT\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    const imapCfg = { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 465 as const };
+    const imapSec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'secret' };
+    const imapMoveRes = await imapMoveConnector.applyThreadChanges(imapCfg, imapSec, {
+      providerThreadId: 'imap:INBOX:77:10',
+      messages: [
+        { messageId: 'm1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:10', providerUid: 10 },
+      ],
+      moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
+      isRead: true,
+      isFlagged: false,
+    });
+    expect(moveCommands.some((c) => c.includes('UID STORE 10 +FLAGS.SILENT (\\Seen)'))).toBe(true);
+    expect(moveCommands.some((c) => c.includes('UID STORE 10 -FLAGS.SILENT (\\Flagged)'))).toBe(true);
+    expect(moveCommands.some((c) => c.includes('UID MOVE 10 "Archive"'))).toBe(true);
+    expect(imapMoveRes.movedMessages).toEqual([
+      { messageId: 'm1', providerUid: 205, destinationUidvalidity: '77' },
+    ]);
+
+    // 4. IMAP fallback UID COPY + STORE \Deleted + UID EXPUNGE when server lacks MOVE
+    const fallbackCommands: string[] = [];
+    const imapFallbackConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          fallbackCommands.push(line);
+          const upper = cmd.toUpperCase();
+          if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'SELECT') emit(`* 1 EXISTS\r\n${tag} OK [READ-WRITE] SELECT\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'COPY') emit(`${tag} OK [COPYUID 88 12 301] COPY\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'STORE') emit(`${tag} OK STORE\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'EXPUNGE') emit(`${tag} OK EXPUNGE\r\n`);
+          else if (upper === 'LOGOUT') emit(`* BYE\r\n${tag} OK LOGOUT\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    const fallbackRes = await imapFallbackConnector.applyThreadChanges(imapCfg, imapSec, {
+      providerThreadId: 'imap:INBOX:88:12',
+      messages: [
+        { messageId: 'm2', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:88:12', providerUid: 12 },
+      ],
+      moveTo: { folderKind: 'trash', providerFolderId: 'Trash' },
+    });
+    expect(fallbackCommands.some((c) => c.includes('UID COPY 12 "Trash"'))).toBe(true);
+    expect(fallbackCommands.some((c) => c.includes('UID STORE 12 +FLAGS.SILENT (\\Deleted)'))).toBe(true);
+    expect(fallbackCommands.some((c) => c.includes('UID EXPUNGE 12'))).toBe(true);
+    expect(fallbackRes.movedMessages).toEqual([
+      { messageId: 'm2', providerUid: 301, destinationUidvalidity: '88' },
+    ]);
+
+    // 5. Sandbox records writeback and mutates in-memory message state
+    const sandbox = new LudyMailSandboxConnector();
+    sandbox.enqueueInbound('mb-1', {
+      providerMessageId: 'sb-1',
+      providerThreadId: 'sb-t1',
+      providerFolderIds: ['INBOX'],
+      rawRfc822: new TextEncoder().encode('From: a@example.com\r\nSubject: Hi\r\n\r\nHello'),
+      isRead: false,
+      isFlagged: false,
+    });
+    const sbRes = await sandbox.applyThreadChanges('mb-1', {
+      providerThreadId: 'sb-t1',
+      messages: [{ messageId: 'm1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'sb-1', providerUid: null }],
+      moveTo: { folderKind: 'archive', providerFolderId: 'ARCHIVE' },
+      isRead: true,
+      isFlagged: true,
+    });
+    expect(sbRes.movedMessages).toEqual([{ messageId: 'm1', providerMessageId: 'sb-1' }]);
+    expect(sandbox.writebacks('mb-1')).toHaveLength(1);
+    const synced = await sandbox.syncIncremental('mb-1', null);
+    expect(synced.upserts[0]).toMatchObject({
+      isRead: true,
+      isFlagged: true,
+      providerFolderIds: ['ARCHIVE'],
+    });
+  });
 });

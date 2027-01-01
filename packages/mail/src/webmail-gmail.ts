@@ -21,6 +21,9 @@ import {
   type WebmailSentLookupResult,
   type WebmailSyncBatchResult,
   type WebmailSyncedRawMessage,
+  type WebmailWritebackMovedMessage,
+  type WebmailWritebackRequest,
+  type WebmailWritebackResult,
 } from './webmail-types.ts';
 
 export const LUDY_MAIL_GMAIL_SCOPES = [
@@ -873,5 +876,146 @@ export class LudyMailGmailConnector {
       providerMessageId: hit.id,
       providerThreadId: hit.threadId ?? null,
     };
+  }
+
+  /**
+   * Pushes read/unread, star/unstar, and folder/label move changes to Gmail (#13642).
+   * Uses `threads.modify` when the thread ID is native to Gmail, falling back to per-message
+   * `messages.modify` otherwise. Treats 404 (deleted upstream) as an idempotent no-op.
+   */
+  async applyThreadChanges(
+    accessToken: string,
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    const addSet = new Set<string>();
+    const removeSet = new Set<string>();
+
+    if (request.isRead === true) {
+      removeSet.add('UNREAD');
+    } else if (request.isRead === false) {
+      addSet.add('UNREAD');
+    }
+
+    if (request.isFlagged === true) {
+      addSet.add('STARRED');
+    } else if (request.isFlagged === false) {
+      removeSet.add('STARRED');
+    }
+
+    const moveTo = request.moveTo ?? null;
+    if (moveTo) {
+      if (moveTo.folderKind === 'inbox') {
+        addSet.add('INBOX');
+        removeSet.add('SPAM');
+        removeSet.add('TRASH');
+      } else if (moveTo.folderKind === 'archive') {
+        removeSet.add('INBOX');
+        removeSet.add('SPAM');
+        removeSet.add('TRASH');
+      } else if (moveTo.folderKind === 'spam') {
+        addSet.add('SPAM');
+        removeSet.add('INBOX');
+        removeSet.add('TRASH');
+      } else if (moveTo.folderKind === 'trash') {
+        addSet.add('TRASH');
+        removeSet.add('INBOX');
+        removeSet.add('SPAM');
+      } else if (moveTo.folderKind === 'custom' && moveTo.providerFolderId !== 'ARCHIVE') {
+        addSet.add(moveTo.providerFolderId);
+        removeSet.add('INBOX');
+        removeSet.add('SPAM');
+        removeSet.add('TRASH');
+      }
+      for (const msg of request.messages) {
+        if (
+          msg.folderKind === 'custom' &&
+          msg.providerFolderId !== moveTo.providerFolderId &&
+          !GMAIL_IGNORED_LABELS.has(msg.providerFolderId)
+        ) {
+          removeSet.add(msg.providerFolderId);
+        }
+      }
+    }
+
+    for (const label of addSet) {
+      removeSet.delete(label);
+    }
+
+    const addLabelIds = [...addSet];
+    const removeLabelIds = [...removeSet];
+    if (addLabelIds.length === 0 && removeLabelIds.length === 0) {
+      return { movedMessages: [] };
+    }
+
+    const callModify = async (url: string, label: string): Promise<boolean> => {
+      const res = await providerOAuthJsonRequest<{ id?: string }>(
+        'gmail',
+        url,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${accessToken}`,
+            'content-type': 'application/json',
+          },
+          body: Buffer.from(JSON.stringify({ addLabelIds, removeLabelIds }), 'utf8'),
+        },
+        this.requestFn,
+        this.egressOverrides,
+        'Ludy-Mail/1',
+      );
+      if (res.status === 401) throw new DomainError('OAUTH_EXPIRED', 401, 'Gmail access token expired');
+      if (res.status === 404) return false;
+      if (res.status < 200 || res.status >= 300) {
+        const permanent = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+        throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `Gmail ${label} modify failed (HTTP ${res.status})`, {
+          permanent,
+          httpStatus: res.status,
+        });
+      }
+      return true;
+    };
+
+    const movedMessages: WebmailWritebackMovedMessage[] = [];
+    const collectMoved = (msgs: readonly WebmailWritebackRequest['messages'][number][]) => {
+      if (!moveTo) return;
+      for (const msg of msgs) {
+        if (
+          msg.folderKind === 'sent' &&
+          moveTo.folderKind !== 'trash' &&
+          moveTo.folderKind !== 'spam'
+        ) {
+          continue;
+        }
+        movedMessages.push({ messageId: msg.messageId });
+      }
+    };
+
+    const canUseThreadModify =
+      request.providerThreadId.length > 0 &&
+      !request.providerThreadId.includes(':') &&
+      !request.providerThreadId.startsWith('draft-');
+
+    if (canUseThreadModify) {
+      const ok = await callModify(
+        `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(request.providerThreadId)}/modify`,
+        'thread',
+      );
+      if (ok) {
+        collectMoved(request.messages.filter((m) => m.providerMessageId !== null));
+      }
+      return { movedMessages };
+    }
+
+    for (const msg of request.messages) {
+      if (!msg.providerMessageId) continue;
+      const ok = await callModify(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msg.providerMessageId)}/modify`,
+        'message',
+      );
+      if (ok) {
+        collectMoved([msg]);
+      }
+    }
+    return { movedMessages };
   }
 }

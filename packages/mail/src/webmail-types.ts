@@ -142,6 +142,38 @@ export type WebmailSentLookupResult =
   | { kind: 'not_found' }
   | { kind: 'unsupported' };
 
+export interface WebmailWritebackMessage {
+  messageId: string;
+  providerFolderId: string;
+  folderKind: WebmailFolderKind;
+  providerMessageId: string | null;
+  providerUid: number | null;
+}
+
+export interface WebmailWritebackMoveTarget {
+  folderKind: WebmailFolderKind;
+  providerFolderId: string;
+}
+
+export interface WebmailWritebackRequest {
+  providerThreadId: string;
+  messages: readonly WebmailWritebackMessage[];
+  moveTo?: WebmailWritebackMoveTarget | null;
+  isRead?: boolean | null;
+  isFlagged?: boolean | null;
+}
+
+export interface WebmailWritebackMovedMessage {
+  messageId: string;
+  providerMessageId?: string;
+  providerUid?: number | null;
+  destinationUidvalidity?: string | null;
+}
+
+export interface WebmailWritebackResult {
+  movedMessages: WebmailWritebackMovedMessage[];
+}
+
 /**
  * CredentialBroker AAD binding for a Ludy Mail mailbox credential envelope.
  * Binds ciphertext to the exact `(orgId, provider, mailboxId)` triple so an envelope
