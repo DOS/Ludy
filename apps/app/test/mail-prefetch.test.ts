@@ -845,6 +845,156 @@ describe('prefetchMailThread (#14292)', () => {
       qc.unmount();
     }
   });
+
+  it('skips expiry and LRU eviction while an unobserved query is paused offline without leaking registry entries (#14339)', async () => {
+    stubBrowserEnv();
+    let clock = 10_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      let t1Calls = 0;
+      let t4Calls = 0;
+      const makeOpts = (threadId: string, extra?: { networkMode?: 'always' | 'online' }) => ({
+        queryKey: mailThreadQueryKey(threadId),
+        queryFn: async () => {
+          if (threadId === T_1) t1Calls += 1;
+          if (threadId === T_4) t4Calls += 1;
+          return { thread: { id: threadId, mailboxId: MB_A }, messages: [] };
+        },
+        ...(extra?.networkMode ? { networkMode: extra.networkMode } : {}),
+      });
+
+      // Expiry path: T_1 enters LRU, then an external (non-prefetch) refetch pauses offline.
+      await prefetchMailThread(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          userId: 'user-1',
+          mailboxId: MB_A,
+          maxEntries: 10,
+          now: () => clock,
+          getCurrentOrg: () => 'acme',
+          getQueryOptions: (threadId) => makeOpts(threadId),
+        },
+        makeTarget({ threadId: T_1 }),
+      );
+      expect(t1Calls).toBe(1);
+
+      onlineManager.setOnline(false);
+      await qc.invalidateQueries({
+        queryKey: mailThreadQueryKey(T_1),
+        exact: true,
+        refetchType: 'none',
+      });
+      const pausedExpiryFetch = qc.fetchQuery(makeOpts(T_1));
+      expect(qc.getQueryState(mailThreadQueryKey(T_1))?.fetchStatus).toBe('paused');
+      expect(
+        qc.getQueryCache().find({ queryKey: mailThreadQueryKey(T_1), exact: true })?.getObserversCount(),
+      ).toBe(0);
+
+      // Advance past TTL and complete T_2 with networkMode: 'always' to trigger pruneAndEvictRegistry
+      // while T_1 remains paused offline and absent from state.inFlight.
+      const removeSpy = vi.spyOn(qc, 'removeQueries');
+      clock = 10_000 + MAIL_PREFETCH_TTL_MS + 1;
+      await prefetchMailThread(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          userId: 'user-1',
+          mailboxId: MB_A,
+          maxEntries: 10,
+          now: () => clock,
+          getCurrentOrg: () => 'acme',
+          getQueryOptions: (threadId) => makeOpts(threadId, { networkMode: 'always' }),
+        },
+        makeTarget({ threadId: T_2 }),
+      );
+
+      expect(removeSpy).not.toHaveBeenCalled();
+      expect(qc.getQueryState(mailThreadQueryKey(T_1))?.fetchStatus).toBe('paused');
+      expect(qc.getQueryData(mailThreadQueryKey(T_1))).toBeDefined();
+
+      // Resuming online lets the paused query finish cleanly without any lingering registry lock.
+      onlineManager.setOnline(true);
+      await pausedExpiryFetch;
+      expect(t1Calls).toBe(2);
+      expect(qc.getQueryState(mailThreadQueryKey(T_1))?.fetchStatus).toBe('idle');
+
+      // LRU-cap path (unexpired, independent thread T_4): T_4 paused offline must also be skipped
+      // during maxEntries eviction, and its evicted registry slot must already be dropped.
+      await prefetchMailThread(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          userId: 'user-1',
+          mailboxId: MB_A,
+          maxEntries: 1,
+          now: () => clock,
+          getCurrentOrg: () => 'acme',
+          getQueryOptions: (threadId) => makeOpts(threadId),
+        },
+        makeTarget({ threadId: T_4 }),
+      );
+      expect(t4Calls).toBe(1);
+
+      onlineManager.setOnline(false);
+      await qc.invalidateQueries({
+        queryKey: mailThreadQueryKey(T_4),
+        exact: true,
+        refetchType: 'none',
+      });
+      const pausedLruFetch = qc.fetchQuery(makeOpts(T_4));
+      expect(qc.getQueryState(mailThreadQueryKey(T_4))?.fetchStatus).toBe('paused');
+
+      removeSpy.mockClear();
+      await prefetchMailThread(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          userId: 'user-1',
+          mailboxId: MB_A,
+          maxEntries: 1,
+          now: () => clock,
+          getCurrentOrg: () => 'acme',
+          getQueryOptions: (threadId) => makeOpts(threadId, { networkMode: 'always' }),
+        },
+        makeTarget({ threadId: T_3 }),
+      );
+
+      expect(removeSpy).not.toHaveBeenCalled();
+      expect(qc.getQueryState(mailThreadQueryKey(T_4))?.fetchStatus).toBe('paused');
+      expect(qc.getQueryData(mailThreadQueryKey(T_4))).toBeDefined();
+
+      // Cancel with revert: true so T_4 reverts to its prior success+invalidated state
+      // (avoiding TanStack Query's error throttle on revert: false) and verify no lingering
+      // in-flight lock prevents a subsequent online prefetch.
+      // Note: state.lru/byThreadId removal happens unconditionally before the fetchStatus check.
+      await qc.cancelQueries({ queryKey: mailThreadQueryKey(T_4), exact: true }, { revert: true });
+      await pausedLruFetch.catch(() => undefined);
+      expect(qc.getQueryState(mailThreadQueryKey(T_4))?.fetchStatus).toBe('idle');
+      onlineManager.setOnline(true);
+      await prefetchMailThread(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          userId: 'user-1',
+          mailboxId: MB_A,
+          maxEntries: 1,
+          now: () => clock,
+          getCurrentOrg: () => 'acme',
+          getQueryOptions: (threadId) => makeOpts(threadId),
+        },
+        makeTarget({ threadId: T_4 }),
+      );
+      expect(t4Calls).toBe(2);
+      removeSpy.mockRestore();
+    } finally {
+      onlineManager.setOnline(true);
+      dateNowSpy.mockRestore();
+      qc.unmount();
+    }
+  });
 });
 
 describe('createHoverPrefetchScheduler and scheduleIdleMailWarm (#14292)', () => {

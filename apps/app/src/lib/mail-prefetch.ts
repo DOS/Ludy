@@ -286,7 +286,12 @@ function pruneAndEvictRegistry(
       isExpired &&
       typeof q.state?.dataUpdatedAt === 'number' &&
       q.state.dataUpdatedAt > meta.dataUpdatedAt;
-    if (!hasObservers && q.state?.fetchStatus !== 'fetching' && !refreshedAfterPrefetch) {
+    if (
+      !hasObservers &&
+      q.state?.fetchStatus !== 'fetching' &&
+      q.state?.fetchStatus !== 'paused' &&
+      !refreshedAfterPrefetch
+    ) {
       queryClient.removeQueries({ queryKey: meta.queryKey, exact: true });
     }
   }
