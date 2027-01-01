@@ -24,7 +24,11 @@ vi.mock('../src/lib/api.ts', async () => {
       legalEntities: {
         list: {
           key: () => ['legalEntities', 'list'],
-          queryOptions: () => ({ queryKey: ['legalEntities', 'list'], queryFn: () => Promise.reject(new Error('not fetched')) }),
+          queryOptions: () => ({
+            queryKey: ['legalEntities', 'list'],
+            queryFn: () => Promise.resolve([DEFAULT_ENTITY]),
+            staleTime: Infinity,
+          }),
         },
         create: {
           mutationOptions: (opts?: Record<string, unknown>) => ({
@@ -162,6 +166,7 @@ describe('legal-entities.tsx vouchers.printPayload invalidation (#14262)', () =>
     const editBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.getAttribute('aria-label')?.includes('Acme Holdings'),
     )!;
+    expect(editBtn, 'Edit legal entity button should be rendered').toBeDefined();
 
     await act(async () => {
       clickNode(editBtn);

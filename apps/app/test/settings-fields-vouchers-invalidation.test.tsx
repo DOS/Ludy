@@ -172,8 +172,9 @@ describe('settings/fields.tsx vouchers.printPayload invalidations (#14262)', () 
     const container = await mount(<TaxCodeField taxCode={null} canManage name="Acme Co" address="1 Old Street" />);
 
     const editBtn = Array.from(container.querySelectorAll('button')).find(
-      (b) => b.getAttribute('data-testid') !== 'mock-fill-address',
+      (b) => b.textContent?.trim() === 'Set',
     )!;
+    expect(editBtn, 'Set tax code button should be rendered').toBeDefined();
     await act(async () => {
       clickNode(editBtn);
     });
