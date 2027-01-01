@@ -317,11 +317,11 @@ suite('sign.vy_ops.dispatch approvals_redlines_and_kyc_pack DB integration (#142
       file: fileA,
     });
     await adminPool.query(
-      `INSERT INTO ludy_sign.envelope_approval_step (org_id, envelope_id, round, step_order, approver_user_id, status)
-       VALUES ($1, $2, 0, 1, $3, 'configured'),
-              ($1, $2, 1, 1, $3, 'pending'),
-              ($1, $2, 1, 2, $4, 'waiting')`,
-      [orgA, envApprovalStalled, memberA, adminA],
+      `INSERT INTO ludy_sign.envelope_approval_step (org_id, envelope_id, round, step_order, approver_user_id, status, created_at, updated_at)
+       VALUES ($1, $2, 0, 1, $3, 'configured', $5, $5),
+              ($1, $2, 1, 1, $3, 'pending', $5, $5),
+              ($1, $2, 1, 2, $4, 'waiting', $5, $5)`,
+      [orgA, envApprovalStalled, memberA, adminA, hoursAgo(80)],
     );
     await adminPool.query(
       `UPDATE ludy_sign.envelope

@@ -498,6 +498,50 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Check internal approvals stalled over 48 hours',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hồ sơ nào chưa KYC?',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hồ sơ kiểm toán chưa KYC',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra tỷ lệ KYC, tốc độ KYC và thời gian KYC',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check internal approvals and stuck signers over 48h',
         language: 'en',
       }).kind,

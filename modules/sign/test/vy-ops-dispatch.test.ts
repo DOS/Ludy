@@ -1306,6 +1306,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 envelope_id: envStalledId,
                 round: 1,
                 status: 'pending',
+                // Round started 80h ago; active step activated 76h ago -> measures active wait (76h).
+                updated_at: new Date(fixedNow.getTime() - 76 * 3_600_000),
                 approval_round: 1,
                 source_kind: 'standalone',
                 retained_org_visible: true,
@@ -1314,6 +1316,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 envelope_id: envStalledId,
                 round: 1,
                 status: 'waiting',
+                updated_at: new Date(fixedNow.getTime() - 80 * 3_600_000),
                 approval_round: 1,
                 source_kind: 'standalone',
                 retained_org_visible: true,
@@ -1323,6 +1326,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 envelope_id: envStalledId,
                 round: 0,
                 status: 'pending',
+                updated_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
                 approval_round: 1,
                 source_kind: 'standalone',
                 retained_org_visible: true,
@@ -1331,6 +1335,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 envelope_id: envFreshId,
                 round: 1,
                 status: 'pending',
+                updated_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
                 approval_round: 1,
                 source_kind: 'hr_contract',
                 retained_org_visible: true,
@@ -1506,7 +1511,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           waitingStepsCount: 1,
           stalledOver48hEnvelopesCount: 1,
           stalledOver72hEnvelopesCount: 1,
-          maxPendingHours: 80,
+          maxPendingHours: 76,
           truncated: false,
         });
         expect(res.pack.redlines).toEqual({

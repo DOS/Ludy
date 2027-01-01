@@ -71,22 +71,22 @@ const RENEWAL_EXPIRY_RE =
 const POST_SEAL_RE =
   /(?:sau niem phong|niem phong|ban giao|post[- ]?seal|handoff|xuat hoa don hop dong|kickoff du an|dong bo crm|sealed)/;
 const STUCK_INSTALLMENTS_RE =
-  /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|moc thanh toan|installment(?:(?:\s+|-)milestones?)?|payment(?:\s+|-)milestones?|milestone(?:\s+|-)(?:payments?|installments?)|nhac thanh toan|qua han thanh toan)/;
+  /(?:nguoi ky ket|da xem chua ky(?![a-z])|chua ky(?![a-z])|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky(?![a-z])|ty le ky(?![a-z])|dot thanh toan|moc thanh toan|installment(?:(?:\s+|-)milestones?)?|payment(?:\s+|-)milestones?|milestone(?:\s+|-)(?:payments?|installments?)|nhac thanh toan|qua han thanh toan)/;
 const PAYMENT_MILESTONE_PHRASE_RE =
   /\b(?:payment|installment)(?:\s+|-)milestones?\b|\bmilestone(?:\s+|-)(?:payments?|installments?)\b|moc\s+thanh\s+toan/g;
 const OBLIGATIONS_MILESTONES_RE =
   /(?:nghia vu|moc hop dong|de xuat cho duyet|pending proposal|obligation|milestone)/;
 const VELOCITY_DEPOSIT_RE =
-  /(?:toc do ky|van toc|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
+  /(?:toc do ky(?![a-z])|van toc|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
 const DOSSIER_PLAYBOOK_RE =
   /(?:ho so kiem toan|bo chung tu|audit dossier|tax audit|dossier readiness|4[- ]piece|playbook|bo quy tac|dieu khoan rui ro|risk findings?|kiem tra chung tu|doi chieu chung tu|san sang kiem toan)/;
 const APPROVALS_REDLINES_KYC_RE =
   /(?:duyet noi bo|phe duyet noi bo|duyet truoc khi gui|cho duyet noi bo|pre[- ]?send approvals?|internal approvals?|approval bottlenecks?|stalled approvals?|redlines?|sua dieu khoan|yeu cau sua dieu khoan|phan hoi dieu khoan|change requests?|clause (?:redlines?|changes?|requests?)|\bkyc\b|dkkd|xac minh nguoi ky|doi chieu ho so tuy than)/;
 const BULK_CONVERSION_PHRASE_RE =
   /(?:ti|ty)\s+le\s+ky(?=\s+(?:(?:khi|cua|cho|voi|tu|trong|theo)\s+){0,2}(?:(?:cac|nhung|moi)\s+)?(?:lo\s+)?(?:gui\s+hang\s+loat|bulk\s*(?:send|velocity))\b)/g;
-const BARE_48H_RE = /(?:\bqua\s*48(?:\s*(?:h|gio))?|\b48\s*h\b|\b48\s*gio\b)/g;
+const BARE_48H_RE = /(?:\bqua\s*48(?:\s*(?:hours?|hrs?|h|gio))?\b|\b48\s*(?:hours?|hrs?|h|gio)\b)/g;
 const BARE_KYC_RE = /\bkyc\b/g;
-const TURNAROUND_ONLY_RE = /(?:thoi gian ky|turnaround)/;
+const TURNAROUND_ONLY_RE = /(?:thoi gian ky(?![a-z])|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({

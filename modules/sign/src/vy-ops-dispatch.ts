@@ -2433,6 +2433,7 @@ async function buildApprovalsRedlinesAndKycPack(
   let approvalStepsTruncated = false;
   let pendingStepsCount = 0;
   let waitingStepsCount = 0;
+  const oldestPendingStepAtByEnv = new Map<string, number>();
   if (pendingApprovalEnvIds.length > 0) {
     const stepRows = await ctx.trx
       .selectFrom('ludy_sign.envelope_approval_step as s')
@@ -2443,6 +2444,7 @@ async function buildApprovalsRedlinesAndKycPack(
         's.envelope_id',
         's.round',
         's.status',
+        's.updated_at',
         'e.approval_round',
         'e.source_kind',
         'e.retained_org_visible',
@@ -2463,8 +2465,18 @@ async function buildApprovalsRedlinesAndKycPack(
     for (const step of stepRows.slice(0, APPROVAL_STEP_SCAN_LIMIT)) {
       if (isConfidentialEnvelopeRow(step)) continue;
       if (safeApprovalEnvByRound.get(step.envelope_id) !== step.round) continue;
-      if (step.status === 'pending') pendingStepsCount += 1;
-      else if (step.status === 'waiting') waitingStepsCount += 1;
+      if (step.status === 'pending') {
+        pendingStepsCount += 1;
+        const stepMs = new Date(step.updated_at).getTime();
+        if (Number.isFinite(stepMs)) {
+          const prev = oldestPendingStepAtByEnv.get(step.envelope_id);
+          if (prev === undefined || stepMs < prev) {
+            oldestPendingStepAtByEnv.set(step.envelope_id, stepMs);
+          }
+        }
+      } else if (step.status === 'waiting') {
+        waitingStepsCount += 1;
+      }
     }
   }
   approvalsTruncated = approvalsTruncated || approvalStepsTruncated;
@@ -2495,7 +2507,11 @@ async function buildApprovalsRedlinesAndKycPack(
 
   for (const row of safeApprovalEnvs) {
     if (row.approval_status === 'pending') {
-      const ageHours = ageHoursSince(row.approval_requested_at ?? row.created_at, nowMs);
+      const activeStepMs = oldestPendingStepAtByEnv.get(row.id);
+      const ageHours =
+        activeStepMs !== undefined
+          ? ageHoursSince(new Date(activeStepMs), nowMs)
+          : ageHoursSince(row.approval_requested_at ?? row.created_at, nowMs);
       pendingEnvelopesCount += 1;
       if (maxPendingHours === null || ageHours > maxPendingHours) {
         maxPendingHours = ageHours;
