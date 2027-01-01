@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getDefaultFlowTriggerConfig,
   validateFlowTriggerConfig,
+  zFlowSteps,
 } from '@ludy/kernel-contract';
 import {
   evaluateFlowConditions,
@@ -2092,5 +2093,100 @@ describe('Wave 46-1 finance.depreciation.due trigger & starter template (#14244)
     expect(String(steps[1]?.config.description)).toContain('không tự động ghi sổ');
     expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
     expect(steps.some((s) => /^(finance)\.(voucher|journal|reverse|fixed_asset|depreciation)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 46-5 PDPL-safe hr.leave.carryover_expiring trigger and template (#14248)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000961';
+  const EMP_ID = '00000000-0000-4000-8000-000000000962';
+
+  it('marks hr.leave.carryover_expiring confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.leave.carryover_expiring'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'leaveCarryover.bucket',
+      'leaveCarryover.earliestExpiryOn',
+      'leaveCarryover.expiredUnprocessedCount',
+      'leaveCarryover.expiringSoonCount',
+      'leaveCarryover.legalEntityId',
+      'leaveCarryover.toYear',
+      'leaveCarryover.totalAtRiskCount',
+    ]);
+  });
+
+  it('normalizes hr.leave.carryover_expiring (snake_case) while stripping employee PII, salaries, and raw day balances', () => {
+    const res = normalizeTriggerEvent('hr.leave.carryover_expiring', {
+      legal_entity_id: ENTITY_ID,
+      to_year: 2027,
+      expiring_soon_count: 3,
+      expired_unprocessed_count: 1,
+      total_at_risk_count: 4,
+      earliest_expiry_on: '2027-03-31',
+      bucket: 'overdue',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      salary: '25000000',
+      baseWage: '25000000',
+      carriedDays: '5.00',
+      unusedDays: '8.50',
+      remainingCarriedDays: '3.00',
+      payoutAmount: '4807692',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.leave.carryover_expiring',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        toYear: 2027,
+        expiringSoonCount: 3,
+        expiredUnprocessedCount: 1,
+        totalAtRiskCount: 4,
+        earliestExpiryOn: '2027-03-31',
+        bucket: 'overdue',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [EMP_ID, 'Nguyen Van Secret', '25000000', '8.50', '4807692']) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('hr.leave.carryover_expiring', {
+      legalEntityId: ENTITY_ID,
+      toYear: 1999,
+      earliestExpiryOn: '2027-02-30',
+      bucket: 'critical',
+    });
+    expect(invalid.scalars.toYear).toBeNull();
+    expect(invalid.scalars.earliestExpiryOn).toBeNull();
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers leave_carryover_expiring_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('leave_carryover_expiring_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.leave.carryover_expiring');
+    expect(tpl!.triggerConfig).toEqual({ horizonDays: 30 });
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/\bHỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(copy).not.toMatch(/admin-only review task|chỉ cho quản trị viên/i);
   });
 });

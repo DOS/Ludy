@@ -729,6 +729,11 @@ export const zMailSyncApplyInput = z.strictObject({
     .array(z.strictObject({ providerFolderId: z.string().min(1).max(256), uid: z.number().int() }))
     .max(500)
     .default([]),
+  /** Full list of UIDs the sync saw missing across all flushes of this folder, so earlier flushes never treat a replacement copy as a duplicate (#13943). */
+  pendingDeletedProviderUids: z
+    .array(z.strictObject({ providerFolderId: z.string().min(1).max(256), uid: z.number().int() }))
+    .max(500)
+    .default([]),
   flagUpdates: z.array(zMailSyncFlagUpdateItem).max(500).default([]),
   clearedDeltaFolderIds: z.array(z.string().min(1).max(256)).max(500).default([]),
   expectedSyncCursor: z.string().max(65536).nullable().optional(),

@@ -995,6 +995,316 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(stored.rows).toEqual([{ id: draft.message.id, thread_id: draft.threadId, status: 'sent' }]);
   });
 
+  it('dedupes Sent copies across folders and >250 UIDs, promotes aliases on kept delete without PDPL resurrection, and preserves stored HTML on headers-only sync (#13943)', async () => {
+    const owner = await newUser('owner-sent-dedupe');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Sent Dedupe Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'toi@example.com', displayName: 'Tôi' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const htmlKey = mailKey(orgId, sha256Hex(Buffer.from('<p>Báo giá chi tiết</p>', 'utf8')));
+    const draft = await api.execute<MailDraftSaveResult>(
+      'mail.draft.save',
+      {
+        mailboxId: box.id,
+        toAddresses: [{ email: 'khach@other.test' }],
+        subject: 'Báo giá lớn',
+        bodyText: 'Chào anh',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+    await api.execute(
+      'mail.message.send',
+      { messageId: draft.message.id, expectedDraftVersion: draft.draftVersion, expectedContentHash: draft.draftContentHash },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sendSys = { actor: { type: 'system' as const, component: 'mail.send' }, orgId };
+    const plan = await worker.execute<{ rfcMessageId: string | null; externalCallKey: string | null }>(
+      'mail.message.begin_send',
+      { messageId: draft.message.id },
+      sendSys,
+    );
+    await worker.execute(
+      'mail.message.record_send',
+      {
+        messageId: draft.message.id,
+        externalCallKey: plan.externalCallKey!,
+        outcome: 'sent',
+        providerMessageId: 'smtp-msg-13943',
+        providerThreadId: `imap-msg:${plan.rfcMessageId}`,
+        sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      },
+      sendSys,
+    );
+    await withAdmin((c) =>
+      c.query(
+        'UPDATE ludy_mail.message SET sanitized_html_key = $3, has_remote_images = true WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id, htmlKey],
+      ),
+    );
+
+    const syncSys = { actor: { type: 'system' as const, component: 'mail.sync' }, orgId };
+    const makeSentCopy = (
+      folder: string,
+      uidv: number,
+      uid: number,
+      sanitizedHtmlKey: string | null,
+      hasRemoteImages: boolean,
+    ) => ({
+      providerMessageId: `imap:${folder}:${uidv}:${uid}`,
+      providerThreadId: `imap-msg:${plan.rfcMessageId}`,
+      providerFolderIds: [folder],
+      providerUid: uid,
+      rfcMessageId: plan.rfcMessageId,
+      direction: 'outbound' as const,
+      fromAddress: 'toi@example.com',
+      fromName: null,
+      toAddresses: [{ email: 'khach@other.test', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Báo giá lớn',
+      bodyText: '[Message body omitted: exceeded 25 MiB IMAP sync size limit (28000000 bytes)]',
+      sanitizedHtmlKey,
+      hasRemoteImages,
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt: new Date(Date.UTC(2026, 11, 1, 8)).toISOString(),
+      attachments: [],
+    });
+
+    // Sync 1 receives UID 3 in Sent (headers-only stub, no HTML), duplicate UID 4 in Sent,
+    // and cross-folder duplicate UID 7 in Sent Items.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20, imapUidvalidity: 9 },
+          { providerFolderId: 'Sent Items', name: 'Sent Items', kind: 'sent', sortOrder: 21, imapUidvalidity: 12 },
+        ],
+        messages: [
+          makeSentCopy('Sent', 9, 3, null, false),
+          makeSentCopy('Sent', 9, 4, null, false),
+          makeSentCopy('Sent Items', 12, 7, null, false),
+        ],
+      },
+      syncSys,
+    );
+
+    const afterFirst = await withAdmin((c) =>
+      c.query<{
+        id: string;
+        provider_message_id: string;
+        provider_uid: string;
+        sanitized_html_key: string | null;
+        has_remote_images: boolean;
+      }>(
+        'SELECT id, provider_message_id, provider_uid, sanitized_html_key, has_remote_images FROM ludy_mail.message WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = $3',
+        [orgId, box.id, plan.rfcMessageId],
+      ),
+    );
+    expect(afterFirst.rows).toEqual([
+      {
+        id: draft.message.id,
+        provider_message_id: 'imap:Sent:9:3',
+        provider_uid: '3',
+        sanitized_html_key: htmlKey,
+        has_remote_images: true,
+      },
+    ]);
+
+    // Both duplicate UIDs (same folder and cross-folder) are reported in mail.sync.imap_state knownUids.
+    const state1 = await worker.query<{
+      folders: Array<{ providerFolderId: string; knownUids: number[] }>;
+    }>('mail.sync.imap_state', { mailboxId: box.id }, syncSys);
+    expect(state1.folders.find((f) => f.providerFolderId === 'Sent')?.knownUids.sort((a, b) => a - b)).toEqual([3, 4]);
+    expect(state1.folders.find((f) => f.providerFolderId === 'Sent Items')?.knownUids).toEqual([7]);
+
+    // Over 250 duplicate UIDs in Sent stay in knownUids without cursor truncation.
+    const sentFolderRow = await withAdmin((c) =>
+      c.query<{ id: string }>('SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND provider_folder_id = $3', [
+        orgId,
+        box.id,
+        'Sent',
+      ]),
+    );
+    const sentFolderId = sentFolderRow.rows[0]!.id;
+    await withAdmin((c) =>
+      c.query(
+        `INSERT INTO ludy_mail.imap_duplicate_uid (org_id, mailbox_id, folder_id, duplicate_uid, kept_folder_id, kept_uid)
+         SELECT $1, $2, $3, gs, $3, 3 FROM generate_series(101, 360) AS gs`,
+        [orgId, box.id, sentFolderId],
+      ),
+    );
+    const stateMany = await worker.query<{
+      folders: Array<{ providerFolderId: string; knownUids: number[] }>;
+    }>('mail.sync.imap_state', { mailboxId: box.id }, syncSys);
+    const sentKnown = stateMany.folders.find((f) => f.providerFolderId === 'Sent')?.knownUids ?? [];
+    expect(sentKnown.length).toBe(262);
+    expect(sentKnown).toContain(101);
+    expect(sentKnown).toContain(360);
+
+    // Owner user context cannot delete duplicate alias rows directly (P2 hardening from #13943 Step 0 review).
+    const ownerAttempt = await asTenantUser(orgId, owner.id, async (c) => {
+      const res = await c.query('DELETE FROM ludy_mail.imap_duplicate_uid WHERE org_id = $1 AND mailbox_id = $2', [
+        orgId,
+        box.id,
+      ]);
+      return res.rowCount ?? 0;
+    });
+    expect(ownerAttempt).toBe(0);
+
+    // Clean bulk test aliases so promotion tests stay deterministic.
+    await withAdmin((c) =>
+      c.query('DELETE FROM ludy_mail.imap_duplicate_uid WHERE org_id = $1 AND mailbox_id = $2 AND duplicate_uid >= 101', [
+        orgId,
+        box.id,
+      ]),
+    );
+
+    // PDPL-erase the message, then delete kept UID 3 WITHOUT fetching UID 4:
+    // mail.sync.apply must promote surviving alias UID 4 onto the existing row instead of deleting/resurrecting it.
+    await withAdmin((c) =>
+      c.query('UPDATE ludy_mail.message SET pii_erased_at = now(), sanitized_html_key = NULL, has_remote_images = false WHERE org_id = $1 AND id = $2', [
+        orgId,
+        draft.message.id,
+      ]),
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [],
+        deletedProviderUids: [{ providerFolderId: 'Sent', uid: 3 }],
+      },
+      syncSys,
+    );
+    const afterPromote = await withAdmin((c) =>
+      c.query<{
+        id: string;
+        provider_message_id: string;
+        provider_uid: string;
+        pii_erased_at: Date | null;
+        sanitized_html_key: string | null;
+        has_remote_images: boolean;
+      }>(
+        'SELECT id, provider_message_id, provider_uid, pii_erased_at, sanitized_html_key, has_remote_images FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterPromote.rows).toHaveLength(1);
+    expect(afterPromote.rows[0]!.id).toBe(draft.message.id);
+    expect(afterPromote.rows[0]!.provider_message_id).toBe('imap:Sent:9:4');
+    expect(afterPromote.rows[0]!.provider_uid).toBe('4');
+    expect(afterPromote.rows[0]!.pii_erased_at).not.toBeNull();
+    expect(afterPromote.rows[0]!.sanitized_html_key).toBeNull();
+    expect(afterPromote.rows[0]!.has_remote_images).toBe(false);
+
+    // Surviving cross-folder alias (Sent Items UID 7) must now point at promoted Sent UID 4.
+    const stateAfterPromote = await worker.query<{
+      folders: Array<{ providerFolderId: string; knownUids: number[] }>;
+    }>('mail.sync.imap_state', { mailboxId: box.id }, syncSys);
+    expect(stateAfterPromote.folders.find((f) => f.providerFolderId === 'Sent')?.knownUids).toEqual([4]);
+    expect(stateAfterPromote.folders.find((f) => f.providerFolderId === 'Sent Items')?.knownUids).toEqual([7]);
+
+    // Multi-flush replacement: UID 4 is hinted in pendingDeletedProviderUids while replacement UID 8 arrives
+    // on an earlier flush, followed by the final flush deleting UID 4.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [makeSentCopy('Sent', 9, 8, null, false)],
+        deletedProviderUids: [],
+        pendingDeletedProviderUids: [{ providerFolderId: 'Sent', uid: 4 }],
+      },
+      syncSys,
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [],
+        deletedProviderUids: [{ providerFolderId: 'Sent', uid: 4 }],
+      },
+      syncSys,
+    );
+    const afterMultiFlush = await withAdmin((c) =>
+      c.query<{ id: string; provider_message_id: string; provider_uid: string; pii_erased_at: Date | null }>(
+        'SELECT id, provider_message_id, provider_uid, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterMultiFlush.rows).toHaveLength(1);
+    expect(afterMultiFlush.rows[0]!.provider_message_id).toBe('imap:Sent:9:8');
+    expect(afterMultiFlush.rows[0]!.provider_uid).toBe('8');
+    expect(afterMultiFlush.rows[0]!.pii_erased_at).not.toBeNull();
+
+    // Flag update targeting a duplicate UID (Sent Items UID 7) propagates true values to the kept message row
+    // (Sent UID 8), while false values from a duplicate copy never clear flags set on the kept copy.
+    await withAdmin((c) =>
+      c.query('UPDATE ludy_mail.message SET is_read = false WHERE org_id = $1 AND id = $2', [orgId, draft.message.id]),
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [],
+        messages: [],
+        flagUpdates: [
+          { providerFolderId: 'Sent', providerUid: 8, isRead: true, isFlagged: true },
+          { providerFolderId: 'Sent Items', providerUid: 7, isRead: false, isFlagged: false },
+        ],
+      },
+      syncSys,
+    );
+    const afterFlag = await withAdmin((c) =>
+      c.query<{ is_read: boolean; is_flagged: boolean }>(
+        `SELECT m.is_read, t.is_flagged
+           FROM ludy_mail.message m
+           JOIN ludy_mail.thread t ON t.org_id = m.org_id AND t.id = m.thread_id
+          WHERE m.org_id = $1 AND m.id = $2`,
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterFlag.rows[0]).toEqual({ is_read: true, is_flagged: true });
+
+    // UIDVALIDITY reset on Sent promotes the PDPL-erased row onto the surviving cross-folder alias
+    // (Sent Items UID 7) before dropping old-epoch Sent UIDs, so erased data cannot resurrect.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          {
+            providerFolderId: 'Sent',
+            name: 'Sent',
+            kind: 'sent',
+            sortOrder: 20,
+            imapUidvalidity: 99,
+            uidvalidityReset: true,
+          },
+        ],
+        messages: [],
+      },
+      syncSys,
+    );
+    const afterReset = await withAdmin((c) =>
+      c.query<{ id: string; provider_message_id: string; provider_uid: string; pii_erased_at: Date | null }>(
+        'SELECT id, provider_message_id, provider_uid, pii_erased_at FROM ludy_mail.message WHERE org_id = $1 AND id = $2',
+        [orgId, draft.message.id],
+      ),
+    );
+    expect(afterReset.rows).toHaveLength(1);
+    expect(afterReset.rows[0]!.provider_message_id).toBe('imap:Sent Items:12:7');
+    expect(afterReset.rows[0]!.provider_uid).toBe('7');
+    expect(afterReset.rows[0]!.pii_erased_at).not.toBeNull();
+  });
+
   it('finds email without accents, by word start, domain and recipient, and never what the caller cannot read (#13745)', async () => {
     const owner = await newUser('owner-search');
     const peer = await newUser('peer-search');

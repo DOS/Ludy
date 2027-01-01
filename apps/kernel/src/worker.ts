@@ -123,6 +123,7 @@ import { EMAIL_JOURNEY_SWEEP_MS, sweepEmailJourneys } from './email-journeys.ts'
 import { EMAIL_SEQUENCE_SWEEP_MS, sweepEmailSequences } from './email-sequences.ts';
 import { MAIL_BULK_GAP_MS, MAIL_BULK_QUEUE, MAIL_SEND_QUEUE, MAIL_SWEEP_MS, mailErrorCode, purgeMail, runMailJob, sweepMail, type MailJob, type MailQueueDeps } from './mail-queue.ts';
 import {
+  createSentCopyScheduler,
   runMailAiTriageJob,
   runMailRevokeJob,
   runMailSendJob,
@@ -576,6 +577,8 @@ const CHANNEL_OPTION_RETRY_LIMIT = 2;
 const CHANNEL_OPTION_WORKERS = 4;
 // Jobs of the live booking check run at once in one worker process (#2172).
 const BOOKING_LIVE_CONCURRENCY = 4;
+// Outbound mail-send jobs run at once in one worker process (#13943).
+const MAIL_SEND_CONCURRENCY = 4;
 
 interface ExtractJob {
   orgId: string;
@@ -5208,6 +5211,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
 
   // Ludy Mail Slice 2b (#13487, Refs #13355, ADR-0071): incremental mailbox sync, crash-safe outbound send, and member-removal credential revocation.
   const mailProviders = deps.channels?.mailProviders;
+  const sentCopyScheduler = ludyMail && mailProviders ? createSentCopyScheduler() : null;
   if (ludyMail && mailProviders) {
     await boss.work<MailSyncJob>(QUEUES.mailSync, { batchSize: 1 }, async ([job]) => {
       if (!job) return;
@@ -5224,18 +5228,23 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
       );
     });
     await boss.schedule(QUEUES.mailSync, '*/5 * * * *', { sweep: true }, { tz: RETENTION_TZ, missed: 'once' });
-    await boss.work<MailSendJob>(QUEUES.mailSend, { batchSize: 1, includeMetadata: true }, async ([job]) => {
-      if (!job) return;
-      await runMailSendJob(
-        {
-          runtime: deps.runtime,
-          store: deps.store,
-          broker: deps.channels?.broker ?? null,
-          mailProviders,
-        },
-        job.data,
-      );
-    });
+    await boss.work<MailSendJob>(
+      QUEUES.mailSend,
+      { batchSize: 1, localConcurrency: MAIL_SEND_CONCURRENCY, includeMetadata: true },
+      async ([job]) => {
+        if (!job) return;
+        await runMailSendJob(
+          {
+            runtime: deps.runtime,
+            store: deps.store,
+            broker: deps.channels?.broker ?? null,
+            mailProviders,
+            ...(sentCopyScheduler ? { scheduleSentCopy: sentCopyScheduler.schedule } : {}),
+          },
+          job.data,
+        );
+      },
+    );
   } else {
     await dropCron(QUEUES.mailSync);
   }
@@ -9613,6 +9622,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (lateIdTimer) clearInterval(lateIdTimer);
     await listener.end().catch(() => {});
     await boss.stop({ graceful: true, timeout: 10_000 }).catch(() => {});
+    if (sentCopyScheduler) await sentCopyScheduler.drain(5_000);
     // Waited for 5 s at most after the drain: a stop that cannot reach the database leaves the modules counted, as a
     // death does.
     await Promise.race([lastBeat, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);

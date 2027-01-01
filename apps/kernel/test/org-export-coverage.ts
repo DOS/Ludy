@@ -165,6 +165,7 @@ export const NOT_EXPORTED: Readonly<Record<string, string>> = {
   'ludy_meetings.action_item': 'the published action items of those shared, unexpired meetings, through ludy_kernel.meeting_action_item_export_rows() (meetings.action_item)',
   // Ludy Mail (#13414, ADR-0071): shared mailboxes and their child records export via dedicated filtered ludy_kernel.mail_shared_*_export_rows() definers; private mailboxes stay out and are counted per owner in ludy_kernel.mail_private_counts() (mail.private_count); sealed credentials never export.
   'ludy_mail.hosted_dkim_key': 'sealed 2048-bit RSA DKIM private key per hosted custom domain (envelope): definer-only credentials (#13551)',
+  'ludy_mail.imap_duplicate_uid': 'IMAP sync bookkeeping mapping duplicate folder UIDs to kept UIDs (UUIDs and integer UIDs only, no message content, #13943)',
   'ludy_mail.mailbox_credential': 'sealed Gmail/Microsoft OAuth and IMAP/SMTP credentials per mailbox (envelope): definer-only credentials (#13414)',
   'ludy_mail.mailbox_account': 'shared mailboxes export through ludy_kernel.mail_shared_export_rows() (mail.shared_mailbox); private mailboxes stay out and are counted per owner in mail.private_count (#13414)',
   'ludy_mail.mailbox_member': 'shared mailbox memberships export through ludy_kernel.mail_shared_member_export_rows() (mail.shared_member) (#13414)',

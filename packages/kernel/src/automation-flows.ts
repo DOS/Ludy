@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import type { Database, MemberRole } from '@ludy/db';
-import { Decimal, computeLineTotals, money, reducedRateApplies } from '@ludy/l10n-vn';
+import { Decimal, computeLineTotals, money, reducedRateApplies, type DecimalValue } from '@ludy/l10n-vn';
 import {
   ADS_CAMPAIGN_LAUNCH_KIND,
   COWORKER_BY_MODULE,
@@ -17,6 +17,7 @@ import {
   FLOW_PROPOSAL_ACTIONS,
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   HR_APPROVAL_REQUEST_KINDS,
+  JOURNAL_VOUCHER_KIND,
   MARKETPLACE_PAYOUT_COMMAND,
   PAYMENT_REMINDER_SUBJECT_MAX,
   PAYMENT_REMINDER_TEXT_MAX,
@@ -31,6 +32,7 @@ import {
   VOUCHER_KIND,
   addCalendarDays,
   daysInCalendarMonth,
+  fxRevalKey,
   hasNamePlaceholder,
   pgJsonbByteLength,
   validateFlowTriggerConfig,
@@ -74,10 +76,12 @@ import {
   type FlowTriggerEvent,
   type FlowTriggerType,
   type FlowView,
+  type FxRevaluation,
   type HrFlowLifecycleCandidate,
   type HrFlowOverdueJourneyCandidate,
   type HrFlowOvertimeCapWarning,
   type HrFlowShiftStaffingGap,
+  type HrFlowLeaveCarryoverExpiring,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -520,6 +524,40 @@ function shiftStaffingGapWeekWindow(todayIso: string): { dateFrom: string; dateT
   const dow = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
   const dateFrom = addCalendarDays(todayIso, -((dow + 6) % 7));
   return { dateFrom, dateTo: addCalendarDays(dateFrom, 6) };
+}
+
+interface HrLeaveCarryoverExpiringSnapshotRow {
+  legal_entity_id: string;
+  to_year: number;
+  expiring_soon_count: number;
+  expired_unprocessed_count: number;
+  total_at_risk_count: number;
+  earliest_expiry_on: string | Date;
+  bucket: string;
+}
+
+function resolveLeaveCarryoverHorizonDays(
+  triggerConfig: Readonly<Record<string, unknown>> | undefined,
+): number {
+  const raw = triggerConfig?.horizonDays;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
+    return Math.min(30, Math.max(1, Math.floor(raw)));
+  }
+  return 30;
+}
+
+function leaveCarryoverExpiryBucketOfCounts(args: {
+  asOfDate: string;
+  earliestExpiryOn: string;
+  expiredUnprocessedCount: number;
+  expiringSoonCount: number;
+}): 'd30' | 'd14' | 'd7' | 'overdue' | null {
+  if (args.expiredUnprocessedCount > 0) return 'overdue';
+  if (args.expiringSoonCount <= 0) return null;
+  const daysLeft = isoDateDiffDays(args.asOfDate, args.earliestExpiryOn);
+  if (daysLeft <= 7) return 'd7';
+  if (daysLeft <= 14) return 'd14';
+  return 'd30';
 }
 
 function isValidIsoCalendarDate(dateStr: string): boolean {
@@ -6001,6 +6039,78 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
     }
 
+    case 'hr.leave.carryover_expiring': {
+      // Strictly owner/admin scoped, confidential, non-PII aggregate counts and bucket only.
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const horizonDays = resolveLeaveCarryoverHorizonDays(flowRunContext?.triggerConfig);
+      const asOfDate = vietnamDateIso(now);
+      const toYearFilter =
+        typeof ref.scalars.toYear === 'number' &&
+        Number.isInteger(ref.scalars.toYear) &&
+        ref.scalars.toYear >= 2000 &&
+        ref.scalars.toYear <= 2101
+          ? ref.scalars.toYear
+          : null;
+      const { rows } = await sql<HrLeaveCarryoverExpiringSnapshotRow>`
+        SELECT
+          legal_entity_id,
+          to_year,
+          expiring_soon_count,
+          expired_unprocessed_count,
+          total_at_risk_count,
+          earliest_expiry_on,
+          bucket
+        FROM ludy_hr.flow_leave_carryover_expiring_snapshot(
+          ${asOfDate}::date,
+          ${horizonDays}::integer,
+          ${legalEntityId}::uuid,
+          ${toYearFilter}::integer
+        )
+      `.execute(trx);
+      const row =
+        typeof ref.scalars.bucket === 'string'
+          ? rows.find((r) => (r.bucket === 'overdue') === (ref.scalars.bucket === 'overdue'))
+          : rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const rowToYear = Number(row.to_year);
+      if (toYearFilter !== null && rowToYear !== toYearFilter) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const expiringSoonCount = Math.max(0, Number(row.expiring_soon_count));
+      const expiredUnprocessedCount = Math.max(0, Number(row.expired_unprocessed_count));
+      const totalAtRiskCount = expiringSoonCount + expiredUnprocessedCount;
+      if (totalAtRiskCount === 0) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const earliestExpiryOn = normalizeSqlDateIso(row.earliest_expiry_on);
+      const bucket = leaveCarryoverExpiryBucketOfCounts({
+        asOfDate,
+        earliestExpiryOn,
+        expiredUnprocessedCount,
+        expiringSoonCount,
+      });
+      if (!bucket) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['leaveCarryover.legalEntityId'] = row.legal_entity_id;
+      values['leaveCarryover.toYear'] = rowToYear;
+      values['leaveCarryover.expiringSoonCount'] = expiringSoonCount;
+      values['leaveCarryover.expiredUnprocessedCount'] = expiredUnprocessedCount;
+      values['leaveCarryover.totalAtRiskCount'] = totalAtRiskCount;
+      values['leaveCarryover.earliestExpiryOn'] = earliestExpiryOn;
+      values['leaveCarryover.bucket'] = bucket;
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
+    }
+
     case 'kernel.conversation.inbound_recorded': {
       const convId = ref.ids.conversationId ?? ref.recordId;
       if (!convId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -9665,6 +9775,147 @@ async function loadDryRunSamples(
       });
     }
 
+    case 'hr.leave.carryover_expiring': {
+      // Defense-in-depth with RLS on leave_carryover_entry / payroll_leave_entry: only human owner/admin may preview.
+      // Aggregates directly in PostgreSQL under the caller's RLS scope (no definer bypass) matching
+      // ludy_hr.flow_leave_carryover_expiring_snapshot and loadTakenDaysBeforeExpiryByEntry.
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        return [];
+      }
+      if (effectiveEntityIds !== null && effectiveEntityIds.length === 0) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) return [];
+      const asOfDate = vietnamDateIso(new Date());
+      const horizonDays = resolveLeaveCarryoverHorizonDays(triggerConfig);
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`lce.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const { rows } = await sql<HrLeaveCarryoverExpiringSnapshotRow>`
+        WITH committed_entries AS (
+          SELECT
+            lce.id,
+            lce.legal_entity_id AS le_id,
+            lce.employee_id,
+            lce.to_year AS target_year,
+            lce.carried_days::numeric AS carried_days,
+            lce.expires_on,
+            (pg_catalog.lpad(lce.to_year::text, 4, '0') || '-01') AS start_month,
+            pg_catalog.to_char(lce.expires_on, 'YYYY-MM') AS end_month
+          FROM ludy_hr.leave_carryover_entry lce
+          INNER JOIN ludy_hr.payroll_employee e
+            ON e.org_id = lce.org_id
+           AND e.id = lce.employee_id
+           AND e.legal_entity_id = lce.legal_entity_id
+          WHERE lce.org_id = ${ctx.orgId}::uuid
+            AND e.org_id = ${ctx.orgId}::uuid
+            AND e.erased_at IS NULL
+            AND e.status = 'active'
+            AND lce.status = 'committed'
+            AND lce.carried_days > 0
+            AND lce.expires_on <= (${asOfDate}::date + ${horizonDays}::integer)
+            AND ${entityClause}
+        ),
+        taken_q1 AS (
+          SELECT
+            ce.id,
+            COALESCE(SUM(ple.days::numeric), 0::numeric) AS taken_days
+          FROM committed_entries ce
+          LEFT JOIN ludy_hr.payroll_leave_entry ple
+            ON ple.org_id = ${ctx.orgId}::uuid
+           AND ple.legal_entity_id = ce.le_id
+           AND ple.employee_id = ce.employee_id
+           AND ple.kind = 'annual_leave'
+           AND ple.approved = true
+           AND ple.month >= ce.start_month
+           AND ple.month <= ce.end_month
+          GROUP BY ce.id
+        ),
+        at_risk AS (
+          SELECT
+            ce.le_id,
+            ce.target_year,
+            ce.expires_on,
+            (ce.expires_on < ${asOfDate}::date) AS is_overdue
+          FROM committed_entries ce
+          INNER JOIN taken_q1 tq
+            ON tq.id = ce.id
+          WHERE (
+            pg_catalog.round(GREATEST(ce.carried_days, 0::numeric), 2)
+            - pg_catalog.round(GREATEST(tq.taken_days, 0::numeric), 2)
+          ) > 0::numeric
+        ),
+        grouped AS (
+          SELECT
+            ar.le_id,
+            ar.target_year,
+            ar.is_overdue,
+            COUNT(*) FILTER (WHERE NOT ar.is_overdue)::integer AS expiring_soon_cnt,
+            COUNT(*) FILTER (WHERE ar.is_overdue)::integer AS expired_unprocessed_cnt,
+            MIN(ar.expires_on) AS earliest_exp
+          FROM at_risk ar
+          GROUP BY ar.le_id, ar.target_year, ar.is_overdue
+        )
+        SELECT
+          g.le_id AS legal_entity_id,
+          g.target_year AS to_year,
+          g.expiring_soon_cnt AS expiring_soon_count,
+          g.expired_unprocessed_cnt AS expired_unprocessed_count,
+          (g.expiring_soon_cnt + g.expired_unprocessed_cnt)::integer AS total_at_risk_count,
+          g.earliest_exp AS earliest_expiry_on,
+          CASE
+            WHEN g.is_overdue THEN 'overdue'::text
+            WHEN (g.earliest_exp - ${asOfDate}::date) <= 7 THEN 'd7'::text
+            WHEN (g.earliest_exp - ${asOfDate}::date) <= 14 THEN 'd14'::text
+            ELSE 'd30'::text
+          END AS bucket
+        FROM grouped g
+        WHERE (g.expiring_soon_cnt + g.expired_unprocessed_cnt) > 0
+        ORDER BY g.le_id ASC, g.target_year ASC, g.is_overdue DESC
+        LIMIT ${limit}
+      `.execute(ctx.trx);
+
+      return rows.map((row) => {
+        const toYear = Number(row.to_year);
+        const expiringSoonCount = Math.max(0, Number(row.expiring_soon_count));
+        const expiredUnprocessedCount = Math.max(0, Number(row.expired_unprocessed_count));
+        const totalAtRiskCount = expiringSoonCount + expiredUnprocessedCount;
+        const earliestExpiryOn = normalizeSqlDateIso(row.earliest_expiry_on);
+        const bucket =
+          leaveCarryoverExpiryBucketOfCounts({
+            asOfDate,
+            earliestExpiryOn,
+            expiredUnprocessedCount,
+            expiringSoonCount,
+          }) ?? 'd30';
+        return {
+          recordId: deterministicFlowUuid(
+            `${ctx.orgId}:${row.legal_entity_id}:${toYear}:${bucket === 'overdue' ? 'overdue' : 'upcoming'}`,
+          ),
+          values: {
+            'leaveCarryover.legalEntityId': row.legal_entity_id,
+            'leaveCarryover.toYear': toYear,
+            'leaveCarryover.expiringSoonCount': expiringSoonCount,
+            'leaveCarryover.expiredUnprocessedCount': expiredUnprocessedCount,
+            'leaveCarryover.totalAtRiskCount': totalAtRiskCount,
+            'leaveCarryover.earliestExpiryOn': earliestExpiryOn,
+            'leaveCarryover.bucket': bucket,
+          },
+          summary: {
+            toYear,
+            earliestExpiryOn,
+            bucket,
+            expiringSoonCount,
+            expiredUnprocessedCount,
+            totalAtRiskCount,
+          },
+        };
+      });
+    }
+
     case 'finance.voucher.recorded': {
       let q = ctx.trx
         .selectFrom('ludy_finance.cash_voucher')
@@ -10493,6 +10744,267 @@ async function loadDryRunSamples(
       return out;
     }
 
+    case 'finance.fx.revaluation_due': {
+      // Read-only, caller-scoped preview (RLS + ctx_le_scope() + bounded LIMIT) reusing finance.fx.revaluation
+      // (access: ALL) so Flow Builder previews real currency aggregates without calling the system-only *_eval query.
+      if (ctx.actor.type !== 'user') {
+        return [];
+      }
+      if (!ctx.installed('finance')) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) {
+        return [];
+      }
+      const todayIso = vietnamDateIso(new Date());
+      const activeWindows = evaluateMonthEndWindow(todayIso, triggerConfig);
+      const currentBounds = monthEndPeriodBounds(todayIso.slice(0, 7), todayIso);
+      const targetWindows =
+        activeWindows.length > 0
+          ? activeWindows
+          : explicitTriggerConfig
+            ? []
+            : currentBounds
+              ? [currentBounds]
+              : [];
+      if (targetWindows.length === 0) {
+        return [];
+      }
+      const tenantRow = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select(['base_currency'])
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      const bookCurrency = (tenantRow?.base_currency ?? 'VND').trim().toUpperCase();
+      const maxAsOf = targetWindows.reduce((acc, w) => {
+        const d = w.monthEndDate < todayIso ? w.monthEndDate : todayIso;
+        return d > acc ? d : acc;
+      }, '0000-01-01');
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`le.id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const entityScanLimit = Math.min(Math.max(limit * 5, 25), 50);
+      const { rows: entities } = await sql<{ id: string }>`
+        SELECT le.id
+        FROM ludy_kernel.legal_entity le
+        WHERE le.org_id = ${ctx.orgId}::uuid
+          AND ${entityClause}
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_finance.purchase_document d
+            WHERE d.org_id = le.org_id
+              AND d.legal_entity_id = le.id
+              AND d.invoice_date <= ${maxAsOf}::date
+              AND d.exchange_rate IS NOT NULL
+              AND d.foreign_total IS NOT NULL
+              AND d.foreign_total > 0
+              AND d.total > 0
+              AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> ${bookCurrency}
+              AND pg_catalog.upper(pg_catalog.btrim(d.currency)) ~ '^[A-Z]{3}$'
+          )
+        ORDER BY le.is_default DESC, le.id ASC
+        LIMIT ${entityScanLimit}`.execute(ctx.trx);
+      if (entities.length === 0) {
+        return [];
+      }
+
+      const entityIds = entities.map((e) => e.id);
+      const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
+      for (const w of targetWindows) {
+        if (out.length >= limit) return out;
+        const reportingDate = w.monthEndDate;
+        const asOfDate = reportingDate < todayIso ? reportingDate : todayIso;
+        const revalKey = fxRevalKey(reportingDate);
+        const [standingRes, pendingRes] = await Promise.all([
+          sql<{ legal_entity_id: string }>`
+            SELECT DISTINCT e.legal_entity_id
+            FROM ludy_finance.journal_entry e
+            WHERE e.org_id = ${ctx.orgId}::uuid
+              AND e.legal_entity_id = ANY(${sql.val(entityIds)}::uuid[])
+              AND e.source_type = 'finance.journal_voucher'
+              AND e.reverses_entry_id IS NULL
+              AND pg_catalog.strpos(e.description, ${revalKey}) > 0
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ludy_finance.journal_entry r
+                WHERE r.org_id = e.org_id
+                  AND r.reverses_entry_id = e.id
+                  AND r.entry_date <= ${reportingDate}::date
+              )`.execute(ctx.trx),
+          sql<{ legal_entity_id: string }>`
+            SELECT DISTINCT payload->>'legalEntityId' AS legal_entity_id
+            FROM ludy_kernel.proposal
+            WHERE org_id = ${ctx.orgId}::uuid
+              AND kind = ${JOURNAL_VOUCHER_KIND}
+              AND status IN ('pending', 'approved')
+              AND payload->>'legalEntityId' = ANY(${sql.val(entityIds)}::text[])
+              AND pg_catalog.strpos(payload->>'description', ${revalKey}) > 0`.execute(ctx.trx),
+        ]);
+        const potentialStanding = new Set(standingRes.rows.map((r) => r.legal_entity_id));
+        const pendingProposals = new Set(pendingRes.rows.map((r) => r.legal_entity_id));
+
+        for (const ent of entities) {
+          if (out.length >= limit) return out;
+          const res = await ctx.query<FxRevaluation>('finance.fx.revaluation', {
+            asOf: asOfDate,
+            legalEntityId: ent.id,
+            rates: [],
+            items: [],
+            excludedDocumentIds: [],
+          });
+          if (res.status !== 'ok') continue;
+          const worksheet = res.value;
+          if (potentialStanding.has(ent.id)) {
+            const acctFilter =
+              worksheet.destination === 'intl_direct'
+                ? sql`(
+                    (l.account_code COLLATE pg_catalog.ucs_basic >= '3300' AND l.account_code COLLATE pg_catalog.ucs_basic < '3301' AND l.account_code LIKE '3300%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '7050' AND l.account_code COLLATE pg_catalog.ucs_basic < '7051' AND l.account_code LIKE '7050%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '7150' AND l.account_code COLLATE pg_catalog.ucs_basic < '7151' AND l.account_code LIKE '7150%')
+                  )`
+                : sql`(
+                    (l.account_code COLLATE pg_catalog.ucs_basic >= '413' AND l.account_code COLLATE pg_catalog.ucs_basic < '414' AND l.account_code LIKE '413%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '515' AND l.account_code COLLATE pg_catalog.ucs_basic < '516' AND l.account_code LIKE '515%')
+                    OR (l.account_code COLLATE pg_catalog.ucs_basic >= '635' AND l.account_code COLLATE pg_catalog.ucs_basic < '636' AND l.account_code LIKE '635%')
+                  )`;
+            const { rows: standingCheck } = await sql<{ exists: boolean }>`
+              SELECT EXISTS (
+                SELECT 1
+                FROM ludy_finance.journal_entry e
+                WHERE e.org_id = ${ctx.orgId}::uuid
+                  AND e.legal_entity_id = ${ent.id}::uuid
+                  AND e.source_type = 'finance.journal_voucher'
+                  AND e.reverses_entry_id IS NULL
+                  AND pg_catalog.strpos(e.description, ${revalKey}) > 0
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM ludy_finance.journal_entry r
+                    WHERE r.org_id = e.org_id
+                      AND r.reverses_entry_id = e.id
+                      AND r.entry_date <= ${reportingDate}::date
+                  )
+                  AND EXISTS (
+                    SELECT 1
+                    FROM ludy_finance.journal_line l
+                    WHERE l.org_id = e.org_id
+                      AND l.legal_entity_id = e.legal_entity_id
+                      AND l.entry_id = e.id
+                      AND ${acctFilter}
+                  )
+              ) AS exists`.execute(ctx.trx);
+            if (standingCheck[0]?.exists === true) continue;
+          }
+
+          const currencyAgg = new Map<
+            string,
+            {
+              arCount: number;
+              apCount: number;
+              arForeignTotal: DecimalValue;
+              apForeignTotal: DecimalValue;
+              arBookTotal: DecimalValue;
+              apBookTotal: DecimalValue;
+            }
+          >();
+          // Strictly discard documentId, partyId, and label so zero PII enters dry-run previews.
+          for (const row of worksheet.rows) {
+            if (row.excluded || row.source !== 'invoice') continue;
+            const cur = row.currency.trim().toUpperCase();
+            if (!/^[A-Z]{3}$/.test(cur) || cur === bookCurrency) continue;
+            let agg = currencyAgg.get(cur);
+            if (!agg) {
+              agg = {
+                arCount: 0,
+                apCount: 0,
+                arForeignTotal: money(0),
+                apForeignTotal: money(0),
+                arBookTotal: money(0),
+                apBookTotal: money(0),
+              };
+              currencyAgg.set(cur, agg);
+            }
+            if (row.side === 'asset') {
+              agg.arCount += 1;
+              agg.arForeignTotal = agg.arForeignTotal.plus(money(row.foreignBalance));
+              agg.arBookTotal = agg.arBookTotal.plus(money(row.bookVnd));
+            } else {
+              agg.apCount += 1;
+              agg.apForeignTotal = agg.apForeignTotal.plus(money(row.foreignBalance));
+              agg.apBookTotal = agg.apBookTotal.plus(money(row.bookVnd));
+            }
+          }
+          if (currencyAgg.size === 0) continue;
+
+          const hasPendingProposal = pendingProposals.has(ent.id);
+          const destinationLabel = formatFxRevaluationDestinationLabel(worksheet.destination, 'vi');
+          const fmt = (v: DecimalValue): string => (v.isZero() ? '0' : v.toFixed());
+          for (const currency of [...currencyAgg.keys()].sort()) {
+            if (out.length >= limit) return out;
+            const agg = currencyAgg.get(currency)!;
+            const itemCount = agg.arCount + agg.apCount;
+            if (itemCount === 0) continue;
+            const arForeignTotal = fmt(agg.arForeignTotal);
+            const apForeignTotal = fmt(agg.apForeignTotal);
+            const arBookTotal = fmt(agg.arBookTotal);
+            const apBookTotal = fmt(agg.apBookTotal);
+            const exposureBookTotal = fmt(agg.arBookTotal.plus(agg.apBookTotal));
+            out.push({
+              recordId: ent.id,
+              values: {
+                'fxReval.legalEntityId': ent.id,
+                'fxReval.asOfDate': asOfDate,
+                'fxReval.reportingDate': reportingDate,
+                'fxReval.period': w.period,
+                'fxReval.regime': worksheet.regime,
+                'fxReval.destination': worksheet.destination,
+                'fxReval.destinationLabel': destinationLabel,
+                'fxReval.currency': currency,
+                'fxReval.bookCurrency': bookCurrency,
+                'fxReval.itemCount': itemCount,
+                'fxReval.arCount': agg.arCount,
+                'fxReval.apCount': agg.apCount,
+                'fxReval.arForeignTotal': arForeignTotal,
+                'fxReval.apForeignTotal': apForeignTotal,
+                'fxReval.arBookTotal': arBookTotal,
+                'fxReval.apBookTotal': apBookTotal,
+                'fxReval.exposureBookTotal': exposureBookTotal,
+                'fxReval.hasPendingProposal': hasPendingProposal,
+                'fxReval.truncated': worksheet.truncated,
+                'fxReval.hasData': true,
+              },
+              summary: {
+                legalEntityId: ent.id,
+                hasData: true,
+                status: 'active',
+                asOfDate,
+                reportingDate,
+                period: w.period,
+                regime: worksheet.regime,
+                destination: worksheet.destination,
+                destinationLabel,
+                currency,
+                bookCurrency,
+                itemCount,
+                arCount: agg.arCount,
+                apCount: agg.apCount,
+                arForeignTotal,
+                apForeignTotal,
+                arBookTotal,
+                apBookTotal,
+                exposureBookTotal,
+                hasPendingProposal,
+                truncated: worksheet.truncated,
+              },
+            });
+          }
+        }
+      }
+      return out;
+    }
+
     case 'finance.tax_deadline.approaching': {
       // Delegate to finance.flow.tax_deadline_preview so dry-run shares loadOpenVatReadinessSupplements,
       // buildTaxCalendarHub, and buildTaxCalendarBriefFacts directly with live runs (blockerCount parity).
@@ -11179,6 +11691,10 @@ async function collectTriggerAiContext(
     sourceText = '';
   } else if (triggerEvent === 'hr.shift.staffing_gap') {
     // Defense-in-depth: hr.shift.staffing_gap is confidential; never pass any field into an LLM prompt.
+    for (const k of Object.keys(facts)) delete facts[k];
+    sourceText = '';
+  } else if (triggerEvent === 'hr.leave.carryover_expiring') {
+    // Defense-in-depth: hr.leave.carryover_expiring is confidential; never pass any field into an LLM prompt.
     for (const k of Object.keys(facts)) delete facts[k];
     sourceText = '';
   } else if (
@@ -14234,6 +14750,102 @@ async function evaluateFlowScheduleCandidates(
         break;
       }
 
+      case 'hr.leave.carryover_expiring': {
+        if (!ctx.installed('hr')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) break;
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) break;
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        if (flow.legal_entity_id !== null && !actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+          break;
+        }
+        if (flow.legal_entity_id === null && !actorCtx.wholeOrg && actorCtx.legalEntityIds.length === 0) {
+          break;
+        }
+        const horizonDays = resolveLeaveCarryoverHorizonDays(cfg);
+        const lookup = await ctx.query<HrFlowLeaveCarryoverExpiring[]>(
+          'hr.flow.leave_carryover_expiring_eval',
+          {
+            asOfDate: clock.date,
+            horizonDays,
+            legalEntityId: flow.legal_entity_id,
+          },
+        );
+        if (lookup.status !== 'ok') break;
+        const rows = lookup.value;
+        if (rows.length === 0) break;
+
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:carryover:`;
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const entries = rows
+          .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+          .filter((row) => {
+            const triggerMap = new Map<string, unknown>([
+              ['leaveCarryover.legalEntityId', row.legalEntityId],
+              ['leaveCarryover.toYear', row.toYear],
+              ['leaveCarryover.expiringSoonCount', row.expiringSoonCount],
+              ['leaveCarryover.expiredUnprocessedCount', row.expiredUnprocessedCount],
+              ['leaveCarryover.totalAtRiskCount', row.totalAtRiskCount],
+              ['leaveCarryover.earliestExpiryOn', row.earliestExpiryOn],
+              ['leaveCarryover.bucket', row.bucket],
+            ]);
+            return evaluateFlowConditions(
+              flowConditions,
+              triggerMap,
+              FLOW_TRIGGER_SPECS['hr.leave.carryover_expiring'].fields,
+            );
+          })
+          .map((row) => ({
+            row,
+            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.toYear}:${row.bucket}:${row.earliestExpiryOn.replaceAll('-', '')}`,
+          }));
+        if (entries.length === 0) break;
+
+        const checkKeys = entries.map((e) => e.idempotencyKey);
+        const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+        const existing = new Set(foundRuns.map((f) => f.idempotency_key));
+
+        for (const entry of entries) {
+          if (candidates.length >= effectiveLimit) break;
+          if (existing.has(entry.idempotencyKey)) continue;
+          const { row, idempotencyKey } = entry;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'hr.leave.carryover_expiring',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              toYear: row.toYear,
+              expiringSoonCount: row.expiringSoonCount,
+              expiredUnprocessedCount: row.expiredUnprocessedCount,
+              totalAtRiskCount: row.totalAtRiskCount,
+              earliestExpiryOn: row.earliestExpiryOn,
+              bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
       case 'sign.obligation.renewal_due': {
         const withinDays =
           typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
@@ -14634,6 +15246,7 @@ export const flowInstallTemplate = defineCommand({
       'hr_journey_overdue_followup',
       'hr_overtime_cap_warning_review',
       'shift_staffing_gap_review',
+      'leave_carryover_expiring_review',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {

@@ -597,6 +597,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'staffingGap.bucket': { kind: 'string' },
     },
   },
+  'hr.leave.carryover_expiring': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'leaveCarryover.legalEntityId': { kind: 'string' },
+      'leaveCarryover.toYear': { kind: 'number' },
+      'leaveCarryover.expiringSoonCount': { kind: 'number' },
+      'leaveCarryover.expiredUnprocessedCount': { kind: 'number' },
+      'leaveCarryover.totalAtRiskCount': { kind: 'number' },
+      'leaveCarryover.earliestExpiryOn': { kind: 'string' },
+      'leaveCarryover.bucket': { kind: 'string' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -1656,6 +1669,50 @@ export function normalizeTriggerEvent(
           criticalCount,
           warnCount,
           totalGaps,
+          bucket,
+        },
+      };
+    }
+    case 'hr.leave.carryover_expiring': {
+      // Strictly non-PII aggregate counts per (legalEntityId, toYear, bucket) only.
+      // Strips employee names, employee UUIDs, salaries, and raw individual day balances.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawToYear = readNum(rawPayload, 'toYear', 'to_year');
+      const toYear =
+        rawToYear !== null && Number.isInteger(rawToYear) && rawToYear >= 2000 && rawToYear <= 2101
+          ? rawToYear
+          : null;
+      const expiringSoonCount = readNum(rawPayload, 'expiringSoonCount', 'expiring_soon_count');
+      const expiredUnprocessedCount = readNum(
+        rawPayload,
+        'expiredUnprocessedCount',
+        'expired_unprocessed_count',
+      );
+      const totalAtRiskCount = readNum(rawPayload, 'totalAtRiskCount', 'total_at_risk_count');
+      const rawEarliest = readStr(rawPayload, 'earliestExpiryOn', 'earliest_expiry_on');
+      const earliestExpiryOn = (() => {
+        if (!rawEarliest || !/^\d{4}-\d{2}-\d{2}$/.test(rawEarliest)) return null;
+        const [y, m, d] = rawEarliest.split('-').map(Number);
+        const ms = Date.UTC(y!, m! - 1, d!);
+        return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === rawEarliest
+          ? rawEarliest
+          : null;
+      })();
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'd30' || rawBucket === 'd14' || rawBucket === 'd7' || rawBucket === 'overdue'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          toYear,
+          expiringSoonCount,
+          expiredUnprocessedCount,
+          totalAtRiskCount,
+          earliestExpiryOn,
           bucket,
         },
       };

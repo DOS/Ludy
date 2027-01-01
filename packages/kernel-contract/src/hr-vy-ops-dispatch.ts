@@ -4,9 +4,10 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 8 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, and annual PIT (05/QTT-TNCN)
-//   reconciliation totals/statuses (with headcount = 1 and complementary suppression),
+// - All 9 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, annual PIT (05/QTT-TNCN)
+//   reconciliation totals/statuses, and payroll budget vs actual / TT133-TT99 cost-function allocations
+//   (with headcount = 1 and complementary suppression),
 //   and day buckets.
 //   Zero salaries (individual or single-person), zero CCCDs, zero names, zero employee UUIDs,
 //   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
@@ -23,6 +24,7 @@ import {
   HR_GL_RECONCILE_MAP_STATUSES,
   HR_GL_RECONCILE_PIT_STATUSES,
 } from './hr-gl-reconcile.ts';
+import { HR_PAY_FUNCTIONS } from './hr.ts';
 import { HR_JOURNEY_MILESTONES, HR_JOURNEY_OWNER_ROLES } from './hr-journey.ts';
 import { HR_OT_CAP_WARNING_CODES } from './hr-overtime.ts';
 import { HR_PIT_ANNUAL_STATUSES } from './hr-pit-annual-reconcile.ts';
@@ -30,6 +32,10 @@ import {
   HR_PAYROLL_VARIANCE_AI_MOVERS_MAX,
   HR_PAYROLL_VARIANCE_REASONS,
 } from './hr-stage20.ts';
+import {
+  HR_BUDGET_CLIFF_REASON_VALUES,
+  HR_BUDGET_VARIANCE_STATUS_VALUES,
+} from './hr-stage39d.ts';
 import { HR_GUIDED_PAYROLL_CHECK_CODES, HR_GUIDED_PAYROLL_CHECK_SEVERITIES, HR_GUIDED_PAYROLL_OBSTACLES, HR_GUIDED_PAYROLL_RUN_STATES, HR_GUIDED_TIMESHEET_STATES } from './hr-stage42.ts';
 import {
   HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS,
@@ -51,6 +57,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'payroll_variance_review_pack',
   'timesheet_signoff_and_exceptions_pack',
   'pit_annual_reconcile_pack',
+  'payroll_budget_and_dept_cost_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -78,6 +85,7 @@ export const HR_VY_OPS_HORIZON_DEFAULT = 30;
 export const HR_VY_OPS_HORIZON_MAX = 90;
 export const HR_VY_OPS_VARIANCE_DEPARTMENTS_MAX = 100;
 export const HR_VY_OPS_TIMESHEET_DEPARTMENTS_MAX = 100;
+export const HR_VY_OPS_BUDGET_SCOPES_MAX = 100;
 
 export const zHrVyOpsDispatchKey = z
   .string()
@@ -99,7 +107,7 @@ export const zHrVyOpsReadinessResult = z.strictObject({
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
-  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(8),
+  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(9),
   actionHintVi: z.string().min(1).max(300),
   actionHintEn: z.string().min(1).max(300),
 });
@@ -509,6 +517,111 @@ export const zHrVyOpsPitAnnualReconcilePack = z.strictObject({
 });
 export type HrVyOpsPitAnnualReconcilePack = z.infer<typeof zHrVyOpsPitAnnualReconcilePack>;
 
+export const zHrVyOpsBudgetScopeSummary = z.strictObject({
+  alias: z.string().regex(/^[DB]\d+$/),
+  headcount: z.number().int().nonnegative(),
+  committedOfferCount: z.number().int().nonnegative(),
+  approvedHeadcount: z.number().int().nonnegative(),
+  hasBudget: z.boolean(),
+  status: z.enum(HR_BUDGET_VARIANCE_STATUS_VALUES),
+  actualSource: z.enum(['locked_run', 'draft_run', 'active_run_rate']),
+  suppressed: z.boolean(),
+  budgetCap: z.string().nullable(),
+  actualPayroll: z.string().nullable(),
+  committedOffers: z.string().nullable(),
+  plannedHires: z.string().nullable(),
+  actualPlusCommitted: z.string().nullable(),
+  totalForecast: z.string().nullable(),
+  varianceVsActual: z.string().nullable(),
+  varianceVsCommitted: z.string().nullable(),
+  varianceVsForecast: z.string().nullable(),
+  utilizationActualPct: z.string().nullable(),
+  utilizationCommittedPct: z.string().nullable(),
+  utilizationForecastPct: z.string().nullable(),
+});
+export type HrVyOpsBudgetScopeSummary = z.infer<typeof zHrVyOpsBudgetScopeSummary>;
+
+export const zHrVyOpsBudgetCostDeptRow = z.strictObject({
+  alias: z.string().regex(/^C\d+$/),
+  isUnassigned: z.boolean(),
+  employeeCount: z.number().int().nonnegative(),
+  suppressed: z.boolean(),
+  grossPay: z.string().nullable(),
+  employerInsurance: z.string().nullable(),
+  employerUnionFee: z.string().nullable(),
+  employerCost: z.string().nullable(),
+  approvedTripExpenses: z.string().nullable(),
+  totalPersonnelCost: z.string().nullable(),
+});
+export type HrVyOpsBudgetCostDeptRow = z.infer<typeof zHrVyOpsBudgetCostDeptRow>;
+
+export const zHrVyOpsBudgetCostFunctionRow = z.strictObject({
+  payFunction: z.enum(HR_PAY_FUNCTIONS),
+  accountCode: z.string().min(1).max(32),
+  employeeCount: z.number().int().nonnegative(),
+  suppressed: z.boolean(),
+  grossPay: z.string().nullable(),
+  employerInsuranceAndUnion: z.string().nullable(),
+  totalPersonnelCost: z.string().nullable(),
+});
+export type HrVyOpsBudgetCostFunctionRow = z.infer<typeof zHrVyOpsBudgetCostFunctionRow>;
+
+export const zHrVyOpsPayrollBudgetDeptCostPack = z.strictObject({
+  kind: z.literal('payroll_budget_and_dept_cost_pack'),
+  month: zHrMonth,
+  currency: z.string().min(1).max(8),
+  budgetAvailable: z.boolean(),
+  budgetTotalsSuppressed: z.boolean(),
+  committedOffersSuppressed: z.boolean(),
+  budgetOrg: z.strictObject({
+    hasBudget: z.boolean(),
+    status: z.enum(HR_BUDGET_VARIANCE_STATUS_VALUES),
+    actualSource: z.enum(['locked_run', 'draft_run', 'active_run_rate']).nullable(),
+    activeHeadcount: z.number().int().nonnegative(),
+    committedOfferCount: z.number().int().nonnegative(),
+    approvedHeadcount: z.number().int().nonnegative(),
+    budgetCap: z.string().nullable(),
+    actualPayroll: z.string().nullable(),
+    committedOffers: z.string().nullable(),
+    plannedHires: z.string().nullable(),
+    actualPlusCommitted: z.string().nullable(),
+    totalForecast: z.string().nullable(),
+    varianceVsActual: z.string().nullable(),
+    varianceVsCommitted: z.string().nullable(),
+    varianceVsForecast: z.string().nullable(),
+    utilizationActualPct: z.string().nullable(),
+    utilizationCommittedPct: z.string().nullable(),
+    utilizationForecastPct: z.string().nullable(),
+  }),
+  cashCliffCount60d: z.number().int().nonnegative(),
+  cashCliffReasons: z.array(z.enum(HR_BUDGET_CLIFF_REASON_VALUES)).max(8),
+  overBudgetScopeCount: z.number().int().nonnegative(),
+  nearCapScopeCount: z.number().int().nonnegative(),
+  budgetDepartments: z.array(zHrVyOpsBudgetScopeSummary).max(HR_VY_OPS_BUDGET_SCOPES_MAX),
+  budgetBranches: z.array(zHrVyOpsBudgetScopeSummary).max(HR_VY_OPS_BUDGET_SCOPES_MAX),
+  suppressedBudgetDepartmentCount: z.number().int().nonnegative(),
+  suppressedBudgetBranchCount: z.number().int().nonnegative(),
+  deptCost: z.strictObject({
+    payrollRunCount: z.number().int().nonnegative(),
+    hasLockedRun: z.boolean(),
+    totalsSuppressed: z.boolean(),
+    tripExpensesSuppressed: z.boolean(),
+    totalEmployeeCount: z.number().int().nonnegative(),
+    grossPay: z.string().nullable(),
+    employerInsurance: z.string().nullable(),
+    employerUnionFee: z.string().nullable(),
+    employerCost: z.string().nullable(),
+    approvedTripExpenses: z.string().nullable(),
+    totalPersonnelCost: z.string().nullable(),
+    departments: z.array(zHrVyOpsBudgetCostDeptRow).max(HR_VY_OPS_BUDGET_SCOPES_MAX),
+    suppressedDepartmentCount: z.number().int().nonnegative(),
+    accountAllocations: z.array(zHrVyOpsBudgetCostFunctionRow).max(8),
+    suppressedAllocationCount: z.number().int().nonnegative(),
+  }),
+  truncated: z.boolean(),
+});
+export type HrVyOpsPayrollBudgetDeptCostPack = z.infer<typeof zHrVyOpsPayrollBudgetDeptCostPack>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
@@ -518,6 +631,7 @@ export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollVarianceReviewPack,
   zHrVyOpsTimesheetSignoffExceptionsPack,
   zHrVyOpsPitAnnualReconcilePack,
+  zHrVyOpsPayrollBudgetDeptCostPack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 

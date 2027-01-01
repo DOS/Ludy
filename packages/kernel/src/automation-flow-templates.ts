@@ -1838,6 +1838,43 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
+    templateKey: 'leave_carryover_expiring_review',
+    titleVi: 'Phép năm chuyển tiếp sắp hết hạn quý 1 -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'Q1 annual leave carryover expiring soon -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra các bản ghi chuyển phép năm đã chốt sắp đến hạn hết hạn trong quý 1 sau khi trừ số ngày nghỉ phép năm đã duyệt trước hạn. Chỉ dùng số đếm tổng hợp và mức cảnh báo không chứa dữ liệu cá nhân (không chứa tên nhân viên, mã nhân viên, mức lương hay số ngày phép từng người); việc đánh giá dữ liệu chỉ dành cho quản trị viên. Tạo đầu việc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết cho quản trị viên. Không gọi AI, không tự động hết hạn hay chi trả phép, và không gửi tin nhắn ra ngoài.',
+    descriptionEn:
+      'Periodically checks committed annual leave carryover entries approaching Q1 expiry after deducting approved annual leave taken before the expiry month. Uses strictly non-PII aggregate counts and urgency buckets (zero employee names, zero employee UUIDs, zero salaries, zero individual day balances); alert evaluation is restricted to owners and admins. Creates a content-free R1 internal review task and dispatches a link-only notice to owners and admins. Zero AI calls, zero auto-expiry or payout, and zero outbound messages.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.leave.carryover_expiring',
+    triggerConfig: { horizonDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_carryover_expiry_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát phép năm chuyển tiếp sắp hết hạn quý 1',
+          description:
+            'Có bản ghi chuyển phép năm đã chốt còn ngày chưa sử dụng sắp đến hạn hoặc đã quá hạn xử lý. Mở Ludy Nhân sự (Chấm công -> Chuyển phép năm) để rà soát và quyết định thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ, lương hay số ngày phép cá nhân; hệ thống không tự động hết hạn phép, không tự lập chi trả và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
     templateKey: 'depreciation_due_review',
     titleVi: 'Khấu hao TSCĐ & phân bổ CCDC đến hạn -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Fixed asset & prepaid depreciation due -> Summary & review task',
