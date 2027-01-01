@@ -43497,7 +43497,6 @@ export const en = {
   orgApps: {
     title: 'Apps & Modules',
     hint: 'Choose which modules your company uses, grouped under their apps. Any module turned off disappears from the menu, from Today and from what Vy mentions. Its data is kept as it is until the retention period you set ends (the nightly clean-up still runs), and turning it back on brings everything back that is still kept.',
-    readOnly: 'Only an owner or an admin can change this.',
     switchLabel: 'Use {app}',
     // One signal per row (ST-2): the checked switch says an app is in use, so only a row that is off or not in the plan carries a badge.
     status: { off: 'Off', notInPlan: 'Not in your plan' },

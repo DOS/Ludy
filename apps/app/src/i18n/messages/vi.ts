@@ -43526,7 +43526,6 @@ export const vi = {
   orgApps: {
     title: 'Ứng dụng & Phân hệ',
     hint: 'Chọn các phân hệ công ty bạn sử dụng, được nhóm theo từng ứng dụng. Phân hệ đã tắt biến mất khỏi menu, trang Hôm nay và những gì Vy nhắc tới. Dữ liệu vẫn được giữ nguyên cho tới hết thời hạn lưu trữ bạn đã đặt (việc dọn dẹp hằng đêm vẫn chạy), bật lại là có đủ phần còn lưu.',
-    readOnly: 'Chỉ chủ sở hữu hoặc quản trị viên đổi được.',
     switchLabel: 'Bật hoặc tắt {app}',
     // One signal per row (ST-2): the checked switch says an app is in use, so only a row that is off or not in the plan carries a badge.
     status: { off: 'Đã tắt', notInPlan: 'Chưa có trong gói' },

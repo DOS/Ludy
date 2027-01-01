@@ -47,7 +47,6 @@ vi.mock('../src/components/engage-wake-rules.tsx', () => ({ EngageWakeRulesCard:
 vi.mock('../src/components/extension-devices.tsx', () => ({ ExtensionDevices: stub('extension-devices') }));
 vi.mock('../src/components/meeting-platforms.tsx', () => ({ MeetingPlatforms: stub('meeting-platforms') }));
 vi.mock('../src/components/minutes-templates.tsx', () => ({ MinutesTemplatesCard: stub('minutes-templates') }));
-vi.mock('../src/components/org-apps.tsx', () => ({ OrgAppsCard: stub('org-apps') }));
 vi.mock('../src/components/org-extension-devices.tsx', () => ({ OrgExtensionDevices: stub('org-extension-devices') }));
 vi.mock('../src/components/quote-settings-card.tsx', () => ({ QuoteSettingsCard: stub('quote-settings') }));
 vi.mock('../src/components/rep-mailbox-settings-card.tsx', () => ({ RepMailboxSettingsCard: stub('rep-mailbox') }));
