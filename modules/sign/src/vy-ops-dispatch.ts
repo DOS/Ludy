@@ -2266,7 +2266,7 @@ function preSendAgeBucketOf(ageHours: number): SignVyOpsPreSendAgeBucket {
   if (ageHours < 24) return 'lt_24h';
   if (ageHours < SIGN_STUCK_VIEWED_HOURS) return 'h24_48';
   if (ageHours < EXPIRING_SOON_URGENT_HOURS) return 'h48_72';
-  if (ageHours < 24 * 7) return 'd3_7';
+  if (ageHours < 24 * 8) return 'd3_7';
   return 'd8_plus';
 }
 
@@ -2299,6 +2299,7 @@ async function buildApprovalsRedlinesAndKycPack(
         'e.approval_status',
         'e.approval_round',
         'e.approval_requested_at',
+        'e.approval_decided_at',
         'e.created_at',
         'e.source_kind',
         'e.retained_org_visible',
@@ -2366,7 +2367,8 @@ async function buildApprovalsRedlinesAndKycPack(
           .onRef('f.envelope_id', '=', 'kc.envelope_id')
           .onRef('f.id', '=', 'kc.field_id')
           .on('f.field_type', '=', 'attachment')
-          .onRef('f.attachment_file_id', '=', 'kc.file_id'),
+          .onRef('f.attachment_file_id', '=', 'kc.file_id')
+          .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
       )
       .select([
         'kc.envelope_id',
@@ -2398,7 +2400,8 @@ async function buildApprovalsRedlinesAndKycPack(
           .onRef('f.envelope_id', '=', 'kc.envelope_id')
           .onRef('f.id', '=', 'kc.field_id')
           .on('f.field_type', '=', 'attachment')
-          .onRef('f.attachment_file_id', '=', 'kc.file_id'),
+          .onRef('f.attachment_file_id', '=', 'kc.file_id')
+          .onRef('f.attachment_sha256', '=', 'kc.file_sha256'),
       )
       .select([
         'e.source_kind',
@@ -2424,10 +2427,13 @@ async function buildApprovalsRedlinesAndKycPack(
     safeApprovalEnvByRound.set(row.id, row.approval_round);
   }
 
+  const pendingApprovalEnvIds = safeApprovalEnvs
+    .filter((row) => row.approval_status === 'pending')
+    .map((row) => row.id);
   let approvalStepsTruncated = false;
   let pendingStepsCount = 0;
   let waitingStepsCount = 0;
-  if (safeApprovalEnvs.length > 0) {
+  if (pendingApprovalEnvIds.length > 0) {
     const stepRows = await ctx.trx
       .selectFrom('ludy_sign.envelope_approval_step as s')
       .innerJoin('ludy_sign.envelope as e', (join) =>
@@ -2443,7 +2449,7 @@ async function buildApprovalsRedlinesAndKycPack(
       ])
       .where('s.org_id', '=', ctx.orgId)
       .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('s.envelope_id', 'in', safeApprovalEnvs.map((r) => r.id))
+      .where('s.envelope_id', 'in', pendingApprovalEnvIds)
       .where('s.round', '>', 0)
       .where(sql<boolean>`s.round = e.approval_round`)
       .where('s.status', 'in', ['pending', 'waiting'])
@@ -2488,8 +2494,8 @@ async function buildApprovalsRedlinesAndKycPack(
   let maxPendingHours: number | null = null;
 
   for (const row of safeApprovalEnvs) {
-    const ageHours = ageHoursSince(row.approval_requested_at ?? row.created_at, nowMs);
     if (row.approval_status === 'pending') {
+      const ageHours = ageHoursSince(row.approval_requested_at ?? row.created_at, nowMs);
       pendingEnvelopesCount += 1;
       if (maxPendingHours === null || ageHours > maxPendingHours) {
         maxPendingHours = ageHours;
@@ -2502,6 +2508,10 @@ async function buildApprovalsRedlinesAndKycPack(
         stalledOver72hEnvelopesCount += 1;
       }
     } else if (row.approval_status === 'changes_requested') {
+      const ageHours = ageHoursSince(
+        row.approval_decided_at ?? row.approval_requested_at ?? row.created_at,
+        nowMs,
+      );
       changesRequestedEnvelopesCount += 1;
       recordBlocker(row.id, 'approval_changes_requested', ageHours);
     }

@@ -63619,7 +63619,7 @@ export const vi = {
       SIGN_INVALID_SIGNER: 'Thiết lập người nhận không hợp lệ với vai trò đã chọn',
       SIGN_INVALID_SOURCE: 'Nguồn liên kết không khớp với loại nguồn của hồ sơ ký',
       SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Không được dùng hợp đồng lao động, biên bản họp hoặc hồ sơ riêng tư trong đề xuất tạo nháp từ luồng tự động',
-      SIGN_VY_OPS_NO_MATCH: 'Chưa khớp 7 gói eSign: gia hạn, sau niêm phong, kẹt ký/đợt TT, nghĩa vụ/mốc, tốc độ/cọc VietQR, kiểm toán/Playbook, hoặc duyệt/sửa điều khoản/KYC.',
+      SIGN_VY_OPS_NO_MATCH: 'Chưa khớp 7 gói eSign: gia hạn, bàn giao, kẹt ký/đợt TT, nghĩa vụ, tốc độ/cọc VietQR, kiểm toán/Playbook, hoặc duyệt/sửa/KYC.',
       SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Hồ sơ gốc có nhiều tài liệu cần chọn mẫu hợp đồng để không bị thiếu tài liệu khi gia hạn',
       SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Không thể tự ánh xạ người ký vào đúng vai trò trong mẫu hợp đồng, hãy chỉ định người nhận rõ ràng',
       SIGN_INVALID_SOURCE_FILE: 'Tệp này không được tải lên cho mục đích ký hoặc thiếu phiên bản lưu trữ',

@@ -168,7 +168,7 @@ suite('sign.vy_ops.dispatch approvals_redlines_and_kyc_pack DB integration (#142
     const res = await adminPool!.query<{ id: string }>(
       `INSERT INTO ludy_sign.field (
          org_id, envelope_id, signer_id, field_type, label, page_number,
-         x_norm, y_norm, width_norm, height_norm, required,
+         x_norm, y_norm, w_norm, h_norm, required,
          attachment_file_id, attachment_filename, attachment_content_type, attachment_size_bytes, attachment_sha256
        ) VALUES (
          $1, $2, $3, 'attachment', $4, 1,

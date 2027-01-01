@@ -1433,6 +1433,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 approval_status: 'pending',
                 approval_round: 1,
                 approval_requested_at: new Date(fixedNow.getTime() - 80 * 3_600_000),
+                approval_decided_at: null,
                 created_at: new Date(fixedNow.getTime() - 90 * 3_600_000),
                 source_kind: 'standalone',
                 retained_org_visible: true,
@@ -1441,8 +1442,10 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 id: envChangesId,
                 approval_status: 'changes_requested',
                 approval_round: 1,
-                approval_requested_at: new Date(fixedNow.getTime() - 50 * 3_600_000),
-                created_at: new Date(fixedNow.getTime() - 60 * 3_600_000),
+                // Requested 190h ago (7.9d) but bounced 10h ago -> age bucket must reflect approval_decided_at (<24h).
+                approval_requested_at: new Date(fixedNow.getTime() - 190 * 3_600_000),
+                approval_decided_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
+                created_at: new Date(fixedNow.getTime() - 195 * 3_600_000),
                 source_kind: 'crm_quote',
                 retained_org_visible: true,
               },
@@ -1451,6 +1454,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 approval_status: 'pending',
                 approval_round: 1,
                 approval_requested_at: new Date(fixedNow.getTime() - 10 * 3_600_000),
+                approval_decided_at: null,
                 created_at: new Date(fixedNow.getTime() - 12 * 3_600_000),
                 source_kind: 'standalone',
                 retained_org_visible: true,
@@ -1460,6 +1464,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 approval_status: 'pending',
                 approval_round: 1,
                 approval_requested_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                approval_decided_at: null,
                 created_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
                 source_kind: 'hr_contract',
                 retained_org_visible: true,
@@ -1469,6 +1474,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 approval_status: 'pending',
                 approval_round: 1,
                 approval_requested_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
+                approval_decided_at: null,
                 created_at: new Date(fixedNow.getTime() - 100 * 3_600_000),
                 source_kind: 'standalone',
                 retained_org_visible: false,
@@ -1521,10 +1527,15 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
         });
         expect(res.pack.attentionAliases).toEqual([
           { alias: 'S1', blockers: ['kyc_mismatch'], ageBucket: 'lt_24h' },
-          { alias: 'S2', blockers: ['approval_changes_requested'], ageBucket: 'h48_72' },
+          { alias: 'S2', blockers: ['approval_changes_requested'], ageBucket: 'lt_24h' },
           { alias: 'S3', blockers: ['approval_pending_stalled', 'redlines_open'], ageBucket: 'd3_7' },
           { alias: 'S4', blockers: ['kyc_needs_review', 'kyc_pending'], ageBucket: 'h24_48' },
         ]);
+        const stepQuery = queries.find((q) => q.sql.toLowerCase().includes('from "ludy_sign"."envelope_approval_step"'));
+        expect(stepQuery).toBeDefined();
+        expect(stepQuery!.parameters).not.toContain(envChangesId);
+        expect(stepQuery!.parameters).toContain(envStalledId);
+        expect(stepQuery!.parameters).toContain(envFreshId);
         expect(res.pack.truncated).toBe(false);
       }
 
