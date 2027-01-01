@@ -7,6 +7,7 @@ import { inflateSync } from 'node:zlib';
 import {
   PROJECT_COMMS_ATTACHMENT_FILENAME_MAX,
   PROJECT_COMMS_ATTACHMENT_MAX_BYTES,
+  PROJECT_DRAWING_CODE_PATTERN,
   PROJECT_DRAWING_REVISION_ALLOWED_MIMES,
   PROJECT_DRAWING_REVISION_CHANGE_SUMMARY_MAX,
   PROJECT_DRAWING_REVISION_CODE_MAX,
@@ -1391,7 +1392,8 @@ export async function handleProjectDrawingRevisionUpload(deps: {
     rawRevisionCode.length > PROJECT_DRAWING_REVISION_CODE_MAX ||
     rawRevisionCode.includes('\u0000') ||
     rawRevisionCode.includes('\r') ||
-    rawRevisionCode.includes('\n')
+    rawRevisionCode.includes('\n') ||
+    !PROJECT_DRAWING_CODE_PATTERN.test(rawRevisionCode)
   ) {
     throw new DomainError('VALIDATION', 422, 'Mã phiên bản bản vẽ không hợp lệ');
   }

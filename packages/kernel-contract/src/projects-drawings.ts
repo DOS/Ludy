@@ -34,9 +34,19 @@ export type ProjectDrawingDisciplineContract =
   (typeof PROJECT_DRAWING_DISCIPLINES_CONTRACT)[number];
 export const zProjectDrawingDiscipline = z.enum(PROJECT_DRAWING_DISCIPLINES_CONTRACT);
 
+// Matches kernel outbox event code constraint (packages/kernel-runtime/src/event-payload.ts):
+// ASCII code token with no whitespace so drawing numbers and revision codes never fail
+// outbox event validation on projects.drawing* commands.
+export const PROJECT_DRAWING_CODE_PATTERN = /^[A-Za-z0-9+-][A-Za-z0-9_.:/+=,-]*$/;
+
 export const PROJECT_DRAWING_STATUSES_CONTRACT = ['active', 'archived'] as const;
 export type ProjectDrawingStatusContract = (typeof PROJECT_DRAWING_STATUSES_CONTRACT)[number];
 export const zProjectDrawingStatus = z.enum(PROJECT_DRAWING_STATUSES_CONTRACT);
+
+export const PROJECT_DRAWING_IFC_FILTERS_CONTRACT = ['all', 'has_ifc', 'missing_ifc'] as const;
+export type ProjectDrawingIfcFilterContract =
+  (typeof PROJECT_DRAWING_IFC_FILTERS_CONTRACT)[number];
+export const zProjectDrawingIfcFilter = z.enum(PROJECT_DRAWING_IFC_FILTERS_CONTRACT);
 
 export const PROJECT_DRAWING_REVISION_STATUSES_CONTRACT = [
   'draft',
@@ -355,6 +365,7 @@ export const zProjectDrawingListInput = z.strictObject({
   projectId: zId,
   discipline: zProjectDrawingDiscipline.optional(),
   status: zProjectDrawingStatus.optional(),
+  ifcFilter: zProjectDrawingIfcFilter.optional(),
   portalVisible: z.boolean().optional(),
   search: z.string().trim().max(120).refine(noNul, 'NUL is not allowed').optional(),
   limit: z.number().int().min(1).max(PROJECT_DRAWING_LIST_LIMIT_MAX).default(100),
@@ -374,7 +385,11 @@ export const zProjectDrawingCreateInput = z.strictObject({
     .trim()
     .min(1)
     .max(PROJECT_DRAWING_NUMBER_MAX)
-    .refine(noNul, 'NUL is not allowed'),
+    .refine(noNul, 'NUL is not allowed')
+    .regex(
+      PROJECT_DRAWING_CODE_PATTERN,
+      'Drawing number must be an ASCII code without whitespace',
+    ),
   title: z
     .string()
     .trim()
@@ -413,6 +428,10 @@ export const zProjectDrawingUpdateInput = z.strictObject({
     .min(1)
     .max(PROJECT_DRAWING_NUMBER_MAX)
     .refine(noNul, 'NUL is not allowed')
+    .regex(
+      PROJECT_DRAWING_CODE_PATTERN,
+      'Drawing number must be an ASCII code without whitespace',
+    )
     .optional(),
   title: z
     .string()
@@ -476,7 +495,11 @@ export const zProjectDrawingRevisionCreateInput = z.strictObject({
     .trim()
     .min(1)
     .max(PROJECT_DRAWING_REVISION_CODE_MAX)
-    .refine(noNul, 'NUL is not allowed'),
+    .refine(noNul, 'NUL is not allowed')
+    .regex(
+      PROJECT_DRAWING_CODE_PATTERN,
+      'Revision code must be an ASCII code without whitespace',
+    ),
   status: zProjectDrawingRevisionCreateStatus.default('draft'),
   storageKey: z.string().regex(STORAGE_KEY_PATTERN, 'Invalid drawing revision storage key'),
   filename: z
