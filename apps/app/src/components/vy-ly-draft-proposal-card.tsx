@@ -8,6 +8,7 @@ import { ACCOUNTING_STANDARD_META, type InboxVyLyDraftPreview } from '@ludy/kern
 import { Badge } from '@ludy/ui/components/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
+import { isZeroAmount } from '../lib/decimal.ts';
 import { CoworkerAttribution, ProposalSurface } from './proposal-surface.tsx';
 
 function stageKey(stage: 'pre_due_3d' | 'due' | 'overdue') {
@@ -702,6 +703,13 @@ export function VyLyDraftProposalCard({
               </div>
             </dl>
             <p className="text-subtle-foreground">{draft.badDebt.ruleSource}</p>
+            {!isZeroAmount(draft.badDebt.undatedReceivables) && (
+              <p className="text-warning" data-testid="vy-ly-bad-debt-undated">
+                {t('vyLyDraftBadDebtUndated', {
+                  amount: f.money(draft.badDebt.undatedReceivables, draft.currency),
+                })}
+              </p>
+            )}
             {draft.badDebt.truncated && (
               <p className="text-warning">{t('vyLyDraftBadDebtTruncated')}</p>
             )}
@@ -788,6 +796,20 @@ export function VyLyDraftProposalCard({
                 </dd>
               </div>
             </dl>
+            {!isZeroAmount(draft.cashForecast.overdueReceiptsNotCounted) && (
+              <p className="text-warning" data-testid="vy-ly-cash-overdue-excluded">
+                {t('vyLyDraftCashOverdueNotCounted', {
+                  amount: f.money(draft.cashForecast.overdueReceiptsNotCounted, draft.currency),
+                })}
+              </p>
+            )}
+            {!isZeroAmount(draft.cashForecast.unlinkedReceivablesNotCounted) && (
+              <p className="text-warning" data-testid="vy-ly-cash-unlinked-excluded">
+                {t('vyLyDraftCashUnlinkedNotCounted', {
+                  amount: f.money(draft.cashForecast.unlinkedReceivablesNotCounted, draft.currency),
+                })}
+              </p>
+            )}
             {draft.cashForecast.truncated && (
               <p className="text-warning">{t('vyLyDraftCashTruncated')}</p>
             )}
