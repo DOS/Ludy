@@ -7,12 +7,16 @@
 #   with TRUSTED_PROXY_HOPS=1 (the rate limits on sign-in, sign-up, recovery and email are per client address).
 # - No response compression: the app's event stream (text/event-stream) must reach the browser unbuffered, and the
 #   kernel already sets the security headers (HSTS among them).
-# - Zero-downtime rolling reloads (#14109): LUDY_UPSTREAM accepts space-separated loopback upstreams (for example
-#   "127.0.0.1:8080 127.0.0.1:8081"). Active /healthz health checks and dial-failure retries route traffic seamlessly
-#   across primary api and the temporary api-rolling standby slot without the full startup outage. deploy.sh gates
-#   both slots on direct loopback /readyz before swapping; Caddy uses /healthz (no DB pool or schema-version dependency)
-#   and omits passive health checks (fail_duration / unhealthy_status) so pool saturation, a pg-boss migration, or an
-#   isolated per-request error never drops the sole steady-state upstream.
+# - Zero-downtime rolling reloads (#14109, #14147): LUDY_UPSTREAM accepts space-separated IPv4 loopback upstreams only
+#   (for example "127.0.0.1:8080 127.0.0.1:8081"; IPv6 [::1] and localhost are rejected by deploy.sh to match Compose
+#   bindings). Active /healthz health checks and dial-failure retries route traffic seamlessly across primary api and
+#   the temporary api-rolling standby slot without the full startup outage. In the standalone api role, /healthz is
+#   startup-latched: it returns 503 until initial /readyz checks pass once (DB/schema/jobs_schema/auth_grants/worker),
+#   then latches 200 in memory for lightweight steady-state probes with no DB pool or schema-version dependency. Passive
+#   health checks (fail_duration / unhealthy_status) are omitted so pool saturation, a pg-boss migration, or an isolated
+#   per-request error never drops the sole steady-state upstream. Before enabling the standby slot on Linux, reserve
+#   both PORT and API_ROLLING_PORT against unprivileged host-local binds (net.ipv4.ip_unprivileged_port_start above both
+#   ports; see docs/runbooks/deploy.md). deploy.sh refuses to deploy or reload onto unreserved ports.
 {
 	# On the host's network the admin API (localhost:2019) would be open to every local process; a changed Caddyfile
 	# takes effect with `docker compose up -d --force-recreate caddy` instead.
