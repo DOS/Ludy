@@ -648,17 +648,35 @@ suite('Ludy Mail Slice 4b product workflows (#13559)', () => {
     expect(await matchesOf('kept')).toEqual([{ partyId: kept, deals: [keptDeal, duplicateDeal] }]);
     expect(await matchesOf('erased-dup')).toEqual([]);
 
-    // Direct batched query checks: empty input, open-only, excludes erased duplicate, enforces perPartyLimit.
+    // Direct batched query checks: empty input, open-only, excludes erased duplicate, enforces perPartyLimit newest-first.
+    const limitParty = await createParty({ kind: 'person', name: 'Gioi Han', email: 'limit@anphat.test' });
+    const olderOpenDeal = (await createDeal(limitParty, 'Deal cu')).id;
+    const newerOpenDeal = (await createDeal(limitParty, 'Deal moi')).id;
+    await withAdmin(async (c) => {
+      await c.query(
+        `UPDATE ludy_crm.deal SET created_at = pg_catalog.now() - interval '1 hour' WHERE org_id = $1 AND id = $2`,
+        [orgId, olderOpenDeal],
+      );
+    });
     expect(await api.query('crm.party.open_deals', { partyIds: [] }, { actor: asOwner(), orgId })).toEqual([]);
     const batched = await api.query<Array<{ id: string; partyId: string; stageKind: string; stageName: string }>>(
       'crm.party.open_deals',
-      { partyIds: [company, companyDuplicate, kept, duplicate, erasedDuplicate], perPartyLimit: 1 },
+      { partyIds: [company, companyDuplicate, kept, duplicate, erasedDuplicate, limitParty], perPartyLimit: 1 },
       { actor: asOwner(), orgId },
     );
-    expect(batched.map((d) => d.id).sort()).toEqual([companyDeal, companyDuplicateDeal, keptDeal, duplicateDeal].sort());
+    expect(batched.map((d) => d.id).sort()).toEqual(
+      [companyDeal, companyDuplicateDeal, keptDeal, duplicateDeal, newerOpenDeal].sort(),
+    );
+    expect(batched.map((d) => d.id)).not.toContain(olderOpenDeal);
     expect(batched.map((d) => d.id)).not.toContain(companyWonDeal.id);
     expect(batched.map((d) => d.id)).not.toContain(erasedDuplicateDeal);
     expect(batched.every((d) => d.stageKind === 'open' && d.stageName.length > 0)).toBe(true);
+    const batchedTwo = await api.query<Array<{ id: string }>>(
+      'crm.party.open_deals',
+      { partyIds: [limitParty], perPartyLimit: 2 },
+      { actor: asOwner(), orgId },
+    );
+    expect(batchedTwo.map((d) => d.id)).toEqual([newerOpenDeal, olderOpenDeal]);
 
     const linked = await api.execute<MailCrossAppLinkCrmResult>(
       'mail.cross_app.link_crm',
