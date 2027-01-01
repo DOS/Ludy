@@ -1129,7 +1129,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
          ($1, $7, $3, $4, $8, 'active', NULL, NULL, $6),
          ($1, $9, $3, $10, $11, 'active', NULL, NULL, $6),
          ($1, $12, $3, $13, $14, 'active', NULL, NULL, $6),
-         ($1, $15, $3, $4, $16, 'ended', '2026-11-30'::date, now(), $6)`,
+         ($1, $15, $3, $4, $16, 'ended', '2015-01-01'::date, now(), $6)`,
       [
         orgId, empM1, entityId, deptMultiId, nameM1, owner,
         empM2, nameM2,
