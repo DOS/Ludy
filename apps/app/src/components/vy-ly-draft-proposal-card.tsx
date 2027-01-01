@@ -583,7 +583,11 @@ export function VyLyDraftProposalCard({
               {t('vyLyDraftBooksHealthUnusualHeading')}
             </p>
             {draft.items.length === 0 ? (
-              <p className="mt-2 text-sm text-muted-foreground">{t('vyLyDraftBooksHealthNoUnusual')}</p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                {draft.unusualReviewedCount > 0
+                  ? t('vyLyDraftBooksHealthAllReviewed')
+                  : t('vyLyDraftBooksHealthNoUnusual')}
+              </p>
             ) : (
               <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
                 <TableHeader>
@@ -611,10 +615,15 @@ export function VyLyDraftProposalCard({
                       <TableCell className="px-2 py-2 text-xs text-foreground">
                         {tUnusualRules(item.rule)}
                       </TableCell>
-                      <TableCell className="px-2 py-2 font-mono text-xs text-foreground">
-                        {item.accountCode
-                          ? `${item.accountCode}${item.accountName ? ` - ${item.accountName}` : ''}`
-                          : '-'}
+                      <TableCell className="px-2 py-2 text-xs text-foreground">
+                        {item.accountCode ? (
+                          <>
+                            <span className="font-mono">{item.accountCode}</span>
+                            {item.accountName ? ` - ${item.accountName}` : ''}
+                          </>
+                        ) : (
+                          '-'
+                        )}
                       </TableCell>
                       <TableCell className="px-0 py-2 text-right font-medium text-foreground tabular-nums">
                         {f.money(item.amount, draft.currency)}

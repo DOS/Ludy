@@ -786,6 +786,669 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(withSupplierWord.kind).toBe('books_health_and_unusual_entries_pack');
     expect(withSupplierWord.month).toBe('2026-10');
 
+    // Mixed supplier and customer wording in a review-only unusual-entries request must not hit AP/AR conflict.
+    const withSupplierAndCustomer = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát bút toán bất thường của nhà cung cấp và khách hàng tháng 2026-10',
+    });
+    expect(withSupplierAndCustomer.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(withSupplierAndCustomer.month).toBe('2026-10');
+
+    // Full payment phrasing sequenced after a review request still blocks books-health routing,
+    // while reviewing unusual entries *about* supplier payments stays on books-health.
+    const withFullPayPhrase = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát bút toán bất thường của khách hàng rồi thanh toán nhà cung cấp',
+    });
+    expect(withFullPayPhrase.kind).toBeNull();
+
+    const reviewAboutSupplierPayments = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát bút toán bất thường về thanh toán nhà cung cấp tháng 2026-10',
+    });
+    expect(reviewAboutSupplierPayments.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(reviewAboutSupplierPayments.month).toBe('2026-10');
+
+    // Review about collections and supplier payments stays on books-health ("và" is not a sequenced payment step).
+    const reviewAboutCollectionsAndPay = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát bút toán bất thường về thu tiền và thanh toán nhà cung cấp',
+    });
+    expect(reviewAboutCollectionsAndPay.kind).toBe('books_health_and_unusual_entries_pack');
+
+    // Explicit current-month wording ("tháng này (01/2027)") reconciles even when AI returns an ended month.
+    const thisMonthForced = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-12.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng này (01/2027)',
+      },
+    );
+    expect(thisMonthForced.kind).toBe('ok');
+    if (thisMonthForced.kind === 'ok') {
+      expect(thisMonthForced.plan.month).toBe('2027-01');
+    }
+
+    // Unlisted AI month on a multi-month prompt is rejected as ambiguous_month.
+    const unlistedMultiMonth = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-08',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Run books health review.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Run books health for 2026-10 and compare with last month',
+      },
+    );
+    expect(unlistedMultiMonth).toEqual({ kind: 'none', reason: 'ambiguous_month' });
+
+    // Full-date ranges force their single month for both closed and unended ranges on the AI path.
+    const closedDateRangeAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Run books health review for 2026-12.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Review unusual entries from 2026-10-01 to 2026-10-31',
+      },
+    );
+    expect(closedDateRangeAi.kind).toBe('ok');
+    if (closedDateRangeAi.kind === 'ok') {
+      expect(closedDateRangeAi.plan.month).toBe('2026-10');
+    }
+
+    const currentDateRangeAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Run books health review for 2026-12.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Review unusual entries from 2027-01-01 to 2027-01-31',
+      },
+    );
+    expect(currentDateRangeAi.kind).toBe('ok');
+    if (currentDateRangeAi.kind === 'ok') {
+      expect(currentDateRangeAi.plan.month).toBe('2027-01');
+    }
+
+    // Matching relative + explicit month with AI month: null resolves cleanly to 2026-12.
+    const sameRelativeNullAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách để rà soát.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng trước (12/2026)',
+      },
+    );
+    expect(sameRelativeNullAi.kind).toBe('ok');
+    if (sameRelativeNullAi.kind === 'ok') {
+      expect(sameRelativeNullAi.plan.month).toBe('2026-12');
+    }
+
+    // US-style MM/DD/YYYY date ranges resolve to the correct month (2026-10) on both AI and fallback paths.
+    const usDateRangeAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Run books health review for 2026-10.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Review unusual entries from 10/01/2026 to 10/31/2026',
+      },
+    );
+    expect(usDateRangeAi.kind).toBe('ok');
+    if (usDateRangeAi.kind === 'ok') {
+      expect(usDateRangeAi.plan.month).toBe('2026-10');
+    }
+    const usDateRangeFallback = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Review unusual entries from 10/01/2026 to 10/31/2026',
+    });
+    expect(usDateRangeFallback.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(usDateRangeFallback.month).toBe('2026-10');
+
+    // Month-only deadline phrases ("due in January", "hạn nộp tháng 1") do not override closed AI months.
+    for (const taskText of ['Run books health, due in January', 'Rà soát bút toán bất thường, hạn nộp tháng 1']) {
+      const deadlineMonthIgnored = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-12',
+          stage: null,
+          readTools: ['ly_unusual_entries'],
+          rationale: 'Prepare books health review for 2026-12.',
+        },
+        {
+          ...FACTS,
+          language: taskText.startsWith('Run') ? 'en' : 'vi',
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        },
+      );
+      expect(deadlineMonthIgnored.kind, taskText).toBe('ok');
+      if (deadlineMonthIgnored.kind === 'ok') {
+        expect(deadlineMonthIgnored.plan.month, taskText).toBe('2026-12');
+      }
+    }
+
+    // Written-out date ranges and prepositional yearless "for May" resolve cleanly with AI off.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường từ ngày 1 tháng 10 năm 2026 đến ngày 31 tháng 10 năm 2026',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Run books health for May',
+      }).month,
+    ).toBe('2026-05');
+
+    // Ambiguous month clarification surfaces even when keyword fallback does not match.
+    const ambiguousUnknownWordingMeter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const ambiguousUnknownWording = await withAiScope(
+      { orgId: 'org-1', meter: ambiguousUnknownWordingMeter },
+      () =>
+        planVyToLyDispatch(
+          {
+            config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+            generator: async () => ({
+              output: {
+                kind: 'books_health_and_unusual_entries_pack',
+                month: null,
+                stage: null,
+                readTools: ['ly_unusual_entries'],
+                rationale: 'Review ledger anomalies.',
+              },
+              usage: { inputTokens: 10, outputTokens: 10 },
+            }),
+          },
+          {
+            ...FACTS,
+            language: 'en',
+            todayIso: '2027-01-01',
+            defaultMonth: '2027-01',
+            taskText: 'Check ledger anomalies for 2026-09 and 2026-10',
+          },
+        ),
+    );
+    expect(ambiguousUnknownWording.plan.kind).toBeNull();
+    expect(ambiguousUnknownWording.plan.rationale).toContain('accounting month');
+
+    // Space-separated Vietnamese month and year ("tháng 10 2025") preserves the explicit year on AI and fallback paths.
+    const spaceSeparatedYearAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2025-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2025-10.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 10 2025',
+      },
+    );
+    expect(spaceSeparatedYearAi.kind).toBe('ok');
+    if (spaceSeparatedYearAi.kind === 'ok') {
+      expect(spaceSeparatedYearAi.plan.month).toBe('2025-10');
+    }
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 10 2025',
+      }).month,
+    ).toBe('2025-10');
+
+    // Quarters ("quý 4/2026") are treated as ambiguous instead of misread as April 2026.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường quý 4/2026',
+      }).kind,
+    ).toBeNull();
+
+    // Relative deadlines ("due this month", "hạn cuối tháng này") never override closed AI months.
+    for (const taskText of [
+      'Run books health, due this month',
+      'Rà soát bút toán bất thường, hạn cuối tháng này',
+    ]) {
+      const relDeadline = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-12',
+          stage: null,
+          readTools: ['ly_unusual_entries'],
+          rationale: 'Prepare books health review for 2026-12.',
+        },
+        {
+          ...FACTS,
+          language: taskText.startsWith('Run') ? 'en' : 'vi',
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        },
+      );
+      expect(relDeadline.kind, taskText).toBe('ok');
+      if (relDeadline.kind === 'ok') {
+        expect(relDeadline.plan.month, taskText).toBe('2026-12');
+      }
+    }
+
+    // Vietnamese slash dates default to DD/MM/YYYY when neither component exceeds 12.
+    const viSlashRange = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát bút toán bất thường từ 01/10/2026 đến 10/10/2026',
+    });
+    expect(viSlashRange.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(viSlashRange.month).toBe('2026-10');
+
+    // Stale yearless month in rationale ("sổ sách tháng 12") is rewritten to match the dispatched month.
+    const staleYearlessRationale = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 12.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 2026-10',
+      },
+    );
+    expect(staleYearlessRationale.kind).toBe('ok');
+    if (staleYearlessRationale.kind === 'ok') {
+      expect(staleYearlessRationale.plan.month).toBe('2026-10');
+      expect(staleYearlessRationale.plan.rationale).toContain('2026-10');
+      expect(staleYearlessRationale.plan.rationale).not.toContain('tháng 12');
+    }
+
+    // Vietnamese "sếp" (strips to "sep") is never misread as September on AI or fallback paths.
+    const bossWordAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-12.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Sếp cần kiểm tra sức khỏe sổ sách',
+      },
+    );
+    expect(bossWordAi.kind).toBe('ok');
+    if (bossWordAi.kind === 'ok') {
+      expect(bossWordAi.plan.month).toBe('2026-12');
+    }
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Sếp cần kiểm tra sức khỏe sổ sách',
+      }).month,
+    ).toBe('2026-12');
+
+    // Day-first written and MM/YYYY deadlines are stripped on both AI and fallback paths.
+    for (const taskText of [
+      'Rà soát bút toán bất thường, hạn nộp ngày 5 tháng 1 năm 2027',
+      'Rà soát bút toán bất thường, hạn nộp 01/2027',
+      'Run books health, due 5 January 2027',
+    ]) {
+      const deadlineAi = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-12',
+          stage: null,
+          readTools: ['ly_unusual_entries'],
+          rationale: 'Prepare books health review for 2026-12.',
+        },
+        {
+          ...FACTS,
+          language: taskText.startsWith('Run') ? 'en' : 'vi',
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        },
+      );
+      expect(deadlineAi.kind, taskText).toBe('ok');
+      if (deadlineAi.kind === 'ok') {
+        expect(deadlineAi.plan.month, taskText).toBe('2026-12');
+      }
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          language: taskText.startsWith('Run') ? 'en' : 'vi',
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        }).month,
+        taskText,
+      ).toBe('2026-12');
+    }
+
+    // Accounting terms containing "hạn" ("ngắn hạn", "quá hạn") do not erase the following target month.
+    for (const taskText of [
+      'Rà soát bút toán bất thường vay ngắn hạn tháng 10/2026',
+      'Rà soát bút toán bất thường quá hạn tháng 10/2026',
+    ]) {
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        }).month,
+        taskText,
+      ).toBe('2026-10');
+    }
+
+    // Coordinated Vietnamese month lists ("tháng 9 và 10") preserve a valid AI choice for October.
+    const coordinatedVi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-10.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường tháng 9 và 10',
+      },
+    );
+    expect(coordinatedVi.kind).toBe('ok');
+    if (coordinatedVi.kind === 'ok') {
+      expect(coordinatedVi.plan.month).toBe('2026-10');
+    }
+
+    // Coordinated Vietnamese month list with trailing year ("tháng 9 và 10 năm 2025", "tháng 9-10 năm 2026").
+    const coordinatedTrailingYearAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2025-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2025-10.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường tháng 9 và 10 năm 2025',
+      },
+    );
+    expect(coordinatedTrailingYearAi.kind).toBe('ok');
+    if (coordinatedTrailingYearAi.kind === 'ok') {
+      expect(coordinatedTrailingYearAi.plan.month).toBe('2025-10');
+    }
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường tháng 9 và 10 năm 2025',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường tháng 9-10 năm 2026',
+      }).kind,
+    ).toBeNull();
+
+    // Alternate explicit-year formats ("tháng 10/25", "tháng 10.2025", "tháng 10 (2025)") preserve 2025-10.
+    for (const taskText of [
+      'Kiểm tra sức khỏe sổ sách tháng 10/25',
+      'Kiểm tra sức khỏe sổ sách tháng 10.2025',
+      'Kiểm tra sức khỏe sổ sách tháng 10 (2025)',
+    ]) {
+      const altYear = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2025-10',
+          stage: null,
+          readTools: ['ly_unusual_entries'],
+          rationale: 'Kiểm tra sức khỏe sổ sách tháng 2025-10.',
+        },
+        {
+          ...FACTS,
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        },
+      );
+      expect(altYear.kind, taskText).toBe('ok');
+      if (altYear.kind === 'ok') {
+        expect(altYear.plan.month, taskText).toBe('2025-10');
+      }
+    }
+
+    // Account code before "tháng 10" ("tài khoản 131 tháng 10") still resolves to 2026-10.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường tài khoản 131 tháng 10',
+      }).month,
+    ).toBe('2026-10');
+
+    // Bare "hạn 05/01/2027" deadline is stripped while "mua máy 2025" in Vietnamese does not match English May.
+    const bareHanAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-12.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường, hạn 05/01/2027',
+      },
+    );
+    expect(bareHanAi.kind).toBe('ok');
+    if (bareHanAi.kind === 'ok') {
+      expect(bareHanAi.plan.month).toBe('2026-12');
+    }
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường mua máy 2025',
+      }).month,
+    ).toBe('2026-12');
+
+    // Yearless month ranges ("tháng 9-10", "tháng 9, 10") are never misread as 2-digit years (e.g. 2010-09).
+    for (const taskText of [
+      'Rà soát bút toán bất thường tháng 9-10',
+      'Rà soát bút toán bất thường tháng 9, 10',
+    ]) {
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        }).kind,
+        taskText,
+      ).toBeNull();
+      const keptOct = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-10',
+          stage: null,
+          readTools: ['ly_unusual_entries'],
+          rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-10.',
+        },
+        {
+          ...FACTS,
+          todayIso: '2027-01-01',
+          defaultMonth: '2027-01',
+          taskText,
+        },
+      );
+      expect(keptOct.kind, taskText).toBe('ok');
+      if (keptOct.kind === 'ok') {
+        expect(keptOct.plan.month, taskText).toBe('2026-10');
+      }
+    }
+
+    // "tháng 10. 15 bút toán" is never misread as 2015-10, and yearless day-month ranges resolve to October.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường tháng 10. 15 bút toán lớn',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát bút toán bất thường từ ngày 1 tháng 10 đến ngày 31 tháng 10',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Run books health from October 1 to October 31',
+      }).month,
+    ).toBe('2026-10');
+
+    // Explicit English date ranges with year are stripped before the yearless English month scan.
+    const explicitEnglishDateRange = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Review unusual entries for 2025-10 from October 1, 2025 to October 31, 2025',
+    });
+    expect(explicitEnglishDateRange.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(explicitEnglishDateRange.month).toBe('2025-10');
+
+    // AI-off fallback resolves English yearless month, "N tháng trước", and "tháng M năm ngoái".
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Run books health for October',
+      }).month,
+    ).toBe('2026-10');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra sức khỏe sổ sách 2 tháng trước',
+      }).month,
+    ).toBe('2026-11');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-12-15',
+        defaultMonth: '2027-12',
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 11 năm ngoái',
+      }).month,
+    ).toBe('2026-11');
+
+    // Review about supplier payments stays on books-health.
+    // Explicit AP and AR payment actions alongside unusual-entries wording must still be rejected as ambiguous.
+    const withBothPaymentActions = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát bút toán bất thường rồi nhắc nợ khách hàng và chi trả nhà cung cấp',
+    });
+    expect(withBothPaymentActions.kind).toBeNull();
+
     // Broad "kiem tra so sach" must not hijack a month-end close request.
     const checkThenClose = deterministicVyLyDispatchPlanFallback({
       ...FACTS,
@@ -822,6 +1485,439 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       expect(clamped.plan.month).toBe('2026-12');
       expect(clamped.plan.rationale).toContain('2026-12');
       expect(clamped.plan.rationale).not.toContain('2027-01');
+    }
+
+    // Explicit closed month in task text overrides AI month: null even when rationale names that month.
+    const explicitClosedAiNull = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Run books health review for 2026-10.',
+      },
+      {
+        ...undatedFacts,
+        language: 'en',
+        taskText: 'Run books health review for 2026-10',
+      },
+    );
+    expect(explicitClosedAiNull.kind).toBe('ok');
+    if (explicitClosedAiNull.kind === 'ok') {
+      expect(explicitClosedAiNull.plan.month).toBe('2026-10');
+      expect(explicitClosedAiNull.plan.rationale).toContain('2026-10');
+      expect(explicitClosedAiNull.plan.rationale).not.toContain('2026-12');
+    }
+
+    // Matching AI month with stale LastEndedMonth in rationale rewrites rationale to the requested month.
+    const matchingMonthStaleRationale = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Prepare books health review for 2026-12.',
+      },
+      {
+        ...undatedFacts,
+        language: 'en',
+        taskText: 'Run books health review for 2026-10',
+      },
+    );
+    expect(matchingMonthStaleRationale.kind).toBe('ok');
+    if (matchingMonthStaleRationale.kind === 'ok') {
+      expect(matchingMonthStaleRationale.plan.month).toBe('2026-10');
+      expect(matchingMonthStaleRationale.plan.rationale).toContain('2026-10');
+      expect(matchingMonthStaleRationale.plan.rationale).not.toContain('2026-12');
+    }
+
+    // Multi-month task text preserves a valid AI choice that matches one of the named months.
+    const multiMonthValidChoice = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-10.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Đã xong tháng 2026-09, giờ kiểm tra sức khỏe sổ sách 2026-10',
+      },
+    );
+    expect(multiMonthValidChoice.kind).toBe('ok');
+    if (multiMonthValidChoice.kind === 'ok') {
+      expect(multiMonthValidChoice.plan.month).toBe('2026-10');
+    }
+
+    // Multi-month task text with ambiguous AI month: null returns none instead of guessing the first month.
+    const multiMonthAmbiguous = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách để rà soát.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Đã xong tháng 2026-09, giờ kiểm tra sức khỏe sổ sách 2026-10',
+      },
+    );
+    expect(multiMonthAmbiguous).toEqual({ kind: 'none', reason: 'ambiguous_month' });
+
+    // Connector-word deadline dates never override a closed AI month or break AI-off routing.
+    for (const taskText of [
+      'Rà soát bút toán bất thường, hạn nộp ngày 05/01/2027',
+      'Rà soát bút toán bất thường, hạn chót 05/01/2027',
+      'Rà soát bút toán bất thường tháng trước, trước ngày 05/01/2027',
+      'Run books health review, due date is 2027-01-05',
+    ]) {
+      const aiClosed = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: '2026-12',
+          stage: null,
+          readTools: ['ly_unusual_entries'],
+          rationale: 'Prepare books health review for 2026-12.',
+        },
+        {
+          ...undatedFacts,
+          language: taskText.startsWith('Run') ? 'en' : 'vi',
+          taskText,
+        },
+      );
+      expect(aiClosed.kind, taskText).toBe('ok');
+      if (aiClosed.kind === 'ok') {
+        expect(aiClosed.plan.month, taskText).toBe('2026-12');
+      }
+
+      const aiOff = deterministicVyLyDispatchPlanFallback({
+        ...undatedFacts,
+        language: taskText.startsWith('Run') ? 'en' : 'vi',
+        taskText,
+      });
+      expect(aiOff.kind, taskText).toBe('books_health_and_unusual_entries_pack');
+      expect(aiOff.month, taskText).toBe('2026-12');
+    }
+
+    // Matching relative + explicit month deduplicates cleanly, and yearless Vietnamese month resolves with AI off.
+    const fallbackSameRelativeAndExplicit = deterministicVyLyDispatchPlanFallback({
+      ...undatedFacts,
+      taskText: 'Kiểm tra sức khỏe sổ sách tháng trước (12/2026)',
+    });
+    expect(fallbackSameRelativeAndExplicit.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(fallbackSameRelativeAndExplicit.month).toBe('2026-12');
+
+    const fallbackYearlessVi = deterministicVyLyDispatchPlanFallback({
+      ...undatedFacts,
+      taskText: 'Kiểm tra sức khỏe sổ sách tháng 10',
+    });
+    expect(fallbackYearlessVi.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(fallbackYearlessVi.month).toBe('2026-10');
+
+    // Full deadline dates (DD/MM/YYYY or YYYY-MM-DD) do not override the AI target accounting month.
+    const deadlineDateIgnored = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-12.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Rà soát bút toán bất thường tháng trước, hạn nộp 05/01/2027',
+      },
+    );
+    expect(deadlineDateIgnored.kind).toBe('ok');
+    if (deadlineDateIgnored.kind === 'ok') {
+      expect(deadlineDateIgnored.plan.month).toBe('2026-12');
+    }
+
+    // AI-off deterministic fallback handles same-month date ranges, deadline dates, and ambiguity identically.
+    const fallbackDateRange = deterministicVyLyDispatchPlanFallback({
+      ...undatedFacts,
+      language: 'en',
+      taskText: 'Review unusual entries from 2026-10-01 to 2026-10-31',
+    });
+    expect(fallbackDateRange.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(fallbackDateRange.month).toBe('2026-10');
+
+    const fallbackContextPlusRelative = deterministicVyLyDispatchPlanFallback({
+      ...undatedFacts,
+      taskText: 'Đã xong 2026-09, giờ kiểm tra sức khỏe sổ sách tháng trước',
+    });
+    expect(fallbackContextPlusRelative.kind).toBeNull();
+    expect(fallbackContextPlusRelative.rationale).toContain('nhiều tháng');
+
+    // Relative "tháng trước" / "last month" still clamps an unended AI defaultMonth back to LastEndedMonth.
+    const relativePrevMonthClamped = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2027-01.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng trước',
+      },
+    );
+    expect(relativePrevMonthClamped.kind).toBe('ok');
+    if (relativePrevMonthClamped.kind === 'ok') {
+      expect(relativePrevMonthClamped.plan.month).toBe('2026-12');
+      expect(relativePrevMonthClamped.plan.rationale).toContain('2026-12');
+      expect(relativePrevMonthClamped.plan.rationale).not.toContain('2027-01');
+    }
+
+    // AI-off deterministic fallback shares the same full-date-safe and multi-month rules.
+    const fallbackDeadline = deterministicVyLyDispatchPlanFallback({
+      ...undatedFacts,
+      taskText: 'Rà soát bút toán bất thường tháng trước, hạn nộp 05/01/2027',
+    });
+    expect(fallbackDeadline.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(fallbackDeadline.month).toBe('2026-12');
+
+    const fallbackMultiMonth = deterministicVyLyDispatchPlanFallback({
+      ...undatedFacts,
+      taskText: 'Đã xong tháng 2026-09, giờ kiểm tra sức khỏe sổ sách 2026-10',
+    });
+    expect(fallbackMultiMonth.kind).toBeNull();
+    expect(fallbackMultiMonth.rationale).toContain('nhiều tháng');
+
+    // Contextual prior month + Vietnamese/relative target month stays in the multi-month branch
+    // so a correct AI choice is preserved instead of overridden by the contextual month.
+    const contextPlusRelative = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-12.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Đã xong 2026-09, giờ kiểm tra sức khỏe sổ sách tháng trước',
+      },
+    );
+    expect(contextPlusRelative.kind).toBe('ok');
+    if (contextPlusRelative.kind === 'ok') {
+      expect(contextPlusRelative.plan.month).toBe('2026-12');
+    }
+
+    const contextPlusVietnameseMonth = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-10.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Đã xong 2026-09, giờ kiểm tra sổ sách tháng 10 năm 2026',
+      },
+    );
+    expect(contextPlusVietnameseMonth.kind).toBe('ok');
+    if (contextPlusVietnameseMonth.kind === 'ok') {
+      expect(contextPlusVietnameseMonth.plan.month).toBe('2026-10');
+    }
+
+    // Yearless Vietnamese "tháng 10" and English month names ("October 2026") keep the valid AI choice.
+    const yearlessViWithRelative = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-10.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Rà soát bút toán bất thường tháng 10 so với tháng trước',
+      },
+    );
+    expect(yearlessViWithRelative.kind).toBe('ok');
+    if (yearlessViWithRelative.kind === 'ok') {
+      expect(yearlessViWithRelative.plan.month).toBe('2026-10');
+    }
+
+    const yearlessViWithContext = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-10.',
+      },
+      {
+        ...undatedFacts,
+        taskText: 'Đã xong 2026-09, giờ kiểm tra sổ sách tháng 10',
+      },
+    );
+    expect(yearlessViWithContext.kind).toBe('ok');
+    if (yearlessViWithContext.kind === 'ok') {
+      expect(yearlessViWithContext.plan.month).toBe('2026-10');
+    }
+
+    const englishMonthWithRelative = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Run books health review for 2026-10.',
+      },
+      {
+        ...undatedFacts,
+        language: 'en',
+        taskText: 'Run books health for October 2026 and compare with last month',
+      },
+    );
+    expect(englishMonthWithRelative.kind).toBe('ok');
+    if (englishMonthWithRelative.kind === 'ok') {
+      expect(englishMonthWithRelative.plan.month).toBe('2026-10');
+    }
+
+    // Relative / yearless / ordinal-date phrasings resolve accurately for todayIso = 2027-01-01.
+    for (const [taskText, aiMonth] of [
+      ['Kiểm tra sức khỏe sổ sách 2 tháng trước', '2026-11'],
+      ['Kiểm tra sức khỏe sổ sách tháng 10 năm ngoái', '2026-10'],
+      ['Run books health for October last year', '2026-10'],
+      ['Run books health, due 5th January', '2026-12'],
+    ] as const) {
+      const preserved = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'books_health_and_unusual_entries_pack',
+          month: aiMonth,
+          stage: null,
+          readTools: ['ly_unusual_entries'],
+          rationale: `Prepare books health review for ${aiMonth}.`,
+        },
+        {
+          ...undatedFacts,
+          language: taskText.startsWith('Run') ? 'en' : 'vi',
+          taskText,
+        },
+      );
+      expect(preserved.kind, taskText).toBe('ok');
+      if (preserved.kind === 'ok') {
+        expect(preserved.plan.month, taskText).toBe(aiMonth);
+      }
+    }
+
+    // Comma-separated English month + year ("October, 2025") and stale worded rationale both reconcile cleanly.
+    const commaYear = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Prepare books health review.',
+      },
+      {
+        ...undatedFacts,
+        language: 'en',
+        taskText: 'Run books health for October, 2025',
+      },
+    );
+    expect(commaYear.kind).toBe('ok');
+    if (commaYear.kind === 'ok') {
+      expect(commaYear.plan.month).toBe('2025-10');
+    }
+
+    const staleWordedRationale = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Prepare books health review for December 2026.',
+      },
+      {
+        ...undatedFacts,
+        language: 'en',
+        taskText: 'Run books health review for 2026-10',
+      },
+    );
+    expect(staleWordedRationale.kind).toBe('ok');
+    if (staleWordedRationale.kind === 'ok') {
+      expect(staleWordedRationale.plan.month).toBe('2026-10');
+      expect(staleWordedRationale.plan.rationale).toContain('2026-10');
+      expect(staleWordedRationale.plan.rationale).not.toContain('December 2026');
+    }
+
+    // planVyToLyDispatch with multi-month task text and AI month: null resolves cleanly when
+    // rationale names one of the listed months (all listed month figures are allowed).
+    const multiMonthMeter: AiMeter = { admit: async () => {}, record: async () => {} };
+    const disambiguatedByRationale = await withAiScope(
+      { orgId: 'org-1', meter: multiMonthMeter },
+      () =>
+        planVyToLyDispatch(
+          {
+            config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+            generator: async () => ({
+              output: {
+                kind: 'books_health_and_unusual_entries_pack',
+                month: null,
+                stage: null,
+                readTools: ['ly_unusual_entries'],
+                rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-10.',
+              },
+              usage: { inputTokens: 20, outputTokens: 20 },
+            }),
+          },
+          {
+            ...undatedFacts,
+            taskText: 'Đã xong tháng 2026-09, giờ kiểm tra sức khỏe sổ sách 2026-10',
+          },
+        ),
+    );
+    expect(disambiguatedByRationale.ai).toBe('used');
+    expect(disambiguatedByRationale.fallback).toBe(false);
+    expect(disambiguatedByRationale.plan.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(disambiguatedByRationale.plan.month).toBe('2026-10');
+
+    // Explicit closed month in task text overrides a different closed month returned by AI.
+    const explicitClosedMismatch = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Prepare books health review for 2026-12.',
+      },
+      {
+        ...undatedFacts,
+        language: 'en',
+        taskText: 'Run books health review for 2026-10',
+      },
+    );
+    expect(explicitClosedMismatch.kind).toBe('ok');
+    if (explicitClosedMismatch.kind === 'ok') {
+      expect(explicitClosedMismatch.plan.month).toBe('2026-10');
+      expect(explicitClosedMismatch.plan.rationale).toContain('2026-10');
+      expect(explicitClosedMismatch.plan.rationale).not.toContain('2026-12');
+    }
+
+    // Explicit current-month request reconciles AI null/closed month so the server rejects MONTH_NOT_ENDED (422).
+    const explicitCurrentAiNull = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2026-12.',
+      },
+      { ...undatedFacts, taskText: 'Kiểm tra sức khỏe sổ sách tháng 2027-01' },
+    );
+    expect(explicitCurrentAiNull.kind).toBe('ok');
+    if (explicitCurrentAiNull.kind === 'ok') {
+      expect(explicitCurrentAiNull.plan.month).toBe('2027-01');
+      expect(explicitCurrentAiNull.plan.rationale).toContain('2027-01');
+      expect(explicitCurrentAiNull.plan.rationale).not.toContain('2026-12');
     }
 
     // Explicit current-month request is preserved so the server rejects MONTH_NOT_ENDED (422).
