@@ -952,3 +952,215 @@ describe('recent meetings transient read failures and listener safety (#10121)',
     refresher.stop();
   });
 });
+
+describe('recent meetings decrypt/parse failures with pending tombstones (#13318)', () => {
+  const NOW = Date.parse('2026-12-13T10:00:00.000Z');
+  const FILE = '/tmp/recent-meetings-13318.bin';
+  const BASE = 'https://app.ludy.vn';
+  const keyA = recentMeetingsKeyFor({ ludyUrl: BASE, orgId: 'org-a', userId: 'u1' })!;
+  const keyB = recentMeetingsKeyFor({ ludyUrl: BASE, orgId: 'org-b', userId: 'u2' })!;
+  const keyC = recentMeetingsKeyFor({ ludyUrl: BASE, orgId: 'org-c', userId: 'u3' })!;
+
+  const makeTrackedIo = () => {
+    const files = new Map<string, Uint8Array>();
+    const state = {
+      files,
+      writes: 0,
+      removes: 0,
+      io: {
+        read: async (path: string) => files.get(path) ?? null,
+        write: async (path: string, data: Uint8Array) => {
+          state.writes += 1;
+          files.set(path, new Uint8Array(data));
+        },
+        remove: async (path: string) => {
+          state.removes += 1;
+          files.delete(path);
+        },
+      } satisfies FileIO,
+    };
+    return state;
+  };
+
+  const seedDisk = async (
+    mem: ReturnType<typeof makeTrackedIo>,
+    entries: Array<{ key: string; id: string; title: string; offsetMs: number }>,
+  ): Promise<void> => {
+    const seed = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    for (const entry of entries) {
+      await seed.record(entry.key, {
+        meetingId: entry.id,
+        title: entry.title,
+        recordedAtMs: NOW - entry.offsetMs,
+        lengthSeconds: 10,
+      });
+    }
+  };
+
+  it('preserves disk file and queues tombstones when decrypt throws after a read failure or on initial load', async () => {
+    const mem = makeTrackedIo();
+    await seedDisk(mem, [
+      { key: keyA, id: UUIDS[0]!, title: 'A0', offsetMs: 3_000 },
+      { key: keyA, id: UUIDS[1]!, title: 'A1', offsetMs: 2_000 },
+      { key: keyB, id: UUIDS[2]!, title: 'B2', offsetMs: 1_000 },
+      { key: keyC, id: UUIDS[3]!, title: 'C3', offsetMs: 500 },
+    ]);
+    const before = Buffer.from(mem.files.get(FILE)!).toString('hex');
+    const writesBefore = mem.writes;
+    const removesBefore = mem.removes;
+
+    const baseBox = makeFakeBox(true);
+    let failDecrypt = true;
+    const flakyBox: SecretBox = {
+      isAvailable: () => true,
+      encrypt: baseBox.encrypt,
+      decrypt: (blob) => {
+        if (failDecrypt) throw new Error('keychain decrypt failed');
+        return baseBox.decrypt(blob);
+      },
+    };
+
+    const store = createRecentMeetingsStore({ file: FILE, box: flakyBox, io: mem.io, now: () => NOW });
+    await store.remove(keyA, UUIDS[0]!);
+    await store.clearAccount(keyB);
+    await store.list(keyA);
+
+    expect(mem.files.has(FILE)).toBe(true);
+    expect(Buffer.from(mem.files.get(FILE)!).toString('hex')).toBe(before);
+    expect(mem.writes).toBe(writesBefore);
+    expect(mem.removes).toBe(removesBefore);
+
+    // Once decryption succeeds, queued tombstones apply while unrelated accounts remain intact.
+    failDecrypt = false;
+    expect((await store.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect(await store.list(keyB)).toEqual([]);
+    expect((await store.list(keyC)).map((m) => m.meetingId)).toEqual([UUIDS[3]]);
+
+    const reloaded = createRecentMeetingsStore({ file: FILE, box: baseBox, io: mem.io, now: () => NOW });
+    expect((await reloaded.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect(await reloaded.list(keyB)).toEqual([]);
+    expect((await reloaded.list(keyC)).map((m) => m.meetingId)).toEqual([UUIDS[3]]);
+  });
+
+  it('preserves disk file and queues tombstones when decrypted payload is invalid JSON, bad envelope, or non-string', async () => {
+    const mem = makeTrackedIo();
+    await seedDisk(mem, [
+      { key: keyA, id: UUIDS[0]!, title: 'A0', offsetMs: 3_000 },
+      { key: keyA, id: UUIDS[1]!, title: 'A1', offsetMs: 2_000 },
+      { key: keyB, id: UUIDS[2]!, title: 'B2', offsetMs: 1_000 },
+    ]);
+    const before = Buffer.from(mem.files.get(FILE)!).toString('hex');
+    const writesBefore = mem.writes;
+    const removesBefore = mem.removes;
+
+    const baseBox = makeFakeBox(true);
+    let mode: 'bad-json' | 'bad-envelope' | 'non-string' | 'ok' = 'bad-json';
+    const flakyBox: SecretBox = {
+      isAvailable: () => true,
+      encrypt: baseBox.encrypt,
+      decrypt: (blob) => {
+        if (mode === 'bad-json') return '{not-json';
+        if (mode === 'bad-envelope') return JSON.stringify({ v: 2, accounts: {} });
+        if (mode === 'non-string') return null as unknown as string;
+        return baseBox.decrypt(blob);
+      },
+    };
+
+    const store = createRecentMeetingsStore({ file: FILE, box: flakyBox, io: mem.io, now: () => NOW });
+    await store.remove(keyA, UUIDS[0]!);
+    mode = 'bad-envelope';
+    await store.list(keyA);
+    mode = 'non-string';
+    await store.list(keyB);
+
+    expect(mem.files.has(FILE)).toBe(true);
+    expect(Buffer.from(mem.files.get(FILE)!).toString('hex')).toBe(before);
+    expect(mem.writes).toBe(writesBefore);
+    expect(mem.removes).toBe(removesBefore);
+
+    mode = 'ok';
+    expect((await store.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect((await store.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[2]]);
+
+    const reloaded = createRecentMeetingsStore({ file: FILE, box: baseBox, io: mem.io, now: () => NOW });
+    expect((await reloaded.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect((await reloaded.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[2]]);
+  });
+
+  it('keeps tombstones queued for retry when persist() write fails after successful decrypt', async () => {
+    const mem = makeTrackedIo();
+    await seedDisk(mem, [
+      { key: keyA, id: UUIDS[0]!, title: 'A0', offsetMs: 2_000 },
+      { key: keyA, id: UUIDS[1]!, title: 'A1', offsetMs: 1_000 },
+      { key: keyB, id: UUIDS[2]!, title: 'B2', offsetMs: 500 },
+    ]);
+    const before = Buffer.from(mem.files.get(FILE)!).toString('hex');
+
+    let failRead = true;
+    let failWrite = true;
+    const flakyIo: FileIO = {
+      read: async (path) => {
+        if (failRead) {
+          failRead = false;
+          throw new Error('EIO');
+        }
+        return mem.io.read(path);
+      },
+      write: async (path, data) => {
+        if (failWrite) {
+          failWrite = false;
+          throw new Error('ENOSPC');
+        }
+        await mem.io.write(path, data);
+      },
+      remove: mem.io.remove,
+    };
+
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: flakyIo, now: () => NOW });
+    await store.remove(keyA, UUIDS[0]!);
+
+    // First load after read recovery decrypts and applies tombstone in memory, but persist write fails.
+    expect((await store.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect(Buffer.from(mem.files.get(FILE)!).toString('hex')).toBe(before);
+
+    // Subsequent call retries persist() and flushes the queued tombstone to disk.
+    expect((await store.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    const reloaded = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: mem.io, now: () => NOW });
+    expect((await reloaded.list(keyA)).map((m) => m.meetingId)).toEqual([UUIDS[1]]);
+    expect((await reloaded.list(keyB)).map((m) => m.meetingId)).toEqual([UUIDS[2]]);
+  });
+
+  it('keeps tombstones queued for retry when persist() remove fails for the last remaining account', async () => {
+    const mem = makeTrackedIo();
+    await seedDisk(mem, [{ key: keyA, id: UUIDS[0]!, title: 'A0', offsetMs: 1_000 }]);
+
+    let failRead = true;
+    let failRemove = true;
+    const flakyIo: FileIO = {
+      read: async (path) => {
+        if (failRead) {
+          failRead = false;
+          throw new Error('EIO');
+        }
+        return mem.io.read(path);
+      },
+      write: mem.io.write,
+      remove: async (path) => {
+        if (failRemove) {
+          failRemove = false;
+          throw new Error('EACCES');
+        }
+        await mem.io.remove(path);
+      },
+    };
+
+    const store = createRecentMeetingsStore({ file: FILE, box: makeFakeBox(true), io: flakyIo, now: () => NOW });
+    await store.clearAccount(keyA);
+
+    expect(await store.list(keyA)).toEqual([]);
+    expect(mem.files.has(FILE)).toBe(true);
+
+    expect(await store.list(keyA)).toEqual([]);
+    expect(mem.files.has(FILE)).toBe(false);
+  });
+});

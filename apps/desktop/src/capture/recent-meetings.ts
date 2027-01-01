@@ -477,10 +477,16 @@ export function createRecentMeetingsStore(options: {
     }
   };
 
+  const hasPendingTombstones = (): boolean =>
+    pendingClearedAccounts.size > 0 || pendingRemovedByAccount.size > 0;
+
   const ensureLoaded = async (nowMs: number): Promise<void> => {
     if (!isValidNowMs(nowMs)) return;
     if (loadedFromDisk) {
       pruneAll(nowMs);
+      if (hasPendingTombstones()) {
+        await persist().catch(() => undefined);
+      }
       return;
     }
     if (!isBoxAvailable()) {
@@ -488,7 +494,7 @@ export function createRecentMeetingsStore(options: {
       return;
     }
     const hadInMemoryEntries = memory.size > 0;
-    const hadTombstones = pendingClearedAccounts.size > 0 || pendingRemovedByAccount.size > 0;
+    const hadTombstones = hasPendingTombstones();
     let blob: Uint8Array | null;
     try {
       blob = await io.read(file);
@@ -497,9 +503,12 @@ export function createRecentMeetingsStore(options: {
       pruneAll(nowMs);
       return;
     }
-    loadedFromDisk = true;
+    let staged: Map<string, RecentMeetingItem[]> | null = null;
+    let diskReadAndParsed = false;
     try {
-      if (blob !== null && blob.byteLength > 0) {
+      if (blob === null || blob.byteLength === 0) {
+        diskReadAndParsed = true;
+      } else {
         const decrypted: unknown = box.decrypt(blob);
         if (typeof decrypted === 'string' && decrypted.length > 0) {
           const parsed: unknown = JSON.parse(decrypted);
@@ -516,6 +525,7 @@ export function createRecentMeetingsStore(options: {
               !Array.isArray(accountsProp.value)
             ) {
               const accountsObj = accountsProp.value as Record<string, unknown>;
+              const parsedAccounts = new Map<string, RecentMeetingItem[]>();
               let scannedAccounts = 0;
               for (const key in accountsObj) {
                 if (!Object.hasOwn(accountsObj, key)) continue;
@@ -524,30 +534,42 @@ export function createRecentMeetingsStore(options: {
                 if (!isValidStoreAccountKey(key)) continue;
                 const valueProp = readOwnProp(accountsObj, key);
                 if (!valueProp.ok) continue;
-                let diskItems = normalizeAccountList(valueProp.value, nowMs);
-                if (pendingClearedAccounts.has(key)) {
-                  diskItems = [];
-                } else {
-                  const removedIds = pendingRemovedByAccount.get(key);
-                  if (removedIds) diskItems = diskItems.filter((entry) => !removedIds.has(entry.meetingId));
-                }
-                const existingItems = memory.get(key) ?? [];
-                const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
-                if (merged.length > 0) memory.set(key, merged);
+                parsedAccounts.set(key, normalizeAccountList(valueProp.value, nowMs));
               }
+              staged = parsedAccounts;
+              diskReadAndParsed = true;
             }
           }
         }
       }
-      pruneAll(nowMs);
     } catch {
-      // Corrupt or rotated-key history file: preserve any in-memory entries without crashing.
-      pruneAll(nowMs);
+      // Corrupt, invalid, or rotated-key history file: preserve the disk file, in-memory entries, and tombstones.
     }
-    pendingClearedAccounts.clear();
-    pendingRemovedByAccount.clear();
-    if ((hadInMemoryEntries && memory.size > 0) || hadTombstones) {
+    if (!diskReadAndParsed) {
+      pruneAll(nowMs);
+      return;
+    }
+    if (staged !== null) {
+      for (const [key, rawDiskItems] of staged.entries()) {
+        let diskItems = rawDiskItems;
+        if (pendingClearedAccounts.has(key)) {
+          diskItems = [];
+        } else {
+          const removedIds = pendingRemovedByAccount.get(key);
+          if (removedIds) diskItems = diskItems.filter((entry) => !removedIds.has(entry.meetingId));
+        }
+        const existingItems = memory.get(key) ?? [];
+        const merged = normalizeAccountList([...diskItems, ...existingItems], nowMs);
+        if (merged.length > 0) memory.set(key, merged);
+      }
+    }
+    loadedFromDisk = true;
+    pruneAll(nowMs);
+    if ((hadInMemoryEntries && memory.size > 0) || (hadTombstones && blob !== null)) {
       await persist().catch(() => undefined);
+    } else if (hadTombstones && blob === null) {
+      pendingClearedAccounts.clear();
+      pendingRemovedByAccount.clear();
     }
   };
 
@@ -559,12 +581,14 @@ export function createRecentMeetingsStore(options: {
       if (list.length > 0 && isValidStoreAccountKey(key)) accounts[key] = list;
     }
     if (Object.keys(accounts).length === 0) {
-      await io.remove(file).catch(() => undefined);
-      return;
+      await io.remove(file);
+    } else {
+      const payload: PersistedEnvelope = { v: VERSION, accounts };
+      const sealed = box.encrypt(JSON.stringify(payload));
+      await io.write(file, sealed);
     }
-    const payload: PersistedEnvelope = { v: VERSION, accounts };
-    const sealed = box.encrypt(JSON.stringify(payload));
-    await io.write(file, sealed);
+    pendingClearedAccounts.clear();
+    pendingRemovedByAccount.clear();
   };
 
   return {
