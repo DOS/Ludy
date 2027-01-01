@@ -545,6 +545,13 @@ suite('Customer Loyalty Tiers & Repeat-Buyer LTV Product Flows (#12391)', () => 
     // liveBuyer (vip, 1 order) + overrideBuyer (vip, 0 orders) + repeatSilverBuyer (silver, 2 orders) = 3.
     expect(anyMatch.matchedCount).toBe(3);
     expect(anyMatch.matchMode).toBe('any');
+    // Only staleCurrencyBuyer (22M, recent) qualifies for gold; expiredBuyer (25M, 400 days ago) is excluded by DB-side rolling_12m cutoff (#14339).
+    const goldMatch = await rt.query<LoyaltyCampaignSuggestSource>(
+      'crm.loyalty.suggest_campaign_source',
+      { loyaltyTiers: ['gold'] },
+      { actor: asUser(org.member), orgId: org.orgId },
+    );
+    expect(goldMatch.matchedCount).toBe(1);
 
     // 4. Org base_currency change re-evaluation: stale VND tiers stay consistent in VND while base_currency shifts to USD;
     //    mixed-currency USD orders are ignored until owner re-saves tiers in USD, which clears stale VND tier_upgraded_at.

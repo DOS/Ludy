@@ -2113,7 +2113,7 @@ export const loyaltySuggestCampaignSource = defineQuery({
     const minLtv = input.minLtv !== undefined ? money(input.minLtv).toFixed(4) : null;
     const repeatBuyer = input.repeatBuyer ?? null;
     const matchMode = input.matchMode ?? 'all';
-    const windowCutoff = new Date(Date.now() - ROLLING_WINDOW_DAYS * DAY_MS);
+    const rollingWindowSecs = ROLLING_WINDOW_DAYS * (DAY_MS / 1000);
 
     const qualifyingExpr =
       config.windowMode === 'rolling_12m'
@@ -2147,7 +2147,8 @@ export const loyaltySuggestCampaignSource = defineQuery({
           COALESCE(pg_catalog.sum(so.total), 0)::numeric(28,4) AS ltv_total,
           COALESCE(
             pg_catalog.sum(so.total) FILTER (
-              WHERE ${config.windowMode === 'lifetime'} OR so.confirmed_at >= ${windowCutoff}::timestamptz
+              WHERE ${config.windowMode === 'lifetime'}
+                 OR so.confirmed_at >= pg_catalog.now() - pg_catalog.make_interval(secs => ${rollingWindowSecs}::double precision)
             ),
             0
           )::numeric(28,4) AS window_spend,

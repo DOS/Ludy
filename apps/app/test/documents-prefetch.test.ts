@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { createLudyClient } from '@ludy/client';
 import { createTanstackQueryUtils } from '@orpc/tanstack-query';
-import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DOCUMENTS_IDLE_WARM_FALLBACK_MS,
@@ -173,6 +173,7 @@ describe('createHoverPrefetchScheduler (#14173)', () => {
 
 describe('prefetchDocumentDetail (#14173)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -524,6 +525,78 @@ describe('prefetchDocumentDetail (#14173)', () => {
     resolveOther([{ id: 'exp-2' }]);
     await otherPending;
     expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      const key = exportsKey(DOC_A);
+      qc.setQueryData(key, [{ id: 'exp-initial' }]);
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchDocumentDetail(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getExportsQueryOptions: (id) => ({
+            queryKey: exportsKey(id),
+            queryFn: async () => {
+              fetchCalls += 1;
+              return [{ id: 'exp-refreshed' }];
+            },
+          }),
+        },
+        { id: DOC_A },
+      );
+
+      // Immediately after starting offline, query-core pauses the fetch and our guard clears
+      // isInvalidated so a mid-flight invalidation still dispatches.
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      // If an offline paused prefetch of an already-invalidated query is cancelled with revert: false,
+      // isInvalidated must remain true after the cancellation settles.
+      const keyCancel = exportsKey(DOC_B);
+      qc.setQueryData(keyCancel, [{ id: 'exp-b-initial' }]);
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchDocumentDetail(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          getCurrentOrg: () => 'acme',
+          getEpoch: () => 1,
+          getExportsQueryOptions: (id) => ({
+            queryKey: exportsKey(id),
+            queryFn: async () => [{ id: 'exp-b-never' }],
+          }),
+        },
+        { id: DOC_B },
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
   });
 
   it('swallows synchronous throws from option builders', async () => {
