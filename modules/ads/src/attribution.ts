@@ -55,11 +55,13 @@ interface UnlinkedBucket {
   wonAmount: Decimal;
 }
 
+const NUMERIC_OFFSET_TZ_RE = /^(?:[+-]|(?:GMT|UTC)[+-])/i;
+
 function resolveAttributionTimeZone(accounts: ReadonlyArray<{ time_zone: string | null }>): string {
   const zones = new Set(
     accounts.map((a) => {
       const tz = a.time_zone?.trim() ?? '';
-      return tz && isTimeZone(tz) ? tz : DEFAULT_ATTRIBUTION_TIME_ZONE;
+      return tz && isTimeZone(tz) && !NUMERIC_OFFSET_TZ_RE.test(tz) ? tz : DEFAULT_ATTRIBUTION_TIME_ZONE;
     }),
   );
   if (zones.size === 1) {

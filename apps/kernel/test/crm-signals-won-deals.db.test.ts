@@ -156,6 +156,13 @@ suite('crm.signals.won_deals on PostgreSQL (#2967)', () => {
     await expect(
       rt.query('crm.signals.won_deals', { timeZone: 'Not/A_Timezone' }, { actor: asUser(o.owner), orgId: o.orgId }),
     ).rejects.toMatchObject({ status: 422 });
+    // Reject numeric offsets because PostgreSQL treats `+07:00` as POSIX UTC-7.
+    await expect(
+      rt.query('crm.signals.won_deals', { timeZone: '+07:00' }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      rt.query('crm.signals.won_deals', { timeZone: 'UTC+07:00' }, { actor: asUser(o.owner), orgId: o.orgId }),
+    ).rejects.toMatchObject({ status: 422 });
   });
 
   it('shows one org only its own deals', async () => {

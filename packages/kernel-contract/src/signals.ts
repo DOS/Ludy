@@ -46,9 +46,10 @@ export type FinanceSalesSignal = z.infer<typeof zFinanceSalesSignal>;
 export const zFinanceSalesSignals = z.array(zFinanceSalesSignal).max(SIGNALS_MAX_FINANCE);
 
 // Engage's side (the CRM): `crm.signals.won_deals`. One row per deal in the won stage that the caller can open: the deal, its party, the day it was
-// won (in the requested IANA time zone, default Vietnam time) and its amount.
+// won (in the requested IANA time zone, default Vietnam time) and its amount. Rejects numeric/GMT/UTC offsets because PostgreSQL interprets `+07:00`
+// with POSIX sign inversion (as UTC-7) unlike `Intl.DateTimeFormat`.
 export const zCrmWonDealsSignalsInput = z.strictObject({
-  timeZone: zTimeZone.optional(),
+  timeZone: zTimeZone.refine((v) => !/^(?:[+-]|(?:GMT|UTC)[+-])/i.test(v), 'IANA time zone').optional(),
 });
 export type CrmWonDealsSignalsInput = z.infer<typeof zCrmWonDealsSignalsInput>;
 
