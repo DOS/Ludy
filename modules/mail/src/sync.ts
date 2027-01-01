@@ -1041,6 +1041,20 @@ export const mailSyncApply = defineCommand({
               keptUidStr != null &&
               keptPfid !== undefined &&
               deletedUidByFolder.get(keptPfid)?.has(keptUidStr) === true;
+            const keptIdWasDeleted =
+              kept.provider_message_id != null && deletedProviderIdSet.has(kept.provider_message_id);
+            if (
+              !keptWasDeleted &&
+              !keptIdWasDeleted &&
+              kept.provider_message_id !== null &&
+              kept.provider_message_id !== msg.providerMessageId &&
+              msg.providerUid == null
+            ) {
+              // Non-IMAP duplicate copy while the first erased copy is still attached and not deleted:
+              // keep the first copy's provider_message_id bound so deleting the second copy never
+              // detaches and hides the surviving first copy.
+              continue;
+            }
             if (
               !keptWasDeleted &&
               kept.provider_message_id !== msg.providerMessageId &&
@@ -1238,7 +1252,10 @@ export const mailSyncApply = defineCommand({
           markPruneCandidate(existingMsg.thread_id, existingMsg.folder_id);
         }
         const reconciledPendingSend =
-          existingMsg.status === 'queued' || existingMsg.status === 'sending' || existingMsg.status === 'ambiguous';
+          existingMsg.status === 'queued' ||
+          existingMsg.status === 'sending' ||
+          existingMsg.status === 'ambiguous' ||
+          (matchedErasedTombstone && existingMsg.status === 'failed');
         const wasPiiErased = existingMsg.pii_erased_at != null;
         await ctx.trx
           .updateTable('ludy_mail.message')

@@ -1294,6 +1294,7 @@ export const mailMessagePreviewSource = defineQuery({
       .select(['id', 'mailbox_id', 'sanitized_html_key', 'body_text', 'has_remote_images'])
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', input.messageId)
+      .where(NOT_DETACHED_TOMBSTONE)
       .executeTakeFirst();
 
     if (!msg) {
@@ -1621,6 +1622,7 @@ export const mailAttachmentList = defineQuery({
       ])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.mailbox_id', '=', input.mailboxId)
+      .where(NOT_DETACHED_TOMBSTONE_M)
       .where(listedAsFile)
       .where((eb) =>
         eb.or([
@@ -1715,6 +1717,7 @@ export const mailAttachmentGet = defineQuery({
       ])
       .where('a.org_id', '=', ctx.orgId)
       .where('a.id', '=', input.attachmentId)
+      .where(NOT_DETACHED_TOMBSTONE_M)
       .executeTakeFirst();
 
     if (!row) {
