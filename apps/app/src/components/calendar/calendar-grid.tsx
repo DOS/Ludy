@@ -19,6 +19,7 @@ import type {
 import { Badge } from '@ludy/ui/components/badge';
 import { ProjectIcon } from '@ludy/ui/components/project-icon';
 import { cn } from '@ludy/ui/lib/utils';
+import { useMediaQuery } from '../../lib/media.ts';
 import {
   CALENDAR_LAYER_VISUALS,
   EVENT_DRAG_THRESHOLD_PX,
@@ -87,6 +88,7 @@ export interface CalendarGridProps {
 const HOUR_HEIGHT_PX = 48;
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+const MOBILE_VIEWPORT_QUERY = '(max-width: 767.98px)';
 
 function formatShortTime(iso: string, locale: string, timeZone: string): string {
   const d = new Date(iso);
@@ -124,6 +126,7 @@ export function CalendarGrid({
 }: CalendarGridProps) {
   const t = useTranslations('calendarScreen');
   const locale = useLocale();
+  const isMobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickyHeaderRef = useRef<HTMLDivElement>(null);
   const dayColumnsRef = useRef<HTMLDivElement>(null);
@@ -278,7 +281,7 @@ export function CalendarGrid({
     cancelActiveEventDragRef.current(false);
     kbResizeDraftRef.current = null;
     setKbResizePreview(null);
-  }, [canEditEvent, days, view]);
+  }, [canEditEvent, days, view, isMobileViewport]);
 
   useEffect(() => {
     const active = eventDragRef.current;
@@ -644,7 +647,7 @@ export function CalendarGrid({
   // Auto-scroll time grid to working hours start (or 08:00) on mount / view change.
   // Subtract 12px so the -top-2 (-8px) hour label (e.g. 07:00) clears the sticky header cleanly.
   useEffect(() => {
-    if (view === 'month') return;
+    if (view === 'month' || isMobileViewport) return;
     const el = scrollRef.current;
     if (!el) return;
     const earliestWindow = workingHours.windows.reduce(
@@ -653,11 +656,11 @@ export function CalendarGrid({
     );
     const targetHour = Math.max(0, Math.floor(earliestWindow / 60) - 1);
     el.scrollTop = Math.max(0, targetHour * HOUR_HEIGHT_PX - 12);
-  }, [view, workingHours.windows]);
+  }, [view, workingHours.windows, isMobileViewport]);
 
   // Keep keyboard-focused events clear of the sticky header inside scrollRef (WCAG 2.4.11).
   useLayoutEffect(() => {
-    if (view === 'month') return;
+    if (view === 'month' || isMobileViewport) return;
     const scrollEl = scrollRef.current;
     const headerEl = stickyHeaderRef.current;
     if (!scrollEl || !headerEl) return;
@@ -675,7 +678,7 @@ export function CalendarGrid({
       observer?.disconnect();
       scrollEl.style.removeProperty('scroll-padding-top');
     };
-  }, [view]);
+  }, [view, isMobileViewport]);
 
   const holidaysByDay = useMemo(() => {
     const map = new Map<string, CalendarHolidayItem[]>();
@@ -1029,6 +1032,7 @@ export function CalendarGrid({
           </div>
         </div>
 
+        {!isMobileViewport && (
         <div
           className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex"
           data-testid="calendar-month-grid"
@@ -1131,6 +1135,7 @@ export function CalendarGrid({
             })}
           </div>
         </div>
+        )}
       </>
     );
   }
@@ -1144,6 +1149,7 @@ export function CalendarGrid({
   return (
     <>
       {mobileAgendaView}
+      {!isMobileViewport && (
       <div
         className="hidden min-h-0 flex-1 flex-col overflow-hidden md:flex"
         data-testid={view === 'week' ? 'calendar-week-grid' : 'calendar-day-grid'}
@@ -1682,6 +1688,7 @@ export function CalendarGrid({
           </div>
         </div>
       </div>
+      )}
     </>
   );
 }
