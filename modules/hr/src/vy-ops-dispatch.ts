@@ -2739,20 +2739,23 @@ async function buildPayrollBudgetDeptCostPack(
             employee_id: string;
             department_id: string | null;
             home_location_id: string | null;
-            has_non_zero_actual: boolean;
+            has_non_zero_gross: boolean;
+            has_non_zero_cost: boolean;
           }>,
         })
       : sql<{
           employee_id: string;
           department_id: string | null;
           home_location_id: string | null;
-          has_non_zero_actual: boolean;
+          has_non_zero_gross: boolean;
+          has_non_zero_cost: boolean;
         }>`
           SELECT
             pl.employee_id,
             e.department_id,
             e.home_location_id,
-            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0 OR SUM(COALESCE(pl.gross, 0)) <> 0) AS has_non_zero_actual
+            (SUM(COALESCE(pl.gross, 0)) <> 0) AS has_non_zero_gross,
+            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0) AS has_non_zero_cost
           FROM ludy_hr.payroll_line pl
           INNER JOIN ludy_hr.payroll_employee e
             ON e.org_id = pl.org_id
@@ -3042,6 +3045,12 @@ async function buildPayrollBudgetDeptCostPack(
       ensureSet(budgetDeptBranchWagedCells, `${deptKey}::${locKey}`).add(emp.id);
     }
 
+    const orgBurdenIncluded = budgetComputed.scopeEmployerBurdenByKey.get('org:') ?? true;
+    const isRowNonZeroForBurden = (
+      row: { has_non_zero_gross: boolean; has_non_zero_cost: boolean },
+      burdenIncluded: boolean,
+    ): boolean => (burdenIncluded ? row.has_non_zero_cost : row.has_non_zero_gross);
+
     for (const row of budgetLineAggRes.rows) {
       const deptKey = row.department_id && activeDeptIds.has(row.department_id)
         ? row.department_id
@@ -3049,10 +3058,24 @@ async function buildPayrollBudgetDeptCostPack(
       const locKey = row.home_location_id && activeLocIds.has(row.home_location_id)
         ? row.home_location_id
         : BUDGET_COST_UNASSIGNED_KEY;
-      if (row.has_non_zero_actual) {
+      const deptBurdenIncluded =
+        deptKey !== BUDGET_COST_UNASSIGNED_KEY
+          ? (budgetComputed.scopeEmployerBurdenByKey.get(`department:${deptKey}`) ?? true)
+          : orgBurdenIncluded;
+      const locBurdenIncluded =
+        locKey !== BUDGET_COST_UNASSIGNED_KEY
+          ? (budgetComputed.scopeEmployerBurdenByKey.get(`work_location:${locKey}`) ?? true)
+          : orgBurdenIncluded;
+      if (isRowNonZeroForBurden(row, orgBurdenIncluded)) {
         orgBudgetActualEmps.add(row.employee_id);
+      }
+      if (isRowNonZeroForBurden(row, deptBurdenIncluded)) {
         ensureSet(actualEmpsByDept, deptKey).add(row.employee_id);
+      }
+      if (isRowNonZeroForBurden(row, locBurdenIncluded)) {
         ensureSet(actualEmpsByBranch, locKey).add(row.employee_id);
+      }
+      if (isRowNonZeroForBurden(row, orgBurdenIncluded)) {
         ensureSet(budgetDeptBranchActualCells, `${deptKey}::${locKey}`).add(row.employee_id);
       }
     }
@@ -3157,7 +3180,6 @@ async function buildPayrollBudgetDeptCostPack(
 
     // Suppress splits when scope employerBurdenIncluded differs from org so (org - scope)
     // can never expose a single insured employee's employer statutory burden.
-    const orgBurdenIncluded = budgetComputed.scopeEmployerBurdenByKey.get('org:') ?? true;
     const deptHasBurdenMismatch = res.departmentSplits.some(
       (s) =>
         s.scopeId !== null &&
@@ -3237,7 +3259,7 @@ async function buildPayrollBudgetDeptCostPack(
       if (res.currentMonthVariance.actualSource !== 'locked_run') return false;
       const locByEmp = new Map<string, string>();
       for (const row of budgetLineAggRes.rows) {
-        if (!row.has_non_zero_actual) continue;
+        if (!isRowNonZeroForBurden(row, orgBurdenIncluded)) continue;
         const locKey = row.home_location_id && activeLocIds.has(row.home_location_id)
           ? row.home_location_id
           : BUDGET_COST_UNASSIGNED_KEY;
@@ -3311,7 +3333,7 @@ async function buildPayrollBudgetDeptCostPack(
       budgetCap: budgetTotalsSuppressed ? null : cm.budgetCapVnd,
       actualPayroll: budgetTotalsSuppressed ? null : cm.actualPayrollVnd,
       committedOffers: hideOffers ? null : cm.committedOffersVnd,
-      plannedHires: cm.plannedHiresVnd,
+      plannedHires: budgetTotalsSuppressed ? null : cm.plannedHiresVnd,
       actualPlusCommitted: hideOffers ? null : cm.actualPlusCommittedVnd,
       totalForecast: hideOffers ? null : cm.totalForecastVnd,
       varianceVsActual: budgetTotalsSuppressed ? null : cm.varianceVsActualVnd,

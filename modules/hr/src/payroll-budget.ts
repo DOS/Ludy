@@ -3100,16 +3100,42 @@ async function computeBudgetForecastSnapshotInner(
       workLocationId: matchedWorkLocationId,
       jobTitle: offer.job_title,
     });
-    if (
-      startOn <= startMonthLastDay &&
-      (fullGross.greaterThan(ZERO) ||
-        (probationMonthlyGrossVnd !== null && money(probationMonthlyGrossVnd).greaterThan(ZERO)))
-    ) {
-      month0NonZeroOffers.push({
-        id: offer.candidate_id,
-        departmentId: offer.opening_department_id,
-        workLocationId: matchedWorkLocationId,
+    if (startOn <= startMonthLastDay) {
+      const offerProj = projectPayrollCashOutflow({
+        startMonth,
+        horizonMonths: 1,
+        activeEmployees: [],
+        committedOffers: [
+          {
+            id: offer.id,
+            startOn,
+            monthlyGrossVnd: fmt(fullGross),
+            probationMonthlyGrossVnd,
+            region,
+            probationMonths,
+            probationEndOn: offerProbationEndOn,
+            probationWagePct: '85',
+            probationInsured: insured,
+            insured,
+          },
+        ],
+        plannedHires: [],
+        includeTetAccrual: false,
+        includeUnionFee,
+        localizationPack,
+        currency,
       });
+      const m0 = offerProj.months[0]!;
+      const month0OfferCost = money(m0.committedOfferGrossVnd).plus(
+        money(m0.committedOfferEmployerBurdenVnd),
+      );
+      if (month0OfferCost.greaterThan(ZERO)) {
+        month0NonZeroOffers.push({
+          id: offer.candidate_id,
+          departmentId: offer.opening_department_id,
+          workLocationId: matchedWorkLocationId,
+        });
+      }
     }
   }
 
@@ -3780,13 +3806,26 @@ async function computeBudgetForecastSnapshotInner(
       const f = se.forecast;
       if (f.endedOn != null && f.endedOn < startMonthFirstDay) return false;
       if (f.startOn != null && f.startOn > startMonthLastDay) return false;
-      if (money(f.monthlyGrossVnd).greaterThan(ZERO)) return true;
-      if (f.probationMonthlyGrossVnd != null && money(f.probationMonthlyGrossVnd).greaterThan(ZERO)) {
-        return true;
-      }
-      return (f.scheduledRaises ?? []).some(
-        (r) => r.effectiveOn <= startMonthLastDay && money(r.newMonthlyGrossVnd).greaterThan(ZERO),
-      );
+      const mayHaveNonZero =
+        money(f.monthlyGrossVnd).greaterThan(ZERO) ||
+        (f.probationMonthlyGrossVnd != null && money(f.probationMonthlyGrossVnd).greaterThan(ZERO)) ||
+        (f.scheduledRaises ?? []).some(
+          (r) => r.effectiveOn <= startMonthLastDay && money(r.newMonthlyGrossVnd).greaterThan(ZERO),
+        );
+      if (!mayHaveNonZero) return false;
+      const empProj = projectPayrollCashOutflow({
+        startMonth,
+        horizonMonths: 1,
+        activeEmployees: [f],
+        committedOffers: [],
+        plannedHires: [],
+        includeTetAccrual: false,
+        includeUnionFee,
+        localizationPack,
+        currency,
+      });
+      const m0 = empProj.months[0]!;
+      return money(m0.activeGrossVnd).plus(money(m0.activeEmployerBurdenVnd)).greaterThan(ZERO);
     })
     .map((se) => ({
       id: se.forecast.id,

@@ -3166,11 +3166,24 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(safeJson).not.toContain(secret);
     }
 
-    // Pre-2026 month gracefully degrades to budgetAvailable: false
+    // Pre-2026 month with an active 2025 employment gracefully degrades to budgetAvailable: false
+    const { orgId: preOrg, entityId: preEntity } = await createBudgetCaseOrg('Vy Budget Pre2026 Org');
+    const preEmp = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Pre2026 Synthetic', 'active', $4)`,
+      [preOrg, preEmp, preEntity, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+       VALUES ($1, $2, $3, $4, '2025-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5)`,
+      [preOrg, randomUUID(), preEntity, preEmp, owner],
+    );
     const pre2026 = await rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'payroll_budget_and_dept_cost_pack', month: '2025-12' },
-      { actor: asUser(owner), orgId: safeOrg, idempotencyKey: `hr-vy-bc-pre-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(owner), orgId: preOrg, idempotencyKey: `hr-vy-bc-pre-${randomUUID().slice(0, 8)}` },
     );
     if (pre2026.pack.kind === 'payroll_budget_and_dept_cost_pack') {
       expect(pre2026.pack.budgetAvailable).toBe(false);
