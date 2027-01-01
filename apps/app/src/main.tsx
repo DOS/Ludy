@@ -15,7 +15,6 @@ import { getCurrentOrg, queryClient } from './lib/api.ts';
 import { bootApp } from './lib/app-boot.ts';
 import { captureHostedCallback, discardHostedLogin, loadConfig } from './lib/auth.ts';
 import { bootWorkspaceAuthSession, clearLocalUserSessionState, handleCrossTabSessionSwitch } from './lib/ceremony-boot.ts';
-import { registerChunkReloadListener } from './lib/chunk-reload.ts';
 import { handlePostLogoutPageShow, isPostLogoutRedirectPending } from './lib/oauth-login.ts';
 import {
   attachQueryCachePersister,
@@ -29,8 +28,6 @@ import './styles.css';
 
 // The hosted login's one-time code leaves the address bar before anything can fail or read it (lib/auth.ts).
 captureHostedCallback();
-// Silently reload once per 30s if a lazy JS chunk fails to load after a deploy (#14198).
-registerChunkReloadListener();
 const root = createRoot(document.getElementById('root') as HTMLElement);
 startLocaleSync();
 startThemeSync();

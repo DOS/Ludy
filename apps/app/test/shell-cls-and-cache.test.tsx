@@ -345,12 +345,16 @@ describe('HTML no-cache headers and silent chunk reload (#14198)', () => {
     expect(cacheValue('/assets/connect-meta.json')).toBe('public, max-age=300');
   });
 
-  it('removes VersionBanner from router.tsx and registers silent chunk reload in main.tsx', () => {
+  it('removes VersionBanner and avoids global vite:preloadError reloads on background intent preloads', () => {
     const routerSrc = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
     const mainSrc = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
+    const errorPageSrc = readFileSync(new URL('../src/components/app-error-page.tsx', import.meta.url), 'utf8');
 
     expect(routerSrc).not.toContain('VersionBanner');
     expect(routerSrc).not.toContain('version-banner');
-    expect(mainSrc).toContain('registerChunkReloadListener');
+    expect(mainSrc).not.toContain('vite:preloadError');
+    expect(mainSrc).not.toContain('registerChunkReloadListener');
+    expect(errorPageSrc).toContain('tryChunkReloadOnce');
+    expect(errorPageSrc).toContain('isChunkLoadError');
   });
 });

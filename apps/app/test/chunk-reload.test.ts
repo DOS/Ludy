@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Focused unit tests for the 30s sessionStorage-guarded vite:preloadError reload helper (#14198).
+// Focused unit tests for the unified 30s sessionStorage-guarded chunk reload helper (#14198).
 import { describe, expect, it, vi } from 'vitest';
+import { BOOT_CHUNK_RELOAD_KEY, BOOT_CHUNK_RELOAD_TTL_MS, tryChunkReloadOnce as bootTryChunkReloadOnce } from '../src/lib/app-boot.ts';
 import {
   CHUNK_RELOAD_COOLDOWN_MS,
   CHUNK_RELOAD_STORAGE_KEY,
-  handleVitePreloadError,
-  registerChunkReloadListener,
+  canTryChunkReload,
+  isChunkLoadError,
+  isChunkReloadPending,
+  tryChunkReloadOnce,
 } from '../src/lib/chunk-reload.ts';
 
 class MemoryStorage {
@@ -18,211 +21,91 @@ class MemoryStorage {
   }
 }
 
-describe('handleVitePreloadError', () => {
-  it('reloads once on first chunk error and stores the reload timestamp', () => {
+describe('unified chunk reload helper (#14198)', () => {
+  it('shares a single sessionStorage key and TTL with app-boot so boot and route errors never double-reload', () => {
+    expect(CHUNK_RELOAD_STORAGE_KEY).toBe(BOOT_CHUNK_RELOAD_KEY);
+    expect(CHUNK_RELOAD_COOLDOWN_MS).toBe(BOOT_CHUNK_RELOAD_TTL_MS);
+
     const storage = new MemoryStorage();
     const reload = vi.fn();
-    const preventDefault = vi.fn();
 
-    const triggered = handleVitePreloadError(
-      { preventDefault },
-      { getStorage: () => storage, now: () => 100_000, reload },
-    );
-
-    expect(triggered).toBe(true);
-    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(tryChunkReloadOnce({ storage, now: () => 100_000, reload })).toBe(true);
+    expect(bootTryChunkReloadOnce({ storage, now: () => 105_000, reload })).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
     expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBe('100000');
   });
 
-  it('does not loop when another error occurs within the 30s cooldown', () => {
+  it('does not loop when another error occurs within the 30s cooldown and allows reload after 30s', () => {
     const storage = new MemoryStorage();
     const reload = vi.fn();
-    const preventDefaultFirst = vi.fn();
-    const preventDefaultSameTick = vi.fn();
-    const preventDefaultNearEnd = vi.fn();
 
-    expect(
-      handleVitePreloadError(
-        { preventDefault: preventDefaultFirst },
-        { getStorage: () => storage, now: () => 100_000, reload },
-      ),
-    ).toBe(true);
-    expect(
-      handleVitePreloadError(
-        { preventDefault: preventDefaultSameTick },
-        { getStorage: () => storage, now: () => 100_000, reload },
-      ),
-    ).toBe(false);
-    expect(
-      handleVitePreloadError(
-        { preventDefault: preventDefaultNearEnd },
-        { getStorage: () => storage, now: () => 100_000 + CHUNK_RELOAD_COOLDOWN_MS - 1, reload },
-      ),
-    ).toBe(false);
-
+    expect(canTryChunkReload({ storage, now: () => 100_000 })).toBe(true);
+    expect(tryChunkReloadOnce({ storage, now: () => 100_000, reload })).toBe(true);
+    expect(canTryChunkReload({ storage, now: () => 100_000 + CHUNK_RELOAD_COOLDOWN_MS - 1 })).toBe(false);
+    expect(tryChunkReloadOnce({ storage, now: () => 100_000 + CHUNK_RELOAD_COOLDOWN_MS - 1, reload })).toBe(false);
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(preventDefaultSameTick).not.toHaveBeenCalled();
-    expect(preventDefaultNearEnd).not.toHaveBeenCalled();
-  });
 
-  it('allows reloading again once 30s have elapsed', () => {
-    const storage = new MemoryStorage();
-    const reload = vi.fn();
-
-    expect(
-      handleVitePreloadError(
-        { preventDefault: vi.fn() },
-        { getStorage: () => storage, now: () => 100_000, reload },
-      ),
-    ).toBe(true);
-    expect(
-      handleVitePreloadError(
-        { preventDefault: vi.fn() },
-        { getStorage: () => storage, now: () => 100_000 + CHUNK_RELOAD_COOLDOWN_MS, reload },
-      ),
-    ).toBe(true);
-
+    expect(canTryChunkReload({ storage, now: () => 100_000 + CHUNK_RELOAD_COOLDOWN_MS })).toBe(true);
+    expect(tryChunkReloadOnce({ storage, now: () => 100_000 + CHUNK_RELOAD_COOLDOWN_MS, reload })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(2);
     expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBe(String(100_000 + CHUNK_RELOAD_COOLDOWN_MS));
   });
 
-  it('fails safe without reloading if sessionStorage getItem, setItem, or access throws', () => {
+  it('fails safe without reloading when sessionStorage is unavailable, throws, or silently drops writes', () => {
     const reload = vi.fn();
-    const preventDefault = vi.fn();
 
-    expect(
-      handleVitePreloadError(
-        { preventDefault },
-        {
-          getStorage: () => {
-            throw new Error('SecurityError');
-          },
-          now: () => 100_000,
-          reload,
-        },
-      ),
-    ).toBe(false);
+    expect(canTryChunkReload({ storage: null, now: () => 100_000 })).toBe(false);
+    expect(tryChunkReloadOnce({ storage: null, now: () => 100_000, reload })).toBe(false);
 
-    expect(
-      handleVitePreloadError(
-        { preventDefault },
-        {
-          getStorage: () => ({
-            getItem: () => {
-              throw new Error('SecurityError');
-            },
-            setItem: () => {},
-          }),
-          now: () => 100_000,
-          reload,
-        },
-      ),
-    ).toBe(false);
+    const throwGet = {
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {},
+    };
+    expect(canTryChunkReload({ storage: throwGet, now: () => 100_000 })).toBe(false);
+    expect(tryChunkReloadOnce({ storage: throwGet, now: () => 100_000, reload })).toBe(false);
 
-    expect(
-      handleVitePreloadError(
-        { preventDefault },
-        {
-          getStorage: () => ({
-            getItem: () => null,
-            setItem: () => {
-              throw new Error('QuotaExceededError');
-            },
-          }),
-          now: () => 100_000,
-          reload,
-        },
-      ),
-    ).toBe(false);
+    const throwSet = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    expect(tryChunkReloadOnce({ storage: throwSet, now: () => 100_000, reload })).toBe(false);
 
-    expect(
-      handleVitePreloadError(
-        { preventDefault },
-        { getStorage: () => null, now: () => 100_000, reload },
-      ),
-    ).toBe(false);
+    const dropWrite = {
+      getItem: () => null,
+      setItem: () => {},
+    };
+    expect(tryChunkReloadOnce({ storage: dropWrite, now: () => 100_000, reload })).toBe(false);
 
     expect(reload).not.toHaveBeenCalled();
-    expect(preventDefault).not.toHaveBeenCalled();
   });
 
-  it('fails safe without reloading when storage silently drops writes', () => {
-    const reload = vi.fn();
-    const preventDefault = vi.fn();
-
-    expect(
-      handleVitePreloadError(
-        { preventDefault },
-        {
-          getStorage: () => ({
-            getItem: () => null,
-            setItem: () => {},
-          }),
-          now: () => 100_000,
-          reload,
-        },
-      ),
-    ).toBe(false);
-
-    expect(reload).not.toHaveBeenCalled();
-    expect(preventDefault).not.toHaveBeenCalled();
-  });
-
-  it('treats malformed stored values as expired and suppresses minor backward clock skew', () => {
+  it('treats malformed stored values and future timestamps as eligible for reload', () => {
     const storage = new MemoryStorage();
     const reload = vi.fn();
 
     storage.setItem(CHUNK_RELOAD_STORAGE_KEY, 'not-a-number');
-    expect(
-      handleVitePreloadError(
-        { preventDefault: vi.fn() },
-        { getStorage: () => storage, now: () => 100_000, reload },
-      ),
-    ).toBe(true);
+    expect(tryChunkReloadOnce({ storage, now: () => 100_000, reload })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(1);
 
-    // Minor backward clock skew within 30s does not trigger a second reload.
-    expect(
-      handleVitePreloadError(
-        { preventDefault: vi.fn() },
-        { getStorage: () => storage, now: () => 95_000, reload },
-      ),
-    ).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    // Large backward clock jump beyond 30s allows reload again.
-    expect(
-      handleVitePreloadError(
-        { preventDefault: vi.fn() },
-        { getStorage: () => storage, now: () => 10_000, reload },
-      ),
-    ).toBe(true);
+    storage.setItem(CHUNK_RELOAD_STORAGE_KEY, '500000');
+    expect(tryChunkReloadOnce({ storage, now: () => 100_000, reload })).toBe(true);
     expect(reload).toHaveBeenCalledTimes(2);
+    expect(storage.getItem(CHUNK_RELOAD_STORAGE_KEY)).toBe('100000');
   });
-});
 
-describe('registerChunkReloadListener', () => {
-  it('subscribes to vite:preloadError and removes the listener on cleanup', () => {
+  it('does not leak reloadPending state when an injected reload stub is used', () => {
     const storage = new MemoryStorage();
     const reload = vi.fn();
-    const target = new EventTarget();
+    expect(tryChunkReloadOnce({ storage, now: () => 100_000, reload })).toBe(true);
+    expect(isChunkReloadPending()).toBe(false);
+  });
 
-    const unregister = registerChunkReloadListener(target, {
-      getStorage: () => storage,
-      now: () => 50_000,
-      reload,
-    });
-
-    const firstEvent = new Event('vite:preloadError', { cancelable: true });
-    target.dispatchEvent(firstEvent);
-    expect(firstEvent.defaultPrevented).toBe(true);
-    expect(reload).toHaveBeenCalledTimes(1);
-
-    unregister();
-    const secondEvent = new Event('vite:preloadError', { cancelable: true });
-    target.dispatchEvent(secondEvent);
-    expect(secondEvent.defaultPrevented).toBe(false);
-    expect(reload).toHaveBeenCalledTimes(1);
+  it('matches Vite dynamic import chunk load errors without matching generic TypeErrors', () => {
+    expect(isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: /assets/h/route.js'))).toBe(true);
+    expect(isChunkLoadError(new TypeError("Cannot read properties of undefined (reading 'router')"))).toBe(false);
   });
 });
