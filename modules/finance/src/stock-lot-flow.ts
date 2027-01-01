@@ -3,12 +3,13 @@
 // finance.flow.stock_lot_expiring_candidates reuses stockLotExpiring (modules/finance/src/stock-lot.ts)
 // and addDaysIsoDate (modules/finance/src/stock-lot-fefo.ts) to alert retail, F&B, clinic, and
 // cosmetics SMEs to expired and expiring inventory lots under FEFO.
-// Emits compact non-PII aggregate counts and warnDays only (zero supplier names, lot codes,
-// item names, internal lot/item UUIDs, or monetary totals).
+// Emits compact non-PII aggregate counts, warnDays, and one-way SHA-256 lot-set run keys only
+// (zero supplier names, lot codes, item names, internal lot/item UUIDs, or monetary totals).
 // Zero auto-writeoff, zero stock mutations, and zero nested R0 audit_event writes (#14104).
+import { createHash } from 'node:crypto';
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { zId, zStockExpiryWarnDays } from '@ludy/kernel-contract';
+import { STOCK_EXPIRING_MAX, zId, zStockExpiryWarnDays } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
@@ -18,6 +19,7 @@ import { readStockExpiryWarnDays } from './stock-settings.ts';
 
 const ENTITY_BATCH_SIZE = 50;
 const MAX_ENTITY_BATCHES = 20;
+const VN_OFFSET_MS = 7 * 3_600_000;
 
 export const STOCK_LOT_EXPIRING_BUCKET_KEYS = ['expired', 'expiring'] as const;
 export type StockLotExpiringBucketKey = (typeof STOCK_LOT_EXPIRING_BUCKET_KEYS)[number];
@@ -31,6 +33,7 @@ export interface FlowStockLotExpiringCandidate {
   readonly warnDays: number;
   readonly bucket: StockLotExpiringBucketKey;
   readonly matchingBuckets: readonly StockLotExpiringBucketKey[];
+  readonly bucketRunKeys: Readonly<Partial<Record<StockLotExpiringBucketKey, string>>>;
   readonly expiredCount: number;
   readonly expiringCount: number;
   readonly totalFlaggedCount: number;
@@ -38,15 +41,40 @@ export interface FlowStockLotExpiringCandidate {
   readonly runKey: string;
 }
 
-// Compact UUID + urgency bucket + YYYY-MM run key (<= 49 chars, fitting sched:<flowId>:lot:<runKey> <= 96 <= 160 chars)
-// with zero supplier names, lot codes, item codes, item UUIDs, or monetary totals embedded.
+// One-way 16-hex SHA-256 digest of a bucket's flagged lot set (counts + sorted lot IDs).
+// Ensures newly expiring/expired lots trigger fresh alerts without exposing lot IDs or lot codes.
+function lotSetFingerprint(
+  bucket: StockLotExpiringBucketKey,
+  count: number,
+  lotIds: readonly string[],
+): string {
+  const sorted = [...lotIds].sort();
+  return createHash('sha256')
+    .update(`${bucket}|${count}|${sorted.join(',')}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+// Compact UUID + urgency bucket + YYYY-MM (+ optional 16-hex SHA-256 lot-set fingerprint) run key
+// (<= 66 chars, fitting sched:<flowId>:lot:<runKey> <= 113 <= 160 chars) with zero supplier names,
+// lot codes, item codes, item UUIDs, lot UUIDs, or monetary totals embedded.
 export function compactStockLotExpiringRunKey(
   legalEntityId: string,
   bucket: StockLotExpiringBucketKey,
   periodYm: string,
+  fingerprint?: string,
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
-  return `${compactEntity}:${bucket}:${periodYm}`;
+  return fingerprint
+    ? `${compactEntity}:${bucket}:${periodYm}:${fingerprint}`
+    : `${compactEntity}:${bucket}:${periodYm}`;
+}
+
+function vnDateFromIsoTimestamp(isoTimestamp: string): string | null {
+  const ms = Date.parse(isoTimestamp);
+  if (!Number.isFinite(ms)) return null;
+  // Asia/Ho_Chi_Minh is fixed UTC+07:00 with no DST.
+  return new Date(ms + VN_OFFSET_MS).toISOString().slice(0, 10);
 }
 
 function classifyStockLotExpiringBuckets(counts: {
@@ -59,6 +87,12 @@ function classifyStockLotExpiringBuckets(counts: {
   return buckets;
 }
 
+const lastRunEntrySchema = z.strictObject({
+  legalEntityId: zId,
+  bucket: z.enum(STOCK_LOT_EXPIRING_BUCKET_KEYS),
+  startedAt: z.string().min(10).max(40),
+});
+
 const flowStockLotExpiringCandidatesInput = z.strictObject({
   legalEntityId: zId.nullable().optional(),
   legalEntityIds: z.array(zId).max(500).optional(),
@@ -66,8 +100,79 @@ const flowStockLotExpiringCandidatesInput = z.strictObject({
   preferredBucket: z.enum(STOCK_LOT_EXPIRING_BUCKET_KEYS).nullable().optional(),
   limit: z.number().int().min(1).max(50).default(25),
   excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
+  lastRunByEntityBucket: z.array(lastRunEntrySchema).max(500).optional(),
   afterLegalEntityId: zId.nullable().optional(),
 });
+
+// Returns true when at least one currently positive-balance lot in `bucket` is new relative to
+// the previous run for (entity, bucket): new month reminder, newly created lot, edited expiry
+// metadata, positive stock receipt after lastRunAt, or calendar roll-in into the bucket window.
+// A pure removal (selling out a previously flagged lot) returns false so it never re-triggers.
+async function hasNewFlaggedLotSince(
+  ctx: QueryContext,
+  entity: string,
+  bucket: StockLotExpiringBucketKey,
+  params: {
+    asOfDate: string;
+    cutoffDate: string;
+    period: string;
+    warnDays: number;
+    lastRunStartedAt: string;
+  },
+): Promise<boolean> {
+  const lastRunDate = vnDateFromIsoTimestamp(params.lastRunStartedAt);
+  if (!lastRunDate) return true;
+  if (lastRunDate.slice(0, 7) !== params.period) return true;
+
+  const bucketDateFilter: RawBuilder<unknown> =
+    bucket === 'expired'
+      ? sql`l.expiry_date < ${params.asOfDate}::date`
+      : sql`l.expiry_date >= ${params.asOfDate}::date AND l.expiry_date <= ${params.cutoffDate}::date`;
+
+  const lastCutoffDate = addDaysIsoDate(lastRunDate, params.warnDays);
+  const windowRollInFilter: RawBuilder<unknown> =
+    bucket === 'expired'
+      ? sql`l.expiry_date >= ${lastRunDate}::date`
+      : sql`l.expiry_date > ${lastCutoffDate}::date`;
+
+  const { rows } = await sql<{ has_new: boolean }>`
+    SELECT EXISTS (
+      SELECT 1
+      FROM ludy_finance.stock_lot l
+      JOIN ludy_finance.stock_item i ON i.org_id = l.org_id AND i.id = l.item_id
+      WHERE l.org_id = ${ctx.orgId}::uuid
+        AND l.legal_entity_id = ${entity}::uuid
+        AND l.active = true
+        AND i.active = true
+        AND i.track_lots = true
+        AND l.expiry_date IS NOT NULL
+        AND ${bucketDateFilter}
+        AND (
+          l.created_at > ${params.lastRunStartedAt}::timestamptz
+          OR l.updated_at > ${params.lastRunStartedAt}::timestamptz
+          OR ${windowRollInFilter}
+          OR EXISTS (
+            SELECT 1
+            FROM ludy_finance.stock_move m_in
+            WHERE m_in.org_id = l.org_id
+              AND m_in.legal_entity_id = l.legal_entity_id
+              AND m_in.item_id = l.item_id
+              AND m_in.lot_id = l.id
+              AND m_in.quantity > 0
+              AND m_in.created_at > ${params.lastRunStartedAt}::timestamptz
+          )
+        )
+        AND COALESCE((
+          SELECT pg_catalog.sum(m.quantity)
+          FROM ludy_finance.stock_move m
+          WHERE m.org_id = l.org_id
+            AND m.legal_entity_id = l.legal_entity_id
+            AND m.lot_id = l.id
+        ), 0) > 0
+    ) AS has_new`.execute(ctx.trx);
+
+  return rows[0]?.has_new === true;
+}
 
 async function evaluateEntityStockLotExpiring(
   ctx: QueryContext,
@@ -77,37 +182,46 @@ async function evaluateEntityStockLotExpiring(
     warnDays: number;
     preferredBucket: StockLotExpiringBucketKey | null;
     excludedRunKeys: ReadonlySet<string>;
+    lastRunMap: ReadonlyMap<string, string>;
   },
 ): Promise<FlowStockLotExpiringCandidate | null> {
-  const { asOfDate, warnDays, preferredBucket, excludedRunKeys } = params;
+  const { asOfDate, warnDays, preferredBucket, excludedRunKeys, lastRunMap } = params;
   const period = asOfDate.slice(0, 7);
+  const cutoffDate = addDaysIsoDate(asOfDate, warnDays);
 
-  // Fast skip before querying lot balances when every possible bucket is already excluded
-  // (or when the caller pinned a specific excluded bucket).
-  if (preferredBucket !== null) {
-    if (excludedRunKeys.has(compactStockLotExpiringRunKey(entity, preferredBucket, period))) {
-      return null;
-    }
-  } else if (
-    excludedRunKeys.has(compactStockLotExpiringRunKey(entity, 'expired', period)) &&
-    excludedRunKeys.has(compactStockLotExpiringRunKey(entity, 'expiring', period))
-  ) {
-    return null;
-  }
-
-  // Reuse stockLotExpiring with limit: 1 so we get exact full expiredCount/expiringCount
-  // over all positive-balance lots without returning up to 200 lot rows or lot codes.
+  // Reuse stockLotExpiring with STOCK_EXPIRING_MAX so we get exact full expiredCount/expiringCount
+  // and positive-balance lot IDs (up to 200) for one-way SHA-256 lot-set deduplication.
   const summary = await stockLotExpiring.handler(ctx, {
     legalEntityId: entity,
     asOfDate,
     warnDays,
-    limit: 1,
+    limit: STOCK_EXPIRING_MAX,
   });
 
   const buckets = classifyStockLotExpiringBuckets(summary);
   if (buckets.length === 0) {
     return null;
   }
+
+  const lotIdsByBucket: Record<StockLotExpiringBucketKey, string[]> = {
+    expired: [],
+    expiring: [],
+  };
+  for (const lot of summary.lots) {
+    lotIdsByBucket[lot.status].push(lot.lotId);
+  }
+  const countByBucket: Record<StockLotExpiringBucketKey, number> = {
+    expired: summary.expiredCount,
+    expiring: summary.expiringCount,
+  };
+
+  const makeBucketKey = (b: StockLotExpiringBucketKey): string =>
+    compactStockLotExpiringRunKey(
+      entity,
+      b,
+      period,
+      lotSetFingerprint(b, countByBucket[b], lotIdsByBucket[b]),
+    );
 
   // Strict bucket pinning on dispatch: when preferredBucket is supplied, require that exact
   // bucket to still be active in the authoritative DB summary so a stale trigger never runs
@@ -116,7 +230,10 @@ async function evaluateEntityStockLotExpiring(
     if (!buckets.includes(preferredBucket)) {
       return null;
     }
-    const preferredKey = compactStockLotExpiringRunKey(entity, preferredBucket, period);
+    const preferredKey = makeBucketKey(preferredBucket);
+    if (excludedRunKeys.has(preferredKey.toLowerCase())) {
+      return null;
+    }
     return {
       legalEntityId: entity,
       hasData: true,
@@ -126,6 +243,7 @@ async function evaluateEntityStockLotExpiring(
       warnDays: summary.warnDays,
       bucket: preferredBucket,
       matchingBuckets: [preferredBucket],
+      bucketRunKeys: { [preferredBucket]: preferredKey },
       expiredCount: summary.expiredCount,
       expiringCount: summary.expiringCount,
       totalFlaggedCount: summary.expiredCount + summary.expiringCount,
@@ -134,16 +252,39 @@ async function evaluateEntityStockLotExpiring(
     };
   }
 
-  const matchingBuckets = buckets.filter(
-    (b) => !excludedRunKeys.has(compactStockLotExpiringRunKey(entity, b, period)),
-  );
+  const matchingBuckets: StockLotExpiringBucketKey[] = [];
+  const bucketRunKeys: Partial<Record<StockLotExpiringBucketKey, string>> = {};
+  for (const b of buckets) {
+    const bucketKey = makeBucketKey(b);
+    const legacyKey = compactStockLotExpiringRunKey(entity, b, period);
+    if (
+      excludedRunKeys.has(bucketKey.toLowerCase()) ||
+      excludedRunKeys.has(legacyKey.toLowerCase())
+    ) {
+      continue;
+    }
+    const lastRunStartedAt = lastRunMap.get(`${entity.toLowerCase()}:${b}`);
+    if (lastRunStartedAt) {
+      const hasNew = await hasNewFlaggedLotSince(ctx, entity, b, {
+        asOfDate,
+        cutoffDate,
+        period,
+        warnDays,
+        lastRunStartedAt,
+      });
+      if (!hasNew) continue;
+    }
+    matchingBuckets.push(b);
+    bucketRunKeys[b] = bucketKey;
+  }
+
   if (matchingBuckets.length === 0) {
     return null;
   }
   const bucket = matchingBuckets[0]!;
-  const runKey = compactStockLotExpiringRunKey(entity, bucket, period);
+  const runKey = bucketRunKeys[bucket]!;
 
-  // Strictly emit compact non-PII aggregate counts and warnDays only.
+  // Strictly emit compact non-PII aggregate counts, warnDays, and one-way hashed run keys only.
   // Zero supplier names, lot codes, item names, internal lot/item UUIDs, or monetary totals.
   return {
     legalEntityId: entity,
@@ -154,6 +295,7 @@ async function evaluateEntityStockLotExpiring(
     warnDays: summary.warnDays,
     bucket,
     matchingBuckets,
+    bucketRunKeys,
     expiredCount: summary.expiredCount,
     expiringCount: summary.expiringCount,
     totalFlaggedCount: summary.expiredCount + summary.expiringCount,
@@ -179,6 +321,14 @@ async function findFlowStockLotExpiringCandidates(
   const warnDays = input.warnDays ?? (await readStockExpiryWarnDays(ctx));
   const cutoffDate = addDaysIsoDate(asOfDate, warnDays);
   const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
+  const lastRunMap = new Map<string, string>();
+  for (const entry of input.lastRunByEntityBucket ?? []) {
+    const k = `${entry.legalEntityId.toLowerCase()}:${entry.bucket}`;
+    const prev = lastRunMap.get(k);
+    if (!prev || Date.parse(entry.startedAt) > Date.parse(prev)) {
+      lastRunMap.set(k, entry.startedAt);
+    }
+  }
 
   // Single-entity path: resolve via resolveLegalEntity so cross-org / disallowed entity throws LEGAL_ENTITY_NOT_ALLOWED.
   if (input.legalEntityId) {
@@ -207,6 +357,7 @@ async function findFlowStockLotExpiringCandidates(
       warnDays,
       preferredBucket: input.preferredBucket ?? null,
       excludedRunKeys,
+      lastRunMap,
     });
     return item ? [item] : [];
   }
@@ -291,6 +442,7 @@ async function findFlowStockLotExpiringCandidates(
         warnDays,
         preferredBucket: input.preferredBucket ?? null,
         excludedRunKeys,
+        lastRunMap,
       });
       if (item) results.push(item);
     }

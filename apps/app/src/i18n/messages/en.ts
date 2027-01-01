@@ -1094,6 +1094,7 @@ export const en = {
           lookbackDays: 'Look-back window (days)',
           horizonDays: 'Look-ahead horizon (days)',
           leadDays: 'Lead days before due date',
+          warnDays: 'Expiry warning window (days)',
           graceDaysAfter: 'Grace days after month end',
           minDaysOverdue: 'Minimum days overdue',
           minThreshold: 'Alert threshold',

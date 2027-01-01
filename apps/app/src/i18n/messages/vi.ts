@@ -1124,6 +1124,7 @@ export const vi = {
           lookbackDays: 'Số ngày rà soát gần nhất',
           horizonDays: 'Khoảng ngày quét trước',
           leadDays: 'Số ngày báo trước hạn',
+          warnDays: 'Số ngày cảnh báo trước hạn',
           graceDaysAfter: 'Số ngày sau cuối tháng',
           minDaysOverdue: 'Số ngày quá hạn tối thiểu',
           minThreshold: 'Ngưỡng cảnh báo',

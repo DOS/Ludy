@@ -1883,6 +1883,7 @@ interface FlowStockLotExpiringCandidateShape {
   readonly warnDays: number;
   readonly bucket: 'expired' | 'expiring';
   readonly matchingBuckets?: readonly ('expired' | 'expiring')[];
+  readonly bucketRunKeys?: Readonly<Partial<Record<'expired' | 'expiring', string>>>;
   readonly expiredCount: number;
   readonly expiringCount: number;
   readonly totalFlaggedCount: number;
@@ -14530,8 +14531,8 @@ async function evaluateFlowScheduleCandidates(
         }
         const warnDays = parseOptionalStockLotWarnDays(cfg.warnDays);
         const keyPrefix = `sched:${flow.id}:lot:`;
-        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
-          SELECT r.idempotency_key
+        const { rows: existingRuns } = await sql<{ idempotency_key: string; started_at: Date | string }>`
+          SELECT r.idempotency_key, r.started_at
           FROM ludy_kernel.automation_flow_run r
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
@@ -14540,9 +14541,35 @@ async function evaluateFlowScheduleCandidates(
           ORDER BY r.started_at DESC
           LIMIT 2000`.execute(ctx.trx);
         const excludeRunKeys: string[] = [];
+        const lastRunByEntityBucket: Array<{
+          legalEntityId: string;
+          bucket: 'expired' | 'expiring';
+          startedAt: string;
+        }> = [];
+        const seenEntityBuckets = new Set<string>();
+        const lotKeyRe = /^([0-9a-f]{32}):(expired|expiring):\d{4}-\d{2}(?::[0-9a-f]{16})?$/;
         for (const runRow of existingRuns) {
-          if (runRow.idempotency_key.startsWith(keyPrefix)) {
-            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
+          const runKey = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
+          excludeRunKeys.push(runKey);
+          const match = lotKeyRe.exec(runKey);
+          if (match && lastRunByEntityBucket.length < 500) {
+            const hex = match[1]!;
+            const b = match[2] as 'expired' | 'expiring';
+            const entityKey = `${hex}:${b}`;
+            if (!seenEntityBuckets.has(entityKey)) {
+              seenEntityBuckets.add(entityKey);
+              const entityUuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+              const startedAtIso =
+                runRow.started_at instanceof Date
+                  ? runRow.started_at.toISOString()
+                  : new Date(runRow.started_at).toISOString();
+              lastRunByEntityBucket.push({
+                legalEntityId: entityUuid,
+                bucket: b,
+                startedAt: startedAtIso,
+              });
+            }
           }
         }
         const parsedConditions = zFlowConditions.safeParse(flow.conditions);
@@ -14566,6 +14593,7 @@ async function evaluateFlowScheduleCandidates(
                 ...(warnDays !== undefined ? { warnDays } : {}),
                 limit: pageSize,
                 excludeRunKeys,
+                ...(lastRunByEntityBucket.length > 0 ? { lastRunByEntityBucket } : {}),
                 ...(curEntityId ? { afterLegalEntityId: curEntityId } : {}),
               },
             );
@@ -14611,7 +14639,11 @@ async function evaluateFlowScheduleCandidates(
               ) {
                 continue;
               }
-              const bucketRunKey = `${compactEntity}:${candidateBucket}:${row.period}`;
+              const bucketRunKey =
+                row.bucketRunKeys?.[candidateBucket] ??
+                (candidateBucket === row.bucket
+                  ? row.runKey
+                  : `${compactEntity}:${candidateBucket}:${row.period}`);
               const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
               if (await alreadyHasRun(idempotencyKey)) continue;
               candidates.push({
