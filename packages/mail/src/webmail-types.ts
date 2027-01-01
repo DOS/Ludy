@@ -44,6 +44,7 @@ export interface WebmailOAuthAuthorizeArgs {
   state: string;
   redirectUri: string;
   codeChallenge: string;
+  loginHint?: string | undefined;
 }
 
 export interface WebmailOAuthExchangeResult {

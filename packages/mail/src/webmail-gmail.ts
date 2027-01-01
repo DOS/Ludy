@@ -109,6 +109,8 @@ export class LudyMailGmailConnector {
       code_challenge: args.codeChallenge,
       code_challenge_method: 'S256',
     });
+    const loginHint = args.loginHint?.trim();
+    if (loginHint) params.set('login_hint', loginHint);
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
   }
 

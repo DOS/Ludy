@@ -205,6 +205,8 @@ export class LudyMailOutlookConnector {
       code_challenge: args.codeChallenge,
       code_challenge_method: 'S256',
     });
+    const loginHint = args.loginHint?.trim();
+    if (loginHint) params.set('login_hint', loginHint);
     return `https://login.microsoftonline.com/${encodeURIComponent(this.tenant)}/oauth2/v2.0/authorize?${params.toString()}`;
   }
 

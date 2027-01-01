@@ -16,6 +16,8 @@ import {
   zMailMailboxMemberSetInput,
   zMailMailboxMemberView,
   zMailMailboxMembersInput,
+  zMailMailboxReconnectCredentialContextInput,
+  zMailMailboxReconnectCredentialContextView,
   zMailMailboxRevokeForMemberInput,
   zMailMailboxUpdateInput,
   zMailMailboxView,
@@ -26,6 +28,7 @@ import {
   type MailMailboxDisconnectResult,
   type MailMailboxMemberView,
   type MailMailboxProvider,
+  type MailMailboxReconnectCredentialContextView,
   type MailMailboxScope,
   type MailMailboxStatus,
   type MailMailboxView,
@@ -1304,6 +1307,26 @@ export const mailMailboxWorkerContext = defineQuery({
   },
 });
 
+export const mailMailboxReconnectCredentialContext = defineQuery({
+  name: 'mail.mailbox.reconnect_credential_context',
+  input: zMailMailboxReconnectCredentialContextInput,
+  access: MEMBERS,
+  handler: async (ctx, input): Promise<MailMailboxReconnectCredentialContextView | null> => {
+    requireHumanUser(ctx);
+    const { rows } = await sql<{ key_id: string; envelope: Buffer }>`
+      SELECT key_id, envelope
+      FROM ludy_mail.mailbox_credential_open_for_reconnect(${input.mailboxId}::uuid)`
+      .execute(ctx.trx)
+      .catch(mapCredentialDbError);
+    const row = rows[0];
+    if (!row) return null;
+    return zMailMailboxReconnectCredentialContextView.parse({
+      keyId: row.key_id,
+      envelope: Buffer.from(row.envelope).toString('base64'),
+    });
+  },
+});
+
 export const mailboxCommands = [
   mailMailboxConnect,
   mailMailboxConnectShared,
@@ -1320,4 +1343,5 @@ export const mailboxQueries = [
   mailMailboxGet,
   mailMailboxMembers,
   mailMailboxWorkerContext,
+  mailMailboxReconnectCredentialContext,
 ];

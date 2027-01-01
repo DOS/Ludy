@@ -29,11 +29,12 @@ export function reconnectHelpKey(scope: MailMailboxView['scope']): 'reconnectAsk
   return scope === 'shared' ? 'reconnectAskAdmin' : 'reconnectAskRole';
 }
 
-/** What an IMAP/SMTP reconnect sends: the saved servers, scope and sender name, so the server finds the same mailbox. */
+/** What an IMAP/SMTP reconnect sends: the saved servers, scope and sender name, so the server finds the same mailbox. Omits username when blank so the server keeps the saved sealed username (#13946). */
 export function imapReconnectInput(
   mailbox: MailMailboxView,
   login: { username: string; password: string },
 ): MailConnectImapInput {
+  const username = login.username.trim();
   return {
     scope: mailbox.scope,
     emailAddress: mailbox.emailAddress,
@@ -42,7 +43,7 @@ export function imapReconnectInput(
     imapPort: 993,
     smtpHost: mailbox.smtpHost ?? '',
     smtpPort: mailbox.smtpPort === 465 ? 465 : 587,
-    username: login.username.trim() || mailbox.emailAddress,
+    ...(username ? { username } : {}),
     password: login.password,
   };
 }
@@ -98,7 +99,7 @@ export function MailboxReconnectForm({
   onCancel: () => void;
 }) {
   const t = useTranslations('ludyMail');
-  const [username, setUsername] = useState(mailbox.emailAddress);
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const usernameId = useId();
   const passwordId = useId();
@@ -158,8 +159,8 @@ export function MailboxReconnectForm({
             <Input
               id={usernameId}
               type="text"
-              required
               autoComplete="off"
+              placeholder={t('reconnectUsernamePlaceholder')}
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               className="max-md:min-h-11"

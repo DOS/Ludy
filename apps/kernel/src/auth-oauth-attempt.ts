@@ -50,12 +50,15 @@ export function canResolveOAuthAttemptRole(provider: OAuthAttemptProvider, role:
 
 export type OAuthAttemptMailScope = 'private' | 'shared';
 
+const ATTEMPT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface ChannelOAuthAttemptMeta {
   provider: string;
   orgId: string;
   userId: string;
   returnOrigin: string | null;
   mailScope?: OAuthAttemptMailScope | undefined;
+  mailMailboxId?: string | undefined;
 }
 
 export interface StoredChannelOAuthAttemptMeta extends ChannelOAuthAttemptMeta {
@@ -105,6 +108,7 @@ export async function saveChannelOAuthAttemptMeta(
     userId: string;
     returnOrigin: string | null;
     mailScope?: OAuthAttemptMailScope | undefined;
+    mailMailboxId?: string | undefined;
     ttlSeconds?: number;
   },
 ): Promise<void> {
@@ -114,12 +118,15 @@ export async function saveChannelOAuthAttemptMeta(
   const ttlSeconds = Math.min(900, Math.max(60, Math.trunc(Number.isFinite(rawTtl) ? rawTtl : CHANNEL_OAUTH_ATTEMPT_TTL_SECONDS)));
   const mailScope: OAuthAttemptMailScope | undefined =
     input.mailScope === 'shared' ? 'shared' : input.mailScope === 'private' ? 'private' : undefined;
+  const mailMailboxId: string | undefined =
+    input.mailMailboxId && ATTEMPT_UUID_RE.test(input.mailMailboxId) ? input.mailMailboxId : undefined;
   const payload: ChannelOAuthAttemptMeta = {
     provider: input.provider,
     orgId: input.orgId,
     userId: input.userId,
     returnOrigin: input.returnOrigin,
     ...(mailScope !== undefined ? { mailScope } : {}),
+    ...(mailMailboxId !== undefined ? { mailMailboxId } : {}),
   };
   // Compute expires_at on PostgreSQL's own clock (matching ludy_kernel.oauth_state_create) so JS-vs-DB clock skew
   // or fake JS timers in DB tests never violate oauth_record_upsert's clock_timestamp() expiry guard.
@@ -154,18 +161,24 @@ export async function findChannelOAuthAttemptMeta(
     typeof p['orgId'] !== 'string' ||
     typeof p['userId'] !== 'string' ||
     (p['returnOrigin'] !== null && p['returnOrigin'] !== undefined && typeof p['returnOrigin'] !== 'string') ||
-    (p['mailScope'] !== undefined && p['mailScope'] !== 'private' && p['mailScope'] !== 'shared')
+    (p['mailScope'] !== undefined && p['mailScope'] !== 'private' && p['mailScope'] !== 'shared') ||
+    (p['mailMailboxId'] !== undefined && (typeof p['mailMailboxId'] !== 'string' || !ATTEMPT_UUID_RE.test(p['mailMailboxId'])))
   ) {
     return null;
   }
   const mailScope: OAuthAttemptMailScope | undefined =
     p['mailScope'] === 'shared' ? 'shared' : p['mailScope'] === 'private' ? 'private' : undefined;
+  const mailMailboxId: string | undefined =
+    typeof p['mailMailboxId'] === 'string' && ATTEMPT_UUID_RE.test(p['mailMailboxId'])
+      ? p['mailMailboxId']
+      : undefined;
   return {
     provider: p['provider'],
     orgId: p['orgId'],
     userId: p['userId'],
     returnOrigin: typeof p['returnOrigin'] === 'string' ? p['returnOrigin'] : null,
     ...(mailScope !== undefined ? { mailScope } : {}),
+    ...(mailMailboxId !== undefined ? { mailMailboxId } : {}),
     consumedAt: row.consumed_at ?? null,
   };
 }
