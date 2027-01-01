@@ -416,6 +416,7 @@ describe('Wave 28A Slice 2 UI: Acceptance PDF, milestone eSign link & MilestoneB
         ms: ProjectMilestone,
         financeEnabled: boolean,
         localizationPack?: 'vn' | 'global',
+        hasPending = true,
       ) => {
         if (localizationPack) {
           queryClientState.current.setQueryData(['org', 'get', {}], {
@@ -425,6 +426,14 @@ describe('Wave 28A Slice 2 UI: Acceptance PDF, milestone eSign link & MilestoneB
         } else {
           queryClientState.current.removeQueries({ queryKey: ['org', 'get', {}] });
         }
+        const liveStatus: ProjectMilestoneLiveBillingStatusResult = hasPending
+          ? makePendingLive(financeEnabled)
+          : {
+              projectId: baseMilestone.projectId,
+              signEnabled: true,
+              financeEnabled,
+              items: [],
+            };
         return renderToStaticMarkup(
           wrap(
             'vi',
@@ -438,7 +447,7 @@ describe('Wave 28A Slice 2 UI: Acceptance PDF, milestone eSign link & MilestoneB
               canManage={true}
               signEnabled={true}
               financeEnabled={financeEnabled}
-              initialLiveStatus={makePendingLive(financeEnabled)}
+              initialLiveStatus={liveStatus}
             />,
           ),
         );
@@ -455,8 +464,16 @@ describe('Wave 28A Slice 2 UI: Acceptance PDF, milestone eSign link & MilestoneB
         billingCurrency: 'USD',
       };
 
-      // VN org, VND, Finance ON -> warning rendered.
+      // VN org, VND, Finance ON -> warning rendered, new proposal hides 8%.
       expect(renderDrawer(vndMs, true, 'vn')).toContain('milestone-drawer-pending-vat-warning');
+      expect(
+        renderDrawer(
+          { ...baseMilestone, billingStatus: 'none', billingCurrency: 'VND' },
+          true,
+          'vn',
+          false,
+        ),
+      ).not.toContain('value="8%"');
       // VN org, USD, Finance ON -> no warning because Finance draft is skipped for non-VND.
       expect(renderDrawer(usdMs, true, 'vn')).not.toContain('milestone-drawer-pending-vat-warning');
       // VN org, VND, Finance OFF -> no warning because Finance draft is skipped when Finance is OFF.
@@ -466,6 +483,7 @@ describe('Wave 28A Slice 2 UI: Acceptance PDF, milestone eSign link & MilestoneB
         { ...baseMilestone, billingStatus: 'none', billingCurrency: 'VND' },
         true,
         'global',
+        false,
       );
       expect(globalHtml).not.toContain('milestone-drawer-pending-vat-warning');
       expect(globalHtml).toContain('value="8%"');
