@@ -2264,8 +2264,8 @@ describe('@ludy/mail webmail connectors', () => {
     expect(legacyRes.condstoreSynced).toBe(true);
 
     // 5b) Legacy partial CHANGEDSINCE cursor (condstoreAfterUid: 500, target set, NO condstoreSynced / condstoreFullSweep)
-    // must ignore the untrusted partial offset, restart from UID 1 without CHANGEDSINCE, pin current HIGHESTMODSEQ 540,
-    // and reconcile stale UID <= 500 (UID 300).
+    // must ignore the untrusted partial offset, restart from UID 1 without CHANGEDSINCE, hold prior highestmodseq 500
+    // with hasMore: true so the follow-up delta catches remote flag-clears above 500, and reconcile stale UID <= 500 (UID 300).
     const legacyPartial = makeServer({ condstorePostLoginOnly: true, highestmodseq: '540', staleUid: 300 });
     const legacyPartialRes = await runOnSession(legacyPartial.connector, {
       uidvalidity: 77,
@@ -2285,10 +2285,86 @@ describe('@ludy/mail webmail connectors', () => {
       isRead: true,
       isFlagged: true,
     });
-    expect(legacyPartialRes.state.highestmodseq).toBe('540');
+    expect(legacyPartialRes.state.highestmodseq).toBe('500');
     expect(legacyPartialRes.condstoreSynced).toBe(true);
     expect(legacyPartialRes.nextCondstoreFullSweep).toBe(false);
-    expect(legacyPartialRes.hasMore).toBe(false);
+    expect(legacyPartialRes.hasMore).toBe(true);
+
+    // 5c) Legacy upgrade from highestmodseq 500 without condstoreSynced when server is at 501 with a remote
+    // unstar/unread (UID 42): Pass 1 drops false values while additive-only, holds highestmodseq at 500,
+    // and schedules Pass 2 (CHANGEDSINCE 500) which delivers the explicit false flags and advances to 501.
+    const legacyDeltaUpgrade = makeServer({ condstorePostLoginOnly: true, highestmodseq: '501', staleUid: 550, unreadUid: 42 });
+    const legacyPass1 = await runOnSession(legacyDeltaUpgrade.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: '500',
+      knownUids: seq600,
+    });
+    expect(legacyDeltaUpgrade.fetchCmds).toEqual([
+      '1:500 (UID FLAGS)',
+      '501:600 (UID FLAGS)',
+    ]);
+    expect(legacyPass1.flagUpdates.some((u) => u.providerUid === 42)).toBe(false);
+    expect(legacyPass1.flagUpdates).toContainEqual({
+      providerUid: 550,
+      providerFolderId: 'INBOX',
+      isRead: true,
+      isFlagged: true,
+    });
+    expect(legacyPass1.state.highestmodseq).toBe('500');
+    expect(legacyPass1.condstoreSynced).toBe(true);
+    expect(legacyPass1.hasMore).toBe(true);
+
+    const legacyDeltaFollowup = makeServer({ condstorePostLoginOnly: true, highestmodseq: '501', unreadUid: 42 });
+    const legacyPass2 = await runOnSession(legacyDeltaFollowup.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: legacyPass1.state.highestmodseq,
+      knownUids: seq600,
+      condstoreSynced: legacyPass1.condstoreSynced,
+    });
+    expect(legacyDeltaFollowup.fetchCmds).toEqual([
+      '1:500 (UID FLAGS) (CHANGEDSINCE 500)',
+      '501:600 (UID FLAGS) (CHANGEDSINCE 500)',
+    ]);
+    expect(legacyPass2.flagUpdates).toContainEqual({
+      providerUid: 42,
+      providerFolderId: 'INBOX',
+      isRead: false,
+      isFlagged: false,
+    });
+    expect(legacyPass2.state.highestmodseq).toBe('501');
+    expect(legacyPass2.condstoreSynced).toBe(true);
+    expect(legacyPass2.hasMore).toBe(false);
+
+    // 5d) Multi-pass legacy upgrade (Pass 1a fails with target 505, Pass 1b finishes at server 510)
+    // still holds highestmodseq at priorState.highestmodseq (500) so changes at 501..510 are not skipped.
+    const legacyMultiFail = makeServer({ condstorePostLoginOnly: true, highestmodseq: '505', failSecondFetch: true });
+    const legacyMulti1 = await runOnSession(legacyMultiFail.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: '500',
+      knownUids: seq600,
+    });
+    expect(legacyMulti1.condstoreSynced).toBe(false);
+    expect(legacyMulti1.nextCondstoreFullSweep).toBe(true);
+    expect(legacyMulti1.nextCondstoreTargetModseq).toBe('505');
+    expect(legacyMulti1.state.highestmodseq).toBe('500');
+
+    const legacyMultiDone = makeServer({ condstorePostLoginOnly: true, highestmodseq: '510' });
+    const legacyMulti2 = await runOnSession(legacyMultiDone.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: legacyMulti1.state.highestmodseq,
+      knownUids: seq600,
+      condstoreAfterUid: legacyMulti1.nextCondstoreAfterUid,
+      condstoreTargetModseq: legacyMulti1.nextCondstoreTargetModseq,
+      condstoreSynced: legacyMulti1.condstoreSynced,
+      condstoreFullSweep: legacyMulti1.nextCondstoreFullSweep,
+    });
+    expect(legacyMulti2.condstoreSynced).toBe(true);
+    expect(legacyMulti2.state.highestmodseq).toBe('500');
+    expect(legacyMulti2.hasMore).toBe(true);
 
     // 6) Reverting to [NOMODSEQ] clears condstoreSynced to false so a later re-enable sweeps cleanly again.
     const noModseq = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', noModseq: true });
@@ -2700,5 +2776,416 @@ describe('@ludy/mail webmail connectors', () => {
     expect(reuseRes.movedMessages).toEqual([
       { messageId: 'm-reuse', providerUid: 401, destinationUidvalidity: '88' },
     ]);
+  });
+
+  it('defers IMAP moves without COPYUID/Message-ID and preserves failedMoveOnly/flagsApplied on pass-2 SELECT errors (#14339)', async () => {
+    const imapCfg = { imapHost: 'imap.example.com', imapPort: 993 as const, smtpHost: 'smtp.example.com', smtpPort: 465 as const };
+    const imapSec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
+
+    // 1. UID MOVE without COPYUID and without Message-ID must mark hasDeferredMessages: true (never drop move ack),
+    // while still returning COPYUID-confirmed moves from the same batch without redundant re-SELECT.
+    const noCopyUidCmds: string[] = [];
+    const noCopyUidConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          noCopyUidCmds.push(line);
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') emit(`* 2 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n${tag} OK [READ-WRITE] SELECT\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'MOVE') {
+            if (rest[1] === '10') emit(`${tag} OK MOVE\r\n`);
+            else emit(`* OK [COPYUID 77 11 206]\r\n${tag} OK MOVE\r\n`);
+          } else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    const noCopyUidRes = await noCopyUidConnector.applyThreadChanges(imapCfg, imapSec, {
+      providerThreadId: 'imap:INBOX:77:10',
+      messages: [
+        { messageId: 'm1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:10', providerUid: 10, expectedUidvalidity: 77 },
+        { messageId: 'm2', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:11', providerUid: 11, expectedUidvalidity: 77 },
+      ],
+      moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
+    });
+    expect(noCopyUidRes.hasDeferredMessages).toBe(true);
+    expect(noCopyUidRes.movedMessages).toEqual([
+      { messageId: 'm2', providerUid: 206, destinationUidvalidity: '77' },
+    ]);
+    expect(noCopyUidCmds.filter((c) => c.includes('SELECT '))).toHaveLength(1);
+    expect(noCopyUidCmds.some((c) => c.includes('EXAMINE '))).toBe(false);
+
+    // 2. UID MOVE without COPYUID whose Message-ID fallback search returns empty also sets hasDeferredMessages: true.
+    const emptySearchConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT' || upper === 'EXAMINE') emit(`* 1 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n${tag} OK ${upper}\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit(`* 1 FETCH (UID 10 RFC822.SIZE 100 INTERNALDATE "01-Jan-2027 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH\r\n${tag} OK SEARCH\r\n`);
+          else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    const emptySearchRes = await emptySearchConnector.applyThreadChanges(imapCfg, imapSec, {
+      providerThreadId: 'imap:INBOX:77:10',
+      messages: [
+        { messageId: 'm1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:10', providerUid: 10, expectedUidvalidity: 77, rfcMessageId: '<missing@example.com>' },
+      ],
+      moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
+    });
+    expect(emptySearchRes.hasDeferredMessages).toBe(true);
+    expect(emptySearchRes.movedMessages).toEqual([]);
+
+    // 3. UIDPLUS fallback (UID COPY + STORE \Deleted + UID EXPUNGE) without COPYUID/Message-ID also defers.
+    const copyNoUidConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = ''] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') emit(`* 1 EXISTS\r\n* OK [UIDVALIDITY 88]\r\n${tag} OK SELECT\r\n`);
+          else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    const copyNoUidRes = await copyNoUidConnector.applyThreadChanges(imapCfg, imapSec, {
+      providerThreadId: 'imap:INBOX:88:12',
+      messages: [
+        { messageId: 'm2', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:88:12', providerUid: 12, expectedUidvalidity: 88 },
+      ],
+      moveTo: { folderKind: 'trash', providerFolderId: 'Trash' },
+    });
+    expect(copyNoUidRes.hasDeferredMessages).toBe(true);
+    expect(copyNoUidRes.movedMessages).toEqual([]);
+
+    // 4. Pass-2 selectFolderChecked failure (source SELECT NO [NONEXISTENT]) after Pass-1 flags succeeded
+    // preserves failedMoveOnly: true and flagsApplied: true.
+    let inboxSelects = 0;
+    const pass2SelectFail = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') {
+            const folder = rest.join(' ');
+            if (folder.includes('INBOX')) {
+              inboxSelects += 1;
+              if (inboxSelects === 2) {
+                emit(`${tag} NO [NONEXISTENT] folder gone\r\n`);
+                return;
+              }
+              emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+            } else {
+              emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK SELECT\r\n`);
+            }
+          } else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    await expect(
+      pass2SelectFail.applyThreadChanges(imapCfg, imapSec, {
+        providerThreadId: 'imap:INBOX:77:10',
+        messages: [
+          { messageId: 'm1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:10', providerUid: 10, expectedUidvalidity: 77 },
+          { messageId: 'm2', providerFolderId: 'Custom', folderKind: 'custom', providerMessageId: 'imap:Custom:88:20', providerUid: 20, expectedUidvalidity: 88 },
+        ],
+        moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
+        isRead: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: true, failedMoveOnly: true, flagsApplied: true, movedMessages: [] }),
+    });
+
+    // 5. Pass-2 selectFolderChecked UIDVALIDITY mismatch on second folder preserves partial movedMessages,
+    // failedMoveOnly: true, and flagsApplied: true.
+    let customSelects = 0;
+    const pass2UvMismatch = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') {
+            const folder = rest.join(' ');
+            if (folder.includes('Custom')) {
+              customSelects += 1;
+              emit(`* OK [UIDVALIDITY ${customSelects === 2 ? 999 : 88}]\r\n${tag} OK SELECT\r\n`);
+            } else {
+              emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+            }
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'MOVE') {
+            emit(`* OK [COPYUID 77 10 205]\r\n${tag} OK MOVE\r\n`);
+          } else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    await expect(
+      pass2UvMismatch.applyThreadChanges(imapCfg, imapSec, {
+        providerThreadId: 'imap:INBOX:77:10',
+        messages: [
+          { messageId: 'm1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:10', providerUid: 10, expectedUidvalidity: 77 },
+          { messageId: 'm2', providerFolderId: 'Custom', folderKind: 'custom', providerMessageId: 'imap:Custom:88:20', providerUid: 20, expectedUidvalidity: 88 },
+        ],
+        moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
+        isRead: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_UIDVALIDITY_MISMATCH',
+      details: expect.objectContaining({
+        permanent: false,
+        failedMoveOnly: true,
+        flagsApplied: true,
+        movedMessages: [{ messageId: 'm1', providerUid: 205, destinationUidvalidity: '77' }],
+      }),
+    });
+
+    // 6. Pass-2 UID MOVE fallback re-SELECT failure (after target EXAMINE/SEARCH) preserves failedMoveOnly & flagsApplied.
+    let moveReselectCount = 0;
+    const pass2ReselectFail = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 MOVE UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') {
+            moveReselectCount += 1;
+            if (moveReselectCount === 3) {
+              emit(`${tag} NO temporary failure\r\n`);
+              return;
+            }
+            emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+          } else if (upper === 'EXAMINE') emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK EXAMINE\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 100 INTERNALDATE "01-Jan-2027 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH\r\n${tag} OK SEARCH\r\n`);
+          else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    await expect(
+      pass2ReselectFail.applyThreadChanges(imapCfg, imapSec, {
+        providerThreadId: 'imap:INBOX:77:10',
+        messages: [
+          { messageId: 'm1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:10', providerUid: 10, expectedUidvalidity: 77, rfcMessageId: '<m1@example.com>' },
+          { messageId: 'm2', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:11', providerUid: 11, expectedUidvalidity: 77 },
+        ],
+        moveTo: { folderKind: 'archive', providerFolderId: 'Archive' },
+        isRead: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: true, movedMessages: [] }),
+    });
+
+    // 7. Pass-2 UIDPLUS reused-copy target SELECT failure keeps failedMoveOnly: true and flagsApplied: false
+    // so retry still pushes read/star flags onto the reused target copy.
+    const pass2TargetSelectFail = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') {
+            if (rest.join(' ').includes('Trash')) {
+              emit(`${tag} NO temporary failure\r\n`);
+              return;
+            }
+            emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+          } else if (upper === 'EXAMINE') emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK EXAMINE\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 123 INTERNALDATE "01-Jan-2026 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH 401\r\n${tag} OK SEARCH\r\n`);
+          else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    await expect(
+      pass2TargetSelectFail.applyThreadChanges(imapCfg, imapSec, {
+        providerThreadId: 'imap:INBOX:77:15',
+        messages: [
+          { messageId: 'm-reuse', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:15', providerUid: 15, expectedUidvalidity: 77, rfcMessageId: '<reuse@example.com>' },
+        ],
+        moveTo: { folderKind: 'trash', providerFolderId: 'Trash' },
+        isRead: true,
+        isFlagged: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: false, movedMessages: [] }),
+    });
+
+    // 8. Pass-2 UIDPLUS reused-copy source re-SELECT failure after target flags applied preserves flagsApplied: true.
+    let reuseSourceSelects = 0;
+    const pass2ReuseSourceFail = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') {
+            if (rest.join(' ').includes('Trash')) {
+              emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK SELECT\r\n`);
+              return;
+            }
+            reuseSourceSelects += 1;
+            if (reuseSourceSelects === 3) {
+              emit(`${tag} NO temporary failure\r\n`);
+              return;
+            }
+            emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+          } else if (upper === 'EXAMINE') emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK EXAMINE\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 123 INTERNALDATE "01-Jan-2026 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH 401\r\n${tag} OK SEARCH\r\n`);
+          else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    await expect(
+      pass2ReuseSourceFail.applyThreadChanges(imapCfg, imapSec, {
+        providerThreadId: 'imap:INBOX:77:15',
+        messages: [
+          { messageId: 'm-reuse', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:15', providerUid: 15, expectedUidvalidity: 77, rfcMessageId: '<reuse@example.com>' },
+        ],
+        moveTo: { folderKind: 'trash', providerFolderId: 'Trash' },
+        isRead: true,
+        isFlagged: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: true, movedMessages: [] }),
+    });
+
+    // 9. On UIDPLUS fallback (!MOVE), if the first pass-2 source SELECT fails while a reusable target copy exists,
+    // keep failedMoveOnly: true and flagsApplied: false so retry still pushes read/star flags onto the reused copy.
+    let uidPlusSourceSelects = 0;
+    const retryCmds: string[] = [];
+    const uidPlusSourceFail = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          if (uidPlusSourceSelects >= 2) retryCmds.push(line);
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') {
+            if (rest.join(' ').includes('Trash')) {
+              emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK SELECT\r\n`);
+              return;
+            }
+            uidPlusSourceSelects += 1;
+            if (uidPlusSourceSelects === 2) {
+              emit(`${tag} NO temporary failure\r\n`);
+              return;
+            }
+            emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+          } else if (upper === 'EXAMINE') emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK EXAMINE\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 123 INTERNALDATE "01-Jan-2026 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH 401\r\n${tag} OK SEARCH\r\n`);
+          else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    const uidPlusReq = {
+      providerThreadId: 'imap:INBOX:77:15',
+      messages: [
+        { messageId: 'm-reuse', providerFolderId: 'INBOX', folderKind: 'inbox' as const, providerMessageId: 'imap:INBOX:77:15', providerUid: 15, expectedUidvalidity: 77, rfcMessageId: '<reuse@example.com>' },
+      ],
+      moveTo: { folderKind: 'trash' as const, providerFolderId: 'Trash' },
+      isRead: true,
+      isFlagged: true,
+    };
+    await expect(
+      uidPlusSourceFail.applyThreadChanges(imapCfg, imapSec, uidPlusReq),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: false, movedMessages: [] }),
+    });
+    const uidPlusRetryRes = await uidPlusSourceFail.applyThreadChanges(imapCfg, imapSec, uidPlusReq);
+    expect(retryCmds.some((c) => c.includes('UID STORE 401 +FLAGS.SILENT (\\Seen)'))).toBe(true);
+    expect(retryCmds.some((c) => c.includes('UID STORE 401 +FLAGS.SILENT (\\Flagged)'))).toBe(true);
+    expect(uidPlusRetryRes.movedMessages).toEqual([
+      { messageId: 'm-reuse', providerUid: 401, destinationUidvalidity: '88' },
+    ]);
+
+    // 10. On UIDPLUS fallback with a later message still pending move, source re-SELECT after updating
+    // the first message's reused target copy keeps flagsApplied: false so the later message's copy stays flagged on retry.
+    let multiReuseInboxSelects = 0;
+    const multiReuseFail = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'SELECT') {
+            if (rest.join(' ').includes('Trash')) {
+              emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK SELECT\r\n`);
+              return;
+            }
+            multiReuseInboxSelects += 1;
+            if (multiReuseInboxSelects === 3) {
+              emit(`${tag} NO temporary failure\r\n`);
+              return;
+            }
+            emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+          } else if (upper === 'EXAMINE') emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK EXAMINE\r\n`);
+          else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 123 INTERNALDATE "01-Jan-2026 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH 401\r\n${tag} OK SEARCH\r\n`);
+          else emit(`${tag} OK done\r\n`);
+        });
+        return socket;
+      }) as never,
+    });
+    await expect(
+      multiReuseFail.applyThreadChanges(imapCfg, imapSec, {
+        providerThreadId: 'imap:INBOX:77:15',
+        messages: [
+          { messageId: 'm-reuse-1', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:15', providerUid: 15, expectedUidvalidity: 77, rfcMessageId: '<reuse1@example.com>' },
+          { messageId: 'm-reuse-2', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'imap:INBOX:77:16', providerUid: 16, expectedUidvalidity: 77, rfcMessageId: '<reuse2@example.com>' },
+        ],
+        moveTo: { folderKind: 'trash', providerFolderId: 'Trash' },
+        isRead: true,
+        isFlagged: true,
+      }),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: false, movedMessages: [] }),
+    });
   });
 });
