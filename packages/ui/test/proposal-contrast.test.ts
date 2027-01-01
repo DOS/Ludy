@@ -109,3 +109,18 @@ describe('the destructive hue as text on its button and badge fills in dark mode
     });
   }
 });
+
+describe('the primary tint avatar/chip using --link text (WCAG 1.4.3, #14149)', () => {
+  for (const [theme, selector] of [['light', ':root'], ['dark', '.dark']] as const) {
+    const tokens = block(selector);
+    const primary = labToSrgb(parse(tokens.get('primary') ?? ''));
+    const link = labToSrgb(parse(tokens.get('link') ?? ''));
+
+    for (const surface of SURFACES) {
+      const base = labToSrgb(parse(tokens.get(surface) ?? ''));
+      it(`--link is at least 4.5:1 on bg-primary/15 over --${surface} in ${theme}`, () => {
+        expect(srgbContrast(link, blendSrgb(primary, base, 0.15))).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+});

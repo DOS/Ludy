@@ -6,6 +6,7 @@ import {
   buildPurchaseJournal,
   buildSalesJournal,
   checkInvoice,
+  defaultSalesVatRate,
   enterpriseCheckDigit,
   isCalendarDate,
   isFixedAssetAccount,
@@ -261,6 +262,10 @@ describe('the VAT rates of a sales invoice on a date (#2505)', () => {
     expect(salesVatRatesOn('2026-11-05')).toEqual(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
     expect(salesVatRatesOn('2026-12-31')).toEqual(['0%', '5%', '8%', '10%', 'KCT', 'KKKNT']);
     expect(salesVatRatesOn('2027-01-01')).toEqual(['0%', '5%', '10%', 'KCT', 'KKKNT']);
+    expect(defaultSalesVatRate('2025-07-01')).toBe('8%');
+    expect(defaultSalesVatRate('2026-12-31')).toBe('8%');
+    expect(defaultSalesVatRate('2027-01-01')).toBe('10%');
+    expect(defaultSalesVatRate('2023-06-30')).toBe('10%');
   });
 
   it('rejects non-calendar dates cleanly instead of matching a reduced-rate period by string order (#8282)', () => {
@@ -268,6 +273,7 @@ describe('the VAT rates of a sales invoice on a date (#2505)', () => {
       expect(reducedRateApplies(bad), bad).toBe(false);
       expect(reducedRateRunEnd(bad), bad).toBeNull();
       expect(salesVatRatesOn(bad), bad).toEqual(['0%', '5%', '10%', 'KCT', 'KKKNT']);
+      expect(defaultSalesVatRate(bad), bad).toBe('10%');
     }
   });
 

@@ -17,6 +17,7 @@ import {
   deterministicVyLyDispatchPlanFallback,
   orchestrateVyToLyDispatch,
   planVyToLyDispatch,
+  validateVyLyDispatchPlanOutput,
   withAiScope,
   type AiMeter,
   type VyLyDispatchRuntimePort,
@@ -752,5 +753,150 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     );
     expect(quarterPrecheckTool).toHaveBeenCalledWith('ly_vat_position', { period: '2026-Q4' });
     expect(quarterPrecheckTool).toHaveBeenCalledWith('ly_month_close', { month: '2026-10' });
+  });
+
+  it('Wave 44-2: routes books_health_and_unusual_entries_pack deterministically to ended month with AI off and respects kill switch (#14165)', async () => {
+    const viDefault = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Nhờ Ly kiểm tra sức khỏe sổ sách và bút toán bất thường',
+    });
+    expect(viDefault.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(viDefault.month).toBe('2026-12');
+    expect(viDefault.readTools).toEqual(['ly_unusual_entries']);
+
+    const enExplicit = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Run books health and unusual entries review for 2026-10',
+    });
+    expect(enExplicit.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(enExplicit.month).toBe('2026-10');
+
+    // Generic supplier wording must not hijack unusual-entries review into AP payout drafts.
+    const withSupplierWord = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát bút toán bất thường của nhà cung cấp ABC tháng 2026-10',
+    });
+    expect(withSupplierWord.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(withSupplierWord.month).toBe('2026-10');
+
+    // Broad "kiem tra so sach" must not hijack a month-end close request.
+    const checkThenClose = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra sổ sách rồi chốt sổ tháng 2026-12',
+    });
+    expect(checkThenClose.kind).toBe('month_end_close_pack');
+    expect(checkThenClose.month).toBe('2026-12');
+
+    // Prompt exposes LastEndedMonth and validator clamps undated current-month AI output to LastEndedMonth.
+    const undatedFacts = {
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Nhờ Ly kiểm tra sức khỏe sổ sách giúp tôi',
+    };
+    const builtPrompt = buildVyLyDispatchPlanPrompt(undatedFacts);
+    expect(builtPrompt.prompt).toContain('LastEndedMonth: 2026-12');
+    expect(builtPrompt.system).toContain('ended month');
+
+    const clamped = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2027-01.',
+      },
+      undatedFacts,
+    );
+    expect(clamped.kind).toBe('ok');
+    if (clamped.kind === 'ok') {
+      expect(clamped.plan.month).toBe('2026-12');
+      expect(clamped.plan.rationale).toContain('2026-12');
+      expect(clamped.plan.rationale).not.toContain('2027-01');
+    }
+
+    // Explicit current-month request is preserved so the server rejects MONTH_NOT_ENDED (422).
+    const explicitCurrent = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2027-01.',
+      },
+      { ...undatedFacts, taskText: 'Kiểm tra sức khỏe sổ sách tháng 2027-01' },
+    );
+    expect(explicitCurrent.kind).toBe('ok');
+    if (explicitCurrent.kind === 'ok') {
+      expect(explicitCurrent.plan.month).toBe('2027-01');
+    }
+
+    const generator = vi.fn();
+    const execute = vi.fn(async () => ({
+      kind: 'books_health_and_unusual_entries_pack',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'books-health-key-01',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '6500000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    }));
+    const executeReadTool = vi.fn(async () => ({ ok: true }));
+
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async () => ({ ...ACTIVE_READINESS, killSwitched: true, readTools: ['ly_unusual_entries'] }),
+          execute,
+        ),
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator,
+        executeReadTool,
+      },
+      {
+        taskText: 'Kiểm tra sức khỏe sổ sách tháng 2026-10',
+        idempotencyKey: 'books-health-key-01',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        runReadPrecheck: true,
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.ai).toBe('off');
+    expect(out.dispatched).toBe(true);
+    if (out.dispatched) {
+      expect(out.killSwitched).toBe(true);
+    }
+    expect(generator).not.toHaveBeenCalled();
+    expect(executeReadTool).toHaveBeenCalledWith('ly_unusual_entries', { month: '2026-10' });
+    expect(execute).toHaveBeenCalledWith(
+      VY_LY_AGENT_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2026-10',
+        idempotencyKey: 'books-health-key-01',
+        taintedAiInput: false,
+      }),
+      'books-health-key-01',
+    );
   });
 });

@@ -6,7 +6,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   PROJECT_MILESTONE_INVOICE_REF_MAX,
-  PROJECT_MILESTONE_VAT_RATES,
+  vietnamToday,
   type ProjectMilestone,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneLiveBillingStatusItem,
@@ -15,7 +15,7 @@ import {
   type ProjectStatus,
   type ProjectVisibility,
 } from '@ludy/kernel-contract';
-import { Decimal } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, reducedRateApplies } from '@ludy/l10n-vn';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -37,7 +37,7 @@ import {
 import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
-import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
+import { MILESTONE_BILLING_STATUS_VARIANT, projectVatRateOptions } from '../../lib/projects.ts';
 import { formatDecimalMoney } from '../../lib/projects-time.ts';
 import {
   ProjectAcceptanceSignHandoff,
@@ -98,10 +98,13 @@ const INTENT_STATUS_BADGE_VARIANT: Record<string, 'secondary' | 'warning' | 'suc
   expired: 'outline',
 };
 
-function resolveVatRateFromPayload(payload: Record<string, unknown> | null): ProjectMilestoneVatRate {
+function resolveVatRateFromPayload(
+  payload: Record<string, unknown> | null,
+  fallbackDate: string,
+): ProjectMilestoneVatRate {
   const raw = payload?.vatRate;
   if (raw === '8%' || raw === '10%' || raw === '0%' || raw === 'KCT') return raw;
-  return '8%';
+  return defaultSalesVatRate(fallbackDate);
 }
 
 function hasPositiveRemainingAmount(milestone: ProjectMilestone): boolean {
@@ -159,15 +162,16 @@ function MilestoneBillingDrawerContent({
   const liveItem: ProjectMilestoneLiveBillingStatusItem | null =
     liveData?.items.find((item) => item.milestoneId === milestone.id) ?? null;
 
+  const todayVn = vietnamToday();
   const [acceptanceOpen, setAcceptanceOpen] = useState(false);
   const [vyPaymentNudgeOpen, setVyPaymentNudgeOpen] = useState(false);
-  const [vatRate, setVatRate] = useState<ProjectMilestoneVatRate>('8%');
+  const [vatRate, setVatRate] = useState<ProjectMilestoneVatRate>(() => defaultSalesVatRate(todayVn));
   const [invoiceRef, setInvoiceRef] = useState(milestone.invoiceRef ?? '');
   const [createPaymentIntent, setCreatePaymentIntent] = useState(false);
 
   useEffect(() => {
     setInvoiceRef(milestone.invoiceRef ?? '');
-    setVatRate('8%');
+    setVatRate(defaultSalesVatRate(vietnamToday()));
     setCreatePaymentIntent(false);
     setAcceptanceOpen(false);
     setVyPaymentNudgeOpen(false);
@@ -304,7 +308,10 @@ function MilestoneBillingDrawerContent({
     });
   };
 
-  const pendingVatRate = resolveVatRateFromPayload(pendingPayload);
+  const pendingVatRate = resolveVatRateFromPayload(pendingPayload, todayVn);
+  const pendingVatExpired = pendingVatRate === '8%' && !reducedRateApplies(todayVn);
+  const vatRateOptions = projectVatRateOptions(todayVn, vatRate);
+  const selectedVatExpired = vatRate === '8%' && !reducedRateApplies(todayVn);
   const pendingInvoiceRef =
     typeof pendingPayload?.invoiceRef === 'string' && pendingPayload.invoiceRef.trim() !== ''
       ? pendingPayload.invoiceRef.trim()
@@ -565,6 +572,14 @@ function MilestoneBillingDrawerContent({
                   </AlertDescription>
                 </Alert>
 
+                {pendingVatExpired && (
+                  <Alert variant="destructive" data-testid="milestone-drawer-pending-vat-warning">
+                    <AlertDescription className="text-xs">
+                      {t('softwareMeta.milestoneBillingVatReducedExpiredWarning', { date: todayVn })}
+                    </AlertDescription>
+                  </Alert>
+                )}
+
                 <dl className="grid grid-cols-2 gap-2 text-xs">
                   <div>
                     <dt className="text-muted-foreground">{t('softwareMeta.milestoneBillingProposalVatLabel')}</dt>
@@ -644,16 +659,22 @@ function MilestoneBillingDrawerContent({
                     <NativeSelect
                       id={vatId}
                       value={vatRate}
+                      aria-describedby={selectedVatExpired ? `${vatId}-warning` : undefined}
                       onChange={(e) => setVatRate(e.target.value as ProjectMilestoneVatRate)}
                       className="w-full [&>select]:min-h-11 md:[&>select]:min-h-9"
                       data-testid="milestone-drawer-vat-select"
                     >
-                      {PROJECT_MILESTONE_VAT_RATES.map((rate) => (
+                      {vatRateOptions.map((rate) => (
                         <NativeSelectOption key={rate} value={rate}>
                           {rate}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
+                    {selectedVatExpired && (
+                      <p id={`${vatId}-warning`} className="text-xs text-destructive" data-testid="milestone-drawer-vat-warning">
+                        {t('softwareMeta.milestoneBillingVatReducedExpiredWarning', { date: todayVn })}
+                      </p>
+                    )}
                   </div>
                   <div className="space-y-1">
                     <Label htmlFor={invoiceRefId}>

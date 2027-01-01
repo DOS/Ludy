@@ -2,7 +2,7 @@
 // Playwright E2E + Axe WCAG 2.2 AA suite for Wave 28A Slice 2 (#9733, Refs #9731):
 //   - Open lazy-mounted MilestoneBillingDrawer on a billable milestone
 //   - Verify 1-click "Lập biên bản nghiệm thu" button is visible for org project
-//   - Request a human-approved invoice draft proposal (VAT 8%, invoice ref, createPaymentIntent)
+//   - Request a human-approved invoice draft proposal (VAT 10%, invoice ref, createPaymentIntent)
 //   - Approve the pending proposal -> creates Finance draft (Draft state) + payment collection intent + link to /$slug/sales-invoices
 //   - Desktop (1680px) & Mobile (360px) light/dark WCAG 2.2 AA audit with zero console/page errors.
 import AxeBuilder from '@axe-core/playwright';
@@ -131,8 +131,8 @@ test('Wave 28A Slice 2 E2E: Milestone Billing Drawer, human-approved Finance dra
   await expect(drawer.getByTestId('milestone-drawer-billable')).toContainText('25.000.000 VND');
   await expect(drawer.getByTestId('milestone-drawer-create-acceptance-btn')).toBeVisible();
 
-  // 3) Request human-approved billing proposal (VAT 8%, invoice ref HD-W28A-S2, with payment collection intent)
-  await drawer.getByTestId('milestone-drawer-vat-select').selectOption('8%');
+  // 3) Request human-approved billing proposal (VAT 10%, invoice ref HD-W28A-S2, with payment collection intent)
+  await drawer.getByTestId('milestone-drawer-vat-select').selectOption('10%');
   await drawer.getByTestId('milestone-drawer-proposal-ref-input').fill('HD-W28A-S2');
   const createIntentCheckbox = drawer.getByTestId('milestone-drawer-create-intent-checkbox');
   if (await createIntentCheckbox.isVisible()) {

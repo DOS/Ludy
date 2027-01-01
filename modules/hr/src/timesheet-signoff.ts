@@ -48,7 +48,7 @@ import {
   type HrTimesheetPeriodView,
   HR_ERASED_NAME,
 } from '@ludy/kernel-contract';
-import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
+import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { computeMonthlyTimesheetSnapshots, type MonthlyEmployeeSnapshotMetrics } from './attendance.ts';
 import { MANAGERS, resolveEntity, userOf } from './employees.ts';
@@ -461,6 +461,106 @@ async function enqueueTimesheetChatNotices(
     queuedChatCount,
     deduplicatedChatCount: deliveries.length - queuedChatCount,
     skippedNoOptInCount,
+  };
+}
+
+export interface TimesheetPeriodAggregateRow {
+  employeeId: string;
+  employeeStatus: string;
+  departmentId: string | null;
+  status: HrTimesheetConfirmationStatus;
+  lateCount: number;
+  earlyLeaveCount: number;
+  missingCheckoutCount: number;
+}
+
+export interface TimesheetPeriodAggregateCoreResult {
+  legalEntityId: string;
+  month: string;
+  hasPeriod: boolean;
+  periodStatus: HrTimesheetPeriodStatus | null;
+  rows: TimesheetPeriodAggregateRow[];
+  counts: HrTimesheetPeriodCounts;
+}
+
+/**
+ * PDPL-safe aggregate core reused by Vy -> HR dispatch (`timesheet_signoff_and_exceptions_pack`).
+ * Strictly filters `e.erased_at IS NULL` in SQL and never fetches display names, dispute_reason,
+ * resolution_note, lock_note, reopen_reason, or individual worked-hours/salary fields.
+ */
+export async function computeTimesheetPeriodAggregateCore(
+  ctx: QueryContext,
+  input: HrTimesheetPeriodGet,
+): Promise<TimesheetPeriodAggregateCoreResult> {
+  const parsed = zHrTimesheetPeriodGet.parse(input);
+  const { isAdmin, legalEntityId, managedDeptIds } = await resolveManagerScope(
+    ctx,
+    parsed.legalEntityId,
+    parsed.departmentId,
+  );
+
+  const period = await ctx.trx
+    .selectFrom('ludy_hr.timesheet_period')
+    .select(['id', 'status'])
+    .where('org_id', '=', ctx.orgId)
+    .where('legal_entity_id', '=', legalEntityId)
+    .where('month', '=', parsed.month)
+    .executeTakeFirst();
+
+  if (!period) {
+    return {
+      legalEntityId,
+      month: parsed.month,
+      hasPeriod: false,
+      periodStatus: null,
+      rows: [],
+      counts: emptyCounts(),
+    };
+  }
+
+  let confQ = ctx.trx
+    .selectFrom('ludy_hr.timesheet_confirmation as tc')
+    .innerJoin('ludy_hr.payroll_employee as e', (join) =>
+      join.onRef('e.org_id', '=', 'tc.org_id').onRef('e.id', '=', 'tc.employee_id'),
+    )
+    .select([
+      'tc.employee_id',
+      'e.status as employee_status',
+      'tc.department_id',
+      'tc.status',
+      'tc.late_count',
+      'tc.early_leave_count',
+      'tc.missing_checkout_count',
+    ])
+    .where('tc.org_id', '=', ctx.orgId)
+    .where('tc.period_id', '=', period.id)
+    .where('e.erased_at', 'is', null);
+
+  if (!isAdmin) {
+    confQ = confQ.where('tc.department_id', 'in', [...managedDeptIds]);
+  }
+  if (parsed.departmentId) {
+    confQ = confQ.where('tc.department_id', '=', parsed.departmentId);
+  }
+
+  const scopedRows = await confQ.orderBy('tc.created_at', 'asc').orderBy('tc.id', 'asc').execute();
+  const counts = summarizeCounts(scopedRows);
+
+  return {
+    legalEntityId,
+    month: parsed.month,
+    hasPeriod: true,
+    periodStatus: period.status,
+    rows: scopedRows.map((row) => ({
+      employeeId: row.employee_id,
+      employeeStatus: row.employee_status,
+      departmentId: row.department_id,
+      status: row.status,
+      lateCount: row.late_count,
+      earlyLeaveCount: row.early_leave_count,
+      missingCheckoutCount: row.missing_checkout_count,
+    })),
+    counts,
   };
 }
 

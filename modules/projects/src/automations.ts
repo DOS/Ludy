@@ -95,7 +95,7 @@ import {
   type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, money, reducedRateApplies } from '@ludy/l10n-vn';
 import { z } from 'zod';
 import { loadProjectColumns, resolveTaskColumnId } from './columns.ts';
 import { applyBulkCustomFieldUpdates, loadProjectCustomFields, validateAndNormalizeCustomFieldWrite } from './custom-fields.ts';
@@ -2265,7 +2265,7 @@ const zApproveSummarizeThreadPayload = z.strictObject({
 
 const zApproveMilestoneInvoiceDraftPayload = z.object({
   milestoneId: z.string().uuid().optional(),
-  vatRate: zProjectMilestoneVatRate.default('8%'),
+  vatRate: zProjectMilestoneVatRate.optional(),
   createPaymentIntent: z.boolean().default(false),
   clientPartyId: z.string().uuid().nullable().optional(),
   acceptanceCertificateCode: z.string().trim().max(64).nullable().optional(),
@@ -2781,6 +2781,23 @@ export const projectAutomationProposalApprove = defineCommand({
         let invoiceRef: string;
 
         if (useFinance) {
+          const draftDate = vietnamCalendarDay(ctx.now);
+          const effectiveVatRate = parsed.data.vatRate ?? defaultSalesVatRate(draftDate);
+          if (effectiveVatRate === '8%' && !reducedRateApplies(draftDate)) {
+            const tenant = await ctx.trx
+              .selectFrom('ludy_kernel.tenant')
+              .select('localization_pack')
+              .where('org_id', '=', ctx.orgId)
+              .executeTakeFirst();
+            if (tenant?.localization_pack !== 'global') {
+              throw new DomainError(
+                'MILESTONE_BILLING_VAT_OUTSIDE_REDUCED_PERIOD',
+                422,
+                `Thuế suất GTGT 8% không còn hiệu lực vào ngày ${draftDate}. Vui lòng từ chối đề xuất này và tạo đề xuất mới với thuế suất phù hợp (ví dụ 10%).`,
+              );
+            }
+          }
+
           const party = resolvedClientPartyId
             ? await ctx.trx
                 .selectFrom('ludy_kernel.party')
@@ -2816,7 +2833,7 @@ export const projectAutomationProposalApprove = defineCommand({
           }>('finance.einvoice_draft.save', {
             draftId: null,
             legalEntityId: null,
-            date: vietnamCalendarDay(ctx.now),
+            date: draftDate,
             saleDate: null,
             lateReason: null,
             seriesId: null,
@@ -2827,7 +2844,7 @@ export const projectAutomationProposalApprove = defineCommand({
                 unit: 'Đợt',
                 quantity: '1',
                 unitPrice: unitPriceStr,
-                vatRate: parsed.data.vatRate,
+                vatRate: effectiveVatRate,
               },
             ],
           });
@@ -5141,7 +5158,7 @@ export const projectAutomationRecordEsignCompleted = defineCommand({
             milestoneName: matchedMilestone.name,
             billableAmount: formatMilestoneMoneyOutput(matchedMilestone.billable_amount)!,
             billingCurrency: matchedMilestone.billing_currency,
-            vatRate: '8%',
+            vatRate: defaultSalesVatRate(vietnamCalendarDay(ctx.now)),
             createPaymentIntent: false,
             clientPartyId: projectRow.client_party_id ?? null,
             acceptanceEnvelopeId: input.envelopeId,

@@ -246,6 +246,28 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'payableOverdue.hasData': { kind: 'boolean' },
     },
   },
+  'finance.advance.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'advanceOverdue.legalEntityId': { kind: 'string' },
+      'advanceOverdue.asOfDate': { kind: 'string' },
+      'advanceOverdue.accountCode': { kind: 'string' },
+      'advanceOverdue.bucket': { kind: 'string' },
+      'advanceOverdue.bucketLabel': { kind: 'string' },
+      'advanceOverdue.currency': { kind: 'string' },
+      'advanceOverdue.bucketBalance': { kind: 'decimal' },
+      'advanceOverdue.bucketPersonCount': { kind: 'number' },
+      'advanceOverdue.maxDaysOpen': { kind: 'number' },
+      'advanceOverdue.totalOverdueBalance': { kind: 'decimal' },
+      'advanceOverdue.totalOverduePersonCount': { kind: 'number' },
+      'advanceOverdue.unnamedBalance': { kind: 'decimal' },
+      'advanceOverdue.overSettledCount': { kind: 'number' },
+      'advanceOverdue.overSettledTotal': { kind: 'decimal' },
+      'advanceOverdue.truncated': { kind: 'boolean' },
+      'advanceOverdue.hasData': { kind: 'boolean' },
+    },
+  },
   'finance.bank.balance_mismatch': {
     module: 'finance',
     confidential: false,
@@ -353,6 +375,26 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'taxDeadline.dueSoon7dCount': { kind: 'number' },
       'taxDeadline.blockedCount': { kind: 'number' },
       'taxDeadline.fctOpenCount': { kind: 'number' },
+    },
+  },
+  'finance.stock.low': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'stockLow.legalEntityId': { kind: 'string' },
+      'stockLow.asOfDate': { kind: 'string' },
+      'stockLow.itemId': { kind: 'string' },
+      'stockLow.itemCode': { kind: 'string' },
+      'stockLow.itemName': { kind: 'string' },
+      'stockLow.unit': { kind: 'string' },
+      'stockLow.bucket': { kind: 'string' },
+      'stockLow.bucketLabel': { kind: 'string' },
+      'stockLow.leadDays': { kind: 'number' },
+      'stockLow.onHand': { kind: 'decimal' },
+      'stockLow.dailyOut': { kind: 'decimal' },
+      'stockLow.coverDays': { kind: 'number' },
+      'stockLow.suggestedQuantity': { kind: 'decimal' },
+      'stockLow.hasData': { kind: 'boolean' },
     },
   },
   'projects.task.created': {
@@ -756,6 +798,44 @@ export function formatPayableOverdueBucketLabel(
   }
 }
 
+export const ADVANCE_OVERDUE_BUCKET_KEYS = [
+  '31_60',
+  '61_90',
+  'over_90',
+] as const;
+export type AdvanceOverdueBucketKey = (typeof ADVANCE_OVERDUE_BUCKET_KEYS)[number];
+
+export function advanceOverdueBucket(daysOpen: number): AdvanceOverdueBucketKey | null {
+  if (!Number.isFinite(daysOpen) || daysOpen <= 30) return null;
+  if (daysOpen <= 60) return '31_60';
+  if (daysOpen <= 90) return '61_90';
+  return 'over_90';
+}
+
+export function formatAdvanceOverdueBucketLabel(
+  bucket: AdvanceOverdueBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case '31_60':
+        return '31-60 days overdue';
+      case '61_90':
+        return '61-90 days overdue';
+      case 'over_90':
+        return 'over 90 days overdue';
+    }
+  }
+  switch (bucket) {
+    case '31_60':
+      return 'quá hạn 31-60 ngày';
+    case '61_90':
+      return 'quá hạn 61-90 ngày';
+    case 'over_90':
+      return 'quá hạn trên 90 ngày';
+  }
+}
+
 export const BANK_BALANCE_DRIFT_BUCKET_KEYS = [
   'minor',
   'moderate',
@@ -763,6 +843,49 @@ export const BANK_BALANCE_DRIFT_BUCKET_KEYS = [
   'critical',
 ] as const;
 export type BankBalanceDriftBucketKey = (typeof BANK_BALANCE_DRIFT_BUCKET_KEYS)[number];
+
+export const STOCK_LOW_BUCKET_KEYS = [
+  'out_of_stock',
+  'critical',
+  'low',
+  'warning',
+] as const;
+export type StockLowBucketKey = (typeof STOCK_LOW_BUCKET_KEYS)[number];
+
+export function stockLowBucket(coverDays: number, onHand: string): StockLowBucketKey {
+  if (new Decimal(onHand).lessThanOrEqualTo(0)) return 'out_of_stock';
+  if (coverDays <= 3) return 'critical';
+  if (coverDays <= 7) return 'low';
+  return 'warning';
+}
+
+export function formatStockLowBucketLabel(
+  bucket: StockLowBucketKey,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (bucket) {
+      case 'out_of_stock':
+        return 'out of stock (0 days left)';
+      case 'critical':
+        return 'critical (1-3 days left)';
+      case 'low':
+        return 'low (4-7 days left)';
+      case 'warning':
+        return 'warning (within lead time)';
+    }
+  }
+  switch (bucket) {
+    case 'out_of_stock':
+      return 'hết hàng (0 ngày)';
+    case 'critical':
+      return 'nguy cấp (còn 1-3 ngày)';
+    case 'low':
+      return 'sắp hết (còn 4-7 ngày)';
+    case 'warning':
+      return 'cảnh báo (trong thời gian giao hàng)';
+  }
+}
 
 export function bankBalanceDriftBucket(
   difference: string,
@@ -1081,6 +1204,22 @@ export function normalizeTriggerEvent(
         scalars: { bucket },
       };
     }
+    case 'finance.advance.overdue': {
+      // Strictly exclude caller-supplied amounts, counts, employee names, party UUIDs, or advance dates.
+      // Aggregate overdue TK 141 / 1130 facts are always hydrated authoritatively via finance.flow.overdue_advance_candidates.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (ADVANCE_OVERDUE_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { bucket },
+      };
+    }
     case 'finance.bank.balance_mismatch': {
       // Strictly exclude caller-supplied balances, differences, counts, bank account numbers, party names, or tax codes.
       // Balance mismatch facts are always hydrated authoritatively via finance.flow.bank_balance_mismatch_candidates.
@@ -1102,6 +1241,25 @@ export function normalizeTriggerEvent(
         recordId: legalEntityId,
         ids: { legalEntityId },
         scalars: { accountCode, statementDate, driftBucket },
+      };
+    }
+    case 'finance.stock.low': {
+      // Strictly exclude caller-supplied item names, SKU codes, quantities, suppliers, or prices.
+      // Low-stock facts are always hydrated authoritatively via finance.flow.low_stock_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const itemId = readUuid(rawPayload, 'itemId', 'item_id');
+      const rawDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      const asOfDate = rawDate !== null && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket !== null && (STOCK_LOW_BUCKET_KEYS as readonly string[]).includes(rawBucket)
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: itemId ?? legalEntityId,
+        ids: { legalEntityId, itemId },
+        scalars: { asOfDate, bucket },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {

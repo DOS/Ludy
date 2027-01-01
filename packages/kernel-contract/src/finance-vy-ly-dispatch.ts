@@ -2,7 +2,7 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 7 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 8 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
@@ -10,10 +10,14 @@
 //   5. recurring_expense_draft_pack (delegates to finance.recurring_expense variance; zero ledger post/transfer)
 //   6. vat_tie_audit_brief (reads finance.vat.period + finance.vat.ledger_tie; zero ledger post/send)
 //   7. bank_unmatched_triage_pack (unmatched open bank lines + TT133/TT99 suggestions; zero ledger post/transfer)
+//   8. books_health_and_unusual_entries_pack (reads finance.books_health.summary + finance.unusual_entries.list; zero post/send/auto-review-mark)
 import { z } from 'zod';
+import { zBooksHealthBand, zBooksHealthHintCode, zBooksHealthItemKey } from './finance-books-health.ts';
 import { zCloseAutopilotPackVersion, zCloseAutopilotStepKey } from './finance-close-autopilot.ts';
+import { zExpenseVarianceSourceKind } from './finance-expense-variance.ts';
 import { zCloseMonth } from './finance-month-close.ts';
 import { TAX_RISK_BAND_VALUES } from './finance-month-end.ts';
+import { UNUSUAL_MAX_HITS, zUnusualControlGroup, zUnusualEntryRule } from './finance-unusual-entries.ts';
 import { zLyOpsToolName } from './ly-ops.ts';
 import { zNoticeLevel, zReminderStage } from './payment-reminder.ts';
 import {
@@ -22,6 +26,7 @@ import {
   zConfidenceTier,
   zId,
   zLocalDate,
+  zLocalizationPack,
   zMoney,
   zVatPeriod,
   zVatWarning,
@@ -41,6 +46,7 @@ export const VY_LY_DISPATCH_KINDS = [
   'recurring_expense_draft_pack',
   'vat_tie_audit_brief',
   'bank_unmatched_triage_pack',
+  'books_health_and_unusual_entries_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -59,6 +65,8 @@ export const VY_LY_TAX_RISK_ITEMS_MAX = 30;
 export const VY_LY_RECURRING_EXPENSE_ITEMS_MAX = 50;
 export const VY_LY_VAT_FLAGGED_ITEMS_MAX = 30;
 export const VY_LY_BANK_UNMATCHED_ITEMS_MAX = 50;
+export const VY_LY_BOOKS_HEALTH_CHECKS_MAX = 10;
+export const VY_LY_UNUSUAL_ENTRIES_ITEMS_MAX = UNUSUAL_MAX_HITS;
 export const VY_LY_NOTE_MAX_CHARS = 240;
 
 export const zVyLyDispatchKey = z
@@ -165,6 +173,15 @@ export const zVyLyBankUnmatchedTriagePackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+export const zVyLyBooksHealthAndUnusualEntriesPackInput = z.strictObject({
+  kind: z.literal('books_health_and_unusual_entries_pack'),
+  month: zCloseMonth,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
@@ -173,6 +190,7 @@ export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyRecurringExpenseDraftPackInput,
   zVyLyVatTieAuditBriefInput,
   zVyLyBankUnmatchedTriagePackInput,
+  zVyLyBooksHealthAndUnusualEntriesPackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -280,6 +298,37 @@ export const zVyLyBankUnmatchedTriageItem = z.strictObject({
   confidenceScore: zConfidenceScore.nullable(),
 });
 export type VyLyBankUnmatchedTriageItem = z.infer<typeof zVyLyBankUnmatchedTriageItem>;
+
+export const zVyLyBooksHealthCheckItem = z.strictObject({
+  key: zBooksHealthItemKey,
+  count: z.number().int().nonnegative(),
+  severity: z.enum(['ok', 'warning', 'critical']),
+  weightDeducted: z.number().int().nonnegative().max(100),
+  maxWeight: z.number().int().nonnegative().max(100),
+  recoverablePoints: z.number().int().nonnegative().max(100),
+});
+export type VyLyBooksHealthCheckItem = z.infer<typeof zVyLyBooksHealthCheckItem>;
+
+export const zVyLyUnusualEntryBriefItem = z.strictObject({
+  rule: zUnusualEntryRule,
+  entryId: zId,
+  entryDate: zLocalDate,
+  sourceKind: zExpenseVarianceSourceKind,
+  amount: zMoney,
+  accountCode: z.string().max(20).nullable(),
+  accountName: z.string().max(160).nullable(),
+  groupAmount: zMoney.nullable(),
+  usual: zMoney.nullable(),
+  historyCount: z.number().int().nonnegative().nullable(),
+  ratio: z.string().max(24).nullable(),
+  direction: z.enum(['high', 'low']).nullable(),
+  basis: z.enum(['party', 'kind']).nullable(),
+  day: z.enum(['weekend', 'holiday']).nullable(),
+  control: zUnusualControlGroup.nullable(),
+  otherEntryId: zId.nullable(),
+  otherEntryDate: zLocalDate.nullable(),
+});
+export type VyLyUnusualEntryBriefItem = z.infer<typeof zVyLyUnusualEntryBriefItem>;
 
 export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
   z.strictObject({
@@ -405,6 +454,35 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     requiresHumanApproval: z.literal(true),
     bankTransferAllowed: z.literal(false),
     ledgerPostAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('books_health_and_unusual_entries_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    month: zCloseMonth,
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    localizationPack: zLocalizationPack,
+    hasData: z.boolean(),
+    score: z.number().int().min(0).max(100),
+    band: zBooksHealthBand,
+    priorityHintCode: zBooksHealthHintCode,
+    priorityHintText: z.string().max(300),
+    receivedPendingReview: z.number().int().nonnegative(),
+    overdueCount: z.number().int().nonnegative(),
+    checks: z.array(zVyLyBooksHealthCheckItem).max(VY_LY_BOOKS_HEALTH_CHECKS_MAX),
+    unusualMoreHits: z.number().int().nonnegative(),
+    unusualReviewedCount: z.number().int().nonnegative(),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().nonnegative(),
+    items: z.array(zVyLyUnusualEntryBriefItem).max(VY_LY_UNUSUAL_ENTRIES_ITEMS_MAX),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+    autoReviewMarkAllowed: z.literal(false),
   }),
 ]);
 export type VyLyDraftAckPayload = z.infer<typeof zVyLyDraftAckPayload>;

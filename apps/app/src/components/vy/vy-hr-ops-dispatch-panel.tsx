@@ -12,6 +12,7 @@ import {
   type HrVyOpsDispatchKind,
   type HrVyOpsDispatchResult,
   type HrVyOpsPayrollVarianceReviewPack,
+  type HrVyOpsTimesheetSignoffExceptionsPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Button } from '@ludy/ui/components/button';
@@ -36,6 +37,7 @@ const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
   attendance_approval_triage_pack: '/$slug/hr/attendance',
   bhxh_gl_reconcile_pack: '/$slug/hr/payroll',
   payroll_variance_review_pack: '/$slug/hr/payroll',
+  timesheet_signoff_and_exceptions_pack: '/$slug/hr/attendance',
 };
 
 function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
@@ -231,6 +233,96 @@ function PayrollVarianceBadges({ pack }: { pack: HrVyOpsPayrollVarianceReviewPac
           ) : null}
         </>
       )}
+    </div>
+  );
+}
+
+function TimesheetSignoffBadges({ pack }: { pack: HrVyOpsTimesheetSignoffExceptionsPack }) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  return (
+    <div
+      role="group"
+      aria-label={t('timesheetExceptions.badgesLabel')}
+      data-testid="vy-hr-ops-timesheet-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      <Badge variant="outline">
+        {t('timesheetExceptions.periodBadge', {
+          status: t(`timesheetExceptions.periodStatuses.${pack.periodStatus}`),
+        })}
+      </Badge>
+      <Badge variant={pack.signoff.disputed > 0 ? 'destructive' : pack.signoff.pending > 0 ? 'warning' : 'outline'} className="tabular-nums">
+        {t('timesheetExceptions.signoffBadge', {
+          pending: String(pack.signoff.pending),
+          disputed: String(pack.signoff.disputed),
+          confirmed: String(pack.signoff.confirmed),
+        })}
+      </Badge>
+      <Badge variant={pack.exceptions.missingCheckoutCount > 0 ? 'warning' : 'outline'} className="tabular-nums">
+        {t('timesheetExceptions.missingCheckoutBadge', {
+          count: String(pack.exceptions.missingCheckoutCount),
+        })}
+      </Badge>
+      {pack.exceptions.snapshotMissingCheckoutCount > 0 ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('timesheetExceptions.snapshotMissingCheckoutBadge', {
+            count: String(pack.exceptions.snapshotMissingCheckoutCount),
+          })}
+        </Badge>
+      ) : null}
+      {pack.truncated ? (
+        <Badge variant="secondary">{t('timesheetExceptions.truncatedBadge')}</Badge>
+      ) : null}
+      <Badge variant="outline" className="tabular-nums">
+        {t('timesheetExceptions.lateEarlyBadge', {
+          late: String(pack.exceptions.lateCount),
+          early: String(pack.exceptions.earlyLeaveCount),
+        })}
+      </Badge>
+      <Badge variant={pack.exceptions.geofenceKioskAnomalyCount > 0 ? 'warning' : 'outline'} className="tabular-nums">
+        {t('timesheetExceptions.anomalyBadge', {
+          count: String(pack.exceptions.geofenceKioskAnomalyCount),
+        })}
+      </Badge>
+      {!pack.isGlobalPack
+        ? pack.art107Warnings.map((w) => (
+            <Badge
+              key={w.code}
+              variant={w.code.endsWith('exceeded') ? 'destructive' : 'warning'}
+              className="tabular-nums"
+            >
+              {t(`timesheetExceptions.art107.${w.code}`)}: {String(w.count)}
+            </Badge>
+          ))
+        : null}
+      {pack.suppressedDepartmentCount > 0 ? (
+        <Badge variant="secondary" className="tabular-nums">
+          {t('timesheetExceptions.suppressedDeptsBadge', {
+            count: String(pack.suppressedDepartmentCount),
+          })}
+        </Badge>
+      ) : null}
+      {pack.departments.slice(0, 6).map((dept) => (
+        <Badge
+          key={dept.alias}
+          variant={dept.suppressed ? 'secondary' : 'outline'}
+          className="tabular-nums"
+        >
+          {dept.suppressed || dept.pendingCount === null || dept.disputedCount === null || dept.missingCheckoutCount === null
+            ? t('timesheetExceptions.deptSuppressed', { alias: dept.alias })
+            : t('timesheetExceptions.deptSummary', {
+                alias: dept.alias,
+                pending: String(dept.pendingCount),
+                disputed: String(dept.disputedCount),
+                missing: String(dept.missingCheckoutCount),
+              })}
+        </Badge>
+      ))}
+      {pack.departments.length > 6 ? (
+        <Badge variant="outline" className="tabular-nums">
+          +{String(pack.departments.length - 6)}
+        </Badge>
+      ) : null}
     </div>
   );
 }
@@ -474,6 +566,10 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.pack.kind === 'payroll_variance_review_pack' ? (
                 <PayrollVarianceBadges pack={lastResult.pack} />
+              ) : null}
+
+              {lastResult.pack.kind === 'timesheet_signoff_and_exceptions_pack' ? (
+                <TimesheetSignoffBadges pack={lastResult.pack} />
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (
