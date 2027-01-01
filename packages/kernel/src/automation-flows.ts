@@ -7129,6 +7129,9 @@ async function hydrateTriggerSnapshot(
         expiringDocCount,
         missingMandatoryDocCount,
       });
+      // Expected transient drift: if a compliance document is renewed or replaced between sweep
+      // and dispatch, bucket or count checks fail closed with RECORD_UNREADABLE so stale counts
+      // are skipped and the next scheduled sweep emits the refreshed snapshot.
       if (!bucket) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };

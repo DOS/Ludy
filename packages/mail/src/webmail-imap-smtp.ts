@@ -2336,6 +2336,7 @@ export class LudyMailImapSmtpConnector {
     // Pass 2: execute moves after all flag updates have succeeded.
     if (moveTo) {
       const flagsApplied = !hasDeferredMessages && (request.isRead != null || request.isFlagged != null);
+      let catchFlagsApplied = caps.supportsMove && flagsApplied;
       try {
         const foldersToMove: Array<{
           folderName: string;
@@ -2364,6 +2365,9 @@ export class LudyMailImapSmtpConnector {
           const msg = moveMsgs[mIdx]!;
           const hasLaterMoveMsg = hasLaterFolder || mIdx < moveMsgs.length - 1;
           const uid = msg.providerUid!;
+          if (!caps.supportsMove) {
+            catchFlagsApplied = false;
+          }
           if (folderName === moveTo.providerFolderId) {
             movedMessages.push({
               messageId: msg.messageId,
@@ -2422,6 +2426,7 @@ export class LudyMailImapSmtpConnector {
               );
             }
 
+            const uidPlusFlagsApplied = !hasLaterMoveMsg && flagsApplied;
             let copyUid = await findUidInTargetByMessageId(
               moveTo.providerFolderId,
               msg.rfcMessageId,
@@ -2443,8 +2448,9 @@ export class LudyMailImapSmtpConnector {
                   await applyFlagStoreBatch([copyUid.dstUid], '\\Flagged', request.isFlagged);
                 }
               }
+              catchFlagsApplied = uidPlusFlagsApplied;
               await selectFolderChecked(folderName, expectedUv, {
-                flagsApplied: !hasLaterMoveMsg && flagsApplied,
+                flagsApplied: uidPlusFlagsApplied,
               });
             } else {
               await selectFolderChecked(folderName, expectedUv, { flagsApplied: false });
@@ -2457,10 +2463,11 @@ export class LudyMailImapSmtpConnector {
                 throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID COPY failed', {
                   permanent,
                   failedMoveOnly: true,
-                  flagsApplied,
+                  flagsApplied: uidPlusFlagsApplied,
                   movedMessages,
                 });
               }
+              catchFlagsApplied = uidPlusFlagsApplied;
               copyUid = parseImapCopyUid([...copyRes.untagged, copyRes.taggedLine], uid);
               if (!copyUid && msg.rfcMessageId && sourceMeta) {
                 copyUid = await findUidInTargetByMessageId(
@@ -2469,7 +2476,7 @@ export class LudyMailImapSmtpConnector {
                   sourceMeta,
                 );
                 await selectFolderChecked(folderName, expectedUv, {
-                  flagsApplied: !hasLaterMoveMsg && flagsApplied,
+                  flagsApplied: uidPlusFlagsApplied,
                 });
               }
             }
@@ -2482,7 +2489,7 @@ export class LudyMailImapSmtpConnector {
               throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP STORE \\Deleted failed', {
                 permanent: false,
                 failedMoveOnly: true,
-                flagsApplied,
+                flagsApplied: uidPlusFlagsApplied,
                 movedMessages,
               });
             }
@@ -2495,7 +2502,7 @@ export class LudyMailImapSmtpConnector {
               throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID EXPUNGE failed', {
                 permanent: false,
                 failedMoveOnly: true,
-                flagsApplied,
+                flagsApplied: uidPlusFlagsApplied,
                 movedMessages,
               });
             }
@@ -2521,7 +2528,7 @@ export class LudyMailImapSmtpConnector {
             throw new DomainError(error.code, error.status, error.message, {
               ...error.details,
               failedMoveOnly: true,
-              flagsApplied,
+              flagsApplied: catchFlagsApplied,
               movedMessages,
             });
           }
@@ -2529,7 +2536,7 @@ export class LudyMailImapSmtpConnector {
             'MAILBOX_WRITEBACK_FAILED',
             503,
             error instanceof Error ? error.message : 'IMAP writeback failed',
-            { permanent: false, failedMoveOnly: true, flagsApplied, movedMessages },
+            { permanent: false, failedMoveOnly: true, flagsApplied: catchFlagsApplied, movedMessages },
           );
         }
         throw error;

@@ -2694,121 +2694,118 @@ async function buildCaWebhooksAndTurnaroundHealthPack(
   const stuckCutoff = new Date(nowMs - SIGN_STUCK_VIEWED_MS);
   const liveCaEnabled = isSignLiveCaEnabled();
 
-  const [
-    caConnRowsResult,
-    caRequestRows,
-    webhookRowsResult,
-    webhookDeliveryRowsResult,
-    analytics30,
-    analytics90,
-    stuckCountRow,
-  ] = await Promise.all([
-    // Project strictly closed non-secret scalars from ludy_sign.ca_connection_list() in SQL
-    // so connection IDs, labels, cert refs, and creator IDs never enter JS memory.
-    sql<{
-      provider: string | null;
-      status: string | null;
-      last_test_state: string | null;
-    }>`
-      SELECT
-        (c ->> 'provider') AS provider,
-        (c ->> 'status') AS status,
-        (c ->> 'lastTestState') AS last_test_state
-      FROM pg_catalog.jsonb_array_elements(
-        COALESCE(ludy_sign.ca_connection_list(), '[]'::jsonb)
-      ) AS c
-    `.execute(ctx.trx),
-    ctx.trx
-      .selectFrom('ludy_sign.ca_signing_request as cr')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'cr.org_id').onRef('e.id', '=', 'cr.envelope_id'),
-      )
-      .select([
-        'cr.status',
-        'cr.created_at',
-        'cr.updated_at',
-        'cr.signed_at',
-        'e.source_kind',
-        'e.retained_org_visible',
-      ])
-      .where('cr.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where((eb) =>
-        eb.or([
-          eb('cr.status', '=', 'pending'),
-          eb(sql<Date>`COALESCE(cr.signed_at, cr.updated_at, cr.created_at)`, '>=', windowStart),
-        ]),
-      )
-      .orderBy(sql`(cr.status = 'pending')`, 'desc')
-      .orderBy(sql`CASE WHEN cr.status = 'pending' THEN cr.created_at END`, 'asc')
-      .orderBy('cr.created_at', 'desc')
-      .orderBy('cr.id', 'desc')
-      .limit(CA_REQUEST_SCAN_LIMIT + 1)
-      .execute(),
-    // Project strictly non-URL, non-secret, non-ID health scalars from ludy_sign.webhook_list() in SQL.
-    sql<{
-      enabled: boolean | null;
-      paused_reason: string | null;
-      consecutive_failures: number | null;
-    }>`
-      SELECT
-        COALESCE((w ->> 'enabled')::boolean, false) AS enabled,
-        (w ->> 'pausedReason') AS paused_reason,
-        COALESCE(NULLIF(w ->> 'consecutiveFailures', '')::int, 0) AS consecutive_failures
-      FROM pg_catalog.jsonb_array_elements(
-        COALESCE(ludy_sign.webhook_list(), '[]'::jsonb)
-      ) AS w
-    `.execute(ctx.trx),
-    // Never read payload_json, envelopeId, webhookId, or delivery id into JS memory.
-    // ludy_sign.webhook_deliveries_list caps rows at 100 (LEAST(COALESCE(p_limit, 50), 100)).
-    sql<{
-      status: string | null;
-      last_code: number | null;
-      created_at: string | null;
-    }>`
-      SELECT
-        (d ->> 'status') AS status,
-        NULLIF(d ->> 'lastCode', '')::int AS last_code,
-        (d ->> 'createdAt') AS created_at
-      FROM pg_catalog.jsonb_array_elements(
-        COALESCE(ludy_sign.webhook_deliveries_list(NULL::uuid, ${WEBHOOK_DELIVERY_SCAN_LIMIT}::int), '[]'::jsonb)
-      ) AS d
-    `.execute(ctx.trx),
-    computeSignAnalyticsSummary(ctx, 30, now, {
-      excludeConfidential: true,
-      allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
-      skipBreakdowns: true,
-    }),
-    computeSignAnalyticsSummary(ctx, 90, now, {
-      excludeConfidential: true,
-      allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
-      skipBreakdowns: true,
-    }),
-    ctx.trx
-      .selectFrom('ludy_sign.envelope as e')
-      .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
-      .where('e.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
-      .where('e.status', 'in', ['sent', 'in_progress'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .where((eb) =>
-        eb.exists(
-          eb
-            .selectFrom('ludy_sign.signer as st')
-            .select(sql`1`.as('one'))
-            .where('st.org_id', '=', ctx.orgId)
-            .whereRef('st.envelope_id', '=', 'e.id')
-            .where('st.signer_role', '!=', 'cc')
-            .where('st.status', '=', 'viewed')
-            .where('st.viewed_at', 'is not', null)
-            .where('st.viewed_at', '<=', stuckCutoff),
-        ),
-      )
-      .executeTakeFirst(),
-  ]);
+  // Run queries sequentially on the shared transaction connection to avoid concurrent ctx.trx access.
+  // Project strictly closed non-secret scalars from ludy_sign.ca_connection_list() in SQL
+  // so connection IDs, labels, cert refs, and creator IDs never enter JS memory.
+  const caConnRowsResult = await sql<{
+    provider: string | null;
+    status: string | null;
+    last_test_state: string | null;
+  }>`
+    SELECT
+      (c ->> 'provider') AS provider,
+      (c ->> 'status') AS status,
+      (c ->> 'lastTestState') AS last_test_state
+    FROM pg_catalog.jsonb_array_elements(
+      COALESCE(ludy_sign.ca_connection_list(), '[]'::jsonb)
+    ) AS c
+  `.execute(ctx.trx);
+
+  const caRequestRows = await ctx.trx
+    .selectFrom('ludy_sign.ca_signing_request as cr')
+    .innerJoin('ludy_sign.envelope as e', (join) =>
+      join.onRef('e.org_id', '=', 'cr.org_id').onRef('e.id', '=', 'cr.envelope_id'),
+    )
+    .select([
+      'cr.status',
+      'cr.created_at',
+      'cr.updated_at',
+      'cr.signed_at',
+      'e.source_kind',
+      'e.retained_org_visible',
+    ])
+    .where('cr.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where((eb) =>
+      eb.or([
+        eb('cr.status', '=', 'pending'),
+        eb(sql<Date>`COALESCE(cr.signed_at, cr.updated_at, cr.created_at)`, '>=', windowStart),
+      ]),
+    )
+    .orderBy(sql`(cr.status = 'pending')`, 'desc')
+    .orderBy(sql`CASE WHEN cr.status = 'pending' THEN cr.created_at END`, 'asc')
+    .orderBy('cr.created_at', 'desc')
+    .orderBy('cr.id', 'desc')
+    .limit(CA_REQUEST_SCAN_LIMIT + 1)
+    .execute();
+
+  // Project strictly non-URL, non-secret, non-ID health scalars from ludy_sign.webhook_list() in SQL.
+  const webhookRowsResult = await sql<{
+    enabled: boolean | null;
+    paused_reason: string | null;
+    consecutive_failures: number | null;
+  }>`
+    SELECT
+      COALESCE((w ->> 'enabled')::boolean, false) AS enabled,
+      (w ->> 'pausedReason') AS paused_reason,
+      COALESCE(NULLIF(w ->> 'consecutiveFailures', '')::int, 0) AS consecutive_failures
+    FROM pg_catalog.jsonb_array_elements(
+      COALESCE(ludy_sign.webhook_list(), '[]'::jsonb)
+    ) AS w
+  `.execute(ctx.trx);
+
+  // Never read payload_json, envelopeId, webhookId, or delivery id into JS memory.
+  // ludy_sign.webhook_deliveries_list caps rows at 100 (LEAST(COALESCE(p_limit, 50), 100)).
+  const webhookDeliveryRowsResult = await sql<{
+    status: string | null;
+    last_code: number | null;
+    created_at: string | null;
+  }>`
+    SELECT
+      (d ->> 'status') AS status,
+      NULLIF(d ->> 'lastCode', '')::int AS last_code,
+      (d ->> 'createdAt') AS created_at
+    FROM pg_catalog.jsonb_array_elements(
+      COALESCE(ludy_sign.webhook_deliveries_list(NULL::uuid, ${WEBHOOK_DELIVERY_SCAN_LIMIT}::int), '[]'::jsonb)
+    ) AS d
+  `.execute(ctx.trx);
+
+  const analytics30 = await computeSignAnalyticsSummary(ctx, 30, now, {
+    excludeConfidential: true,
+    allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+    skipBreakdowns: true,
+  });
+
+  const analytics90 = await computeSignAnalyticsSummary(ctx, 90, now, {
+    excludeConfidential: true,
+    allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+    skipBreakdowns: true,
+  });
+
+  const stuckCountRow = await ctx.trx
+    .selectFrom('ludy_sign.envelope as e')
+    .select(sql<string>`pg_catalog.count(*)::text`.as('cnt'))
+    .where('e.org_id', '=', ctx.orgId)
+    .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+    .where('e.status', 'in', ['sent', 'in_progress'])
+    .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+    .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('ludy_sign.signer as st')
+          .select(sql`1`.as('one'))
+          .where('st.org_id', '=', ctx.orgId)
+          .whereRef('st.envelope_id', '=', 'e.id')
+          .where('st.signer_role', '!=', 'cc')
+          .where('st.status', '=', 'viewed')
+          .where('st.viewed_at', 'is not', null)
+          .where('st.viewed_at', '<=', stuckCutoff),
+      ),
+    )
+    .executeTakeFirst();
 
   const byProvider = {
     sandbox: 0,

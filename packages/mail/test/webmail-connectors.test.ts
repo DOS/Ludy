@@ -3187,5 +3187,107 @@ describe('@ludy/mail webmail connectors', () => {
       code: 'MAILBOX_WRITEBACK_FAILED',
       details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: false, movedMessages: [] }),
     });
+
+    // 11. On UIDPLUS fallback, UID COPY / STORE \Deleted / UID EXPUNGE failures keep flagsApplied: false
+    // when a later message in the batch could still have a stale reused target copy, and keep flagsApplied: true
+    // on the last message when no later message remains (#14339).
+    const makeUidPlusStepFail = (failCmd: 'COPY' | 'DELETED' | 'EXPUNGE' | 'THROW_ON_SECOND_FETCH') =>
+      new LudyMailImapSmtpConnector({
+        timeoutMs: 2_000,
+        connectFn: (async () => {
+          let fetchCount = 0;
+          const { socket } = createMockImapSocket((line, emit) => {
+            const [tag = '', cmd = '', ...rest] = line.split(' ');
+            const upper = cmd.toUpperCase();
+            if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
+            else if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+            else if (upper === 'SELECT') emit(`* OK [UIDVALIDITY 77]\r\n${tag} OK SELECT\r\n`);
+            else if (upper === 'EXAMINE') emit(`* OK [UIDVALIDITY 88]\r\n${tag} OK EXAMINE\r\n`);
+            else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+              fetchCount += 1;
+              if (failCmd === 'THROW_ON_SECOND_FETCH' && fetchCount === 2) {
+                throw new Error('simulated socket reset');
+              }
+              emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 123 INTERNALDATE "01-Jan-2026 00:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
+            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+              emit(`* SEARCH\r\n${tag} OK SEARCH\r\n`);
+            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'COPY') {
+              if (failCmd === 'COPY') {
+                emit(`${tag} NO [TRYCREATE] missing target\r\n`);
+                return;
+              }
+              emit(`* OK [COPYUID 88 ${rest[1]} ${Number(rest[1]) + 500}]\r\n${tag} OK COPY\r\n`);
+            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'STORE' && line.includes('\\Deleted')) {
+              if (failCmd === 'DELETED') {
+                emit(`${tag} NO temporary store error\r\n`);
+                return;
+              }
+              emit(`${tag} OK STORE\r\n`);
+            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'EXPUNGE') {
+              if (failCmd === 'EXPUNGE') {
+                emit(`${tag} NO temporary expunge error\r\n`);
+                return;
+              }
+              emit(`${tag} OK EXPUNGE\r\n`);
+            } else emit(`${tag} OK done\r\n`);
+          });
+          return socket;
+        }) as never,
+      });
+
+    const twoMsgUidPlusReq = {
+      providerThreadId: 'imap:INBOX:77:21',
+      messages: [
+        { messageId: 'up-1', providerFolderId: 'INBOX', folderKind: 'inbox' as const, providerMessageId: 'imap:INBOX:77:21', providerUid: 21, expectedUidvalidity: 77, rfcMessageId: '<up1@example.com>' },
+        { messageId: 'up-2', providerFolderId: 'INBOX', folderKind: 'inbox' as const, providerMessageId: 'imap:INBOX:77:22', providerUid: 22, expectedUidvalidity: 77, rfcMessageId: '<up2@example.com>' },
+      ],
+      moveTo: { folderKind: 'trash' as const, providerFolderId: 'Trash' },
+      isRead: true,
+      isFlagged: true,
+    };
+    const oneMsgUidPlusReq = {
+      providerThreadId: 'imap:INBOX:77:21',
+      messages: [twoMsgUidPlusReq.messages[0]!],
+      moveTo: twoMsgUidPlusReq.moveTo,
+      isRead: true,
+      isFlagged: true,
+    };
+
+    await expect(makeUidPlusStepFail('COPY').applyThreadChanges(imapCfg, imapSec, twoMsgUidPlusReq)).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: true, failedMoveOnly: true, flagsApplied: false, movedMessages: [] }),
+    });
+    await expect(makeUidPlusStepFail('COPY').applyThreadChanges(imapCfg, imapSec, oneMsgUidPlusReq)).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: true, failedMoveOnly: true, flagsApplied: true, movedMessages: [] }),
+    });
+    await expect(makeUidPlusStepFail('DELETED').applyThreadChanges(imapCfg, imapSec, twoMsgUidPlusReq)).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: false, movedMessages: [] }),
+    });
+    await expect(makeUidPlusStepFail('DELETED').applyThreadChanges(imapCfg, imapSec, oneMsgUidPlusReq)).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: true, movedMessages: [] }),
+    });
+    await expect(makeUidPlusStepFail('EXPUNGE').applyThreadChanges(imapCfg, imapSec, twoMsgUidPlusReq)).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: false, movedMessages: [] }),
+    });
+    await expect(makeUidPlusStepFail('EXPUNGE').applyThreadChanges(imapCfg, imapSec, oneMsgUidPlusReq)).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({ permanent: false, failedMoveOnly: true, flagsApplied: true, movedMessages: [] }),
+    });
+    // Unexpected error caught with movedMessages.length > 0 before the second message's target copy is checked.
+    await expect(
+      makeUidPlusStepFail('THROW_ON_SECOND_FETCH').applyThreadChanges(imapCfg, imapSec, twoMsgUidPlusReq),
+    ).rejects.toMatchObject({
+      code: 'MAILBOX_WRITEBACK_FAILED',
+      details: expect.objectContaining({
+        permanent: false,
+        failedMoveOnly: true,
+        flagsApplied: false,
+        movedMessages: [{ messageId: 'up-1', providerUid: 521, destinationUidvalidity: '88' }],
+      }),
+    });
   });
 });
