@@ -103,10 +103,11 @@ export function isUnreadCacheStale(
 export interface PrefetchMessengerChannelDeps {
   queryClient: QueryClient;
   orgSlug: string | null | undefined;
-  currentOrg: string | null | undefined;
+  getCurrentOrg: () => string | null | undefined;
   fetchPage: (channelId: string) => Promise<MessengerMessageListResult>;
   isSaveData?: (() => boolean) | undefined;
   staleTime?: number | undefined;
+  getEpoch?: (() => number) | undefined;
 }
 
 export async function prefetchMessengerChannel(
@@ -114,11 +115,14 @@ export async function prefetchMessengerChannel(
   channelId: string,
 ): Promise<void> {
   if (typeof window === 'undefined') return;
-  if (!deps.orgSlug || !deps.orgSlug.trim()) return;
-  if (deps.orgSlug !== deps.currentOrg) return;
+  const orgSlug = deps.orgSlug;
+  if (!orgSlug || !orgSlug.trim()) return;
+  if (orgSlug !== deps.getCurrentOrg()) return;
   if (!channelId || !channelId.trim()) return;
   const checkSaveData = deps.isSaveData ?? isSaveDataEnabled;
   if (checkSaveData()) return;
+
+  const originEpoch = deps.getEpoch ? deps.getEpoch() : undefined;
 
   const queryKey = messengerMessageListQueryKey(channelId);
   const existing =
@@ -195,14 +199,18 @@ export async function prefetchMessengerChannel(
 
   // Re-apply an invalidation that arrived mid-flight (or restore prior invalidation if the fetch failed),
   // because query completion otherwise clears `isInvalidated` on a potentially stale response.
-  try {
-    if (invalidatedDuringFetch) {
-      await deps.queryClient.invalidateQueries({ queryKey, exact: true });
-    } else if (wasInvalidated && !fetchSucceeded && !queryAfterIsInvalidated) {
-      // Restore prior invalidation mark without triggering an immediate active refetch on failure.
-      await deps.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+  const sameOrg = orgSlug === deps.getCurrentOrg();
+  const sameEpoch = originEpoch === undefined || !deps.getEpoch || deps.getEpoch() === originEpoch;
+  if (sameOrg && sameEpoch) {
+    try {
+      if (invalidatedDuringFetch) {
+        await deps.queryClient.invalidateQueries({ queryKey, exact: true });
+      } else if (wasInvalidated && !fetchSucceeded && !queryAfterIsInvalidated) {
+        // Restore prior invalidation mark without triggering an immediate active refetch on failure.
+        await deps.queryClient.invalidateQueries({ queryKey, exact: true, refetchType: 'none' });
+      }
+    } catch {
+      // Opportunistic prefetch must never break navigation or surface unhandled rejections.
     }
-  } catch {
-    // Opportunistic prefetch must never break navigation or surface unhandled rejections.
   }
 }
