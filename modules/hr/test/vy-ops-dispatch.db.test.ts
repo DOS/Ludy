@@ -2165,17 +2165,29 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     );
     assertSoloDecProtected(soloDecUnpostedRes);
 
+    // Case 7..8f create their own owner identities to stay under the 5-org/24h per-user rate limit.
+    const createCaseOrg = async (orgName: string) => {
+      const caseOwner = await upsertIdentity(db, {
+        issuer: 'hr-vy-pit',
+        subject: `owner-${randomUUID()}`,
+        email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+        name: null,
+      });
+      const { orgId: newOrgId } = await createOrg(rt, asUser(caseOwner), orgName);
+      const newEntityId = (
+        await adminPool.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+          [newOrgId],
+        )
+      ).rows[0]!.id;
+      return { orgId: newOrgId, entityId: newEntityId, caseOwner };
+    };
+
     // Case 7 (#14220): Snapshot consistency between PIT totals and contributor counts under READ COMMITTED.
     // Simulate a second contractor payout committing between computePitAnnualReconcile's read and
     // buildPitAnnualReconcilePack's single-CTE snapshot query. The pack must report the consistent
     // post-commit sum (1400000) for count = 2, never the stale pre-commit solo sum (500000) with count = 2.
-    const { orgId: snapOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Snapshot Org');
-    const snapEntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
-        [snapOrgId],
-      )
-    ).rows[0]!.id;
+    const { orgId: snapOrgId, entityId: snapEntityId, caseOwner: snapOwner } = await createCaseOrg('Vy PIT Snapshot Org');
     const snapCon1 = randomUUID();
     const snapCon2 = randomUUID();
     await adminPool.query(
@@ -2256,7 +2268,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const snapRes = await snapRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-snap-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(snapOwner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-snap-${randomUUID().slice(0, 8)}` },
     );
     expect(injectedConcurrentPayout).toBe(true);
     expect(snapRes.pack.kind).toBe('pit_annual_reconcile_pack');
@@ -2284,7 +2296,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const partialPostRes = await partialPostRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-ppost-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(snapOwner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-ppost-${randomUUID().slice(0, 8)}` },
     );
     expect(partialPostRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (partialPostRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2307,13 +2319,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
 
     // Case 7c (#14220): Race with stale GL credit (A=500k already posted, B=900k commits between
     // computePitAnnualReconcile's read and buildPitAnnualReconcilePack's single-CTE snapshot).
-    const { orgId: staleGlOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Stale GL Race Org');
-    const staleGlEntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
-        [staleGlOrgId],
-      )
-    ).rows[0]!.id;
+    const { orgId: staleGlOrgId, entityId: staleGlEntityId, caseOwner: staleGlOwner } = await createCaseOrg('Vy PIT Stale GL Race Org');
     const sgCon1 = randomUUID();
     const sgCon2 = randomUUID();
     await adminPool.query(
@@ -2394,7 +2400,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const staleGlRes = await staleGlRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: staleGlOrgId, idempotencyKey: `hr-vy-pit-sgrace-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(staleGlOwner), orgId: staleGlOrgId, idempotencyKey: `hr-vy-pit-sgrace-${randomUUID().slice(0, 8)}` },
     );
     expect(injectedStaleRace).toBe(true);
     expect(staleGlRes.pack.kind).toBe('pit_annual_reconcile_pack');
@@ -2418,7 +2424,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const staleAnnualRes = await staleAnnualRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-sann-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(snapOwner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-sann-${randomUUID().slice(0, 8)}` },
     );
     expect(staleAnnualRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (staleAnnualRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2438,7 +2444,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const partialDebitRes = await partialDebitRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-pdeb-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(snapOwner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-pdeb-${randomUUID().slice(0, 8)}` },
     );
     expect(partialDebitRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (partialDebitRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2462,7 +2468,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const unpostedDebitRes = await unpostedDebitRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-udeb-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(snapOwner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-udeb-${randomUUID().slice(0, 8)}` },
     );
     expect(unpostedDebitRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (unpostedDebitRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2477,13 +2483,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
 
     // Case 7g (#14220): Normal next-month remittance (accrued in M01, full debit in M02) keeps
     // annual debit/closing/unpaid and M02 debit visible.
-    const { orgId: normRemitOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Next-Month Remit Org');
-    const normRemitEntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
-        [normRemitOrgId],
-      )
-    ).rows[0]!.id;
+    const { orgId: normRemitOrgId, entityId: normRemitEntityId, caseOwner: normRemitOwner } = await createCaseOrg('Vy PIT Next-Month Remit Org');
     const nrE1 = randomUUID();
     const nrE2 = randomUUID();
     await adminPool.query(
@@ -2505,7 +2505,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const normRemitRes = await normRemitRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: normRemitOrgId, idempotencyKey: `hr-vy-pit-nrem-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(normRemitOwner), orgId: normRemitOrgId, idempotencyKey: `hr-vy-pit-nrem-${randomUUID().slice(0, 8)}` },
     );
     expect(normRemitRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (normRemitRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2528,7 +2528,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const splitRemitRes = await splitRemitRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-split-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(snapOwner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-split-${randomUUID().slice(0, 8)}` },
     );
     expect(splitRemitRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (splitRemitRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2544,13 +2544,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     // Case 8 (#14220): All-prior-year opening GL 3335 guard.
     // A solo unpaid cohort in year - 2 (2024-06) with empty year - 1 (2025) must still suppress
     // all 8 GL-derived totals and monthly GL columns in 2026.
-    const { orgId: y2OrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Year-2 Solo Org');
-    const y2EntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
-        [y2OrgId],
-      )
-    ).rows[0]!.id;
+    const { orgId: y2OrgId, entityId: y2EntityId, caseOwner: y2Owner } = await createCaseOrg('Vy PIT Year-2 Solo Org');
     const y2E1 = randomUUID();
     const y2E2 = randomUUID();
     await adminPool.query(
@@ -2577,7 +2571,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const y2Res = await y2Rt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: y2OrgId, idempotencyKey: `hr-vy-pit-y2-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(y2Owner), orgId: y2OrgId, idempotencyKey: `hr-vy-pit-y2-${randomUUID().slice(0, 8)}` },
     );
     expect(y2Res.pack.kind).toBe('pit_annual_reconcile_pack');
     if (y2Res.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2597,13 +2591,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(y2Res)).not.toContain('888888');
 
     // Case 8b (#14220): Non-zero opening GL 3335 balance with zero prior HR entries must also suppress.
-    const { orgId: unprovOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Unproven Opening Org');
-    const unprovEntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
-        [unprovOrgId],
-      )
-    ).rows[0]!.id;
+    const { orgId: unprovOrgId, entityId: unprovEntityId, caseOwner: unprovOwner } = await createCaseOrg('Vy PIT Unproven Opening Org');
     const upE1 = randomUUID();
     const upE2 = randomUUID();
     await adminPool.query(
@@ -2624,7 +2612,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const unprovRes = await unprovRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: unprovOrgId, idempotencyKey: `hr-vy-pit-up-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(unprovOwner), orgId: unprovOrgId, idempotencyKey: `hr-vy-pit-up-${randomUUID().slice(0, 8)}` },
     );
     expect(unprovRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (unprovRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2642,13 +2630,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(unprovRes)).not.toContain('444444');
 
     // Case 8c (#14220): Safe year - 2 cohort (>= 2 contributors, empty year - 1) keeps opening GL visible.
-    const { orgId: y2SafeOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Year-2 Safe Org');
-    const y2SafeEntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
-        [y2SafeOrgId],
-      )
-    ).rows[0]!.id;
+    const { orgId: y2SafeOrgId, entityId: y2SafeEntityId, caseOwner: y2SafeOwner } = await createCaseOrg('Vy PIT Year-2 Safe Org');
     const ysE1 = randomUUID();
     const ysE2 = randomUUID();
     await adminPool.query(
@@ -2673,7 +2655,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const y2SafeRes = await y2SafeRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: y2SafeOrgId, idempotencyKey: `hr-vy-pit-y2s-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(y2SafeOwner), orgId: y2SafeOrgId, idempotencyKey: `hr-vy-pit-y2s-${randomUUID().slice(0, 8)}` },
     );
     expect(y2SafeRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (y2SafeRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2693,7 +2675,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const y2PartialArrearsRes = await y2PartialArrearsRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: y2SafeOrgId, idempotencyKey: `hr-vy-pit-y2pa-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(y2SafeOwner), orgId: y2SafeOrgId, idempotencyKey: `hr-vy-pit-y2pa-${randomUUID().slice(0, 8)}` },
     );
     expect(y2PartialArrearsRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (y2PartialArrearsRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2713,7 +2695,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const y2PartialOpenRes = await y2PartialOpenRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: y2SafeOrgId, idempotencyKey: `hr-vy-pit-y2po-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(y2SafeOwner), orgId: y2SafeOrgId, idempotencyKey: `hr-vy-pit-y2po-${randomUUID().slice(0, 8)}` },
     );
     expect(y2PartialOpenRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (y2PartialOpenRes.pack.kind === 'pit_annual_reconcile_pack') {
@@ -2727,13 +2709,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     // Case 8f (#14220): Full 2025 (12 safe months, 3M each) with only December 3M carried into 2026,
     // and full 2026 (12 safe months, 3M each) with December 3M unpaid until Jan 2027. Routine
     // year-end December carryover must remain visible.
-    const { orgId: fullYrOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Full Year Carryover Org');
-    const fullYrEntityId = (
-      await adminPool.query<{ id: string }>(
-        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
-        [fullYrOrgId],
-      )
-    ).rows[0]!.id;
+    const { orgId: fullYrOrgId, entityId: fullYrEntityId, caseOwner: fullYrOwner } = await createCaseOrg('Vy PIT Full Year Carryover Org');
     const fyE1 = randomUUID();
     const fyE2 = randomUUID();
     await adminPool.query(
@@ -2765,7 +2741,7 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     const fullYrRes = await fullYrRt.execute<HrVyOpsDispatchResult>(
       HR_VY_OPS_DISPATCH_COMMAND,
       { kind: 'pit_annual_reconcile_pack', month },
-      { actor: asUser(owner), orgId: fullYrOrgId, idempotencyKey: `hr-vy-pit-fy-${randomUUID().slice(0, 8)}` },
+      { actor: asUser(fullYrOwner), orgId: fullYrOrgId, idempotencyKey: `hr-vy-pit-fy-${randomUUID().slice(0, 8)}` },
     );
     expect(fullYrRes.pack.kind).toBe('pit_annual_reconcile_pack');
     if (fullYrRes.pack.kind === 'pit_annual_reconcile_pack') {

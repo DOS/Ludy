@@ -397,7 +397,7 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   // relative year ("nam ngoai, nop thang 3 nam 2027" -> 2026-12), or filing-season default, while
   // explicit tax periods ("thang 12 nam 2024 voi nam truoc") still preserve 2024-12.
   const withoutFilingMonth = withoutQ1.replace(
-    /\bnop\s+(?:bo\s+sung\s+)?(?:(?:ho\s+so|to\s+khai|quyet\s+toan)\s+)*(?:(?:trong|vao)\s+)?thang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d\b/g,
+    /\bnop\s+(?:bo\s+sung\s+)?(?:(?:ho\s+so|to\s+khai|quyet\s+toan)\s+)*(?:(?:trong|vao)\s+)?thang\s+(?:1[01]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d\b/g,
     ' ',
   );
   // Pick the first candidate by priority: explicit label, relative year, ISO month, month-year, bare year.
