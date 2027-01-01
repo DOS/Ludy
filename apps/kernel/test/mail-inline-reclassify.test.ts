@@ -2,6 +2,7 @@
 // Unit tests for pre-#13671 unused-CID inline raster attachment reclassification (#14231).
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EXTRACT_LIMITS } from '@ludy/extract-contract';
 import {
   BlobIntegrityError,
   BlobNotFoundError,
@@ -112,6 +113,21 @@ describe('findUnusedInlineAttachmentIds', () => {
         { id: c, contentId: 'other@x.test' },
       ]),
     ).toEqual([b, c]);
+  });
+
+  it('reclassifies referenced CIDs that exceed preview byte caps or are zero bytes', () => {
+    const d = randomUUID();
+    const html = '<img src="cid:empty@x.test" /><img src="cid:huge@x.test" /><img src="cid:a@x.test" /><img src="cid:b@x.test" /><img src="cid:c@x.test" />';
+    const fiveMiB = EXTRACT_LIMITS.maxMailInlineImageBytes;
+    expect(
+      findUnusedInlineAttachmentIds(html, [
+        { id: a, contentId: 'empty@x.test', sizeBytes: 0 },
+        { id: b, contentId: 'huge@x.test', sizeBytes: fiveMiB + 1 },
+        { id: c, contentId: 'a@x.test', sizeBytes: fiveMiB },
+        { id: d, contentId: 'b@x.test', sizeBytes: fiveMiB },
+        { id: 'overflow-id', contentId: 'c@x.test', sizeBytes: fiveMiB },
+      ]),
+    ).toEqual([a, b, 'overflow-id']);
   });
 
   it('returns all candidates when sanitizedHtml is null', () => {

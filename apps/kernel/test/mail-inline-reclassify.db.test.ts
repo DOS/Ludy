@@ -105,6 +105,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       contentType: string;
       contentId: string;
       isInline: boolean;
+      sizeBytes?: number;
     }>;
   }) {
     const threadId = randomUUID();
@@ -159,7 +160,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
           `INSERT INTO ludy_mail.message_attachment (
              org_id, id, mailbox_id, message_id, filename, content_type, size_bytes, sha256,
              storage_key, is_inline, content_id
-           ) VALUES ($1, $2, $3, $4, $5, $6, 128, $7, $8, $9, $10)`,
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
           [
             opts.orgId,
             id,
@@ -167,6 +168,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
             messageId,
             att.filename,
             att.contentType,
+            att.sizeBytes ?? 128,
             sha,
             mailKey(opts.orgId, sha),
             att.isInline,
@@ -246,8 +248,8 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       attachments: [{ filename: 'off.png', contentType: 'image/png', contentId: 'off@test', isInline: true }],
     });
 
-    // Mixed message: one genuinely embedded CID logo, one unused CID screenshot, and one duplicate of logo@test.
-    const mixedHtmlKey = await putHtml(orgId, '<p>Hi</p><img src="cid:logo@test" alt="logo" />');
+    // Mixed message: embedded CID logo, unused CID screenshot, duplicate of logo@test, and oversized (>5 MiB) referenced CID.
+    const mixedHtmlKey = await putHtml(orgId, '<p>Hi</p><img src="cid:logo@test" alt="logo" /><img src="cid:huge@test" />');
     const mixedMsg = await seedMessageWithInline({
       orgId,
       mailboxId,
@@ -257,6 +259,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
         { filename: 'logo.png', contentType: 'image/png', contentId: 'logo@test', isInline: true },
         { filename: 'shot.png', contentType: 'image/PNG', contentId: 'shot@test', isInline: true },
         { filename: 'logo-dup.png', contentType: 'image/png', contentId: 'LOGO@TEST', isInline: true },
+        { filename: 'huge.png', contentType: 'image/png', contentId: 'huge@test', isInline: true, sizeBytes: 6 * 1024 * 1024 },
       ],
     });
 
@@ -336,7 +339,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
     // Run backfill sweep.
     const state: MailInlineReclassifyState = { afterMessageId: null, pausedUntil: 0, failures: new Map() };
     const pass1 = await reclassifyUnusedMailInlineImages({ runtime: workerRt, workerDb, store }, state);
-    expect(pass1).toEqual({ reclassified: 3, messages: 2, skipped: 1 });
+    expect(pass1).toEqual({ reclassified: 4, messages: 2, skipped: 1 });
     expect(state.pausedUntil).toBeGreaterThan(Date.now());
 
     // Verify DB states.
@@ -359,6 +362,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
     expect(attRows.get(mixedMsg.attachmentIds[0]!)).toBe(true); // first logo kept inline
     expect(attRows.get(mixedMsg.attachmentIds[1]!)).toBe(false); // unused screenshot flipped to file
     expect(attRows.get(mixedMsg.attachmentIds[2]!)).toBe(false); // duplicate logo CID flipped to file
+    expect(attRows.get(mixedMsg.attachmentIds[3]!)).toBe(false); // oversized (>5 MiB) referenced CID flipped to file
     expect(attRows.get(usedOnlyMsg.attachmentIds[0]!)).toBe(true);
     expect(attRows.get(missingMsg.attachmentIds[0]!)).toBe(true); // unreadable HTML never blindly flipped
     expect(attRows.get(plainMsg.attachmentIds[0]!)).toBe(false); // plain-text-only flipped to file
@@ -414,6 +418,21 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       { actor: asSystem, orgId },
     );
     expect(staleRes).toEqual({ updatedCount: 0, threadId: mixedMsg.threadId });
+
+    // Concurrent mark_read + reclassify_inline must share lock order (mailbox -> thread -> message) without deadlock.
+    await Promise.all([
+      api.execute('mail.thread.mark_read', { threadId: mixedMsg.threadId, read: true }, { actor: asUser(owner), orgId }),
+      workerRt.execute<MailInlineImageReclassifyResult>(
+        'mail.attachment.reclassify_inline',
+        {
+          mailboxId,
+          messageId: mixedMsg.messageId,
+          expectedSanitizedHtmlKey: mixedHtmlKey,
+          attachmentIds: [mixedMsg.attachmentIds[1]!],
+        },
+        { actor: asSystem, orgId },
+      ),
+    ]);
 
     // Idempotent direct re-run and second sweep pass.
     const rerun = await workerRt.execute<MailInlineImageReclassifyResult>(

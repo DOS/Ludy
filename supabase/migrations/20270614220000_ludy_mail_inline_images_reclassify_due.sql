@@ -39,7 +39,7 @@ BEGIN
     m.id AS message_id,
     m.sanitized_html_key,
     pg_catalog.jsonb_agg(
-      pg_catalog.jsonb_build_object('id', a.id, 'contentId', a.content_id)
+      pg_catalog.jsonb_build_object('id', a.id, 'contentId', a.content_id, 'sizeBytes', a.size_bytes)
       ORDER BY a.created_at ASC, a.id ASC
     ) AS candidates
   FROM ludy_mail.message_attachment a

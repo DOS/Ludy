@@ -1673,12 +1673,52 @@ export const mailAttachmentReclassifyInline = defineCommand({
   handler: async (ctx, input): Promise<MailInlineImageReclassifyResult> => {
     requireSystemMailActor(ctx);
 
+    // Lock in the same hierarchy as mail.sync.apply and mail.thread.mark_read (mailbox -> thread -> message)
+    // so recomputeThreadMetadata cannot overwrite concurrent sync updates or deadlock (40P01).
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!mailbox) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const msgRef = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select('thread_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+
+    if (!msgRef) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', msgRef.thread_id)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!thread) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
     const msg = await ctx.trx
       .selectFrom('ludy_mail.message')
       .select(['id', 'thread_id', 'sanitized_html_key'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .where('id', '=', input.messageId)
+      .where('thread_id', '=', thread.id)
       .where('status', 'in', ['received', 'sent'])
       .where('pii_erased_at', 'is', null)
       .forUpdate()

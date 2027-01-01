@@ -5,7 +5,7 @@
 // only for candidates whose normalized Content-ID does not appear in any <img src="cid:...">.
 import { sql } from 'kysely';
 import type { Db } from '@ludy/db';
-import { mailCidImageRefs, normalizeMailCid } from '@ludy/extract-contract';
+import { EXTRACT_LIMITS, mailCidImageRefs, normalizeMailCid } from '@ludy/extract-contract';
 import { MAIL_INLINE_RECLASSIFY_MAX_IDS, type MailInlineImageReclassifyResult } from '@ludy/kernel-contract';
 import {
   BlobIntegrityError,
@@ -31,6 +31,7 @@ const ACTOR: SystemActor = { type: 'system', component: 'mail.inline_reclassify'
 export interface MailInlineReclassifyCandidate {
   id: string;
   contentId: string;
+  sizeBytes?: number;
 }
 
 export interface MailInlineReclassifyState {
@@ -67,16 +68,24 @@ export function findUnusedInlineAttachmentIds(
     return candidates.map((candidate) => candidate.id);
   }
   const referenced = new Set(mailCidImageRefs(sanitizedHtml));
-  // Match mail-inline-images.ts: only the first part per Content-ID (ordered by created_at, id) is embedded.
+  // Match mail-inline-images.ts: only the first part per Content-ID (ordered by created_at, id) that fits the preview byte caps is embedded.
   const keptCids = new Set<string>();
+  let keptBytes = 0;
   const unused: string[] = [];
   for (const candidate of candidates) {
     const cid = normalizeMailCid(candidate.contentId);
-    if (cid === null || !referenced.has(cid) || keptCids.has(cid)) {
+    const sizeBytes = candidate.sizeBytes;
+    const fitsSizeCap =
+      sizeBytes === undefined ||
+      (sizeBytes > 0 &&
+        sizeBytes <= EXTRACT_LIMITS.maxMailInlineImageBytes &&
+        keptBytes + sizeBytes <= EXTRACT_LIMITS.maxMailInlineImagesTotalBytes);
+    if (cid === null || !referenced.has(cid) || keptCids.has(cid) || !fitsSizeCap) {
       unused.push(candidate.id);
       continue;
     }
     keptCids.add(cid);
+    if (sizeBytes !== undefined) keptBytes += sizeBytes;
   }
   return unused;
 }
@@ -88,7 +97,15 @@ function parseCandidates(raw: unknown): MailInlineReclassifyCandidate[] {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     if (typeof rec.id === 'string' && typeof rec.contentId === 'string') {
-      out.push({ id: rec.id, contentId: rec.contentId });
+      const parsedSize =
+        typeof rec.sizeBytes === 'number' && Number.isFinite(rec.sizeBytes) && rec.sizeBytes >= 0
+          ? rec.sizeBytes
+          : undefined;
+      out.push(
+        parsedSize === undefined
+          ? { id: rec.id, contentId: rec.contentId }
+          : { id: rec.id, contentId: rec.contentId, sizeBytes: parsedSize },
+      );
     }
   }
   return out;
