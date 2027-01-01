@@ -607,12 +607,17 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
       );
       expect(rows[0]!.cnt).toBe(0);
 
-      // Grow drift to 6,000,000 (still in the same 'moderate' bucket: 1M-10M VND).
+      // Append a newer statement line (bank_line is append-only) growing drift to 6,000,000
+      // (still in the same 'moderate' bucket: 1M-10M VND).
       await c.query(
-        `UPDATE ludy_finance.bank_line
-            SET running_balance = 6000000
-          WHERE org_id = $1 AND legal_entity_id = $2 AND bank_account = '1121'`,
-        [orgA, thresholdEntityId],
+        `INSERT INTO ludy_finance.bank_line (
+           org_id, legal_entity_id, bank_account, import_id, position, value_date,
+           description, amount, running_balance, created_by
+         ) VALUES (
+           $1, $2, '1121', 'ffffffff-ffff-7fff-bfff-ffffffffffff'::uuid, 2, $3::date,
+           'Grown drift statement line', 3500000, 6000000, $4
+         )`,
+        [orgA, thresholdEntityId, todayIso, ownerA],
       );
     });
 

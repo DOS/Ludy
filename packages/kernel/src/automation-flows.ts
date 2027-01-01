@@ -83,6 +83,7 @@ import {
   defineQuery,
   type CommandContext,
   type CommandDef,
+  type Lookup,
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
@@ -11650,32 +11651,34 @@ async function evaluateFlowScheduleCandidates(
         const asOfDate = vietnamDateIso(now);
 
         for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
-          const lookup = await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
-            'finance.flow.bank_balance_mismatch_candidates_eval',
-            {
-              ...(flow.legal_entity_id !== null
-                ? { legalEntityId: flow.legal_entity_id }
-                : targetEntityIds
-                  ? { legalEntityIds: targetEntityIds }
+          const curEntityId: string | null = afterLegalEntityId;
+          const curBucket: BankBalanceDriftBucketKey | null = afterDriftBucket;
+          const curAbsDiff: string | null = afterAbsDifference;
+          const curAccountCode: string | null = afterAccountCode;
+          const lookup: Lookup<FlowBankBalanceMismatchCandidateShape[]> =
+            await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
+              'finance.flow.bank_balance_mismatch_candidates_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                asOfDate,
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId && curBucket && curAbsDiff !== null && curAccountCode
+                  ? {
+                      afterLegalEntityId: curEntityId,
+                      afterDriftBucket: curBucket,
+                      afterAbsDifference: curAbsDiff,
+                      afterAccountCode: curAccountCode,
+                    }
                   : {}),
-              asOfDate,
-              limit: pageSize,
-              excludeRunKeys,
-              ...(afterLegalEntityId &&
-              afterDriftBucket &&
-              afterAbsDifference !== null &&
-              afterAccountCode
-                ? {
-                    afterLegalEntityId,
-                    afterDriftBucket,
-                    afterAbsDifference,
-                    afterAccountCode,
-                  }
-                : {}),
-            },
-          );
+              },
+            );
           if (lookup.status !== 'ok') break;
-          const mismatches = lookup.value;
+          const mismatches: FlowBankBalanceMismatchCandidateShape[] = lookup.value;
           if (mismatches.length === 0) break;
 
           for (const row of mismatches) {
@@ -11732,7 +11735,7 @@ async function evaluateFlowScheduleCandidates(
           }
 
           if (mismatches.length < pageSize) break;
-          const last = mismatches[mismatches.length - 1]!;
+          const last: FlowBankBalanceMismatchCandidateShape = mismatches[mismatches.length - 1]!;
           afterLegalEntityId = last.legalEntityId;
           afterDriftBucket = last.driftBucket;
           afterAbsDifference = last.absDifference;
@@ -11928,25 +11931,19 @@ async function evaluateFlowScheduleCandidates(
         // limit or record a CONDITIONS_NOT_MET dedup run key (#14178).
         const pageSize = 100;
         const maxPages = 20;
+        type SignAttentionRow = {
+          id: string;
+          reason: SignAttentionReason;
+          source_kind: string;
+          open_cr_count: number;
+          event_at: Date;
+          event_at_cursor: string;
+          bucket: string;
+        };
         let afterCursor: { eventAtCursor: string; id: string; reason: string } | null = null;
         for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
-          const cursorFilter =
-            afterCursor !== null
-              ? sql`AND (
-                  el.event_at < ${afterCursor.eventAtCursor}::timestamptz
-                  OR (el.event_at = ${afterCursor.eventAtCursor}::timestamptz AND el.id > ${afterCursor.id}::uuid)
-                  OR (el.event_at = ${afterCursor.eventAtCursor}::timestamptz AND el.id = ${afterCursor.id}::uuid AND el.reason > ${afterCursor.reason}::text)
-                )`
-              : sql``;
-          const { rows: attentionRows } = await sql<{
-            id: string;
-            reason: SignAttentionReason;
-            source_kind: string;
-            open_cr_count: number;
-            event_at: Date;
-            event_at_cursor: string;
-            bucket: string;
-          }>`
+          const pageCursor: { eventAtCursor: string; id: string; reason: string } | null = afterCursor;
+          const attentionResult: { rows: SignAttentionRow[] } = await sql<SignAttentionRow>`
             WITH eligible AS (
               SELECT
                 e.id,
@@ -12031,9 +12028,18 @@ async function evaluateFlowScheduleCandidates(
                   AND r.flow_id = ${flow.id}::uuid
                   AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
               )
-              ${cursorFilter}
+              ${
+                pageCursor !== null
+                  ? sql`AND (
+                      el.event_at < ${pageCursor.eventAtCursor}::timestamptz
+                      OR (el.event_at = ${pageCursor.eventAtCursor}::timestamptz AND el.id > ${pageCursor.id}::uuid)
+                      OR (el.event_at = ${pageCursor.eventAtCursor}::timestamptz AND el.id = ${pageCursor.id}::uuid AND el.reason > ${pageCursor.reason}::text)
+                    )`
+                  : sql``
+              }
             ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
             LIMIT ${pageSize}`.execute(ctx.trx);
+          const attentionRows: SignAttentionRow[] = attentionResult.rows;
           if (attentionRows.length === 0) break;
 
           for (const row of attentionRows) {
@@ -12077,7 +12083,7 @@ async function evaluateFlowScheduleCandidates(
           }
 
           if (attentionRows.length < pageSize) break;
-          const last = attentionRows[attentionRows.length - 1]!;
+          const last: SignAttentionRow = attentionRows[attentionRows.length - 1]!;
           afterCursor = {
             eventAtCursor: last.event_at_cursor,
             id: last.id,
