@@ -15386,7 +15386,6 @@ async function evaluateFlowScheduleCandidates(
                       runKey: row.runKey,
                     },
                   ];
-            const compactEntity = row.legalEntityId.replace(/-/g, '').toLowerCase();
             for (const entry of candidateEntries) {
               const triggerMap = new Map<string, unknown>([
                 ['fct.legalEntityId', row.legalEntityId],
@@ -15421,7 +15420,7 @@ async function evaluateFlowScheduleCandidates(
               ) {
                 continue;
               }
-              const bucketRunKey = `${compactEntity}:${entry.bucket}:${entry.period}`;
+              const bucketRunKey = entry.runKey;
               const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
               if (await alreadyHasRun(idempotencyKey)) continue;
               candidates.push({

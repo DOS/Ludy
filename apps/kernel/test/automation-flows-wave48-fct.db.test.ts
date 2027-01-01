@@ -699,7 +699,9 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     expect(candidate.filingLifecycle).toBe('not_filed');
     expect(candidate.hasReceipt).toBe(false);
     expect(candidate.truncated).toBe(false);
-    expect(candidate.runKey).toBe(compactFctUnassessedRunKey(entityA1, 'unassessed', prevPeriodYm));
+    expect(candidate.runKey).toBe(
+      compactFctUnassessedRunKey(entityA1, 'unassessed', prevPeriodYm, 'closed'),
+    );
 
     const serialized = JSON.stringify(candidate);
     for (const secret of [
@@ -928,7 +930,97 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       { orgId: orgA, actor: asSystem },
     );
     expect(sweep2.candidates).toHaveLength(1);
-    expect(sweep2.candidates[0]!.idempotencyKey).toContain(`:draft_assessments:${prevPeriodYm}`);
+    expect(sweep2.candidates[0]!.idempotencyKey).toContain(`:draft_assessments:${prevPeriodYm}:closed`);
+
+    // 5b. Open -> closed transition MUST fire again for month and quarter boundaries (different phase key).
+    const openToClosedOrg = (await createOrg(app, asUser(ownerA), 'FCT Phase Transition Org')).orgId;
+    const openToClosedEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [openToClosedOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const otcParty = await seedParty({ orgId: openToClosedOrg, name: 'Phase Vendor Pte Ltd', taxCode: '9333444555' });
+    const otcDoc = await seedPurchaseDoc({
+      orgId: openToClosedOrg,
+      legalEntityId: openToClosedEntity,
+      partyId: otcParty,
+      invoiceNumber: 'OTC-M-001',
+      invoiceDate: '2027-01-05',
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    const otcDraftDoc = await seedPurchaseDoc({
+      orgId: openToClosedOrg,
+      legalEntityId: openToClosedEntity,
+      partyId: otcParty,
+      invoiceNumber: 'OTC-M-002',
+      invoiceDate: '2027-01-06',
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: openToClosedOrg,
+      legalEntityId: openToClosedEntity,
+      period: '2027-01',
+      purchaseDocumentId: otcDraftDoc.docId,
+      partyId: otcParty,
+      status: 'draft',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: openToClosedOrg,
+      legalEntityId: openToClosedEntity,
+      period: '2027-Q1',
+      purchaseDocumentId: null,
+      partyId: otcParty,
+      status: 'draft',
+      createdBy: ownerA,
+    });
+    expect(otcDoc.docId).toBeTruthy();
+
+    // While 2027-01 and 2027-Q1 are open:
+    const openRows = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: openToClosedEntity, asOfDate: '2027-01-10' },
+      { orgId: openToClosedOrg, actor: asSystem },
+    );
+    expect(openRows).toHaveLength(1);
+    const openKeys = openRows[0]!.matchingEntries.map((e) => e.runKey);
+    expect(openKeys).toEqual([
+      compactFctUnassessedRunKey(openToClosedEntity, 'unassessed', '2027-01', 'open'),
+      compactFctUnassessedRunKey(openToClosedEntity, 'draft_assessments', '2027-01', 'open'),
+      compactFctUnassessedRunKey(openToClosedEntity, 'draft_assessments', '2027-Q1', 'open'),
+    ]);
+
+    // When 2027-01 closes (asOfDate in 2027-02), open keys MUST NOT suppress closed deadline alerts:
+    const monthClosedRows = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: openToClosedEntity, asOfDate: '2027-02-05', excludeRunKeys: openKeys },
+      { orgId: openToClosedOrg, actor: asSystem },
+    );
+    expect(monthClosedRows).toHaveLength(1);
+    expect(monthClosedRows[0]!.matchingEntries.map((e) => e.runKey)).toEqual([
+      compactFctUnassessedRunKey(openToClosedEntity, 'unassessed', '2027-01', 'closed'),
+      compactFctUnassessedRunKey(openToClosedEntity, 'draft_assessments', '2027-01', 'closed'),
+    ]);
+
+    // When 2027-Q1 closes (asOfDate in 2027-04), the open Q1 draft key MUST NOT suppress the closed Q1 alert:
+    const quarterClosedRows = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: openToClosedEntity, asOfDate: '2027-04-05', excludeRunKeys: openKeys },
+      { orgId: openToClosedOrg, actor: asSystem },
+    );
+    expect(quarterClosedRows).toHaveLength(1);
+    expect(quarterClosedRows[0]!.matchingEntries.map((e) => e.runKey)).toEqual([
+      compactFctUnassessedRunKey(openToClosedEntity, 'draft_assessments', '2027-Q1', 'closed'),
+    ]);
 
     // 6. Per-bucket condition evaluation matches draft_assessments even behind unassessed (fresh org).
     const bcOrg = (await createOrg(app, asUser(ownerA), 'FCT Bucket Condition Org')).orgId;

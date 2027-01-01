@@ -141,16 +141,19 @@ function resolveFctTargetPeriods(asOfDate: string): TargetPeriods {
   };
 }
 
-// Compact UUID + urgency bucket + YYYY-MM or YYYY-Qn run key (<= 58 chars, fitting
-// sched:<flowId>:fct:<runKey> <= 105 <= 160 chars) with zero supplier names, tax codes,
+// Compact UUID + urgency bucket + YYYY-MM or YYYY-Qn + open|closed phase run key (<= 65 chars,
+// fitting sched:<flowId>:fct:<runKey> <= 112 <= 160 chars) with zero supplier names, tax codes,
 // invoice numbers, invoice IDs, or monetary totals embedded.
+// Including the phase ensures an early open-period alert never suppresses the closed-period
+// deadline reminder when the month or quarter closes.
 export function compactFctUnassessedRunKey(
   legalEntityId: string,
   bucket: FctUnassessedDueBucketKey,
   periodKey: string,
+  phase: 'open' | 'closed' = 'closed',
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
-  return `${compactEntity}:${bucket}:${periodKey}`;
+  return `${compactEntity}:${bucket}:${periodKey}:${phase}`;
 }
 
 function classifyFctUnassessedBuckets(summary: {
@@ -291,7 +294,8 @@ async function evaluateEntityFctUnassessed(
       if (!buckets.includes(preferredBucket)) {
         continue;
       }
-      const preferredKey = compactFctUnassessedRunKey(entity, preferredBucket, spec.period);
+      const phase: 'open' | 'closed' = spec.isClosed ? 'closed' : 'open';
+      const preferredKey = compactFctUnassessedRunKey(entity, preferredBucket, spec.period, phase);
       if (excludedRunKeys.has(preferredKey.toLowerCase())) {
         continue;
       }
@@ -342,8 +346,10 @@ async function evaluateEntityFctUnassessed(
       };
     }
 
+    const phase: 'open' | 'closed' = spec.isClosed ? 'closed' : 'open';
     const activeBuckets = buckets.filter(
-      (b) => !excludedRunKeys.has(compactFctUnassessedRunKey(entity, b, spec.period).toLowerCase()),
+      (b) =>
+        !excludedRunKeys.has(compactFctUnassessedRunKey(entity, b, spec.period, phase).toLowerCase()),
     );
     if (activeBuckets.length === 0) {
       continue;
@@ -371,7 +377,7 @@ async function evaluateEntityFctUnassessed(
         filingLifecycle,
         hasReceipt: filingLifecycle === 'receipt_stored',
         truncated,
-        runKey: compactFctUnassessedRunKey(entity, bucket, spec.period),
+        runKey: compactFctUnassessedRunKey(entity, bucket, spec.period, phase),
       });
     }
   }
