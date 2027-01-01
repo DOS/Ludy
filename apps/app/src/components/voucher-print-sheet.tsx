@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
 import { isGlobalPack, type FinanceVoucherPrintPayloadResult } from '@ludy/kernel-contract';
@@ -9,8 +9,10 @@ import { Button } from '@ludy/ui/components/button';
 import { DocumentIcon as Print } from '@ludy/ui/components/document-icon';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { normalizeOrgCurrency, useFormat } from '../i18n/provider.tsx';
-import { client, orpc } from '../lib/api.ts';
+import { orpc } from '../lib/api.ts';
 import { usePrintInLight } from '../lib/print.ts';
+import { ROUTE_PREFETCH_MIN_STALE_TIME_MS } from '../lib/route-prefetch.ts';
+import { defaultVoucherPrintPayloadInput, normalizeVoucherUuid } from '../lib/vouchers-prefetch.ts';
 
 export type VoucherPrintTitleKey = 'cashReceipt' | 'cashPayment' | 'bankTransfer' | 'goodsReceipt' | 'goodsIssue';
 
@@ -28,6 +30,7 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
   const { slug } = useParams({ strict: false }) as { slug?: string };
   const t = useTranslations('voucherPrint');
   const f = useFormat();
+  const activeQueryClient = useQueryClient();
   const org = useQuery(orpc.org.get.queryOptions());
   const orgMatchesSlug = Boolean(slug && org.data?.slug === slug);
   const orgBlocked = Boolean(slug) && !orgMatchesSlug;
@@ -75,7 +78,13 @@ export function VoucherPrintSheet({ id, label }: { id: string; label: string }) 
     setLoading(true);
     setError(null);
     try {
-      const payload = await client.vouchers.printPayload({ id });
+      const normalizedId = normalizeVoucherUuid(id);
+      const input = normalizedId ? defaultVoucherPrintPayloadInput(normalizedId) : { id };
+      const payload = await activeQueryClient.fetchQuery({
+        ...orpc.vouchers.printPayload.queryOptions({ input }),
+        staleTime: ROUTE_PREFETCH_MIN_STALE_TIME_MS,
+        retry: false,
+      });
       if (seq !== requestSeqRef.current || orgBlockedRef.current) return;
       setData(payload);
       timerRef.current = setTimeout(() => {

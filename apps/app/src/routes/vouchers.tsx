@@ -1,6 +1,6 @@
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Fragment, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { useLocale, useTranslations } from 'use-intl';
 import {
@@ -44,8 +44,25 @@ import type { Locale } from '../i18n/locale.ts';
 import { normalizeOrgCurrency, useFormat, useLocaleSetting, useOrgCurrency } from '../i18n/provider.tsx';
 import { formatMoney } from '../lib/format.ts';
 import { apiFetch, client, errorMessage, getCurrentOrg, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { exportQuery } from '../lib/legal-entity-choice.ts';
 import { LY_VOUCHER_PREFILL_EVENT, consumeLyVoucherPrefill } from '../lib/ly-action-prefill.ts';
+import { captureCurrentOrg } from '../lib/project-optimistic.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultJournalGetInput,
+  defaultVoucherPrintPayloadInput,
+  normalizeVoucherUuid,
+  prefetchVoucherDetail,
+  scheduleIdleVoucherWarm,
+  selectIdleWarmVoucherTargets,
+  voucherHoverKey,
+  type HoverPrefetchScheduler,
+  type VoucherHoverKind,
+  type VoucherWarmTarget,
+} from '../lib/vouchers-prefetch.ts';
 import { accountLabel, pickableAccounts } from '../lib/accounts.ts';
 import {
   EMPTY_COST_OBJECT_DRAFT,
@@ -101,6 +118,15 @@ import {
 
 // How long the foreign invoice search box must stay unchanged before it asks the server (#6332): the box follows every key, the query follows the pause.
 const FX_SEARCH_PAUSE_MS = 250;
+
+function isFocusMovingWithin(e: FocusEvent<HTMLElement>): boolean {
+  return (
+    typeof Node !== 'undefined' &&
+    e.relatedTarget instanceof Node &&
+    typeof e.currentTarget.contains === 'function' &&
+    e.currentTarget.contains(e.relatedTarget)
+  );
+}
 
 interface Line {
   key: string;
@@ -1404,6 +1430,233 @@ export function VouchersPage() {
           }))
     : '';
   const allowed = orgMatchesSlug && canEnterVoucher(org.data?.role);
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const orgMatchesSlugRef = useRef(orgMatchesSlug);
+  orgMatchesSlugRef.current = orgMatchesSlug;
+  const allowedRef = useRef(allowed);
+  allowedRef.current = allowed;
+
+  const visibleVouchersById = useMemo(() => {
+    const map = new Map<string, CashVoucherView>();
+    for (const item of filteredVouchers) {
+      const normalized = normalizeVoucherUuid(item.id);
+      if (normalized && !map.has(normalized)) map.set(normalized, item);
+    }
+    return map;
+  }, [filteredVouchers]);
+  const visibleVouchersByIdRef = useRef<ReadonlyMap<string, CashVoucherView>>(visibleVouchersById);
+  visibleVouchersByIdRef.current = visibleVouchersById;
+
+  type PendingHoverPrefetch = {
+    key: string;
+    kind: VoucherHoverKind;
+    voucherId: string;
+    org: string;
+    epoch: number;
+  };
+  const pendingPrefetchRef = useRef<PendingHoverPrefetch | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const buildGuardDeps = useCallback(
+    (expectedOrg: string, expectedEpoch: number) => ({
+      queryClient: activeQueryClient,
+      orgSlug: expectedOrg,
+      getCurrentOrg: () => {
+        if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+        return captureCurrentOrg();
+      },
+      isCancelled: () => {
+        if (activeSlugRef.current !== expectedOrg) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return true;
+        return captureCurrentOrg() !== expectedOrg;
+      },
+      getEpoch: () => getCacheEpoch(activeQueryClient),
+    }),
+    [activeQueryClient],
+  );
+
+  const triggerVoucherPrefetch = useCallback(
+    (target: VoucherWarmTarget, expectedOrg: string, expectedEpoch: number) => {
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (!orgMatchesSlugRef.current) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      const baseDeps = buildGuardDeps(expectedOrg, expectedEpoch);
+      return prefetchVoucherDetail(
+        {
+          ...baseDeps,
+          getPrintPayloadQueryOptions: (id) =>
+            orpc.vouchers.printPayload.queryOptions({ input: defaultVoucherPrintPayloadInput(id) }),
+          getJournalGetQueryOptions: (journalEntryId) =>
+            orpc.journal.get.queryOptions({ input: defaultJournalGetInput(journalEntryId) }),
+        },
+        target,
+      );
+    },
+    [activeQueryClient, buildGuardDeps],
+  );
+
+  const warmFilterKey = JSON.stringify({
+    slug,
+    legalEntityId: entity.legalEntityId,
+    from,
+    to,
+    type,
+    search: deferredSearchQuery,
+    status: statusFilter,
+    direction: directionFilter,
+  });
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((key) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.key !== key) return;
+      if (pending.kind === 'copy' && !allowedRef.current) return;
+      const item = visibleVouchersByIdRef.current.get(pending.voucherId);
+      if (!item) return;
+      const journalEntryId = normalizeVoucherUuid(item.journalEntryId);
+      if (!journalEntryId) return;
+      const warmPrintPayload = pending.kind === 'print' && isPrintableVoucherType(item.type);
+      if (pending.kind === 'print' && !warmPrintPayload) return;
+      void triggerVoucherPrefetch(
+        {
+          voucherId: pending.voucherId,
+          journalEntryId,
+          warmPrintPayload,
+          warmJournal: pending.kind === 'copy',
+          expectedVersion: undefined,
+          expectedReversed: Boolean(item.reversal),
+        },
+        pending.org,
+        pending.epoch,
+      );
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerVoucherPrefetch]);
+
+  useEffect(() => {
+    return () => {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    };
+  }, [slug, cacheEpoch, warmFilterKey]);
+
+  const scheduleVoucherPrefetch = useCallback(
+    (kind: VoucherHoverKind, voucher: CashVoucherView) => {
+      if (!orgMatchesSlugRef.current) return;
+      if (kind === 'copy' && !allowedRef.current) return;
+      if (kind === 'print' && !isPrintableVoucherType(voucher.type)) return;
+      const voucherId = normalizeVoucherUuid(voucher.id);
+      const journalEntryId = normalizeVoucherUuid(voucher.journalEntryId);
+      const key = voucherHoverKey(kind, voucherId);
+      if (!key || !voucherId || !journalEntryId || !visibleVouchersByIdRef.current.has(voucherId)) {
+        return;
+      }
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || captureCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        key,
+        kind,
+        voucherId,
+        org: originOrg,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(key);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelVoucherPrefetch = useCallback((kind?: VoucherHoverKind, id?: string) => {
+    const key = kind !== undefined && id !== undefined ? voucherHoverKey(kind, id) : undefined;
+    if (kind !== undefined && id !== undefined && !key) return;
+    if (key === undefined || pendingPrefetchRef.current?.key === key) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(key ?? undefined);
+  }, []);
+
+  const voucherActionHandlers = (kind: VoucherHoverKind, voucher: CashVoucherView) => ({
+    onPointerEnter: (e: PointerEvent<HTMLElement>) => {
+      if (e.pointerType === 'touch') return;
+      scheduleVoucherPrefetch(kind, voucher);
+    },
+    onPointerLeave: () => cancelVoucherPrefetch(kind, voucher.id),
+    onFocus: (e: FocusEvent<HTMLElement>) => {
+      if (isFocusMovingWithin(e)) return;
+      scheduleVoucherPrefetch(kind, voucher);
+    },
+    onBlur: (e: FocusEvent<HTMLElement>) => {
+      if (isFocusMovingWithin(e)) return;
+      cancelVoucherPrefetch(kind, voucher.id);
+    },
+  });
+
+  const listReadyForWarm =
+    orgMatchesSlug &&
+    entity.ready &&
+    !vouchers.isPending &&
+    !vouchers.isFetching &&
+    !vouchers.isPlaceholderData &&
+    !vouchers.error &&
+    filteredVouchers.length > 0;
+  const idleWarmTargets = useMemo(
+    () => selectIdleWarmVoucherTargets(filteredVouchers, { allowCopy: allowed }),
+    [filteredVouchers, allowed],
+  );
+  const idleWarmKey = idleWarmTargets
+    .map(
+      (target) =>
+        `${target.voucherId}:${target.journalEntryId ?? ''}:${target.warmPrintPayload ? 'p' : ''}${target.warmJournal ? 'j' : ''}@${target.expectedVersion ?? ''}:${target.expectedReversed === true ? 'r' : target.expectedReversed === false ? 'u' : ''}`,
+    )
+    .join(',');
+  const idleWarmTargetsRef = useRef(idleWarmTargets);
+  idleWarmTargetsRef.current = idleWarmTargets;
+
+  // Idle-warm `vouchers.printPayload` (for VoucherPrintSheet) and `journal.get` (when allowed,
+  // for VoucherCopyPanel) for up to 2 visible eligible vouchers.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmTargetsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || captureCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleVoucherWarm({
+      targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (!orgMatchesSlugRef.current) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return captureCurrentOrg() !== originSlug;
+      },
+      onWarm: (target) => triggerVoucherPrefetch(target, originSlug, originEpoch),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+    triggerVoucherPrefetch,
+  ]);
   useEffect(() => {
     if (!allowed) return;
     const applyPrefill = () => {
@@ -1766,16 +2019,26 @@ export function VouchersPage() {
                     )}
                     {/* A new voucher from this one (#6882): the same form, pre-filled and dated today; it is a proposal like any other. */}
                     {allowed && v.journalEntryId && (
-                      <button type="button" className="mt-1 inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0" onClick={() => {
+                      <button
+                        type="button"
+                        className="mt-1 inline-flex min-h-11 pointer-coarse:min-h-11 items-center rounded-sm text-xs text-link hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:min-h-0"
+                        onClick={() => {
                           setEntering(false);
                           setCopying(v);
-                        }} data-testid="voucher-copy">
+                        }}
+                        data-testid="voucher-copy"
+                        {...voucherActionHandlers('copy', v)}
+                      >
                         {t('copy.action')}
                       </button>
                     )}
                     {/* A paper for the cash vouchers (#6814): the print view opens in its own tab, so the list keeps its filters. */}
                     {isPrintableVoucherType(v.type) && v.journalEntryId && (
-                      <div className="mt-1">
+                      <div
+                        className="mt-1"
+                        data-voucher-print-prefetch={v.id}
+                        {...voucherActionHandlers('print', v)}
+                      >
                         <VoucherPrintSheet id={v.id} label={t('print.open')} />
                       </div>
                     )}
