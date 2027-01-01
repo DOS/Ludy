@@ -1882,37 +1882,62 @@ async function buildPitAnnualReconcilePack(
         AND ${legalEntityScopeSql('cp.legal_entity_id')}
     `.execute(ctx.trx),
   ];
-  const prevDecMonth = `${taxYear - 1}-12`;
-  const prevDecEmpRes = await sql<{ cnt: string }>`
-    SELECT pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
-    FROM ludy_hr.payroll_run r
-    INNER JOIN ludy_hr.payroll_line l
-      ON l.org_id = r.org_id
-      AND l.legal_entity_id = r.legal_entity_id
-      AND l.run_id = r.id
-    WHERE r.org_id = ${ctx.orgId}::uuid
-      AND r.legal_entity_id = ${entityId}::uuid
-      AND r.status IN ('approved', 'paid', 'closed')
-      AND r.month = ${prevDecMonth}
-      AND l.status = 'calculated'
-      AND l.pit <> 0
-      AND ${legalEntityScopeSql('r.legal_entity_id')}
-      AND ${legalEntityScopeSql('l.legal_entity_id')}
-  `.execute(ctx.trx);
-  const prevDecConRes = await sql<{ cnt: string }>`
-    SELECT pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
-    FROM ludy_hr.contractor_payout cp
-    WHERE cp.org_id = ${ctx.orgId}::uuid
-      AND cp.legal_entity_id = ${entityId}::uuid
-      AND cp.status IN ('approved', 'paid')
-      AND cp.payout_month = ${prevDecMonth}
-      AND cp.pit_amount <> 0
-      AND ${legalEntityScopeSql('cp.legal_entity_id')}
-  `.execute(ctx.trx);
-  const prevDecEmp = Number(prevDecEmpRes.rows[0]?.cnt ?? 0);
-  const prevDecCon = Number(prevDecConRes.rows[0]?.cnt ?? 0);
-  const prevDecUnsafe =
-    prevDecEmp === 1 || prevDecCon === 1 || prevDecEmp + prevDecCon === 1;
+  // Guard opening/closing/annual GL and monthly GL debits when GL 3335 has an opening balance
+  // and any prior-year month (or prior year overall) had a single-taxpayer cohort, covering
+  // unpaid quarterly/prior-month balances carried into the current tax year.
+  let prevYearUnsafe = false;
+  const hasOpeningBalance =
+    !money(core.gl3335OpeningCredit).isZero() || !money(core.gl3335OpeningDebit).isZero();
+  if (hasOpeningBalance) {
+    const prevFrom = `${taxYear - 1}-01`;
+    const prevTo = `${taxYear - 1}-12`;
+    const prevEmpMonthRes = await sql<{ month: string; cnt: string }>`
+      SELECT r.month, pg_catalog.count(DISTINCT l.employee_id)::text AS cnt
+      FROM ludy_hr.payroll_run r
+      INNER JOIN ludy_hr.payroll_line l
+        ON l.org_id = r.org_id
+        AND l.legal_entity_id = r.legal_entity_id
+        AND l.run_id = r.id
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.legal_entity_id = ${entityId}::uuid
+        AND r.status IN ('approved', 'paid', 'closed')
+        AND r.month >= ${prevFrom}
+        AND r.month <= ${prevTo}
+        AND l.status = 'calculated'
+        AND l.pit <> 0
+        AND ${legalEntityScopeSql('r.legal_entity_id')}
+        AND ${legalEntityScopeSql('l.legal_entity_id')}
+      GROUP BY r.month
+    `.execute(ctx.trx);
+    const prevConMonthRes = await sql<{ month: string; cnt: string }>`
+      SELECT cp.payout_month AS month, pg_catalog.count(DISTINCT cp.contractor_id)::text AS cnt
+      FROM ludy_hr.contractor_payout cp
+      WHERE cp.org_id = ${ctx.orgId}::uuid
+        AND cp.legal_entity_id = ${entityId}::uuid
+        AND cp.status IN ('approved', 'paid')
+        AND cp.payout_month >= ${prevFrom}
+        AND cp.payout_month <= ${prevTo}
+        AND cp.pit_amount <> 0
+        AND ${legalEntityScopeSql('cp.legal_entity_id')}
+      GROUP BY cp.payout_month
+    `.execute(ctx.trx);
+    const prevMonths = new Set<string>([
+      ...prevEmpMonthRes.rows.map((r) => r.month),
+      ...prevConMonthRes.rows.map((r) => r.month),
+    ]);
+    const prevEmpByMonth = new Map<string, number>();
+    for (const r of prevEmpMonthRes.rows) prevEmpByMonth.set(r.month, Number(r.cnt ?? 0));
+    const prevConByMonth = new Map<string, number>();
+    for (const r of prevConMonthRes.rows) prevConByMonth.set(r.month, Number(r.cnt ?? 0));
+    for (const pm of prevMonths) {
+      const pe = prevEmpByMonth.get(pm) ?? 0;
+      const pc = prevConByMonth.get(pm) ?? 0;
+      if (pe === 1 || pc === 1 || pe + pc === 1) {
+        prevYearUnsafe = true;
+        break;
+      }
+    }
+  }
 
   const empByMonth = new Map<string, number>();
   for (const r of empMonthRes.rows) empByMonth.set(r.month, Number(r.cnt ?? 0));
@@ -1992,11 +2017,11 @@ async function buildPitAnnualReconcilePack(
   // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed
   // or when the previous December had a single-taxpayer cohort.
   const anyMonthSuppressed = states.some((s) => s.suppressed);
-  const suppressAllMonthGl = anyMonthSuppressed || totalsSuppressed || prevDecUnsafe;
+  const suppressAllMonthGl = anyMonthSuppressed || totalsSuppressed || prevYearUnsafe;
   // Also null all eight annual GL totals when any tax-year month is suppressed so remittance timing
   // (closingCredit / unpaidRemaining / credit - debit) or a single unposted solo month (annualDelta)
   // cannot reconstruct a solo taxpayer even when totalsSuppressed is false.
-  const suppressAnnualGl = anyMonthSuppressed || prevDecUnsafe;
+  const suppressAnnualGl = anyMonthSuppressed || prevYearUnsafe;
 
   let mismatchMonths = 0;
   let unpostedMonths = 0;

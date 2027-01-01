@@ -837,9 +837,29 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
-        taskText: 'Quyết toán TNCN năm ngoái trong tháng này',
+        taskText: 'Quyết toán thuế TNCN năm ngoái trong tháng này',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế TNCN năm trước',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    // Spelled-out Vietnamese and English tax names route to pit_annual_reconcile_pack.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế thu nhập cá nhân năm 2025',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'personal income tax finalization',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     // Q1 finalization season (Jan-Apr) defaults to previous tax year when omitted.
     expect(
       deterministicHrVyOpsPlanFallback({
@@ -849,15 +869,25 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Kiểm tra quyết toán thuế TNCN',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
-    // Deadline-only phrase must not hijack tax year (stays on filing-season default).
-    expect(
-      deterministicHrVyOpsPlanFallback({
-        ...FACTS,
-        todayIso: '2027-01-15',
-        defaultMonth: '2027-01',
-        taskText: 'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',
-      }),
-    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    // Deadline phrases and relative "this month" must not hijack tax year in filing season.
+    for (const promptText of [
+      'Quyết toán thuế TNCN, hạn nộp tháng 3/2027',
+      'Quyết toán thuế TNCN, hạn nộp ngày 31 tháng 3 năm 2027',
+      'Quyết toán thuế TNCN trước ngày 31/3/2027',
+      'Quyết toán thuế TNCN trong tháng này',
+      'annual PIT reconciliation, deadline March 31, 2027',
+    ]) {
+      expect(
+        deterministicHrVyOpsPlanFallback({
+          ...FACTS,
+          todayIso: '2027-01-15',
+          defaultMonth: '2027-01',
+          taskText: promptText,
+          language: promptText.startsWith('annual') ? 'en' : 'vi',
+        }),
+        promptText,
+      ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    }
     const q1Prompt = buildHrVyOpsDispatchPlanPrompt({
       ...FACTS,
       todayIso: '2027-01-15',

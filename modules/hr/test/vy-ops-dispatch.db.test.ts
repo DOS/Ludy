@@ -1966,8 +1966,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     }
     expect(JSON.stringify(remitRes)).not.toContain('1234567');
 
-    // Case 5: Previous December solo taxpayer guard on opening/closing balances and monthly GL rows.
-    await seedFrozenRun(safeOrgId, safeEntityId, '2025-12', [
+    // Case 5: Previous-year Q4 solo taxpayer (November, with empty December) guard on opening/closing/annual GL and monthly GL rows.
+    await seedFrozenRun(safeOrgId, safeEntityId, '2025-11', [
       { employeeId: safeE1, pit: '777777.00' },
     ]);
     const prevDecRt = makeGlRuntime({
