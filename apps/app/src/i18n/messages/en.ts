@@ -64140,6 +64140,9 @@ export const en = {
         apply: 'Apply a mailbox sync batch in Mail (system)',
         imap_state: 'Read IMAP folder sync state for a mailbox (system)',
         outlook_state: 'Read Outlook folder sync state for a mailbox (system)',
+        writeback_claim: 'Claim pending thread writebacks for provider sync (system)',
+        writeback_ack: 'Acknowledge applied thread writebacks (system)',
+        writeback_fail: 'Record a failed thread writeback and schedule retry (system)',
       },
       ai: {
         check_status: 'Check Mail AI kill-switch status (system)',

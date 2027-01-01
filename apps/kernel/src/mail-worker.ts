@@ -36,6 +36,8 @@ import {
   type MailSyncApplyInput,
   type MailSyncImapStateView,
   type MailSyncOutlookStateView,
+  type MailSyncWritebackMovedMessage,
+  type MailSyncWritebackPendingView,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -65,7 +67,10 @@ import {
   type WebmailSecret,
   type WebmailSyncBatchResult,
   type WebmailSyncedRawMessage,
+  type WebmailWritebackRequest,
+  type WebmailWritebackResult,
 } from '@ludy/mail';
+import { normalizeImapProviderMessageId } from '@ludy/mod-mail';
 
 export interface MailProvidersBundle {
   gmail?: LudyMailGmailConnector;
@@ -78,6 +83,7 @@ export interface MailSyncJob {
   sweep?: true;
   orgId?: string;
   mailboxId?: string;
+  writebackOnly?: true;
 }
 
 export interface MailSendJob {
@@ -1009,14 +1015,293 @@ async function applyParsedSyncBatch(args: {
   }
 }
 
+async function flushPendingWritebacks(args: {
+  deps: MailSyncWorkerDeps;
+  orgId: string;
+  mailboxId: string;
+  ctx: MailMailboxWorkerContextView;
+  activeSecret: WebmailSecret;
+  imapSessionRef: { current: ImapSyncSession | null };
+  refreshedCredential: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
+}): Promise<{
+  refreshedCredential: { keyId: string; envelope: string; tokenExpiresAt: string | null } | undefined;
+  authFailed: boolean;
+}> {
+  const { deps, orgId, mailboxId, ctx, activeSecret, imapSessionRef } = args;
+  let refreshedCredential = args.refreshedCredential;
+  if (ctx.provider === 'hosted_jmap') {
+    return { refreshedCredential, authFailed: false };
+  }
+
+  const executeWithCredential = async <T>(command: string, input: Record<string, unknown>): Promise<T> => {
+    const cred = refreshedCredential;
+    const result = await deps.runtime.execute<T>(
+      command,
+      { ...input, ...(cred ? { refreshedCredential: cred } : {}) },
+      { actor: SYSTEM_SYNC_ACTOR, orgId },
+    );
+    if (cred) {
+      refreshedCredential = undefined;
+    }
+    return result;
+  };
+
+  // Claim one thread at a time so each thread gets a fresh 300 s lease right before its provider calls
+  // and large threads advance cleanly across 500-message cursor pages (#13642).
+  const MAX_WRITEBACK_CLAIMS_PER_PASS = 50;
+  for (let claimIter = 0; claimIter < MAX_WRITEBACK_CLAIMS_PER_PASS; claimIter += 1) {
+    let pending: MailSyncWritebackPendingView;
+    try {
+      pending = await deps.runtime.execute<MailSyncWritebackPendingView>(
+        'mail.sync.writeback_claim',
+        { mailboxId, limit: 1 },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+    } catch (error) {
+      console.warn(
+        `[mail-writeback] failed to claim pending writebacks for mailbox ${mailboxId.slice(0, 8)}:`,
+        error instanceof Error ? error.message : String(error),
+      );
+      return { refreshedCredential, authFailed: false };
+    }
+
+    const item = pending.items[0];
+    if (!item) break;
+    {
+      const moveTo =
+        item.pendingMoveFolderId &&
+        !item.targetFolderMissing &&
+        item.targetFolderKind &&
+        item.targetProviderFolderId
+          ? {
+              folderKind: item.targetFolderKind,
+              providerFolderId: item.targetProviderFolderId,
+              ...(item.removeProviderFolderIds.length > 0
+                ? { removeProviderFolderIds: item.removeProviderFolderIds }
+                : {}),
+            }
+          : null;
+
+      const hasAction =
+        moveTo !== null || item.pendingRead !== null || item.pendingFlag !== null;
+
+      const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
+      if (!hasAction || (item.messages.length === 0 && !incompleteMove)) {
+        await executeWithCredential('mail.sync.writeback_ack', {
+          mailboxId,
+          threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
+          appliedMoveGen: item.pendingMoveGen,
+          appliedReadGen: item.pendingReadGen,
+          appliedFlagGen: item.pendingFlagGen,
+          nextMessageCursor: null,
+        });
+        continue;
+      }
+      if (item.messages.length === 0 && incompleteMove) {
+        await executeWithCredential('mail.sync.writeback_ack', {
+          mailboxId,
+          threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
+          appliedMoveGen: null,
+          appliedReadGen: null,
+          appliedFlagGen: null,
+          nextMessageCursor: item.nextMessageCursor,
+        });
+        continue;
+      }
+
+      const request: WebmailWritebackRequest = {
+        providerThreadId: item.providerThreadId,
+        messages: item.messages.map((m) => ({
+          messageId: m.messageId,
+          providerFolderId: m.providerFolderId,
+          folderKind: m.folderKind,
+          providerMessageId: m.providerMessageId,
+          providerUid: m.providerUid,
+          expectedUidvalidity: m.expectedUidvalidity ?? null,
+          rfcMessageId: m.rfcMessageId ?? null,
+          eligibleForMove: m.eligibleForMove,
+          eligibleForRead: m.eligibleForRead,
+          duplicateUids: m.duplicateUids,
+        })),
+        moveTo,
+        isRead: item.pendingRead,
+        isFlagged: item.pendingFlag,
+      };
+
+      const mapMoved = (
+        rawMoved: WebmailWritebackResult['movedMessages'],
+      ): MailSyncWritebackMovedMessage[] =>
+        rawMoved.map((m) => {
+          if (
+            ctx.provider === 'imap_smtp' &&
+            moveTo !== null &&
+            m.providerUid != null &&
+            m.destinationUidvalidity
+          ) {
+            return {
+              messageId: m.messageId,
+              providerUid: m.providerUid,
+              providerMessageId: normalizeImapProviderMessageId(
+                moveTo.providerFolderId,
+                m.destinationUidvalidity,
+                String(m.providerUid),
+              ),
+            };
+          }
+          return {
+            messageId: m.messageId,
+            ...(m.providerMessageId !== undefined ? { providerMessageId: m.providerMessageId } : {}),
+            ...(m.providerUid !== undefined ? { providerUid: m.providerUid } : {}),
+          };
+        });
+
+      const releaseClaimedLease = async () => {
+        await executeWithCredential('mail.sync.writeback_fail', {
+          mailboxId,
+          threadId: item.threadId,
+          errorCode: 'MAILBOX_WRITEBACK_PROVIDER_UNAVAILABLE',
+          permanent: false,
+          appliedMoveGen: null,
+          appliedReadGen: null,
+          appliedFlagGen: null,
+        }).catch(() => undefined);
+      };
+
+      try {
+        let result: WebmailWritebackResult;
+        if (ctx.provider === 'gmail') {
+          if (!deps.mailProviders.gmail || activeSecret.kind !== 'oauth' || typeof deps.mailProviders.gmail.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          result = await deps.mailProviders.gmail.applyThreadChanges(activeSecret.accessToken, request);
+        } else if (ctx.provider === 'outlook') {
+          if (!deps.mailProviders.outlook || activeSecret.kind !== 'oauth' || typeof deps.mailProviders.outlook.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          result = await deps.mailProviders.outlook.applyThreadChanges(activeSecret.accessToken, request);
+        } else if (ctx.provider === 'imap_smtp') {
+          if (activeSecret.kind !== 'imap_smtp') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          const imapConfig = imapConfigFromContext(ctx);
+          const imapSecret: WebmailImapSmtpSecret = activeSecret;
+          if (!imapSessionRef.current && typeof deps.mailProviders.imapSmtp.openSyncSession === 'function') {
+            imapSessionRef.current = deps.mailProviders.imapSmtp.openSyncSession(imapConfig, imapSecret);
+          }
+          if (imapSessionRef.current && typeof imapSessionRef.current.applyThreadChanges === 'function') {
+            result = await imapSessionRef.current.applyThreadChanges(request);
+          } else if (typeof deps.mailProviders.imapSmtp.applyThreadChanges === 'function') {
+            result = await deps.mailProviders.imapSmtp.applyThreadChanges(imapConfig, imapSecret, request);
+          } else {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+        } else if (ctx.provider === 'sandbox') {
+          if (typeof deps.mailProviders.sandbox.applyThreadChanges !== 'function') {
+            await releaseClaimedLease();
+            return { refreshedCredential, authFailed: false };
+          }
+          result = await deps.mailProviders.sandbox.applyThreadChanges(mailboxId, request);
+        } else {
+          await releaseClaimedLease();
+          return { refreshedCredential, authFailed: false };
+        }
+
+        const movedMessages = mapMoved(result.movedMessages);
+        const deferred = result.hasDeferredMessages === true;
+        const deferAck = incompleteMove || deferred;
+        await executeWithCredential('mail.sync.writeback_ack', {
+          mailboxId,
+          threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
+          appliedMoveGen: deferAck ? null : item.pendingMoveGen,
+          movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
+          movedMessages,
+          appliedReadGen: deferAck ? null : item.pendingReadGen,
+          appliedFlagGen: deferAck ? null : item.pendingFlagGen,
+          ...(deferred ? {} : { nextMessageCursor: incompleteMove ? item.nextMessageCursor : null }),
+        });
+        if (deferred) {
+          await executeWithCredential('mail.sync.writeback_fail', {
+            mailboxId,
+            threadId: item.threadId,
+            errorCode: 'MAILBOX_WRITEBACK_DEFERRED_ID',
+            permanent: false,
+            appliedMoveGen: item.pendingMoveGen,
+            appliedReadGen: item.pendingReadGen,
+            appliedFlagGen: item.pendingFlagGen,
+          }).catch(() => undefined);
+        }
+      } catch (error) {
+        const failedMoveOnly = error instanceof DomainError && error.details?.failedMoveOnly === true;
+        const flagsApplied = error instanceof DomainError && error.details?.flagsApplied === true;
+        // Persist any partial message moves (and applied flags on final-page move-only failures) confirmed before the error.
+        const partialMoved =
+          error instanceof DomainError && Array.isArray(error.details?.movedMessages)
+            ? (error.details.movedMessages as WebmailWritebackResult['movedMessages'])
+            : [];
+        if (partialMoved.length > 0 || (failedMoveOnly && flagsApplied && !incompleteMove)) {
+          await executeWithCredential('mail.sync.writeback_ack', {
+            mailboxId,
+            threadId: item.threadId,
+            expectedWritebackGen: item.writebackGen,
+            appliedMoveGen: null,
+            movedFolderId: partialMoved.length > 0 && moveTo !== null ? item.pendingMoveFolderId : null,
+            movedMessages: partialMoved.length > 0 ? mapMoved(partialMoved) : [],
+            appliedReadGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingReadGen : null,
+            appliedFlagGen: failedMoveOnly && flagsApplied && !incompleteMove ? item.pendingFlagGen : null,
+          }).catch(() => undefined);
+        }
+
+        if (isPermanentAuthError(error)) {
+          await executeWithCredential('mail.sync.apply', {
+            mailboxId,
+            mailboxStatus: 'needs_reauth',
+          });
+          return { refreshedCredential, authFailed: true };
+        }
+        const permanent = error instanceof DomainError && error.details?.permanent === true;
+        const errorCode =
+          error instanceof DomainError
+            ? error.code
+            : error instanceof EgressError
+              ? `EGRESS_${error.code.toUpperCase()}`
+              : 'MAILBOX_WRITEBACK_FAILED';
+        await executeWithCredential('mail.sync.writeback_fail', {
+          mailboxId,
+          threadId: item.threadId,
+          errorCode,
+          permanent,
+          appliedMoveGen: item.pendingMoveGen,
+          appliedReadGen: failedMoveOnly ? null : item.pendingReadGen,
+          appliedFlagGen: failedMoveOnly ? null : item.pendingFlagGen,
+        }).catch((failErr) => {
+          console.warn(
+            `[mail-writeback] failed to record writeback failure for thread ${item.threadId.slice(0, 8)}:`,
+            failErr instanceof Error ? failErr.message : String(failErr),
+          );
+        });
+      }
+    }
+  }
+
+  return { refreshedCredential, authFailed: false };
+}
+
 async function syncSingleMailbox(
   deps: MailSyncWorkerDeps,
   orgId: string,
   mailboxId: string,
+  opts?: { writebackOnly?: boolean },
 ): Promise<void> {
   const imapSessionRef: { current: ImapSyncSession | null } = { current: null };
   try {
-    await syncSingleMailboxInner(deps, orgId, mailboxId, imapSessionRef);
+    await syncSingleMailboxInner(deps, orgId, mailboxId, imapSessionRef, opts?.writebackOnly === true);
   } finally {
     if (imapSessionRef.current) {
       await imapSessionRef.current.close();
@@ -1029,6 +1314,7 @@ async function syncSingleMailboxInner(
   orgId: string,
   mailboxId: string,
   imapSessionRef: { current: ImapSyncSession | null },
+  writebackOnly: boolean,
 ): Promise<void> {
   const maxRawBufferBytes =
     deps.maxRawBufferBytes !== undefined && Number.isFinite(deps.maxRawBufferBytes) && deps.maxRawBufferBytes > 0
@@ -1085,6 +1371,29 @@ async function syncSingleMailboxInner(
     }
   }
 
+  const writebackOutcome = await flushPendingWritebacks({
+    deps,
+    orgId,
+    mailboxId,
+    ctx,
+    activeSecret,
+    imapSessionRef,
+    refreshedCredential,
+  });
+  refreshedCredential = writebackOutcome.refreshedCredential;
+  if (writebackOutcome.authFailed) return;
+
+  if (writebackOnly) {
+    if (refreshedCredential) {
+      await deps.runtime.execute(
+        'mail.sync.apply',
+        { mailboxId, refreshedCredential },
+        { actor: SYSTEM_SYNC_ACTOR, orgId },
+      );
+    }
+    return;
+  }
+
   if (ctx.provider === 'imap_smtp') {
     if (activeSecret.kind !== 'imap_smtp') return;
     const imapConfig = imapConfigFromContext(ctx);
@@ -1096,9 +1405,10 @@ async function syncSingleMailboxInner(
     );
 
     const imapSession =
-      typeof deps.mailProviders.imapSmtp.openSyncSession === 'function'
+      imapSessionRef.current ??
+      (typeof deps.mailProviders.imapSmtp.openSyncSession === 'function'
         ? deps.mailProviders.imapSmtp.openSyncSession(imapConfig, imapSecret)
-        : null;
+        : null);
     imapSessionRef.current = imapSession;
 
     let discovered: Awaited<ReturnType<LudyMailImapSmtpConnector['verifyAndListFolders']>>;
@@ -1924,7 +2234,7 @@ export async function runMailSyncJob(deps: MailSyncWorkerDeps, job: MailSyncJob)
   }
 
   if (!job.orgId || !job.mailboxId) return;
-  await syncSingleMailbox(deps, job.orgId, job.mailboxId);
+  await syncSingleMailbox(deps, job.orgId, job.mailboxId, { writebackOnly: job.writebackOnly === true });
 }
 
 function classifySendError(error: unknown): { outcome: 'failed' | 'ambiguous'; errorCode: string } {

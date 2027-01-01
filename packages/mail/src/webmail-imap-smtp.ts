@@ -20,6 +20,9 @@ import type {
   WebmailRawSendResult,
   WebmailSentLookupResult,
   WebmailSyncedRawMessage,
+  WebmailWritebackMovedMessage,
+  WebmailWritebackRequest,
+  WebmailWritebackResult,
 } from './webmail-types.ts';
 
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -105,6 +108,10 @@ export interface ImapSyncSession {
     priorState: ImapFolderPriorState,
     opts?: ImapFolderSyncOptions,
   ): Promise<ImapFolderSyncResult>;
+  applyThreadChanges(
+    request: WebmailWritebackRequest,
+    opts?: { deadlineMs?: number },
+  ): Promise<WebmailWritebackResult>;
   close(): Promise<void>;
 }
 
@@ -114,6 +121,8 @@ interface ActiveImapConnection {
   nextTag: () => string;
   supportsSpecialUse: boolean;
   supportsCondstore: boolean;
+  supportsMove: boolean;
+  supportsUidPlus: boolean;
 }
 
 export interface ImapSmtpConnectorOptions {
@@ -484,18 +493,64 @@ class LineSocketReader {
   }
 }
 
-async function readImapTagged(reader: LineSocketReader, tag: string): Promise<{ status: string; untagged: string[] }> {
+async function readImapTagged(
+  reader: LineSocketReader,
+  tag: string,
+): Promise<{ status: string; untagged: string[]; taggedLine: string }> {
   const untagged: string[] = [];
   for (let i = 0; i < 1000; i += 1) {
     const line = await reader.nextLine();
     if (line.startsWith(`${tag} `)) {
       const rest = line.slice(tag.length + 1);
       const status = rest.split(/\s+/, 1)[0]?.toUpperCase() ?? '';
-      return { status, untagged };
+      return { status, untagged, taggedLine: rest };
     }
     untagged.push(line);
   }
   throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP server sent too many untagged lines');
+}
+
+function expandImapUidToken(raw: string, maxItems = 500): number[] | null {
+  const out: number[] = [];
+  for (const part of raw.split(',')) {
+    const range = /^(\d+):(\d+)$/.exec(part);
+    if (range?.[1] && range?.[2]) {
+      const a = Number(range[1]);
+      const b = Number(range[2]);
+      if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a <= 0 || b <= 0) return null;
+      const step = a <= b ? 1 : -1;
+      for (let u = a; step > 0 ? u <= b : u >= b; u += step) {
+        out.push(u);
+        if (out.length > maxItems) return null;
+      }
+    } else if (/^\d+$/.test(part)) {
+      const u = Number(part);
+      if (!Number.isSafeInteger(u) || u <= 0) return null;
+      out.push(u);
+      if (out.length > maxItems) return null;
+    } else {
+      return null;
+    }
+  }
+  return out;
+}
+
+function parseImapCopyUid(
+  lines: readonly string[],
+  srcUid: number,
+): { uidvalidity: string; dstUid: number } | null {
+  for (const line of lines) {
+    const match = /\[COPYUID\s+(\d+)\s+([0-9:,]+)\s+([0-9:,]+)\]/i.exec(line);
+    if (!match?.[1] || !match[2] || !match[3]) continue;
+    const srcList = expandImapUidToken(match[2]);
+    const dstList = expandImapUidToken(match[3]);
+    if (!srcList || !dstList || srcList.length !== dstList.length) continue;
+    const idx = srcList.indexOf(srcUid);
+    if (idx >= 0 && dstList[idx] !== undefined) {
+      return { uidvalidity: match[1], dstUid: dstList[idx]! };
+    }
+  }
+  return null;
 }
 
 async function readSmtpResponse(reader: LineSocketReader): Promise<{ code: number; lines: string[] }> {
@@ -851,7 +906,12 @@ export class LudyMailImapSmtpConnector {
     reader: LineSocketReader,
     nextTag: () => string,
     secret: WebmailImapSmtpSecret,
-  ): Promise<{ supportsSpecialUse: boolean; supportsCondstore: boolean }> {
+  ): Promise<{
+    supportsSpecialUse: boolean;
+    supportsCondstore: boolean;
+    supportsMove: boolean;
+    supportsUidPlus: boolean;
+  }> {
     reader.setOperationTimeout(this.timeoutMs);
     const greeting = await reader.nextLine();
     if (!greeting.toUpperCase().startsWith('* OK')) {
@@ -877,6 +937,8 @@ export class LudyMailImapSmtpConnector {
     return {
       supportsSpecialUse: capTokens.has('SPECIAL-USE'),
       supportsCondstore: capTokens.has('CONDSTORE'),
+      supportsMove: capTokens.has('MOVE'),
+      supportsUidPlus: capTokens.has('UIDPLUS'),
     };
   }
 
@@ -967,6 +1029,8 @@ export class LudyMailImapSmtpConnector {
           nextTag,
           supportsSpecialUse: caps.supportsSpecialUse,
           supportsCondstore: caps.supportsCondstore,
+          supportsMove: caps.supportsMove,
+          supportsUidPlus: caps.supportsUidPlus,
         };
         active = conn;
         return { conn, reused: false };
@@ -1067,6 +1131,56 @@ export class LudyMailImapSmtpConnector {
         };
 
         return attempt(true);
+      },
+      applyThreadChanges: async (
+        request: WebmailWritebackRequest,
+        opts?: { deadlineMs?: number },
+      ): Promise<WebmailWritebackResult> => {
+        const overallDeadline = effectiveDeadline(opts?.deadlineMs ?? Date.now() + this.syncCeilingMs);
+        const { conn, reused } = await ensureConnection(overallDeadline);
+        try {
+          const result = await this.applyThreadChangesOnConnection(
+            conn.socket,
+            conn.reader,
+            conn.nextTag,
+            { supportsMove: conn.supportsMove, supportsUidPlus: conn.supportsUidPlus },
+            request,
+          );
+          conn.reader.setOverallDeadline(sessionDeadline);
+          return result;
+        } catch (error) {
+          dropConnection(false);
+          // Do not retry the whole request on a fresh socket after partial moves succeeded:
+          // surface error.details.movedMessages so the worker persists confirmed destination UIDs first.
+          const hasPartialMoved =
+            error instanceof DomainError &&
+            Array.isArray(error.details?.movedMessages) &&
+            error.details.movedMessages.length > 0;
+          if (
+            reused &&
+            !hasPartialMoved &&
+            !isImapAuthError(error) &&
+            Date.now() < overallDeadline &&
+            !(error instanceof DomainError && error.details?.permanent === true)
+          ) {
+            const fresh = await ensureConnection(overallDeadline);
+            try {
+              const result = await this.applyThreadChangesOnConnection(
+                fresh.conn.socket,
+                fresh.conn.reader,
+                fresh.conn.nextTag,
+                { supportsMove: fresh.conn.supportsMove, supportsUidPlus: fresh.conn.supportsUidPlus },
+                request,
+              );
+              fresh.conn.reader.setOverallDeadline(sessionDeadline);
+              return result;
+            } catch (retryError) {
+              dropConnection(false);
+              throw retryError;
+            }
+          }
+          throw error;
+        }
       },
       close: async (): Promise<void> => {
         if (closed) return;
@@ -1972,6 +2086,412 @@ export class LudyMailImapSmtpConnector {
         connectionReusable: !abortedEarly && !stoppedForTimeBudget && reader.isUsable(),
       };
     }
+  }
+
+  /**
+   * Pushes read/unread, flag/star, and folder move changes to an IMAP server (#13642).
+   * Uses RFC 6851 `UID MOVE` when advertised, falling back to `UID COPY` + `UID STORE +FLAGS (\Deleted)` + `EXPUNGE`.
+   */
+  async applyThreadChanges(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    this.assertConfig(config);
+    assertNoControlChars(secret.username, 'IMAP username');
+    assertNoControlChars(secret.password, 'IMAP password');
+    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const socket = await this.connectFn({
+      host: config.imapHost,
+      port: config.imapPort,
+      mode: 'implicit',
+      timeoutMs: Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now())),
+      ...this.tlsTestOverrides,
+    });
+    const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
+    let tagSeq = 1;
+    const nextTag = () => `W${String(tagSeq++).padStart(3, '0')}`;
+    try {
+      const caps = await this.loginAndCapabilities(socket, reader, nextTag, secret);
+      const result = await this.applyThreadChangesOnConnection(
+        socket,
+        reader,
+        nextTag,
+        { supportsMove: caps.supportsMove, supportsUidPlus: caps.supportsUidPlus },
+        request,
+      );
+      if (reader.isUsable()) {
+        socket.write(`${nextTag()} LOGOUT\r\n`);
+      }
+      return result;
+    } finally {
+      reader.dispose();
+      socket.destroy();
+    }
+  }
+
+  private async applyThreadChangesOnConnection(
+    socket: tls.TLSSocket,
+    reader: LineSocketReader,
+    nextTag: () => string,
+    caps: { supportsMove: boolean; supportsUidPlus: boolean },
+    request: WebmailWritebackRequest,
+  ): Promise<WebmailWritebackResult> {
+    const moveTo = request.moveTo ?? null;
+    if (moveTo) {
+      assertNoControlChars(moveTo.providerFolderId, 'IMAP target folder');
+    }
+
+    const byFolder = new Map<string, WebmailWritebackRequest['messages'][number][]>();
+    let hasDeferredMessages = false;
+    for (const msg of request.messages) {
+      if (msg.providerUid == null || !Number.isSafeInteger(msg.providerUid) || msg.providerUid <= 0) {
+        hasDeferredMessages = true;
+        continue;
+      }
+      assertNoControlChars(msg.providerFolderId, 'IMAP source folder');
+      const group = byFolder.get(msg.providerFolderId);
+      if (group) group.push(msg);
+      else byFolder.set(msg.providerFolderId, [msg]);
+    }
+
+    const movedMessages: WebmailWritebackMovedMessage[] = [];
+    const parseSelectUidvalidity = (lines: readonly string[]): number | null => {
+      for (const line of lines) {
+        const uv = /\[UIDVALIDITY\s+(\d+)\]/i.exec(line);
+        if (uv?.[1]) {
+          const n = Number(uv[1]);
+          if (Number.isSafeInteger(n) && n > 0) return n;
+        }
+      }
+      return null;
+    };
+    const selectFolderChecked = async (
+      folderName: string,
+      expectedUidvalidity: number | null | undefined,
+    ): Promise<number> => {
+      if (expectedUidvalidity == null || !Number.isSafeInteger(expectedUidvalidity) || expectedUidvalidity <= 0) {
+        throw new DomainError('MAILBOX_UIDVALIDITY_MISMATCH', 503, `Missing stored UIDVALIDITY for ${folderName}`, {
+          permanent: false,
+          movedMessages,
+        });
+      }
+      reader.setOperationTimeout(this.timeoutMs);
+      const selectTag = nextTag();
+      socket.write(`${selectTag} SELECT ${escapeImapQuoted(folderName)}\r\n`);
+      const selectRes = await readImapTagged(reader, selectTag);
+      if (selectRes.status !== 'OK') {
+        const permanent = /NONEXISTENT|TRYCREATE|doesn't exist/i.test(selectRes.taggedLine);
+        throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `IMAP SELECT failed for ${folderName}`, {
+          permanent,
+          movedMessages,
+        });
+      }
+      const serverUidvalidity = parseSelectUidvalidity([...selectRes.untagged, selectRes.taggedLine]);
+      if (serverUidvalidity === null || serverUidvalidity !== expectedUidvalidity) {
+        throw new DomainError('MAILBOX_UIDVALIDITY_MISMATCH', 503, `IMAP UIDVALIDITY changed for ${folderName}`, {
+          permanent: false,
+          movedMessages,
+        });
+      }
+      return serverUidvalidity;
+    };
+    const fetchUidMetadata = async (
+      uid: number,
+    ): Promise<{ size: number; internalDate: string } | null> => {
+      reader.setOperationTimeout(this.timeoutMs);
+      const tag = nextTag();
+      socket.write(`${tag} UID FETCH ${uid} (RFC822.SIZE INTERNALDATE)\r\n`);
+      const res = await readImapTagged(reader, tag);
+      if (res.status !== 'OK') return null;
+      for (const line of res.untagged) {
+        const sizeMatch = /\bRFC822\.SIZE\s+(\d+)\b/i.exec(line);
+        const dateMatch = /\bINTERNALDATE\s+"([^"]+)"/i.exec(line);
+        if (sizeMatch?.[1] && dateMatch?.[1]) {
+          const size = Number(sizeMatch[1]);
+          if (Number.isSafeInteger(size) && size >= 0) {
+            return { size, internalDate: dateMatch[1] };
+          }
+        }
+      }
+      return null;
+    };
+    const findUidInTargetByMessageId = async (
+      targetFolder: string,
+      rfcMessageId: string | null | undefined,
+      sourceMeta: { size: number; internalDate: string } | null,
+    ): Promise<{ uidvalidity: string; dstUid: number } | null> => {
+      if (!rfcMessageId || /[\r\n\0]/.test(rfcMessageId) || !sourceMeta) return null;
+      reader.setOperationTimeout(this.timeoutMs);
+      const selTag = nextTag();
+      socket.write(`${selTag} EXAMINE ${escapeImapQuoted(targetFolder)}\r\n`);
+      const selRes = await readImapTagged(reader, selTag);
+      if (selRes.status !== 'OK') return null;
+      const uv = parseSelectUidvalidity([...selRes.untagged, selRes.taggedLine]);
+      if (uv === null) return null;
+      const uids = new Set<number>();
+      reader.setOperationTimeout(this.timeoutMs);
+      const searchTag = nextTag();
+      socket.write(`${searchTag} UID SEARCH HEADER Message-ID ${escapeImapQuoted(rfcMessageId)}\r\n`);
+      const searchRes = await reader.readSearchTagged(searchTag, uids);
+      if (searchRes.status !== 'OK' || uids.size === 0) return null;
+      const candidates = [...uids].filter((u) => Number.isSafeInteger(u) && u > 0).sort((a, b) => b - a).slice(0, 20);
+      for (const candidateUid of candidates) {
+        const meta = await fetchUidMetadata(candidateUid);
+        if (meta && meta.size === sourceMeta.size && meta.internalDate === sourceMeta.internalDate) {
+          return { uidvalidity: String(uv), dstUid: candidateUid };
+        }
+      }
+      return null;
+    };
+    const applyFlagStoreBatch = async (
+      uids: readonly number[],
+      flag: '\\Seen' | '\\Flagged',
+      on: boolean,
+    ): Promise<void> => {
+      if (uids.length === 0) return;
+      const op = on ? '+FLAGS.SILENT' : '-FLAGS.SILENT';
+      const CHUNK_SIZE = 100;
+      const uniqueUids = [...new Set(uids)];
+      for (let i = 0; i < uniqueUids.length; i += CHUNK_SIZE) {
+        const chunk = uniqueUids.slice(i, i + CHUNK_SIZE);
+        reader.setOperationTimeout(this.timeoutMs);
+        const tag = nextTag();
+        socket.write(`${tag} UID STORE ${chunk.join(',')} ${op} (${flag})\r\n`);
+        const res = await readImapTagged(reader, tag);
+        if (res.status !== 'OK') {
+          const permanent = res.status === 'NO' && /READ-ONLY|NOPERM|permission/i.test(res.taggedLine);
+          throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `IMAP STORE ${flag} failed`, {
+            permanent,
+            movedMessages,
+          });
+        }
+      }
+    };
+
+    // Pass 1: apply ALL read/flag updates in batched UID STORE chunks (and mirror to duplicate UID aliases)
+    // BEFORE any move so a permanent move failure never discards read/star changes (#13642).
+    if (request.isRead != null || request.isFlagged != null) {
+      for (const [folderName, msgs] of byFolder) {
+        const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
+        await selectFolderChecked(folderName, expectedUv);
+        if (request.isRead != null) {
+          const readUids = msgs.filter((m) => m.eligibleForRead !== false).map((m) => m.providerUid!);
+          await applyFlagStoreBatch(readUids, '\\Seen', request.isRead);
+        }
+        if (request.isFlagged != null) {
+          const flagUids = msgs.map((m) => m.providerUid!);
+          await applyFlagStoreBatch(flagUids, '\\Flagged', request.isFlagged);
+        }
+      }
+
+      const dupByFolder = new Map<
+        string,
+        Array<{ uid: number; expectedUidvalidity: number | null | undefined; applyRead: boolean }>
+      >();
+      for (const msg of request.messages) {
+        const applyRead = request.isRead != null && msg.eligibleForRead !== false;
+        if (!applyRead && request.isFlagged == null) continue;
+        for (const dup of msg.duplicateUids ?? []) {
+          assertNoControlChars(dup.providerFolderId, 'IMAP duplicate folder');
+          const list = dupByFolder.get(dup.providerFolderId) ?? [];
+          list.push({ uid: dup.uid, expectedUidvalidity: dup.expectedUidvalidity, applyRead });
+          dupByFolder.set(dup.providerFolderId, list);
+        }
+      }
+      for (const [dupFolder, dups] of dupByFolder) {
+        await selectFolderChecked(dupFolder, dups[0]?.expectedUidvalidity ?? null);
+        if (request.isRead != null) {
+          const readDupUids = dups.filter((d) => d.applyRead).map((d) => d.uid);
+          await applyFlagStoreBatch(readDupUids, '\\Seen', request.isRead);
+        }
+        if (request.isFlagged != null) {
+          const flagDupUids = dups.map((d) => d.uid);
+          await applyFlagStoreBatch(flagDupUids, '\\Flagged', request.isFlagged);
+        }
+      }
+    }
+
+    // Pass 2: execute moves after all flag updates have succeeded.
+    if (moveTo) {
+      const flagsApplied = !hasDeferredMessages && (request.isRead != null || request.isFlagged != null);
+      try {
+        for (const [folderName, msgs] of byFolder) {
+        const moveMsgs = msgs.filter(
+          (m) =>
+            m.eligibleForMove !== false &&
+            (m.folderKind !== 'sent' || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam'),
+        );
+        if (moveMsgs.length === 0) continue;
+        const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
+        await selectFolderChecked(folderName, expectedUv);
+
+        for (const msg of moveMsgs) {
+          const uid = msg.providerUid!;
+          if (folderName === moveTo.providerFolderId) {
+            movedMessages.push({
+              messageId: msg.messageId,
+              providerUid: uid,
+              destinationUidvalidity: expectedUv !== null ? String(expectedUv) : null,
+            });
+            continue;
+          }
+
+          const sourceMeta = msg.rfcMessageId ? await fetchUidMetadata(uid) : null;
+
+          if (caps.supportsMove) {
+            reader.setOperationTimeout(this.timeoutMs);
+            const moveTag = nextTag();
+            socket.write(`${moveTag} UID MOVE ${uid} ${escapeImapQuoted(moveTo.providerFolderId)}\r\n`);
+            const moveRes = await readImapTagged(reader, moveTag);
+            if (moveRes.status !== 'OK') {
+              const permanent = /TRYCREATE|NONEXISTENT|doesn't exist/i.test(moveRes.taggedLine);
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID MOVE failed', {
+                permanent,
+                failedMoveOnly: true,
+                flagsApplied,
+                movedMessages,
+              });
+            }
+            let copyUid = parseImapCopyUid([...moveRes.untagged, moveRes.taggedLine], uid);
+            if (!copyUid) {
+              copyUid = await findUidInTargetByMessageId(
+                moveTo.providerFolderId,
+                msg.rfcMessageId,
+                sourceMeta,
+              );
+              if (moveMsgs[moveMsgs.length - 1] !== msg) {
+                await selectFolderChecked(folderName, expectedUv);
+              }
+            }
+            if (copyUid) {
+              movedMessages.push({
+                messageId: msg.messageId,
+                providerUid: copyUid.dstUid,
+                destinationUidvalidity: copyUid.uidvalidity,
+              });
+            }
+          } else {
+            // Never issue bare EXPUNGE without UIDPLUS: it would permanently delete unrelated \Deleted mail.
+            if (!caps.supportsUidPlus) {
+              throw new DomainError(
+                'MAILBOX_WRITEBACK_FAILED',
+                503,
+                'IMAP server lacks MOVE and UIDPLUS capabilities',
+                { permanent: true, failedMoveOnly: true, flagsApplied, movedMessages },
+              );
+            }
+
+            let copyUid = await findUidInTargetByMessageId(
+              moveTo.providerFolderId,
+              msg.rfcMessageId,
+              sourceMeta,
+            );
+            if (copyUid) {
+              // When reusing an existing copy in the target folder, Pass 1 only updated the source UID;
+              // apply newly requested flags to the destination copy before expunging the source (#13642).
+              const applyTargetRead = request.isRead != null && msg.eligibleForRead !== false;
+              if (applyTargetRead || request.isFlagged != null) {
+                const targetUv = Number(copyUid.uidvalidity);
+                await selectFolderChecked(moveTo.providerFolderId, targetUv);
+                if (applyTargetRead && request.isRead != null) {
+                  await applyFlagStoreBatch([copyUid.dstUid], '\\Seen', request.isRead);
+                }
+                if (request.isFlagged != null) {
+                  await applyFlagStoreBatch([copyUid.dstUid], '\\Flagged', request.isFlagged);
+                }
+              }
+              await selectFolderChecked(folderName, expectedUv);
+            } else {
+              await selectFolderChecked(folderName, expectedUv);
+              reader.setOperationTimeout(this.timeoutMs);
+              const copyTag = nextTag();
+              socket.write(`${copyTag} UID COPY ${uid} ${escapeImapQuoted(moveTo.providerFolderId)}\r\n`);
+              const copyRes = await readImapTagged(reader, copyTag);
+              if (copyRes.status !== 'OK') {
+                const permanent = /TRYCREATE|NONEXISTENT|doesn't exist/i.test(copyRes.taggedLine);
+                throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID COPY failed', {
+                  permanent,
+                  failedMoveOnly: true,
+                  flagsApplied,
+                  movedMessages,
+                });
+              }
+              copyUid = parseImapCopyUid([...copyRes.untagged, copyRes.taggedLine], uid);
+              if (!copyUid) {
+                copyUid = await findUidInTargetByMessageId(
+                  moveTo.providerFolderId,
+                  msg.rfcMessageId,
+                  sourceMeta,
+                );
+                await selectFolderChecked(folderName, expectedUv);
+              }
+            }
+
+            reader.setOperationTimeout(this.timeoutMs);
+            const delTag = nextTag();
+            socket.write(`${delTag} UID STORE ${uid} +FLAGS.SILENT (\\Deleted)\r\n`);
+            const delRes = await readImapTagged(reader, delTag);
+            if (delRes.status !== 'OK') {
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP STORE \\Deleted failed', {
+                permanent: false,
+                failedMoveOnly: true,
+                flagsApplied,
+                movedMessages,
+              });
+            }
+
+            reader.setOperationTimeout(this.timeoutMs);
+            const expTag = nextTag();
+            socket.write(`${expTag} UID EXPUNGE ${uid}\r\n`);
+            const expRes = await readImapTagged(reader, expTag);
+            if (expRes.status !== 'OK') {
+              throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, 'IMAP UID EXPUNGE failed', {
+                permanent: false,
+                failedMoveOnly: true,
+                flagsApplied,
+                movedMessages,
+              });
+            }
+
+            if (copyUid) {
+              movedMessages.push({
+                messageId: msg.messageId,
+                providerUid: copyUid.dstUid,
+                destinationUidvalidity: copyUid.uidvalidity,
+              });
+            }
+          }
+        }
+      }
+      } catch (error) {
+        if (error instanceof DomainError && Array.isArray(error.details?.movedMessages)) {
+          throw error;
+        }
+        if (movedMessages.length > 0) {
+          if (error instanceof DomainError) {
+            throw new DomainError(error.code, error.status, error.message, {
+              ...error.details,
+              failedMoveOnly: true,
+              flagsApplied,
+              movedMessages,
+            });
+          }
+          throw new DomainError(
+            'MAILBOX_WRITEBACK_FAILED',
+            503,
+            error instanceof Error ? error.message : 'IMAP writeback failed',
+            { permanent: false, failedMoveOnly: true, flagsApplied, movedMessages },
+          );
+        }
+        throw error;
+      }
+    }
+
+    return {
+      movedMessages,
+      ...(hasDeferredMessages ? { hasDeferredMessages: true } : {}),
+    };
   }
 
   /** SMTP does not guarantee idempotent sent-folder lookup; worker must mark crashed sends ambiguous. */

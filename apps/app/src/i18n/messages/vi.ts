@@ -64173,6 +64173,9 @@ export const vi = {
         apply: 'Áp dụng lô đồng bộ hộp thư trong Mail (hệ thống)',
         imap_state: 'Đọc trạng thái đồng bộ IMAP của hộp thư (hệ thống)',
         outlook_state: 'Đọc trạng thái đồng bộ Outlook của hộp thư (hệ thống)',
+        writeback_claim: 'Nhận chuỗi email chờ đồng bộ ngược lên nhà cung cấp (hệ thống)',
+        writeback_ack: 'Xác nhận đã đồng bộ ngược thay đổi chuỗi email (hệ thống)',
+        writeback_fail: 'Ghi nhận lỗi và hẹn thử lại đồng bộ ngược chuỗi email (hệ thống)',
       },
       ai: {
         check_status: 'Kiểm tra công tắc dừng AI của Mail (hệ thống)',

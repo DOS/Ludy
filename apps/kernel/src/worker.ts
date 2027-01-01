@@ -8458,15 +8458,25 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
                 ludyMail &&
                 (row.type === 'mail.mailbox.connected' ||
                   row.type === 'mail.mailbox.sync_requested' ||
+                  row.type === 'mail.mailbox.writeback_requested' ||
                   row.type === 'mail.mailbox.disconnect_requested')
               ) {
                 const mailboxId = typeof row.payload.mailboxId === 'string' ? row.payload.mailboxId : '';
                 if (!mailboxId) return null;
+                const writebackOnly = row.type === 'mail.mailbox.writeback_requested';
                 return boss.send(
                   QUEUES.mailSync,
-                  { orgId: row.org_id, mailboxId } satisfies MailSyncJob,
                   {
-                    singletonKey: jobKey(row.org_id, QUEUES.mailSync, mailboxId),
+                    orgId: row.org_id,
+                    mailboxId,
+                    ...(writebackOnly ? { writebackOnly: true as const } : {}),
+                  } satisfies MailSyncJob,
+                  {
+                    singletonKey: jobKey(
+                      row.org_id,
+                      QUEUES.mailSync,
+                      writebackOnly ? `${mailboxId}:writeback` : mailboxId,
+                    ),
                     retryLimit: 3,
                     retryDelay: 15,
                     retryBackoff: true,

@@ -5391,4 +5391,268 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(erasedAfter.msg.from_address).toBe('redacted@erased.invalid');
     expect(erasedAfter.msg.sanitized_html_key).toBeNull();
   });
+
+  it('queues move, read, and star writebacks, protects them from stale syncs, retries safely, and keeps message.folder_id aligned (#13642)', async () => {
+    const owner = await newUser('owner-writeback');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Writeback Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      {
+        provider: 'sandbox',
+        emailAddress: 'wb@example.com',
+        displayName: 'Writeback Box',
+      },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10 },
+          { providerFolderId: 'ARCHIVE', name: 'Archive', kind: 'archive', sortOrder: 40 },
+          { providerFolderId: 'TRASH', name: 'Trash', kind: 'trash', sortOrder: 60 },
+        ],
+        messages: [
+          {
+            providerMessageId: 'wb-msg-1',
+            providerThreadId: 'wb-thr-1',
+            providerFolderIds: ['INBOX'],
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'wb@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Writeback test',
+            bodyText: 'Hello writeback',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 22, 9, 0, 0)).toISOString(),
+            attachments: [],
+          },
+          {
+            providerMessageId: 'wb-msg-2',
+            providerThreadId: 'wb-thr-1',
+            providerFolderIds: ['INBOX'],
+            direction: 'inbound',
+            fromAddress: 'sender@example.com',
+            fromName: 'Sender',
+            toAddresses: [{ email: 'wb@example.com', name: null }],
+            ccAddresses: [],
+            bccAddresses: [],
+            replyToAddresses: [],
+            subject: 'Re: Writeback test',
+            bodyText: 'Follow up',
+            isRead: false,
+            isFlagged: false,
+            labels: [],
+            sentAt: new Date(Date.UTC(2026, 11, 22, 9, 5, 0)).toISOString(),
+            attachments: [],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const { threadId, msg1Id, msg2Id, archiveFolderId } = await withAdmin(async (c) => {
+      const m1 = (
+        await c.query<{ id: string; thread_id: string }>(
+          `SELECT id, thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'wb-msg-1'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const m2 = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'wb-msg-2'`,
+          [orgId],
+        )
+      ).rows[0]!;
+      const arch = (
+        await c.query<{ id: string }>(
+          `SELECT id FROM ludy_mail.folder WHERE org_id = $1 AND mailbox_id = $2 AND kind = 'archive'`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      return { threadId: m1.thread_id, msg1Id: m1.id, msg2Id: m2.id, archiveFolderId: arch.id };
+    });
+
+    await api.execute('mail.thread.mark_read', { threadId, read: true }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.set_flagged', { threadId, flagged: true }, { actor: asUser(owner.id), orgId });
+    await api.execute('mail.thread.move', { threadId, targetFolderKind: 'archive' }, { actor: asUser(owner.id), orgId });
+
+    // Verify outbox emitted mail.mailbox.writeback_requested.
+    const outboxCount = await withAdmin(
+      async (c) =>
+        (
+          await c.query(
+            `SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'mail.mailbox.writeback_requested' AND payload->>'mailboxId' = $2`,
+            [orgId, box.id],
+          )
+        ).rowCount ?? 0,
+    );
+    expect(outboxCount).toBeGreaterThanOrEqual(3);
+
+    // While writebacks are pending, a stale sync flagUpdate MUST NOT undo move, read, or star.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          {
+            providerMessageId: 'wb-msg-1',
+            isRead: false,
+            isFlagged: false,
+            providerFolderIds: ['INBOX'],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const midState = await withAdmin(async (c) => {
+      const thr = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, threadId],
+        )
+      ).rows[0]!;
+      const folders = (
+        await c.query<{ kind: string }>(
+          `SELECT f.kind FROM ludy_mail.thread_folder tf JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id WHERE tf.org_id = $1 AND tf.thread_id = $2`,
+          [orgId, threadId],
+        )
+      ).rows.map((r) => r.kind);
+      return { thr, folders };
+    });
+    expect(midState.thr.is_flagged).toBe(true);
+    expect(midState.thr.unread_count).toBe(0);
+    expect(midState.folders).toEqual(['archive']);
+
+    // Worker atomically claims pending writebacks (with lease + generation numbers).
+    const pending1 = await worker.execute<{
+      items: Array<{
+        threadId: string;
+        pendingMoveFolderId: string | null;
+        pendingMoveGen: number | null;
+        pendingRead: boolean | null;
+        pendingReadGen: number | null;
+        pendingFlag: boolean | null;
+        pendingFlagGen: number | null;
+        messages: Array<{ messageId: string }>;
+      }>;
+    }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
+    expect(pending1.items).toHaveLength(1);
+    const item = pending1.items[0]!;
+    expect(item.pendingMoveFolderId).toBe(archiveFolderId);
+    expect(item.pendingRead).toBe(true);
+    expect(item.pendingFlag).toBe(true);
+
+    // While leased, a second concurrent worker claim returns empty.
+    const leasedAgain = await worker.execute<{ items: unknown[] }>(
+      'mail.sync.writeback_claim',
+      { mailboxId: box.id },
+      { actor: sysActor, orgId },
+    );
+    expect(leasedAgain.items).toHaveLength(0);
+
+    // Transient failure releases lease, schedules exponential backoff, and keeps pending guards active.
+    const failRes = await worker.execute<{ attempts: number; gaveUp: boolean; nextAttemptAt: string | null }>(
+      'mail.sync.writeback_fail',
+      {
+        mailboxId: box.id,
+        threadId,
+        errorCode: 'HTTP_503',
+        appliedMoveGen: item.pendingMoveGen,
+        appliedReadGen: item.pendingReadGen,
+        appliedFlagGen: item.pendingFlagGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(failRes.attempts).toBe(1);
+    expect(failRes.gaveUp).toBe(false);
+    expect(failRes.nextAttemptAt).not.toBeNull();
+
+    // While backed off, writeback_claim hides it until nextAttemptAt arrives.
+    const pendingDuringBackoff = await worker.execute<{ items: unknown[] }>(
+      'mail.sync.writeback_claim',
+      { mailboxId: box.id },
+      { actor: sysActor, orgId },
+    );
+    expect(pendingDuringBackoff.items).toHaveLength(0);
+
+    // Simulate a newer user read toggle while the earlier writeback was in flight.
+    await api.execute('mail.thread.mark_read', { threadId, read: false }, { actor: asUser(owner.id), orgId });
+
+    // ACK with the OLD read gen must clear move and flag, update message.folder_id,
+    // and preserve the newer pending_read = false!
+    const ackRes = await worker.execute<{
+      clearedMove: boolean;
+      clearedRead: boolean;
+      clearedFlag: boolean;
+      updatedMessages: number;
+    }>(
+      'mail.sync.writeback_ack',
+      {
+        mailboxId: box.id,
+        threadId,
+        appliedMoveGen: item.pendingMoveGen,
+        movedFolderId: archiveFolderId,
+        movedMessages: [{ messageId: msg1Id }, { messageId: msg2Id }],
+        appliedReadGen: item.pendingReadGen,
+        appliedFlagGen: item.pendingFlagGen,
+      },
+      { actor: sysActor, orgId },
+    );
+    expect(ackRes.clearedMove).toBe(true);
+    expect(ackRes.clearedFlag).toBe(true);
+    expect(ackRes.clearedRead).toBe(false);
+    expect(ackRes.updatedMessages).toBe(2);
+
+    // Confirm BOTH messages now point to archiveFolderId so a later sibling flagUpdate cannot undo the move!
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        flagUpdates: [
+          {
+            providerMessageId: 'wb-msg-1',
+            providerFolderIds: ['ARCHIVE'],
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterState = await withAdmin(async (c) => {
+      const msgFolders = (
+        await c.query<{ folder_id: string }>(
+          `SELECT folder_id FROM ludy_mail.message WHERE org_id = $1 AND thread_id = $2 ORDER BY provider_message_id`,
+          [orgId, threadId],
+        )
+      ).rows.map((r) => r.folder_id);
+      const threadFolders = (
+        await c.query<{ kind: string }>(
+          `SELECT f.kind FROM ludy_mail.thread_folder tf JOIN ludy_mail.folder f ON f.org_id = tf.org_id AND f.id = tf.folder_id WHERE tf.org_id = $1 AND tf.thread_id = $2`,
+          [orgId, threadId],
+        )
+      ).rows.map((r) => r.kind);
+      const thr = (
+        await c.query<{ pending_read: boolean | null; pending_move_folder_id: string | null; pending_flag: boolean | null }>(
+          `SELECT pending_read, pending_move_folder_id, pending_flag FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, threadId],
+        )
+      ).rows[0]!;
+      return { msgFolders, threadFolders, thr };
+    });
+    expect(afterState.msgFolders).toEqual([archiveFolderId, archiveFolderId]);
+    expect(afterState.threadFolders).toEqual(['archive']);
+    expect(afterState.thr.pending_move_folder_id).toBeNull();
+    expect(afterState.thr.pending_flag).toBeNull();
+    expect(afterState.thr.pending_read).toBe(false);
+  });
 });
