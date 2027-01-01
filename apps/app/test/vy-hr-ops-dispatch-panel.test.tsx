@@ -1049,6 +1049,7 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     const offersOnlyNoBudgetBadges = container.querySelector('[data-testid="vy-hr-ops-budget-cost-badges"]')!;
     expect(offersOnlyNoBudgetBadges.textContent).toContain('Ngân sách: ẩn (PDPL)');
     expect(offersOnlyNoBudgetBadges.textContent).not.toContain('Chưa đặt hạn mức');
+    expect(offersOnlyNoBudgetBadges.textContent).not.toContain('Chênh lệch:');
     expect(offersOnlyNoBudgetBadges.textContent).toContain('Ẩn tổng offer đã cam kết (bảo vệ PDPL)');
 
     await act(async () => {

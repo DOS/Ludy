@@ -88,7 +88,7 @@ function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
     ) {
       let j = i + 9;
       while (j < text.length && ' \t\n\r\f'.includes(text[j] ?? '')) j += 1;
-      if (j >= text.length) return hitCap;
+      if (j >= text.length) return true;
       if (/^(?:html|svg)(?=[\s/>]|$)/i.test(text.slice(j, j + 10))) return true;
       let quote: '"' | "'" | null = null;
       let bracketDepth = 0;
@@ -103,8 +103,14 @@ function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
         if (bracketDepth > 0 && text.startsWith('<!--', j)) {
           const from = j + 4;
           if (nextNormal !== -1 && nextNormal < from) nextNormal = text.indexOf('-->', from);
-          if (nextNormal < 0) return hitCap;
+          if (nextNormal < 0) return true;
           j = nextNormal + 3;
+          continue;
+        }
+        if (bracketDepth > 0 && text.startsWith('<?', j)) {
+          const close = text.indexOf('?>', j + 2);
+          if (close < 0) return true;
+          j = close + 2;
           continue;
         }
         if (ch === '"' || ch === "'") {
@@ -129,12 +135,14 @@ function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
         }
         j += 1;
       }
-      if (!closed) return hitCap;
+      if (!closed) return true;
       i = j;
       continue;
     }
     break;
   }
+  if (i >= text.length) return hitCap;
+  if (hitCap && text.length - i < 96) return true;
   return HTML_OR_SVG_ROOT.test(text.slice(i, i + 96));
 }
 
