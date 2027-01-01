@@ -1318,11 +1318,12 @@ jobs:
           echo "::notice title=Web bundle check skipped::DEPLOY_APP_URL is not set; release branch points to $SHA without verifying the live static bundle against /version."
 
   # Optional non-blocking Vietnamese release changelog broadcast to Telegram and Zalo Bot (#14208).
-  # Secrets live strictly in the `release-notify` GitHub Environment; missing secrets skip cleanly with exit 0.
+  # Secrets live strictly in the `release-notify` GitHub Environment (restricted to protected `v*` tags)
+  # and are only read when `vars.RELEASE_BROADCAST_ENABLED == 'true'`. Missing channel secrets skip with exit 0.
   release-broadcast:
     name: Broadcast release notes
     needs: [target, deploy, release-branch, release-notes]
-    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.target.result == 'success' && needs.deploy.result == 'success' && needs.release-branch.result == 'success' && needs.target.outputs.action == 'deploy' && needs.target.outputs.environment == 'pilot' && needs.deploy.outputs.deployed == 'true' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.run_attempt == 1 && github.ref_type == 'tag' && needs.target.result == 'success' && needs.deploy.result == 'success' && needs.release-branch.result == 'success' && needs.release-notes.result == 'success' && needs.target.outputs.action == 'deploy' && needs.target.outputs.environment == 'pilot' && needs.deploy.outputs.deployed == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
@@ -1331,16 +1332,32 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: vars.RELEASE_BROADCAST_ENABLED == 'true'
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ needs.target.outputs.sha }}
 
-      - name: Broadcast release changelog
+      - name: Fetch release notes
+        id: notes
+        if: vars.RELEASE_BROADCAST_ENABLED == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.target.outputs.release }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$TAG" != *..* ]] || { echo '::error::unexpected release tag'; exit 1; }
+          previous="$(git describe --tags --abbrev=0 --match 'v*' -- "$TAG^" 2>/dev/null || true)"
+          if [[ ! "$previous" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ || "$previous" == *..* ]]; then previous=''; fi
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          gh release view "$TAG" --json body --jq '.body // ""' > "$RUNNER_TEMP/release-notes.md" 2>/dev/null || : > "$RUNNER_TEMP/release-notes.md"
+
+      - name: Broadcast release changelog
+        if: vars.RELEASE_BROADCAST_ENABLED == 'true'
+        env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           TAG: ${{ needs.target.outputs.release }}
+          PREVIOUS_TAG: ${{ steps.notes.outputs.previous }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           ZALO_BOT_TOKEN: ${{ secrets.ZALO_BOT_TOKEN }}
@@ -1348,13 +1365,11 @@ jobs:
           ZALO_BOT_API_BASE: ${{ vars.ZALO_BOT_API_BASE }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]] || { echo '::error::unexpected release tag'; exit 1; }
-          previous="$(git describe --tags --abbrev=0 --match 'v*' -- "$TAG^" 2>/dev/null || true)"
-          gh release view "$TAG" --json body --jq '.body // ""' > "$RUNNER_TEMP/release-notes.md" 2>/dev/null || : > "$RUNNER_TEMP/release-notes.md"
-          if [ -n "$previous" ]; then
+          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ && "$TAG" != *..* ]] || { echo '::error::unexpected release tag'; exit 1; }
+          if [ -n "${PREVIOUS_TAG:-}" ]; then
             node tools/ci/release-broadcast.mjs \
               --tag "$TAG" \
-              --previous-tag "$previous" \
+              --previous-tag "$PREVIOUS_TAG" \
               --notes-file "$RUNNER_TEMP/release-notes.md" \
               --whats-new apps/app/src/lib/whats-new.ts
           else
@@ -1363,3 +1378,8 @@ jobs:
               --notes-file "$RUNNER_TEMP/release-notes.md" \
               --whats-new apps/app/src/lib/whats-new.ts
           fi
+
+      - name: Note release broadcast disabled
+        if: vars.RELEASE_BROADCAST_ENABLED != 'true'
+        run: |
+          echo '::notice title=Release broadcast skipped::Set RELEASE_BROADCAST_ENABLED=true in the release-notify environment (restricted to v* tags) to enable Telegram/Zalo release broadcasts.'

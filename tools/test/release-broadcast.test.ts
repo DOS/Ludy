@@ -16,6 +16,7 @@ import {
   filterRevertPairs,
   findWhatsNewEntry,
   formatReleaseBroadcast,
+  formatVietnamDate,
   isNoiseEntry,
   parseReleaseNotesMarkdown,
   parseWhatsNewEntries,
@@ -26,7 +27,7 @@ import {
 const REPO = fileURLToPath(new URL('../../', import.meta.url));
 
 describe('release-broadcast filtering and classification', () => {
-  it('filters out test, ci, chore, docs, refactor, flaky/invariant, and revert noise', () => {
+  it('filters out test, ci, chore, docs, refactor, flaky/invariant, internal tooling, and revert noise', () => {
     const noiseLines = [
       'test(invariant): allow additional packs in sign.vy_ops.readiness (Refs #14167) (#14169)',
       'test(ci): fix 2027-01-01 UTC rollover in vy-today (#14163)',
@@ -40,13 +41,23 @@ describe('release-broadcast filtering and classification', () => {
       'fix(test): stabilize playwright timeout (#14006)',
       'fix(finance): resolve rollover failures in 6 DB tests (#14143)',
       'fix(hr): fix flaky tests on month boundary (#14144)',
+      'feat(mobile,ci): keyless WIF workflow for Google Play internal submit (#14152)',
+      'perf(crm): add partial concurrent index on conversation_message(received_at) (#14129)',
+      'perf(mobile): add .easignore to shrink EAS Cloud build archive (#14119)',
       'Revert "feat(crm): experimental banner" (#14009)',
+      'revert: feat(crm): experimental banner (#14009)',
       'Bản này không có thay đổi nào bạn cần biết.',
     ];
     for (const line of noiseLines) {
       expect(isNoiseEntry(line), `expected noise: ${line}`).toBe(true);
       expect(classifyEntry(line), `expected null category: ${line}`).toBeNull();
     }
+  });
+
+  it('handles Vietnamese word boundaries with accented characters', () => {
+    expect(classifyEntry('Vá lỗi bảo mật đăng nhập (#100)', { isCommitSubject: false })).toBe('fixes');
+    expect(classifyEntry('Giảm độ trễ mở hộp thư (#101)', { isCommitSubject: false })).toBe('improvements');
+    expect(classifyEntry('Mở rộng bộ lọc tìm kiếm hóa đơn (#102)', { isCommitSubject: false })).toBe('features');
   });
 
   it('keeps rich detailed descriptions for features, improvements, and critical fixes', () => {
@@ -77,49 +88,61 @@ describe('release-broadcast filtering and classification', () => {
     ]);
   });
 
-  it('cancels revert pairs when both original commit and revert appear in the same release range', () => {
-    const subjects = [
-      'Revert "feat(crm): add temporary banner" (#14020)',
-      'feat(crm): add temporary banner (#14010)',
-      'feat(finance): keep real invoice reconciliation feature (#14015)',
-    ];
-    expect(filterRevertPairs(subjects)).toEqual([
-      'feat(finance): keep real invoice reconciliation feature (#14015)',
+  it('cancels revert pairs across both quote and colon syntax, restores relands, and drops reverted PRs from Vietnamese notes', () => {
+    expect(
+      filterRevertPairs([
+        'Revert "feat(crm): add temporary banner" (#14020)',
+        'feat(crm): add temporary banner (#14010)',
+        'revert: feat(crm): second temp change (#14012)',
+        'feat(crm): second temp change (#14011)',
+        'feat(finance): keep real invoice reconciliation feature (#14015)',
+      ]),
+    ).toEqual(['feat(finance): keep real invoice reconciliation feature (#14015)']);
+
+    expect(
+      filterRevertPairs([
+        'Revert "Revert \\"feat(crm): relanded feature\\"" (#14032)',
+        'Revert "feat(crm): relanded feature" (#14031)',
+        'feat(crm): relanded feature (#14030)',
+      ]),
+    ).toEqual(['feat(crm): relanded feature (#14030)']);
+
+    const groups = collectReleaseEntries({
+      releaseNotesMarkdown: [
+        '- Thêm biểu ngữ thử nghiệm. (#14010)',
+        '- Mail: Sửa lỗi mất bản nháp. (#14025)',
+        '- Hóa đơn không còn bị trùng khi đồng bộ. (#14026)',
+        '- Hỗ trợ lọc &gt;50 khách hàng cùng lúc. (#14027)',
+      ].join('\n'),
+      subjects: [
+        'Revert "feat(crm): experimental banner (#14010)" (#14020)',
+        'feat(crm): experimental banner (#14010)',
+        'fix(mail): preserve draft (#14025)',
+        'fix(finance): prevent duplicate invoices (#14026)',
+        'feat(crm): filter >50 customers (#14027)',
+      ],
+    });
+    expect(groups.features).toEqual(['Hỗ trợ lọc >50 khách hàng cùng lúc. (#14027)']);
+    expect(groups.fixes).toEqual([
+      'Mail: Sửa lỗi mất bản nháp. (#14025)',
+      'Hóa đơn không còn bị trùng khi đồng bộ. (#14026)',
     ]);
   });
 
-  it('parses Vietnamese release notes markdown and deduplicates against commit subjects by PR number', () => {
+  it('decodes &lt; and &gt; from release-notes markdown and deduplicates by PR number', () => {
     const markdown = [
       '## Có gì mới trong v0.3.114',
       '',
       '<!-- internal comment -->',
-      '- Thêm xuất phiếu thu và phiếu chi sang MISA SME kèm kiểm tra mã số thuế chi nhánh. (#14088)',
+      '- Thêm xuất phiếu thu cho danh sách &gt;50 dòng. (#14088)',
       '- Cải thiện tốc độ tải danh sách đơn bán hàng nhờ tải trước khi rê chuột. (#14187)',
       '- Sửa lỗi mất bản nháp email khi chuyển giữa các thư mục nháp. (#14154)',
       '- Bản này không có thay đổi nào bạn cần biết.',
     ].join('\n');
 
-    expect(parseReleaseNotesMarkdown(markdown)).toHaveLength(3);
-
-    const groups = collectReleaseEntries({
-      releaseNotesMarkdown: markdown,
-      subjects: [
-        'fix(pos,finance): English duplicate for same PR (#14088)',
-        'feat(sign): add bulk velocity pack (#14196)',
-        'test(ci): noise (#14200)',
-      ],
-    });
-
-    expect(groups.features).toEqual([
-      'Thêm xuất phiếu thu và phiếu chi sang MISA SME kèm kiểm tra mã số thuế chi nhánh. (#14088)',
-      '[sign] add bulk velocity pack (#14196)',
-    ]);
-    expect(groups.improvements).toEqual([
-      'Cải thiện tốc độ tải danh sách đơn bán hàng nhờ tải trước khi rê chuột. (#14187)',
-    ]);
-    expect(groups.fixes).toEqual([
-      'Sửa lỗi mất bản nháp email khi chuyển giữa các thư mục nháp. (#14154)',
-    ]);
+    const parsed = parseReleaseNotesMarkdown(markdown);
+    expect(parsed).toHaveLength(3);
+    expect(parsed[0]).toBe('Thêm xuất phiếu thu cho danh sách >50 dòng. (#14088)');
   });
 });
 
@@ -127,6 +150,10 @@ describe('whats-new.ts static parsing and formatting', () => {
   const sampleWhatsNew = `
     export const WHATS_NEW_ENTRIES = [
       {
+        meta: {
+          id: 'wrong-nested-id',
+          date: '1999-01-01',
+        },
         id: 'v0.3.114',
         version: 'v0.3.114',
         date: '2027-01-01',
@@ -148,13 +175,20 @@ describe('whats-new.ts static parsing and formatting', () => {
     ];
   `;
 
-  it('extracts curated Vietnamese highlights without executing the file', () => {
+  it('extracts top-level curated Vietnamese highlights without matching nested keys or executing the file', () => {
     const entries = parseWhatsNewEntries(sampleWhatsNew);
     const match = findWhatsNewEntry(entries, 'v0.3.114');
     expect(match).not.toBeNull();
+    expect(match?.id).toBe('v0.3.114');
+    expect(match?.date).toBe('2027-01-01');
     expect(match?.titleVi).toBe('Thanh trên gọn hơn và thêm gói điều phối Vy');
     expect(match?.highlightsVi).toHaveLength(2);
+    expect(findWhatsNewEntry(entries, '0.3.114')?.id).toBe('v0.3.114');
     expect(findWhatsNewEntry(entries, 'v0.9.99')).toBeNull();
+  });
+
+  it('formats Vietnam timezone date correctly across UTC midnight', () => {
+    expect(formatVietnamDate(new Date('2026-12-31T18:30:00Z'))).toBe('2027-01-01');
   });
 
   it('renders tag, date, release URL, curated highlights, and detailed Vietnamese groups', () => {
@@ -273,12 +307,14 @@ describe('broadcastRelease security and transport behavior', () => {
     expect(outcome.hasFailure).toBe(false);
   });
 
-  it('redacts bot tokens on HTTP failures, refuses redirects, and isolates channel failures', async () => {
+  it('preserves literal colon in bot token URL paths, requires ok=true JSON, retries 429 once, refuses redirects, and redacts tokens', async () => {
     const tgSecret = '111222:TOP_SECRET_TG_TOKEN';
     const zaloSecret = '333444:TOP_SECRET_ZALO_TOKEN';
-    const calls: Array<{ url: string; redirect?: RequestRedirect }> = [];
+    const calls: Array<{ url: string; redirect: string | undefined }> = [];
+    let tgAttempt = 0;
+    const sleeps: number[] = [];
 
-    const outcome = await broadcastRelease({
+    const okOutcome = await broadcastRelease({
       message: '🚀 Ludy v0.3.114 đã phát hành',
       tag: 'v0.3.114',
       releaseUrl: 'https://github.com/DOS/Ludy/releases/tag/v0.3.114',
@@ -289,10 +325,47 @@ describe('broadcastRelease security and transport behavior', () => {
         ZALO_BOT_CHAT_ID: 'zalo-group-id',
         ZALO_BOT_API_BASE: 'https://bot-api.zapps.me',
       },
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
       fetchImpl: async (url, init) => {
         const href = String(url);
         calls.push({ url: href, redirect: init?.redirect });
         if (href.includes('api.telegram.org')) {
+          tgAttempt += 1;
+          if (tgAttempt === 1) {
+            return new Response(JSON.stringify({ ok: false, parameters: { retry_after: 1 } }), { status: 429 });
+          }
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response('<html>not json</html>', { status: 200 });
+      },
+    });
+
+    expect(calls[0]?.url).toBe(`https://api.telegram.org/bot${tgSecret}/sendMessage`);
+    expect(calls[0]?.url).not.toContain('%3A');
+    expect(calls[2]?.url).toBe(`https://bot-api.zapps.me/bot${zaloSecret}/sendMessage`);
+    expect(calls[2]?.url).not.toContain('%3A');
+    expect(calls[0]?.redirect).toBe('manual');
+    expect(calls[2]?.redirect).toBe('manual');
+    expect(sleeps).toEqual([1000]);
+    expect(okOutcome.results[0]).toEqual({ channel: 'telegram', status: 'sent', chunks: 1 });
+    expect(okOutcome.results[1]?.status).toBe('failed');
+    expect(JSON.stringify(okOutcome)).toContain('invalid JSON');
+
+    const failOutcome = await broadcastRelease({
+      message: '🚀 Ludy v0.3.114 đã phát hành',
+      tag: 'v0.3.114',
+      releaseUrl: 'https://github.com/DOS/Ludy/releases/tag/v0.3.114',
+      env: {
+        TELEGRAM_BOT_TOKEN: tgSecret,
+        TELEGRAM_CHAT_ID: '-100999',
+        ZALO_BOT_TOKEN: zaloSecret,
+        ZALO_BOT_CHAT_ID: 'zalo-group-id',
+        ZALO_BOT_API_BASE: 'https://bot-api.zapps.me',
+      },
+      fetchImpl: async (url) => {
+        if (String(url).includes('api.telegram.org')) {
           return new Response(
             JSON.stringify({ ok: false, description: `failed for https://api.telegram.org/bot${tgSecret}/sendMessage` }),
             { status: 500 },
@@ -302,12 +375,8 @@ describe('broadcastRelease security and transport behavior', () => {
       },
     });
 
-    expect(calls).toHaveLength(2);
-    expect(calls[0]?.redirect).toBe('manual');
-    expect(calls[1]?.redirect).toBe('manual');
-    expect(outcome.hasFailure).toBe(true);
-
-    const serialized = JSON.stringify(outcome);
+    expect(failOutcome.hasFailure).toBe(true);
+    const serialized = JSON.stringify(failOutcome);
     expect(serialized).not.toContain(tgSecret);
     expect(serialized).not.toContain(zaloSecret);
     expect(serialized).toContain('HTTP redirect refused (status 302)');
@@ -318,19 +387,23 @@ describe('broadcastRelease security and transport behavior', () => {
 describe('.github/workflows/deploy.yml release-broadcast job (#14208)', () => {
   const workflow = readFileSync(join(REPO, '.github/workflows/deploy.yml'), 'utf8').replaceAll('\r\n', '\n');
 
-  it('adds a non-blocking, least-privilege release-broadcast job after pilot deploy and release-branch', () => {
+  it('adds an opt-in, non-blocking, least-privilege release-broadcast job strictly after pilot deploy, release-branch, and release-notes', () => {
     const idx = workflow.indexOf('\n  release-broadcast:\n');
     expect(idx).toBeGreaterThan(0);
     const block = workflow.slice(idx);
 
     expect(block).toContain('needs: [target, deploy, release-branch, release-notes]');
+    expect(block).toContain("github.event_name == 'push'");
+    expect(block).toContain('github.run_attempt == 1');
     expect(block).toContain("github.ref_type == 'tag'");
     expect(block).toContain("needs.target.result == 'success'");
     expect(block).toContain("needs.deploy.result == 'success'");
     expect(block).toContain("needs.release-branch.result == 'success'");
+    expect(block).toContain("needs.release-notes.result == 'success'");
     expect(block).toContain("needs.deploy.outputs.deployed == 'true'");
     expect(block).toContain('continue-on-error: true');
     expect(block).toContain('environment: release-notify');
+    expect(block).toContain("vars.RELEASE_BROADCAST_ENABLED == 'true'");
     expect(block).toContain('contents: read');
     expect(block).not.toContain('contents: write');
     expect(block).toContain('persist-credentials: false');

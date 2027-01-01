@@ -507,19 +507,22 @@ In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CL
 
 ## Optional release changelog broadcast (`release-notify`, #14208)
 
-After a Production `v*` tag deploy succeeds and `release-branch` syncs, the optional non-blocking `release-broadcast` job in `.github/workflows/deploy.yml` runs `tools/ci/release-broadcast.mjs` to post a filtered, detailed Vietnamese changelog (grouped into features, improvements, and important fixes, plus any matching highlights from `apps/app/src/lib/whats-new.ts`) to Telegram and/or Zalo Bot.
+After a pushed Production `v*` tag deploy succeeds (first attempt only, never on manual re-deploys), `release-branch` syncs, and `release-notes` publishes the GitHub Release, the optional non-blocking `release-broadcast` job in `.github/workflows/deploy.yml` runs `tools/ci/release-broadcast.mjs` to post a filtered, detailed Vietnamese changelog (grouped into features, improvements, and important fixes; when `apps/app/src/lib/whats-new.ts` exists on the release commit and contains a matching entry, its curated Vietnamese highlights are included at the top) to Telegram and/or Zalo Bot.
 
-Configure these secrets in the GitHub **`release-notify`** Environment (never in the repository, code, or logs). When a channel's secrets are absent, that channel is skipped cleanly with exit `0`:
+**Environment protection (do this BEFORE adding secrets):** In GitHub **Settings -> Environments -> `release-notify`**, set **Deployment branches and tags** to **Selected branches and tags** and add only the tag rule **`v*`** (matching the environment restriction rules under `Settings of each GitHub environment` above). Do not leave `release-notify` unrestricted, or workflows on arbitrary branches could read its bot tokens.
+
+Define these values in the **`release-notify`** Environment only (never at repository or organization level, and never in code or logs). When `RELEASE_BROADCAST_ENABLED` is not `'true'`, the job skips cleanly without reading inherited repository/org secrets. When enabled and a channel's secrets are absent, that channel is skipped cleanly with exit `0`:
 
 | Name | Kind | Purpose |
 |---|---|---|
+| `RELEASE_BROADCAST_ENABLED` | variable | Explicit opt-in: set to `true` in `release-notify` only after setting the `v*` tag restriction |
 | `TELEGRAM_BOT_TOKEN` | secret | Telegram Bot API token used to send release notes |
 | `TELEGRAM_CHAT_ID` | secret | Target Telegram channel or group chat ID |
 | `ZALO_BOT_TOKEN` | secret | Zalo Bot API token used to send release notes |
 | `ZALO_BOT_CHAT_ID` | secret | Target Zalo Bot user or group chat ID |
 | `ZALO_BOT_API_BASE` | variable (optional) | HTTPS origin override (`https://bot-api.zaloplatforms.com` default, or `https://bot-api.zapps.me`) |
 
-The job runs with `continue-on-error: true` and `permissions: { contents: read }`, so notification failures never fail or roll back a Production deploy. Bot tokens and request URLs containing tokens are redacted from stdout, stderr, and error messages.
+The job runs with `continue-on-error: true` and `permissions: { contents: read }`, fetches the GitHub Release notes in a separate step without bot tokens in its environment, and requires `ok: true` JSON responses before reporting delivery. Notification failures never fail or roll back a Production deploy. Bot tokens and request URLs containing tokens are redacted from stdout, stderr, and error messages.
 
 Dry-run preview without secrets:
 

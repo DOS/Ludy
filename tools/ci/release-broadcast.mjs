@@ -15,17 +15,21 @@ export const ALLOWED_ZALO_BOT_HOSTS = Object.freeze([
 export const TELEGRAM_MAX_CHARS = 4000;
 export const ZALO_MAX_CHARS = 1900;
 export const DEFAULT_TIMEOUT_MS = 15_000;
-export const MAX_CHUNKS_PER_CHANNEL = 12;
+export const MAX_CHUNKS_PER_CHANNEL = 30;
+export const MAX_RETRY_AFTER_MS = 5_000;
 const MAX_ERROR_SNIPPET = 240;
 const MAX_RESPONSE_BYTES = 16 * 1024;
+const VN_TIME_ZONE = 'Asia/Ho_Chi_Minh';
 
 const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const TOKEN_ALLOWLIST_RE = /^[A-Za-z0-9:_.-]+$/;
 const TRAILING_PR_RE = /\(#(\d+)\)\s*$/;
 const REFS_TAG_RE = /\s*\(Refs?\s+#\d+(?:\s*,\s*#\d+)*\)/gi;
 const CONVENTIONAL_RE = /^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i;
-const REVERT_PREFIX_RE = /^(?:revert:\s*|revert\s+"(.+)"\s*(?:\(#\d+\))?\s*$)/i;
+const REVERT_QUOTED_RE = /^revert\s+"(.+)"\s*(?:\(#\d+\))?\s*$/i;
+const REVERT_COLON_RE = /^revert(?:\([^)]*\))?:\s*(.+)$/i;
 const BULLET_RE = /^\s*[-*+]\s+(.+)$/;
 
 const EMPTY_PLACEHOLDERS = new Set([
@@ -71,6 +75,12 @@ const NOISE_SCOPES = new Set([
 const FEATURE_TYPES = new Set(['feat', 'feature']);
 const IMPROVEMENT_TYPES = new Set(['perf', 'ux', 'ui', 'enhance', 'improvement', 'a11y']);
 const FIX_TYPES = new Set(['fix', 'hotfix', 'security']);
+const KNOWN_CONVENTIONAL_TYPES = new Set([
+  ...NOISE_TYPES,
+  ...FEATURE_TYPES,
+  ...IMPROVEMENT_TYPES,
+  ...FIX_TYPES,
+]);
 
 const INTERNAL_NOISE_PATTERNS = [
   /\bflaky(?:\s+tests?)?\b/i,
@@ -81,13 +91,18 @@ const INTERNAL_NOISE_PATTERNS = [
   /\b(?:spec|test)\.ts\b/i,
   /\bchore\((?:ci|deps|deps-dev|release|test|docs|build|lint)\)/i,
   /\b(?:test|ci|docs|refactor|build|style)\([a-z0-9_, -]*\):/i,
+  /\.easignore\b/i,
+  /\bwif\s+workflow\b/i,
+  /\bgoogle\s+play\s+internal\s+submit\b/i,
+  /\bpartial\s+concurrent\s+index\b/i,
+  /\badd\s+(?:partial\s+|unique\s+|concurrent\s+)?index\s+on\b/i,
 ];
 
-const VI_FIX_PREFIX_RE = /^(?:sửa|khắc phục|vá|chặn|ngăn|fix|bảo mật)\b/i;
+const VI_FIX_PREFIX_RE = /^(?:sửa|khắc phục|vá|chặn|ngăn|fix|bảo mật)(?![\p{L}\p{N}_])/iu;
 const VI_IMPROVEMENT_PREFIX_RE =
-  /^(?:cải thiện|tối ưu|tăng tốc|nâng cấp|rút gọn|làm mượt|điều chỉnh|tải trước|giảm độ trễ)\b/i;
+  /^(?:cải thiện|tối ưu|tăng tốc|nâng cấp|rút gọn|làm mượt|điều chỉnh|tải trước|giảm độ trễ)(?![\p{L}\p{N}_])/iu;
 const VI_FEATURE_PREFIX_RE =
-  /^(?:thêm|bổ sung|ra mắt|hỗ trợ|cho phép|tích hợp|mở|tạo|triển khai|giới thiệu|xuất|nhập|kết nối|xây dựng)\b/i;
+  /^(?:thêm|bổ sung|ra mắt|hỗ trợ|cho phép|tích hợp|mở|tạo|triển khai|giới thiệu|xuất|nhập|kết nối|xây dựng)(?![\p{L}\p{N}_])/iu;
 
 export const SECTION_HEADERS = Object.freeze({
   highlights: '🌟 Điểm nổi bật',
@@ -95,6 +110,20 @@ export const SECTION_HEADERS = Object.freeze({
   improvements: '⚡ Cải thiện & Tốc độ',
   fixes: '🛠️ Sửa lỗi quan trọng',
 });
+
+/**
+ * Format a date in Vietnam timezone (`YYYY-MM-DD`).
+ * @param {Date} [date]
+ * @returns {string}
+ */
+export function formatVietnamDate(date = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: VN_TIME_ZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
 
 /**
  * Check whether a string contains ASCII control characters (0x00-0x1f or 0x7f).
@@ -122,6 +151,15 @@ function withoutComments(text) {
     current = current.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
   } while (current !== previous);
   return current;
+}
+
+/**
+ * Decode `&lt;` and `&gt;` emitted by `tools/release-notes.mjs` for plain-text bot channels.
+ * @param {string} text
+ * @returns {string}
+ */
+function decodeReleaseNoteEntities(text) {
+  return text.replaceAll('&lt;', '<').replaceAll('&gt;', '>');
 }
 
 /**
@@ -165,6 +203,15 @@ export function isValidRef(ref) {
 }
 
 /**
+ * Validate a GitHub repository slug (`owner/name`, no `..`).
+ * @param {string | undefined} repo
+ * @returns {boolean}
+ */
+function isValidRepo(repo) {
+  return typeof repo === 'string' && REPO_PATTERN.test(repo) && !repo.includes('..');
+}
+
+/**
  * Validate optional `ZALO_BOT_API_BASE` strictly as HTTPS on an allowlisted Zalo Bot host.
  * @param {string | undefined} raw
  * @returns {string}
@@ -198,14 +245,14 @@ export function validateZaloApiBase(raw) {
 }
 
 /**
- * Validate a bot token (non-empty, no whitespace, control chars, or URL delimiters).
+ * Validate a bot token strictly against an allowlist preserving literal `:` (required by Telegram and Zalo Bot APIs).
  * @param {string | undefined} raw
  * @returns {string | null}
  */
 function normalizeToken(raw) {
   const value = (raw ?? '').trim();
   if (!value) return null;
-  if (hasControlChar(value) || /[\s/?#\\]/.test(value)) {
+  if (!TOKEN_ALLOWLIST_RE.test(value) || value.includes('..') || value.startsWith('.') || value.endsWith('.')) {
     throw new Error('Bot token contains invalid characters');
   }
   return value;
@@ -244,6 +291,50 @@ function validateReleaseUrl(raw) {
 }
 
 /**
+ * Return the trailing PR number if present (e.g. `(#14088)` -> `14088`).
+ * @param {string} line
+ * @returns {number | null}
+ */
+function extractPrNumber(line) {
+  const match = TRAILING_PR_RE.exec(line.trim());
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * Unwrap one or more `Revert "..."` / `revert: ...` layers, counting revert depth for reland handling.
+ * @param {string} raw
+ * @returns {{ depth: number, target: string, pr: number | null }}
+ */
+function unwrapRevert(raw) {
+  let current = raw.replace(/\s+/g, ' ').trim();
+  const pr = extractPrNumber(current);
+  let depth = 0;
+
+  while (depth < 8) {
+    const quoted = REVERT_QUOTED_RE.exec(current);
+    if (quoted) {
+      depth += 1;
+      current = quoted[1].replaceAll('\\"', '"').replace(/\s+/g, ' ').trim();
+      continue;
+    }
+    const colon = REVERT_COLON_RE.exec(current);
+    if (colon) {
+      depth += 1;
+      const inner = colon[1].replace(/\s+/g, ' ').trim();
+      if (inner.startsWith('"') && inner.endsWith('"') && inner.length >= 2) {
+        current = inner.slice(1, -1).replaceAll('\\"', '"').trim();
+      } else {
+        current = inner;
+      }
+      continue;
+    }
+    break;
+  }
+
+  return { depth, target: current, pr };
+}
+
+/**
  * Normalize a commit subject for revert-pair matching (strip trailing PR number and whitespace).
  * @param {string} subject
  * @returns {string}
@@ -257,53 +348,103 @@ function normalizeForRevertMatch(subject) {
 }
 
 /**
- * Remove revert commits and their reverted counterparts when both appear in the same batch.
+ * Resolve revert pairs and relands (even depth = active, odd depth = reverted).
+ * Expects `entries` newest-first (standard `git log` order), processes oldest-first,
+ * and returns `{ activeEntries, revertedPrs }`.
+ * @param {readonly string[]} entries
+ * @returns {{ activeEntries: string[], revertedPrs: Set<number> }}
+ */
+export function resolveRevertState(entries) {
+  /** @type {Map<string, { entry: string, parity: number, prs: Set<number> }>} */
+  const stateByKey = new Map();
+  /** @type {Set<number>} */
+  const revertedPrs = new Set();
+
+  for (const rawEntry of [...entries].reverse()) {
+    const trimmed = rawEntry.trim();
+    if (!trimmed) continue;
+    const { depth, target, pr } = unwrapRevert(trimmed);
+    const key = normalizeForRevertMatch(target);
+    if (!key) continue;
+
+    const existing = stateByKey.get(key);
+    if (depth === 0) {
+      if (existing) {
+        existing.entry = trimmed;
+        existing.parity = 0;
+        if (pr !== null) existing.prs.add(pr);
+      } else {
+        const prs = new Set();
+        if (pr !== null) prs.add(pr);
+        stateByKey.set(key, { entry: trimmed, parity: 0, prs });
+      }
+    } else {
+      const targetPr = extractPrNumber(target);
+      if (existing) {
+        existing.parity = (existing.parity + depth) % 2;
+        if (targetPr !== null) existing.prs.add(targetPr);
+      } else {
+        // Standalone revert whose original is outside this range: track it as reverted (odd parity) or reland (even).
+        const prs = new Set();
+        if (targetPr !== null) prs.add(targetPr);
+        const reland = depth % 2 === 0;
+        stateByKey.set(key, { entry: reland ? target : trimmed, parity: reland ? 0 : 1, prs });
+      }
+    }
+  }
+
+  /** @type {Set<string>} */
+  const activeKeys = new Set();
+  for (const [key, state] of stateByKey.entries()) {
+    if (state.parity % 2 === 1) {
+      for (const pr of state.prs) revertedPrs.add(pr);
+    } else {
+      activeKeys.add(key);
+    }
+  }
+
+  const activeEntries = [];
+  const emittedKeys = new Set();
+  for (const rawEntry of entries) {
+    const trimmed = rawEntry.trim();
+    if (!trimmed) continue;
+    const { depth, target } = unwrapRevert(trimmed);
+    const key = normalizeForRevertMatch(target);
+    if (!activeKeys.has(key) || emittedKeys.has(key)) continue;
+    // Skip raw odd-depth revert entries; emit the active original (or relanded target).
+    if (depth % 2 === 1) continue;
+    emittedKeys.add(key);
+    activeEntries.push(depth === 0 ? trimmed : target);
+  }
+
+  return { activeEntries, revertedPrs };
+}
+
+/**
+ * Remove revert commits and their reverted counterparts while restoring relanded commits.
  * @param {readonly string[]} entries
  * @returns {string[]}
  */
 export function filterRevertPairs(entries) {
-  const revertedTargets = new Set();
-  for (const entry of entries) {
-    const trimmed = entry.trim();
-    const match = REVERT_PREFIX_RE.exec(trimmed);
-    if (!match) continue;
-    if (match[1]) {
-      revertedTargets.add(normalizeForRevertMatch(match[1]));
-    }
-  }
-  return entries.filter((entry) => {
-    const trimmed = entry.trim();
-    if (REVERT_PREFIX_RE.test(trimmed)) return false;
-    if (revertedTargets.has(normalizeForRevertMatch(trimmed))) return false;
-    return true;
-  });
-}
-
-/**
- * Return the trailing PR number if present (e.g. `(#14088)` -> `14088`).
- * @param {string} line
- * @returns {number | null}
- */
-function extractPrNumber(line) {
-  const match = TRAILING_PR_RE.exec(line.trim());
-  return match ? Number(match[1]) : null;
+  return resolveRevertState(entries).activeEntries;
 }
 
 /**
  * Check if a line is empty placeholder text or internal test/CI noise.
  * @param {string} raw
+ * @param {{ isCommitSubject?: boolean }} [options]
  * @returns {boolean}
  */
-export function isNoiseEntry(raw) {
+export function isNoiseEntry(raw, { isCommitSubject = true } = {}) {
   const trimmed = raw.replace(/\s+/g, ' ').trim();
   if (!trimmed) return true;
   const lowered = trimmed.toLowerCase().replace(/[.]+$/, '');
   if (EMPTY_PLACEHOLDERS.has(lowered)) return true;
 
-  if (REVERT_PREFIX_RE.test(trimmed)) return true;
+  if (REVERT_QUOTED_RE.test(trimmed) || REVERT_COLON_RE.test(trimmed)) return true;
 
   const conv = CONVENTIONAL_RE.exec(trimmed);
-  if (conv) {
+  if (conv && (isCommitSubject || KNOWN_CONVENTIONAL_TYPES.has(conv[1].toLowerCase()))) {
     const type = conv[1].toLowerCase();
     const scopeParts = (conv[2] ?? '')
       .split(',')
@@ -328,9 +469,10 @@ export function isNoiseEntry(raw) {
 /**
  * Format a kept entry while preserving its full, detailed description.
  * @param {string} raw
+ * @param {{ isCommitSubject?: boolean }} [options]
  * @returns {string}
  */
-function formatEntryText(raw) {
+function formatEntryText(raw, { isCommitSubject = true } = {}) {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
   const prMatch = TRAILING_PR_RE.exec(cleaned);
   const prSuffix = prMatch ? ` (#${prMatch[1]})` : '';
@@ -338,7 +480,7 @@ function formatEntryText(raw) {
   const withoutRefs = withoutPr.replace(REFS_TAG_RE, '').replace(/\s+/g, ' ').trim();
 
   const conv = CONVENTIONAL_RE.exec(withoutRefs);
-  if (conv) {
+  if (conv && (isCommitSubject || KNOWN_CONVENTIONAL_TYPES.has(conv[1].toLowerCase()))) {
     const scope = (conv[2] ?? '')
       .split(',')
       .map((s) => s.trim())
@@ -354,14 +496,15 @@ function formatEntryText(raw) {
 /**
  * Classify a single line into `features`, `improvements`, `fixes`, or `null` (noise).
  * @param {string} raw
+ * @param {{ isCommitSubject?: boolean, hintCategory?: 'features' | 'improvements' | 'fixes' | null }} [options]
  * @returns {'features' | 'improvements' | 'fixes' | null}
  */
-export function classifyEntry(raw) {
-  if (isNoiseEntry(raw)) return null;
+export function classifyEntry(raw, { isCommitSubject = true, hintCategory = null } = {}) {
+  if (isNoiseEntry(raw, { isCommitSubject })) return null;
   const trimmed = raw.replace(/\s+/g, ' ').trim();
 
   const conv = CONVENTIONAL_RE.exec(trimmed);
-  if (conv) {
+  if (conv && KNOWN_CONVENTIONAL_TYPES.has(conv[1].toLowerCase())) {
     const type = conv[1].toLowerCase();
     if (FEATURE_TYPES.has(type)) return 'features';
     if (IMPROVEMENT_TYPES.has(type)) return 'improvements';
@@ -369,14 +512,21 @@ export function classifyEntry(raw) {
     return null;
   }
 
-  if (VI_FIX_PREFIX_RE.test(trimmed)) return 'fixes';
-  if (VI_IMPROVEMENT_PREFIX_RE.test(trimmed)) return 'improvements';
-  if (VI_FEATURE_PREFIX_RE.test(trimmed)) return 'features';
+  // Strip optional app prefix (e.g. "Mail: Sửa lỗi ...") before matching Vietnamese action verbs.
+  const withoutAppPrefix = trimmed.replace(/^[^:]{1,32}:\s+/, '').trim();
+  const candidates = [trimmed, withoutAppPrefix];
+  for (const candidate of candidates) {
+    if (VI_FIX_PREFIX_RE.test(candidate)) return 'fixes';
+    if (VI_IMPROVEMENT_PREFIX_RE.test(candidate)) return 'improvements';
+    if (VI_FEATURE_PREFIX_RE.test(candidate)) return 'features';
+  }
+  if (hintCategory) return hintCategory;
   return 'features';
 }
 
 /**
  * Extract bullet lines from release notes markdown (ignoring headings, comments, and empty placeholders).
+ * Decodes `&lt;` / `&gt;` written by `tools/release-notes.mjs` for plain-text bot messages.
  * @param {string | null | undefined} markdown
  * @returns {string[]}
  */
@@ -387,7 +537,7 @@ export function parseReleaseNotesMarkdown(markdown) {
   for (const rawLine of cleaned.split(/\r?\n/)) {
     const match = BULLET_RE.exec(rawLine);
     if (!match) continue;
-    const text = match[1].replace(/\s+/g, ' ').trim();
+    const text = decodeReleaseNoteEntities(match[1].replace(/\s+/g, ' ').trim());
     const lowered = text.toLowerCase().replace(/[.]+$/, '');
     if (!text || EMPTY_PLACEHOLDERS.has(lowered)) continue;
     out.push(text);
@@ -398,6 +548,7 @@ export function parseReleaseNotesMarkdown(markdown) {
 /**
  * Group release note bullets and/or commit subjects into Vietnamese sections.
  * Vietnamese release notes take precedence over commit subjects referencing the same PR number.
+ * Reverted PR numbers from git history are excluded across both sources.
  * @param {{ releaseNotesMarkdown?: string, subjects?: readonly string[] }} input
  * @returns {{ features: string[], improvements: string[], fixes: string[] }}
  */
@@ -406,12 +557,24 @@ export function collectReleaseEntries({ releaseNotesMarkdown = '', subjects = []
   const seenPrs = new Set();
   const seenTexts = new Set();
 
-  const pushEntry = (raw) => {
-    const category = classifyEntry(raw);
-    if (!category) return;
+  const { activeEntries: activeSubjects, revertedPrs } = resolveRevertState(subjects);
+  /** @type {Map<number, 'features' | 'improvements' | 'fixes'>} */
+  const subjectCategoryByPr = new Map();
+  for (const subject of activeSubjects) {
+    const pr = extractPrNumber(subject);
+    if (pr === null) continue;
+    const category = classifyEntry(subject, { isCommitSubject: true });
+    if (category) subjectCategoryByPr.set(pr, category);
+  }
+
+  const pushEntry = (raw, { isCommitSubject }) => {
     const pr = extractPrNumber(raw);
+    if (pr !== null && revertedPrs.has(pr)) return;
     if (pr !== null && seenPrs.has(pr)) return;
-    const text = formatEntryText(raw);
+    const hintCategory = !isCommitSubject && pr !== null ? (subjectCategoryByPr.get(pr) ?? null) : null;
+    const category = classifyEntry(raw, { isCommitSubject, hintCategory });
+    if (!category) return;
+    const text = formatEntryText(raw, { isCommitSubject });
     const key = text.toLowerCase();
     if (!text || seenTexts.has(key)) return;
     if (pr !== null) seenPrs.add(pr);
@@ -419,11 +582,13 @@ export function collectReleaseEntries({ releaseNotesMarkdown = '', subjects = []
     groups[category].push(text);
   };
 
-  for (const note of filterRevertPairs(parseReleaseNotesMarkdown(releaseNotesMarkdown))) {
-    pushEntry(note);
+  const parsedNotes = parseReleaseNotesMarkdown(releaseNotesMarkdown);
+  const { activeEntries: activeNotes } = resolveRevertState(parsedNotes);
+  for (const note of activeNotes) {
+    pushEntry(note, { isCommitSubject: false });
   }
-  for (const subject of filterRevertPairs(subjects)) {
-    pushEntry(subject);
+  for (const subject of activeSubjects) {
+    pushEntry(subject, { isCommitSubject: true });
   }
 
   return groups;
@@ -523,22 +688,90 @@ function findMatchingClose(src, openIndex, openChar, closeChar) {
 }
 
 /**
+ * Read a top-level property value start index inside an object body (ignoring nested objects/arrays/strings).
+ * @param {string} objectBody
+ * @param {string} key
+ * @returns {number}
+ */
+function findTopLevelPropertyValueStart(objectBody, key) {
+  let i = 0;
+  let atPropertyStart = true;
+
+  while (i < objectBody.length) {
+    i = skipTrivia(objectBody, i);
+    if (i >= objectBody.length) break;
+    const ch = objectBody[i];
+
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const str = readStringLiteral(objectBody, i);
+      if (!str) return -1;
+      i = str.end;
+      if (atPropertyStart && str.value === key) {
+        const afterKey = skipTrivia(objectBody, i);
+        if (objectBody[afterKey] === ':') {
+          return skipTrivia(objectBody, afterKey + 1);
+        }
+      }
+      atPropertyStart = false;
+      continue;
+    }
+
+    if (ch === '{') {
+      const close = findMatchingClose(objectBody, i, '{', '}');
+      if (close === -1) return -1;
+      i = close + 1;
+      atPropertyStart = false;
+      continue;
+    }
+    if (ch === '[') {
+      const close = findMatchingClose(objectBody, i, '[', ']');
+      if (close === -1) return -1;
+      i = close + 1;
+      atPropertyStart = false;
+      continue;
+    }
+    if (ch === ',') {
+      i += 1;
+      atPropertyStart = true;
+      continue;
+    }
+
+    if (atPropertyStart && /[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < objectBody.length && /[A-Za-z0-9_$]/.test(objectBody[end])) {
+        end += 1;
+      }
+      const ident = objectBody.slice(i, end);
+      const afterIdent = skipTrivia(objectBody, end);
+      if (ident === key && objectBody[afterIdent] === ':') {
+        return skipTrivia(objectBody, afterIdent + 1);
+      }
+      i = end;
+      atPropertyStart = false;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return -1;
+}
+
+/**
  * Extract top-level object property string value (e.g. `id: 'v0.3.114'`) inside an object slice.
  * @param {string} objectBody
  * @param {string} key
  * @returns {string | null}
  */
 function readStringProperty(objectBody, key) {
-  const keyRe = new RegExp(`(?:^|[,{\\s])${key}\\s*:\\s*(['"\`])`, 'm');
-  const match = keyRe.exec(objectBody);
-  if (!match) return null;
-  const quoteIndex = match.index + match[0].length - 1;
-  const str = readStringLiteral(objectBody, quoteIndex);
+  const valStart = findTopLevelPropertyValueStart(objectBody, key);
+  if (valStart === -1) return null;
+  const str = readStringLiteral(objectBody, valStart);
   return str ? str.value : null;
 }
 
 /**
- * Extract the inner slice of an object/array property by key inside an object body.
+ * Extract the inner slice of a top-level object/array property by key inside an object body.
  * @param {string} objectBody
  * @param {string} key
  * @param {string} openChar
@@ -546,14 +779,11 @@ function readStringProperty(objectBody, key) {
  * @returns {string | null}
  */
 function readDelimitedProperty(objectBody, key, openChar, closeChar) {
-  const escapedOpen = openChar === '[' ? '\\[' : '\\{';
-  const keyRe = new RegExp(`(?:^|[,{\\s])${key}\\s*:\\s*${escapedOpen}`, 'm');
-  const match = keyRe.exec(objectBody);
-  if (!match) return null;
-  const openIndex = match.index + match[0].length - 1;
-  const closeIndex = findMatchingClose(objectBody, openIndex, openChar, closeChar);
+  const valStart = findTopLevelPropertyValueStart(objectBody, key);
+  if (valStart === -1 || objectBody[valStart] !== openChar) return null;
+  const closeIndex = findMatchingClose(objectBody, valStart, openChar, closeChar);
   if (closeIndex === -1) return null;
-  return objectBody.slice(openIndex + 1, closeIndex);
+  return objectBody.slice(valStart + 1, closeIndex);
 }
 
 /**
@@ -625,12 +855,17 @@ export function parseWhatsNewEntries(source) {
 }
 
 /**
- * Find the curated `whats-new.ts` entry matching the given tag, if any.
+ * Find the curated `whats-new.ts` entry matching the given tag (with or without leading `v`).
  * @param {readonly { id: string, version: string, date: string | null, titleVi: string | null, highlightsVi: string[] }[]} entries
  * @param {string} tag
  */
 export function findWhatsNewEntry(entries, tag) {
-  return entries.find((entry) => entry.id === tag || entry.version === tag) ?? null;
+  const bare = tag.startsWith('v') ? tag.slice(1) : tag;
+  return (
+    entries.find((entry) => entry.id === tag || entry.version === tag) ??
+    entries.find((entry) => entry.id === bare || entry.version === bare) ??
+    null
+  );
 }
 
 /**
@@ -703,9 +938,10 @@ export function chunkMessage(text, maxChars, { tag = '', releaseUrl = '', maxChu
 
   let finalChunks = rawChunks;
   if (finalChunks.length > maxChunks) {
+    const droppedChunks = finalChunks.length - maxChunks;
     const overflowNote = releaseUrl
-      ? `… còn tiếp. Xem đầy đủ tại: ${releaseUrl}`
-      : '… còn tiếp trong trang GitHub Release.';
+      ? `… còn ${droppedChunks} phần nữa (đã chạm giới hạn tin nhắn). Xem thêm: ${releaseUrl}`
+      : `… còn ${droppedChunks} phần nữa (đã chạm giới hạn tin nhắn).`;
     const keepCount = Math.max(1, maxChunks);
     const trimmed = finalChunks.slice(0, keepCount);
     const lastIdx = trimmed.length - 1;
@@ -788,13 +1024,78 @@ export function formatReleaseBroadcast({ tag, date = '', releaseUrl, whatsNew = 
 }
 
 /**
- * Send a single HTTPS JSON POST request with bounded timeout, no redirects, and token-safe errors.
+ * Read up to `maxBytes` from a `Response` body without buffering unbounded upstream data.
+ * @param {Response} response
+ * @param {number} maxBytes
+ * @returns {Promise<string>}
+ */
+async function readBoundedResponseText(response, maxBytes) {
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let bytesRead = 0;
+    let text = '';
+    try {
+      while (bytesRead < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const remaining = maxBytes - bytesRead;
+        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        bytesRead += slice.byteLength;
+        text += decoder.decode(slice, { stream: true });
+        if (value.byteLength >= remaining) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+      }
+      text += decoder.decode();
+      return text;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  const raw = await response.text();
+  return raw.length > maxBytes ? raw.slice(0, maxBytes) : raw;
+}
+
+/**
+ * Sleep for `ms` milliseconds.
+ * @param {number} ms
+ */
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/**
+ * Extract bounded `retry_after` delay in milliseconds from a 429 API JSON response.
+ * @param {string} boundedBody
+ * @returns {number | null}
+ */
+function parseRetryAfterMs(boundedBody) {
+  try {
+    const parsed = JSON.parse(boundedBody);
+    const raw = parsed?.parameters?.retry_after ?? parsed?.retry_after;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return Math.min(Math.ceil(raw * 1000), MAX_RETRY_AFTER_MS);
+    }
+  } catch {
+    // Ignore parse errors; caller falls back to failing cleanly.
+  }
+  return null;
+}
+
+/**
+ * Send a single HTTPS JSON POST request with bounded timeout, no redirects, bounded response reads,
+ * strict `ok === true` confirmation, one bounded 429 retry, and token-safe errors.
  * @param {{
  *   url: string,
  *   payload: Record<string, unknown>,
  *   secrets: readonly string[],
  *   timeoutMs?: number,
  *   fetchImpl?: typeof fetch,
+ *   sleepImpl?: (ms: number) => Promise<void>,
  * }} input
  */
 export async function postJson({
@@ -803,63 +1104,77 @@ export async function postJson({
   secrets,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   fetchImpl = globalThis.fetch,
+  sleepImpl = delay,
 }) {
   const parsed = new URL(url);
-  if (parsed.protocol !== 'https:') {
-    throw new Error('Refusing non-HTTPS outbound request');
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    throw new Error('Refusing non-HTTPS or credentialed outbound request');
+  }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('timeoutMs must be a positive finite number');
   }
   if (typeof fetchImpl !== 'function') {
     throw new Error('fetch implementation is unavailable');
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-      redirect: 'manual',
-      signal: controller.signal,
-    });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        redirect: 'manual',
+        signal: controller.signal,
+      });
 
-    if (response.status >= 300 && response.status < 400) {
-      throw new Error(`HTTP redirect refused (status ${response.status})`);
-    }
-
-    const rawBody = await response.text();
-    const boundedBody = rawBody.length > MAX_RESPONSE_BYTES ? rawBody.slice(0, MAX_RESPONSE_BYTES) : rawBody;
-
-    if (!response.ok) {
-      let detail = boundedBody;
-      try {
-        const parsedErr = JSON.parse(boundedBody);
-        if (parsedErr && typeof parsedErr === 'object') {
-          detail = parsedErr.description ?? parsedErr.message ?? boundedBody;
-        }
-      } catch {
-        // Keep bounded raw text for redaction.
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error(`HTTP redirect refused (status ${response.status})`);
       }
-      throw new Error(`HTTP ${response.status}: ${redactSecrets(detail, secrets)}`);
-    }
 
-    if (boundedBody.trim()) {
+      const boundedBody = await readBoundedResponseText(response, MAX_RESPONSE_BYTES);
+
+      if (response.status === 429 && attempt === 0) {
+        const retryMs = parseRetryAfterMs(boundedBody) ?? 1000;
+        clearTimeout(timer);
+        await sleepImpl(retryMs);
+        continue;
+      }
+
+      if (!response.ok) {
+        let detail = boundedBody;
+        try {
+          const parsedErr = JSON.parse(boundedBody);
+          if (parsedErr && typeof parsedErr === 'object') {
+            detail = parsedErr.description ?? parsedErr.message ?? boundedBody;
+          }
+        } catch {
+          // Keep bounded raw text for redaction.
+        }
+        throw new Error(`HTTP ${response.status}: ${redactSecrets(detail, secrets)}`);
+      }
+
       let parsedBody;
       try {
         parsedBody = JSON.parse(boundedBody);
       } catch {
-        parsedBody = null;
+        throw new Error('API returned invalid JSON response');
       }
-      if (parsedBody && typeof parsedBody === 'object' && parsedBody.ok === false) {
-        const reason = parsedBody.description ?? parsedBody.message ?? 'API returned ok=false';
+      if (!parsedBody || typeof parsedBody !== 'object' || parsedBody.ok !== true) {
+        const reason =
+          parsedBody && typeof parsedBody === 'object'
+            ? (parsedBody.description ?? parsedBody.message ?? 'API did not return ok=true')
+            : 'API did not return ok=true';
         throw new Error(`API rejected message: ${redactSecrets(reason, secrets)}`);
       }
+      return;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(redactSecrets(message, secrets));
+    } finally {
+      clearTimeout(timer);
     }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    throw new Error(redactSecrets(message, secrets));
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -874,6 +1189,7 @@ export async function postJson({
  *   dryRun?: boolean,
  *   timeoutMs?: number,
  *   fetchImpl?: typeof fetch,
+ *   sleepImpl?: (ms: number) => Promise<void>,
  * }} input
  */
 export async function broadcastRelease({
@@ -884,6 +1200,7 @@ export async function broadcastRelease({
   dryRun = false,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   fetchImpl = globalThis.fetch,
+  sleepImpl = delay,
 }) {
   const telegramChunks = chunkMessage(message, TELEGRAM_MAX_CHARS, { tag, releaseUrl });
   const zaloChunks = chunkMessage(message, ZALO_MAX_CHARS, { tag, releaseUrl });
@@ -906,13 +1223,14 @@ export async function broadcastRelease({
   // Telegram
   let tgToken = null;
   let tgChatId = null;
+  let tgSent = 0;
   try {
     tgToken = normalizeToken(env.TELEGRAM_BOT_TOKEN);
     tgChatId = normalizeChatId(env.TELEGRAM_CHAT_ID);
     if (!tgToken || !tgChatId) {
       results.push({ channel: 'telegram', status: 'skipped', reason: 'missing_secrets' });
     } else {
-      const url = `${TELEGRAM_API_BASE}/bot${encodeURIComponent(tgToken)}/sendMessage`;
+      const url = `${TELEGRAM_API_BASE}/bot${tgToken}/sendMessage`;
       for (const chunk of telegramChunks) {
         await postJson({
           url,
@@ -924,19 +1242,22 @@ export async function broadcastRelease({
           secrets: [tgToken],
           timeoutMs,
           fetchImpl,
+          sleepImpl,
         });
+        tgSent += 1;
       }
-      results.push({ channel: 'telegram', status: 'sent', chunks: telegramChunks.length });
+      results.push({ channel: 'telegram', status: 'sent', chunks: tgSent });
     }
   } catch (err) {
     hasFailure = true;
     const reason = redactSecrets(err instanceof Error ? err.message : String(err), [tgToken, env.TELEGRAM_BOT_TOKEN]);
-    results.push({ channel: 'telegram', status: 'failed', error: reason });
+    results.push({ channel: 'telegram', status: 'failed', sentChunks: tgSent, error: reason });
   }
 
   // Zalo Bot
   let zaloToken = null;
   let zaloChatId = null;
+  let zaloSent = 0;
   try {
     zaloToken = normalizeToken(env.ZALO_BOT_TOKEN);
     zaloChatId = normalizeChatId(env.ZALO_BOT_CHAT_ID);
@@ -944,7 +1265,7 @@ export async function broadcastRelease({
       results.push({ channel: 'zalo', status: 'skipped', reason: 'missing_secrets' });
     } else {
       const zaloBase = validateZaloApiBase(env.ZALO_BOT_API_BASE);
-      const url = `${zaloBase}/bot${encodeURIComponent(zaloToken)}/sendMessage`;
+      const url = `${zaloBase}/bot${zaloToken}/sendMessage`;
       for (const chunk of zaloChunks) {
         await postJson({
           url,
@@ -955,14 +1276,16 @@ export async function broadcastRelease({
           secrets: [zaloToken],
           timeoutMs,
           fetchImpl,
+          sleepImpl,
         });
+        zaloSent += 1;
       }
-      results.push({ channel: 'zalo', status: 'sent', chunks: zaloChunks.length });
+      results.push({ channel: 'zalo', status: 'sent', chunks: zaloSent });
     }
   } catch (err) {
     hasFailure = true;
     const reason = redactSecrets(err instanceof Error ? err.message : String(err), [zaloToken, env.ZALO_BOT_TOKEN]);
-    results.push({ channel: 'zalo', status: 'failed', error: reason });
+    results.push({ channel: 'zalo', status: 'failed', sentChunks: zaloSent, error: reason });
   }
 
   return { dryRun: false, results, hasFailure };
@@ -1058,11 +1381,11 @@ async function main(argv) {
   }
 
   const repo = opts.repo || process.env.GITHUB_REPOSITORY || 'DOS/Ludy';
-  if (!REPO_PATTERN.test(repo)) {
+  if (!isValidRepo(repo)) {
     throw new Error('repository must match owner/name');
   }
 
-  const date = opts.date || new Date().toISOString().slice(0, 10);
+  const date = opts.date || formatVietnamDate();
   if (!DATE_PATTERN.test(date)) {
     throw new Error('--date must match YYYY-MM-DD');
   }
@@ -1071,17 +1394,20 @@ async function main(argv) {
     ? validateReleaseUrl(opts.releaseUrl)
     : `https://github.com/${repo}/releases/tag/${encodeURIComponent(opts.tag)}`;
 
-  const releaseNotesMarkdown =
-    opts.notesFile && existsSync(opts.notesFile) ? readFileSync(opts.notesFile, 'utf8') : '';
+  const notesLoaded = Boolean(opts.notesFile && existsSync(opts.notesFile));
+  const releaseNotesMarkdown = notesLoaded ? readFileSync(opts.notesFile, 'utf8') : '';
 
   let subjects = [];
+  let subjectsError = false;
   if (opts.subjectsFile && existsSync(opts.subjectsFile)) {
     subjects = readFileSync(opts.subjectsFile, 'utf8').split(/\r?\n/).filter(Boolean);
   } else if (opts.previousTag) {
     try {
       subjects = readCommitSubjects(opts.previousTag, opts.tag);
-    } catch {
-      subjects = [];
+    } catch (err) {
+      subjectsError = true;
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+      process.stderr.write(`[release-broadcast] warning: failed to read git commit subjects (${msg})\n`);
     }
   }
 
@@ -1089,6 +1415,10 @@ async function main(argv) {
   if (opts.whatsNewFile && existsSync(opts.whatsNewFile)) {
     const entries = parseWhatsNewEntries(readFileSync(opts.whatsNewFile, 'utf8'));
     whatsNew = findWhatsNewEntry(entries, opts.tag);
+  }
+
+  if (subjectsError && !releaseNotesMarkdown.trim() && !whatsNew) {
+    throw new Error('Could not load commit subjects or release notes for this tag');
   }
 
   const groups = collectReleaseEntries({ releaseNotesMarkdown, subjects });
@@ -1115,7 +1445,7 @@ async function main(argv) {
     } else if (r.status === 'skipped') {
       process.stdout.write(`[release-broadcast] ${r.channel}: skipped (${r.reason})\n`);
     } else {
-      process.stderr.write(`[release-broadcast] ${r.channel}: failed (${r.error})\n`);
+      process.stderr.write(`[release-broadcast] ${r.channel}: failed after ${r.sentChunks ?? 0} sent chunk(s) (${r.error})\n`);
     }
   }
 
