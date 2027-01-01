@@ -384,6 +384,13 @@ describe('FctPage and TaxCalendarPage search param handling (#14316)', () => {
   beforeEach(() => {
     vi.stubGlobal('self', {});
     vi.stubGlobal('scrollTo', () => undefined);
+    vi.stubGlobal('location', {
+      href: 'http://localhost/',
+      origin: 'http://localhost',
+      pathname: '/',
+      search: '',
+      hash: '',
+    });
     state.qc.clear();
     state.fctQueries.length = 0;
     state.taxCalendarQueries.length = 0;
