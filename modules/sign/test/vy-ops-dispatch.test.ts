@@ -590,26 +590,12 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           if (compiled.sql.includes('ctx_le_scope')) {
             return { rows: [{ whole_org: true }] };
           }
-          if (compiled.sql.includes('envelope_installment')) {
-            return {
-              rows: [
-                {
-                  envelope_id: 'env-settled-1',
-                  memo_token: 'CK-SETTLED1',
-                  source_kind: 'crm_quote',
-                  retained_org_visible: true,
-                },
-              ],
-            };
-          }
           if (compiled.sql.includes('envelope_deposit')) {
             return {
               rows: [
                 ...currencyList.map((currency, idx) => ({
-                  envelope_id: `env-dep-${idx}`,
                   amount: idx === 1 ? '100.5000' : '2000000.0000',
                   currency,
-                  memo_token: `CK-SECRET${idx}`,
                   due_days: idx === 0 ? 1 : idx === 1 ? 5 : 20,
                   snapshot_frozen_at: addDaysIso(today, idx === 0 ? -3 : -1) + 'T03:00:00.000Z',
                   completed_at: addDaysIso(today, idx === 0 ? -3 : -1) + 'T03:00:00.000Z',
@@ -620,10 +606,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                 })),
                 // Undated frozen unmatched deposit (due_days = null).
                 {
-                  envelope_id: 'env-undated-1',
                   amount: '500000.0000',
                   currency: 'VND',
-                  memo_token: 'CK-UNDAT01',
                   due_days: null,
                   snapshot_frozen_at: addDaysIso(today, -2) + 'T03:00:00.000Z',
                   completed_at: addDaysIso(today, -2) + 'T03:00:00.000Z',
@@ -632,26 +616,10 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                   source_kind: 'standalone',
                   retained_org_visible: true,
                 },
-                // Settled deposit matching paid installment memo_token must be excluded.
+                // Defense-in-depth JS exclusions: hr_contract, meeting_minutes, retained_org_visible = false.
                 {
-                  envelope_id: 'env-settled-1',
-                  amount: '777777.0000',
-                  currency: 'VND',
-                  memo_token: 'CK-SETTLED1',
-                  due_days: 1,
-                  snapshot_frozen_at: addDaysIso(today, -10) + 'T03:00:00.000Z',
-                  completed_at: addDaysIso(today, -10) + 'T03:00:00.000Z',
-                  signer_notice_at: null,
-                  signer_proof_file_id: null,
-                  source_kind: 'crm_quote',
-                  retained_org_visible: true,
-                },
-                // Defense-in-depth JS exclusions: hr_contract, meeting_minutes, retained_org_visible = false, unknown.
-                {
-                  envelope_id: 'SECRET-HR-ENV',
                   amount: '999999.0000',
                   currency: 'VND',
-                  memo_token: 'CK-HRSECR1',
                   due_days: 1,
                   snapshot_frozen_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
                   completed_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
@@ -661,10 +629,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                   retained_org_visible: true,
                 },
                 {
-                  envelope_id: 'SECRET-MIN-ENV',
                   amount: '888888.0000',
                   currency: 'VND',
-                  memo_token: 'CK-MINSEC1',
                   due_days: 1,
                   snapshot_frozen_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
                   completed_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
@@ -674,10 +640,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
                   retained_org_visible: true,
                 },
                 {
-                  envelope_id: 'SECRET-PRIV-ENV',
                   amount: '666666.0000',
                   currency: 'VND',
-                  memo_token: 'CK-PRIVSC1',
                   due_days: 1,
                   snapshot_frozen_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
                   completed_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
@@ -773,7 +737,13 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
           language: 'en',
           taintedAiInput: false,
         });
-        assertExplicitSourceKindAllowlist(queries, 4);
+        assertExplicitSourceKindAllowlist(queries, 3);
+        const depositQuery = queries.find((q) => q.sql.includes('envelope_deposit'));
+        expect(depositQuery).toBeDefined();
+        expect(depositQuery!.sql.toLowerCase()).toContain('not exists');
+        expect(depositQuery!.sql.toLowerCase()).toContain('envelope_installment');
+        expect(depositQuery!.sql.toLowerCase()).not.toContain('memo_token" as');
+        expect(depositQuery!.sql.toLowerCase()).not.toContain('envelope_id" as');
         return res;
       };
 

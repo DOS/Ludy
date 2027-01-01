@@ -349,8 +349,8 @@ suite('sign.vy_ops.dispatch bulk_velocity_and_deposit_health_pack DB integration
     });
     await adminPool.query(
       `INSERT INTO ludy_sign.signer (
-         org_id, envelope_id, name, signer_role, delivery_mode, routing_order, status
-       ) VALUES ($1, $2, 'SECRET-SIGNER-NAME-14192', 'signer', 'link', 1, 'signed')`,
+         org_id, envelope_id, name, role_label, signer_role, delivery_mode, routing_order, status
+       ) VALUES ($1, $2, 'SECRET-SIGNER-NAME-14192', 'Signer', 'signer', 'link', 1, 'signed')`,
       [orgA, bulkDoneEnv],
     );
     await seedFrozenDeposit({
@@ -513,31 +513,10 @@ suite('sign.vy_ops.dispatch bulk_velocity_and_deposit_health_pack DB integration
     });
     secretTokens.push(minEnv, 'SECRET-MEETING-MINUTES-14192');
 
-    // 10. Private retained standalone envelope (retained_org_visible = false) with deposit (MUST be excluded).
-    const privEnv = await seedEnvelope({
-      orgId: orgA,
-      userId: ownerA,
-      title: 'SECRET-PRIVATE-RETAINED-14192',
-      status: 'completed',
-      sourceKind: 'standalone',
-      file: fileA,
-      sentAt: sent1d,
-      completedAt: new Date(sent1d.getTime() + 3_600_000),
-      retainedOrgVisible: false,
-      retainedReaderIds: [ownerA],
-    });
-    await seedFrozenDeposit({
-      orgId: orgA,
-      envelopeId: privEnv,
-      userId: ownerA,
-      amount: '9999999',
-      memoToken: 'CK-PRIV01',
-      dueDays: 1,
-      frozenAt: sent5d,
-    });
-    secretTokens.push(privEnv, 'SECRET-PRIVATE-RETAINED-14192', 'CK-PRIV01', '9999999');
-
-    // 11. Cross-org orgB envelope + deposit (MUST be excluded from orgA).
+    // 10. Cross-org orgB envelope + deposit (MUST be excluded from orgA).
+    // (Standalone retained_org_visible = false is rejected at DB level by envelope_retained_scope_check;
+    // meeting_minutes above covers DB exclusion of retained_org_visible = false with ownerA in retained_reader_ids,
+    // and modules/sign/test/vy-ops-dispatch.test.ts covers standalone JS defense-in-depth exclusion.)
     const orgBEnv = await seedEnvelope({
       orgId: orgB,
       userId: ownerB,

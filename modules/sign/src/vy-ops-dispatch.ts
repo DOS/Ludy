@@ -971,10 +971,8 @@ async function buildBulkVelocityAndDepositHealthPack(
         join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
       )
       .select([
-        'ed.envelope_id',
         'ed.amount',
         'ed.currency',
-        'ed.memo_token',
         'ed.due_days',
         'ed.snapshot_frozen_at',
         'ed.signer_notice_at',
@@ -991,12 +989,27 @@ async function buildBulkVelocityAndDepositHealthPack(
       .where('e.completed_at', 'is not', null)
       .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      // Exclude settled deposits in SQL before LIMIT (matching obligations.ts:2366-2375)
+      // so old unpaid deposits are never displaced by >500 settled rows.
+      // Scope note: cross-module ludy_finance.payment_collection_intent settlement is intentionally not queried here.
+      .where(
+        sql<boolean>`NOT EXISTS (
+          SELECT 1
+          FROM ludy_sign.envelope_installment AS si
+          WHERE si.org_id = ed.org_id
+            AND si.envelope_id = ed.envelope_id
+            AND si.status IN ('paid', 'waived')
+            AND pg_catalog.upper(pg_catalog.btrim(si.memo_token)) = pg_catalog.upper(pg_catalog.btrim(ed.memo_token))
+        )`,
+      )
       .orderBy('e.completed_at', 'desc')
       .orderBy('e.id', 'desc')
       .limit(DEPOSIT_SCAN_LIMIT + 1)
       .execute(),
   ]);
 
+  // Note: analytics and bulkRows use independent LIMIT 2001 scans; when >2000 envelopes exist in the window,
+  // velocityTruncated is true and bulk counts reflect the newest 2000 bulk-sent envelopes.
   const velocityTruncated = analytics.truncated || bulkRows.length > BULK_VELOCITY_SCAN_LIMIT;
   let bulkSentCount = 0;
   let bulkCompletedCount = 0;
@@ -1026,32 +1039,6 @@ async function buildBulkVelocityAndDepositHealthPack(
   const safeDepositRows = depositRows
     .slice(0, DEPOSIT_SCAN_LIMIT)
     .filter((row) => !isConfidentialEnvelopeRow(row));
-
-  const depositEnvelopeIds = Array.from(new Set(safeDepositRows.map((row) => row.envelope_id)));
-  const settledDepositKeys = new Set<string>();
-  if (depositEnvelopeIds.length > 0) {
-    const settledInstallments = await ctx.trx
-      .selectFrom('ludy_sign.envelope_installment as ei')
-      .innerJoin('ludy_sign.envelope as e', (join) =>
-        join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
-      )
-      .select(['ei.envelope_id', 'ei.memo_token', 'e.source_kind', 'e.retained_org_visible'])
-      .where('ei.org_id', '=', ctx.orgId)
-      .where(sql<boolean>`ludy_kernel.org_app_on(ei.org_id, 'sign')`)
-      .where('ei.envelope_id', 'in', depositEnvelopeIds)
-      .where('ei.status', 'in', ['paid', 'waived'])
-      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
-      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
-      .execute();
-
-    for (const row of settledInstallments) {
-      if (isConfidentialEnvelopeRow(row)) continue;
-      const memo = typeof row.memo_token === 'string' ? row.memo_token.trim().toUpperCase() : '';
-      if (memo) {
-        settledDepositKeys.add(`${row.envelope_id}:${memo}`);
-      }
-    }
-  }
 
   let frozenUnmatchedCount = 0;
   let overdueCount = 0;
@@ -1088,9 +1075,6 @@ async function buildBulkVelocityAndDepositHealthPack(
   };
 
   for (const row of safeDepositRows) {
-    const memo = typeof row.memo_token === 'string' ? row.memo_token.trim().toUpperCase() : '';
-    if (memo && settledDepositKeys.has(`${row.envelope_id}:${memo}`)) continue;
-
     const amt = safeNonNegativeDecimal(row.amount);
     if (amt === null) continue;
 

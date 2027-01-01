@@ -169,6 +169,17 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Check overdue deposits due in 14 days over the last 90 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 14,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check bulk send turnaround and overdue deposits in 90 days',
         language: 'en',
       }),

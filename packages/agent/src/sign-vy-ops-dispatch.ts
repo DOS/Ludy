@@ -75,7 +75,7 @@ const PAYMENT_MILESTONE_PHRASE_RE =
 const OBLIGATIONS_MILESTONES_RE =
   /(?:nghia vu|moc hop dong|de xuat cho duyet|pending proposal|obligation|milestone)/;
 const VELOCITY_DEPOSIT_RE =
-  /(?:toc do ky|van toc|thoi gian ky|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|turnaround|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc|tien coc|dat coc|coc chua khop)/;
+  /(?:toc do ky|van toc|thoi gian ky|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|turnaround|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -169,13 +169,24 @@ export function sanitizeSignVyOpsTaskText(raw: string): string {
   return plainLine(restored, SIGN_VY_OPS_PLAN_TASK_MAX_CHARS);
 }
 
-function extractHorizonDays(text: string): number | null {
-  const match = text.match(/\b([1-9]|[1-8]\d|90)\s*(?:ngay|day|days)\b/);
-  if (match) {
-    const parsed = Number(match[1]);
+const EXPLICIT_HORIZON_RE =
+  /(?:\bhan\b|\bden han\b|\bhorizon\b|\bdue\s+(?:in|within)\b|\btrong\s+vong\b)[^0-9]{0,20}\b([1-9]|[1-8]\d|90)\s*(?:ngay|day|days)\b/;
+
+function extractHorizonDays(text: string, windowDays: 30 | 90 | null): number | null {
+  const explicitMatch = text.match(EXPLICIT_HORIZON_RE);
+  if (explicitMatch) {
+    const parsed = Number(explicitMatch[1]);
     if (parsed >= 1 && parsed <= 90) return parsed;
   }
-  return null;
+  const allMatches = [...text.matchAll(/\b([1-9]|[1-8]\d|90)\s*(?:ngay|day|days)\b/g)]
+    .map((m) => Number(m[1]))
+    .filter((n) => n >= 1 && n <= 90);
+  if (allMatches.length === 0) return null;
+  if (allMatches.length > 1 && windowDays !== null) {
+    const nonWindow = allMatches.find((n) => n !== windowDays);
+    if (nonWindow !== undefined) return nonWindow;
+  }
+  return allMatches[0]!;
 }
 
 function extractWindowDays(text: string): 30 | 90 | null {
@@ -202,10 +213,11 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
     matchedTopics.push('bulk_velocity_and_deposit_health_pack');
   }
 
+  const windowDays = extractWindowDays(text);
   return {
     matchedTopics,
-    windowDays: extractWindowDays(text),
-    horizonDays: extractHorizonDays(text),
+    windowDays,
+    horizonDays: extractHorizonDays(text, windowDays),
   };
 }
 

@@ -128,10 +128,20 @@ export async function computeSignAnalyticsSummary(
   const windowStart = new Date(now.getTime() - windowDays * 86_400_000);
   const excludeConfidential = options.excludeConfidential === true;
   const skipBreakdowns = options.skipBreakdowns === true;
-  const allowedSourceKinds =
-    options.allowedSourceKinds && options.allowedSourceKinds.length > 0
-      ? [...options.allowedSourceKinds]
-      : null;
+  const hasExplicitAllowlist = options.allowedSourceKinds !== undefined;
+  const allowedSourceKinds = hasExplicitAllowlist
+    ? options.allowedSourceKinds!.filter((kind) => !CONFIDENTIAL_SOURCE_KIND_SET.has(kind))
+    : null;
+  if (excludeConfidential && hasExplicitAllowlist && allowedSourceKinds!.length === 0) {
+    return {
+      windowDays,
+      truncated: false,
+      scannedCount: 0,
+      overall: finalizeMetrics(createAccumulator()),
+      byStaff: [],
+      byTemplate: [],
+    };
+  }
   const allowedSourceKindSet = allowedSourceKinds ? new Set<string>(allowedSourceKinds) : null;
 
   let q = ctx.trx
