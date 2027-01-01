@@ -677,8 +677,16 @@ function extractCitExpensePeriodCandidates(
     }
   };
 
-  // Strip deadline dates and comparison baseline clauses ("so với tháng 9/2026", "vs Q2 2026",
-  // "so với tháng 10 năm ngoái", "vs September 2026") before extracting the target reporting period.
+  // Strip deadline dates, legal citations ("Nghị định 12/2015/NĐ-CP", "Thông tư 78/2021/TT-BTC"),
+  // rolling-average baselines ("so với trung bình 3 tháng trước", "vs 3-month average"), and
+  // direct comparison baselines ("so với tháng 9/2026", "vs Q2 2026", "so với tháng 10 năm ngoái",
+  // "vs September 2026") before extracting the target reporting period.
+  const legalCitationRe =
+    /\b(?:nghi\s+dinh|thong\s+tu|luat|quyet\s+dinh|cong\s+van|nd|tt|qd|cv)\s+(?:so\s+)?\d{1,4}\/\d{4}(?:\/[a-z0-9-]+)?\b/gi;
+  const rollingAvgBaselineRe =
+    /\b(?:so\s+voi|compared\s+(?:to|with)|vs\.?)\s+(?:muc\s+|the\s+)?(?:(?:trung\s+binh|binh\s+quan)(?:\s+cua)?\s+\d{1,2}\s+thang(?:\s+(?:truoc|gan\s+nhat))?|(?:(?:past|last|prior)\s+)?\d{1,2}[- ]?months?\s+(?:average|avg)|(?:average|avg)(?:\s+of)?(?:\s+the)?(?:\s+(?:past|last|prior))?\s+\d{1,2}\s+months?(?:\s+ago)?)\b/gi;
+  const rawRollingAvgBaselineRe =
+    /\b(?:so\s+(?:với|voi)|compared\s+(?:to|with)|vs\.?)\s+(?:(?:mức|muc)\s+|the\s+)?(?:(?:trung\s+(?:bình|binh)|(?:bình|binh)\s+(?:quân|quan))(?:\s+(?:của|cua))?\s+\d{1,2}\s+(?:tháng|thang)(?:\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)))?|(?:(?:past|last|prior)\s+)?\d{1,2}[- ]?months?\s+(?:average|avg)|(?:average|avg)(?:\s+of)?(?:\s+the)?(?:\s+(?:past|last|prior))?\s+\d{1,2}\s+months?(?:\s+ago)?)\b/gi;
   const enMonthAlt =
     language === 'en'
       ? '|(?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\\s+(?:of\\s+)?\\d{4}|\\s*,\\s*\\d{4}|\\s+(?:last|this)\\s+year)?)'
@@ -705,15 +713,21 @@ function extractCitExpensePeriodCandidates(
     `\\b(?:với|voi)\\s+(?:(?:(?:tháng|thang|quý|quy|quarter|q)\\s*(?:[1-4]|iv|iii|ii|i|\\d{1,2})(?:\\s*(?:[/-]|năm|nam|of|,)\\s*(?:\\d{2,4})|\\s+\\(?\\d{4}\\)?|\\s+(?:(?:năm|nam)\\s+(?:ngoái|ngoai|trước|truoc|này|nay)|(?:last|this)\\s+year))?)|(?:20\\d{2}-(?:0[1-9]|1[0-2]|q[1-4]))|(?:(?:0?[1-9]|1[0-2])\\/20\\d{2})|(?:(?:tháng|thang|quý|quy)\\s+(?:trước|truoc|này|nay|vừa\\s+rồi|vua\\s+roi))|(?:(?:last|previous|this|current)\\s+(?:month|quarter))${enMonthAlt})\\b`,
     'gi',
   );
-  const stripCompareWith = (s: string, re: RegExp) => {
-    let out = s.replace(re, ' ');
+  const stripCompareWith = (s: string, re: RegExp, avgRe: RegExp) => {
+    let out = s.replace(avgRe, ' ').replace(re, ' ');
     if (/\bso\s+(?:sánh|sanh)\b/i.test(out)) {
+      out = out.replace(
+        /\b(?:với|voi)\s+(?:(?:mức|muc)\s+|the\s+)?(?:trung\s+(?:bình|binh)|(?:bình|binh)\s+(?:quân|quan))(?:\s+(?:của|cua))?\s+\d{1,2}\s+(?:tháng|thang)(?:\s+(?:trước|truoc|(?:gần|gan)\s+(?:nhất|nhat)))?\b/gi,
+        ' ',
+      );
       out = out.replace(withBaselineRe, ' ');
     }
     return out;
   };
-  let rawRemainder = stripCompareWith(rawLower, rawBaselineClauseRe);
-  let remainder = stripDeadlineDates(stripCompareWith(text, baselineClauseRe));
+  let rawRemainder = stripCompareWith(rawLower, rawBaselineClauseRe, rawRollingAvgBaselineRe);
+  let remainder = stripDeadlineDates(
+    stripCompareWith(text.replace(legalCitationRe, ' '), baselineClauseRe, rollingAvgBaselineRe),
+  );
 
   // Detect coordinated quarter lists (e.g. "quý 3 và 4 năm 2026", "Q3 & Q4 2026") before single-quarter stripping.
   const coordinatedQuarters =
@@ -818,19 +832,22 @@ function extractCitExpensePeriodCandidates(
   }
 
   // Strip consumed explicit YYYY-MM / MM/YYYY / year tokens before checking for stray unconsumed years.
-  const withoutConsumedDates = remainder
+  let withoutConsumedDates = remainder
     .replace(/\b20\d{2}-(?:0[1-9]|1[0-2])\b/g, ' ')
     .replace(/\b(?:0?[1-9]|1[0-2])\/20\d{2}\b/g, ' ')
     .replace(/\bthang\s+(?:0?[1-9]|1[0-2])\s+nam\s+(?:ngoai|truoc)\b/gi, ' ')
-    .replace(/\bthang\s+(?:0?[1-9]|1[0-2])(?:\s*(?:nam|\/|-|\.|,)\s*|\s+\(?)20\d{2}\)?/gi, ' ')
-    .replace(
-      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(?:of\s+)?|\s*,\s*|\s*\()20\d{2}\)?/gi,
-      ' ',
-    )
-    .replace(
-      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+last\s+year\b/gi,
-      ' ',
-    );
+    .replace(/\bthang\s+(?:0?[1-9]|1[0-2])(?:\s*(?:nam|\/|-|\.|,)\s*|\s+\(?)20\d{2}\)?/gi, ' ');
+  if (language === 'en') {
+    withoutConsumedDates = withoutConsumedDates
+      .replace(
+        /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(?:of\s+)?|\s*,\s*|\s*\()20\d{2}\)?/gi,
+        ' ',
+      )
+      .replace(
+        /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+last\s+year\b/gi,
+        ' ',
+      );
+  }
   const strayYearToken =
     /\b(?:20\d{2}|nam\s+(?:nay|ngoai|truoc)|this\s+year|last\s+year)\b/i.test(withoutConsumedDates);
 

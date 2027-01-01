@@ -2588,6 +2588,71 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }
     }
 
+    // Rolling-average baselines ("so với trung bình 3 tháng trước") are ignored, not read as target months.
+    const avgNoPeriod = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-15',
+      defaultMonth: '2027-01',
+      taskText: 'Biến động chi phí so với trung bình 3 tháng trước',
+    });
+    expect(avgNoPeriod.month).toBe('2026-12');
+    const avgNoPeriodVal = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-12.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Biến động chi phí so với trung bình 3 tháng trước',
+      },
+    );
+    expect(avgNoPeriodVal.kind).toBe('ok');
+    if (avgNoPeriodVal.kind === 'ok') {
+      expect(avgNoPeriodVal.plan.month).toBe('2026-12');
+    }
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Biến động chi phí tháng 10/2026 so với trung bình 3 tháng trước',
+      }).month,
+    ).toBe('2026-10');
+
+    // Legal citations with 1-12 decree numbers are not misread as months.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN theo Nghị định 12/2015/NĐ-CP',
+      }).month,
+    ).toBe('2026-12');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN tháng 10/2026 theo Nghị định 12/2015/NĐ-CP',
+      }).month,
+    ).toBe('2026-10');
+
+    // In VI mode, unparsed English month names leave a stray year and ask for clarification.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'vi',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for October 2026',
+      }).kind,
+    ).toBeNull();
+
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
     const okQuarter = validateVyLyDispatchPlanOutput(
       {
