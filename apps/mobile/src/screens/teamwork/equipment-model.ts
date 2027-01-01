@@ -287,6 +287,7 @@ const BLOCKED_MIME_SET: ReadonlySet<string> = new Set([
 const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
 const YMD_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const NON_NEGATIVE_MONEY_INPUT_RE = /^\d{1,14}(?:\.\d{1,2})?$/;
@@ -1371,6 +1372,8 @@ export interface QueuedEquipmentDraftPhoto {
   sha256: string | null;
 }
 
+export const EQUIPMENT_QUEUE_BUSY_RETRY_MS = 2_000;
+
 export interface QueuedEquipmentCheckoutDraft {
   id: string;
   idempotencyKey: string;
@@ -1382,6 +1385,7 @@ export interface QueuedEquipmentCheckoutDraft {
   checkoutNumber: string;
   custodianMemberId: string | null;
   custodianName: string;
+  checkedOutAt: string | null;
   expectedReturnDate: string | null;
   checkoutCondition: EquipmentCondition;
   dailyRentalRate: string | null;
@@ -1469,6 +1473,7 @@ export interface EnqueueEquipmentCheckoutInput {
   checkoutNumber?: string;
   custodianMemberId?: string | null;
   custodianName?: string;
+  checkedOutAt?: string | null;
   expectedReturnDate?: string | null;
   checkoutCondition: EquipmentCondition;
   dailyRentalRate?: string | null;
@@ -1713,6 +1718,15 @@ function clipNullableText(value: string | null | undefined, max: number): string
   return trimmed ? trimmed.slice(0, max) : null;
 }
 
+function parseOptionalIsoInstant(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 64) return null;
+  if (!ISO_INSTANT_RE.test(trimmed)) return null;
+  if (!isValidEquipmentLocalDate(trimmed.slice(0, 10))) return null;
+  return Number.isFinite(Date.parse(trimmed)) ? trimmed : null;
+}
+
 function splitUtf8Chunks(text: string, maxBytes: number): string[] {
   if (!text) return [''];
   const chunks: string[] = [];
@@ -1919,6 +1933,7 @@ function parseQueuedCheckout(
       r.custodianName as string | undefined,
       EQUIPMENT_CHECKOUT_CUSTODIAN_NAME_MAX,
     ),
+    checkedOutAt: parseOptionalIsoInstant(r.checkedOutAt),
     expectedReturnDate,
     checkoutCondition: r.checkoutCondition as EquipmentCondition,
     dailyRentalRate,
@@ -2501,6 +2516,14 @@ export function createTeamworkEquipmentQueue(kv: KeyValue): TeamworkEquipmentQue
         }
 
         const nowMs = (deps.now ?? Date.now)();
+        let checkedOutAt: string | null;
+        if (typeof input.checkedOutAt === 'string' && input.checkedOutAt.trim().length > 0) {
+          const parsedCheckedOutAt = parseOptionalIsoInstant(input.checkedOutAt);
+          if (!parsedCheckedOutAt) return { ok: false, reason: 'invalid_input' };
+          checkedOutAt = parsedCheckedOutAt;
+        } else {
+          checkedOutAt = input.outcomeUnknown === true ? null : new Date(nowMs).toISOString();
+        }
         const rawKey = input.idempotencyKey?.trim();
         const idempotencyKey =
           rawKey && UUID_RE.test(rawKey) ? rawKey : createIdempotencyKey(deps.crypto);
@@ -2515,6 +2538,7 @@ export function createTeamworkEquipmentQueue(kv: KeyValue): TeamworkEquipmentQue
           checkoutNumber: clipText(input.checkoutNumber, EQUIPMENT_CHECKOUT_NUMBER_MAX),
           custodianMemberId: clipNullableText(input.custodianMemberId, 80),
           custodianName: clipText(input.custodianName, EQUIPMENT_CHECKOUT_CUSTODIAN_NAME_MAX),
+          checkedOutAt,
           expectedReturnDate:
             input.expectedReturnDate && isValidEquipmentLocalDate(input.expectedReturnDate)
               ? input.expectedReturnDate.trim()
@@ -3959,6 +3983,7 @@ export async function flushEquipmentQueue(
           ...(draft.checkoutNumber ? { checkoutNumber: draft.checkoutNumber } : {}),
           custodianMemberId: draft.custodianMemberId,
           custodianName: draft.custodianName,
+          ...(draft.checkedOutAt ? { checkedOutAt: draft.checkedOutAt } : {}),
           expectedReturnDate: draft.expectedReturnDate,
           checkoutCondition: draft.checkoutCondition,
           ...(draft.dailyRentalRate ? { dailyRentalRate: draft.dailyRentalRate } : {}),

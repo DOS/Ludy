@@ -87,6 +87,7 @@ import {
   EQUIPMENT_PHOTOS_MAX_PER_CHECKOUT,
   EQUIPMENT_PHOTO_CAPTION_MAX,
   EQUIPMENT_PHOTO_KINDS,
+  EQUIPMENT_QUEUE_BUSY_RETRY_MS,
   EQUIPMENT_RETURN_OUTCOMES,
   EQUIPMENT_SEARCH_MAX,
   MAX_EQUIPMENT_PHOTO_PREVIEW_CACHE,
@@ -912,6 +913,14 @@ export function ProjectEquipmentSheet(props: ProjectEquipmentSheetProps) {
           onKernelError: (err) => onKernelErrorRef.current?.(err),
         });
         if (!canStillApply()) return;
+
+        if (res.stoppedReason === 'busy') {
+          queueCooldownUntilRef.current = Math.max(
+            queueCooldownUntilRef.current,
+            Date.now() + EQUIPMENT_QUEUE_BUSY_RETRY_MS,
+          );
+          return;
+        }
 
         const projCheckouts = res.state.checkouts.filter((c) => c.projectId === projectId);
         const projReturns = res.state.returns.filter((r) => r.projectId === projectId);

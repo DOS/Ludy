@@ -27,6 +27,7 @@ import {
   EQUIPMENT_CONDITIONS,
   EQUIPMENT_PHOTO_KINDS,
   EQUIPMENT_PHOTO_MAX_BYTES,
+  EQUIPMENT_QUEUE_BUSY_RETRY_MS,
   MAX_EQUIPMENT_IDEMPOTENCY_REPLAY_AGE_MS,
   MAX_EQUIPMENT_PHOTO_PREVIEW_CACHE,
   MAX_EQUIPMENT_QUEUE_CHUNK_BYTES,
@@ -1742,6 +1743,212 @@ describe('persistent offline equipment queue, single-flight FIFO flush, and priv
     });
     expect(errRes.stoppedReason).toBe('storage_error');
   });
+
+  it('preserves checkedOutAt on genuine offline drafts, omits it on ambiguous online fallbacks, and validates stored values', async () => {
+    const kv = makeMemoryKv();
+    const queue = createTeamworkEquipmentQueue(kv);
+    const crypto = fakeCrypto(101);
+    const captureMs = Date.parse('2026-12-20T08:15:30.000Z');
+    const expectedCaptureIso = '2026-12-20T08:15:30.000Z';
+    const syncLaterMs = Date.parse('2026-12-23T10:00:00.000Z');
+
+    // Genuine offline draft captures checkedOutAt from enqueue timestamp.
+    const offlineEnq = await queue.enqueueCheckout(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Du an A',
+        assetId: TEST_ASSET_ID,
+        assetCode: 'EXC-01',
+        assetName: 'May xuc mini',
+        custodianName: 'Nguyen Van A',
+        expectedReturnDate: '2026-12-21',
+        checkoutCondition: 'good',
+        checkoutNote: 'Offline capture',
+        dailyRentalRate: '500000',
+        currency: 'VND',
+      },
+      { crypto, now: () => captureMs },
+    );
+    expect(offlineEnq.ok).toBe(true);
+    if (!offlineEnq.ok) return;
+    expect(offlineEnq.draft.checkedOutAt).toBe(expectedCaptureIso);
+
+    // Editing a genuine offline draft preserves its original checkedOutAt.
+    const edited = await queue.updateCheckoutDraft(
+      SCOPE_A,
+      offlineEnq.draft.id,
+      { checkoutNote: 'Updated note offline' },
+      { crypto, now: () => captureMs + 60_000 },
+    );
+    expect(edited.ok).toBe(true);
+    if (edited.ok) {
+      expect(edited.draft.checkedOutAt).toBe(expectedCaptureIso);
+    }
+
+    // Ambiguous online fallback omits checkedOutAt so server idempotency hash stays identical.
+    const fallbackKey = '11111111-1111-4111-8111-111111111111';
+    const fallbackEnq = await queue.enqueueCheckout(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Du an A',
+        assetId: TEST_ASSET_ID,
+        assetCode: 'EXC-02',
+        assetName: 'May cat',
+        custodianName: 'Tran Van B',
+        expectedReturnDate: '2026-12-25',
+        checkoutCondition: 'good',
+        checkoutNote: 'Online fallback',
+        dailyRentalRate: '300000',
+        currency: 'VND',
+        idempotencyKey: fallbackKey,
+        outcomeUnknown: true,
+      },
+      { crypto, now: () => captureMs + 1_000 },
+    );
+    expect(fallbackEnq.ok).toBe(true);
+    if (!fallbackEnq.ok) return;
+    expect(fallbackEnq.draft.checkedOutAt).toBeNull();
+
+    // Explicit valid ISO offset timestamp is preserved; invalid timestamp is rejected.
+    const explicitOffsetIso = '2026-12-20T15:15:30+07:00';
+    const explicitEnq = await queue.enqueueCheckout(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Du an A',
+        assetId: TEST_ASSET_ID,
+        assetCode: 'EXC-03',
+        assetName: 'May khoan',
+        custodianName: 'Le Van C',
+        checkedOutAt: explicitOffsetIso,
+        expectedReturnDate: '2026-12-22',
+        checkoutCondition: 'fair',
+        checkoutNote: 'Explicit offset',
+        dailyRentalRate: null,
+        currency: 'VND',
+      },
+      { crypto, now: () => captureMs + 2_000 },
+    );
+    expect(explicitEnq.ok).toBe(true);
+    if (explicitEnq.ok) {
+      expect(explicitEnq.draft.checkedOutAt).toBe(explicitOffsetIso);
+    }
+
+    const badEnq = await queue.enqueueCheckout(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Du an A',
+        assetId: TEST_ASSET_ID,
+        assetCode: 'EXC-04',
+        assetName: 'May han',
+        custodianName: 'Pham Van D',
+        checkedOutAt: 'not-an-iso-timestamp',
+        expectedReturnDate: null,
+        checkoutCondition: 'good',
+        checkoutNote: '',
+        dailyRentalRate: null,
+        currency: 'VND',
+      },
+      { crypto, now: () => captureMs },
+    );
+    expect(badEnq.ok).toBe(false);
+    if (!badEnq.ok) {
+      expect(badEnq.reason).toBe('invalid_input');
+    }
+
+    // Flush days later: genuine offline & explicit drafts send checkedOutAt; online fallback omits it.
+    const createCheckoutSpy = vi.fn(async (input: { idempotencyKey?: string }) => ({
+      checkout: makeCheckout({ id: input.idempotencyKey ?? TEST_CHECKOUT_ID }),
+      asset: makeAsset({ status: 'checked_out' }),
+      summary: makeSummary(),
+    }));
+    const client = makeMockClient({
+      equipmentCheckouts: {
+        ...makeMockClient().projects.equipmentCheckouts,
+        create: createCheckoutSpy,
+      },
+    });
+
+    const flushRes = await flushEquipmentQueue({
+      queue,
+      scope: SCOPE_A,
+      client,
+      now: () => syncLaterMs,
+    });
+    expect(flushRes.syncedCheckoutCount).toBe(3);
+    expect(createCheckoutSpy).toHaveBeenCalledTimes(3);
+
+    const payloads = createCheckoutSpy.mock.calls.map(
+      (call) => (call as unknown[])[0] as Record<string, unknown>,
+    );
+    const offlinePayload = payloads.find((p) => p.idempotencyKey === offlineEnq.draft.idempotencyKey);
+    const fallbackPayload = payloads.find((p) => p.idempotencyKey === fallbackKey);
+    const explicitPayload = payloads.find(
+      (p) => explicitEnq.ok && p.idempotencyKey === explicitEnq.draft.idempotencyKey,
+    );
+
+    expect(offlinePayload?.checkedOutAt).toBe(expectedCaptureIso);
+    expect(fallbackPayload).toBeDefined();
+    expect('checkedOutAt' in (fallbackPayload ?? {})).toBe(false);
+    expect(explicitPayload?.checkedOutAt).toBe(explicitOffsetIso);
+
+    // Cold-start recovery after a genuine draft entered 'syncing' keeps checkedOutAt intact
+    // so replay matches the first send, while malformed persisted checkedOutAt sanitizes to null.
+    const coldKv = makeMemoryKv();
+    const coldQueueWriter = createTeamworkEquipmentQueue(coldKv);
+    const coldEnq = await coldQueueWriter.enqueueCheckout(
+      SCOPE_A,
+      {
+        projectId: TEST_PROJECT_ID,
+        projectName: 'Du an A',
+        assetId: TEST_ASSET_ID,
+        assetCode: 'EXC-05',
+        assetName: 'May nen khi',
+        custodianName: 'Nguyen Van E',
+        expectedReturnDate: '2026-12-21',
+        checkoutCondition: 'good',
+        checkoutNote: 'Crash during flush',
+        dailyRentalRate: null,
+        currency: 'VND',
+      },
+      { crypto, now: () => captureMs },
+    );
+    expect(coldEnq.ok).toBe(true);
+    await coldQueueWriter.update(SCOPE_A, (curr) => ({
+      state: {
+        ...curr,
+        checkouts: curr.checkouts.map((c) => ({
+          ...c,
+          syncStatus: 'syncing' as const,
+          firstSentAt: captureMs + 5_000,
+        })),
+      },
+      write: true,
+    }));
+    const coldQueueReader = createTeamworkEquipmentQueue(coldKv);
+    const recovered = await coldQueueReader.load(SCOPE_A);
+    expect(recovered.checkouts).toHaveLength(1);
+    expect(recovered.checkouts[0]?.outcomeUnknown).toBe(true);
+    expect(recovered.checkouts[0]?.checkedOutAt).toBe(expectedCaptureIso);
+
+    const metaRaw = await coldKv.get('ludy.teamwork.equipment.queue.meta.v1');
+    const meta = JSON.parse(metaRaw ?? '{}') as { gen: number; chunks: number };
+    let joined = '';
+    for (let i = 0; i < meta.chunks; i += 1) {
+      joined += (await coldKv.get(`ludy.teamwork.equipment.queue.v1.${meta.gen}.${i}`)) ?? '';
+    }
+    const corrupted = JSON.parse(joined) as { checkouts: Array<Record<string, unknown>> };
+    corrupted.checkouts[0]!.checkedOutAt = '2026-02-31T08:00:00Z';
+    await coldKv.set(
+      `ludy.teamwork.equipment.queue.v1.${meta.gen}.0`,
+      JSON.stringify(corrupted),
+    );
+    const sanitized = await createTeamworkEquipmentQueue(coldKv).load(SCOPE_A);
+    expect(sanitized.checkouts[0]?.checkedOutAt).toBeNull();
+  });
 });
 
 describe('equipment RPC wrappers, list/fence/lock helpers, and label coverage', () => {
@@ -2156,6 +2363,10 @@ describe('click-only @Vy compliance, hooks/media safety, privacy wipe, and mobil
     expect(screenSrc).toContain('<ProjectEquipmentSheet');
     expect(sheetSrc).toContain('equipmentQueue.subscribe(');
     expect(sheetSrc).toContain('<EquipmentAdvisorCard');
+    expect(EQUIPMENT_QUEUE_BUSY_RETRY_MS).toBe(2_000);
+    expect(sheetSrc).toContain("if (res.stoppedReason === 'busy')");
+    expect(sheetSrc).toContain('EQUIPMENT_QUEUE_BUSY_RETRY_MS');
+    expect(screenSrc).toContain("res.stoppedReason === 'busy'");
   });
 
   it('enforces mobile hygiene (SPDX, zero @ludy/kernel-contract, zero console.*, zero hardcoded UUIDs, zero em/en dashes)', () => {
