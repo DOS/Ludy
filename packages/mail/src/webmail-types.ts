@@ -148,11 +148,20 @@ export interface WebmailWritebackMessage {
   folderKind: WebmailFolderKind;
   providerMessageId: string | null;
   providerUid: number | null;
+  expectedUidvalidity?: number | null;
+  rfcMessageId?: string | null;
+  eligibleForMove?: boolean;
+  duplicateUids?: readonly Array<{
+    providerFolderId: string;
+    uid: number;
+    expectedUidvalidity?: number | null;
+  }>;
 }
 
 export interface WebmailWritebackMoveTarget {
   folderKind: WebmailFolderKind;
   providerFolderId: string;
+  removeProviderFolderIds?: readonly string[];
 }
 
 export interface WebmailWritebackRequest {

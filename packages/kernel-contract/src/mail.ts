@@ -801,6 +801,19 @@ export const zMailSyncWritebackMessageItem = z.strictObject({
   providerFolderId: z.string().min(1).max(256),
   providerMessageId: z.string().min(1).max(256).nullable(),
   providerUid: z.number().int().positive().nullable(),
+  expectedUidvalidity: z.number().int().nullable().optional(),
+  rfcMessageId: z.string().max(512).nullable().optional(),
+  eligibleForMove: z.boolean().default(true),
+  duplicateUids: z
+    .array(
+      z.strictObject({
+        providerFolderId: z.string().min(1).max(256),
+        uid: z.number().int().positive(),
+        expectedUidvalidity: z.number().int().nullable().optional(),
+      }),
+    )
+    .max(20)
+    .default([]),
 });
 export type MailSyncWritebackMessageItem = z.infer<typeof zMailSyncWritebackMessageItem>;
 
@@ -812,11 +825,13 @@ export const zMailSyncWritebackItem = z.strictObject({
   targetFolderKind: zMailFolderKind.nullable(),
   targetProviderFolderId: z.string().min(1).max(256).nullable(),
   targetFolderMissing: z.boolean(),
+  removeProviderFolderIds: z.array(z.string().min(1).max(256)).max(50).default([]),
   pendingRead: z.boolean().nullable(),
   pendingReadGen: z.number().int().positive().nullable(),
   pendingFlag: z.boolean().nullable(),
   pendingFlagGen: z.number().int().positive().nullable(),
   attempts: z.number().int().min(0),
+  hasMoreMessages: z.boolean().default(false),
   messages: z.array(zMailSyncWritebackMessageItem).max(500),
 });
 export type MailSyncWritebackItem = z.infer<typeof zMailSyncWritebackItem>;

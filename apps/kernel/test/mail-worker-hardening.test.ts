@@ -4597,7 +4597,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
   });
 
   it('flushes pending writebacks in writebackOnly mode and records failures without aborting the batch (#13642)', async () => {
-    const broker = makeBroker();
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
     const secret = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'pw' };
     const sealed = broker.seal(JSON.stringify(secret), mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'));
     const executed: Array<{ cmd: string; input: Record<string, unknown> }> = [];
@@ -4611,20 +4611,28 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
           if (name === 'mail.mailbox.worker_context') {
             return {
               mailboxId: MAILBOX_ID,
+              scope: 'private',
+              ownerUserId: null,
               provider: 'imap_smtp',
-              status: 'active',
               emailAddress: 'u@example.com',
+              status: 'active',
+              syncCursor: null,
+              lastSyncedAt: null,
               imapHost: 'imap.example.com',
               imapPort: 993,
               smtpHost: 'smtp.example.com',
               smtpPort: 465,
-              syncCursor: null,
-              keyId: sealed.keyId,
-              envelope: sealed.envelope.toString('base64'),
-              tokenExpiresAt: null,
-            };
+              credential: {
+                keyId: sealed.keyId,
+                envelope: sealed.envelope.toString('base64'),
+                tokenExpiresAt: null,
+              },
+            } satisfies MailMailboxWorkerContextView;
           }
-          if (name === 'mail.sync.writeback_pending') {
+          return null;
+        },
+        execute: async (cmd: string, input: Record<string, unknown>) => {
+          if (cmd === 'mail.sync.writeback_claim') {
             return {
               items: [
                 {
@@ -4635,11 +4643,13 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
                   targetFolderKind: 'archive',
                   targetProviderFolderId: 'Archive',
                   targetFolderMissing: false,
+                  removeProviderFolderIds: [],
                   pendingRead: true,
                   pendingReadGen: 2,
                   pendingFlag: null,
                   pendingFlagGen: null,
                   attempts: 0,
+                  hasMoreMessages: false,
                   messages: [
                     {
                       messageId: '00000000-0000-4000-8000-000000000301',
@@ -4648,6 +4658,10 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
                       providerFolderId: 'INBOX',
                       providerMessageId: 'imap:INBOX:77:10',
                       providerUid: 10,
+                      expectedUidvalidity: 77,
+                      rfcMessageId: '<m1@example.com>',
+                      eligibleForMove: true,
+                      duplicateUids: [],
                     },
                   ],
                 },
@@ -4659,11 +4673,13 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
                   targetFolderKind: null,
                   targetProviderFolderId: null,
                   targetFolderMissing: false,
+                  removeProviderFolderIds: [],
                   pendingRead: false,
                   pendingReadGen: 1,
                   pendingFlag: null,
                   pendingFlagGen: null,
                   attempts: 0,
+                  hasMoreMessages: false,
                   messages: [
                     {
                       messageId: '00000000-0000-4000-8000-000000000302',
@@ -4672,15 +4688,16 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
                       providerFolderId: 'INBOX',
                       providerMessageId: 'imap:INBOX:77:11',
                       providerUid: 11,
+                      expectedUidvalidity: 77,
+                      rfcMessageId: '<m2@example.com>',
+                      eligibleForMove: true,
+                      duplicateUids: [],
                     },
                   ],
                 },
               ],
             };
           }
-          return null;
-        },
-        execute: async (cmd: string, input: Record<string, unknown>) => {
           executed.push({ cmd, input });
           return {};
         },

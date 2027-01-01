@@ -12,12 +12,15 @@ ALTER TABLE ludy_mail.thread
   ADD COLUMN IF NOT EXISTS writeback_gen bigint NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS pending_move_folder_id uuid,
   ADD COLUMN IF NOT EXISTS pending_move_gen bigint,
+  ADD COLUMN IF NOT EXISTS pending_move_at timestamptz,
+  ADD COLUMN IF NOT EXISTS pending_move_remove_labels text[] NOT NULL DEFAULT '{}',
   ADD COLUMN IF NOT EXISTS pending_read boolean,
   ADD COLUMN IF NOT EXISTS pending_read_gen bigint,
   ADD COLUMN IF NOT EXISTS pending_flag boolean,
   ADD COLUMN IF NOT EXISTS pending_flag_gen bigint,
   ADD COLUMN IF NOT EXISTS writeback_attempts integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS writeback_next_attempt_at timestamptz,
+  ADD COLUMN IF NOT EXISTS writeback_lease_until timestamptz,
   ADD COLUMN IF NOT EXISTS writeback_last_error text;
 
 DO $$
@@ -46,6 +49,15 @@ BEGIN
     ALTER TABLE ludy_mail.thread
       ADD CONSTRAINT thread_writeback_last_error_ck
       CHECK (writeback_last_error IS NULL OR pg_catalog.length(writeback_last_error) <= 128);
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conrelid = 'ludy_mail.thread'::regclass
+      AND conname = 'thread_pending_move_remove_labels_ck'
+  ) THEN
+    ALTER TABLE ludy_mail.thread
+      ADD CONSTRAINT thread_pending_move_remove_labels_ck
+      CHECK (pg_catalog.cardinality(pending_move_remove_labels) <= 50);
   END IF;
 END $$;
 
@@ -114,6 +126,10 @@ BEGIN
         AND (
           th.writeback_next_attempt_at IS NULL
           OR th.writeback_next_attempt_at <= pg_catalog.now()
+        )
+        AND (
+          th.writeback_lease_until IS NULL
+          OR th.writeback_lease_until <= pg_catalog.now()
         )
     ) DESC,
     a.last_synced_at ASC NULLS FIRST,

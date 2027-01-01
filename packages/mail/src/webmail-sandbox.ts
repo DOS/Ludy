@@ -86,13 +86,18 @@ export class LudyMailSandboxConnector {
     const movedMessages: WebmailWritebackMovedMessage[] = [];
     const moveTo = request.moveTo ?? null;
 
+    const eligibleMoveIds = new Set(
+      request.messages
+        .filter((m) => m.eligibleForMove !== false && m.providerMessageId)
+        .map((m) => m.providerMessageId!),
+    );
     for (const msg of list) {
-      if (!targetIds.has(msg.providerMessageId) && msg.providerThreadId !== request.providerThreadId) {
+      if (!targetIds.has(msg.providerMessageId)) {
         continue;
       }
       if (request.isRead != null) msg.isRead = request.isRead;
       if (request.isFlagged != null) msg.isFlagged = request.isFlagged;
-      if (moveTo) {
+      if (moveTo && eligibleMoveIds.has(msg.providerMessageId)) {
         const isSent = msg.providerFolderIds.includes('SENT');
         if (!isSent || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam') {
           msg.providerFolderIds = isSent
@@ -104,6 +109,7 @@ export class LudyMailSandboxConnector {
 
     if (moveTo) {
       for (const msg of request.messages) {
+        if (msg.eligibleForMove === false) continue;
         if (
           msg.folderKind === 'sent' &&
           moveTo.folderKind !== 'trash' &&

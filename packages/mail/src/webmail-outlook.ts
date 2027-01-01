@@ -1300,6 +1300,8 @@ export class LudyMailOutlookConnector {
 
     for (const msg of request.messages) {
       if (!msg.providerMessageId) continue;
+      // Skip unreconciled outbound RFC 5322 Message-ID placeholders until Sent sync stores the Graph ID.
+      if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) continue;
       let currentId = msg.providerMessageId;
 
       if (hasMetadataPatch) {
@@ -1319,7 +1321,9 @@ export class LudyMailOutlookConnector {
           20_000,
         );
         if (patchRes.status === 401) {
-          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
+            movedMessages,
+          });
         }
         if (patchRes.status === 404) {
           continue;
@@ -1334,12 +1338,15 @@ export class LudyMailOutlookConnector {
             'MAILBOX_WRITEBACK_FAILED',
             503,
             `Microsoft Graph message patch failed (HTTP ${patchRes.status})`,
-            { permanent, httpStatus: patchRes.status },
+            { permanent, httpStatus: patchRes.status, movedMessages },
           );
         }
       }
 
       if (moveTo && destinationId) {
+        if (msg.eligibleForMove === false) {
+          continue;
+        }
         if (
           msg.folderKind === 'sent' &&
           moveTo.folderKind !== 'trash' &&
@@ -1362,7 +1369,9 @@ export class LudyMailOutlookConnector {
           20_000,
         );
         if (moveRes.status === 401) {
-          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired');
+          throw new DomainError('OAUTH_EXPIRED', 401, 'Microsoft Outlook access token expired', {
+            movedMessages,
+          });
         }
         if (moveRes.status === 404) {
           continue;
@@ -1377,7 +1386,7 @@ export class LudyMailOutlookConnector {
             'MAILBOX_WRITEBACK_FAILED',
             503,
             `Microsoft Graph message move failed (HTTP ${moveRes.status})`,
-            { permanent, httpStatus: moveRes.status },
+            { permanent, httpStatus: moveRes.status, movedMessages },
           );
         }
         if (moveRes.data?.id) currentId = moveRes.data.id;

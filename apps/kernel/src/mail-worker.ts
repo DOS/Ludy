@@ -1035,14 +1035,14 @@ async function flushPendingWritebacks(args: {
 
   let pending: MailSyncWritebackPendingView;
   try {
-    pending = await deps.runtime.query<MailSyncWritebackPendingView>(
-      'mail.sync.writeback_pending',
+    pending = await deps.runtime.execute<MailSyncWritebackPendingView>(
+      'mail.sync.writeback_claim',
       { mailboxId, limit: 50 },
       { actor: SYSTEM_SYNC_ACTOR, orgId },
     );
   } catch (error) {
     console.warn(
-      `[mail-writeback] failed to load pending writebacks for mailbox ${mailboxId.slice(0, 8)}:`,
+      `[mail-writeback] failed to claim pending writebacks for mailbox ${mailboxId.slice(0, 8)}:`,
       error instanceof Error ? error.message : String(error),
     );
     return { refreshedCredential, authFailed: false };
@@ -1052,10 +1052,17 @@ async function flushPendingWritebacks(args: {
     return { refreshedCredential, authFailed: false };
   }
 
-  const consumeRefreshed = () => {
-    const out = refreshedCredential;
-    refreshedCredential = undefined;
-    return out;
+  const executeWithCredential = async <T>(command: string, input: Record<string, unknown>): Promise<T> => {
+    const cred = refreshedCredential;
+    const result = await deps.runtime.execute<T>(
+      command,
+      { ...input, ...(cred ? { refreshedCredential: cred } : {}) },
+      { actor: SYSTEM_SYNC_ACTOR, orgId },
+    );
+    if (cred) {
+      refreshedCredential = undefined;
+    }
+    return result;
   };
 
   for (const item of pending.items) {
@@ -1067,6 +1074,9 @@ async function flushPendingWritebacks(args: {
         ? {
             folderKind: item.targetFolderKind,
             providerFolderId: item.targetProviderFolderId,
+            ...(item.removeProviderFolderIds.length > 0
+              ? { removeProviderFolderIds: item.removeProviderFolderIds }
+              : {}),
           }
         : null;
 
@@ -1074,19 +1084,13 @@ async function flushPendingWritebacks(args: {
       moveTo !== null || item.pendingRead !== null || item.pendingFlag !== null;
 
     if (!hasAction || item.messages.length === 0) {
-      const cred = consumeRefreshed();
-      await deps.runtime.execute(
-        'mail.sync.writeback_ack',
-        {
-          mailboxId,
-          threadId: item.threadId,
-          appliedMoveGen: item.pendingMoveGen,
-          appliedReadGen: item.pendingReadGen,
-          appliedFlagGen: item.pendingFlagGen,
-          ...(cred ? { refreshedCredential: cred } : {}),
-        },
-        { actor: SYSTEM_SYNC_ACTOR, orgId },
-      );
+      await executeWithCredential('mail.sync.writeback_ack', {
+        mailboxId,
+        threadId: item.threadId,
+        appliedMoveGen: item.pendingMoveGen,
+        appliedReadGen: item.pendingReadGen,
+        appliedFlagGen: item.pendingFlagGen,
+      });
       continue;
     }
 
@@ -1098,11 +1102,42 @@ async function flushPendingWritebacks(args: {
         folderKind: m.folderKind,
         providerMessageId: m.providerMessageId,
         providerUid: m.providerUid,
+        expectedUidvalidity: m.expectedUidvalidity ?? null,
+        rfcMessageId: m.rfcMessageId ?? null,
+        eligibleForMove: m.eligibleForMove,
+        duplicateUids: m.duplicateUids,
       })),
       moveTo,
       isRead: item.pendingRead,
       isFlagged: item.pendingFlag,
     };
+
+    const mapMoved = (
+      rawMoved: WebmailWritebackResult['movedMessages'],
+    ): MailSyncWritebackMovedMessage[] =>
+      rawMoved.map((m) => {
+        if (
+          ctx.provider === 'imap_smtp' &&
+          moveTo !== null &&
+          m.providerUid != null &&
+          m.destinationUidvalidity
+        ) {
+          return {
+            messageId: m.messageId,
+            providerUid: m.providerUid,
+            providerMessageId: normalizeImapProviderMessageId(
+              moveTo.providerFolderId,
+              m.destinationUidvalidity,
+              String(m.providerUid),
+            ),
+          };
+        }
+        return {
+          messageId: m.messageId,
+          ...(m.providerMessageId !== undefined ? { providerMessageId: m.providerMessageId } : {}),
+          ...(m.providerUid !== undefined ? { providerUid: m.providerUid } : {}),
+        };
+      });
 
     try {
       let result: WebmailWritebackResult;
@@ -1141,57 +1176,40 @@ async function flushPendingWritebacks(args: {
         return { refreshedCredential, authFailed: false };
       }
 
-      const movedMessages: MailSyncWritebackMovedMessage[] = result.movedMessages.map((m) => {
-        if (
-          ctx.provider === 'imap_smtp' &&
-          moveTo !== null &&
-          m.providerUid != null &&
-          m.destinationUidvalidity
-        ) {
-          return {
-            messageId: m.messageId,
-            providerUid: m.providerUid,
-            providerMessageId: normalizeImapProviderMessageId(
-              moveTo.providerFolderId,
-              m.destinationUidvalidity,
-              String(m.providerUid),
-            ),
-          };
-        }
-        return {
-          messageId: m.messageId,
-          ...(m.providerMessageId !== undefined ? { providerMessageId: m.providerMessageId } : {}),
-          ...(m.providerUid !== undefined ? { providerUid: m.providerUid } : {}),
-        };
+      const movedMessages = mapMoved(result.movedMessages);
+      const incompleteMove = item.hasMoreMessages === true;
+      await executeWithCredential('mail.sync.writeback_ack', {
+        mailboxId,
+        threadId: item.threadId,
+        appliedMoveGen: incompleteMove ? null : item.pendingMoveGen,
+        movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
+        movedMessages,
+        appliedReadGen: incompleteMove ? null : item.pendingReadGen,
+        appliedFlagGen: incompleteMove ? null : item.pendingFlagGen,
       });
-
-      const cred = consumeRefreshed();
-      await deps.runtime.execute(
-        'mail.sync.writeback_ack',
-        {
+    } catch (error) {
+      // Persist any partial message moves confirmed by Outlook/IMAP before the error occurred.
+      const partialMoved =
+        error instanceof DomainError && Array.isArray(error.details?.movedMessages)
+          ? (error.details.movedMessages as WebmailWritebackResult['movedMessages'])
+          : [];
+      if (partialMoved.length > 0 && moveTo !== null && item.pendingMoveFolderId) {
+        await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
-          appliedMoveGen: item.pendingMoveGen,
-          movedFolderId: moveTo !== null ? item.pendingMoveFolderId : null,
-          movedMessages,
-          appliedReadGen: item.pendingReadGen,
-          appliedFlagGen: item.pendingFlagGen,
-          ...(cred ? { refreshedCredential: cred } : {}),
-        },
-        { actor: SYSTEM_SYNC_ACTOR, orgId },
-      );
-    } catch (error) {
+          appliedMoveGen: null,
+          movedFolderId: item.pendingMoveFolderId,
+          movedMessages: mapMoved(partialMoved),
+          appliedReadGen: null,
+          appliedFlagGen: null,
+        }).catch(() => undefined);
+      }
+
       if (isPermanentAuthError(error)) {
-        const cred = consumeRefreshed();
-        await deps.runtime.execute(
-          'mail.sync.apply',
-          {
-            mailboxId,
-            mailboxStatus: 'needs_reauth',
-            ...(cred ? { refreshedCredential: cred } : {}),
-          },
-          { actor: SYSTEM_SYNC_ACTOR, orgId },
-        );
+        await executeWithCredential('mail.sync.apply', {
+          mailboxId,
+          mailboxStatus: 'needs_reauth',
+        });
         return { refreshedCredential, authFailed: true };
       }
       const permanent = error instanceof DomainError && error.details?.permanent === true;
@@ -1201,28 +1219,20 @@ async function flushPendingWritebacks(args: {
           : error instanceof EgressError
             ? `EGRESS_${error.code.toUpperCase()}`
             : 'MAILBOX_WRITEBACK_FAILED';
-      const cred = consumeRefreshed();
-      await deps.runtime
-        .execute(
-          'mail.sync.writeback_fail',
-          {
-            mailboxId,
-            threadId: item.threadId,
-            errorCode,
-            permanent,
-            appliedMoveGen: item.pendingMoveGen,
-            appliedReadGen: item.pendingReadGen,
-            appliedFlagGen: item.pendingFlagGen,
-            ...(cred ? { refreshedCredential: cred } : {}),
-          },
-          { actor: SYSTEM_SYNC_ACTOR, orgId },
-        )
-        .catch((failErr) => {
-          console.warn(
-            `[mail-writeback] failed to record writeback failure for thread ${item.threadId.slice(0, 8)}:`,
-            failErr instanceof Error ? failErr.message : String(failErr),
-          );
-        });
+      await executeWithCredential('mail.sync.writeback_fail', {
+        mailboxId,
+        threadId: item.threadId,
+        errorCode,
+        permanent,
+        appliedMoveGen: item.pendingMoveGen,
+        appliedReadGen: item.pendingReadGen,
+        appliedFlagGen: item.pendingFlagGen,
+      }).catch((failErr) => {
+        console.warn(
+          `[mail-writeback] failed to record writeback failure for thread ${item.threadId.slice(0, 8)}:`,
+          failErr instanceof Error ? failErr.message : String(failErr),
+        );
+      });
     }
   }
 

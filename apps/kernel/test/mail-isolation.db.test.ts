@@ -5288,7 +5288,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       async (c) =>
         (
           await c.query(
-            `SELECT 1 FROM ludy_kernel.outbox WHERE org_id = $1 AND type = 'mail.mailbox.writeback_requested' AND payload->>'mailboxId' = $2`,
+            `SELECT 1 FROM ludy_kernel.outbox_event WHERE org_id = $1 AND type = 'mail.mailbox.writeback_requested' AND payload->>'mailboxId' = $2`,
             [orgId, box.id],
           )
         ).rowCount ?? 0,
@@ -5331,8 +5331,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(midState.thr.unread_count).toBe(0);
     expect(midState.folders).toEqual(['archive']);
 
-    // Worker reads pending writebacks (generation numbers included).
-    const pending1 = await worker.query<{
+    // Worker atomically claims pending writebacks (with lease + generation numbers).
+    const pending1 = await worker.execute<{
       items: Array<{
         threadId: string;
         pendingMoveFolderId: string | null;
@@ -5343,14 +5343,22 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         pendingFlagGen: number | null;
         messages: Array<{ messageId: string }>;
       }>;
-    }>('mail.sync.writeback_pending', { mailboxId: box.id }, { actor: sysActor, orgId });
+    }>('mail.sync.writeback_claim', { mailboxId: box.id }, { actor: sysActor, orgId });
     expect(pending1.items).toHaveLength(1);
     const item = pending1.items[0]!;
     expect(item.pendingMoveFolderId).toBe(archiveFolderId);
     expect(item.pendingRead).toBe(true);
     expect(item.pendingFlag).toBe(true);
 
-    // Transient failure schedules exponential backoff and keeps pending guards active.
+    // While leased, a second concurrent worker claim returns empty.
+    const leasedAgain = await worker.execute<{ items: unknown[] }>(
+      'mail.sync.writeback_claim',
+      { mailboxId: box.id },
+      { actor: sysActor, orgId },
+    );
+    expect(leasedAgain.items).toHaveLength(0);
+
+    // Transient failure releases lease, schedules exponential backoff, and keeps pending guards active.
     const failRes = await worker.execute<{ attempts: number; gaveUp: boolean; nextAttemptAt: string | null }>(
       'mail.sync.writeback_fail',
       {
@@ -5367,9 +5375,9 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(failRes.gaveUp).toBe(false);
     expect(failRes.nextAttemptAt).not.toBeNull();
 
-    // While backed off, writeback_pending hides it until nextAttemptAt arrives.
-    const pendingDuringBackoff = await worker.query<{ items: unknown[] }>(
-      'mail.sync.writeback_pending',
+    // While backed off, writeback_claim hides it until nextAttemptAt arrives.
+    const pendingDuringBackoff = await worker.execute<{ items: unknown[] }>(
+      'mail.sync.writeback_claim',
       { mailboxId: box.id },
       { actor: sysActor, orgId },
     );

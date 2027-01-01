@@ -1347,21 +1347,27 @@ async function queueThreadWriteback(
   threadId: string,
   patch: {
     moveFolderId?: string;
+    removeLabels?: readonly string[];
     read?: boolean;
     flagged?: boolean;
   },
 ): Promise<void> {
-  if (mailbox.status !== 'active' || mailbox.provider === 'hosted_jmap') return;
+  if (mailbox.provider === 'hosted_jmap') return;
+  if (mailbox.status !== 'active' && mailbox.status !== 'needs_reauth') return;
   const setMove = patch.moveFolderId !== undefined;
   const setRead = patch.read !== undefined;
   const setFlag = patch.flagged !== undefined;
   if (!setMove && !setRead && !setFlag) return;
+
+  const removeLabels = [...new Set((patch.removeLabels ?? []).filter((l) => l.length > 0 && l.length <= 256))].slice(0, 50);
 
   await sql`
     UPDATE ludy_mail.thread
     SET writeback_gen = writeback_gen + 1,
         pending_move_folder_id = CASE WHEN ${setMove} THEN ${patch.moveFolderId ?? null}::uuid ELSE pending_move_folder_id END,
         pending_move_gen = CASE WHEN ${setMove} THEN writeback_gen + 1 ELSE pending_move_gen END,
+        pending_move_at = CASE WHEN ${setMove} THEN ${ctx.now}::timestamptz ELSE pending_move_at END,
+        pending_move_remove_labels = CASE WHEN ${setMove} THEN ${removeLabels}::text[] ELSE pending_move_remove_labels END,
         pending_read = CASE WHEN ${setRead} THEN ${patch.read ?? null}::boolean ELSE pending_read END,
         pending_read_gen = CASE WHEN ${setRead} THEN writeback_gen + 1 ELSE pending_read_gen END,
         pending_flag = CASE WHEN ${setFlag} THEN ${patch.flagged ?? null}::boolean ELSE pending_flag END,
@@ -1374,9 +1380,11 @@ async function queueThreadWriteback(
       AND mailbox_id = ${mailbox.id}::uuid
       AND id = ${threadId}::uuid`.execute(ctx.trx);
 
-  await ctx.emit(MAIL_MAILBOX_WRITEBACK_REQUESTED_EVENT, {
-    mailboxId: mailbox.id,
-  });
+  if (mailbox.status === 'active') {
+    await ctx.emit(MAIL_MAILBOX_WRITEBACK_REQUESTED_EVENT, {
+      mailboxId: mailbox.id,
+    });
+  }
 }
 
 export const mailThreadMarkRead = defineCommand({
@@ -1565,7 +1573,7 @@ export const mailThreadMove = defineCommand({
     }
 
     // Remove previous primary placement (inbox/archive/trash/spam/custom), keeping sent/drafts intact.
-    await sql`
+    const removedCustomLabels = await sql<{ provider_folder_id: string }>`
       DELETE FROM ludy_mail.thread_folder tf
       USING ludy_mail.folder f
       WHERE tf.org_id = ${ctx.orgId}::uuid
@@ -1574,7 +1582,13 @@ export const mailThreadMove = defineCommand({
         AND f.org_id = tf.org_id
         AND f.mailbox_id = tf.mailbox_id
         AND f.id = tf.folder_id
-        AND f.kind NOT IN ('sent', 'drafts')`.execute(ctx.trx);
+        AND f.kind NOT IN ('sent', 'drafts')
+      RETURNING CASE WHEN f.kind = 'custom' AND f.id <> ${targetFolder.id}::uuid THEN f.provider_folder_id ELSE NULL END AS provider_folder_id`.execute(
+      ctx.trx,
+    );
+    const removeLabels = removedCustomLabels.rows
+      .map((r) => r.provider_folder_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
     await ctx.trx
       .insertInto('ludy_mail.thread_folder')
@@ -1593,7 +1607,10 @@ export const mailThreadMove = defineCommand({
       .execute();
 
     await refreshFolderUnreadCounts(ctx, thread.mailbox_id);
-    await queueThreadWriteback(ctx, mailbox, thread.id, { moveFolderId: targetFolder.id });
+    await queueThreadWriteback(ctx, mailbox, thread.id, {
+      moveFolderId: targetFolder.id,
+      removeLabels,
+    });
 
     const updated = await ctx.trx
       .selectFrom('ludy_mail.thread')
