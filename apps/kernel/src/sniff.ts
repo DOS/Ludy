@@ -41,17 +41,20 @@ export const isCsvName = (name: string): boolean => /\.csv$/i.test(name.trim());
 const HTML_OR_SVG_ROOT = /^<!doctype\s+(?:html|svg)(?=[\s/>]|$)|^<(?:[a-z_][a-z0-9_.-]*:)?(?:html|svg|script)(?=[\s/>]|$)/i;
 const UTF8_LOSSY = new TextDecoder('utf-8', { fatal: false });
 
-// Skips leading whitespace, XML comments (including HTML5 abrupt <!--> / <!---> and --!> closers) and processing
-// instructions in a capped window (CSV_WINDOW), and reports whether the root markup token is HTML, XHTML, SVG or a
-// script tag (#14157). Bounded linear scan, no catastrophic backtracking.
+// Skips leading whitespace, XML comments (including HTML5 abrupt <!--> / <!---> and --!> closers), processing
+// instructions and DOCTYPE declarations in a capped window (CSV_WINDOW), and reports whether the root markup token is
+// HTML, XHTML, SVG or a script tag (#14157). Fails closed when scanning hits the buffer cap without closing (#14282).
+// Bounded linear scan, no catastrophic backtracking.
 function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
   const end = Math.min(bytes.length, start + CSV_WINDOW);
+  const hitCap = end < bytes.length || end - start >= CSV_WINDOW;
   const text = UTF8_LOSSY.decode(bytes.subarray(start, end));
   let i = 0;
   let nextNormal = -2;
   let nextBang = -2;
   while (i < text.length) {
     while (i < text.length && ' \t\n\r\f\ufeff'.includes(text[i] ?? '')) i += 1;
+    if (i >= text.length) return hitCap;
     if (text.startsWith('<!-->', i)) {
       i += 5;
       continue;
@@ -64,7 +67,7 @@ function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
       const from = i + 4;
       if (nextNormal !== -1 && nextNormal < from) nextNormal = text.indexOf('-->', from);
       if (nextBang !== -1 && nextBang < from) nextBang = text.indexOf('--!>', from);
-      if (nextNormal < 0 && nextBang < 0) return false;
+      if (nextNormal < 0 && nextBang < 0) return hitCap;
       if (nextBang >= 0 && (nextNormal < 0 || nextBang < nextNormal)) {
         i = nextBang + 4;
       } else {
@@ -74,8 +77,60 @@ function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
     }
     if (text.startsWith('<?', i)) {
       const close = text.indexOf('?>', i + 2);
-      if (close < 0) return false;
+      if (close < 0) return hitCap;
       i = close + 2;
+      continue;
+    }
+    const chAfterDoctype = text[i + 9] ?? '';
+    if (
+      text.slice(i, i + 9).toLowerCase() === '<!doctype' &&
+      (chAfterDoctype === '' || ' \t\n\r\f/[>'.includes(chAfterDoctype))
+    ) {
+      let j = i + 9;
+      while (j < text.length && ' \t\n\r\f'.includes(text[j] ?? '')) j += 1;
+      if (j >= text.length) return hitCap;
+      if (/^(?:html|svg)(?=[\s/>]|$)/i.test(text.slice(j, j + 10))) return true;
+      let quote: '"' | "'" | null = null;
+      let bracketDepth = 0;
+      let closed = false;
+      while (j < text.length) {
+        const ch = text[j] ?? '';
+        if (quote !== null) {
+          if (ch === quote) quote = null;
+          j += 1;
+          continue;
+        }
+        if (bracketDepth > 0 && text.startsWith('<!--', j)) {
+          const from = j + 4;
+          if (nextNormal !== -1 && nextNormal < from) nextNormal = text.indexOf('-->', from);
+          if (nextNormal < 0) return hitCap;
+          j = nextNormal + 3;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+          j += 1;
+          continue;
+        }
+        if (ch === '[') {
+          bracketDepth += 1;
+          j += 1;
+          continue;
+        }
+        if (ch === ']') {
+          if (bracketDepth > 0) bracketDepth -= 1;
+          j += 1;
+          continue;
+        }
+        if (ch === '>' && bracketDepth === 0) {
+          closed = true;
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return hitCap;
+      i = j;
       continue;
     }
     break;

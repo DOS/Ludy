@@ -953,8 +953,40 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
       summaryVi: 'Ngân sách & chi phí phòng ban 2026-10 (within_budget)',
       summaryEn: 'Budget & dept cost 2026-10 (within_budget)',
     };
+    const budgetOffersOnlySuppressedPack: HrVyOpsPayrollBudgetDeptCostPack = {
+      ...budgetSuppressedPack,
+      budgetTotalsSuppressed: false,
+      committedOffersSuppressed: true,
+      budgetOrg: {
+        ...budgetSuppressedPack.budgetOrg,
+        hasBudget: true,
+        status: 'no_budget',
+        varianceVsActual: '80000000',
+      },
+    };
+    const budgetOffersOnlySuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'payroll_budget_and_dept_cost_pack',
+      pack: budgetOffersOnlySuppressedPack,
+      summaryVi: 'Ngân sách & chi phí phòng ban 2026-10',
+      summaryEn: 'Budget & dept cost 2026-10',
+    };
+    const budgetOffersOnlyNoBudgetResult: HrVyOpsDispatchResult = {
+      ...budgetOffersOnlySuppressedResult,
+      pack: {
+        ...budgetOffersOnlySuppressedPack,
+        budgetOrg: {
+          ...budgetOffersOnlySuppressedPack.budgetOrg,
+          hasBudget: false,
+          status: 'no_budget',
+          varianceVsActual: null,
+        },
+      },
+    };
     mockState.dispatchHandler
       .mockResolvedValueOnce(budgetSuppressedResult)
+      .mockResolvedValueOnce(budgetOffersOnlySuppressedResult)
+      .mockResolvedValueOnce(budgetOffersOnlyNoBudgetResult)
       .mockResolvedValueOnce(budgetUnsuppressedResult);
 
     const container = document.createElement('div') as unknown as FakeDomNode;
@@ -997,6 +1029,27 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(suppressedBadges!.textContent).toContain('Ẩn phạm vi (PDPL): 4');
     expect(container.textContent).not.toContain('Hỏi Ly');
     expect(container.textContent).not.toContain('Hỏi Uy');
+
+    // When committedOffersSuppressed is true while budgetTotalsSuppressed is false, hide the status
+    // behind a PDPL suppressed badge so neither a false "Chưa đặt hạn mức" nor hasBudget leaks (#14282).
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const offersOnlyBadges = container.querySelector('[data-testid="vy-hr-ops-budget-cost-badges"]')!;
+    expect(offersOnlyBadges.textContent).toContain('Ngân sách: ẩn (PDPL)');
+    expect(offersOnlyBadges.textContent).not.toContain('Chưa đặt hạn mức');
+    expect(offersOnlyBadges.textContent).toContain('Chênh lệch: +80000000 VND');
+    expect(offersOnlyBadges.textContent).toContain('Ẩn tổng offer đã cam kết (bảo vệ PDPL)');
+
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const offersOnlyNoBudgetBadges = container.querySelector('[data-testid="vy-hr-ops-budget-cost-badges"]')!;
+    expect(offersOnlyNoBudgetBadges.textContent).toContain('Ngân sách: ẩn (PDPL)');
+    expect(offersOnlyNoBudgetBadges.textContent).not.toContain('Chưa đặt hạn mức');
+    expect(offersOnlyNoBudgetBadges.textContent).toContain('Ẩn tổng offer đã cam kết (bảo vệ PDPL)');
 
     await act(async () => {
       clickNode(runBtn);

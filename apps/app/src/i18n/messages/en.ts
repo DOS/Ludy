@@ -83707,6 +83707,7 @@ export const en = {
         costTotalsSuppressed: 'Department cost totals suppressed (PDPL)',
         offersSuppressed: 'Committed offers suppressed (PDPL)',
         statusBadge: 'Budget: {status}',
+        statusSuppressed: 'Budget: suppressed (PDPL)',
         varianceBadge: 'Variance: {amount} {currency}',
         cashCliffBadge: '60d cash cliffs: {count}',
         cashCliffSuppressed: '60d cash cliffs: suppressed (PDPL)',

@@ -2804,7 +2804,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       expect(aiWrongUnendedTaskEnded.plan.month).toBe('2026-10');
     }
 
-    // When task names no period and AI returns the unended current month/quarter, validator clamps to LastEndedMonth.
+    // When task names no period and AI returns an unended or older ended period, validator forces LastEndedMonth (#14282).
     const clampedMonth = validateVyLyDispatchPlanOutput(
       {
         kind: 'cit_evidence_and_expense_variance_pack',
@@ -2818,6 +2818,41 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(clampedMonth.kind).toBe('ok');
     if (clampedMonth.kind === 'ok') {
       expect(clampedMonth.plan.month).toBe('2026-12');
+      expect(clampedMonth.plan.rationale).toContain('2026-12');
+      expect(clampedMonth.plan.rationale).not.toContain('2027-01');
+    }
+
+    const clampedOlderQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-Q3.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-15', defaultMonth: '2027-01', taskText: 'Check CIT evidence' },
+    );
+    expect(clampedOlderQuarter.kind).toBe('ok');
+    if (clampedOlderQuarter.kind === 'ok') {
+      expect(clampedOlderQuarter.plan.month).toBe('2026-12');
+      expect(clampedOlderQuarter.plan.rationale).toContain('2026-12');
+      expect(clampedOlderQuarter.plan.rationale).not.toContain('2026-Q3');
+    }
+
+    const clampedOlderMonthNoPeriodRationale = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-10',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Check CIT deductibility evidence.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-15', defaultMonth: '2027-01', taskText: 'Check CIT evidence' },
+    );
+    expect(clampedOlderMonthNoPeriodRationale.kind).toBe('ok');
+    if (clampedOlderMonthNoPeriodRationale.kind === 'ok') {
+      expect(clampedOlderMonthNoPeriodRationale.plan.month).toBe('2026-12');
+      expect(clampedOlderMonthNoPeriodRationale.plan.rationale).toContain('2026-12');
     }
 
     // When task explicitly names an unended current quarter, validator returns clarification (none / unended_period).

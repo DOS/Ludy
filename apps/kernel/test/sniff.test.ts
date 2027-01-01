@@ -68,6 +68,19 @@ describe('upload type detection', () => {
     expect(sniffType(text('<HDon><DLHDon/></HDon>'))).toBe('application/xml');
     expect(sniffType(text('<!-- header -->\n<?xml-stylesheet type="text/xsl" href="invoice.xsl"?>\n<HDon/>'))).toBe('application/xml');
     expect(sniffType(text('<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook/>'))).toBe('application/xml');
+    expect(sniffType(text('<!DOCTYPE HDon [<!ELEMENT HDon EMPTY>]><HDon/>'))).toBe('application/xml');
+    // Unclosed 64 KiB comment, processing instruction, or DOCTYPE fails closed instead of returning application/xml (#14282).
+    const pad64k = 'a'.repeat(64 * 1024);
+    expect(sniffType(text(`<!--${pad64k}--><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!--${'a'.repeat(64 * 1024 - 4)}`))).toBeNull();
+    expect(sniffType(text(`<?xml version="1.0" ${pad64k}?><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo [${pad64k}]><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo [${pad64k}]><HDon/>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo "${pad64k}"><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE foo [<!--${pad64k}-->]><html></html>`))).toBeNull();
+    expect(sniffType(text(`<!DOCTYPE ${' '.repeat(120)}html>`))).toBeNull();
+    expect(sniffType(text('<!DOCTYPE foo [<!ENTITY x "y">]><script>alert(1)</script>'))).toBeNull();
+    expect(sniffType(text(`<!-- ok --><HDon>${pad64k}</HDon>`))).toBe('application/xml');
   });
 
   it('refuses anything else, whatever its name or declared type', () => {
