@@ -1473,6 +1473,8 @@ async function syncSingleMailboxInner(
     const priorFlagOffsets: Record<string, number> = {};
     const priorCondstoreAfterUids: Record<string, number> = {};
     const priorCondstoreTargets: Record<string, string> = {};
+    const priorCondstoreSynced = new Set<string>();
+    const priorCondstoreFullSweeps = new Set<string>();
     let priorNextFolderIndex = 0;
     let priorCustomFolderOffset = 0;
     let priorCustomTurnDue = false;
@@ -1483,6 +1485,8 @@ async function syncSingleMailboxInner(
           flagOffsets?: Record<string, unknown>;
           condstoreAfterUids?: Record<string, unknown>;
           condstoreTargets?: Record<string, unknown>;
+          condstoreSynced?: unknown;
+          condstoreFullSweeps?: unknown;
           nextFolderIndex?: unknown;
           customFolderOffset?: unknown;
           customTurnDue?: unknown;
@@ -1509,6 +1513,20 @@ async function syncSingleMailboxInner(
               }
             }
           }
+          if (Array.isArray(parsed.condstoreSynced)) {
+            for (const k of parsed.condstoreSynced) {
+              if (typeof k === 'string' && discoveredById.has(k)) {
+                priorCondstoreSynced.add(k);
+              }
+            }
+          }
+          if (Array.isArray(parsed.condstoreFullSweeps)) {
+            for (const k of parsed.condstoreFullSweeps) {
+              if (typeof k === 'string' && discoveredById.has(k)) {
+                priorCondstoreFullSweeps.add(k);
+              }
+            }
+          }
           if (typeof parsed.nextFolderIndex === 'number' && Number.isInteger(parsed.nextFolderIndex) && parsed.nextFolderIndex >= 0) {
             priorNextFolderIndex = parsed.nextFolderIndex;
           }
@@ -1530,6 +1548,8 @@ async function syncSingleMailboxInner(
     const nextFlagOffsets: Record<string, number> = { ...priorFlagOffsets };
     const nextCondstoreAfterUids: Record<string, number> = { ...priorCondstoreAfterUids };
     const nextCondstoreTargets: Record<string, string> = { ...priorCondstoreTargets };
+    const nextCondstoreSynced = new Set<string>(priorCondstoreSynced);
+    const nextCondstoreFullSweeps = new Set<string>(priorCondstoreFullSweeps);
     let nextFolderIndex = 0;
     let nextCustomFolderOffset =
       customFoldersToSync.length > 0 ? priorCustomFolderOffset % customFoldersToSync.length : 0;
@@ -1540,25 +1560,45 @@ async function syncSingleMailboxInner(
       customFolderOffsetValue = nextCustomFolderOffset,
       customTurnDueValue = nextCustomTurnDue,
     ) => {
-      const build = (flagOffsets: Record<string, number>) =>
+      const sortedCondstoreSynced = [...nextCondstoreSynced].sort();
+      const sortedCondstoreFullSweeps = [...nextCondstoreFullSweeps].sort();
+      const build = (
+        flagOffsets: Record<string, number>,
+        condstoreSynced: string[],
+        condstoreFullSweeps: string[],
+      ) =>
         JSON.stringify({
           v: 1,
           flagOffsets,
           ...(Object.keys(nextCondstoreAfterUids).length > 0 ? { condstoreAfterUids: nextCondstoreAfterUids } : {}),
           ...(Object.keys(nextCondstoreTargets).length > 0 ? { condstoreTargets: nextCondstoreTargets } : {}),
+          ...(condstoreSynced.length > 0 ? { condstoreSynced } : {}),
+          ...(condstoreFullSweeps.length > 0 ? { condstoreFullSweeps } : {}),
           ...(folderIndexValue > 0 ? { nextFolderIndex: folderIndexValue } : {}),
           ...(customFolderOffsetValue > 0 ? { customFolderOffset: customFolderOffsetValue } : {}),
           ...(customTurnDueValue ? { customTurnDue: true } : {}),
         });
-      const full = build(nextFlagOffsets);
+      const full = build(nextFlagOffsets, sortedCondstoreSynced, sortedCondstoreFullSweeps);
       if (full.length <= MAIL_MAX_CURSOR_CHARS) return full;
       const trimmedOffsets: Record<string, number> = { ...nextFlagOffsets };
       for (const key of Object.keys(trimmedOffsets)) {
         delete trimmedOffsets[key];
-        const candidate = build(trimmedOffsets);
+        const candidate = build(trimmedOffsets, sortedCondstoreSynced, sortedCondstoreFullSweeps);
         if (candidate.length <= MAIL_MAX_CURSOR_CHARS) return candidate;
       }
-      return build({});
+      const trimmedCondstore = [...sortedCondstoreSynced];
+      while (trimmedCondstore.length > 0) {
+        trimmedCondstore.pop();
+        const candidate = build({}, trimmedCondstore, sortedCondstoreFullSweeps);
+        if (candidate.length <= MAIL_MAX_CURSOR_CHARS) return candidate;
+      }
+      const trimmedFullSweeps = [...sortedCondstoreFullSweeps];
+      while (trimmedFullSweeps.length > 0) {
+        trimmedFullSweeps.pop();
+        const candidate = build({}, [], trimmedFullSweeps);
+        if (candidate.length <= MAIL_MAX_CURSOR_CHARS) return candidate;
+      }
+      return build({}, [], []);
     };
 
     if (systemFoldersToSync.length === 0 && customFoldersToSync.length === 0) {
@@ -1624,6 +1664,8 @@ async function syncSingleMailboxInner(
           flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
           condstoreAfterUid: priorCondstoreAfterUids[f.providerFolderId] ?? 0,
           condstoreTargetModseq: priorCondstoreTargets[f.providerFolderId] ?? null,
+          condstoreSynced: priorCondstoreSynced.has(f.providerFolderId),
+          condstoreFullSweep: priorCondstoreFullSweeps.has(f.providerFolderId),
         };
         const syncOpts = {
           maxMessages: 50,
@@ -1707,6 +1749,16 @@ async function syncSingleMailboxInner(
         nextCondstoreTargets[f.providerFolderId] = res.nextCondstoreTargetModseq;
       } else {
         delete nextCondstoreTargets[f.providerFolderId];
+      }
+      if (res.condstoreSynced === true) {
+        nextCondstoreSynced.add(f.providerFolderId);
+      } else if (res.condstoreSynced === false) {
+        nextCondstoreSynced.delete(f.providerFolderId);
+      }
+      if (res.nextCondstoreFullSweep === true) {
+        nextCondstoreFullSweeps.add(f.providerFolderId);
+      } else if (res.nextCondstoreFullSweep === false) {
+        nextCondstoreFullSweeps.delete(f.providerFolderId);
       }
       const meta = discoveredById.get(f.providerFolderId);
       const baseFolderMeta = {
@@ -1832,6 +1884,8 @@ async function syncSingleMailboxInner(
         const prevCondstoreAfter = nextCondstoreAfterUids[f.providerFolderId];
         const hadCondstoreTarget = Object.hasOwn(nextCondstoreTargets, f.providerFolderId);
         const prevCondstoreTarget = nextCondstoreTargets[f.providerFolderId];
+        const hadCondstoreSynced = nextCondstoreSynced.has(f.providerFolderId);
+        const hadCondstoreFullSweep = nextCondstoreFullSweeps.has(f.providerFolderId);
         let outcome: Awaited<ReturnType<typeof syncAndApplyOneImapFolder>>;
         try {
           outcome = await syncAndApplyOneImapFolder(f, Math.max(1, remainingCustomMs), true, true);
@@ -1845,6 +1899,10 @@ async function syncSingleMailboxInner(
           else delete nextCondstoreAfterUids[f.providerFolderId];
           if (hadCondstoreTarget) nextCondstoreTargets[f.providerFolderId] = prevCondstoreTarget!;
           else delete nextCondstoreTargets[f.providerFolderId];
+          if (hadCondstoreSynced) nextCondstoreSynced.add(f.providerFolderId);
+          else nextCondstoreSynced.delete(f.providerFolderId);
+          if (hadCondstoreFullSweep) nextCondstoreFullSweeps.add(f.providerFolderId);
+          else nextCondstoreFullSweeps.delete(f.providerFolderId);
           customFirstError = error;
           ranCustomFolderFirst = true;
           needsCustomCursorFlush = true;

@@ -8,6 +8,7 @@ import { sql, type RawBuilder, type UpdateObject } from 'kysely';
 import {
   COWORKER_ROSTER,
   VY_CHANNEL_NAME_MAX_LEN,
+  vyLyDraftTitleForRole,
   columns,
   plainLine,
   tableWrite,
@@ -971,7 +972,7 @@ export const vyOutputsList = defineQuery({
       );
       const createdAt = toIso(row.created_at);
       const updatedAt = toIso(row.decided_at ?? row.created_at);
-      const safeTitle = plainUtf16Line(row.title, 300) || 'Đề xuất';
+      const safeTitle = plainUtf16Line(vyLyDraftTitleForRole(row.kind, row.title, ctx.role), 300) || 'Đề xuất';
       const safeKind = plainUtf16Line(row.kind, 80) || null;
 
       items.push({

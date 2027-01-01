@@ -525,6 +525,34 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'fct.hasData': { kind: 'boolean' },
     },
   },
+  'finance.missing_invoices.detected': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'missingInvoices.legalEntityId': { kind: 'string' },
+      'missingInvoices.asOfDate': { kind: 'string' },
+      'missingInvoices.period': { kind: 'string' },
+      'missingInvoices.currency': { kind: 'string' },
+      'missingInvoices.bucket': { kind: 'string' },
+      'missingInvoices.bucketLabel': { kind: 'string' },
+      'missingInvoices.missingCount': { kind: 'number' },
+      'missingInvoices.missingTotalVnd': { kind: 'decimal' },
+      'missingInvoices.missingForeignCount': { kind: 'number' },
+      'missingInvoices.missingUnvaluedCount': { kind: 'number' },
+      'missingInvoices.amountMismatchCount': { kind: 'number' },
+      'missingInvoices.amountMismatchTotalVnd': { kind: 'decimal' },
+      'missingInvoices.amountMismatchForeignCount': { kind: 'number' },
+      'missingInvoices.inInboxCount': { kind: 'number' },
+      'missingInvoices.voidInLudyCount': { kind: 'number' },
+      'missingInvoices.portalInvoiceCount': { kind: 'number' },
+      'missingInvoices.matchedCount': { kind: 'number' },
+      'missingInvoices.totalFlaggedCount': { kind: 'number' },
+      'missingInvoices.hasSkippedRows': { kind: 'boolean' },
+      'missingInvoices.needsReview': { kind: 'boolean' },
+      'missingInvoices.truncated': { kind: 'boolean' },
+      'missingInvoices.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1565,6 +1593,36 @@ export function normalizeTriggerEvent(
         rawBucket === 'unassessed' ||
         rawBucket === 'draft_assessments' ||
         rawBucket === 'missing_receipt'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.missing_invoices.detected': {
+      // Strictly exclude caller-supplied counts, amounts, seller names, tax codes, invoice numbers, invoice IDs, or free text.
+      // Aggregate reconciliation facts are always hydrated authoritatively via finance.flow.missing_invoices_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'missing' || rawBucket === 'amount_mismatch'
           ? rawBucket
           : null;
       return {

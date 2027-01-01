@@ -2621,3 +2621,118 @@ describe('Wave 48-1 finance.fct.unassessed_due trigger and template (#14297)', (
     expect(validateFlowTriggerConfig('finance.fct.unassessed_due', { unknownKey: 1 })).not.toBeNull();
   });
 });
+
+describe('Wave 48-2 finance.missing_invoices.detected trigger and template (#14298)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000488';
+  const DOC_ID = '00000000-0000-4000-8000-000000000489';
+
+  it('normalizes finance.missing_invoices.detected without trusting caller counts, amounts, seller names, tax codes, invoice numbers, or free text', () => {
+    const res = normalizeTriggerEvent('finance.missing_invoices.detected', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      missingCount: 42,
+      missingTotalVnd: '888888888',
+      amountMismatchCount: 7,
+      amountMismatchTotalVnd: '111111111',
+      documentId: DOC_ID,
+      sellerName: 'Secret Domestic Supplier Co., Ltd.',
+      sellerTaxCode: '0109998887',
+      invoiceNumber: '00001234',
+      invoiceSeries: 'C26TAA',
+      freeText: 'Confidential portal export note',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.missing_invoices.detected',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '42',
+      '888888888',
+      '111111111',
+      DOC_ID,
+      'Secret Domestic Supplier Co., Ltd.',
+      '0109998887',
+      '00001234',
+      'C26TAA',
+      'Confidential portal export note',
+      'missingCount',
+      'missingTotalVnd',
+      'amountMismatchCount',
+      'amountMismatchTotalVnd',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.missing_invoices.detected', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-13',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of ['missing', 'amount_mismatch'] as const) {
+      const valid = normalizeTriggerEvent('finance.missing_invoices.detected', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2026-Q4',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({ asOfDate: '2027-01-15', period: '2026-Q4', bucket: validBucket });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.missing_invoices.detected'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('missingInvoices.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /seller|supplier|party|taxCode|invoiceNumber|invoiceSeries|document|filename|freeText|note|description/i.test(
+          k,
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup missing_invoices_review template with AI-off fallback, Vy-only rule, and zero auto-email or auto-posting', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('missing_invoices_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.missing_invoices.detected');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('missingInvoices.period');
+    expect(String(steps[1]?.config.description)).toContain('không tự động gửi email');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(missing_invoices\.request|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.missing_invoices.detected')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.missing_invoices.detected', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.missing_invoices.detected', { unknownKey: 1 })).not.toBeNull();
+  });
+});
