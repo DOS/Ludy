@@ -1321,15 +1321,14 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
     );
     expect(zeroCondSweep.candidates).toEqual([]);
 
-    // Pinned preferredBucket dispatch hydration succeeds and AI-off fallback mentions skipped/too large.
-    const ovrInstalled = await app.execute<FlowView>(
-      'kernel.flow.install_template',
-      { templateKey: 'missing_invoices_review', enable: false, legalEntityId: ovrEntity },
-      { orgId: ovrOrg, actor: asUser(ownerA) },
-    );
+    // Reuse the installed template flow (one install per org) with empty conditions so pinned
+    // preferredBucket dispatch hydration and AI-off fallback copy are exercised.
     const ovrFlow = await app.execute<FlowView>(
-      'kernel.flow.enable',
-      { flowId: ovrInstalled.id },
+      'kernel.flow.update',
+      {
+        flowId: zeroCondFlow.id,
+        conditions: { combinator: 'and', rules: [] },
+      },
       { orgId: ovrOrg, actor: asUser(ownerA) },
     );
     const ovrSweep = await worker.execute<FlowScheduleCandidatesResult>(
