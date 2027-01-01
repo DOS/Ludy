@@ -1304,9 +1304,10 @@ export class LudyMailOutlookConnector {
       if (/^<[^>\s]+>$/.test(msg.providerMessageId.trim())) continue;
       let currentId = msg.providerMessageId;
 
-      if (hasMetadataPatch) {
+      const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
+      if (shouldApplyRead || request.isFlagged != null) {
         const patchBody: Record<string, unknown> = {};
-        if (request.isRead != null) patchBody.isRead = request.isRead;
+        if (shouldApplyRead) patchBody.isRead = request.isRead;
         if (request.isFlagged != null) {
           patchBody.flag = { flagStatus: request.isFlagged ? 'flagged' : 'notFlagged' };
         }

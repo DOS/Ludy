@@ -91,11 +91,16 @@ export class LudyMailSandboxConnector {
         .filter((m) => m.eligibleForMove !== false && m.providerMessageId)
         .map((m) => m.providerMessageId!),
     );
+    const eligibleReadIds = new Set(
+      request.messages
+        .filter((m) => m.eligibleForRead !== false && m.providerMessageId)
+        .map((m) => m.providerMessageId!),
+    );
     for (const msg of list) {
       if (!targetIds.has(msg.providerMessageId)) {
         continue;
       }
-      if (request.isRead != null) msg.isRead = request.isRead;
+      if (request.isRead != null && eligibleReadIds.has(msg.providerMessageId)) msg.isRead = request.isRead;
       if (request.isFlagged != null) msg.isFlagged = request.isFlagged;
       if (moveTo && eligibleMoveIds.has(msg.providerMessageId)) {
         const isSent = msg.providerFolderIds.includes('SENT');

@@ -888,64 +888,70 @@ export class LudyMailGmailConnector {
     request: WebmailWritebackRequest,
   ): Promise<WebmailWritebackResult> {
     const moveTo = request.moveTo ?? null;
-    const baseAddSet = new Set<string>();
-    const baseRemoveSet = new Set<string>();
+    const flagOnlyAdd = new Set<string>();
+    const flagOnlyRemove = new Set<string>();
+    if (request.isFlagged === true) flagOnlyAdd.add('STARRED');
+    else if (request.isFlagged === false) flagOnlyRemove.add('STARRED');
 
+    const baseAddSet = new Set<string>(flagOnlyAdd);
+    const baseRemoveSet = new Set<string>(flagOnlyRemove);
     if (request.isRead === true) {
       baseRemoveSet.add('UNREAD');
     } else if (request.isRead === false) {
       baseAddSet.add('UNREAD');
     }
 
-    if (request.isFlagged === true) {
-      baseAddSet.add('STARRED');
-    } else if (request.isFlagged === false) {
-      baseRemoveSet.add('STARRED');
-    }
-
     const moveAddSet = new Set<string>(baseAddSet);
     const moveRemoveSet = new Set<string>(baseRemoveSet);
+    const moveOnlyAddSet = new Set<string>(flagOnlyAdd);
+    const moveOnlyRemoveSet = new Set<string>(flagOnlyRemove);
     if (moveTo) {
-      if (moveTo.folderKind === 'inbox') {
-        moveAddSet.add('INBOX');
-        moveRemoveSet.add('SPAM');
-        moveRemoveSet.add('TRASH');
-      } else if (moveTo.folderKind === 'archive') {
-        moveRemoveSet.add('INBOX');
-        moveRemoveSet.add('SPAM');
-        moveRemoveSet.add('TRASH');
-      } else if (moveTo.folderKind === 'spam') {
-        moveAddSet.add('SPAM');
-        moveRemoveSet.add('INBOX');
-        moveRemoveSet.add('TRASH');
-      } else if (moveTo.folderKind === 'trash') {
-        moveAddSet.add('TRASH');
-        moveRemoveSet.add('INBOX');
-        moveRemoveSet.add('SPAM');
-      } else if (moveTo.folderKind === 'custom' && moveTo.providerFolderId !== 'ARCHIVE') {
-        moveAddSet.add(moveTo.providerFolderId);
-        moveRemoveSet.add('INBOX');
-        moveRemoveSet.add('SPAM');
-        moveRemoveSet.add('TRASH');
-      }
-      for (const pfid of moveTo.removeProviderFolderIds ?? []) {
-        if (pfid !== moveTo.providerFolderId && !GMAIL_IGNORED_LABELS.has(pfid)) {
-          moveRemoveSet.add(pfid);
+      const addMoveLabels = (add: Set<string>, rem: Set<string>) => {
+        if (moveTo.folderKind === 'inbox') {
+          add.add('INBOX');
+          rem.add('SPAM');
+          rem.add('TRASH');
+        } else if (moveTo.folderKind === 'archive') {
+          rem.add('INBOX');
+          rem.add('SPAM');
+          rem.add('TRASH');
+        } else if (moveTo.folderKind === 'spam') {
+          add.add('SPAM');
+          rem.add('INBOX');
+          rem.add('TRASH');
+        } else if (moveTo.folderKind === 'trash') {
+          add.add('TRASH');
+          rem.add('INBOX');
+          rem.add('SPAM');
+        } else if (moveTo.folderKind === 'custom' && moveTo.providerFolderId !== 'ARCHIVE') {
+          add.add(moveTo.providerFolderId);
+          rem.add('INBOX');
+          rem.add('SPAM');
+          rem.add('TRASH');
         }
-      }
-      for (const msg of request.messages) {
-        if (
-          msg.folderKind === 'custom' &&
-          msg.providerFolderId !== moveTo.providerFolderId &&
-          !GMAIL_IGNORED_LABELS.has(msg.providerFolderId)
-        ) {
-          moveRemoveSet.add(msg.providerFolderId);
+        for (const pfid of moveTo.removeProviderFolderIds ?? []) {
+          if (pfid !== moveTo.providerFolderId && !GMAIL_IGNORED_LABELS.has(pfid)) {
+            rem.add(pfid);
+          }
         }
-      }
+        for (const msg of request.messages) {
+          if (
+            msg.folderKind === 'custom' &&
+            msg.providerFolderId !== moveTo.providerFolderId &&
+            !GMAIL_IGNORED_LABELS.has(msg.providerFolderId)
+          ) {
+            rem.add(msg.providerFolderId);
+          }
+        }
+      };
+      addMoveLabels(moveAddSet, moveRemoveSet);
+      addMoveLabels(moveOnlyAddSet, moveOnlyRemoveSet);
     }
 
+    for (const label of flagOnlyAdd) flagOnlyRemove.delete(label);
     for (const label of baseAddSet) baseRemoveSet.delete(label);
     for (const label of moveAddSet) moveRemoveSet.delete(label);
+    for (const label of moveOnlyAddSet) moveOnlyRemoveSet.delete(label);
 
     const callModify = async (
       url: string,
@@ -999,14 +1005,19 @@ export class LudyMailGmailConnector {
     };
 
     const movedMessages: WebmailWritebackMovedMessage[] = [];
+    const flagAdd = [...flagOnlyAdd];
+    const flagRemove = [...flagOnlyRemove];
     const baseAdd = [...baseAddSet];
     const baseRemove = [...baseRemoveSet];
     const moveAdd = [...moveAddSet];
     const moveRemove = [...moveRemoveSet];
+    const moveOnlyAdd = [...moveOnlyAddSet];
+    const moveOnlyRemove = [...moveOnlyRemoveSet];
 
-    // Pure read/star updates with no move can use a single threads.modify call when the thread ID is native.
-    if (!moveTo) {
-      if (baseAdd.length === 0 && baseRemove.length === 0) {
+    // Only pure flag updates (no move, no read) use threads.modify: read and move changes always
+    // use per-message modify so unseen replies arriving after the user's action are never touched (#13642).
+    if (!moveTo && request.isRead == null) {
+      if (flagAdd.length === 0 && flagRemove.length === 0) {
         return { movedMessages: [] };
       }
       const canUseThreadModify =
@@ -1017,8 +1028,8 @@ export class LudyMailGmailConnector {
         await callModify(
           `https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(request.providerThreadId)}/modify`,
           'thread',
-          baseAdd,
-          baseRemove,
+          flagAdd,
+          flagRemove,
         );
         return { movedMessages };
       }
@@ -1027,25 +1038,39 @@ export class LudyMailGmailConnector {
         await callModify(
           `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msg.providerMessageId)}/modify`,
           'message',
-          baseAdd,
-          baseRemove,
+          flagAdd,
+          flagRemove,
         );
       }
       return { movedMessages };
     }
 
-    // Moves always use per-message modify so replies that arrived after the user moved the thread
-    // are never archived or trashed silently (#13642).
     for (const msg of request.messages) {
       if (!msg.providerMessageId) continue;
       const shouldMove =
+        moveTo !== null &&
         msg.eligibleForMove !== false &&
         (msg.folderKind !== 'sent' || moveTo.folderKind === 'trash' || moveTo.folderKind === 'spam');
+      const shouldApplyRead = request.isRead != null && msg.eligibleForRead !== false;
+      const addIds = shouldMove
+        ? shouldApplyRead
+          ? moveAdd
+          : moveOnlyAdd
+        : shouldApplyRead
+          ? baseAdd
+          : flagAdd;
+      const removeIds = shouldMove
+        ? shouldApplyRead
+          ? moveRemove
+          : moveOnlyRemove
+        : shouldApplyRead
+          ? baseRemove
+          : flagRemove;
       const ok = await callModify(
         `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msg.providerMessageId)}/modify`,
         'message',
-        shouldMove ? moveAdd : baseAdd,
-        shouldMove ? moveRemove : baseRemove,
+        addIds,
+        removeIds,
       );
       if (ok && shouldMove) {
         movedMessages.push({ messageId: msg.messageId });

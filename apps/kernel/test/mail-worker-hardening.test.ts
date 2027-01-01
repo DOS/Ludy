@@ -4604,6 +4604,73 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     let listCalls = 0;
     let syncCalls = 0;
     let wbCalls = 0;
+    let claimCall = 0;
+    const claimedItems = [
+      {
+        threadId: '00000000-0000-4000-8000-000000000101',
+        providerThreadId: 'imap:INBOX:77:10',
+        pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
+        pendingMoveGen: 3,
+        targetFolderKind: 'archive',
+        targetProviderFolderId: 'Archive',
+        targetFolderMissing: false,
+        removeProviderFolderIds: [],
+        pendingRead: true,
+        pendingReadGen: 2,
+        pendingFlag: null,
+        pendingFlagGen: null,
+        attempts: 0,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000301',
+            folderId: '00000000-0000-4000-8000-000000000200',
+            folderKind: 'inbox',
+            providerFolderId: 'INBOX',
+            providerMessageId: 'imap:INBOX:77:10',
+            providerUid: 10,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<m1@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+            duplicateUids: [],
+          },
+        ],
+      },
+      {
+        threadId: '00000000-0000-4000-8000-000000000102',
+        providerThreadId: 'imap:INBOX:77:11',
+        pendingMoveFolderId: null,
+        pendingMoveGen: null,
+        targetFolderKind: null,
+        targetProviderFolderId: null,
+        targetFolderMissing: false,
+        removeProviderFolderIds: [],
+        pendingRead: false,
+        pendingReadGen: 1,
+        pendingFlag: null,
+        pendingFlagGen: null,
+        attempts: 0,
+        hasMoreMessages: false,
+        nextMessageCursor: null,
+        messages: [
+          {
+            messageId: '00000000-0000-4000-8000-000000000302',
+            folderId: '00000000-0000-4000-8000-000000000200',
+            folderKind: 'inbox',
+            providerFolderId: 'INBOX',
+            providerMessageId: 'imap:INBOX:77:11',
+            providerUid: 11,
+            expectedUidvalidity: 77,
+            rfcMessageId: '<m2@example.com>',
+            eligibleForMove: true,
+            eligibleForRead: true,
+            duplicateUids: [],
+          },
+        ],
+      },
+    ];
     const makeRuntime = () =>
       ({
         appOn: async () => true,
@@ -4633,70 +4700,8 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
         },
         execute: async (cmd: string, input: Record<string, unknown>) => {
           if (cmd === 'mail.sync.writeback_claim') {
-            return {
-              items: [
-                {
-                  threadId: '00000000-0000-4000-8000-000000000101',
-                  providerThreadId: 'imap:INBOX:77:10',
-                  pendingMoveFolderId: '00000000-0000-4000-8000-000000000201',
-                  pendingMoveGen: 3,
-                  targetFolderKind: 'archive',
-                  targetProviderFolderId: 'Archive',
-                  targetFolderMissing: false,
-                  removeProviderFolderIds: [],
-                  pendingRead: true,
-                  pendingReadGen: 2,
-                  pendingFlag: null,
-                  pendingFlagGen: null,
-                  attempts: 0,
-                  hasMoreMessages: false,
-                  messages: [
-                    {
-                      messageId: '00000000-0000-4000-8000-000000000301',
-                      folderId: '00000000-0000-4000-8000-000000000200',
-                      folderKind: 'inbox',
-                      providerFolderId: 'INBOX',
-                      providerMessageId: 'imap:INBOX:77:10',
-                      providerUid: 10,
-                      expectedUidvalidity: 77,
-                      rfcMessageId: '<m1@example.com>',
-                      eligibleForMove: true,
-                      duplicateUids: [],
-                    },
-                  ],
-                },
-                {
-                  threadId: '00000000-0000-4000-8000-000000000102',
-                  providerThreadId: 'imap:INBOX:77:11',
-                  pendingMoveFolderId: null,
-                  pendingMoveGen: null,
-                  targetFolderKind: null,
-                  targetProviderFolderId: null,
-                  targetFolderMissing: false,
-                  removeProviderFolderIds: [],
-                  pendingRead: false,
-                  pendingReadGen: 1,
-                  pendingFlag: null,
-                  pendingFlagGen: null,
-                  attempts: 0,
-                  hasMoreMessages: false,
-                  messages: [
-                    {
-                      messageId: '00000000-0000-4000-8000-000000000302',
-                      folderId: '00000000-0000-4000-8000-000000000200',
-                      folderKind: 'inbox',
-                      providerFolderId: 'INBOX',
-                      providerMessageId: 'imap:INBOX:77:11',
-                      providerUid: 11,
-                      expectedUidvalidity: 77,
-                      rfcMessageId: '<m2@example.com>',
-                      eligibleForMove: true,
-                      duplicateUids: [],
-                    },
-                  ],
-                },
-              ],
-            };
+            const next = claimedItems[claimCall++];
+            return { items: next ? [next] : [] };
           }
           executed.push({ cmd, input });
           return {};

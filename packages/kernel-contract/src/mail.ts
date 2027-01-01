@@ -804,6 +804,7 @@ export const zMailSyncWritebackMessageItem = z.strictObject({
   expectedUidvalidity: z.number().int().nullable().optional(),
   rfcMessageId: z.string().max(512).nullable().optional(),
   eligibleForMove: z.boolean().default(true),
+  eligibleForRead: z.boolean().default(true),
   duplicateUids: z
     .array(
       z.strictObject({
@@ -832,6 +833,13 @@ export const zMailSyncWritebackItem = z.strictObject({
   pendingFlagGen: z.number().int().positive().nullable(),
   attempts: z.number().int().min(0),
   hasMoreMessages: z.boolean().default(false),
+  nextMessageCursor: z
+    .strictObject({
+      createdAt: z.iso.datetime(),
+      id: zId,
+    })
+    .nullable()
+    .default(null),
   messages: z.array(zMailSyncWritebackMessageItem).max(500),
 });
 export type MailSyncWritebackItem = z.infer<typeof zMailSyncWritebackItem>;
@@ -856,6 +864,13 @@ export const zMailSyncWritebackAckInput = z.strictObject({
   movedMessages: z.array(zMailSyncWritebackMovedMessage).max(500).default([]),
   appliedReadGen: z.number().int().positive().nullable().optional(),
   appliedFlagGen: z.number().int().positive().nullable().optional(),
+  nextMessageCursor: z
+    .strictObject({
+      createdAt: z.iso.datetime(),
+      id: zId,
+    })
+    .nullable()
+    .optional(),
   refreshedCredential: zMailSealedCredentialInput.optional(),
 });
 export type MailSyncWritebackAckInput = z.infer<typeof zMailSyncWritebackAckInput>;
@@ -878,6 +893,13 @@ export const zMailSyncWritebackFailInput = z.strictObject({
   appliedMoveGen: z.number().int().positive().nullable().optional(),
   appliedReadGen: z.number().int().positive().nullable().optional(),
   appliedFlagGen: z.number().int().positive().nullable().optional(),
+  nextMessageCursor: z
+    .strictObject({
+      createdAt: z.iso.datetime(),
+      id: zId,
+    })
+    .nullable()
+    .optional(),
   refreshedCredential: zMailSealedCredentialInput.optional(),
 });
 export type MailSyncWritebackFailInput = z.infer<typeof zMailSyncWritebackFailInput>;

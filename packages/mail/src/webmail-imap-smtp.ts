@@ -2112,11 +2112,34 @@ export class LudyMailImapSmtpConnector {
       }
       return serverUidvalidity;
     };
+    const fetchUidMetadata = async (
+      uid: number,
+    ): Promise<{ size: number; internalDate: string } | null> => {
+      reader.setOperationTimeout(this.timeoutMs);
+      const tag = nextTag();
+      socket.write(`${tag} UID FETCH ${uid} (RFC822.SIZE INTERNALDATE)\r\n`);
+      const res = await readImapTagged(reader, tag);
+      if (res.status !== 'OK') return null;
+      for (const line of res.untagged) {
+        const sizeMatch = /\bRFC822\.SIZE\s+(\d+)\b/i.exec(line);
+        const dateMatch = /\bINTERNALDATE\s+"([^"]+)"/i.exec(line);
+        if (sizeMatch?.[1] && dateMatch?.[1]) {
+          const size = Number(sizeMatch[1]);
+          if (Number.isSafeInteger(size) && size >= 0) {
+            return { size, internalDate: dateMatch[1] };
+          }
+        }
+      }
+      return null;
+    };
     const findUidInTargetByMessageId = async (
       targetFolder: string,
       rfcMessageId: string | null | undefined,
+      sourceMeta: { size: number; internalDate: string } | null,
+      requireStrictMeta: boolean,
     ): Promise<{ uidvalidity: string; dstUid: number } | null> => {
       if (!rfcMessageId || /[\r\n\0]/.test(rfcMessageId)) return null;
+      if (requireStrictMeta && !sourceMeta) return null;
       reader.setOperationTimeout(this.timeoutMs);
       const selTag = nextTag();
       socket.write(`${selTag} EXAMINE ${escapeImapQuoted(targetFolder)}\r\n`);
@@ -2130,9 +2153,17 @@ export class LudyMailImapSmtpConnector {
       socket.write(`${searchTag} UID SEARCH HEADER Message-ID ${escapeImapQuoted(rfcMessageId)}\r\n`);
       const searchRes = await reader.readSearchTagged(searchTag, uids);
       if (searchRes.status !== 'OK' || uids.size === 0) return null;
-      const dstUid = Math.max(...uids);
-      if (!Number.isSafeInteger(dstUid) || dstUid <= 0) return null;
-      return { uidvalidity: String(uv), dstUid };
+      const candidates = [...uids].filter((u) => Number.isSafeInteger(u) && u > 0).sort((a, b) => b - a).slice(0, 20);
+      if (!sourceMeta) {
+        return candidates[0] ? { uidvalidity: String(uv), dstUid: candidates[0] } : null;
+      }
+      for (const candidateUid of candidates) {
+        const meta = await fetchUidMetadata(candidateUid);
+        if (meta && meta.size === sourceMeta.size && meta.internalDate === sourceMeta.internalDate) {
+          return { uidvalidity: String(uv), dstUid: candidateUid };
+        }
+      }
+      return null;
     };
     const applyFlagStore = async (uid: number, flag: '\\Seen' | '\\Flagged', on: boolean): Promise<void> => {
       reader.setOperationTimeout(this.timeoutMs);
@@ -2156,7 +2187,7 @@ export class LudyMailImapSmtpConnector {
       for (const msg of msgs) {
         const uid = msg.providerUid!;
 
-        if (request.isRead != null) {
+        if (request.isRead != null && msg.eligibleForRead !== false) {
           await applyFlagStore(uid, '\\Seen', request.isRead);
         }
         if (request.isFlagged != null) {
@@ -2172,9 +2203,15 @@ export class LudyMailImapSmtpConnector {
             continue;
           }
           if (folderName === moveTo.providerFolderId) {
-            movedMessages.push({ messageId: msg.messageId, providerUid: uid });
+            movedMessages.push({
+              messageId: msg.messageId,
+              providerUid: uid,
+              destinationUidvalidity: expectedUv !== null ? String(expectedUv) : null,
+            });
             continue;
           }
+
+          const sourceMeta = msg.rfcMessageId ? await fetchUidMetadata(uid) : null;
 
           if (caps.supportsMove) {
             reader.setOperationTimeout(this.timeoutMs);
@@ -2190,18 +2227,26 @@ export class LudyMailImapSmtpConnector {
             }
             let copyUid = parseImapCopyUid([...moveRes.untagged, moveRes.taggedLine], uid);
             if (!copyUid) {
-              copyUid = await findUidInTargetByMessageId(moveTo.providerFolderId, msg.rfcMessageId);
+              copyUid = await findUidInTargetByMessageId(
+                moveTo.providerFolderId,
+                msg.rfcMessageId,
+                sourceMeta,
+                false,
+              );
               // Restore source folder selection for any remaining messages in this folder group.
               if (msgs[msgs.length - 1] !== msg) {
                 await selectFolderChecked(folderName, expectedUv);
               }
             }
-            movedMessages.push({
-              messageId: msg.messageId,
-              ...(copyUid
-                ? { providerUid: copyUid.dstUid, destinationUidvalidity: copyUid.uidvalidity }
-                : {}),
-            });
+            // Only record a moved message when the destination UID is known, so we never pair a stale
+            // source UID with the target folder's UIDVALIDITY (#13642).
+            if (copyUid) {
+              movedMessages.push({
+                messageId: msg.messageId,
+                providerUid: copyUid.dstUid,
+                destinationUidvalidity: copyUid.uidvalidity,
+              });
+            }
           } else {
             // Never issue bare EXPUNGE without UIDPLUS: it would permanently delete unrelated \Deleted mail.
             if (!caps.supportsUidPlus) {
@@ -2213,8 +2258,14 @@ export class LudyMailImapSmtpConnector {
               );
             }
 
-            // Idempotency check before UID COPY so retrying after a partial failure never creates duplicate copies.
-            let copyUid = await findUidInTargetByMessageId(moveTo.providerFolderId, msg.rfcMessageId);
+            // Idempotency check before UID COPY requiring matching RFC822.SIZE and INTERNALDATE so a
+            // spoofed/reused Message-ID never causes us to expunge an uncopied email (#13642).
+            let copyUid = await findUidInTargetByMessageId(
+              moveTo.providerFolderId,
+              msg.rfcMessageId,
+              sourceMeta,
+              true,
+            );
             await selectFolderChecked(folderName, expectedUv);
             if (!copyUid) {
               reader.setOperationTimeout(this.timeoutMs);
@@ -2230,7 +2281,12 @@ export class LudyMailImapSmtpConnector {
               }
               copyUid = parseImapCopyUid([...copyRes.untagged, copyRes.taggedLine], uid);
               if (!copyUid) {
-                copyUid = await findUidInTargetByMessageId(moveTo.providerFolderId, msg.rfcMessageId);
+                copyUid = await findUidInTargetByMessageId(
+                  moveTo.providerFolderId,
+                  msg.rfcMessageId,
+                  sourceMeta,
+                  false,
+                );
                 await selectFolderChecked(folderName, expectedUv);
               }
             }
@@ -2257,12 +2313,13 @@ export class LudyMailImapSmtpConnector {
               });
             }
 
-            movedMessages.push({
-              messageId: msg.messageId,
-              ...(copyUid
-                ? { providerUid: copyUid.dstUid, destinationUidvalidity: copyUid.uidvalidity }
-                : {}),
-            });
+            if (copyUid) {
+              movedMessages.push({
+                messageId: msg.messageId,
+                providerUid: copyUid.dstUid,
+                destinationUidvalidity: copyUid.uidvalidity,
+              });
+            }
           }
         }
       }
@@ -2271,19 +2328,24 @@ export class LudyMailImapSmtpConnector {
     // Mirror read/flag changes onto known IMAP duplicate UID aliases so non-CONDSTORE sweeps
     // never restore stale \Seen or \Flagged values from duplicate copies (#13642).
     if (request.isRead != null || request.isFlagged != null) {
-      const dupByFolder = new Map<string, Array<{ uid: number; expectedUidvalidity: number | null | undefined }>>();
+      const dupByFolder = new Map<
+        string,
+        Array<{ uid: number; expectedUidvalidity: number | null | undefined; applyRead: boolean }>
+      >();
       for (const msg of request.messages) {
+        const applyRead = request.isRead != null && msg.eligibleForRead !== false;
+        if (!applyRead && request.isFlagged == null) continue;
         for (const dup of msg.duplicateUids ?? []) {
           assertNoControlChars(dup.providerFolderId, 'IMAP duplicate folder');
           const list = dupByFolder.get(dup.providerFolderId) ?? [];
-          list.push({ uid: dup.uid, expectedUidvalidity: dup.expectedUidvalidity });
+          list.push({ uid: dup.uid, expectedUidvalidity: dup.expectedUidvalidity, applyRead });
           dupByFolder.set(dup.providerFolderId, list);
         }
       }
       for (const [dupFolder, dups] of dupByFolder) {
         await selectFolderChecked(dupFolder, dups[0]?.expectedUidvalidity ?? null);
         for (const dup of dups) {
-          if (request.isRead != null) await applyFlagStore(dup.uid, '\\Seen', request.isRead);
+          if (dup.applyRead && request.isRead != null) await applyFlagStore(dup.uid, '\\Seen', request.isRead);
           if (request.isFlagged != null) await applyFlagStore(dup.uid, '\\Flagged', request.isFlagged);
         }
       }

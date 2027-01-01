@@ -1347,6 +1347,7 @@ async function queueThreadWriteback(
   threadId: string,
   patch: {
     moveFolderId?: string;
+    targetProviderFolderId?: string;
     removeLabels?: readonly string[];
     read?: boolean;
     flagged?: boolean;
@@ -1359,7 +1360,25 @@ async function queueThreadWriteback(
   const setFlag = patch.flagged !== undefined;
   if (!setMove && !setRead && !setFlag) return;
 
-  const removeLabels = [...new Set((patch.removeLabels ?? []).filter((l) => l.length > 0 && l.length <= 256))].slice(0, 50);
+  let mergedRemoveLabels: string[] = [];
+  if (setMove) {
+    const prev = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select(['pending_move_folder_id', 'pending_move_remove_labels'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('id', '=', threadId)
+      .executeTakeFirst();
+    const keepOld = prev?.pending_move_folder_id != null ? (prev.pending_move_remove_labels ?? []) : [];
+    const targetPfid = patch.targetProviderFolderId ?? null;
+    mergedRemoveLabels = [
+      ...new Set(
+        [...keepOld, ...(patch.removeLabels ?? [])].filter(
+          (l) => l.length > 0 && l.length <= 256 && l !== targetPfid,
+        ),
+      ),
+    ].slice(0, 50);
+  }
 
   await sql`
     UPDATE ludy_mail.thread
@@ -1367,11 +1386,14 @@ async function queueThreadWriteback(
         pending_move_folder_id = CASE WHEN ${setMove} THEN ${patch.moveFolderId ?? null}::uuid ELSE pending_move_folder_id END,
         pending_move_gen = CASE WHEN ${setMove} THEN writeback_gen + 1 ELSE pending_move_gen END,
         pending_move_at = CASE WHEN ${setMove} THEN ${ctx.now}::timestamptz ELSE pending_move_at END,
-        pending_move_remove_labels = CASE WHEN ${setMove} THEN ${removeLabels}::text[] ELSE pending_move_remove_labels END,
+        pending_move_remove_labels = CASE WHEN ${setMove} THEN ${mergedRemoveLabels}::text[] ELSE pending_move_remove_labels END,
         pending_read = CASE WHEN ${setRead} THEN ${patch.read ?? null}::boolean ELSE pending_read END,
         pending_read_gen = CASE WHEN ${setRead} THEN writeback_gen + 1 ELSE pending_read_gen END,
+        pending_read_at = CASE WHEN ${setRead} THEN ${ctx.now}::timestamptz ELSE pending_read_at END,
         pending_flag = CASE WHEN ${setFlag} THEN ${patch.flagged ?? null}::boolean ELSE pending_flag END,
         pending_flag_gen = CASE WHEN ${setFlag} THEN writeback_gen + 1 ELSE pending_flag_gen END,
+        writeback_cursor_at = NULL,
+        writeback_cursor_id = NULL,
         writeback_attempts = 0,
         writeback_next_attempt_at = NULL,
         writeback_last_error = NULL,
@@ -1530,14 +1552,14 @@ export const mailThreadMove = defineCommand({
     let targetFolder = input.targetFolderId
       ? await ctx.trx
           .selectFrom('ludy_mail.folder')
-          .select(['id', 'kind'])
+          .select(['id', 'kind', 'provider_folder_id'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', thread.mailbox_id)
           .where('id', '=', input.targetFolderId)
           .executeTakeFirst()
       : await ctx.trx
           .selectFrom('ludy_mail.folder')
-          .select(['id', 'kind'])
+          .select(['id', 'kind', 'provider_folder_id'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', thread.mailbox_id)
           .where('kind', '=', input.targetFolderKind!)
@@ -1564,7 +1586,7 @@ export const mailThreadMove = defineCommand({
           created_at: ctx.now,
           updated_at: ctx.now,
         })
-        .returning(['id', 'kind'])
+        .returning(['id', 'kind', 'provider_folder_id'])
         .executeTakeFirstOrThrow();
     }
 
@@ -1609,6 +1631,7 @@ export const mailThreadMove = defineCommand({
     await refreshFolderUnreadCounts(ctx, thread.mailbox_id);
     await queueThreadWriteback(ctx, mailbox, thread.id, {
       moveFolderId: targetFolder.id,
+      targetProviderFolderId: targetFolder.provider_folder_id,
       removeLabels,
     });
 

@@ -2063,9 +2063,9 @@ describe('@ludy/mail webmail connectors', () => {
     const gmailRes = await gmail.applyThreadChanges('tok', {
       providerThreadId: 't1',
       messages: [
-        { messageId: 'm1', providerFolderId: 'Label_1', folderKind: 'custom', providerMessageId: 'gm1', providerUid: null, eligibleForMove: true },
-        { messageId: 'm2', providerFolderId: 'SENT', folderKind: 'sent', providerMessageId: 'gm2', providerUid: null, eligibleForMove: true },
-        { messageId: 'm-new', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'gm-new', providerUid: null, eligibleForMove: false },
+        { messageId: 'm1', providerFolderId: 'Label_1', folderKind: 'custom', providerMessageId: 'gm1', providerUid: null, eligibleForMove: true, eligibleForRead: true },
+        { messageId: 'm2', providerFolderId: 'SENT', folderKind: 'sent', providerMessageId: 'gm2', providerUid: null, eligibleForMove: true, eligibleForRead: true },
+        { messageId: 'm-new', providerFolderId: 'INBOX', folderKind: 'inbox', providerMessageId: 'gm-new', providerUid: null, eligibleForMove: false, eligibleForRead: false },
       ],
       moveTo: { folderKind: 'archive', providerFolderId: 'ARCHIVE', removeProviderFolderIds: ['Label_2'] },
       isRead: true,
@@ -2085,7 +2085,7 @@ describe('@ludy/mail webmail connectors', () => {
     expect(gmailCalls[2]!.url).toContain('/messages/gm-new/modify');
     expect(gmailCalls[2]!.body).toEqual({
       addLabelIds: ['STARRED'],
-      removeLabelIds: ['UNREAD'],
+      removeLabelIds: [],
     });
     expect(gmailRes.movedMessages).toEqual([{ messageId: 'm1' }]);
     const missingRes = await gmail.applyThreadChanges('tok', {
@@ -2274,6 +2274,8 @@ describe('@ludy/mail webmail connectors', () => {
           else if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1 UIDPLUS\r\n${tag} OK CAPABILITY\r\n`);
           else if (upper === 'SELECT' || upper === 'EXAMINE') {
             emit(`* 1 EXISTS\r\n* OK [UIDVALIDITY 88]\r\n${tag} OK [READ-WRITE] ${upper}\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            emit(`* 1 FETCH (UID ${rest[1]} RFC822.SIZE 128 INTERNALDATE "01-Jan-2027 09:00:00 +0000")\r\n${tag} OK FETCH\r\n`);
           } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') emit(`* SEARCH\r\n${tag} OK SEARCH\r\n`);
           else if (upper === 'UID' && rest[0]?.toUpperCase() === 'COPY') emit(`${tag} OK [COPYUID 88 12 301] COPY\r\n`);
           else if (upper === 'UID' && rest[0]?.toUpperCase() === 'STORE') emit(`${tag} OK STORE\r\n`);

@@ -151,6 +151,7 @@ export interface WebmailWritebackMessage {
   expectedUidvalidity?: number | null;
   rfcMessageId?: string | null;
   eligibleForMove?: boolean;
+  eligibleForRead?: boolean;
   duplicateUids?: readonly Array<{
     providerFolderId: string;
     uid: number;

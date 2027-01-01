@@ -10057,8 +10057,11 @@ export interface MailThreadTable {
   pending_move_remove_labels: Generated<string[]>;
   pending_read: boolean | null;
   pending_read_gen: string | null;
+  pending_read_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   pending_flag: boolean | null;
   pending_flag_gen: string | null;
+  writeback_cursor_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  writeback_cursor_id: string | null;
   writeback_attempts: Generated<number>;
   writeback_next_attempt_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
   writeback_lease_until: ColumnType<Date | null, Date | string | null, Date | string | null>;
