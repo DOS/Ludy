@@ -857,6 +857,21 @@ describe('createHintBatcher', () => {
     }
   });
 
+  it('document: invalidates only the matching vouchers.printPayload for purchase_document and purchase_document_void hints (#14262)', async () => {
+    const qc = new QueryClient();
+    const targetKey = orpc.vouchers.printPayload.queryKey({ input: { id: DOC } });
+    const otherKey = orpc.vouchers.printPayload.queryKey({ input: { id: P2 } });
+    const meKey = orpc.me.get.queryKey();
+    qc.setQueryData(targetKey, {} as never);
+    qc.setQueryData(otherKey, {} as never);
+    qc.setQueryData(meKey, {} as never);
+
+    await invalidateHint(qc, { type: 'document', id: DOC });
+    expect(qc.getQueryState(targetKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    expect(qc.getQueryState(meKey)?.isInvalidated).toBe(false);
+  });
+
   it('invalidates calendar.unifiedRange on todo, social_post, and org_apps hints (#13243)', async () => {
     for (const hint of [
       { type: 'todo' as const, id: P1 },
