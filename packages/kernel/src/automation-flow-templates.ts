@@ -2063,9 +2063,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     titleVi: 'Hóa đơn ngoại tệ chưa tính thuế nhà thầu (01/NTNN) -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Unassessed foreign-currency invoices (FCT 01/NTNN) -> Summary & review task',
     descriptionVi:
-      'Tự động rà soát hóa đơn nhà cung cấp nước ngoài bằng ngoại tệ (SaaS, quảng cáo, đám mây) chưa tính thuế nhà thầu theo Thông tư 103/2014 (mẫu 01/NTNN), bản tính nháp chưa hạch toán và trạng thái thiếu biên lai nộp tờ khai 01/NTNN. Chỉ tổng hợp số lượng và số tiền (không nêu tên NCC, MST, mã hóa đơn hay nội dung tự do; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động hạch toán TK 33382 hay nộp tờ khai.',
+      'Tự động rà soát hóa đơn ngoại tệ chưa tính thuế nhà thầu (TT 103/2014, mẫu 01/NTNN), bản tính nháp chưa hạch toán và thiếu biên lai nộp 01/NTNN cho kỳ đã đóng. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu tên NCC, MST, mã hóa đơn, số tiền hay nội dung tự do), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động hạch toán TK 33382 hay nộp tờ khai.',
     descriptionEn:
-      'Automatically checks unassessed foreign-currency vendor invoices (SaaS, ads, cloud) for Foreign Contractor Tax under Circular 103/2014 (Form 01/NTNN), draft assessments awaiting posting, and missing 01/NTNN filing receipts. Aggregates counts and totals only (zero supplier names, tax codes, invoice IDs, or free text; deterministic fallback when AI is off), creates an R1 review task, and sends a link-only notice. Zero automatic TK 33382 posting or e-filing.',
+      'Automatically checks unassessed foreign-currency vendor invoices for Foreign Contractor Tax (Circular 103/2014, Form 01/NTNN), draft assessments awaiting posting, and missing 01/NTNN receipts for closed periods. AI and deterministic fallback use aggregate counts only (zero supplier names, tax codes, invoice IDs, totals, or free text), create an R1 review task, and send a link-only notice. Zero automatic TK 33382 posting or e-filing.',
     category: 'finance_ar',
     triggerType: 'schedule',
     triggerEvent: 'finance.fct.unassessed_due',

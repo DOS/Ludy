@@ -233,7 +233,11 @@ import {
   fctFlowCommands,
   fctFlowQueries,
 } from './fct-flow.ts';
-export type { FlowFctUnassessedDueCandidate, FctUnassessedDueBucketKey } from './fct-flow.ts';
+export type {
+  FlowFctUnassessedDueCandidate,
+  FlowFctUnassessedDueEntry,
+  FctUnassessedDueBucketKey,
+} from './fct-flow.ts';
 export { compactFctUnassessedRunKey, FCT_UNASSESSED_DUE_BUCKET_KEYS } from './fct-flow.ts';
 import { financeYearEndQuery } from './year-end.ts';
 import { financeBadDebtProvisionQuery } from './bad-debt-provision.ts';

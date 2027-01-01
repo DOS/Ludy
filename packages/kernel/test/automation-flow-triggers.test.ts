@@ -2527,7 +2527,7 @@ describe('Wave 48-1 finance.fct.unassessed_due trigger and template (#14297)', (
     });
     expect(res.recordId).toBe(ENTITY_ID);
     expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
-    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', bucket: null });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', period: null, bucket: null });
     const serialized = JSON.stringify(res);
     for (const secret of [
       '77',
@@ -2549,17 +2549,19 @@ describe('Wave 48-1 finance.fct.unassessed_due trigger and template (#14297)', (
     const invalidDate = normalizeTriggerEvent('finance.fct.unassessed_due', {
       legalEntityId: ENTITY_ID,
       asOfDate: '2027-02-31',
+      period: '2027-13',
       bucket: 'bogus_bucket',
     });
-    expect(invalidDate.scalars).toEqual({ asOfDate: null, bucket: null });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
 
     for (const validBucket of ['unassessed', 'draft_assessments', 'missing_receipt'] as const) {
       const valid = normalizeTriggerEvent('finance.fct.unassessed_due', {
         legalEntityId: ENTITY_ID,
         asOfDate: '2027-01-15',
+        period: '2026-Q4',
         bucket: validBucket,
       });
-      expect(valid.scalars).toEqual({ asOfDate: '2027-01-15', bucket: validBucket });
+      expect(valid.scalars).toEqual({ asOfDate: '2027-01-15', period: '2026-Q4', bucket: validBucket });
     }
 
     const spec = FLOW_TRIGGER_SPECS['finance.fct.unassessed_due'];

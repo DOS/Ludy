@@ -2,13 +2,14 @@
 // System-actor read-only command and query for Ludy Flows Wave 48-1 (#14297):
 // finance.flow.fct_unassessed_candidates reuses loadFctPeriodReport (modules/finance/src/fct.ts)
 // and FCT_LIABILITY_ACCOUNT (modules/finance/src/domain/fct.ts) to catch unassessed foreign-currency
-// vendor invoices (SaaS, ads, cloud -> Circular 103/2014 Form 01/NTNN), draft fct_assessment counts,
-// and missing fct_01_ntnn filing receipt status as strictly non-PII canonical decimal.js aggregates.
+// vendor invoices (SaaS, ads, cloud -> Circular 103/2014 Form 01/NTNN), draft fct_assessment counts
+// (monthly and quarterly), and missing fct_01_ntnn filing receipt status for closed periods as
+// strictly non-PII canonical decimal.js aggregates.
 // Zero supplier names, zero tax codes, zero invoice numbers or IDs, zero free text,
 // zero auto-posting, zero auto-filing, and zero nested R0 audit_event writes (#14104).
 import { sql, type RawBuilder } from 'kysely';
 import { z } from 'zod';
-import { zId } from '@ludy/kernel-contract';
+import { zId, zVatPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { FCT_LIABILITY_ACCOUNT } from './domain/fct.ts';
@@ -19,6 +20,7 @@ import { databaseToday } from './period-lock.ts';
 
 const ENTITY_BATCH_SIZE = 50;
 const MAX_ENTITY_BATCHES = 20;
+const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
 export const FCT_UNASSESSED_DUE_BUCKET_KEYS = [
   'unassessed',
@@ -26,6 +28,25 @@ export const FCT_UNASSESSED_DUE_BUCKET_KEYS = [
   'missing_receipt',
 ] as const;
 export type FctUnassessedDueBucketKey = (typeof FCT_UNASSESSED_DUE_BUCKET_KEYS)[number];
+
+export interface FlowFctUnassessedDueEntry {
+  readonly period: string;
+  readonly bucket: FctUnassessedDueBucketKey;
+  readonly unassessedCount: number;
+  readonly unassessedTotalVnd: string;
+  readonly draftCount: number;
+  readonly postedCount: number;
+  readonly voidedCount: number;
+  readonly assessmentCount: number;
+  readonly assessedBaseVnd: string;
+  readonly citAmountVnd: string;
+  readonly vatAmountVnd: string;
+  readonly totalTaxVnd: string;
+  readonly filingLifecycle: 'not_filed' | 'receipt_stored';
+  readonly hasReceipt: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
 
 export interface FlowFctUnassessedDueCandidate {
   readonly legalEntityId: string;
@@ -37,6 +58,7 @@ export interface FlowFctUnassessedDueCandidate {
   readonly liabilityAccount: string;
   readonly bucket: FctUnassessedDueBucketKey;
   readonly matchingBuckets: readonly FctUnassessedDueBucketKey[];
+  readonly matchingEntries: readonly FlowFctUnassessedDueEntry[];
   readonly unassessedCount: number;
   readonly unassessedTotalVnd: string;
   readonly draftCount: number;
@@ -54,15 +76,81 @@ export interface FlowFctUnassessedDueCandidate {
   readonly runKey: string;
 }
 
-// Compact UUID + urgency bucket + YYYY-MM run key (<= 58 chars, fitting sched:<flowId>:fct:<runKey> <= 105 <= 160 chars)
-// with zero supplier names, tax codes, invoice numbers, invoice IDs, or monetary totals embedded.
+interface TargetPeriodSpec {
+  readonly period: string;
+  readonly isClosed: boolean;
+  readonly isQuarter: boolean;
+}
+
+interface TargetPeriods {
+  readonly orderedPeriods: readonly TargetPeriodSpec[];
+  readonly allPeriods: readonly string[];
+  readonly closedPeriods: readonly string[];
+  readonly minMonthlyFrom: string;
+  readonly maxMonthlyTo: string;
+}
+
+function isValidUtcIsoDate(raw: string): boolean {
+  if (!ISO_DATE_RE.test(raw)) return false;
+  const [y, m, d] = raw.split('-').map(Number) as [number, number, number];
+  const parsed = new Date(Date.UTC(y, m - 1, d));
+  return parsed.toISOString().slice(0, 10) === raw;
+}
+
+function previousMonthYm(periodYm: string): string {
+  const [y, m] = periodYm.split('-').map(Number) as [number, number];
+  if (m === 1) return `${y - 1}-12`;
+  return `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+function quarterOfMonthYm(periodYm: string): string {
+  const [y, m] = periodYm.split('-').map(Number) as [number, number];
+  return `${y}-Q${Math.ceil(m / 3)}`;
+}
+
+function previousQuarterKey(quarter: string): string {
+  const [yStr, qStr] = quarter.split('-Q') as [string, string];
+  const y = Number(yStr);
+  const q = Number(qStr);
+  return q === 1 ? `${y - 1}-Q4` : `${y}-Q${q - 1}`;
+}
+
+function resolveFctTargetPeriods(asOfDate: string): TargetPeriods {
+  const currentMonth = asOfDate.slice(0, 7);
+  const previousMonth = previousMonthYm(currentMonth);
+  const currentQuarter = quarterOfMonthYm(currentMonth);
+  const previousQuarter = previousQuarterKey(currentQuarter);
+  // Monthly FCT 01/NTNN filing is due on the 20th of the following month, so evaluate the
+  // previous closed month first (including missing_receipt), then the open current month
+  // (unassessed + draft_assessments only), then previous closed quarter and current open quarter
+  // (draft_assessments / missing_receipt only, avoiding double-counting monthly foreign invoices).
+  const orderedPeriods: TargetPeriodSpec[] = [
+    { period: previousMonth, isClosed: true, isQuarter: false },
+    { period: currentMonth, isClosed: false, isQuarter: false },
+    { period: previousQuarter, isClosed: true, isQuarter: true },
+    { period: currentQuarter, isClosed: false, isQuarter: true },
+  ];
+  const prevBounds = vatPeriod(previousMonth);
+  const currBounds = vatPeriod(currentMonth);
+  return {
+    orderedPeriods,
+    allPeriods: orderedPeriods.map((p) => p.period),
+    closedPeriods: orderedPeriods.filter((p) => p.isClosed).map((p) => p.period),
+    minMonthlyFrom: prevBounds.from,
+    maxMonthlyTo: currBounds.to,
+  };
+}
+
+// Compact UUID + urgency bucket + YYYY-MM or YYYY-Qn run key (<= 58 chars, fitting
+// sched:<flowId>:fct:<runKey> <= 105 <= 160 chars) with zero supplier names, tax codes,
+// invoice numbers, invoice IDs, or monetary totals embedded.
 export function compactFctUnassessedRunKey(
   legalEntityId: string,
   bucket: FctUnassessedDueBucketKey,
-  periodYm: string,
+  periodKey: string,
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
-  return `${compactEntity}:${bucket}:${periodYm}`;
+  return `${compactEntity}:${bucket}:${periodKey}`;
 }
 
 function classifyFctUnassessedBuckets(summary: {
@@ -70,19 +158,80 @@ function classifyFctUnassessedBuckets(summary: {
   draftCount: number;
   postedCount: number;
   filingLifecycle: 'not_filed' | 'receipt_stored';
+  isClosedPeriod: boolean;
+  isQuarter: boolean;
 }): FctUnassessedDueBucketKey[] {
   const buckets: FctUnassessedDueBucketKey[] = [];
-  if (summary.unassessedCount > 0) buckets.push('unassessed');
-  if (summary.draftCount > 0) buckets.push('draft_assessments');
-  if (summary.postedCount > 0 && summary.filingLifecycle === 'not_filed') {
+  if (!summary.isQuarter && summary.unassessedCount > 0) {
+    buckets.push('unassessed');
+  }
+  if (summary.draftCount > 0) {
+    buckets.push('draft_assessments');
+  }
+  if (summary.isClosedPeriod && summary.postedCount > 0 && summary.filingLifecycle === 'not_filed') {
     buckets.push('missing_receipt');
   }
   return buckets;
 }
 
+function fctEntityExistsSql(
+  orgExpr: RawBuilder<unknown>,
+  entityExpr: RawBuilder<unknown> | null,
+  targets: TargetPeriods,
+): RawBuilder<unknown> {
+  const docEntityClause = entityExpr ? sql`AND d.legal_entity_id = ${entityExpr}` : sql``;
+  const assessEntityClause = entityExpr ? sql`AND a.legal_entity_id = ${entityExpr}` : sql``;
+  return sql`(
+    EXISTS (
+      SELECT 1
+      FROM ludy_finance.purchase_document d
+      WHERE d.org_id = ${orgExpr}
+        ${docEntityClause}
+        AND d.direction = 'purchase'
+        AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND'
+        AND d.invoice_date >= ${targets.minMonthlyFrom}::date
+        AND d.invoice_date <= ${targets.maxMonthlyTo}::date
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.purchase_document_void v
+          WHERE v.org_id = d.org_id AND v.document_id = d.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.fct_assessment fa
+          WHERE fa.org_id = d.org_id
+            AND fa.purchase_document_id = d.id
+            AND fa.status <> 'voided'
+        )
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM ludy_finance.fct_assessment a
+      WHERE a.org_id = ${orgExpr}
+        ${assessEntityClause}
+        AND a.period = ANY(${sql.val([...targets.allPeriods])}::text[])
+        AND (
+          a.status = 'draft'
+          OR (
+            a.status = 'posted'
+            AND a.period = ANY(${sql.val([...targets.closedPeriods])}::text[])
+            AND NOT EXISTS (
+              SELECT 1
+              FROM ludy_finance.tax_filing_receipt r
+              WHERE r.org_id = a.org_id
+                AND r.legal_entity_id = a.legal_entity_id
+                AND r.period = a.period
+                AND r.return_kind = 'fct_01_ntnn'
+            )
+          )
+        )
+    )
+  )`;
+}
+
 const flowFctUnassessedCandidatesInput = z.strictObject({
   legalEntityId: zId.nullable().optional(),
   legalEntityIds: z.array(zId).max(500).optional(),
+  period: zVatPeriod.optional(),
+  asOfDate: z.string().refine(isValidUtcIsoDate, 'Invalid UTC ISO date').optional(),
   preferredBucket: z.enum(FCT_UNASSESSED_DUE_BUCKET_KEYS).nullable().optional(),
   limit: z.number().int().min(1).max(50).default(25),
   excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
@@ -94,96 +243,173 @@ async function evaluateEntityFctUnassessed(
   entity: string,
   params: {
     asOfDate: string;
-    period: string;
+    targetPeriods: readonly TargetPeriodSpec[];
     preferredBucket: FctUnassessedDueBucketKey | null;
     excludedRunKeys: ReadonlySet<string>;
   },
 ): Promise<FlowFctUnassessedDueCandidate | null> {
-  const { asOfDate, period, preferredBucket, excludedRunKeys } = params;
-  const report = await loadFctPeriodReport(ctx, period, entity);
+  const { asOfDate, targetPeriods, preferredBucket, excludedRunKeys } = params;
+  const matchingEntries: FlowFctUnassessedDueEntry[] = [];
+  let primaryBuckets: FctUnassessedDueBucketKey[] | null = null;
+  let primaryPeriod: string | null = null;
 
-  const unassessedCount = report.candidates.length;
-  const draftCount = report.totals.draftCount;
-  const postedCount = report.totals.postedCount;
-  const voidedCount = report.totals.voidedCount;
-  const assessmentCount = report.totals.count;
-  const filingLifecycle = report.filingLifecycle;
+  for (const spec of targetPeriods) {
+    const report = await loadFctPeriodReport(ctx, spec.period, entity);
+    const unassessedCount = spec.isQuarter ? 0 : report.candidates.length;
+    const draftCount = report.totals.draftCount;
+    const postedCount = report.totals.postedCount;
+    const voidedCount = report.totals.voidedCount;
+    const assessmentCount = report.totals.count;
+    const filingLifecycle = report.filingLifecycle;
 
-  const buckets = classifyFctUnassessedBuckets({
-    unassessedCount,
-    draftCount,
-    postedCount,
-    filingLifecycle,
-  });
-  if (buckets.length === 0) {
+    const buckets = classifyFctUnassessedBuckets({
+      unassessedCount,
+      draftCount,
+      postedCount,
+      filingLifecycle,
+      isClosedPeriod: spec.isClosed,
+      isQuarter: spec.isQuarter,
+    });
+    if (buckets.length === 0) {
+      continue;
+    }
+
+    let unassessedTotal = money(0);
+    if (!spec.isQuarter) {
+      for (const doc of report.candidates) {
+        unassessedTotal = unassessedTotal.plus(money(doc.totalVnd));
+      }
+    }
+    const truncated =
+      report.assessments.length >= FCT_ASSESSMENT_LIMIT ||
+      (!spec.isQuarter && report.candidates.length >= FCT_CANDIDATE_LIMIT);
+
+    // Strict bucket pinning on dispatch: when preferredBucket is supplied, require that exact
+    // bucket to still be active in the authoritative DB report so a stale trigger never runs
+    // under one bucket's dedup key with another bucket's content.
+    if (preferredBucket !== null) {
+      if (!buckets.includes(preferredBucket)) {
+        continue;
+      }
+      const preferredKey = compactFctUnassessedRunKey(entity, preferredBucket, spec.period);
+      if (excludedRunKeys.has(preferredKey.toLowerCase())) {
+        continue;
+      }
+      const entry: FlowFctUnassessedDueEntry = {
+        period: spec.period,
+        bucket: preferredBucket,
+        unassessedCount,
+        unassessedTotalVnd: unassessedTotal.toFixed(0),
+        draftCount,
+        postedCount,
+        voidedCount,
+        assessmentCount,
+        assessedBaseVnd: money(report.totals.baseVnd).toFixed(0),
+        citAmountVnd: money(report.totals.citAmountVnd).toFixed(0),
+        vatAmountVnd: money(report.totals.vatAmountVnd).toFixed(0),
+        totalTaxVnd: money(report.totals.totalTaxVnd).toFixed(0),
+        filingLifecycle,
+        hasReceipt: filingLifecycle === 'receipt_stored',
+        truncated,
+        runKey: preferredKey,
+      };
+      return {
+        legalEntityId: entity,
+        hasData: true,
+        status: 'active',
+        asOfDate,
+        period: entry.period,
+        currency: 'VND',
+        liabilityAccount: FCT_LIABILITY_ACCOUNT,
+        bucket: entry.bucket,
+        matchingBuckets: [entry.bucket],
+        matchingEntries: [entry],
+        unassessedCount: entry.unassessedCount,
+        unassessedTotalVnd: entry.unassessedTotalVnd,
+        draftCount: entry.draftCount,
+        postedCount: entry.postedCount,
+        voidedCount: entry.voidedCount,
+        assessmentCount: entry.assessmentCount,
+        assessedBaseVnd: entry.assessedBaseVnd,
+        citAmountVnd: entry.citAmountVnd,
+        vatAmountVnd: entry.vatAmountVnd,
+        totalTaxVnd: entry.totalTaxVnd,
+        filingLifecycle: entry.filingLifecycle,
+        hasReceipt: entry.hasReceipt,
+        needsReview: true,
+        truncated: entry.truncated,
+        runKey: entry.runKey,
+      };
+    }
+
+    const activeBuckets = buckets.filter(
+      (b) => !excludedRunKeys.has(compactFctUnassessedRunKey(entity, b, spec.period).toLowerCase()),
+    );
+    if (activeBuckets.length === 0) {
+      continue;
+    }
+
+    if (primaryPeriod === null) {
+      primaryPeriod = spec.period;
+      primaryBuckets = activeBuckets;
+    }
+
+    for (const bucket of activeBuckets) {
+      matchingEntries.push({
+        period: spec.period,
+        bucket,
+        unassessedCount,
+        unassessedTotalVnd: unassessedTotal.toFixed(0),
+        draftCount,
+        postedCount,
+        voidedCount,
+        assessmentCount,
+        assessedBaseVnd: money(report.totals.baseVnd).toFixed(0),
+        citAmountVnd: money(report.totals.citAmountVnd).toFixed(0),
+        vatAmountVnd: money(report.totals.vatAmountVnd).toFixed(0),
+        totalTaxVnd: money(report.totals.totalTaxVnd).toFixed(0),
+        filingLifecycle,
+        hasReceipt: filingLifecycle === 'receipt_stored',
+        truncated,
+        runKey: compactFctUnassessedRunKey(entity, bucket, spec.period),
+      });
+    }
+  }
+
+  if (matchingEntries.length === 0 || primaryBuckets === null) {
     return null;
   }
 
-  let unassessedTotal = money(0);
-  for (const doc of report.candidates) {
-    unassessedTotal = unassessedTotal.plus(money(doc.totalVnd));
-  }
-  const truncated =
-    report.assessments.length >= FCT_ASSESSMENT_LIMIT ||
-    report.candidates.length >= FCT_CANDIDATE_LIMIT;
-
-  const buildCandidate = (
-    bucket: FctUnassessedDueBucketKey,
-    matchingBuckets: readonly FctUnassessedDueBucketKey[],
-    runKey: string,
-  ): FlowFctUnassessedDueCandidate => ({
+  const primary = matchingEntries[0]!;
+  // Strictly emit non-PII aggregate counts and canonical decimal.js VND totals.
+  // Zero supplier names, tax codes, invoice numbers/series, invoice IDs, or free text.
+  return {
     legalEntityId: entity,
     hasData: true,
     status: 'active',
     asOfDate,
-    period,
+    period: primary.period,
     currency: 'VND',
     liabilityAccount: FCT_LIABILITY_ACCOUNT,
-    bucket,
-    matchingBuckets,
-    unassessedCount,
-    unassessedTotalVnd: unassessedTotal.toFixed(0),
-    draftCount,
-    postedCount,
-    voidedCount,
-    assessmentCount,
-    assessedBaseVnd: money(report.totals.baseVnd).toFixed(0),
-    citAmountVnd: money(report.totals.citAmountVnd).toFixed(0),
-    vatAmountVnd: money(report.totals.vatAmountVnd).toFixed(0),
-    totalTaxVnd: money(report.totals.totalTaxVnd).toFixed(0),
-    filingLifecycle,
-    hasReceipt: filingLifecycle === 'receipt_stored',
+    bucket: primary.bucket,
+    matchingBuckets: primaryBuckets,
+    matchingEntries,
+    unassessedCount: primary.unassessedCount,
+    unassessedTotalVnd: primary.unassessedTotalVnd,
+    draftCount: primary.draftCount,
+    postedCount: primary.postedCount,
+    voidedCount: primary.voidedCount,
+    assessmentCount: primary.assessmentCount,
+    assessedBaseVnd: primary.assessedBaseVnd,
+    citAmountVnd: primary.citAmountVnd,
+    vatAmountVnd: primary.vatAmountVnd,
+    totalTaxVnd: primary.totalTaxVnd,
+    filingLifecycle: primary.filingLifecycle,
+    hasReceipt: primary.hasReceipt,
     needsReview: true,
-    truncated,
-    runKey,
-  });
-
-  // Strict bucket pinning on dispatch: when preferredBucket is supplied, require that exact
-  // bucket to still be active in the authoritative DB report so a stale trigger never runs
-  // under one bucket's dedup key with another bucket's content.
-  if (preferredBucket !== null) {
-    if (!buckets.includes(preferredBucket)) {
-      return null;
-    }
-    const preferredKey = compactFctUnassessedRunKey(entity, preferredBucket, period);
-    if (excludedRunKeys.has(preferredKey.toLowerCase())) {
-      return null;
-    }
-    return buildCandidate(preferredBucket, [preferredBucket], preferredKey);
-  }
-
-  const matchingBuckets = buckets.filter(
-    (b) => !excludedRunKeys.has(compactFctUnassessedRunKey(entity, b, period).toLowerCase()),
-  );
-  if (matchingBuckets.length === 0) {
-    return null;
-  }
-  const bucket = matchingBuckets[0]!;
-  const runKey = compactFctUnassessedRunKey(entity, bucket, period);
-
-  // Strictly emit non-PII aggregate counts and canonical decimal.js VND totals.
-  // Zero supplier names, tax codes, invoice numbers/series, invoice IDs, or free text.
-  return buildCandidate(bucket, matchingBuckets, runKey);
+    truncated: primary.truncated,
+    runKey: primary.runKey,
+  };
 }
 
 async function findFlowFctUnassessedCandidates(
@@ -199,8 +425,8 @@ async function findFlowFctUnassessedCandidates(
     return [];
   }
 
-  const asOfDate = await databaseToday(ctx.trx);
-  const periodBounds = vatPeriod(asOfDate.slice(0, 7));
+  const asOfDate = input.asOfDate ?? (await databaseToday(ctx.trx));
+  const targets = resolveFctTargetPeriods(asOfDate);
   const excludedRunKeys = new Set(input.excludeRunKeys.map((k) => k.toLowerCase()));
 
   // Single-entity path: resolve via resolveLegalEntity so cross-org / disallowed entity throws LEGAL_ENTITY_NOT_ALLOWED.
@@ -209,43 +435,31 @@ async function findFlowFctUnassessedCandidates(
     if (input.afterLegalEntityId) {
       return [];
     }
+    if (input.period) {
+      const bounds = vatPeriod(input.period);
+      const spec: TargetPeriodSpec = {
+        period: bounds.period,
+        isClosed: bounds.to < asOfDate,
+        isQuarter: bounds.kind === 'quarter',
+      };
+      const item = await evaluateEntityFctUnassessed(ctx, entity, {
+        asOfDate,
+        targetPeriods: [spec],
+        preferredBucket: input.preferredBucket ?? null,
+        excludedRunKeys,
+      });
+      return item ? [item] : [];
+    }
     const { rows: hasFctRows } = await sql<{ has_fct: boolean }>`
-      SELECT (
-        EXISTS (
-          SELECT 1
-          FROM ludy_finance.purchase_document d
-          WHERE d.org_id = ${ctx.orgId}::uuid
-            AND d.legal_entity_id = ${entity}::uuid
-            AND d.direction = 'purchase'
-            AND d.currency <> 'VND'
-            AND d.invoice_date >= ${periodBounds.from}::date
-            AND d.invoice_date <= ${periodBounds.to}::date
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_finance.purchase_document_void v
-              WHERE v.org_id = d.org_id AND v.document_id = d.id
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_finance.fct_assessment fa
-              WHERE fa.org_id = d.org_id
-                AND fa.purchase_document_id = d.id
-                AND fa.status <> 'voided'
-            )
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM ludy_finance.fct_assessment a
-          WHERE a.org_id = ${ctx.orgId}::uuid
-            AND a.legal_entity_id = ${entity}::uuid
-            AND a.period = ${periodBounds.period}
-            AND a.status IN ('draft', 'posted')
-        )
-      ) AS has_fct`.execute(ctx.trx);
+      SELECT ${fctEntityExistsSql(sql`${ctx.orgId}::uuid`, sql`${entity}::uuid`, targets)} AS has_fct`.execute(
+      ctx.trx,
+    );
     if (hasFctRows[0]?.has_fct !== true) {
       return [];
     }
     const item = await evaluateEntityFctUnassessed(ctx, entity, {
       asOfDate,
-      period: periodBounds.period,
+      targetPeriods: targets.orderedPeriods,
       preferredBucket: input.preferredBucket ?? null,
       excludedRunKeys,
     });
@@ -256,43 +470,17 @@ async function findFlowFctUnassessedCandidates(
     return [];
   }
 
-  // Skip orgs with zero unassessed foreign-currency purchase docs and zero active FCT assessments immediately.
+  // Skip orgs with zero actionable FCT items across target periods immediately.
   const { rows: orgFctRows } = await sql<{ has_fct: boolean }>`
-    SELECT (
-      EXISTS (
-        SELECT 1
-        FROM ludy_finance.purchase_document d
-        WHERE d.org_id = ${ctx.orgId}::uuid
-          AND d.direction = 'purchase'
-          AND d.currency <> 'VND'
-          AND d.invoice_date >= ${periodBounds.from}::date
-          AND d.invoice_date <= ${periodBounds.to}::date
-          AND NOT EXISTS (
-            SELECT 1 FROM ludy_finance.purchase_document_void v
-            WHERE v.org_id = d.org_id AND v.document_id = d.id
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM ludy_finance.fct_assessment fa
-            WHERE fa.org_id = d.org_id
-              AND fa.purchase_document_id = d.id
-              AND fa.status <> 'voided'
-          )
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM ludy_finance.fct_assessment a
-        WHERE a.org_id = ${ctx.orgId}::uuid
-          AND a.period = ${periodBounds.period}
-          AND a.status IN ('draft', 'posted')
-      )
-    ) AS has_fct`.execute(ctx.trx);
+    SELECT ${fctEntityExistsSql(sql`${ctx.orgId}::uuid`, null, targets)} AS has_fct`.execute(
+    ctx.trx,
+  );
   if (orgFctRows[0]?.has_fct !== true) {
     return [];
   }
 
-  // Multi-entity path: pre-filter to entities with unassessed foreign purchase invoices or active
-  // FCT assessments in SQL BEFORE batch limit, and keyset-paginate past 50 legal entities until
-  // input.limit is filled.
+  // Multi-entity path: pre-filter to entities with actionable FCT items in SQL BEFORE batch
+  // limit, and keyset-paginate past 50 legal entities until input.limit is filled.
   const results: FlowFctUnassessedDueCandidate[] = [];
   let cursor: { isDefault: boolean; id: string } | null = null;
   if (input.afterLegalEntityId) {
@@ -324,36 +512,7 @@ async function findFlowFctUnassessedCandidates(
       WHERE le.org_id = ${ctx.orgId}::uuid
         ${idListFilter}
         ${cursorFilter}
-        AND (
-          EXISTS (
-            SELECT 1
-            FROM ludy_finance.purchase_document d
-            WHERE d.org_id = le.org_id
-              AND d.legal_entity_id = le.id
-              AND d.direction = 'purchase'
-              AND d.currency <> 'VND'
-              AND d.invoice_date >= ${periodBounds.from}::date
-              AND d.invoice_date <= ${periodBounds.to}::date
-              AND NOT EXISTS (
-                SELECT 1 FROM ludy_finance.purchase_document_void v
-                WHERE v.org_id = d.org_id AND v.document_id = d.id
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM ludy_finance.fct_assessment fa
-                WHERE fa.org_id = d.org_id
-                  AND fa.purchase_document_id = d.id
-                  AND fa.status <> 'voided'
-              )
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM ludy_finance.fct_assessment a
-            WHERE a.org_id = le.org_id
-              AND a.legal_entity_id = le.id
-              AND a.period = ${periodBounds.period}
-              AND a.status IN ('draft', 'posted')
-          )
-        )
+        AND ${fctEntityExistsSql(sql`le.org_id`, sql`le.id`, targets)}
       ORDER BY le.is_default DESC, le.id ASC
       LIMIT ${ENTITY_BATCH_SIZE}`.execute(ctx.trx);
     const entityRows = queryResult.rows;
@@ -364,7 +523,7 @@ async function findFlowFctUnassessedCandidates(
       if (results.length >= input.limit) break;
       const item = await evaluateEntityFctUnassessed(ctx, row.id, {
         asOfDate,
-        period: periodBounds.period,
+        targetPeriods: targets.orderedPeriods,
         preferredBucket: input.preferredBucket ?? null,
         excludedRunKeys,
       });

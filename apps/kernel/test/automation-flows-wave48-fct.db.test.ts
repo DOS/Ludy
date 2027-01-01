@@ -4,17 +4,16 @@
 //   - Reuses loadFctPeriodReport (modules/finance/src/fct.ts) via read-only *_eval query
 //   - Strictly returns non-PII aggregate counts and canonical decimal.js VND totals (zero supplier
 //     names, tax codes, invoice numbers, invoice IDs, or free text)
-//   - Ignores VND-only invoices, voided foreign-currency purchase docs, voided assessments, and
-//     fully posted periods with an archived fct_01_ntnn receipt
+//   - Evaluates previous closed month (due on 20th, including missing_receipt), current open month
+//     (unassessed + draft_assessments only), and quarterly YYYY-Qn assessments
+//   - Ignores VND-only invoices, voided foreign-currency purchase docs, voided assessments, open
+//     current-month posted-without-receipt assessments, and closed periods with fct_01_ntnn receipt
 //   - Zero nested R0 audit_event writes from finance.flow.fct_unassessed_candidates_eval (#14104)
-//   - Evaluates flow.conditions per bucket before burning dedup keys (#14219 pattern)
-//   - Applies excludeRunKeys before limit and escalates across buckets
-//     (missing_receipt -> draft_assessments -> unassessed)
-//   - Strict preferredBucket pinning on dispatch hydration
-//   - AI-off deterministic fallback creates R1 review task + link-only notice with zero auto-posting
-//     or auto-filing (human approves R3 journal_voucher to TK 33382)
-//   - Strict LLM allowlist excludes legalEntityId, all monetary totals, and supplier/invoice PII
-//     from flowAiPreflight, with fallbackTainted parity
+//   - Evaluates flow.conditions per (period, bucket) before burning dedup keys (#14219 pattern)
+//   - Applies excludeRunKeys before limit and escalates across buckets/periods
+//   - Strict preferredBucket + explicit period pinning on dispatch hydration (midnight rollover safe)
+//   - AI-off deterministic fallback creates R1 review task + link-only notice with zero auto-posting,
+//     zero auto-filing, and zero monetary totals in either preflight request or fallbackText
 //   - Multi-entity SQL EXISTS pre-filter + keyset pagination finds active entities past #50
 //   - Enforces tenant (LEGAL_ENTITY_NOT_ALLOWED) and legal-entity (blocked) isolation
 import { createHash, randomUUID } from 'node:crypto';
@@ -49,6 +48,22 @@ const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_UR
 const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
 const suite = ADMIN ? describe : describe.skip;
 
+function previousMonthYm(periodYm: string): string {
+  const [y, m] = periodYm.split('-').map(Number) as [number, number];
+  return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+}
+
+function previousQuarterKey(periodYm: string): string {
+  const [y, m] = periodYm.split('-').map(Number) as [number, number];
+  const q = Math.ceil(m / 3);
+  return q === 1 ? `${y - 1}-Q4` : `${y}-Q${q - 1}`;
+}
+
+function quarterOfMonthYm(periodYm: string): string {
+  const [y, m] = periodYm.split('-').map(Number) as [number, number];
+  return `${y}-Q${Math.ceil(m / 3)}`;
+}
+
 suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
   const dbName = `ludy_test_flows_w48_fct_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
@@ -66,6 +81,10 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
   let entityB1 = '';
   let todayIso = '';
   let periodYm = '';
+  let prevPeriodYm = '';
+  let prevPeriodDate = '';
+  let prevQuarter = '';
+  let currentQuarter = '';
 
   const asUser = (userId: string) => ({
     type: 'user' as const,
@@ -381,6 +400,10 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       );
       todayIso = vnNow.rows[0]!.today;
       periodYm = todayIso.slice(0, 7);
+      prevPeriodYm = previousMonthYm(periodYm);
+      prevPeriodDate = `${prevPeriodYm}-15`;
+      prevQuarter = previousQuarterKey(periodYm);
+      currentQuarter = quarterOfMonthYm(periodYm);
 
       entityA1 = (
         await c.query<{ id: string }>(
@@ -421,7 +444,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     }
   });
 
-  it('registers finance.fct.unassessed_due, enforces system access, rejects cross-org entities, and emits zero nested R0 audit writes', async () => {
+  it('registers finance.fct.unassessed_due, enforces system access, rejects cross-org entities, checks closed vs open periods, and emits zero nested R0 audit writes', async () => {
     expect(FLOW_SCHEDULE_TRIGGER_EVENTS).toContain('finance.fct.unassessed_due');
 
     await expect(
@@ -479,19 +502,12 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       createdBy: ownerA,
     });
 
-    const emptyCheck = await worker.query<FlowFctUnassessedDueCandidate[]>(
-      'finance.flow.fct_unassessed_candidates_eval',
-      { legalEntityId: entityA2 },
-      { orgId: orgA, actor: asSystem },
-    );
-    expect(emptyCheck).toEqual([]);
-
-    // Fully assessed + posted + fct_01_ntnn receipt stored must NOT trigger.
-    const settledUsd = await seedPurchaseDoc({
+    // Posted assessment in OPEN current month without a receipt must NOT trigger missing_receipt yet.
+    const openPostedUsd = await seedPurchaseDoc({
       orgId: orgA,
       legalEntityId: entityA2,
       partyId: partyA,
-      invoiceNumber: 'USD-FILED-001',
+      invoiceNumber: 'USD-OPEN-POSTED-001',
       invoiceDate: todayIso,
       currency: 'USD',
       totalVnd: '25000000',
@@ -502,7 +518,29 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       orgId: orgA,
       legalEntityId: entityA2,
       period: periodYm,
-      purchaseDocumentId: settledUsd.docId,
+      purchaseDocumentId: openPostedUsd.docId,
+      partyId: partyA,
+      status: 'posted',
+      createdBy: ownerA,
+    });
+
+    // Closed previous month fully assessed + posted + fct_01_ntnn receipt stored must NOT trigger.
+    const settledPrevUsd = await seedPurchaseDoc({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      partyId: partyA,
+      invoiceNumber: 'USD-PREV-FILED-001',
+      invoiceDate: prevPeriodDate,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      period: prevPeriodYm,
+      purchaseDocumentId: settledPrevUsd.docId,
       partyId: partyA,
       status: 'posted',
       createdBy: ownerA,
@@ -510,36 +548,39 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     await seedFctReceipt({
       orgId: orgA,
       legalEntityId: entityA2,
-      period: periodYm,
+      period: prevPeriodYm,
       createdBy: ownerA,
     });
 
-    const filedCheck = await worker.query<FlowFctUnassessedDueCandidate[]>(
+    const emptyCheck = await worker.query<FlowFctUnassessedDueCandidate[]>(
       'finance.flow.fct_unassessed_candidates_eval',
       { legalEntityId: entityA2 },
       { orgId: orgA, actor: asSystem },
     );
-    expect(filedCheck).toEqual([]);
+    expect(emptyCheck).toEqual([]);
 
-    // Seed entityA1 with: 1 unassessed USD invoice + 1 draft assessment + 1 posted assessment (no receipt).
-    const unassessedDoc = await seedPurchaseDoc({
+    // Seed entityA1 with:
+    // - previous closed month: 1 unassessed USD invoice + 1 draft assessment + 1 posted assessment (no receipt)
+    // - previous closed quarter: 1 posted assessment (no receipt)
+    // - current open quarter: 1 draft assessment
+    const unassessedPrevDoc = await seedPurchaseDoc({
       orgId: orgA,
       legalEntityId: entityA1,
       partyId: partyA,
       invoiceNumber: 'SECRET-INV-9001',
       invoiceSeries: 'SG-99',
-      invoiceDate: todayIso,
+      invoiceDate: prevPeriodDate,
       currency: 'USD',
       totalVnd: '50000000',
       foreignTotal: '2000',
       createdBy: ownerA,
     });
-    const assessedDraftDoc = await seedPurchaseDoc({
+    const assessedDraftPrevDoc = await seedPurchaseDoc({
       orgId: orgA,
       legalEntityId: entityA1,
       partyId: partyA,
       invoiceNumber: 'SECRET-INV-9002',
-      invoiceDate: todayIso,
+      invoiceDate: prevPeriodDate,
       currency: 'USD',
       totalVnd: '25000000',
       foreignTotal: '1000',
@@ -548,8 +589,8 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     await seedFctAssessment({
       orgId: orgA,
       legalEntityId: entityA1,
-      period: periodYm,
-      purchaseDocumentId: assessedDraftDoc.docId,
+      period: prevPeriodYm,
+      purchaseDocumentId: assessedDraftPrevDoc.docId,
       partyId: partyA,
       status: 'draft',
       baseVnd: '25000000',
@@ -557,12 +598,12 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       vatAmountVnd: '1385042',
       createdBy: ownerA,
     });
-    const assessedPostedDoc = await seedPurchaseDoc({
+    const assessedPostedPrevDoc = await seedPurchaseDoc({
       orgId: orgA,
       legalEntityId: entityA1,
       partyId: partyA,
       invoiceNumber: 'SECRET-INV-9003',
-      invoiceDate: todayIso,
+      invoiceDate: prevPeriodDate,
       currency: 'USD',
       totalVnd: '25000000',
       foreignTotal: '1000',
@@ -571,13 +612,31 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     await seedFctAssessment({
       orgId: orgA,
       legalEntityId: entityA1,
-      period: periodYm,
-      purchaseDocumentId: assessedPostedDoc.docId,
+      period: prevPeriodYm,
+      purchaseDocumentId: assessedPostedPrevDoc.docId,
       partyId: partyA,
       status: 'posted',
       baseVnd: '25000000',
       citAmountVnd: '1315789',
       vatAmountVnd: '1385042',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      period: prevQuarter,
+      purchaseDocumentId: null,
+      partyId: partyA,
+      status: 'posted',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      period: currentQuarter,
+      purchaseDocumentId: null,
+      partyId: partyA,
+      status: 'draft',
       createdBy: ownerA,
     });
 
@@ -615,11 +674,18 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     expect(rows).toHaveLength(1);
     const candidate = rows[0]!;
     expect(candidate.hasData).toBe(true);
-    expect(candidate.period).toBe(periodYm);
+    expect(candidate.period).toBe(prevPeriodYm);
     expect(candidate.currency).toBe('VND');
     expect(candidate.liabilityAccount).toBe('33382');
     expect(candidate.bucket).toBe('unassessed');
     expect(candidate.matchingBuckets).toEqual(['unassessed', 'draft_assessments', 'missing_receipt']);
+    expect(candidate.matchingEntries.map((e) => `${e.period}:${e.bucket}`)).toEqual([
+      `${prevPeriodYm}:unassessed`,
+      `${prevPeriodYm}:draft_assessments`,
+      `${prevPeriodYm}:missing_receipt`,
+      `${prevQuarter}:missing_receipt`,
+      `${currentQuarter}:draft_assessments`,
+    ]);
     expect(candidate.unassessedCount).toBe(1);
     expect(candidate.unassessedTotalVnd).toBe('50000000');
     expect(candidate.draftCount).toBe(1);
@@ -633,7 +699,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     expect(candidate.filingLifecycle).toBe('not_filed');
     expect(candidate.hasReceipt).toBe(false);
     expect(candidate.truncated).toBe(false);
-    expect(candidate.runKey).toBe(compactFctUnassessedRunKey(entityA1, 'unassessed', periodYm));
+    expect(candidate.runKey).toBe(compactFctUnassessedRunKey(entityA1, 'unassessed', prevPeriodYm));
 
     const serialized = JSON.stringify(candidate);
     for (const secret of [
@@ -643,25 +709,46 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       'SECRET-INV-9002',
       'SECRET-INV-9003',
       'SG-99',
-      unassessedDoc.docId,
-      assessedDraftDoc.docId,
-      assessedPostedDoc.docId,
+      unassessedPrevDoc.docId,
+      assessedDraftPrevDoc.docId,
+      assessedPostedPrevDoc.docId,
       partyA,
       'Confidential foreign cloud invoice',
     ]) {
       expect(serialized).not.toContain(secret);
     }
 
-    // Strict preferredBucket pinning returns null when that bucket is no longer active.
+    // Strict preferredBucket + period pinning returns null when that bucket is not active in that period.
     const stalePinned = await worker.query<FlowFctUnassessedDueCandidate[]>(
       'finance.flow.fct_unassessed_candidates_eval',
-      { legalEntityId: entityA2, preferredBucket: 'draft_assessments' },
+      { legalEntityId: entityA2, period: periodYm, preferredBucket: 'missing_receipt' },
       { orgId: orgA, actor: asSystem },
     );
     expect(stalePinned).toEqual([]);
+
+    // Explicit period lookup survives midnight/month rollover cleanly.
+    const explicitPrev = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: entityA1, period: prevPeriodYm, asOfDate: todayIso, preferredBucket: 'missing_receipt' },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(explicitPrev).toHaveLength(1);
+    expect(explicitPrev[0]!.period).toBe(prevPeriodYm);
+    expect(explicitPrev[0]!.bucket).toBe('missing_receipt');
+
+    // Explicit quarterly lookup returns quarterly draft without double-counting monthly unassessed invoices.
+    const explicitQuarter = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: entityA1, period: currentQuarter, asOfDate: todayIso, preferredBucket: 'draft_assessments' },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(explicitQuarter).toHaveLength(1);
+    expect(explicitQuarter[0]!.period).toBe(currentQuarter);
+    expect(explicitQuarter[0]!.unassessedCount).toBe(0);
+    expect(explicitQuarter[0]!.draftCount).toBe(1);
   });
 
-  it('installs template, runs AI-off fallback with zero auto-posting, enforces strict LLM allowlist, evaluates per-bucket conditions, and paginates past 50 entities', async () => {
+  it('installs template, verifies strict LLM allowlist + zero totals in fallback, creates R1 review task with zero auto-posting, evaluates per-bucket conditions, and paginates past 50 entities', async () => {
     // 1. Install zero-setup template and enable.
     const installed = await app.execute<FlowView>(
       'kernel.flow.install_template',
@@ -695,7 +782,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       ),
     );
 
-    // 2. Schedule sweep yields entityA1 unassessed bucket.
+    // 2. Schedule sweep yields entityA1 previous closed month unassessed bucket first.
     const sweep1 = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -703,72 +790,98 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     );
     expect(sweep1.candidates).toHaveLength(1);
     const cand = sweep1.candidates[0]!;
-    expect(cand.idempotencyKey).toContain(':unassessed:');
+    expect(cand.idempotencyKey).toContain(`:unassessed:${prevPeriodYm}`);
     expect(cand.rawPayload).toEqual({
       legalEntityId: entityA1,
       asOfDate: todayIso,
+      period: prevPeriodYm,
       bucket: 'unassessed',
     });
 
-    // 3. Dispatch with AI deferred -> verify strict LLM allowlist + fallbackTainted parity in flowAiPreflight.
-    const waiting = await worker.execute<FlowDispatchResult>(
+    // 3. Dispatch with AI deferred -> verify strict LLM allowlist + zero totals in fallback + fallbackTainted parity.
+    const deferred = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
         flowId: flow.id,
         triggerEventId: cand.triggerEventId,
         triggerEventType: 'finance.fct.unassessed_due',
         idempotencyKey: cand.idempotencyKey,
-        rawPayload: cand.rawPayload,
+        rawPayload: {
+          ...cand.rawPayload,
+          partyName: 'SPOOFED_VENDOR',
+          unassessedCount: 999,
+        },
         deferAiSteps: true,
       },
       { orgId: orgA, actor: asSystem },
     );
-    expect(waiting.status).toBe('waiting_ai');
+    expect(deferred.status).toBe('waiting_ai');
+    expect(deferred.runId).toBeTruthy();
 
     const preflight = await worker.execute<FlowAiPreflightResult>(
       'kernel.flow.ai_preflight',
-      { runId: waiting.runId, stepIndex: 0 },
-      { orgId: orgA, actor: asSystem },
-    );
-    expect(preflight.decision).toBe('proceed');
-    if (preflight.decision === 'proceed') {
-      expect(preflight.fallbackTainted).toBe(false);
-      expect(preflight.request.kind).toBe('ai.summarize');
-      if (preflight.request.kind === 'ai.summarize') {
-        const facts = preflight.request.facts ?? {};
-        expect(Object.keys(facts)).not.toContain('fct.legalEntityId');
-        expect(Object.keys(facts)).not.toContain('fct.unassessedTotalVnd');
-        expect(Object.keys(facts)).not.toContain('fct.assessedBaseVnd');
-        expect(Object.keys(facts)).not.toContain('fct.citAmountVnd');
-        expect(Object.keys(facts)).not.toContain('fct.vatAmountVnd');
-        expect(Object.keys(facts)).not.toContain('fct.totalTaxVnd');
-        expect(facts['fct.liabilityAccount']).toBe('33382');
-        expect(facts['fct.unassessedCount']).toBe(1);
-        const promptSerialized = JSON.stringify(preflight.request);
-        expect(promptSerialized).not.toContain(entityA1);
-        expect(promptSerialized).not.toContain('50000000');
-        expect(promptSerialized).not.toContain('5401662');
-        expect(promptSerialized).not.toContain('Secret Cloud Provider');
-        expect(promptSerialized).not.toContain('SECRET-INV-9001');
-        expect(preflight.request.fallbackText).toContain('01/NTNN');
-        expect(preflight.request.fallbackText).toContain('33382');
-      }
-    }
-
-    // 4. Resume with AI off -> deterministic fallback creates R1 review task + zero journal/receipt mutations.
-    const resumed = await worker.execute<FlowDispatchResult>(
-      'kernel.flow.dispatch',
       {
-        flowId: flow.id,
-        triggerEventId: cand.triggerEventId,
-        triggerEventType: 'finance.fct.unassessed_due',
-        idempotencyKey: cand.idempotencyKey,
-        rawPayload: cand.rawPayload,
-        resumeRunId: waiting.runId,
+        runId: deferred.runId!,
+        stepIndex: 0,
+        rawPayload: {
+          ...cand.rawPayload,
+          partyName: 'PREFLIGHT_SPOOF',
+        },
       },
       { orgId: orgA, actor: asSystem },
     );
-    expect(resumed.status).toBe('succeeded');
+    expect(preflight.proceed).toBe(true);
+    if (preflight.proceed && preflight.request.kind === 'ai.summarize') {
+      expect(preflight.fallbackTainted).toBe(false);
+      const facts = preflight.request.facts;
+      expect(Object.keys(facts)).not.toContain('fct.legalEntityId');
+      expect(Object.keys(facts)).not.toContain('fct.unassessedTotalVnd');
+      expect(Object.keys(facts)).not.toContain('fct.assessedBaseVnd');
+      expect(Object.keys(facts)).not.toContain('fct.citAmountVnd');
+      expect(Object.keys(facts)).not.toContain('fct.vatAmountVnd');
+      expect(Object.keys(facts)).not.toContain('fct.totalTaxVnd');
+      expect(facts['fct.liabilityAccount']).toBe('33382');
+      expect(facts['fct.unassessedCount']).toBe(1);
+      expect(facts['fct.period']).toBe(prevPeriodYm);
+
+      const reqSerialized = JSON.stringify({
+        sourceText: preflight.request.sourceText,
+        facts: preflight.request.facts,
+      });
+      const fullSerialized = JSON.stringify(preflight.request);
+      for (const secret of [
+        entityA1,
+        '50000000',
+        '5401662',
+        '2700831',
+        'Secret Cloud Provider',
+        'SECRET-INV-9001',
+        'SPOOFED_VENDOR',
+        'PREFLIGHT_SPOOF',
+        '999',
+      ]) {
+        expect(reqSerialized).not.toContain(secret);
+        expect(fullSerialized).not.toContain(secret);
+      }
+      expect(preflight.request.fallbackText).toContain('01/NTNN');
+      expect(preflight.request.fallbackText).toContain('33382');
+      expect(preflight.request.fallbackText).toContain(prevPeriodYm);
+    }
+
+    // 4. Separate non-deferred dispatch with AI unavailable -> deterministic fallback creates R1 review task + zero mutations.
+    const completed = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.fct.unassessed_due',
+        rawPayload: cand.rawPayload,
+        idempotencyKey: `sched:${flow.id}:fct:ai-off-fallback-${prevPeriodYm}`,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(completed.status).toBe('succeeded');
+    expect(completed.runId).toBeTruthy();
 
     const tasks = await admin(async (c) =>
       (
@@ -779,9 +892,11 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       ).rows,
     );
     expect(tasks.length).toBeGreaterThanOrEqual(1);
-    expect(tasks[0]!.title).toContain(periodYm);
+    expect(tasks[0]!.title).toContain(prevPeriodYm);
     expect(tasks[0]!.description).toContain('33382');
     expect(tasks[0]!.description).toContain('không tự động hạch toán');
+    expect(tasks[0]!.description).not.toContain('50000000');
+    expect(tasks[0]!.description).not.toContain('5401662');
 
     const jeCountAfter = await admin(async (c) =>
       Number(
@@ -813,7 +928,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       { orgId: orgA, actor: asSystem },
     );
     expect(sweep2.candidates).toHaveLength(1);
-    expect(sweep2.candidates[0]!.idempotencyKey).toContain(':draft_assessments:');
+    expect(sweep2.candidates[0]!.idempotencyKey).toContain(`:draft_assessments:${prevPeriodYm}`);
 
     // 6. Per-bucket condition evaluation matches draft_assessments even behind unassessed (fresh org).
     const bcOrg = (await createOrg(app, asUser(ownerA), 'FCT Bucket Condition Org')).orgId;
@@ -831,7 +946,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       legalEntityId: bcEntity,
       partyId: bcParty,
       invoiceNumber: 'BC-UNASSESSED',
-      invoiceDate: todayIso,
+      invoiceDate: prevPeriodDate,
       currency: 'USD',
       totalVnd: '25000000',
       foreignTotal: '1000',
@@ -842,7 +957,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       legalEntityId: bcEntity,
       partyId: bcParty,
       invoiceNumber: 'BC-DRAFT',
-      invoiceDate: todayIso,
+      invoiceDate: prevPeriodDate,
       currency: 'USD',
       totalVnd: '25000000',
       foreignTotal: '1000',
@@ -851,7 +966,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     await seedFctAssessment({
       orgId: bcOrg,
       legalEntityId: bcEntity,
-      period: periodYm,
+      period: prevPeriodYm,
       purchaseDocumentId: bcDraftDoc.docId,
       partyId: bcParty,
       status: 'draft',
@@ -884,10 +999,11 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       { orgId: bcOrg, actor: asSystem },
     );
     expect(bcSweep.candidates).toHaveLength(1);
-    expect(bcSweep.candidates[0]!.idempotencyKey).toContain(':draft_assessments:');
+    expect(bcSweep.candidates[0]!.idempotencyKey).toContain(`:draft_assessments:${prevPeriodYm}`);
     expect(bcSweep.candidates[0]!.rawPayload).toEqual({
       legalEntityId: bcEntity,
       asOfDate: todayIso,
+      period: prevPeriodYm,
       bucket: 'draft_assessments',
     });
 
@@ -899,7 +1015,12 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
         triggerEventId: randomUUID(),
         triggerEventType: 'finance.fct.unassessed_due',
         idempotencyKey: `sched:${flow.id}:fct:cross-org-test`,
-        rawPayload: { legalEntityId: entityB1, asOfDate: todayIso, bucket: 'unassessed' },
+        rawPayload: {
+          legalEntityId: entityB1,
+          asOfDate: todayIso,
+          period: prevPeriodYm,
+          bucket: 'unassessed',
+        },
       },
       { orgId: orgA, actor: asSystem },
     );
@@ -938,7 +1059,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       legalEntityId: activeEntity,
       partyId: partyMany,
       invoiceNumber: 'MANY-56-USD',
-      invoiceDate: todayIso,
+      invoiceDate: prevPeriodDate,
       currency: 'USD',
       totalVnd: '25000000',
       foreignTotal: '1000',
@@ -963,6 +1084,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     expect(manySweep.candidates[0]?.rawPayload).toEqual({
       legalEntityId: activeEntity,
       asOfDate: todayIso,
+      period: prevPeriodYm,
       bucket: 'unassessed',
     });
   });

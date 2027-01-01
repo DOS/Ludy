@@ -1555,6 +1555,11 @@ export function normalizeTriggerEvent(
           asOfDate = rawAsOfDate;
         }
       }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket =
         rawBucket === 'unassessed' ||
@@ -1566,7 +1571,7 @@ export function normalizeTriggerEvent(
         eventType,
         recordId: legalEntityId,
         ids: { legalEntityId },
-        scalars: { asOfDate, bucket },
+        scalars: { asOfDate, period, bucket },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {

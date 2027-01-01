@@ -2025,6 +2025,25 @@ async function fetchStockLotExpiringCandidateForDispatch(
   return row;
 }
 
+interface FlowFctUnassessedDueEntryShape {
+  readonly period: string;
+  readonly bucket: 'unassessed' | 'draft_assessments' | 'missing_receipt';
+  readonly unassessedCount: number;
+  readonly unassessedTotalVnd: string;
+  readonly draftCount: number;
+  readonly postedCount: number;
+  readonly voidedCount: number;
+  readonly assessmentCount: number;
+  readonly assessedBaseVnd: string;
+  readonly citAmountVnd: string;
+  readonly vatAmountVnd: string;
+  readonly totalTaxVnd: string;
+  readonly filingLifecycle: 'not_filed' | 'receipt_stored';
+  readonly hasReceipt: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
 interface FlowFctUnassessedDueCandidateShape {
   readonly legalEntityId: string;
   readonly hasData: boolean;
@@ -2035,6 +2054,7 @@ interface FlowFctUnassessedDueCandidateShape {
   readonly liabilityAccount: string;
   readonly bucket: 'unassessed' | 'draft_assessments' | 'missing_receipt';
   readonly matchingBuckets?: readonly ('unassessed' | 'draft_assessments' | 'missing_receipt')[];
+  readonly matchingEntries?: readonly FlowFctUnassessedDueEntryShape[];
   readonly unassessedCount: number;
   readonly unassessedTotalVnd: string;
   readonly draftCount: number;
@@ -2072,21 +2092,19 @@ function flowFctUnassessedFallbackSummary(
   const bucket = String(triggerMap.get('fct.bucket') ?? 'unassessed');
   const bucketLabel = flowFctUnassessedBucketLabel(bucket, language);
   const unassessedCount = Number(triggerMap.get('fct.unassessedCount') ?? 0);
-  const unassessedTotalVnd = String(triggerMap.get('fct.unassessedTotalVnd') ?? '0');
   const draftCount = Number(triggerMap.get('fct.draftCount') ?? 0);
   const postedCount = Number(triggerMap.get('fct.postedCount') ?? 0);
-  const totalTaxVnd = String(triggerMap.get('fct.totalTaxVnd') ?? '0');
   const hasReceipt = triggerMap.get('fct.hasReceipt') === true;
   const truncated = triggerMap.get('fct.truncated') === true;
   const liabilityAccount = String(triggerMap.get('fct.liabilityAccount') ?? '33382');
   if (language === 'en') {
     const receiptText = hasReceipt ? 'receipt stored' : 'missing 01/NTNN receipt';
     const truncNote = truncated ? ' Scan capped.' : '';
-    return `FCT 01/NTNN ${period} (${bucketLabel}, as of ${asOfDate}): ${unassessedCount} unassessed (${unassessedTotalVnd} VND), ${draftCount} drafts, ${postedCount} posted (${totalTaxVnd} VND, TK ${liabilityAccount}), ${receiptText}.${truncNote} Zero PII; zero auto-posting or e-filing.`;
+    return `FCT 01/NTNN ${period} (${bucketLabel}, as of ${asOfDate}): ${unassessedCount} unassessed, ${draftCount} drafts, ${postedCount} posted (TK ${liabilityAccount}), ${receiptText}.${truncNote} Zero PII or totals; review before manual R3 posting or filing.`;
   }
   const receiptText = hasReceipt ? 'đã lưu biên lai' : 'chưa có biên lai 01/NTNN';
   const truncNote = truncated ? ' Đã chạm giới hạn đọc.' : '';
-  return `Thuế nhà thầu 01/NTNN ${period} (${bucketLabel}, chốt ${asOfDate}): ${unassessedCount} chưa tính (${unassessedTotalVnd} VND), ${draftCount} nháp, ${postedCount} đã ghi sổ (${totalTaxVnd} VND, TK ${liabilityAccount}), ${receiptText}.${truncNote} Không PII; không tự động hạch toán hay nộp tờ khai.`;
+  return `Thuế nhà thầu 01/NTNN ${period} (${bucketLabel}, chốt ${asOfDate}): ${unassessedCount} chưa tính, ${draftCount} nháp, ${postedCount} đã ghi sổ (TK ${liabilityAccount}), ${receiptText}.${truncNote} Không PII hay số tiền; kiểm tra trước khi trình duyệt TK 33382 hay nộp tờ khai.`;
 }
 
 async function fetchFctUnassessedCandidateForDispatch(
@@ -2116,6 +2134,16 @@ async function fetchFctUnassessedCandidateForDispatch(
   if (!entityRow) {
     return null;
   }
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/.test(rawPeriod)
+      ? rawPeriod
+      : null;
+  const rawAsOfDate = typeof ref.scalars.asOfDate === 'string' ? ref.scalars.asOfDate : null;
+  const asOfDate =
+    rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)
+      ? rawAsOfDate
+      : null;
   const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
   const preferredBucket =
     rawBucket === 'unassessed' ||
@@ -2127,6 +2155,8 @@ async function fetchFctUnassessedCandidateForDispatch(
     'finance.flow.fct_unassessed_candidates_eval',
     {
       legalEntityId,
+      ...(period ? { period } : {}),
+      ...(asOfDate ? { asOfDate } : {}),
       ...(preferredBucket ? { preferredBucket } : {}),
       limit: 1,
     },
@@ -15330,37 +15360,56 @@ async function evaluateFlowScheduleCandidates(
             if (!row.hasData || !row.runKey) {
               continue;
             }
-            // Evaluate flow conditions per active, non-excluded bucket in priority order
-            // so a rejected higher-priority bucket never masks a lower-priority matching bucket
+            // Evaluate flow conditions per active, non-excluded (period, bucket) entry in priority
+            // order so a rejected higher-priority period/bucket never masks a lower-priority match
             // and CONDITIONS_NOT_MET never burns dedup keys (#14219, #14297).
-            const candidateBuckets =
-              row.matchingBuckets && row.matchingBuckets.length > 0
-                ? row.matchingBuckets
-                : [row.bucket];
+            const candidateEntries: readonly FlowFctUnassessedDueEntryShape[] =
+              row.matchingEntries && row.matchingEntries.length > 0
+                ? row.matchingEntries
+                : [
+                    {
+                      period: row.period,
+                      bucket: row.bucket,
+                      unassessedCount: row.unassessedCount,
+                      unassessedTotalVnd: row.unassessedTotalVnd,
+                      draftCount: row.draftCount,
+                      postedCount: row.postedCount,
+                      voidedCount: row.voidedCount,
+                      assessmentCount: row.assessmentCount,
+                      assessedBaseVnd: row.assessedBaseVnd,
+                      citAmountVnd: row.citAmountVnd,
+                      vatAmountVnd: row.vatAmountVnd,
+                      totalTaxVnd: row.totalTaxVnd,
+                      filingLifecycle: row.filingLifecycle,
+                      hasReceipt: row.hasReceipt,
+                      truncated: row.truncated,
+                      runKey: row.runKey,
+                    },
+                  ];
             const compactEntity = row.legalEntityId.replace(/-/g, '').toLowerCase();
-            for (const candidateBucket of candidateBuckets) {
+            for (const entry of candidateEntries) {
               const triggerMap = new Map<string, unknown>([
                 ['fct.legalEntityId', row.legalEntityId],
                 ['fct.asOfDate', row.asOfDate],
-                ['fct.period', row.period],
+                ['fct.period', entry.period],
                 ['fct.currency', row.currency],
                 ['fct.liabilityAccount', row.liabilityAccount],
-                ['fct.bucket', candidateBucket],
-                ['fct.bucketLabel', flowFctUnassessedBucketLabel(candidateBucket, 'vi')],
-                ['fct.unassessedCount', row.unassessedCount],
-                ['fct.unassessedTotalVnd', row.unassessedTotalVnd],
-                ['fct.draftCount', row.draftCount],
-                ['fct.postedCount', row.postedCount],
-                ['fct.voidedCount', row.voidedCount],
-                ['fct.assessmentCount', row.assessmentCount],
-                ['fct.assessedBaseVnd', row.assessedBaseVnd],
-                ['fct.citAmountVnd', row.citAmountVnd],
-                ['fct.vatAmountVnd', row.vatAmountVnd],
-                ['fct.totalTaxVnd', row.totalTaxVnd],
-                ['fct.filingLifecycle', row.filingLifecycle],
-                ['fct.hasReceipt', row.hasReceipt],
+                ['fct.bucket', entry.bucket],
+                ['fct.bucketLabel', flowFctUnassessedBucketLabel(entry.bucket, 'vi')],
+                ['fct.unassessedCount', entry.unassessedCount],
+                ['fct.unassessedTotalVnd', entry.unassessedTotalVnd],
+                ['fct.draftCount', entry.draftCount],
+                ['fct.postedCount', entry.postedCount],
+                ['fct.voidedCount', entry.voidedCount],
+                ['fct.assessmentCount', entry.assessmentCount],
+                ['fct.assessedBaseVnd', entry.assessedBaseVnd],
+                ['fct.citAmountVnd', entry.citAmountVnd],
+                ['fct.vatAmountVnd', entry.vatAmountVnd],
+                ['fct.totalTaxVnd', entry.totalTaxVnd],
+                ['fct.filingLifecycle', entry.filingLifecycle],
+                ['fct.hasReceipt', entry.hasReceipt],
                 ['fct.needsReview', row.needsReview],
-                ['fct.truncated', row.truncated],
+                ['fct.truncated', entry.truncated],
                 ['fct.hasData', row.hasData],
               ]);
               if (
@@ -15372,7 +15421,7 @@ async function evaluateFlowScheduleCandidates(
               ) {
                 continue;
               }
-              const bucketRunKey = `${compactEntity}:${candidateBucket}:${row.period}`;
+              const bucketRunKey = `${compactEntity}:${entry.bucket}:${entry.period}`;
               const idempotencyKey = `${keyPrefix}${bucketRunKey}`;
               if (await alreadyHasRun(idempotencyKey)) continue;
               candidates.push({
@@ -15382,7 +15431,8 @@ async function evaluateFlowScheduleCandidates(
                 rawPayload: {
                   legalEntityId: row.legalEntityId,
                   asOfDate: row.asOfDate,
-                  bucket: candidateBucket,
+                  period: entry.period,
+                  bucket: entry.bucket,
                 },
               });
               break;
