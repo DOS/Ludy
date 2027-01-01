@@ -29,6 +29,7 @@ import {
   STOCK_EXPIRY_WARN_DAYS_MAX,
   STOCK_LEAD_DAYS_MAX,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
+  VIETNAM_TIME_ZONE,
   VOUCHER_COMMAND,
   VOUCHER_KIND,
   addCalendarDays,
@@ -59,6 +60,7 @@ import {
   zPaymentReminderSend,
   zSignFlowProposeDraftPayload,
   type CoworkerKey,
+  type DepreciationPreflightReport,
   type FlowAiAction,
   type FlowAiUnavailableMode,
   type FlowAllowedAction,
@@ -12116,6 +12118,171 @@ async function loadDryRunSamples(
       return out;
     }
 
+    case 'finance.depreciation.due': {
+      // Read-only, caller-scoped preview (RLS + ctx_le_scope() + bounded LIMIT) reusing
+      // finance.fixed_assets.depreciation_preflight (access: ALL) so Flow Builder previews real
+      // aggregate depreciation figures without calling the system-only *_eval query (#14329).
+      if (ctx.actor.type !== 'user') {
+        return [];
+      }
+      if (!ctx.installed('finance')) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) {
+        return [];
+      }
+      const todayIso = vietnamDateIso(new Date());
+      const activeWindows = evaluateMonthEndWindow(todayIso, {
+        leadDays: triggerConfig?.leadDays,
+        graceDaysAfter: triggerConfig?.graceDaysAfter,
+      });
+      const currentBounds = monthEndPeriodBounds(todayIso.slice(0, 7), todayIso);
+      const targetWindows =
+        activeWindows.length > 0
+          ? activeWindows
+          : explicitTriggerConfig
+            ? []
+            : currentBounds
+              ? [currentBounds]
+              : [];
+      if (targetWindows.length === 0) {
+        return [];
+      }
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`le.id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const entityScanLimit = Math.min(Math.max(limit * 5, 25), 50);
+      const { rows: entities } = await sql<{ id: string }>`
+        SELECT le.id
+        FROM ludy_kernel.legal_entity le
+        WHERE le.org_id = ${ctx.orgId}::uuid
+          AND ${entityClause}
+          AND EXISTS (
+            SELECT 1
+            FROM ludy_finance.fixed_asset fa
+            WHERE fa.org_id = le.org_id
+              AND fa.legal_entity_id = le.id
+          )
+        ORDER BY le.is_default DESC, le.id ASC
+        LIMIT ${entityScanLimit}`.execute(ctx.trx);
+      if (entities.length === 0) {
+        return [];
+      }
+
+      const ASSET_PREFLIGHT_LIMIT = 5000;
+      const entityIds = entities.map((e) => e.id);
+      const { rows: truncRows } = await sql<{ legal_entity_id: string; cnt: number }>`
+        SELECT e.id AS legal_entity_id,
+               (SELECT pg_catalog.count(*)::int
+                FROM (
+                  SELECT 1
+                  FROM ludy_finance.fixed_asset fa
+                  WHERE fa.org_id = ${ctx.orgId}::uuid
+                    AND fa.legal_entity_id = e.id
+                  LIMIT ${ASSET_PREFLIGHT_LIMIT + 1}
+                ) sub) AS cnt
+        FROM ludy_kernel.legal_entity e
+        WHERE e.org_id = ${ctx.orgId}::uuid
+          AND e.id = ANY(${sql.val(entityIds)}::uuid[])`.execute(ctx.trx);
+      const truncatedByEntity = new Map(truncRows.map((r) => [r.legal_entity_id, r.cnt > ASSET_PREFLIGHT_LIMIT]));
+
+      const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
+      for (const w of targetWindows) {
+        if (out.length >= limit) return out;
+        for (const ent of entities) {
+          if (out.length >= limit) return out;
+          const res = await ctx.query<DepreciationPreflightReport>(
+            'finance.fixed_assets.depreciation_preflight',
+            { legalEntityId: ent.id, month: w.period },
+          );
+          if (res.status !== 'ok') continue;
+          const report = res.value;
+          if (report.periodLocked) continue;
+
+          const truncated = truncatedByEntity.get(ent.id) ?? false;
+          let blockingAnomalyCount = 0;
+          let warningAnomalyCount = 0;
+          for (const anomaly of report.anomalies) {
+            if (anomaly.severity === 'blocking') blockingAnomalyCount += 1;
+            else if (anomaly.severity === 'warning') warningAnomalyCount += 1;
+          }
+          const anomalyCount = report.anomalies.length;
+          const needsReview =
+            truncated ||
+            report.dueCount > 0 ||
+            blockingAnomalyCount > 0 ||
+            warningAnomalyCount > 0 ||
+            report.heldBackCount > 0;
+          if (!needsReview) continue;
+
+          // Strictly emit aggregate depreciation counts and canonical decimal.js totals
+          // (discard report.items and report.anomalies so zero asset names, asset IDs, or supplier PII leak).
+          out.push({
+            recordId: ent.id,
+            values: {
+              'depreciation.legalEntityId': ent.id,
+              'depreciation.month': report.month,
+              'depreciation.reportingDate': w.monthEndDate,
+              'depreciation.regime': report.regime,
+              'depreciation.currency': report.currency,
+              'depreciation.periodLocked': report.periodLocked,
+              'depreciation.canPrepareProposal': report.canPrepareProposal,
+              'depreciation.dueCount': report.dueCount,
+              'depreciation.postedCount': report.postedCount,
+              'depreciation.fullyAmortizedCount': report.fullyAmortizedCount,
+              'depreciation.heldBackCount': report.heldBackCount,
+              'depreciation.fixedAssetDueCount': report.fixedAssets.dueCount,
+              'depreciation.prepaidDueCount': report.prepaidCosts.dueCount,
+              'depreciation.anomalyCount': anomalyCount,
+              'depreciation.blockingAnomalyCount': blockingAnomalyCount,
+              'depreciation.warningAnomalyCount': warningAnomalyCount,
+              'depreciation.dueMonthlyCharge': report.dueMonthlyCharge,
+              'depreciation.fixedDueMonthlyCharge': report.fixedAssets.dueMonthlyCharge,
+              'depreciation.prepaidDueMonthlyCharge': report.prepaidCosts.dueMonthlyCharge,
+              'depreciation.postedThisMonthTotal': report.postedThisMonthTotal,
+              'depreciation.closingNbv': report.closingNbv,
+              'depreciation.hasAnomalies': anomalyCount > 0,
+              'depreciation.needsReview': needsReview,
+              'depreciation.truncated': truncated,
+              'depreciation.hasData': true,
+            },
+            summary: {
+              legalEntityId: ent.id,
+              hasData: true,
+              status: 'active',
+              month: report.month,
+              reportingDate: w.monthEndDate,
+              regime: report.regime,
+              currency: report.currency,
+              periodLocked: report.periodLocked,
+              canPrepareProposal: report.canPrepareProposal,
+              dueCount: report.dueCount,
+              postedCount: report.postedCount,
+              fullyAmortizedCount: report.fullyAmortizedCount,
+              heldBackCount: report.heldBackCount,
+              fixedAssetDueCount: report.fixedAssets.dueCount,
+              prepaidDueCount: report.prepaidCosts.dueCount,
+              anomalyCount,
+              blockingAnomalyCount,
+              warningAnomalyCount,
+              dueMonthlyCharge: report.dueMonthlyCharge,
+              fixedDueMonthlyCharge: report.fixedAssets.dueMonthlyCharge,
+              prepaidDueMonthlyCharge: report.prepaidCosts.dueMonthlyCharge,
+              postedThisMonthTotal: report.postedThisMonthTotal,
+              closingNbv: report.closingNbv,
+              hasAnomalies: anomalyCount > 0,
+              needsReview,
+              truncated,
+            },
+          });
+        }
+      }
+      return out;
+    }
+
     case 'finance.tax_deadline.approaching': {
       // Delegate to finance.flow.tax_deadline_preview so dry-run shares loadOpenVatReadinessSupplements,
       // buildTaxCalendarHub, and buildTaxCalendarBriefFacts directly with live runs (blockerCount parity).
@@ -14789,12 +14956,16 @@ async function evaluateFlowScheduleCandidates(
             ? Math.min(cfg.leadDays, STOCK_LEAD_DAYS_MAX)
             : undefined;
         const keyPrefix = `sched:${flow.id}:sl:`;
+        // Filter historical runs to the active Vietnam YYYY-MM period (matching databaseToday in
+        // modules/finance/src/stock-low-flow.ts) so prior-month runs never fill the 2,000-row
+        // excludeRunKeys cap, and paginate via offset decoupled from excludeRunKeys (#14329).
         const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
           SELECT r.idempotency_key
           FROM ludy_kernel.automation_flow_run r
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
             AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.idempotency_key LIKE ('%:' || pg_catalog.to_char(pg_catalog.now() AT TIME ZONE ${VIETNAM_TIME_ZONE}::text, 'YYYY-MM'))
             AND r.started_at >= pg_catalog.now() - interval '35 days'
           ORDER BY r.started_at DESC
           LIMIT 2000`.execute(ctx.trx);
@@ -14809,8 +14980,8 @@ async function evaluateFlowScheduleCandidates(
           ? parsedConditions.data
           : { combinator: 'and', rules: [] };
         const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, Math.max(effectiveLimit * 5, 25));
-        const seenExcludeKeys = new Set(excludeRunKeys);
         const MAX_SCAN_PAGES = 20;
+        let offset = 0;
         for (let page = 0; page < MAX_SCAN_PAGES && candidates.length < effectiveLimit; page += 1) {
           const lookup = await ctx.query<FlowStockLowCandidateShape[]>(
             'finance.flow.low_stock_candidates_eval',
@@ -14822,19 +14993,18 @@ async function evaluateFlowScheduleCandidates(
                   : {}),
               ...(leadDays !== undefined ? { leadDays } : {}),
               limit: pageSize,
+              ...(offset > 0 ? { offset } : {}),
               excludeRunKeys,
             },
           );
           if (lookup.status !== 'ok') break;
           const rows = lookup.value;
           if (rows.length === 0) break;
-          let addedExcludeKey = false;
           for (const row of rows) {
             if (candidates.length >= effectiveLimit) break;
             if (!row.hasData || !row.runKey) {
               continue;
             }
-            const normalizedRunKey = row.runKey.toLowerCase();
             // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
             // never consume the monthly run key when stock drops further within the same bucket.
             const triggerMap = new Map<string, unknown>([
@@ -14860,20 +15030,10 @@ async function evaluateFlowScheduleCandidates(
                 FLOW_TRIGGER_SPECS['finance.stock.low'].fields,
               )
             ) {
-              if (!seenExcludeKeys.has(normalizedRunKey) && excludeRunKeys.length < 2000) {
-                seenExcludeKeys.add(normalizedRunKey);
-                excludeRunKeys.push(normalizedRunKey);
-                addedExcludeKey = true;
-              }
               continue;
             }
             const idempotencyKey = `${keyPrefix}${row.runKey}`;
             if (await alreadyHasRun(idempotencyKey)) {
-              if (!seenExcludeKeys.has(normalizedRunKey) && excludeRunKeys.length < 2000) {
-                seenExcludeKeys.add(normalizedRunKey);
-                excludeRunKeys.push(normalizedRunKey);
-                addedExcludeKey = true;
-              }
               continue;
             }
             candidates.push({
@@ -14887,13 +15047,9 @@ async function evaluateFlowScheduleCandidates(
                 bucket: row.bucket,
               },
             });
-            if (!seenExcludeKeys.has(normalizedRunKey) && excludeRunKeys.length < 2000) {
-              seenExcludeKeys.add(normalizedRunKey);
-              excludeRunKeys.push(normalizedRunKey);
-              addedExcludeKey = true;
-            }
           }
-          if (rows.length < pageSize || !addedExcludeKey) break;
+          offset += rows.length;
+          if (rows.length < pageSize) break;
         }
         break;
       }

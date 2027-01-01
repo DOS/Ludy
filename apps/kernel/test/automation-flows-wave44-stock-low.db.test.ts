@@ -884,4 +884,180 @@ suite('Ludy Flows Wave 44-5 finance.stock.low (#14168)', () => {
     );
     expect(res.status).toBe('succeeded');
   });
+
+  it('reaches item #51+ when 2,000 prior-period or active-month runs exist and first 50 items fail conditions (#14329)', async () => {
+    const orgPag = (await createOrg(app, asUser(ownerA), 'Stock Low Pagination Cap Org')).orgId;
+    const entityPag = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+        [orgPag],
+      );
+      return rows[0]!.id;
+    });
+    const supplier = await seedParty(orgPag, 'Pag Supplier');
+    const customer = await seedParty(orgPag, 'Pag Customer');
+
+    const itemIds: string[] = [];
+    const itemCodes: string[] = [];
+    const buyQtys: number[] = [];
+    for (let i = 0; i < 51; i++) {
+      itemIds.push(randomUUID());
+      itemCodes.push(`PG-${String(i + 1).padStart(3, '0')}`);
+      // First 50 items: 56 bought - 56 sold = 0 on hand (coverDays=0, out_of_stock).
+      // Item #51: 58 bought - 56 sold = 2 on hand (coverDays=2, critical).
+      buyQtys.push(i < 50 ? 56 : 58);
+    }
+
+    await admin(async (c) => {
+      await c.query('SET session_replication_role = replica');
+      await c.query(
+        `INSERT INTO ludy_finance.stock_item (
+           org_id, id, legal_entity_id, code, name, unit, kind, stock_account, trade, active, created_by
+         )
+         SELECT $1, u.id, $2, u.code, 'Hang ' || u.code, 'cai', 'goods', '156', 'goods', true, $3
+         FROM unnest($4::uuid[], $5::text[]) AS u(id, code)`,
+        [orgPag, entityPag, ownerA, itemIds, itemCodes],
+      );
+      const buyDoc = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, legal_entity_id, party_id, invoice_series, invoice_number,
+             invoice_date, subtotal, vat_amount, total, direction
+           ) VALUES (
+             $1, $2, $3, 'PG', '000001',
+             (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 58,
+             100, 0, 100, 'purchase'
+           ) RETURNING id`,
+          [orgPag, entityPag, supplier],
+        )
+      ).rows[0]!;
+      const sellDoc = (
+        await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, legal_entity_id, party_id, invoice_series, invoice_number,
+             invoice_date, subtotal, vat_amount, total, direction
+           ) VALUES (
+             $1, $2, $3, 'PG', '000002',
+             (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 10,
+             100, 0, 100, 'sale'
+           ) RETURNING id`,
+          [orgPag, entityPag, customer],
+        )
+      ).rows[0]!;
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_line (
+           org_id, document_id, line_no, description, unit, quantity, amount, debit_account
+         )
+         SELECT $1, $2, u.ord::int, 'Hang pg', 'cai', u.qty::numeric, 100, '156'
+         FROM unnest($3::uuid[], $4::int[]) WITH ORDINALITY AS u(id, qty, ord)`,
+        [orgPag, buyDoc.id, itemIds, buyQtys],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_line (
+           org_id, document_id, line_no, description, unit, quantity, amount, credit_account
+         )
+         SELECT $1, $2, u.ord::int, 'Hang pg', 'cai', 56, 100, '5111'
+         FROM unnest($3::uuid[]) WITH ORDINALITY AS u(id, ord)`,
+        [orgPag, sellDoc.id, itemIds],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (
+           org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt
+         )
+         SELECT $1, $2, u.id, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 58,
+                u.qty::numeric, 'document_line', $3, u.ord::int, 1
+         FROM unnest($4::uuid[], $5::int[]) WITH ORDINALITY AS u(id, qty, ord)`,
+        [orgPag, entityPag, buyDoc.id, itemIds, buyQtys],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.stock_move (
+           org_id, legal_entity_id, item_id, move_date, quantity, source_type, document_id, line_no, line_attempt
+         )
+         SELECT $1, $2, u.id, (pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date - 10,
+                -56, 'document_line', $3, u.ord::int, 1
+         FROM unnest($4::uuid[]) WITH ORDINALITY AS u(id, ord)`,
+        [orgPag, entityPag, sellDoc.id, itemIds],
+      );
+    });
+
+    const pagFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'stock_low_reorder_review', enable: true, legalEntityId: entityPag },
+      { orgId: orgPag, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+    );
+    await app.execute<FlowView>(
+      'kernel.flow.update',
+      {
+        flowId: pagFlow.id,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'stockLow.coverDays', op: 'gte', value: 2 }],
+        },
+      },
+      { orgId: orgPag, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+    );
+
+    const [y, m] = todayIso.slice(0, 7).split('-').map(Number) as [number, number];
+    const prevIdx = y * 12 + (m - 1) - 1;
+    const prevYm = `${String(Math.floor(prevIdx / 12)).padStart(4, '0')}-${String((prevIdx % 12) + 1).padStart(2, '0')}`;
+    const curYm = todayIso.slice(0, 7);
+    const compactEnt = entityPag.replace(/-/g, '').toLowerCase();
+
+    // Case A: 2,000 prior-month runs inside the 35-day window must not fill excludeRunKeys or starve PG-051.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_run (
+           org_id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+           idempotency_key, causation_root_event_id, acting_user_id, status,
+           started_at, updated_at, finished_at
+         )
+         SELECT
+           $1::uuid, $2::uuid, 1, pg_catalog.gen_random_uuid(), 'finance.stock.low',
+           'sched:' || $2::text || ':sl:' || $3::text || ':' || pg_catalog.lpad(gs::text, 32, '0') || ':out_of_stock:' || $4::text,
+           pg_catalog.gen_random_uuid(), $5::uuid, 'succeeded',
+           pg_catalog.now() - interval '32 days', pg_catalog.now() - interval '32 days', pg_catalog.now() - interval '32 days'
+         FROM pg_catalog.generate_series(1, 2000) AS gs`,
+        [orgPag, pagFlow.id, compactEnt, prevYm, ownerA],
+      );
+    });
+
+    const priorSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: pagFlow.id, limit: 10 },
+      { orgId: orgPag, actor: asSystem },
+    );
+    expect(priorSweep.candidates).toHaveLength(1);
+    expect(priorSweep.candidates[0]?.rawPayload.itemId).toBe(itemIds[50]);
+
+    // Case B: Even with 2,000 active-month runs filling excludeRunKeys to its hard cap,
+    // decoupled offset pagination still reaches PG-051 past the 50 failing items.
+    await admin(async (c) => {
+      await c.query(
+        `DELETE FROM ludy_kernel.automation_flow_run WHERE org_id = $1 AND flow_id = $2`,
+        [orgPag, pagFlow.id],
+      );
+      await c.query(
+        `INSERT INTO ludy_kernel.automation_flow_run (
+           org_id, flow_id, flow_version, trigger_event_id, trigger_event_type,
+           idempotency_key, causation_root_event_id, acting_user_id, status,
+           started_at, updated_at, finished_at
+         )
+         SELECT
+           $1::uuid, $2::uuid, 1, pg_catalog.gen_random_uuid(), 'finance.stock.low',
+           'sched:' || $2::text || ':sl:' || $3::text || ':' || pg_catalog.lpad(gs::text, 32, 'a') || ':out_of_stock:' || $4::text,
+           pg_catalog.gen_random_uuid(), $5::uuid, 'succeeded',
+           pg_catalog.now() - interval '1 hour', pg_catalog.now() - interval '1 hour', pg_catalog.now() - interval '1 hour'
+         FROM pg_catalog.generate_series(1, 2000) AS gs`,
+        [orgPag, pagFlow.id, compactEnt, curYm, ownerA],
+      );
+    });
+
+    const activeSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: pagFlow.id, limit: 10 },
+      { orgId: orgPag, actor: asSystem },
+    );
+    expect(activeSweep.candidates).toHaveLength(1);
+    expect(activeSweep.candidates[0]?.rawPayload.itemId).toBe(itemIds[50]);
+  });
 });
