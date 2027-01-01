@@ -14,8 +14,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
-import type {
-  BookingMarkAttendedResult,
+import {
+  QUOTE_DEFAULT_VAT,
+  type BookingMarkAttendedResult,
   CustomerServicePackDetail,
   CustomerServicePackView,
   Deal,
@@ -468,13 +469,18 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
     expect(sent.quoteId).toBeTruthy();
     expect(sent.renewalRemindedAt).toBeTruthy();
 
-    // Verify draft quote exists and mail_message uses crm.service_pack_renewal template.
+    // Verify draft quote exists with QUOTE_DEFAULT_VAT (10%) and mail_message uses crm.service_pack_renewal template.
     await admin(async (c) => {
       const q = await c.query<{ status: string }>(`SELECT status FROM ludy_crm.quote WHERE org_id = $1::uuid AND id = $2::uuid`, [
         orgId,
         sent.quoteId,
       ]);
       expect(q.rows[0]?.status).toBe('draft');
+      const ql = await c.query<{ vat_rate: string }>(
+        `SELECT vat_rate FROM ludy_crm.quote_line WHERE org_id = $1::uuid AND quote_id = $2::uuid ORDER BY line_no`,
+        [orgId, sent.quoteId],
+      );
+      expect(ql.rows[0]?.vat_rate).toBe(QUOTE_DEFAULT_VAT);
       const m = await c.query<{ template_key: string; source: string }>(
         `SELECT template_key, source FROM ludy_kernel.mail_message WHERE org_id = $1::uuid AND id = $2::uuid`,
         [orgId, sent.mailId],
@@ -507,6 +513,42 @@ suite('CRM & Bookings Prepaid Service Packages and Session Credit Packs (#12506,
       subject: null,
       to_address: null,
       status: 'suppressed',
+    });
+  });
+
+  it('uses 0% default VAT for global org renewal quotes without quote_setting (#14177)', async () => {
+    const { orgId, owner, partyId } = await makeOrg('global-vat');
+    const actor = asUser(owner);
+    await admin((c) =>
+      c.query(`UPDATE ludy_kernel.tenant SET localization_pack = 'global' WHERE org_id = $1::uuid`, [orgId]),
+    );
+    const tpl = await rt.execute<ServicePackTemplateView>(
+      'crm.service_pack.template.create',
+      { name: 'Global 10-Session Pack', totalSessions: 10, price: '500', currency: 'USD', validityDays: 90 },
+      { actor, orgId },
+    );
+    const pack = await rt.execute<CustomerServicePackDetail>(
+      'crm.service_pack.grant',
+      { partyId, templateId: tpl.id },
+      { actor, orgId },
+    );
+    const sent = await rt.execute<ServicePackSendRenewalResult>(
+      'crm.service_pack.send_renewal',
+      {
+        packId: pack.id,
+        subject: 'Renewal reminder',
+        body: 'Renew your global pack.',
+        createQuote: true,
+      },
+      { actor, orgId },
+    );
+    expect(sent.quoteId).toBeTruthy();
+    await admin(async (c) => {
+      const ql = await c.query<{ vat_rate: string }>(
+        `SELECT vat_rate FROM ludy_crm.quote_line WHERE org_id = $1::uuid AND quote_id = $2::uuid ORDER BY line_no`,
+        [orgId, sent.quoteId],
+      );
+      expect(ql.rows[0]?.vat_rate).toBe('0%');
     });
   });
 });

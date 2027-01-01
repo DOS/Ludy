@@ -12,7 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -1157,5 +1157,71 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
         expenseIds: [expOrgVis.expense.id],
       }),
     ).rejects.toMatchObject({ code: 'PROJECT_NOT_FOUND', status: 404 });
+  });
+
+  it('defaults pass-through invoice draft VAT to 8% on 2026-12-31 VN and 10% on 2027-01-01 VN when omitted (#14177)', async () => {
+    const env = await seedOrgWithTeam('vat-2027');
+    const { projectId: projId } = await execFull<{ projectId: string }>(
+      env.orgId,
+      env.owner.userId,
+      'projects.project.create',
+      {
+        name: 'Dự án kiểm tra VAT 2027',
+        billingMode: 'fixed_fee',
+        budgetCurrency: 'VND',
+        budgetAmount: '10000000.00',
+        clientPartyId: env.clientId,
+        ownerUserId: env.projLead.userId,
+      },
+    );
+    const expDec = await execFull<ProjectExpenseMutateResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.create',
+      {
+        projectId: projId,
+        category: 'ads',
+        title: 'Chi hộ ngày 31/12/2026',
+        incurredOn: '2026-12-31',
+        amount: '1000000.0000',
+        billable: true,
+      },
+    );
+    const expJan = await execFull<ProjectExpenseMutateResult>(
+      env.orgId,
+      env.owner.userId,
+      'projects.expense.create',
+      {
+        projectId: projId,
+        category: 'ads',
+        title: 'Chi hộ ngày 01/01/2027',
+        incurredOn: '2027-01-01',
+        amount: '1000000.0000',
+        billable: true,
+      },
+    );
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-31T16:59:59Z')); // 2026-12-31 23:59:59 VN
+      const decDraft = await execFull<ProjectExpenseCreatePassthroughInvoiceDraftResult>(
+        env.orgId,
+        env.owner.userId,
+        'projects.expense.create_passthrough_invoice_draft',
+        { projectId: projId, expenseIds: [expDec.expense.id] },
+      );
+      expect(decDraft.financeDraftTotal).toBe('1080000');
+
+      vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
+      const janDraft = await execFull<ProjectExpenseCreatePassthroughInvoiceDraftResult>(
+        env.orgId,
+        env.owner.userId,
+        'projects.expense.create_passthrough_invoice_draft',
+        { projectId: projId, expenseIds: [expJan.expense.id] },
+      );
+      expect(janDraft.financeDraftTotal).toBe('1100000');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

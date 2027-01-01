@@ -39,7 +39,7 @@ import {
   type ProjectTimeWeeklyGridResult,
   type ProjectTimeWeeklyGridRow,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, money } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
 import {
@@ -1631,6 +1631,9 @@ export const projectTimeCreateFinanceInvoiceDraft = defineCommand({
     let totalVndDec = money('0');
     let appliedExchangeRate: string | null = null;
 
+    const draftDate = input.invoiceDate ?? vietnamToday(ctx.now);
+    const resolvedVatRate = input.vatRate ?? defaultSalesVatRate(draftDate);
+
     const draftLines = buckets.map((bucket) => {
       const calc = computeTimesheetInvoiceLineVnd(
         bucket.entries,
@@ -1654,7 +1657,7 @@ export const projectTimeCreateFinanceInvoiceDraft = defineCommand({
         unit: 'Gói giờ công',
         quantity: '1',
         unitPrice: calc.vndAmount,
-        vatRate: input.vatRate,
+        vatRate: resolvedVatRate,
       };
     });
 
@@ -1666,7 +1669,7 @@ export const projectTimeCreateFinanceInvoiceDraft = defineCommand({
     }>('finance.einvoice_draft.save', {
       draftId: null,
       legalEntityId: input.legalEntityId ?? null,
-      date: input.invoiceDate ?? vietnamToday(ctx.now),
+      date: draftDate,
       saleDate: null,
       lateReason: null,
       seriesId: null,

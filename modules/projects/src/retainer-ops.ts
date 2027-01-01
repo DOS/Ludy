@@ -59,8 +59,10 @@ import {
   computeNextSopPlaybookRunOn,
   computeRetainerCarryInHours,
   computeRetainerCycleBurnSummary,
+  defaultSalesVatRate,
   formatSopPlaybookPeriodKey,
   money,
+  reducedRateApplies,
   resolveBillingMonthWindow,
   resolveRetainerPeriodWindow,
   type DecimalValue,
@@ -1324,9 +1326,9 @@ export const projectRetainerMonthEndBriefInputs = defineQuery({
     const defaultVatRateByProject = new Map<string, ProjectMilestoneVatRate>();
     for (const vr of vatRows) {
       const parsed = parseRetainerVatRate(vr.vat_rate);
-      if (parsed !== null) {
-        defaultVatRateByProject.set(vr.project_id, parsed);
-      }
+      if (parsed === null) continue;
+      if (parsed === '8%' && !reducedRateApplies(asOfDate)) continue;
+      defaultVatRateByProject.set(vr.project_id, parsed);
     }
 
     const managedRowById = new Map<string, ProjectRetainerMonthEndRow>();
@@ -1663,6 +1665,9 @@ export const projectRetainerBatchMonthEndRollover = defineCommand({
     }
 
     // 3. Execute idempotent rollover per project in ascending projectId order.
+    const resolvedVatRate: ProjectMilestoneVatRate =
+      input.vatRate ?? defaultSalesVatRate(vietnamToday(ctx.now));
+
     let createdCount = 0;
     let alreadyMaterializedCount = 0;
     let skippedCount = 0;
@@ -2405,6 +2410,9 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       throw new DomainError('MILESTONE_NOT_FOUND', 404, 'Không tìm thấy một hoặc nhiều cột mốc trong tổ chức');
     }
 
+    const resolvedVatRate: ProjectMilestoneVatRate =
+      input.vatRate ?? defaultSalesVatRate(vietnamToday(ctx.now));
+
     let createdCount = 0;
     let alreadyProposedCount = 0;
     let alreadyInvoicedCount = 0;
@@ -2484,7 +2492,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
           {
             projectId: milestone.project_id,
             milestoneId: milestone.id,
-            vatRate: input.vatRate ?? '8%',
+            vatRate: resolvedVatRate,
             createPaymentIntent:
               milestone.billing_currency === 'VND' ? Boolean(input.createPaymentIntent) : false,
           },
@@ -2572,7 +2580,7 @@ export const projectRetainerBatchRequestBillingProposals = defineCommand({
       alreadyProposedCount,
       alreadyInvoicedCount,
       skippedCount,
-      vatRate: input.vatRate ?? '8%',
+      vatRate: resolvedVatRate,
       createPaymentIntent: Boolean(input.createPaymentIntent),
       batchOutcomes: auditOutcomes,
     });

@@ -32,7 +32,7 @@ import {
   type ProjectExpenseVoucherHandoffStatus,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, money } from '@ludy/l10n-vn';
 import {
   fetchExpenseRowById,
   hydrateExpenses,
@@ -1050,6 +1050,9 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
         identity: null,
       };
 
+      const draftDate = input.invoiceDate ?? vietnamToday(ctx.now);
+      const resolvedVatRate = input.vatRate ?? defaultSalesVatRate(draftDate);
+
       const draftLines = orderedRows.map((row) => {
         const origAmount = formatCostDecimalOutput(row.amount) ?? row.amount;
         const { unitPriceVnd, appliedRate } = convertExpenseToInvoiceUnitPriceVnd(
@@ -1071,7 +1074,7 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
           unit: 'Khoản',
           quantity: '1',
           unitPrice: unitPriceVnd,
-          vatRate: input.vatRate,
+          vatRate: resolvedVatRate,
         };
       });
 
@@ -1083,7 +1086,7 @@ export const projectExpenseCreatePassthroughInvoiceDraft = defineCommand({
       }>('finance.einvoice_draft.save', {
         draftId: null,
         legalEntityId: input.legalEntityId ?? null,
-        date: input.invoiceDate ?? vietnamToday(ctx.now),
+        date: draftDate,
         saleDate: null,
         lateReason: null,
         seriesId: null,

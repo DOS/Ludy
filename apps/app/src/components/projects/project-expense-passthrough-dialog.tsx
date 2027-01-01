@@ -6,7 +6,6 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import {
   PROJECT_EXPENSE_INVOICE_REF_MAX,
-  PROJECT_MILESTONE_VAT_RATES,
   isCalendarDate,
   vietnamToday,
   type ProjectBudgetCurrency,
@@ -14,7 +13,7 @@ import {
   type ProjectExpensePassthroughLine,
   type ProjectMilestoneVatRate,
 } from '@ludy/kernel-contract';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, money, reducedRateApplies } from '@ludy/l10n-vn';
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
 import { Alert, AlertDescription } from '@ludy/ui/components/alert';
@@ -34,7 +33,7 @@ import { errorMessage, orpc, queryClient } from '../../lib/api.ts';
 import { getCacheEpoch } from '../../lib/cache-epoch.ts';
 import { parseExchangeRate } from '../../lib/exchange-rate.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
-import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX } from '../../lib/projects.ts';
+import { PROJECT_WEEKLY_STATUS_QUERY_PREFIX, projectVatRateOptions } from '../../lib/projects.ts';
 import { createTimeEntryIdempotencyTracker, formatDecimalMoney } from '../../lib/projects-time.ts';
 import { DateInput, hasInvalidDate } from '../date-input.tsx';
 import { PartyCombobox } from '../party-combobox.tsx';
@@ -152,10 +151,12 @@ function ProjectExpensePassthroughDialogContent({
   const mountedRef = useRef(true);
   const idempotencyTrackerRef = useRef(createTimeEntryIdempotencyTracker());
 
-  const [vatRate, setVatRate] = useState<ProjectMilestoneVatRate>('8%');
+  const [invoiceDate, setInvoiceDate] = useState<string>(() => vietnamToday());
+  const [vatRate, setVatRate] = useState<ProjectMilestoneVatRate>(() =>
+    defaultSalesVatRate(vietnamToday()),
+  );
   const [clientPartyIdDraft, setClientPartyIdDraft] = useState<string | null>(null);
   const [invoiceRefDraft, setInvoiceRefDraft] = useState<string | null>(null);
-  const [invoiceDate, setInvoiceDate] = useState<string>(() => vietnamToday());
   const [exchangeRate, setExchangeRate] = useState('');
   const [legalEntityId, setLegalEntityId] = useState('');
   const [validationError, setValidationError] = useState<{ key: PassthroughValidationError; seq: number } | null>(null);
@@ -178,10 +179,11 @@ function ProjectExpensePassthroughDialogContent({
     if (prevProjectIdRef.current === projectId) return;
     prevProjectIdRef.current = projectId;
     idempotencyTrackerRef.current.rotate();
-    setVatRate('8%');
+    const today = vietnamToday();
+    setVatRate(defaultSalesVatRate(today));
     setClientPartyIdDraft(null);
     setInvoiceRefDraft(null);
-    setInvoiceDate(vietnamToday());
+    setInvoiceDate(today);
     setExchangeRate('');
     setLegalEntityId('');
     setValidationError(null);
@@ -217,6 +219,10 @@ function ProjectExpensePassthroughDialogContent({
   });
 
   const createDraftMutation = useMutation(orpc.projects.expenses.createPassthroughInvoiceDraft.mutationOptions());
+
+  const effectiveVatDate = isCalendarDate(invoiceDate) ? invoiceDate : vietnamToday();
+  const vatRateOptions = projectVatRateOptions(effectiveVatDate, vatRate);
+  const selectedVatExpired = vatRate === '8%' && !reducedRateApplies(effectiveVatDate);
 
   const entities = effectiveFinanceEnabled ? (entitiesQuery.data ?? []) : [];
   const clientPartyId = clientPartyIdDraft ?? handoff?.clientPartyId ?? projectClientPartyId ?? '';
@@ -457,12 +463,17 @@ function ProjectExpensePassthroughDialogContent({
                       className="w-full text-xs [&>select]:min-h-11"
                       data-testid="expense-passthrough-vat-select"
                     >
-                      {PROJECT_MILESTONE_VAT_RATES.map((rate) => (
+                      {vatRateOptions.map((rate) => (
                         <NativeSelectOption key={rate} value={rate}>
                           {rate}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
+                    {selectedVatExpired && (
+                      <p className="text-xs text-destructive" data-testid="expense-passthrough-vat-warning">
+                        {t('passthroughVatReducedExpiredWarning', { date: effectiveVatDate })}
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">

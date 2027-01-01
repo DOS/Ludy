@@ -6,7 +6,6 @@
 // numeric use-intl parameters.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
-  PROJECT_MILESTONE_VAT_RATES,
   PROJECT_RETAINER_OPS_BATCH_MAX,
   vietnamToday,
   type ProjectMilestoneVatRate,
@@ -16,6 +15,7 @@ import {
   type ProjectRetainerNextMonthSopStatus,
   type ProjectRetainerOpsFilter,
 } from '@ludy/kernel-contract';
+import { defaultSalesVatRate, reducedRateApplies } from '@ludy/l10n-vn';
 import { Link } from '@tanstack/react-router';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocale, useTranslations } from 'use-intl';
@@ -50,7 +50,7 @@ import { createOrgScopedKeepPreviousData, getCacheEpoch } from '../../lib/cache-
 import { setPendingProjectView } from '../../lib/project-nav-prefs.ts';
 import { captureCurrentOrg, isSameOrgContext } from '../../lib/project-optimistic.ts';
 import { formatPercentDisplay, formatProfitabilityMoney } from '../../lib/project-profitability.ts';
-import { MILESTONE_BILLING_STATUS_VARIANT } from '../../lib/projects.ts';
+import { MILESTONE_BILLING_STATUS_VARIANT, projectVatRateOptions } from '../../lib/projects.ts';
 import { formatDecimalHours } from '../../lib/projects-time.ts';
 import { Empty, ErrorText, ListSkeleton, LoadError } from '../ui.tsx';
 import { ProjectCashInflowsPanel } from './project-cash-inflows-panel.tsx';
@@ -391,7 +391,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       rows: eligible,
       rolloverTarget: defaultTarget,
       spawnTasksOnRollover: true,
-      vatRate: '8%',
+      vatRate: defaultSalesVatRate(vietnamToday()),
       createPaymentIntent: false,
     });
   };
@@ -1446,12 +1446,17 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                       }
                       className="min-h-11 md:min-h-9"
                     >
-                      {PROJECT_MILESTONE_VAT_RATES.map((rate) => (
+                      {projectVatRateOptions(vietnamToday(), dialogState.vatRate).map((rate) => (
                         <NativeSelectOption key={rate} value={rate}>
                           {rate}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
+                    {dialogState.vatRate === '8%' && !reducedRateApplies(vietnamToday()) && (
+                      <p className="text-xs text-destructive" data-testid="retainer-ops-vat-warning">
+                        {t('dialog.billing.vatReducedExpiredWarning', { date: vietnamToday() })}
+                      </p>
+                    )}
                   </div>
 
                   {dialogDryRun.hasVnd && (

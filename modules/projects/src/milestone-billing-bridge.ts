@@ -9,6 +9,7 @@ import {
   PROJECT_MILESTONE_INVOICE_REF_MAX,
   auditValue,
   tableWrite,
+  vietnamToday,
   zProjectMilestoneLinkAcceptanceEnvelopeInput,
   zProjectMilestoneLiveBillingStatusInput,
   zProjectMilestoneRequestBillingProposalInput,
@@ -23,7 +24,7 @@ import {
   type ProjectMilestoneVatRate,
 } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type CommandContext, type QueryContext } from '@ludy/kernel-runtime';
-import { Decimal, money } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, money } from '@ludy/l10n-vn';
 import { deriveDeterministicUuidV5, postSystemCommsMessage } from './automations.ts';
 import { projectsManifest } from './manifest.ts';
 import {
@@ -478,7 +479,8 @@ export async function executeMilestoneRequestBillingProposalCore(
       input.invoiceRef !== undefined && input.invoiceRef !== null && input.invoiceRef.trim() !== ''
         ? input.invoiceRef.trim().slice(0, PROJECT_MILESTONE_INVOICE_REF_MAX)
         : current.invoice_ref;
-    const vatRate: ProjectMilestoneVatRate = input.vatRate ?? '8%';
+    const vatRate: ProjectMilestoneVatRate =
+      input.vatRate ?? defaultSalesVatRate(vietnamToday(ctx.now));
 
     const proposalPayload = {
       milestoneId: current.id,

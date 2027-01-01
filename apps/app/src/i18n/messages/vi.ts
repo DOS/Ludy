@@ -48121,6 +48121,7 @@ export const vi = {
         clientPartyLabel: 'Khách hàng trên hóa đơn',
         noClientPartyOption: 'Không chọn khách hàng',
         vatRateLabel: 'Thuế suất GTGT (VAT)',
+        vatReducedExpiredWarning: 'Thuế suất 8% không còn hiệu lực vào ngày {date}. Vui lòng chọn thuế suất phù hợp (ví dụ 10%).',
         groupByLabel: 'Cách gom dòng hóa đơn',
         groupByOptions: {
           task: 'Gom theo công việc',
@@ -48564,6 +48565,7 @@ export const vi = {
       passthroughTruncated: 'Đang gom tối đa {count} khoản đầu tiên trong một đợt lập hóa đơn.',
       passthroughBuyerLabel: 'Khách hàng mua hàng (tùy chọn)',
       passthroughVatLabel: 'Thuế suất GTGT',
+      passthroughVatReducedExpiredWarning: 'Thuế suất 8% không còn hiệu lực vào ngày {date}. Vui lòng chọn thuế suất phù hợp (ví dụ 10%).',
       passthroughInvoiceDateLabel: 'Ngày hóa đơn',
       passthroughRefOptionalLabel: 'Số tham chiếu hóa đơn (tùy chọn)',
       passthroughManualRefLabel: 'Số tham chiếu hóa đơn',
@@ -52021,6 +52023,7 @@ export const vi = {
       milestoneBillingProposalPendingTitle: 'Chờ người phụ trách duyệt tạo hóa đơn nháp',
       milestoneBillingProposalPendingHint: 'Duyệt chỉ tạo hóa đơn nháp ở trạng thái Nháp trong Ludy Kế toán, không tự động ghi sổ hay phát hành thuế.',
       milestoneBillingProposalVatLabel: 'Thuế suất GTGT (VAT)',
+      milestoneBillingVatReducedExpiredWarning: 'Thuế suất 8% không còn hiệu lực vào ngày {date}. Vui lòng từ chối hoặc chọn thuế suất phù hợp (ví dụ 10%).',
       milestoneBillingProposalInvoiceRefLabel: 'Mã tham chiếu hóa đơn (tùy chọn)',
       milestoneBillingProposalCreateIntentLabel: 'Tạo kèm yêu cầu thu tiền sandbox (chế độ thử nghiệm)',
       milestoneBillingProposalRequestBtn: 'Tạo đề xuất hóa đơn nháp',
@@ -84936,6 +84939,7 @@ export const vi = {
         dryRun: 'Đủ điều kiện đề xuất: {ready} cột mốc ({excluded} dự án bỏ qua do chưa mở kỳ, đã đề xuất hoặc đã xuất hóa đơn).',
         approvalReminder: 'Mọi đề xuất đều ở trạng thái chờ duyệt và cần người xác nhận trước khi lập hóa đơn nháp.',
         vatLabel: 'Thuế suất GTGT mặc định',
+        vatReducedExpiredWarning: 'Thuế suất 8% không còn hiệu lực vào ngày {date}. Vui lòng chọn thuế suất phù hợp (ví dụ 10%).',
         vietQrLabel: 'Kèm đề nghị tạo mã thanh toán VietQR (chỉ áp dụng cho cột mốc VND)',
         confirm: 'Gửi sang Hàng chờ duyệt',
       },
@@ -84977,6 +84981,7 @@ export const vi = {
       },
       confirmTitle: 'Xác nhận: {action} cho {project}?',
       vatRateLabel: 'Thuế suất GTGT áp dụng',
+      vatReducedExpiredWarning: 'Thuế suất 8% không còn hiệu lực vào ngày {date}. Vui lòng chọn thuế suất phù hợp (ví dụ 10%).',
       confirmHintBilling:
         'Thao tác này chỉ tạo đề xuất hóa đơn nháp gửi sang Hàng chờ duyệt, không tự xuất hóa đơn.',
       confirmHintRollover:

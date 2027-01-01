@@ -2,6 +2,7 @@
 // Client-side ordering, filtering and view helpers for Projects (issue #2591, ADR-0048, plan §9 P2).
 import {
   PROJECT_COLUMN_COLORS,
+  PROJECT_MILESTONE_VAT_RATES,
   PROJECT_TASK_ISSUE_TYPES,
   PROJECT_TASK_PRIORITIES,
   type BoardTaskStatus,
@@ -13,6 +14,7 @@ import {
   type ProjectLabelColorToken,
   type ProjectMilestoneBillingStatus,
   type ProjectMilestoneStatus,
+  type ProjectMilestoneVatRate,
   type ProjectStatus,
   type ProjectSummary,
   type ProjectTaskCard,
@@ -22,11 +24,25 @@ import {
   type ProjectTaskRef,
   type ProjectWeeklyStatusAudience,
 } from '@ludy/kernel-contract';
+import { reducedRateApplies } from '@ludy/l10n-vn';
 import type { ProjectIconName } from '@ludy/ui/components/project-icon';
 import type { TaskStatus } from './agents.ts';
 import { installedModules } from './org-modules.ts';
 
 export { PROJECT_COLUMN_COLORS, PROJECT_TASK_ISSUE_TYPES, PROJECT_TASK_PRIORITIES };
+
+/**
+ * Returns the selectable VAT rates for a Projects invoice form on `date` (YYYY-MM-DD).
+ * Offers `8%` only while the reduced rate applies, or keeps it visible when a previously saved
+ * draft/proposal already holds `8%` so users can inspect and change it.
+ */
+export function projectVatRateOptions(
+  date: string,
+  currentRate?: ProjectMilestoneVatRate | null,
+): ProjectMilestoneVatRate[] {
+  const showReduced = reducedRateApplies(date) || currentRate === '8%';
+  return PROJECT_MILESTONE_VAT_RATES.filter((rate) => rate !== '8%' || showReduced);
+}
 
 export const COLUMN_COLOR_DOT_CLASS: Record<ProjectColumnColor, string> = {
   neutral: 'bg-muted-foreground/50',

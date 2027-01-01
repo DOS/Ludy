@@ -48089,6 +48089,7 @@ export const en = {
         clientPartyLabel: 'Invoice customer',
         noClientPartyOption: 'No customer selected',
         vatRateLabel: 'VAT rate',
+        vatReducedExpiredWarning: 'The 8% reduced VAT rate does not apply on {date}. Please choose a valid rate (for example 10%).',
         groupByLabel: 'Line grouping',
         groupByOptions: {
           task: 'Group by task',
@@ -48532,6 +48533,7 @@ export const en = {
       passthroughTruncated: 'Bundling the first {count} items in this invoice batch.',
       passthroughBuyerLabel: 'Buyer party (optional)',
       passthroughVatLabel: 'VAT rate',
+      passthroughVatReducedExpiredWarning: 'The 8% reduced VAT rate does not apply on {date}. Please choose a valid rate (for example 10%).',
       passthroughInvoiceDateLabel: 'Invoice date',
       passthroughRefOptionalLabel: 'Invoice reference (optional)',
       passthroughManualRefLabel: 'Invoice reference',
@@ -51989,6 +51991,7 @@ export const en = {
       milestoneBillingProposalPendingTitle: 'Pending manager approval to create invoice draft',
       milestoneBillingProposalPendingHint: 'Approval creates a Draft invoice in Ludy Finance only, with zero automatic ledger posting or tax issuance.',
       milestoneBillingProposalVatLabel: 'VAT rate',
+      milestoneBillingVatReducedExpiredWarning: 'The 8% reduced VAT rate does not apply on {date}. Please reject or choose a valid rate (for example 10%).',
       milestoneBillingProposalInvoiceRefLabel: 'Invoice reference (optional)',
       milestoneBillingProposalCreateIntentLabel: 'Also create a sandbox payment collection intent',
       milestoneBillingProposalRequestBtn: 'Create invoice draft proposal',
@@ -84930,6 +84933,7 @@ export const en = {
         dryRun: 'Eligible milestones: {ready} ({excluded} skipped because unmaterialized, already proposed, or already invoiced).',
         approvalReminder: 'Every proposal starts as pending and requires human approval before any invoice draft is created.',
         vatLabel: 'Default VAT rate',
+        vatReducedExpiredWarning: 'The 8% reduced VAT rate does not apply on {date}. Please choose a valid rate (for example 10%).',
         vietQrLabel: 'Include VietQR payment intent request (applied to VND milestones only)',
         confirm: 'Send to Approval Queue',
       },
@@ -84971,6 +84975,7 @@ export const en = {
       },
       confirmTitle: 'Confirm: {action} for {project}?',
       vatRateLabel: 'VAT rate',
+      vatReducedExpiredWarning: 'The 8% reduced VAT rate does not apply on {date}. Please choose a valid rate (for example 10%).',
       confirmHintBilling:
         'This only queues an invoice draft proposal in the Approval Queue and never auto-posts an invoice.',
       confirmHintRollover:
