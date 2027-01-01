@@ -553,6 +553,35 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'missingInvoices.hasData': { kind: 'boolean' },
     },
   },
+  'finance.document_request.overdue': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'documentRequest.legalEntityId': { kind: 'string' },
+      'documentRequest.asOfDate': { kind: 'string' },
+      'documentRequest.period': { kind: 'string' },
+      'documentRequest.bucket': { kind: 'string' },
+      'documentRequest.bucketLabel': { kind: 'string' },
+      'documentRequest.bucketRequestCount': { kind: 'number' },
+      'documentRequest.overdueRequestCount': { kind: 'number' },
+      'documentRequest.bucketD1to3Count': { kind: 'number' },
+      'documentRequest.bucketD4to7Count': { kind: 'number' },
+      'documentRequest.bucketD8PlusCount': { kind: 'number' },
+      'documentRequest.openItemCount': { kind: 'number' },
+      'documentRequest.pendingItemCount': { kind: 'number' },
+      'documentRequest.receivedItemCount': { kind: 'number' },
+      'documentRequest.receivedPendingReviewCount': { kind: 'number' },
+      'documentRequest.reminderDueCount': { kind: 'number' },
+      'documentRequest.hasActiveLinkCount': { kind: 'number' },
+      'documentRequest.channelEmailCount': { kind: 'number' },
+      'documentRequest.channelLinkCount': { kind: 'number' },
+      'documentRequest.channelZaloCopyCount': { kind: 'number' },
+      'documentRequest.maxDaysOverdue': { kind: 'number' },
+      'documentRequest.oldestDueDate': { kind: 'string' },
+      'documentRequest.needsReview': { kind: 'boolean' },
+      'documentRequest.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1623,6 +1652,38 @@ export function normalizeTriggerEvent(
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket =
         rawBucket === 'missing' || rawBucket === 'amount_mismatch'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, period, bucket },
+      };
+    }
+    case 'finance.document_request.overdue': {
+      // Strictly exclude caller-supplied counts, recipient names, emails, bank line notes, request IDs, or link tokens.
+      // Aggregate overdue facts are always hydrated authoritatively via finance.flow.document_request_overdue_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^(20[0-9]{2}|2100)-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'overdue_d8_plus' ||
+        rawBucket === 'overdue_d4_7' ||
+        rawBucket === 'overdue_d1_3'
           ? rawBucket
           : null;
       return {

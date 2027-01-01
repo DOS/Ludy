@@ -2156,6 +2156,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
       },
     ],
   },
+  {
+    templateKey: 'document_request_overdue_review',
+    titleVi: 'Yêu cầu chứng từ sao kê quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue bank-line document requests -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát các yêu cầu bổ sung chứng từ gắn với dòng sao kê đã quá hạn theo nhóm ngày quá hạn (1-3, 4-7, 8+ ngày). AI và bản dự phòng chỉ dùng số lượng tổng hợp và nhóm quá hạn (không nêu tên/email người nhận, ghi chú sao kê hay mã UUID), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi nhắc nhở hay email.',
+    descriptionEn:
+      'Automatically checks overdue bank-line-linked document requests grouped by days overdue (1-3, 4-7, 8+ days). AI and deterministic fallback use aggregate counts and day-overdue buckets only (zero recipient names/emails, bank line notes, or UUIDs), create an R1 review task, and send a link-only notice. Zero automatic reminders or emails (finance.document_request.remind stays human-approved).',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.document_request.overdue',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_document_request_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình yêu cầu chứng từ sao kê quá hạn chỉ dựa trên kỳ, nhóm ngày quá hạn và số lượng tổng hợp. Tuyệt đối không nêu tên/email người nhận, ghi chú dòng sao kê, mã UUID hay đề xuất tự động gửi email hoặc nhắc nhở.',
+        },
+      },
+      {
+        id: 'create_document_request_overdue_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát yêu cầu chứng từ quá hạn ({{trigger.documentRequest.bucketLabel}})',
+          description:
+            '{{steps.summarize_document_request_overdue.summary}}\nMở Ludy Tài chính (Yêu cầu chứng từ) để kiểm tra file đã tải và duyệt thủ công khi cần gửi nhắc nhở. Hệ thống không tự động gửi email hay nhắc nhở.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
 ];
 
 export const FLOW_STARTER_TEMPLATE_BY_KEY: ReadonlyMap<string, FlowTemplateSpec> = new Map(
