@@ -569,7 +569,7 @@ suite('Ludy Flows Wave 43-1 kernel.proposal.original_flagged (#14060)', () => {
       signature: 'unverified',
       secretTotal: '456789',
       secretVendor: 'LEAK_TEST_VENDOR',
-      secretTaxCode: '0103334445',
+      secretTaxCode: '0103334449',
     });
 
     const customFlow = await app.execute<FlowView>(
