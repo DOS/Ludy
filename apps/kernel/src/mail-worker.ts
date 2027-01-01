@@ -53,6 +53,7 @@ import {
   hasControlChar,
   mailCredentialBinding,
   zWebmailSecret,
+  type ImapSyncSession,
   type LudyMailGmailConnector,
   type LudyMailImapSmtpConnector,
   type LudyMailOutlookConnector,
@@ -1013,6 +1014,22 @@ async function syncSingleMailbox(
   orgId: string,
   mailboxId: string,
 ): Promise<void> {
+  const imapSessionRef: { current: ImapSyncSession | null } = { current: null };
+  try {
+    await syncSingleMailboxInner(deps, orgId, mailboxId, imapSessionRef);
+  } finally {
+    if (imapSessionRef.current) {
+      await imapSessionRef.current.close();
+    }
+  }
+}
+
+async function syncSingleMailboxInner(
+  deps: MailSyncWorkerDeps,
+  orgId: string,
+  mailboxId: string,
+  imapSessionRef: { current: ImapSyncSession | null },
+): Promise<void> {
   const maxRawBufferBytes =
     deps.maxRawBufferBytes !== undefined && Number.isFinite(deps.maxRawBufferBytes) && deps.maxRawBufferBytes > 0
       ? Math.floor(deps.maxRawBufferBytes)
@@ -1078,10 +1095,20 @@ async function syncSingleMailbox(
       { actor: SYSTEM_SYNC_ACTOR, orgId },
     );
 
+    const imapSession =
+      typeof deps.mailProviders.imapSmtp.openSyncSession === 'function'
+        ? deps.mailProviders.imapSmtp.openSyncSession(imapConfig, imapSecret)
+        : null;
+    imapSessionRef.current = imapSession;
+
     let discovered: Awaited<ReturnType<LudyMailImapSmtpConnector['verifyAndListFolders']>>;
     let foldersComplete = false;
     try {
-      if (typeof deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed === 'function') {
+      if (imapSession) {
+        const listed = await imapSession.listFoldersDetailed();
+        discovered = listed.folders;
+        foldersComplete = listed.foldersComplete;
+      } else if (typeof deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed === 'function') {
         const listed = await deps.mailProviders.imapSmtp.verifyAndListFoldersDetailed(imapConfig, imapSecret);
         discovered = listed.folders;
         foldersComplete = listed.foldersComplete;
@@ -1297,27 +1324,31 @@ async function syncSingleMailbox(
     ): Promise<'ok' | 'skipped' | 'timeout_stop' | 'throttle_stop' | 'auth_failed'> => {
       let res: Awaited<ReturnType<LudyMailImapSmtpConnector['syncFolder']>>;
       try {
-        res = await deps.mailProviders.imapSmtp.syncFolder(
-          imapConfig,
-          imapSecret,
-          f.providerFolderId,
-          {
-            uidvalidity: f.imapUidvalidity,
-            uidnext: f.imapUidnext,
-            highestmodseq: f.imapHighestmodseq,
-            knownUids: f.knownUids,
-            flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
-            condstoreAfterUid: priorCondstoreAfterUids[f.providerFolderId] ?? 0,
-            condstoreTargetModseq: priorCondstoreTargets[f.providerFolderId] ?? null,
-          },
-          {
-            maxMessages: 50,
-            maxRawBytes: maxRawBufferBytes,
-            isSentFolder: f.kind === 'sent',
-            isCustomFolder: f.kind === 'custom',
-            syncCeilingMs: Math.max(1, remainingMailboxMs),
-          },
-        );
+        const priorState = {
+          uidvalidity: f.imapUidvalidity,
+          uidnext: f.imapUidnext,
+          highestmodseq: f.imapHighestmodseq,
+          knownUids: f.knownUids,
+          flagSweepOffset: priorFlagOffsets[f.providerFolderId] ?? 0,
+          condstoreAfterUid: priorCondstoreAfterUids[f.providerFolderId] ?? 0,
+          condstoreTargetModseq: priorCondstoreTargets[f.providerFolderId] ?? null,
+        };
+        const syncOpts = {
+          maxMessages: 50,
+          maxRawBytes: maxRawBufferBytes,
+          isSentFolder: f.kind === 'sent',
+          isCustomFolder: f.kind === 'custom',
+          syncCeilingMs: Math.max(1, remainingMailboxMs),
+        };
+        res = imapSession
+          ? await imapSession.syncFolder(f.providerFolderId, priorState, syncOpts)
+          : await deps.mailProviders.imapSmtp.syncFolder(
+              imapConfig,
+              imapSecret,
+              f.providerFolderId,
+              priorState,
+              syncOpts,
+            );
       } catch (error) {
         if (
           allowSkipOnExamineFailure &&

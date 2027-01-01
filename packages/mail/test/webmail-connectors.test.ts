@@ -1562,7 +1562,7 @@ describe('@ludy/mail webmail connectors', () => {
       ['INBOX.Projects.Sent', 'custom'],
     ]);
     // The server did not advertise SPECIAL-USE, so the extended form is never sent.
-    expect(commands.filter((line) => line.includes(' LIST '))).toEqual(['A004 LIST "" "*"']);
+    expect(commands.filter((line) => line.includes(' LIST '))).toEqual(['A003 LIST "" "*"']);
 
     const slash = await listImapFolders({ plain: ['() "/" INBOX/Sent', '() "/" Projects/Sent', '() NIL INBOX.Sent'] });
     expect(kindsOf(slash.folders)).toEqual({ 'INBOX/Sent': 'sent', 'Projects/Sent': 'custom', 'INBOX.Sent': 'custom' });
@@ -1798,5 +1798,242 @@ describe('@ludy/mail webmail connectors', () => {
       code: 'OAUTH_REFRESH_FAILED',
       status: 503,
     });
+  });
+
+  it('reuses a single IMAP connection and login across folder listing and 15 folders (#14296)', async () => {
+    const cfg = {
+      imapHost: 'imap.example.com',
+      imapPort: 993 as const,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 465 as const,
+    };
+    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'secret' };
+    const folderNames = [
+      'INBOX',
+      'Sent',
+      'Archive',
+      'Spam',
+      'Trash',
+      ...Array.from({ length: 10 }, (_, i) => `Folder-${i + 1}`),
+    ];
+
+    let connectCalls = 0;
+    let loginCalls = 0;
+    let capabilityCalls = 0;
+    let listCalls = 0;
+    let logoutCalls = 0;
+    const examined: string[] = [];
+    const seenTags = new Set<string>();
+
+    const connector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      syncCeilingMs: 10_000,
+      connectFn: (async () => {
+        connectCalls += 1;
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          expect(seenTags.has(tag)).toBe(false);
+          seenTags.add(tag);
+          if (upper === 'LOGIN') {
+            loginCalls += 1;
+            emit(`${tag} OK LOGIN\r\n`);
+          } else if (upper === 'CAPABILITY') {
+            capabilityCalls += 1;
+            emit(`* CAPABILITY IMAP4rev1 SPECIAL-USE CONDSTORE\r\n${tag} OK CAPABILITY\r\n`);
+          } else if (upper === 'LIST') {
+            listCalls += 1;
+            const listLines = [
+              '* LIST (\\HasNoChildren) "/" "INBOX"',
+              '* LIST (\\Sent) "/" "Sent"',
+              '* LIST (\\Archive) "/" "Archive"',
+              '* LIST (\\Junk) "/" "Spam"',
+              '* LIST (\\Trash) "/" "Trash"',
+              ...Array.from({ length: 10 }, (_, i) => `* LIST (\\HasNoChildren) "/" "Folder-${i + 1}"`),
+            ];
+            emit(`${listLines.join('\r\n')}\r\n${tag} OK LIST\r\n`);
+          } else if (upper === 'EXAMINE') {
+            const folder = rest[0]?.replace(/^"|"$/g, '') ?? '';
+            examined.push(folder);
+            emit(`* 0 EXISTS\r\n* OK [UIDVALIDITY 42]\r\n* OK [UIDNEXT 1]\r\n* OK [HIGHESTMODSEQ 7]\r\n${tag} OK EXAMINE\r\n`);
+          } else if (upper === 'LOGOUT') {
+            logoutCalls += 1;
+            emit(`* BYE\r\n${tag} OK LOGOUT\r\n`);
+          }
+        });
+        return socket;
+      }) as never,
+    });
+
+    const session = connector.openSyncSession(cfg, sec);
+    try {
+      const listed = await session.listFoldersDetailed();
+      expect(listed.foldersComplete).toBe(true);
+      expect(listed.folders).toHaveLength(15);
+      for (const name of folderNames) {
+        const res = await session.syncFolder(name, {
+          uidvalidity: 42,
+          uidnext: 1,
+          highestmodseq: '7',
+          knownUids: [],
+        });
+        expect(res.state.providerFolderId).toBe(name);
+      }
+    } finally {
+      await session.close();
+      await session.close(); // idempotent
+    }
+
+    expect(connectCalls).toBe(1);
+    expect(loginCalls).toBe(1);
+    expect(capabilityCalls).toBe(1);
+    expect(listCalls).toBe(1);
+    expect(examined).toEqual(folderNames);
+    expect(logoutCalls).toBe(1);
+
+    await expect(
+      session.syncFolder('INBOX', { uidvalidity: 42, uidnext: 1, highestmodseq: '7', knownUids: [] }),
+    ).rejects.toMatchObject({ code: 'MAILBOX_CONNECTION_CLOSED' });
+  });
+
+  it('reconnects once on stale reused socket, keeps connection on EXAMINE NO, resets per-folder deadline, and never retries auth failure (#14296)', async () => {
+    const cfg = {
+      imapHost: 'imap.example.com',
+      imapPort: 993 as const,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 465 as const,
+    };
+    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'secret' };
+
+    // Case 1: Drop on reused connection during EXAMINE triggers 1 reconnect; subsequent folder reuses the new socket.
+    // Also verifies EXAMINE NO keeps the socket usable and per-folder syncCeilingMs resets cleanly.
+    let connCount = 0;
+    let loginCount = 0;
+    let droppedOnce = false;
+    let currentSock: tls.TLSSocket | null = null;
+    const connector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      syncCeilingMs: 10_000,
+      connectFn: (async () => {
+        connCount += 1;
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'LOGIN') {
+            loginCount += 1;
+            emit(`${tag} OK LOGIN\r\n`);
+          } else if (upper === 'CAPABILITY') {
+            emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY\r\n`);
+          } else if (upper === 'EXAMINE') {
+            const folder = rest[0]?.replace(/^"|"$/g, '') ?? '';
+            if (folder === 'Sent' && !droppedOnce) {
+              droppedOnce = true;
+              currentSock?.destroy();
+              return;
+            }
+            if (folder === 'Missing') {
+              emit(`${tag} NO [NONEXISTENT] Unknown mailbox\r\n`);
+              return;
+            }
+            emit(`* 0 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [UIDNEXT 1]\r\n${tag} OK EXAMINE\r\n`);
+          } else if (upper === 'LOGOUT') {
+            emit(`* BYE\r\n${tag} OK LOGOUT\r\n`);
+          }
+        });
+        currentSock = socket;
+        return socket;
+      }) as never,
+    });
+
+    const session = connector.openSyncSession(cfg, sec);
+    try {
+      await session.syncFolder('INBOX', { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] }, { syncCeilingMs: 40 });
+      // Wait past INBOX's 40 ms deadline to prove the next folder gets a fresh overallDeadline.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      const sentRes = await session.syncFolder('Sent', { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] }, { syncCeilingMs: 2_000 });
+      expect(sentRes.state.providerFolderId).toBe('Sent');
+      await expect(
+        session.syncFolder('Missing', { uidvalidity: null, uidnext: null, highestmodseq: null, knownUids: [] }),
+      ).rejects.toMatchObject({ code: 'MAILBOX_SYNC_FAILED' });
+      const archiveRes = await session.syncFolder('Archive', { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] });
+      expect(archiveRes.state.providerFolderId).toBe('Archive');
+    } finally {
+      await session.close();
+    }
+    expect(connCount).toBe(2);
+    expect(loginCount).toBe(2);
+
+    // Case 2: Login NO [LIMIT] fails immediately with zero reconnect attempts.
+    let authConnects = 0;
+    let authLogins = 0;
+    const authConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        authConnects += 1;
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = ''] = line.split(' ');
+          if (cmd.toUpperCase() === 'LOGIN') {
+            authLogins += 1;
+            emit(`${tag} NO [LIMIT] Too many logins\r\n`);
+          }
+        });
+        return socket;
+      }) as never,
+    });
+    const authSession = authConnector.openSyncSession(cfg, sec);
+    try {
+      await expect(authSession.listFoldersDetailed()).rejects.toMatchObject({ code: 'MAILBOX_AUTH_FAILED' });
+    } finally {
+      await authSession.close();
+    }
+    expect(authConnects).toBe(1);
+    expect(authLogins).toBe(1);
+
+    // Case 3: Missing FETCH completion tag after 200 untagged lines tears down the socket instead of reusing it.
+    let overflowConns = 0;
+    const overflowConnector = new LudyMailImapSmtpConnector({
+      timeoutMs: 2_000,
+      connectFn: (async () => {
+        overflowConns += 1;
+        const { socket } = createMockImapSocket((line, emit) => {
+          const [tag = '', cmd = '', ...rest] = line.split(' ');
+          const upper = cmd.toUpperCase();
+          if (upper === 'LOGIN') emit(`${tag} OK LOGIN\r\n`);
+          else if (upper === 'CAPABILITY') emit(`* CAPABILITY IMAP4rev1\r\n${tag} OK CAPABILITY\r\n`);
+          else if (upper === 'EXAMINE') {
+            const folder = rest[0]?.replace(/^"|"$/g, '') ?? '';
+            if (folder === 'Noisy') {
+              emit(`* 1 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [UIDNEXT 2]\r\n${tag} OK EXAMINE\r\n`);
+            } else {
+              emit(`* 0 EXISTS\r\n* OK [UIDVALIDITY 10]\r\n* OK [UIDNEXT 1]\r\n${tag} OK EXAMINE\r\n`);
+            }
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+            emit(`* SEARCH 1\r\n${tag} OK SEARCH\r\n`);
+          } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+            const arg = rest.slice(1).join(' ');
+            if (arg.includes('RFC822.SIZE')) {
+              emit(`* 1 FETCH (UID 1 RFC822.SIZE 40)\r\n${tag} OK FETCH\r\n`);
+            } else {
+              const spam = Array.from({ length: 205 }, (_, i) => `* ${i + 1} RECENT`).join('\r\n');
+              emit(`${spam}\r\n`);
+            }
+          } else if (upper === 'LOGOUT') {
+            emit(`* BYE\r\n${tag} OK LOGOUT\r\n`);
+          }
+        });
+        return socket;
+      }) as never,
+    });
+    const overflowSession = overflowConnector.openSyncSession(cfg, sec);
+    try {
+      await expect(
+        overflowSession.syncFolder('Noisy', { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] }),
+      ).rejects.toMatchObject({ code: 'MAILBOX_PROTOCOL_OVERFLOW' });
+      const clean = await overflowSession.syncFolder('Archive', { uidvalidity: 10, uidnext: 1, highestmodseq: null, knownUids: [] });
+      expect(clean.state.providerFolderId).toBe('Archive');
+    } finally {
+      await overflowSession.close();
+    }
+    expect(overflowConns).toBe(2);
   });
 });
