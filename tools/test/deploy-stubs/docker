@@ -743,6 +743,11 @@ case "$sub" in
     else
       for s in ${STUB_RUNNING:-worker}; do echo "$s"; done
     fi
+    if [[ " ${profiles[*]:-} " == *" rolling "* ]]; then
+      if [ -n "${STUB_ROLLING_RUNNING:-}" ] || [ -f "$STUB_LOG.rolling_up" ]; then
+        echo api-rolling
+      fi
+    fi
     ;;
   up)
     { [ -z "${LUDY_CONTEXT_TOKEN_KEY+x}" ] && [ -z "${CROVE_CONTEXT_TOKEN_KEY+x}" ]; } || echo seen >"$STUB_LOG.envvar"
@@ -769,10 +774,18 @@ case "$sub" in
         esac
       fi
     fi
+    if [[ " ${profiles[*]:-} " == *" rolling "* ]] && [[ " $args " == *" api-rolling "* ]]; then
+      touch "$STUB_LOG.rolling_up"
+    fi
     ;;
   logs) [ -z "${STUB_WORKER_LOG:-}" ] || echo "$STUB_WORKER_LOG" ;;
   stop) ;;
-  rm) [ -z "${STUB_RM_FAIL:-}" ] || { echo 'rm: stub failure' >&2; exit 1; } ;;
+  rm)
+    [ -z "${STUB_RM_FAIL:-}" ] || { echo 'rm: stub failure' >&2; exit 1; }
+    if [[ " ${profiles[*]:-} " == *" rolling "* ]] && [[ " $args " == *" api-rolling "* ]]; then
+      rm -f "$STUB_LOG.rolling_up"
+    fi
+    ;;
   *)
     echo "stub docker compose: unexpected $sub" >&2
     exit 99

@@ -2024,6 +2024,9 @@ export function createKernel(config: Config, adapters: KernelAdapters): Kernel {
           // An API process of its own waits in /readyz for its workers' build (#1952); the single "all" process is its
           // own worker, so it has none to wait for.
           workerBuildCheck: role === 'api',
+          // Hold back /healthz 200 on cold start until /readyz checks pass once (#14147), so Caddy never promotes a
+          // starting container while DB/worker/auth init returns 503; steady-state /healthz stays in-memory.
+          healthzGateReady: role === 'api',
         });
         const server = serve({ fetch: app.fetch, port: config.PORT, hostname: config.HOST });
         // A 2 GB meeting upload needs more than Node's default 300 s to arrive (#2780); every request body is guarded against a stall.

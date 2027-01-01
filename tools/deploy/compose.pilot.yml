@@ -28,6 +28,9 @@ services:
       service: ludy
     command: ['api']
     stop_grace_period: 20s
+    # Startup-gated /healthz (#14147) returns 503 until initial readiness passes; allow grace time on cold start.
+    healthcheck:
+      start_period: 120s
     environment:
       LUDY_MODULES: ${LUDY_MODULES:-finance}
       MARKETPLACE_PROVIDERS: ${MARKETPLACE_PROVIDERS:-}
