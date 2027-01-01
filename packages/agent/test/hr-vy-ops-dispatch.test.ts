@@ -884,11 +884,23 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         taskText: 'Đối chiếu quyết toán thuế TNCN năm 2024 với năm trước',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
-    // Standalone non-deadline month-year preserves its tax year, while Q1 filing year resolves to YYYY - 1.
+    // Standalone non-deadline month-year and ISO YYYY-MM preserve their tax year, while Q1 filing year resolves to YYYY - 1.
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
         taskText: 'Đối chiếu 05/QTT-TNCN tháng 12/2025',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN tháng 2024-12',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu sổ cái TK 3335 quyết toán thuế TNCN năm 2025',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
     expect(

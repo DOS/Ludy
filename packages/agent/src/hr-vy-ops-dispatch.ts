@@ -103,7 +103,7 @@ const TIMESHEET_SIGNOFF_RE =
 const PIT_ANNUAL_RECONCILE_RE =
   /(?:05\/qtt[- ]?tncn|08\/uq[- ]?qtt|03\/tncn|quyet\s+toan\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\b|doi\s+chieu\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\s+(?:nam|hang\s+nam)\b|(?:annual|year[- ]end|q1)\s+(?:pit|personal\s+income\s+tax)\s+reconcil|(?:annual\s+)?(?:pit|personal\s+income\s+tax)\s+(?:finaliz|settlement)|year[- ]end\s+(?:pit|personal\s+income\s+tax)|q1\s+(?:pit|personal\s+income\s+tax)\s+(?:reconcil|finaliz))/;
 const BHXH_GL_EXPLICIT_RE =
-  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:so cai|bao hiem|bhxh|bhyt|bhtn|kpcd)|\b(?:bhxh|bhyt|bhtn|kpcd)\b|\b(?:334|338[2-6x]?|141)\b)/;
+  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bao hiem|bhxh|bhyt|bhtn|kpcd)|\b(?:bhxh|bhyt|bhtn|kpcd)\b|\b(?:334|338[2-6x]?|141)\b)/;
 const BHXH_GL_ACCOUNT_CODE_RE =
   /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
@@ -406,6 +406,10 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
     if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
   }
+  const isoMonth = normalizedText.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
+  if (isoMonth) {
+    return `${isoMonth[1]}-12`;
+  }
   const monthYear = normalizedText.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
   if (monthYear) {
     return `${monthYear[1]}-12`;
@@ -427,8 +431,9 @@ function extractSignals(
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
   const matchedPitAnnual = PIT_ANNUAL_RECONCILE_RE.test(text);
   const matchedBhxhGl =
-    (!matchedPitAnnual || BHXH_GL_EXPLICIT_RE.test(text)) &&
-    (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text));
+    (matchedPitAnnual && BHXH_GL_EXPLICIT_RE.test(text)) ||
+    (!matchedPitAnnual &&
+      (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text)));
   const matchedVariance =
     PAYROLL_VARIANCE_RE.test(text) && (!matchedBhxhGl || VARIANCE_EXPLICIT_RE.test(text));
   // Allow "payroll-to-GL reconcile", "doi chieu bang luong voi so cai", and "payroll variance review"
