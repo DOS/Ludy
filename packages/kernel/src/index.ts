@@ -85,6 +85,7 @@ export {
   type InterpolateResult,
 } from './automation-flow-dsl.ts';
 export {
+  ADVANCE_OVERDUE_BUCKET_KEYS,
   BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
   MONTH_END_WINDOW_KEYS,
@@ -95,8 +96,10 @@ export {
   STOCK_LOW_BUCKET_KEYS,
   TAX_DEADLINE_BUCKET_KEYS,
   TAX_DEADLINE_MAX_OVERDUE_DAYS,
+  advanceOverdueBucket,
   bankBalanceDriftBucket,
   evaluateMonthEndWindow,
+  formatAdvanceOverdueBucketLabel,
   formatBankBalanceDriftBucketLabel,
   formatBankBalanceLikelyCauseLabel,
   formatMonthEndWindowLabel,
@@ -110,6 +113,7 @@ export {
   normalizeTriggerEvent,
   stockLowBucket,
   taxDeadlineBucket,
+  type AdvanceOverdueBucketKey,
   type BankBalanceDriftBucketKey,
   type MonthEndWindowKey,
   type MonthEndWindowMatch,

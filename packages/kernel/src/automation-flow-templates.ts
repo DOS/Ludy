@@ -1431,6 +1431,56 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
+    templateKey: 'advance_overdue_review',
+    titleVi: 'Tạm ứng nhân viên quá hạn (TK 141) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue staff advances (141) -> Summary & review task',
+    descriptionVi:
+      'Tự động phát hiện các nhóm tạm ứng nhân viên (TK 141 / 1130) quá hạn trên 30 ngày theo tuổi nợ (31-60, 61-90, trên 90 ngày). Hệ thống chỉ tổng hợp số lượng và chỉ số không gắn tên hay mã nhân viên (có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 cho kế toán và gửi thông báo chỉ kèm liên kết. Không tự động khấu trừ lương hay ghi sổ.',
+    descriptionEn:
+      'Automatically detects overdue employee advance buckets (TK 141 / 1130) past 30 days by age (31-60, 61-90, over 90 days). Aggregates counts and summary flags only with zero employee names or party IDs (deterministic fallback when AI is off), creates an R1 accountant review task, and sends a link-only notice. Zero payroll deductions or ledger edits.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.advance.overdue',
+    triggerConfig: { minOverdueDays: 31 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_advance_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình tạm ứng nhân viên quá hạn chỉ dựa trên nhóm tuổi nợ và số lượng tổng hợp. Tuyệt đối không nêu tên nhân viên, mã nhân sự, số tiền hay đề xuất tự động khấu trừ lương.',
+        },
+      },
+      {
+        id: 'create_advance_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title:
+            'Rà soát tạm ứng TK {{trigger.advanceOverdue.accountCode}} {{trigger.advanceOverdue.bucketLabel}}',
+          description:
+            '{{steps.summarize_advance_overdue.summary}}\nMở Ludy Tài chính để kiểm tra chi tiết từng khoản tạm ứng, xử lý các khoản chưa gắn người hoặc hoàn ứng vượt và lập đề xuất chờ phê duyệt. Hệ thống không tự động khấu trừ lương hay ghi sổ.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
     templateKey: 'payable_overdue_review',
     titleVi: 'Công nợ phải trả TK 331 quá hạn -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Overdue payables (331) -> Summary & review task',
