@@ -1405,6 +1405,7 @@ export const en = {
       hr_contract_expiring_soon: 'Fixed-term contract expiring soon (scheduled)',
       hr_journey_overdue: 'Onboarding/exit journey step overdue (scheduled)',
       hr_overtime_cap_warning: 'Overtime cap warning - Art. 107 (scheduled)',
+      hr_shift_staffing_gap: 'Branch shift staffing gap alert (scheduled)',
       kernel_conversation_inbound_recorded: 'New inbound customer message',
       kernel_proposal_original_flagged: 'Original XML invoice flagged for review',
       social_variant_outperforming: 'Social post outperforming',
@@ -66805,6 +66806,8 @@ export const en = {
         overdue_journey_candidates_eval: 'Evaluate non-PII overdue onboarding and disclosed exit journey candidates for Ludy Flows (read-only system query)',
         overtime_cap_warnings: 'Aggregate non-PII Labor Code Art. 107 overtime cap warnings for Ludy Flows',
         overtime_cap_warnings_eval: 'Evaluate non-PII Labor Code Art. 107 overtime cap warnings for Ludy Flows (read-only system query)',
+        shift_staffing_gaps: 'Aggregate non-PII branch shift staffing gap alerts for Ludy Flows',
+        shift_staffing_gaps_eval: 'Evaluate non-PII branch shift staffing gap alerts for Ludy Flows (read-only system query)',
       },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',

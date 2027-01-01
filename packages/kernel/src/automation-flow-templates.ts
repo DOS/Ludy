@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (37 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (38 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1787,6 +1787,43 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
             'Rà soát đánh giá lại tỷ giá {{trigger.fxReval.currency}} kỳ {{trigger.fxReval.period}}',
           description:
             '{{steps.summarize_fx_revaluation.summary}}\nMở Ludy Tài chính (Tổng quan kế toán -> Đánh giá lại tỷ giá) để bổ sung số dư tiền mặt/ngân hàng ngoại tệ (TK 1112/1122), nhập tỷ giá chuyển khoản trung bình của ngân hàng giao dịch và lập bút toán chờ phê duyệt thủ công. Hệ thống không tự động ghi sổ bút toán chênh lệch tỷ giá.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'shift_staffing_gap_review',
+    titleVi: 'Thiếu nhân sự theo định biên ca chi nhánh -> Tạo việc & nhắc nội bộ',
+    titleEn: 'Branch shift staffing gap alert -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra lịch ca tuần hiện tại so với định biên nhân sự của từng chi nhánh và bộ phận. Chỉ dùng số đếm tổng hợp không chứa dữ liệu cá nhân (không chứa tên ứng viên, mã nhân viên hay tên chi nhánh); tạo đầu việc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự sửa lịch ca và không gửi tin nhắn ra ngoài.',
+    descriptionEn:
+      'Periodically checks the current week shift schedule against branch and department staffing targets. Uses strictly non-PII aggregate counts (zero candidate names, zero employee IDs); creates a content-free R1 internal review task and dispatches a link-only notice. Zero AI calls, zero shift mutations, and zero outbound messages.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.shift.staffing_gap',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_shift_staffing_gap_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát thiếu nhân sự theo định biên ca trong tuần',
+          description:
+            'Có ca làm việc trong tuần hiện tại thấp hơn định biên tối thiểu hoặc mục tiêu tại một hoặc nhiều chi nhánh. Mở Ludy Nhân sự (Lịch ca / Thiếu nhân sự chi nhánh) để xem chi tiết và chủ động điều phối nhân sự. Thông báo này không chứa tên nhân viên, mã hồ sơ hay tên chi nhánh; không tự sửa lịch ca và không gửi tin nhắn ra ngoài.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },
