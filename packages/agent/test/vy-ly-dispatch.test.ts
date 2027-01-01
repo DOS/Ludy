@@ -3185,6 +3185,10 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }),
       'wc-inv-asof-0001',
     );
-    expect((execute.mock.calls[0]?.[1] as Record<string, unknown>)?.period).toBeUndefined();
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.not.objectContaining({ period: expect.anything() }),
+      'wc-inv-asof-0001',
+    );
   });
 });
