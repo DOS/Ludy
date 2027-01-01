@@ -653,6 +653,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'leaveCarryover.bucket': { kind: 'string' },
     },
   },
+  'hr.compliance_doc.expiring_soon': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'complianceDoc.legalEntityId': { kind: 'string' },
+      'complianceDoc.expiredCertCount': { kind: 'number' },
+      'complianceDoc.expiringCertCount': { kind: 'number' },
+      'complianceDoc.expiredDocCount': { kind: 'number' },
+      'complianceDoc.expiringDocCount': { kind: 'number' },
+      'complianceDoc.missingMandatoryDocCount': { kind: 'number' },
+      'complianceDoc.bucket': { kind: 'string' },
+    },
+  },
   'kernel.conversation.inbound_recorded': {
     module: 'crm',
     confidential: false,
@@ -1802,6 +1815,40 @@ export function normalizeTriggerEvent(
           expiredUnprocessedCount,
           totalAtRiskCount,
           earliestExpiryOn,
+          bucket,
+        },
+      };
+    }
+    case 'hr.compliance_doc.expiring_soon': {
+      // Strictly non-PII aggregate counts per (legalEntityId, bucket) only.
+      // Strips employee names, employee UUIDs, CCCDs, certificate numbers, and file names or IDs.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const expiredCertCount = readNum(rawPayload, 'expiredCertCount', 'expired_cert_count');
+      const expiringCertCount = readNum(rawPayload, 'expiringCertCount', 'expiring_cert_count');
+      const expiredDocCount = readNum(rawPayload, 'expiredDocCount', 'expired_doc_count');
+      const expiringDocCount = readNum(rawPayload, 'expiringDocCount', 'expiring_doc_count');
+      const missingMandatoryDocCount = readNum(
+        rawPayload,
+        'missingMandatoryDocCount',
+        'missing_mandatory_doc_count',
+      );
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'expired' ||
+        rawBucket === 'expiring_soon' ||
+        rawBucket === 'missing_mandatory'
+          ? rawBucket
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          expiredCertCount,
+          expiringCertCount,
+          expiredDocCount,
+          expiringDocCount,
+          missingMandatoryDocCount,
           bucket,
         },
       };

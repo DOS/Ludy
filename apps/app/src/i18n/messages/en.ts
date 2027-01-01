@@ -1414,6 +1414,7 @@ export const en = {
       hr_overtime_cap_warning: 'Overtime cap warning - Art. 107 (scheduled)',
       hr_shift_staffing_gap: 'Branch shift staffing gap alert (scheduled)',
       hr_leave_carryover_expiring: 'Q1 annual leave carryover expiring soon (scheduled)',
+      hr_compliance_doc_expiring_soon: 'Compliance certificates & onboarding docs expiring/missing (scheduled)',
       kernel_conversation_inbound_recorded: 'New inbound customer message',
       kernel_proposal_original_flagged: 'Original XML invoice flagged for review',
       social_variant_outperforming: 'Social post outperforming',
@@ -66901,6 +66902,8 @@ export const en = {
         shift_staffing_gaps_eval: 'Evaluate non-PII branch shift staffing gap alerts for Ludy Flows (read-only system query)',
         leave_carryover_expiring: 'Aggregate non-PII Q1 annual leave carryover expiry alerts for Ludy Flows',
         leave_carryover_expiring_eval: 'Evaluate non-PII Q1 annual leave carryover expiry alerts for Ludy Flows (read-only system query)',
+        compliance_doc_expiring: 'Aggregate non-PII expiring certificate, compliance document, and missing onboarding doc alerts for Ludy Flows',
+        compliance_doc_expiring_eval: 'Evaluate non-PII expiring certificate, compliance document, and missing onboarding doc alerts for Ludy Flows (read-only system query)',
       },
       probation: {
         ai_status: 'Check AI status before drafting a probation summary',

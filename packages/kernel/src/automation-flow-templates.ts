@@ -1875,6 +1875,43 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
+    templateKey: 'compliance_doc_expiring_review',
+    titleVi: 'Chứng chỉ & hồ sơ nhân sự sắp hết hạn / còn thiếu -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'Compliance certificates & onboarding docs expiring/missing -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra chứng chỉ, giấy phép, khám sức khỏe sắp/quá hạn và hồ sơ hội nhập bắt buộc còn thiếu. Chỉ dùng số đếm tổng hợp không chứa PII (không tên, mã NV, CCCD, tên tệp); chỉ chủ sở hữu/quản trị viên đánh giá. Tạo việc rà soát nội bộ (R1) không nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự thu hồi/chấm dứt hợp đồng, không gửi ra ngoài.',
+    descriptionEn:
+      'Checks active employee certificates, work permits, health checks near/past expiry, and missing mandatory onboarding docs. Uses non-PII aggregate counts and buckets only (no names, UUIDs, CCCDs, file names); owner/admin evaluation only. Creates a content-free R1 review task and link-only notice. Zero AI calls, zero auto-revoke or termination, zero outbound sends.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.compliance_doc.expiring_soon',
+    triggerConfig: { horizonDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_compliance_doc_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát chứng chỉ và hồ sơ nhân sự sắp hết hạn hoặc còn thiếu',
+          description:
+            'Có chứng chỉ, tài liệu tuân thủ sắp hết hạn/đã quá hạn hoặc hồ sơ hội nhập bắt buộc còn thiếu trong pháp nhân. Mở Ludy Nhân sự (Chứng chỉ & Đào tạo / Hồ sơ tài liệu nhân sự) để rà soát và xử lý thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ, số CCCD hay tên tệp; hệ thống không tự động thu hồi chứng chỉ, không chấm dứt hợp đồng và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
     templateKey: 'depreciation_due_review',
     titleVi: 'Khấu hao TSCĐ & phân bổ CCDC đến hạn -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Fixed asset & prepaid depreciation due -> Summary & review task',

@@ -35,7 +35,9 @@ import {
   daysInCalendarMonth,
   fxRevalKey,
   hasNamePlaceholder,
+  localDateInTimeZone,
   pgJsonbByteLength,
+  resolveOrgTimezone,
   validateFlowTriggerConfig,
   zAdsCampaignLaunchPayload,
   zCashVoucherRequest,
@@ -83,6 +85,7 @@ import {
   type HrFlowOvertimeCapWarning,
   type HrFlowShiftStaffingGap,
   type HrFlowLeaveCarryoverExpiring,
+  type HrFlowComplianceDocExpiring,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -559,6 +562,59 @@ function leaveCarryoverExpiryBucketOfCounts(args: {
   if (daysLeft <= 7) return 'd7';
   if (daysLeft <= 14) return 'd14';
   return 'd30';
+}
+
+interface HrComplianceDocExpiringSnapshotRow {
+  legal_entity_id: string;
+  expired_cert_count: number;
+  expiring_cert_count: number;
+  expired_doc_count: number;
+  expiring_doc_count: number;
+  missing_mandatory_doc_count: number;
+  bucket: string;
+  state_digest?: string;
+}
+
+async function resolveComplianceDocOrgDate(
+  trx: Transaction<Database>,
+  orgId: string,
+  now: Date,
+): Promise<string> {
+  const tenant = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack', 'country_code'])
+    .where('org_id', '=', orgId)
+    .executeTakeFirst();
+  const localizationPack: 'vn' | 'global' =
+    tenant?.localization_pack === 'global' ? 'global' : 'vn';
+  const orgTimezone = resolveOrgTimezone({
+    localizationPack,
+    countryCode: tenant?.country_code ?? null,
+  });
+  return localDateInTimeZone(now, orgTimezone);
+}
+
+function resolveComplianceDocHorizonDays(
+  triggerConfig: Readonly<Record<string, unknown>> | undefined,
+): number {
+  const raw = triggerConfig?.horizonDays;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
+    return Math.min(60, Math.max(1, Math.floor(raw)));
+  }
+  return 30;
+}
+
+function complianceDocExpiryBucketOfCounts(args: {
+  expiredCertCount: number;
+  expiringCertCount: number;
+  expiredDocCount: number;
+  expiringDocCount: number;
+  missingMandatoryDocCount: number;
+}): 'missing_mandatory' | 'expiring_soon' | 'expired' | null {
+  if (args.expiredCertCount + args.expiredDocCount > 0) return 'expired';
+  if (args.expiringCertCount + args.expiringDocCount > 0) return 'expiring_soon';
+  if (args.missingMandatoryDocCount > 0) return 'missing_mandatory';
+  return null;
 }
 
 function isValidIsoCalendarDate(dateStr: string): boolean {
@@ -6421,6 +6477,75 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
     }
 
+    case 'hr.compliance_doc.expiring_soon': {
+      // Strictly owner/admin scoped, confidential, non-PII aggregate counts and bucket only.
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const horizonDays = resolveComplianceDocHorizonDays(flowRunContext?.triggerConfig);
+      const asOfDate = await resolveComplianceDocOrgDate(trx, orgId, now);
+      const { rows } = await sql<HrComplianceDocExpiringSnapshotRow>`
+        SELECT
+          legal_entity_id,
+          expired_cert_count,
+          expiring_cert_count,
+          expired_doc_count,
+          expiring_doc_count,
+          missing_mandatory_doc_count,
+          bucket
+        FROM ludy_hr.flow_compliance_doc_expiring_snapshot(
+          ${asOfDate}::date,
+          ${horizonDays}::integer,
+          ${legalEntityId}::uuid
+        )
+      `.execute(trx);
+      const row = rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const expiredCertCount = Math.max(0, Number(row.expired_cert_count));
+      const expiringCertCount = Math.max(0, Number(row.expiring_cert_count));
+      const expiredDocCount = Math.max(0, Number(row.expired_doc_count));
+      const expiringDocCount = Math.max(0, Number(row.expiring_doc_count));
+      const missingMandatoryDocCount = Math.max(0, Number(row.missing_mandatory_doc_count));
+      const bucket = complianceDocExpiryBucketOfCounts({
+        expiredCertCount,
+        expiringCertCount,
+        expiredDocCount,
+        expiringDocCount,
+        missingMandatoryDocCount,
+      });
+      if (!bucket) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const scalarMatches = (key: string, expected: number): boolean =>
+        typeof ref.scalars[key] !== 'number' || ref.scalars[key] === expected;
+      if (
+        !scalarMatches('expiredCertCount', expiredCertCount) ||
+        !scalarMatches('expiringCertCount', expiringCertCount) ||
+        !scalarMatches('expiredDocCount', expiredDocCount) ||
+        !scalarMatches('expiringDocCount', expiringDocCount) ||
+        !scalarMatches('missingMandatoryDocCount', missingMandatoryDocCount)
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['complianceDoc.legalEntityId'] = row.legal_entity_id;
+      values['complianceDoc.expiredCertCount'] = expiredCertCount;
+      values['complianceDoc.expiringCertCount'] = expiringCertCount;
+      values['complianceDoc.expiredDocCount'] = expiredDocCount;
+      values['complianceDoc.expiringDocCount'] = expiringDocCount;
+      values['complianceDoc.missingMandatoryDocCount'] = missingMandatoryDocCount;
+      values['complianceDoc.bucket'] = bucket;
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
+    }
+
     case 'kernel.conversation.inbound_recorded': {
       const convId = ref.ids.conversationId ?? ref.recordId;
       if (!convId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -10260,6 +10385,219 @@ async function loadDryRunSamples(
       });
     }
 
+    case 'hr.compliance_doc.expiring_soon': {
+      // Defense-in-depth with RLS on employee_certificate / employee_document: only human owner/admin may preview.
+      // Aggregates directly in PostgreSQL under the caller's RLS scope (no definer bypass) matching
+      // ludy_hr.flow_compliance_doc_expiring_snapshot, computeCertificateExpiryState, and computeDocumentExpiryState.
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        return [];
+      }
+      if (effectiveEntityIds !== null && effectiveEntityIds.length === 0) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) return [];
+      const asOfDate = await resolveComplianceDocOrgDate(ctx.trx, ctx.orgId, new Date());
+      const horizonDays = resolveComplianceDocHorizonDays(triggerConfig);
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`e.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const certEntityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`c.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const docEntityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`d.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const { rows } = await sql<HrComplianceDocExpiringSnapshotRow>`
+        WITH active_employees AS (
+          SELECT
+            e.id,
+            e.legal_entity_id AS le_id
+          FROM ludy_hr.payroll_employee e
+          WHERE e.org_id = ${ctx.orgId}::uuid
+            AND e.erased_at IS NULL
+            AND e.status = 'active'
+            AND ${entityClause}
+        ),
+        cert_counts AS (
+          SELECT
+            c.legal_entity_id AS le_id,
+            COUNT(*) FILTER (WHERE c.expires_on < ${asOfDate}::date)::integer AS expired_cert_cnt,
+            COUNT(*) FILTER (
+              WHERE c.expires_on >= ${asOfDate}::date
+                AND c.expires_on <= (${asOfDate}::date + ${horizonDays}::integer)
+            )::integer AS expiring_cert_cnt
+          FROM ludy_hr.employee_certificate c
+          INNER JOIN active_employees e
+            ON e.id = c.employee_id
+           AND e.le_id = c.legal_entity_id
+          WHERE c.org_id = ${ctx.orgId}::uuid
+            AND c.status = 'valid'
+            AND c.completion_status = 'completed'
+            AND c.issued_on <= ${asOfDate}::date
+            AND c.expires_on IS NOT NULL
+            AND c.expires_on <= (${asOfDate}::date + ${horizonDays}::integer)
+            AND ${certEntityClause}
+          GROUP BY c.legal_entity_id
+        ),
+        doc_counts AS (
+          SELECT
+            d.legal_entity_id AS le_id,
+            COUNT(*) FILTER (
+              WHERE d.status = 'expired'
+                 OR (d.status = 'valid' AND d.expires_on IS NOT NULL AND d.expires_on < ${asOfDate}::date)
+            )::integer AS expired_doc_cnt,
+            COUNT(*) FILTER (
+              WHERE d.status = 'valid'
+                AND d.expires_on IS NOT NULL
+                AND d.expires_on >= ${asOfDate}::date
+                AND d.expires_on <= (${asOfDate}::date + ${horizonDays}::integer)
+            )::integer AS expiring_doc_cnt
+          FROM ludy_hr.employee_document d
+          INNER JOIN active_employees e
+            ON e.id = d.employee_id
+           AND e.le_id = d.legal_entity_id
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.erased_at IS NULL
+            AND d.status IN ('valid', 'expired')
+            AND (
+              d.status = 'expired'
+              OR (
+                d.status = 'valid'
+                AND d.expires_on IS NOT NULL
+                AND d.expires_on <= (${asOfDate}::date + ${horizonDays}::integer)
+              )
+            )
+            AND ${docEntityClause}
+            AND NOT (
+              d.document_kind IN ('cccd_id', 'degree_certificate', 'health_check', 'tax_commitment_08')
+              AND EXISTS (
+                SELECT 1
+                  FROM ludy_hr.employee_document repl
+                 WHERE repl.org_id = ${ctx.orgId}::uuid
+                   AND repl.legal_entity_id = d.legal_entity_id
+                   AND repl.employee_id = d.employee_id
+                   AND repl.document_kind = d.document_kind
+                   AND repl.id <> d.id
+                   AND repl.erased_at IS NULL
+                   AND repl.status = 'valid'
+                   AND (
+                     repl.expires_on IS NULL
+                     OR repl.expires_on > (${asOfDate}::date + ${horizonDays}::integer)
+                   )
+              )
+            )
+          GROUP BY d.legal_entity_id
+        ),
+        missing_mandatory_counts AS (
+          SELECT
+            e.le_id,
+            COUNT(*)::integer AS missing_mandatory_doc_cnt
+          FROM active_employees e
+          CROSS JOIN (
+            VALUES
+              ('cccd_id'::text),
+              ('degree_certificate'::text),
+              ('health_check'::text),
+              ('tax_commitment_08'::text)
+          ) AS mk(document_kind)
+          WHERE NOT EXISTS (
+            SELECT 1
+              FROM ludy_hr.employee_document d
+             WHERE d.org_id = ${ctx.orgId}::uuid
+               AND d.legal_entity_id = e.le_id
+               AND d.employee_id = e.id
+               AND d.document_kind = mk.document_kind
+               AND d.erased_at IS NULL
+               AND d.status <> 'revoked'
+          )
+          GROUP BY e.le_id
+        ),
+        all_entities AS (
+          SELECT cc.le_id FROM cert_counts cc
+          UNION
+          SELECT dc.le_id FROM doc_counts dc
+          UNION
+          SELECT mm.le_id FROM missing_mandatory_counts mm
+        ),
+        combined AS (
+          SELECT
+            ae.le_id,
+            COALESCE(cc.expired_cert_cnt, 0)::integer AS expired_cert_cnt,
+            COALESCE(cc.expiring_cert_cnt, 0)::integer AS expiring_cert_cnt,
+            COALESCE(dc.expired_doc_cnt, 0)::integer AS expired_doc_cnt,
+            COALESCE(dc.expiring_doc_cnt, 0)::integer AS expiring_doc_cnt,
+            COALESCE(mm.missing_mandatory_doc_cnt, 0)::integer AS missing_mandatory_doc_cnt
+          FROM all_entities ae
+          LEFT JOIN cert_counts cc ON cc.le_id = ae.le_id
+          LEFT JOIN doc_counts dc ON dc.le_id = ae.le_id
+          LEFT JOIN missing_mandatory_counts mm ON mm.le_id = ae.le_id
+        )
+        SELECT
+          cb.le_id AS legal_entity_id,
+          cb.expired_cert_cnt AS expired_cert_count,
+          cb.expiring_cert_cnt AS expiring_cert_count,
+          cb.expired_doc_cnt AS expired_doc_count,
+          cb.expiring_doc_cnt AS expiring_doc_count,
+          cb.missing_mandatory_doc_cnt AS missing_mandatory_doc_count,
+          CASE
+            WHEN (cb.expired_cert_cnt + cb.expired_doc_cnt) > 0 THEN 'expired'::text
+            WHEN (cb.expiring_cert_cnt + cb.expiring_doc_cnt) > 0 THEN 'expiring_soon'::text
+            ELSE 'missing_mandatory'::text
+          END AS bucket
+        FROM combined cb
+        WHERE (
+          cb.expired_cert_cnt
+          + cb.expiring_cert_cnt
+          + cb.expired_doc_cnt
+          + cb.expiring_doc_cnt
+          + cb.missing_mandatory_doc_cnt
+        ) > 0
+        ORDER BY cb.le_id ASC
+        LIMIT ${limit}
+      `.execute(ctx.trx);
+
+      return rows.map((row) => {
+        const expiredCertCount = Math.max(0, Number(row.expired_cert_count));
+        const expiringCertCount = Math.max(0, Number(row.expiring_cert_count));
+        const expiredDocCount = Math.max(0, Number(row.expired_doc_count));
+        const expiringDocCount = Math.max(0, Number(row.expiring_doc_count));
+        const missingMandatoryDocCount = Math.max(0, Number(row.missing_mandatory_doc_count));
+        const bucket =
+          complianceDocExpiryBucketOfCounts({
+            expiredCertCount,
+            expiringCertCount,
+            expiredDocCount,
+            expiringDocCount,
+            missingMandatoryDocCount,
+          }) ?? 'missing_mandatory';
+        return {
+          recordId: deterministicFlowUuid(`${ctx.orgId}:compdoc:${row.legal_entity_id}:${bucket}`),
+          values: {
+            'complianceDoc.legalEntityId': row.legal_entity_id,
+            'complianceDoc.expiredCertCount': expiredCertCount,
+            'complianceDoc.expiringCertCount': expiringCertCount,
+            'complianceDoc.expiredDocCount': expiredDocCount,
+            'complianceDoc.expiringDocCount': expiringDocCount,
+            'complianceDoc.missingMandatoryDocCount': missingMandatoryDocCount,
+            'complianceDoc.bucket': bucket,
+          },
+          summary: {
+            bucket,
+            expiredCertCount,
+            expiringCertCount,
+            expiredDocCount,
+            expiringDocCount,
+            missingMandatoryDocCount,
+          },
+        };
+      });
+    }
+
     case 'finance.voucher.recorded': {
       let q = ctx.trx
         .selectFrom('ludy_finance.cash_voucher')
@@ -12086,6 +12424,10 @@ async function collectTriggerAiContext(
     sourceText = '';
   } else if (triggerEvent === 'hr.leave.carryover_expiring') {
     // Defense-in-depth: hr.leave.carryover_expiring is confidential; never pass any field into an LLM prompt.
+    for (const k of Object.keys(facts)) delete facts[k];
+    sourceText = '';
+  } else if (triggerEvent === 'hr.compliance_doc.expiring_soon') {
+    // Defense-in-depth: hr.compliance_doc.expiring_soon is confidential; never pass any field into an LLM prompt.
     for (const k of Object.keys(facts)) delete facts[k];
     sourceText = '';
   } else if (
@@ -15599,6 +15941,103 @@ async function evaluateFlowScheduleCandidates(
         break;
       }
 
+      case 'hr.compliance_doc.expiring_soon': {
+        if (!ctx.installed('hr')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) break;
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) break;
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        if (flow.legal_entity_id !== null && !actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+          break;
+        }
+        if (flow.legal_entity_id === null && !actorCtx.wholeOrg && actorCtx.legalEntityIds.length === 0) {
+          break;
+        }
+        const horizonDays = resolveComplianceDocHorizonDays(cfg);
+        const asOfDate = await resolveComplianceDocOrgDate(ctx.trx, ctx.orgId, now);
+        const lookup = await ctx.query<HrFlowComplianceDocExpiring[]>(
+          'hr.flow.compliance_doc_expiring_eval',
+          {
+            asOfDate,
+            horizonDays,
+            legalEntityId: flow.legal_entity_id,
+          },
+        );
+        if (lookup.status !== 'ok') break;
+        const rows = lookup.value;
+        if (rows.length === 0) break;
+
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:compdoc:`;
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const entries = rows
+          .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+          .filter((row) => {
+            const triggerMap = new Map<string, unknown>([
+              ['complianceDoc.legalEntityId', row.legalEntityId],
+              ['complianceDoc.expiredCertCount', row.expiredCertCount],
+              ['complianceDoc.expiringCertCount', row.expiringCertCount],
+              ['complianceDoc.expiredDocCount', row.expiredDocCount],
+              ['complianceDoc.expiringDocCount', row.expiringDocCount],
+              ['complianceDoc.missingMandatoryDocCount', row.missingMandatoryDocCount],
+              ['complianceDoc.bucket', row.bucket],
+            ]);
+            return evaluateFlowConditions(
+              flowConditions,
+              triggerMap,
+              FLOW_TRIGGER_SPECS['hr.compliance_doc.expiring_soon'].fields,
+            );
+          })
+          .map((row) => ({
+            row,
+            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.bucket}:${row.stateDigest}`,
+          }));
+        if (entries.length === 0) break;
+
+        const checkKeys = entries.map((e) => e.idempotencyKey);
+        const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+        const existing = new Set(foundRuns.map((f) => f.idempotency_key));
+
+        for (const entry of entries) {
+          if (candidates.length >= effectiveLimit) break;
+          if (existing.has(entry.idempotencyKey)) continue;
+          const { row, idempotencyKey } = entry;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'hr.compliance_doc.expiring_soon',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              expiredCertCount: row.expiredCertCount,
+              expiringCertCount: row.expiringCertCount,
+              expiredDocCount: row.expiredDocCount,
+              expiringDocCount: row.expiringDocCount,
+              missingMandatoryDocCount: row.missingMandatoryDocCount,
+              bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
       case 'sign.obligation.renewal_due': {
         const withinDays =
           typeof cfg.withinDays === 'number' && Number.isFinite(cfg.withinDays) && cfg.withinDays >= 1
@@ -16000,6 +16439,7 @@ export const flowInstallTemplate = defineCommand({
       'hr_overtime_cap_warning_review',
       'shift_staffing_gap_review',
       'leave_carryover_expiring_review',
+      'compliance_doc_expiring_review',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {
