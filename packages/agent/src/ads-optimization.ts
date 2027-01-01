@@ -926,11 +926,16 @@ export function evaluateAdsOptimizationMetrics(input: AdsOptimizationEvalInput):
           const multiplier = new D(1).plus(maxScaleStepPct.div(HUNDRED));
           let nextBudget = currentBudgetDec.times(multiplier).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
           let capExceeded = false;
-          let effectiveDailyCap = strictestDailyCap;
-          if (camp.maxDailyBudgetAllowed !== undefined && camp.maxDailyBudgetAllowed !== null && camp.maxDailyBudgetAllowed.trim() !== '') {
-            const headroom = parseNonNegDecimal(camp.maxDailyBudgetAllowed).toDecimalPlaces(decimals, Decimal.ROUND_DOWN);
-            effectiveDailyCap = effectiveDailyCap === null ? headroom : Decimal.min(effectiveDailyCap, headroom);
-          }
+          // Prefer exact launch headroom (`maxDailyBudgetAllowed`) when provided because it already
+          // accounts for all org/account daily and monthly caps across the launch's exact flight days
+          // and committed launches; fall back to `strictestDailyCap` (monthlyCap/31) only when absent.
+          const hasExactHeadroom =
+            camp.maxDailyBudgetAllowed !== undefined &&
+            camp.maxDailyBudgetAllowed !== null &&
+            camp.maxDailyBudgetAllowed.trim() !== '';
+          const effectiveDailyCap = hasExactHeadroom
+            ? parseNonNegDecimal(camp.maxDailyBudgetAllowed).toDecimalPlaces(decimals, Decimal.ROUND_DOWN)
+            : strictestDailyCap;
           if (effectiveDailyCap !== null && nextBudget.gt(effectiveDailyCap)) {
             if (effectiveDailyCap.gt(currentBudgetDec)) {
               nextBudget = effectiveDailyCap.toDecimalPlaces(decimals, Decimal.ROUND_DOWN);

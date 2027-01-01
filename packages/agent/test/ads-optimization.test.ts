@@ -782,6 +782,92 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
     expect(blockedScale?.canSubmitApproval).toBe(false);
     expect(blockedScale?.submitBlockedReason).toBe('cap_exceeded');
   });
+
+  it('prefers exact maxDailyBudgetAllowed over monthlyCap/31 fallback for short-flight winners and fails closed on zero/invalid headroom (#13505)', () => {
+    const winnerCampaign = (
+      externalObjectId: string,
+      maxDailyBudgetAllowed?: string | null,
+    ): AdsOptimizationEvalInput['campaigns'][number] => ({
+      launchId: LAUNCH_WINNER,
+      externalObjectId,
+      campaignName: `Short Flight Winner ${externalObjectId}`,
+      currentDailyBudget: '100000',
+      ...(maxDailyBudgetAllowed !== undefined ? { maxDailyBudgetAllowed } : {}),
+      hasManageableObject: true,
+      windowDays: [
+        { day: '2026-12-25', spend: '300000', results: '6', revenue: '1200000', impressions: '5000', clicks: '150', reach: '3500' },
+      ],
+      baselineDays: [],
+    });
+
+    // 1. 7-day flight under 1,000,000 VND monthly cap: monthlyCap/31 = 32,258 (< 100,000 current),
+    //    but exact headroom is 142,857 (> 120,000 target) -> allows full +20% scale to 120,000.
+    const shortFlightRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        orgDailyCaps: [],
+        orgMonthlyCaps: ['1000000'],
+        campaigns: [winnerCampaign('camp_short_flight_full', '142857')],
+      }),
+    );
+    expect(shortFlightRes.proposals).toHaveLength(1);
+    expect(shortFlightRes.proposals[0]).toMatchObject({
+      actionKind: 'scale_winner',
+      currentDailyBudget: '100000',
+      proposedDailyBudget: '120000',
+      projectedDailyImpact: '20000',
+      canSubmitApproval: true,
+      submitBlockedReason: null,
+    });
+
+    // 2. Exact headroom (115,000) above monthlyCap/31 (32,258) but below +20% (120,000) -> clamps to 115,000.
+    const shortFlightClampRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        orgDailyCaps: [],
+        orgMonthlyCaps: ['1000000'],
+        campaigns: [winnerCampaign('camp_short_flight_clamp', '115000')],
+      }),
+    );
+    expect(shortFlightClampRes.proposals[0]).toMatchObject({
+      actionKind: 'scale_winner',
+      currentDailyBudget: '100000',
+      proposedDailyBudget: '115000',
+      projectedDailyImpact: '15000',
+      canSubmitApproval: true,
+      submitBlockedReason: null,
+    });
+
+    // 3. Fallback when maxDailyBudgetAllowed is absent (undefined, null, or blank): still uses monthlyCap/31.
+    for (const absentValue of [undefined, null, '   '] as const) {
+      const fallbackBlockedRes = evaluateAdsOptimizationMetrics(
+        makeEvalInput({
+          orgDailyCaps: [],
+          orgMonthlyCaps: ['1000000'],
+          campaigns: [winnerCampaign(`camp_fallback_${String(absentValue).trim()}`, absentValue)],
+        }),
+      );
+      expect(fallbackBlockedRes.proposals[0]).toMatchObject({
+        actionKind: 'scale_winner',
+        canSubmitApproval: false,
+        submitBlockedReason: 'cap_exceeded',
+      });
+    }
+
+    // 4. Zero, negative, and invalid headroom strings fail closed to 0 and block with cap_exceeded.
+    for (const badHeadroom of ['0', '-50000', 'invalid'] as const) {
+      const badRes = evaluateAdsOptimizationMetrics(
+        makeEvalInput({
+          orgDailyCaps: ['1000000'],
+          orgMonthlyCaps: ['25000000'],
+          campaigns: [winnerCampaign(`camp_bad_${badHeadroom}`, badHeadroom)],
+        }),
+      );
+      expect(badRes.proposals[0]).toMatchObject({
+        actionKind: 'scale_winner',
+        canSubmitApproval: false,
+        submitBlockedReason: 'cap_exceeded',
+      });
+    }
+  });
 });
 
 describe('Uy Ads Optimization AI verifier & prompt fencing (#13467)', () => {
