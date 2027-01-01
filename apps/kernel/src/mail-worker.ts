@@ -129,6 +129,136 @@ export interface MailSyncWorkerDeps {
   imapMinFolderSliceMs?: number;
 }
 
+export interface SentCopyScheduleRequest {
+  /** Serializes saves per IMAP host so fragile servers do not hit connection caps. */
+  hostKey: string;
+  messageId: string;
+  estimatedBytes: number;
+  save: () => Promise<void>;
+}
+
+export interface SentCopyScheduler {
+  schedule(req: SentCopyScheduleRequest): boolean;
+  drain(timeoutMs?: number): Promise<void>;
+}
+
+export interface SentCopySchedulerOptions {
+  maxConcurrent?: number;
+  maxPending?: number;
+  maxPendingPerHost?: number;
+  maxPendingBytes?: number;
+}
+
+const DEFAULT_SENT_COPY_MAX_CONCURRENT = 4;
+const DEFAULT_SENT_COPY_MAX_PENDING = 32;
+const DEFAULT_SENT_COPY_MAX_PENDING_PER_HOST = 8;
+const DEFAULT_SENT_COPY_MAX_PENDING_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Runs IMAP Sent-folder copy appends off the mail-send job slot so a slow IMAP server cannot delay
+ * sends from other mailboxes (#13943). Serializes per host and bounds total concurrency and queued bytes.
+ */
+export function createSentCopyScheduler(options: SentCopySchedulerOptions = {}): SentCopyScheduler {
+  const maxConcurrent = Math.max(1, Math.floor(options.maxConcurrent ?? DEFAULT_SENT_COPY_MAX_CONCURRENT));
+  const maxPending = Math.max(0, Math.floor(options.maxPending ?? DEFAULT_SENT_COPY_MAX_PENDING));
+  const maxPendingPerHost = Math.max(0, Math.floor(options.maxPendingPerHost ?? DEFAULT_SENT_COPY_MAX_PENDING_PER_HOST));
+  const maxPendingBytes = Math.max(0, Math.floor(options.maxPendingBytes ?? DEFAULT_SENT_COPY_MAX_PENDING_BYTES));
+
+  let activeTotal = 0;
+  let pendingBytes = 0;
+  let stopping = false;
+  const activeHosts = new Set<string>();
+  const pendingByHost = new Map<string, number>();
+  const queue: SentCopyScheduleRequest[] = [];
+  const inFlight = new Map<Promise<void>, string>();
+
+  const start = (req: SentCopyScheduleRequest): void => {
+    activeTotal += 1;
+    activeHosts.add(req.hostKey);
+    const task = req
+      .save()
+      .catch(() => undefined)
+      .finally(() => {
+        activeTotal -= 1;
+        activeHosts.delete(req.hostKey);
+        inFlight.delete(task);
+        pump();
+      });
+    inFlight.set(task, req.messageId);
+  };
+
+  const pump = (): void => {
+    if (stopping) return;
+    for (let i = 0; i < queue.length && activeTotal < maxConcurrent; ) {
+      const candidate = queue[i]!;
+      if (activeHosts.has(candidate.hostKey)) {
+        i += 1;
+        continue;
+      }
+      queue.splice(i, 1);
+      pendingBytes = Math.max(0, pendingBytes - Math.max(0, candidate.estimatedBytes));
+      const hostCount = (pendingByHost.get(candidate.hostKey) ?? 1) - 1;
+      if (hostCount <= 0) pendingByHost.delete(candidate.hostKey);
+      else pendingByHost.set(candidate.hostKey, hostCount);
+      start(candidate);
+    }
+  };
+
+  return {
+    schedule(req: SentCopyScheduleRequest): boolean {
+      if (stopping) return false;
+      if (!activeHosts.has(req.hostKey) && activeTotal < maxConcurrent) {
+        start(req);
+        return true;
+      }
+      const bytes = Math.max(0, req.estimatedBytes);
+      const hostPending = pendingByHost.get(req.hostKey) ?? 0;
+      if (
+        queue.length >= maxPending ||
+        hostPending >= maxPendingPerHost ||
+        (bytes > 0 && pendingBytes + bytes > maxPendingBytes)
+      ) {
+        console.warn(
+          `[mail-send] Sent folder copy backlog full for ${req.messageId.slice(0, 8)}, saving inline`,
+        );
+        return false;
+      }
+      queue.push(req);
+      pendingBytes += bytes;
+      pendingByHost.set(req.hostKey, hostPending + 1);
+      return true;
+    },
+    async drain(timeoutMs = 5_000): Promise<void> {
+      stopping = true;
+      if (queue.length > 0) {
+        const dropped = queue.splice(0, queue.length);
+        pendingBytes = 0;
+        pendingByHost.clear();
+        for (const req of dropped) {
+          console.warn(
+            `[mail-send] no copy saved in the IMAP Sent folder for ${req.messageId.slice(0, 8)}: SHUTDOWN`,
+          );
+        }
+      }
+      if (inFlight.size === 0) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(inFlight.keys()),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, timeoutMs));
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      for (const messageId of inFlight.values()) {
+        console.warn(
+          `[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: SHUTDOWN_TIMEOUT`,
+        );
+      }
+    },
+  };
+}
+
 export interface MailSendWorkerDeps {
   runtime: Runtime;
   store: BlobStore;
@@ -138,6 +268,8 @@ export interface MailSendWorkerDeps {
   recordSentRetryDelaysMs?: readonly number[];
   /** Optional sleep hook for deterministic unit testing of post-send retries. */
   sleep?: (ms: number) => Promise<void>;
+  /** Optional scheduler to run IMAP saveSentCopy off the mail-send job slot (#13943). */
+  scheduleSentCopy?: (req: SentCopyScheduleRequest) => boolean;
 }
 
 export interface MailRevokeWorkerDeps {
@@ -738,6 +870,9 @@ async function applyParsedSyncBatch(args: {
               messages: pendingMessages,
               deletedProviderMessageIds: [],
               deletedProviderUids: [],
+              ...(deletedProviderUids.length > 0
+                ? { pendingDeletedProviderUids: deletedProviderUids.slice(0, 500) }
+                : {}),
               flagUpdates: [],
               ...(isFirstFlush && refreshedCredential ? { refreshedCredential } : {}),
             },
@@ -761,6 +896,7 @@ async function applyParsedSyncBatch(args: {
 
     if (reachedCap) {
       const isFinalFlush = rawUpserts.length === 0 && !hasBulkTail;
+      const pendingDeletedHint = !isFinalFlush && deletedProviderUids.length > 0 ? deletedProviderUids.slice(0, 500) : undefined;
       await deps.runtime.execute(
         'mail.sync.apply',
         {
@@ -769,6 +905,7 @@ async function applyParsedSyncBatch(args: {
           messages: pendingMessages,
           deletedProviderMessageIds: [],
           deletedProviderUids: [],
+          ...(pendingDeletedHint ? { pendingDeletedProviderUids: pendingDeletedHint } : {}),
           flagUpdates: [],
           ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
           ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
@@ -815,6 +952,11 @@ async function applyParsedSyncBatch(args: {
       (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE,
     );
     const isLast = i === totalChunks - 1;
+    const nextDeletedOffset = (i + 1) * SYNC_APPLY_BULK_CHUNK_SIZE;
+    const pendingDeletedHint =
+      !isLast && msgChunk.length > 0 && nextDeletedOffset < deletedProviderUids.length
+        ? deletedProviderUids.slice(nextDeletedOffset, nextDeletedOffset + 500)
+        : undefined;
     await deps.runtime.execute(
       'mail.sync.apply',
       {
@@ -823,6 +965,7 @@ async function applyParsedSyncBatch(args: {
         messages: msgChunk,
         deletedProviderMessageIds: delIdChunk,
         deletedProviderUids: delUidChunk,
+        ...(pendingDeletedHint ? { pendingDeletedProviderUids: pendingDeletedHint } : {}),
         flagUpdates: flagChunk,
         ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
         ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),
@@ -1676,11 +1819,58 @@ export async function runMailSendJob(deps: MailSendWorkerDeps, job: MailSendJob)
   // SMTP files no copy in the mailbox's Sent folder (#13942). Only after the outcome is recorded: a restart or a failure
   // here can cost the copy, but never makes a delivered email look unclear.
   if (ctx.provider === 'imap_smtp' && activeSecret.kind === 'imap_smtp') {
-    try {
-      await deps.mailProviders.imapSmtp.saveSentCopy(imapConfigFromContext(ctx), activeSecret, sentCopyRaw);
-    } catch (error) {
-      const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
-      console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);
+    const imapConfig = imapConfigFromContext(ctx);
+    const saveWith = async (cfg: WebmailImapSmtpConfig, sec: WebmailImapSmtpSecret) => {
+      try {
+        await deps.mailProviders.imapSmtp.saveSentCopy(cfg, sec, sentCopyRaw);
+      } catch (error) {
+        const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
+        console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);
+      }
+    };
+    // Deferred copies do not hold decrypted IMAP passwords in memory and re-check mailbox liveness before connecting.
+    const deferredSaveTask = async () => {
+      try {
+        if (!(await deps.runtime.appOn(orgId, 'mail', { fresh: true }))) {
+          return;
+        }
+        const freshCtx = await deps.runtime.query<MailMailboxWorkerContextView | null>(
+          'mail.mailbox.worker_context',
+          { mailboxId: ctx.mailboxId, purpose: 'sync' },
+          { actor: SYSTEM_SEND_ACTOR, orgId },
+        );
+        if (
+          !freshCtx ||
+          freshCtx.status !== 'active' ||
+          freshCtx.provider !== 'imap_smtp' ||
+          freshCtx.imapHost?.toLowerCase() !== imapConfig.imapHost.toLowerCase() ||
+          freshCtx.imapPort !== imapConfig.imapPort
+        ) {
+          return;
+        }
+        const freshSecret = unsealMailboxSecret(deps.broker, orgId, freshCtx);
+        if (!freshSecret || freshSecret.kind !== 'imap_smtp') {
+          return;
+        }
+        await saveWith(imapConfigFromContext(freshCtx), freshSecret);
+      } catch (error) {
+        const reason = error instanceof DomainError || error instanceof EgressError ? error.code : 'UNKNOWN';
+        console.warn(`[mail-send] no copy saved in the IMAP Sent folder for ${messageId.slice(0, 8)}: ${reason}`);
+      }
+    };
+    if (deps.scheduleSentCopy) {
+      const scheduled = deps.scheduleSentCopy({
+        hostKey: imapConfig.imapHost.toLowerCase(),
+        messageId,
+        estimatedBytes: Buffer.byteLength(sentCopyRaw, 'utf8'),
+        save: deferredSaveTask,
+      });
+      if (!scheduled) {
+        // Fall back inline when the scheduler backlog is full so bursts never drop a Sent copy (#13943).
+        await saveWith(imapConfig, activeSecret);
+      }
+    } else {
+      await saveWith(imapConfig, activeSecret);
     }
   }
 }

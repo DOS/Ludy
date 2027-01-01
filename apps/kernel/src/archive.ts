@@ -100,8 +100,16 @@ const PORTAL_INVOICE_ZIP_NAME = /^hd-(?:\d{10}(?:-\d{3})?|\d{12})-[A-Za-z0-9_-]{
 // tax-portal invoice ZIP. Returns null for ordinary bulk archives and non-portal inner ZIPs so legitimate photo
 // batches and mixed folders keep every image (#14157).
 export function portalZipScope(archiveFilename: string, entryPath: string): string | null {
-  const normalized = entryPath.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
-  const segments = normalized.split('/');
+  const segments: string[] = [];
+  for (const raw of entryPath.replace(/\\/g, '/').split('/')) {
+    if (raw === '' || raw === '.') continue;
+    if (raw === '..') {
+      if (segments.length === 0) return null;
+      segments.pop();
+      continue;
+    }
+    segments.push(raw);
+  }
   for (let i = segments.length - 2; i >= 0; i -= 1) {
     const segment = segments[i] ?? '';
     if (!/\.zip$/i.test(segment)) continue;
