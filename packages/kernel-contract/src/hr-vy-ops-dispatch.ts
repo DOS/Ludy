@@ -4,14 +4,16 @@
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface.
 // - No separate HR chat drawer or "Hoi Ly" buttons exist anywhere.
 // - Strictly owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed respected).
-// - All 10 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
+// - All 11 SME packs expose ONLY anonymized aggregate counts, closed enums, ephemeral aliases (E1..En),
 //   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, annual PIT (05/QTT-TNCN)
 //   reconciliation totals/statuses, payroll budget vs actual / TT133-TT99 cost-function allocations
 //   (with headcount = 1 and complementary suppression), contractor compliance/payout totals (with k-anonymity
-//   and complementary suppression), recruiting pipeline SLA/funnel counts, and day buckets.
-//   Zero salaries (individual or single-person), zero individual contractor payouts, zero CCCDs, zero names,
-//   zero employee/candidate/contractor UUIDs, zero insurance_number_sealed values, zero hr_contract text,
-//   zero dispute_reason/resolution_note or candidate notes free text,
+//   and complementary suppression), recruiting pipeline SLA/funnel counts, offboarding settlement readiness,
+//   staff expense claim soft-cap/duplicate flags, sales commission approval/clawback totals (with k-anonymity
+//   and complementary suppression), and day buckets.
+//   Zero salaries (individual or single-person), zero individual contractor payouts/expenses/commissions, zero CCCDs,
+//   zero names, zero employee/candidate/contractor UUIDs, zero insurance_number_sealed values, zero hr_contract text,
+//   zero dispute_reason/resolution_note, candidate notes, or receipt notes/vendor/invoice free text,
 //   zero individual tax rows, zero sensitive journey items, and zero undisclosed exit journey items (#13735).
 // - Zero auto-approve, zero auto-terminate, zero auto-payout, zero auto-reject, zero outbound Email/Zalo/SMS sends.
 import { z } from 'zod';
@@ -60,6 +62,7 @@ export const HR_VY_OPS_DISPATCH_KINDS = [
   'pit_annual_reconcile_pack',
   'payroll_budget_and_dept_cost_pack',
   'contractors_and_recruiting_pipeline_pack',
+  'offboarding_expenses_and_commission_pack',
 ] as const;
 export type HrVyOpsDispatchKind = (typeof HR_VY_OPS_DISPATCH_KINDS)[number];
 export const zHrVyOpsDispatchKind = z.enum(HR_VY_OPS_DISPATCH_KINDS);
@@ -109,7 +112,7 @@ export const zHrVyOpsReadinessResult = z.strictObject({
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
-  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(10),
+  supportedPacks: z.array(zHrVyOpsDispatchKind).min(1).max(11),
   actionHintVi: z.string().min(1).max(300),
   actionHintEn: z.string().min(1).max(300),
 });
@@ -698,6 +701,84 @@ export const zHrVyOpsContractorsRecruitingPack = z.strictObject({
 });
 export type HrVyOpsContractorsRecruitingPack = z.infer<typeof zHrVyOpsContractorsRecruitingPack>;
 
+export const zHrVyOpsStaffExpenseBucket = z.strictObject({
+  claimCount: z.number().int().nonnegative(),
+  employeeCount: z.number().int().nonnegative(),
+  suppressed: z.boolean(),
+  amount: z.string().nullable(),
+});
+export type HrVyOpsStaffExpenseBucket = z.infer<typeof zHrVyOpsStaffExpenseBucket>;
+
+export const zHrVyOpsCommissionBucket = z.strictObject({
+  lineCount: z.number().int().nonnegative(),
+  employeeCount: z.number().int().nonnegative(),
+  suppressed: z.boolean(),
+  amount: z.string().nullable(),
+});
+export type HrVyOpsCommissionBucket = z.infer<typeof zHrVyOpsCommissionBucket>;
+
+export const zHrVyOpsOffboardingExpensesCommissionPack = z.strictObject({
+  kind: z.literal('offboarding_expenses_and_commission_pack'),
+  month: zHrMonth,
+  currency: z.string().min(1).max(8),
+  isGlobalPack: z.boolean(),
+  offboarding: z.strictObject({
+    employeeCount: z.number().int().nonnegative(),
+    readyCount: z.number().int().nonnegative(),
+    blockedCount: z.number().int().nonnegative(),
+    erasedExcludedCount: z.number().int().nonnegative(),
+    settlementSuppressed: z.boolean(),
+    estimatedFinalPayNet: z.string().nullable(),
+    unreturnedAssetsCount: z.number().int().nonnegative(),
+    pendingTasksCount: z.number().int().nonnegative(),
+    pendingExitJourneyItemsCount: z.number().int().nonnegative(),
+    pendingLeaveRequestsCount: z.number().int().nonnegative(),
+    pendingAttendanceCorrectionsCount: z.number().int().nonnegative(),
+    cert03IssuedCount: z.number().int().nonnegative(),
+    cert03EligibleCount: z.number().int().nonnegative(),
+    cert03MissingTaxCodeCount: z.number().int().nonnegative(),
+    d02ReadyCount: z.number().int().nonnegative(),
+    d02NeedsInsuranceNoCount: z.number().int().nonnegative(),
+    d02ReportedCount: z.number().int().nonnegative(),
+  }),
+  staffExpenses: z.strictObject({
+    erasedExcludedCount: z.number().int().nonnegative(),
+    missingVatAboveThresholdCount: z.number().int().nonnegative(),
+    softCapsSuppressed: z.boolean(),
+    softCapAlertCount: z.number().int().nonnegative(),
+    softCapExceededCount: z.number().int().nonnegative(),
+    duplicateFlaggedCount: z.number().int().nonnegative(),
+    invoiceTupleDuplicateCount: z.number().int().nonnegative(),
+    receiptShaDuplicateCount: z.number().int().nonnegative(),
+    vendorTupleDuplicateCount: z.number().int().nonnegative(),
+    buckets: z.strictObject({
+      draft: zHrVyOpsStaffExpenseBucket,
+      submitted: zHrVyOpsStaffExpenseBucket,
+      approvedUnsettled: zHrVyOpsStaffExpenseBucket,
+      approvedSettled: zHrVyOpsStaffExpenseBucket,
+      totalActive: zHrVyOpsStaffExpenseBucket,
+    }),
+  }),
+  salesCommissions: z.strictObject({
+    erasedExcludedCount: z.number().int().nonnegative(),
+    rejectedCount: z.number().int().nonnegative(),
+    cancelledCount: z.number().int().nonnegative(),
+    clawbackDraftCount: z.number().int().nonnegative(),
+    clawbackApprovedCount: z.number().int().nonnegative(),
+    buckets: z.strictObject({
+      draftCommission: zHrVyOpsCommissionBucket,
+      draftClawback: zHrVyOpsCommissionBucket,
+      approvedSynced: zHrVyOpsCommissionBucket,
+      approvedUnsynced: zHrVyOpsCommissionBucket,
+      totalApproved: zHrVyOpsCommissionBucket,
+    }),
+  }),
+  truncated: z.boolean(),
+});
+export type HrVyOpsOffboardingExpensesCommissionPack = z.infer<
+  typeof zHrVyOpsOffboardingExpensesCommissionPack
+>;
+
 export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPayrollClosePack,
   zHrVyOpsProbationContractPack,
@@ -709,6 +790,7 @@ export const zHrVyOpsPackPayload = z.discriminatedUnion('kind', [
   zHrVyOpsPitAnnualReconcilePack,
   zHrVyOpsPayrollBudgetDeptCostPack,
   zHrVyOpsContractorsRecruitingPack,
+  zHrVyOpsOffboardingExpensesCommissionPack,
 ]);
 export type HrVyOpsPackPayload = z.infer<typeof zHrVyOpsPackPayload>;
 

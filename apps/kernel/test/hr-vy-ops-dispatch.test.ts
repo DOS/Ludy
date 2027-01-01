@@ -889,4 +889,111 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('routes natural-language offboarding, expenses, and commission prompt to Pack #11 with taintedAiInput (#14336)', async () => {
+    const oecResult: HrVyOpsDispatchResult = {
+      ...baseResult,
+      kind: 'offboarding_expenses_and_commission_pack',
+      pack: {
+        kind: 'offboarding_expenses_and_commission_pack',
+        month: '2026-10',
+        currency: 'VND',
+        isGlobalPack: false,
+        offboarding: {
+          employeeCount: 2,
+          readyCount: 1,
+          blockedCount: 1,
+          erasedExcludedCount: 0,
+          settlementSuppressed: false,
+          estimatedFinalPayNet: '30000000',
+          unreturnedAssetsCount: 1,
+          pendingTasksCount: 0,
+          pendingExitJourneyItemsCount: 0,
+          pendingLeaveRequestsCount: 0,
+          pendingAttendanceCorrectionsCount: 0,
+          cert03IssuedCount: 0,
+          cert03EligibleCount: 2,
+          cert03MissingTaxCodeCount: 0,
+          d02ReadyCount: 2,
+          d02NeedsInsuranceNoCount: 0,
+          d02ReportedCount: 0,
+        },
+        staffExpenses: {
+          erasedExcludedCount: 0,
+          missingVatAboveThresholdCount: 1,
+          softCapsSuppressed: false,
+          softCapAlertCount: 1,
+          softCapExceededCount: 0,
+          duplicateFlaggedCount: 2,
+          invoiceTupleDuplicateCount: 1,
+          receiptShaDuplicateCount: 1,
+          vendorTupleDuplicateCount: 0,
+          buckets: {
+            draft: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+            submitted: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '1200000' },
+            approvedUnsettled: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+            approvedSettled: { claimCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+            totalActive: { claimCount: 2, employeeCount: 2, suppressed: false, amount: '1200000' },
+          },
+        },
+        salesCommissions: {
+          erasedExcludedCount: 0,
+          rejectedCount: 0,
+          cancelledCount: 0,
+          clawbackDraftCount: 1,
+          clawbackApprovedCount: 0,
+          buckets: {
+            draftCommission: { lineCount: 2, employeeCount: 2, suppressed: false, amount: '4000000' },
+            draftClawback: { lineCount: 1, employeeCount: 1, suppressed: true, amount: null },
+            approvedSynced: { lineCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+            approvedUnsynced: { lineCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+            totalApproved: { lineCount: 0, employeeCount: 0, suppressed: false, amount: '0' },
+          },
+        },
+        truncated: false,
+      },
+      summaryVi: 'Nghỉ việc, hoàn ứng & hoa hồng 2026-10',
+      summaryEn: 'Offboarding, expenses & commission 2026-10',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [
+        ...readinessOk.supportedPacks,
+        'offboarding_expenses_and_commission_pack' as const,
+      ],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => oecResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-oec-2026-10';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Rà soát hoàn ứng chi phí và cảnh báo trùng hóa đơn tháng 2026-10',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('offboarding_expenses_and_commission_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'offboarding_expenses_and_commission_pack',
+        month: '2026-10',
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });
