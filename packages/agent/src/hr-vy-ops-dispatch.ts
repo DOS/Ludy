@@ -45,6 +45,7 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'attendance_approval_triage_pack',
   'bhxh_gl_reconcile_pack',
   'payroll_variance_review_pack',
+  'timesheet_signoff_and_exceptions_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -52,7 +53,8 @@ function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
   return (
     kind === 'payroll_close_readiness_pack' ||
     kind === 'bhxh_gl_reconcile_pack' ||
-    kind === 'payroll_variance_review_pack'
+    kind === 'payroll_variance_review_pack' ||
+    kind === 'timesheet_signoff_and_exceptions_pack'
   );
 }
 
@@ -90,6 +92,10 @@ const JOURNEY_RE =
   /(?:onboarding|offboarding|nhan viec|nghi viec|hanh trinh|ban giao|journey|checklist)/;
 const ATTENDANCE_RE =
   /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|approval|duyet don|doi ca|cong tac|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction)/;
+const ATTENDANCE_TRIAGE_EXPLICIT_RE =
+  /(?:duyet don|don tu|duyet\s+(?:tang ca|ot\b)|approve\s+(?:overtime|ot\b)|triage|nghi phep|leave\s+requests?|doi ca|shift\s+swap|cong tac|business\s+trip|approval\s+triage|overtime\s+requests?|time\s*off|attendance\s+correction)/;
+const TIMESHEET_SIGNOFF_RE =
+  /(?:(?:xac nhan|chot|khieu nai)\s+(?:bang\s+)?cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|(?<!dang\s)\bky\s+cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|ngoai le\s+cham\s+cong|di muon\s+ve som|thieu\s+check[- ]?out|quen\s+check[- ]?out|dieu\s*107|art\.?\s*107|vuot\s+tran\s+(?:ot|tang ca)|timesheet\s+sign[- ]?off|timesheet\s+exceptions?|unconfirmed\s+timesheets?|disputed\s+timesheets?|missing\s+check[- ]?outs?|late\/early|ot\s+cap\s+warnings?)/;
 // Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account/reconcile context
 // for bare numeric codes (141/334/338/3335) or bare insurance acronyms so unrelated HR prompts never regress.
 const PIT_ANNUAL_EXCLUDE_RE = /05\/qtt[- ]?tncn/;
@@ -380,11 +386,15 @@ function extractSignals(
   ) {
     matchedTopics.push('payroll_close_readiness_pack');
   }
+  const matchedTimesheet = TIMESHEET_SIGNOFF_RE.test(text);
   if (PROBATION_CONTRACT_RE.test(text)) matchedTopics.push('probation_contract_renewal_pack');
   if (JOURNEY_RE.test(text)) matchedTopics.push('onboarding_offboarding_gaps_pack');
-  if (ATTENDANCE_RE.test(text)) matchedTopics.push('attendance_approval_triage_pack');
+  if (ATTENDANCE_RE.test(text) && (!matchedTimesheet || ATTENDANCE_TRIAGE_EXPLICIT_RE.test(text))) {
+    matchedTopics.push('attendance_approval_triage_pack');
+  }
   if (matchedBhxhGl) matchedTopics.push('bhxh_gl_reconcile_pack');
   if (matchedVariance) matchedTopics.push('payroll_variance_review_pack');
+  if (matchedTimesheet) matchedTopics.push('timesheet_signoff_and_exceptions_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -515,7 +525,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 6 PDPL-safe aggregate packs.
+ * into the 7 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -531,7 +541,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 6 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 7 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -609,6 +619,19 @@ export function deterministicHrVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare anonymized payroll variance deltas for ${month} vs nearest prior period; no individual salaries leave Ludy and nothing is approved.`
         : `Tổng hợp biến động lương tháng ${month} so với kỳ gần nhất trước đó với bí danh ẩn danh; không gửi lương cá nhân cho AI và không tự duyệt.`,
+    };
+  }
+
+  if (kind === 'timesheet_signoff_and_exceptions_pack') {
+    const month = signals.month ?? facts.defaultMonth;
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare PDPL-safe timesheet signoff and exception counts for ${month}; no names, dispute notes, or salaries leave Ludy and nothing is locked.`
+        : `Tổng hợp số liệu xác nhận công và ngoại lệ tháng ${month} an toàn PDPL; không gửi tên, lý do khiếu nại hay lương cho AI và không tự khóa công.`,
     };
   }
 

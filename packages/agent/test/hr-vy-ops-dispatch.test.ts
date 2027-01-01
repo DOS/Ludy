@@ -717,4 +717,94 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(overBudget.fallback).toBe(true);
     expect(overBudget.plan.kind).toBe('payroll_close_readiness_pack');
   });
+
+  it('routes timesheet_signoff_and_exceptions_pack deterministically and keeps dual-intent ambiguous (#14166)', () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát xác nhận bảng công và ngoại lệ tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra thiếu check-out và cảnh báo vượt trần OT Điều 107 tháng này',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check timesheet signoff and Art. 107 OT cap warnings for November 2026',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check unconfirmed timesheets and missing checkouts',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-10' });
+    // Dual intent with leave requests or payroll close must stay ambiguous (kind: null).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check timesheet signoff and pending leave requests',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check payroll close and timesheet exceptions together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    // Regression guards: Vietnamese phrases with "cong tac" / "cong no" / "dang ky cong doan" must not misroute.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt đơn đăng ký công tác',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Xác nhận công tác',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt công nợ',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'đăng ký công đoàn',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt tăng ca và xác nhận bảng công',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng thử việc cần ký công chứng',
+      }).kind,
+    ).toBe('probation_contract_renewal_pack');
+    // Outbound LLM prompt contains zero employee names, dispute reasons, or salaries.
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Xác nhận bảng công Nguyễn Văn Bí Mật, lương 35000000, khiếu nại riêng tư',
+    });
+    expect(built.prompt).not.toContain('Nguyễn Văn Bí Mật');
+    expect(built.prompt).not.toContain('35000000');
+    expect(built.prompt).not.toContain('riêng tư');
+    expect(built.prompt).toContain('timesheet_signoff_and_exceptions_pack');
+  });
 });

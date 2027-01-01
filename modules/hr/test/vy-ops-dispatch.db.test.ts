@@ -1043,4 +1043,450 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
     expect(JSON.stringify(res)).not.toContain('20000000');
     expect(JSON.stringify(res)).not.toContain('22000000');
   });
+
+  it('returns PDPL-safe timesheet_signoff_and_exceptions_pack with single-person suppression and erased exclusion (#14166)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-ts',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const admin = await upsertIdentity(db, {
+      issuer: 'hr-vy-ts',
+      subject: `admin-${randomUUID()}`,
+      email: `admin-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-ts',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const ownerB = await upsertIdentity(db, {
+      issuer: 'hr-vy-ts',
+      subject: `owner-b-${randomUUID()}`,
+      email: `owner-b-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy Timesheet Org A');
+    const { orgId: orgB } = await createOrg(rt, asUser(ownerB), 'Vy Timesheet Org B');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const entityB = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgB],
+      )
+    ).rows[0]!.id;
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgId, admin, member],
+    );
+
+    const deptMultiId = randomUUID();
+    const deptSoloId = randomUUID();
+    const deptSolo2Id = randomUUID();
+    const deptMultiName = 'Engineering Secret 14166';
+    const deptSoloName = 'Solo Finance 14166';
+    const deptSolo2Name = 'Solo Legal 14166';
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'ENG', 'production', $5),
+         ($1, $6, $3, $7, 'FIN', 'admin', $5),
+         ($1, $8, $3, $9, 'LEG', 'admin', $5)`,
+      [orgId, deptMultiId, entityId, deptMultiName, owner, deptSoloId, deptSoloName, deptSolo2Id, deptSolo2Name],
+    );
+
+    const empM1 = randomUUID();
+    const empM2 = randomUUID();
+    const empSolo = randomUUID();
+    const empSolo2 = randomUUID();
+    const empErased = randomUUID();
+    const nameM1 = 'Nguyen Van One 14166';
+    const nameM2 = 'Tran Thi Two 14166';
+    const nameSolo = 'Pham Solo 14166';
+    const nameSolo2 = 'Le Solo Two 14166';
+    const nameErased = 'Erased Ghost 14166';
+    const disputeNote = 'Private dispute note for 14166';
+    const resolutionNote = 'Private resolution note for 14166';
+    const soloDisputeNote = 'Solo employee dispute note for 14166';
+    const erasedDisputeNote = 'Erased employee dispute note for 14166';
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, erased_at, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, 'active', NULL, NULL, $6),
+         ($1, $7, $3, $4, $8, 'active', NULL, NULL, $6),
+         ($1, $9, $3, $10, $11, 'active', NULL, NULL, $6),
+         ($1, $12, $3, $13, $14, 'active', NULL, NULL, $6),
+         ($1, $15, $3, $4, $16, 'ended', '2015-01-01'::date, now(), $6)`,
+      [
+        orgId, empM1, entityId, deptMultiId, nameM1, owner,
+        empM2, nameM2,
+        empSolo, deptSoloId, nameSolo,
+        empSolo2, deptSolo2Id, nameSolo2,
+        empErased, nameErased,
+      ],
+    );
+
+    const month = '2026-11';
+    const periodId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, published_at, published_by, created_by)
+       VALUES ($1, $2, $3, $4, 'published', now(), $5, $5)`,
+      [orgId, periodId, entityId, month, owner],
+    );
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_confirmation
+         (org_id, id, legal_entity_id, period_id, employee_id, department_id,
+          late_count, early_leave_count, missing_checkout_count,
+          status, disputed_at, dispute_reason, resolution_note)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 2, 1, 1, 'disputed', now(), $7, $8),
+         ($1, $9, $3, $4, $10, $6, 1, 0, 0, 'pending', NULL, NULL, NULL),
+         ($1, $11, $3, $4, $12, $13, 5, 0, 0, 'disputed', now(), $14, NULL),
+         ($1, $15, $3, $4, $16, $6, 99, 99, 99, 'disputed', now(), $17, NULL)`,
+      [
+        orgId,
+        randomUUID(), entityId, periodId, empM1, deptMultiId, disputeNote, resolutionNote,
+        randomUUID(), empM2,
+        randomUUID(), empSolo, deptSoloId, soloDisputeNote,
+        randomUUID(), empErased, erasedDisputeNote,
+      ],
+    );
+
+    // Attendance logs: 1 missing checkout + out_of_zone for empM1, plus 1 missing checkout for empErased (must be excluded).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.attendance_log
+         (org_id, id, legal_entity_id, employee_id, work_date, checked_in_at, checked_out_at, status, geofence_status, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-11-05'::date, '2026-11-05T01:00:00Z'::timestamptz, NULL, 'missing_checkout', 'out_of_zone', $5),
+         ($1, $6, $3, $7, '2026-11-06'::date, '2026-11-06T01:00:00Z'::timestamptz, NULL, 'missing_checkout', 'not_configured', $5)`,
+      [orgId, randomUUID(), entityId, empM1, owner, randomUUID(), empErased],
+    );
+
+    // Overtime requests: 2 approved (40h total) + 1 pending_final (14h) -> triggers daily_combined_12h_exceeded & monthly_ot_exceeded.
+    await adminPool.query(
+      `INSERT INTO ludy_hr.overtime_request
+         (org_id, id, legal_entity_id, employee_id, department_id, month, work_date, hours, day_type, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, '2026-11-02'::date, 20.00, 'weekday', 'approved', $7),
+         ($1, $8, $3, $4, $5, $6, '2026-11-03'::date, 20.00, 'weekday', 'approved', $7),
+         ($1, $9, $3, $4, $5, $6, '2026-11-10'::date, 14.00, 'weekday', 'pending_final', $7)`,
+      [orgId, randomUUID(), entityId, empM1, deptMultiId, month, owner, randomUUID(), randomUUID()],
+    );
+
+    // Authorization checks: member 403, agent 403, mcp 403, cross-admin 403, null owner 409, cross-org 404.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'timesheet_signoff_and_exceptions_pack', month },
+        { actor: asUser(member), orgId, idempotencyKey: `hr-vy-ts-mem-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'timesheet_signoff_and_exceptions_pack', month },
+        {
+          actor: { type: 'agent' as const, agentId: randomUUID(), kind: 'member_vy', userId: owner } as never,
+          orgId,
+          idempotencyKey: `hr-vy-ts-vy-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'timesheet_signoff_and_exceptions_pack', month },
+        {
+          actor: {
+            ...asUser(owner),
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
+          },
+          orgId,
+          idempotencyKey: `hr-vy-ts-mcp-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'timesheet_signoff_and_exceptions_pack', month, expectedOwnerUserId: admin },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ts-xa-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'timesheet_signoff_and_exceptions_pack', month, expectedOwnerUserId: null },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ts-null-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'ROUTINE_OWNER_INELIGIBLE' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'timesheet_signoff_and_exceptions_pack', month, legalEntityId: entityB },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ts-xo-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 404, code: 'HR_LEGAL_ENTITY_NOT_FOUND' });
+
+    const res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month, stageTasks: true },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ts-ok-${randomUUID().slice(0, 8)}` },
+    );
+
+    expect(res.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    expect(res.autoApproved).toBe(0);
+    expect(res.autoTerminated).toBe(0);
+    expect(res.outboundSendsCreated).toBe(0);
+    expect(res.requiresHumanApproval).toBe(true);
+    expect(res.stagedTaskIds).toHaveLength(1);
+    expect(res.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (res.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(res.pack.hasPeriod).toBe(true);
+      expect(res.pack.periodStatus).toBe('published');
+      // Erased employee row excluded from signoff and exception totals.
+      expect(res.pack.signoff).toEqual({
+        total: 3,
+        pending: 1,
+        confirmed: 0,
+        disputed: 2,
+        resolved: 0,
+      });
+      expect(res.pack.exceptions).toMatchObject({
+        missingCheckoutCount: 1,
+        geofenceKioskAnomalyCount: 1,
+        pendingOvertimeCount: 1,
+        timesheetDisputeCount: 2,
+        lateCount: 8,
+        earlyLeaveCount: 1,
+        snapshotMissingCheckoutCount: 1,
+        otCapRiskCount: 1,
+      });
+      expect(res.pack.anomalyKinds).toEqual([{ kind: 'geofence_outside', count: 1 }]);
+      expect(res.pack.art107Warnings).toEqual(
+        expect.arrayContaining([
+          { code: 'daily_combined_12h_exceeded', count: 1 },
+          { code: 'monthly_ot_exceeded', count: 1 },
+        ]),
+      );
+      expect(res.pack.suppressedDepartmentCount).toBe(2);
+      expect(res.pack.departments).toHaveLength(3);
+      expect(res.pack.departments[0]).toMatchObject({
+        alias: 'D1',
+        headcount: 2,
+        suppressed: false,
+        pendingCount: 1,
+        disputedCount: 1,
+        missingCheckoutCount: 1,
+        lateCount: 3,
+        earlyLeaveCount: 1,
+        geofenceKioskAnomalyCount: 1,
+        pendingOvertimeCount: 1,
+        art107WarningCount: 1,
+      });
+      for (const sup of [res.pack.departments[1], res.pack.departments[2]]) {
+        expect(sup).toMatchObject({
+          headcount: 1,
+          suppressed: true,
+          pendingCount: null,
+          confirmedCount: null,
+          disputedCount: null,
+          resolvedCount: null,
+          missingCheckoutCount: null,
+          lateCount: null,
+          earlyLeaveCount: null,
+          geofenceKioskAnomalyCount: null,
+          pendingCorrectionCount: null,
+          pendingOvertimeCount: null,
+          art107WarningCount: null,
+        });
+      }
+    }
+
+    // Strict PDPL zero-leak assertions across the serialized dispatch payload.
+    const serialized = JSON.stringify(res);
+    for (const forbidden of [
+      deptMultiName,
+      deptSoloName,
+      deptSolo2Name,
+      deptMultiId,
+      deptSoloId,
+      deptSolo2Id,
+      empM1,
+      empM2,
+      empSolo,
+      empSolo2,
+      empErased,
+      nameM1,
+      nameM2,
+      nameSolo,
+      nameSolo2,
+      nameErased,
+      disputeNote,
+      resolutionNote,
+      soloDisputeNote,
+      erasedDisputeNote,
+    ]) {
+      expect(serialized, `leaked forbidden value: ${forbidden}`).not.toContain(forbidden);
+    }
+
+    // Staged task is generic, zero-count, zero-PII admin-only reminder.
+    const taskRow = (
+      await adminPool.query<{ title: string; description: string }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, res.stagedTaskIds[0]!],
+      )
+    ).rows[0]!;
+    expect(taskRow.title).not.toMatch(/\d/);
+    expect(taskRow.description).not.toMatch(/\d/);
+    expect(taskRow.description).not.toContain(disputeNote);
+
+    // Unpublished month returns hasPeriod: false cleanly while preserving single-person suppression.
+    const emptyRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month: '2026-08' },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ts-empty-${randomUUID().slice(0, 8)}` },
+    );
+    expect(emptyRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (emptyRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(emptyRes.pack.hasPeriod).toBe(false);
+      expect(emptyRes.pack.periodStatus).toBe('not_published');
+      expect(emptyRes.pack.signoff.total).toBe(0);
+      expect(emptyRes.pack.suppressedDepartmentCount).toBe(2);
+    }
+
+    // Stale snapshot blocker: clean attendance logs + confirmed row + missing_checkout_count = 1
+    // must still report totalBlockers >= 1, D1 missingCheckoutCount = 1, canLockTimesheet = false, and draft a task.
+    const staleMonth = '2026-09';
+    const stalePeriodId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, published_at, published_by, created_by)
+       VALUES ($1, $2, $3, $4, 'published', now(), $5, $5)`,
+      [orgId, stalePeriodId, entityId, staleMonth, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_confirmation
+         (org_id, id, legal_entity_id, period_id, employee_id, department_id,
+          late_count, early_leave_count, missing_checkout_count, status, confirmed_at, confirmed_by)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 0, 0, 1, 'confirmed', now(), $7),
+         ($1, $8, $3, $4, $9, $6, 0, 0, 0, 'confirmed', now(), $7)`,
+      [orgId, randomUUID(), entityId, stalePeriodId, empM1, deptMultiId, owner, randomUUID(), empM2],
+    );
+    const staleRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month: staleMonth },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-ts-stale-${randomUUID().slice(0, 8)}` },
+    );
+    expect(staleRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (staleRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(staleRes.pack.canLockTimesheet).toBe(false);
+      expect(staleRes.pack.exceptions.missingCheckoutCount).toBe(1);
+      expect(staleRes.pack.exceptions.snapshotMissingCheckoutCount).toBe(1);
+      expect(staleRes.pack.exceptions.totalBlockers).toBe(1);
+      expect(staleRes.pack.suppressedDepartmentCount).toBe(2);
+      expect(staleRes.pack.departments[0]).toMatchObject({
+        alias: 'D1',
+        headcount: 2,
+        suppressed: false,
+        missingCheckoutCount: 1,
+      });
+    }
+    expect(staleRes.draftTasks).toHaveLength(1);
+    expect(staleRes.summaryVi).toContain('snapshot: 1');
+
+    // Complementary suppression check: 2-dept org (1 multi + 1 solo) must suppress BOTH departments
+    // so subtracting the visible department from org totals can never unmask the solo employee.
+    const { orgId: compOrgId } = await createOrg(rt, asUser(owner), 'Vy Timesheet Comp Suppression Org');
+    const compEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [compOrgId],
+      )
+    ).rows[0]!.id;
+    const compDeptMulti = randomUUID();
+    const compDeptSolo = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Comp Multi 14166', 'CM', 'production', $4),
+         ($1, $5, $3, 'Comp Solo 14166', 'CS', 'admin', $4)`,
+      [compOrgId, compDeptMulti, compEntityId, owner, compDeptSolo],
+    );
+    const compE1 = randomUUID();
+    const compE2 = randomUUID();
+    const compE3 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee
+         (org_id, id, legal_entity_id, department_id, display_name, status, ended_on, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Comp Emp 1', 'active', NULL, $5),
+         ($1, $6, $3, $4, 'Comp Emp 2', 'active', NULL, $5),
+         ($1, $7, $3, $8, 'Comp Solo Emp', 'active', NULL, $5)`,
+      [compOrgId, compE1, compEntityId, compDeptMulti, owner, compE2, compE3, compDeptSolo],
+    );
+    const compPeriodId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_period (org_id, id, legal_entity_id, month, status, published_at, published_by, created_by)
+       VALUES ($1, $2, $3, $4, 'published', now(), $5, $5)`,
+      [compOrgId, compPeriodId, compEntityId, month, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.timesheet_confirmation
+         (org_id, id, legal_entity_id, period_id, employee_id, department_id,
+          late_count, early_leave_count, missing_checkout_count, status)
+       VALUES
+         ($1, $2, $3, $4, $5, $6, 2, 0, 0, 'confirmed'),
+         ($1, $7, $3, $4, $8, $6, 1, 0, 0, 'confirmed'),
+         ($1, $9, $3, $4, $10, $11, 5, 0, 0, 'disputed')`,
+      [
+        compOrgId,
+        randomUUID(), compEntityId, compPeriodId, compE1, compDeptMulti,
+        randomUUID(), compE2,
+        randomUUID(), compE3, compDeptSolo,
+      ],
+    );
+    const compRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'timesheet_signoff_and_exceptions_pack', month },
+      { actor: asUser(owner), orgId: compOrgId, idempotencyKey: `hr-vy-ts-comp-${randomUUID().slice(0, 8)}` },
+    );
+    expect(compRes.pack.kind).toBe('timesheet_signoff_and_exceptions_pack');
+    if (compRes.pack.kind === 'timesheet_signoff_and_exceptions_pack') {
+      expect(compRes.pack.suppressedDepartmentCount).toBe(2);
+      expect(compRes.pack.departments.every((d) => d.suppressed && d.lateCount === null && d.disputedCount === null)).toBe(true);
+    }
+  });
 });

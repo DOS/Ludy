@@ -83307,7 +83307,7 @@ export const vi = {
     },
     hrOpsDispatch: {
       heading: 'Điều phối vận hành Nhân sự (an toàn PDPL)',
-      subtitle: 'Tổng hợp 6 gói ẩn danh. Không gửi lương cá nhân, CCCD, mã BHXH, tên hay nội dung HĐ cho AI.',
+      subtitle: 'Tổng hợp 7 gói ẩn danh. Không gửi lương cá nhân, CCCD, mã BHXH, tên hay nội dung HĐ cho AI.',
       pdplBadge: 'Chỉ số đếm ẩn danh',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên',
       hrUnavailable: 'Ứng dụng Nhân sự hiện đang tắt hoặc bạn không có quyền quản trị.',
@@ -83346,6 +83346,36 @@ export const vi = {
         payroll_variance_review_pack: {
           title: 'Biến động lương tháng',
           hint: 'Chênh lệch theo phòng ban & bí danh E1..En (ẩn phòng ban 1 người)',
+        },
+        timesheet_signoff_and_exceptions_pack: {
+          title: 'Xác nhận công & ngoại lệ',
+          hint: 'Chưa xác nhận, khiếu nại, trễ/sớm & cảnh báo OT Điều 107',
+        },
+      },
+      timesheetExceptions: {
+        badgesLabel: 'Tóm tắt xác nhận công và ngoại lệ ẩn danh',
+        periodBadge: 'Kỳ công: {status}',
+        periodStatuses: {
+          not_published: 'Chưa phát hành',
+          draft: 'Nháp',
+          published: 'Đã phát hành',
+          locked: 'Đã khóa',
+        },
+        signoffBadge: 'Chờ {pending} / khiếu nại {disputed} / xác nhận {confirmed}',
+        missingCheckoutBadge: 'Thiếu check-out: {count}',
+        snapshotMissingCheckoutBadge: 'Snapshot thiếu check-out: {count}',
+        truncatedBadge: 'Dữ liệu rút gọn',
+        lateEarlyBadge: 'Trễ {late} / về sớm {early}',
+        anomalyBadge: 'Bất thường GPS / kiosk: {count}',
+        suppressedDeptsBadge: 'Ẩn phòng ban (PDPL): {count}',
+        deptSuppressed: '{alias}: ẩn (bảo vệ PDPL)',
+        deptSummary: '{alias}: C{pending} / K{disputed} / T{missing}',
+        art107: {
+          daily_combined_12h_exceeded: 'Điều 107 >12h/ngày',
+          monthly_ot_near_cap: 'Điều 107 gần 40h/tháng',
+          monthly_ot_exceeded: 'Điều 107 >40h/tháng',
+          annual_ot_near_cap: 'Điều 107 gần trần năm',
+          annual_ot_exceeded: 'Điều 107 >trần năm',
         },
       },
       payrollVariance: {
