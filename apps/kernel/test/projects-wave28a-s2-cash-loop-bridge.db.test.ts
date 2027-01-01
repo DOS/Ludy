@@ -967,6 +967,29 @@ suite('Wave 28A Slice 2: eSign acceptance bridge, Finance draft proposal & live 
       const janMs = janList.milestones.find((m) => m.id === msJanManual.id)!;
       expect(janMs.billingStatus).toBe('invoiced');
       expect(janMs.billedAmount).toBe('110000000.0000');
+
+      // Approving a legacy proposal whose payload omits vatRate stamps the resolved rate onto payload (#14183).
+      const msLegacy = await makeMs('Jan Legacy Proposal');
+      const legacyProp = await rtFull.execute<ProjectMilestoneRequestBillingProposalResult>(
+        'projects.milestone.request_billing_proposal',
+        { projectId, milestoneId: msLegacy.id },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      await withAdmin(async (c) => {
+        await c.query(
+          `UPDATE ludy_projects.project_automation_proposal
+              SET payload = payload - 'vatRate'
+            WHERE org_id = $1 AND id = $2`,
+          [orgId, legacyProp.proposalId],
+        );
+      });
+      expect(await readProposalVat(legacyProp.proposalId)).toBeUndefined();
+      await rtFull.execute(
+        'projects.automation.proposal.approve',
+        { projectId, proposalId: legacyProp.proposalId },
+        { actor: asUser(owner.userId), orgId, idempotencyKey: randomUUID() },
+      );
+      expect(await readProposalVat(legacyProp.proposalId)).toBe('10%');
     } finally {
       vi.useRealTimers();
     }

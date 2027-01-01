@@ -38,6 +38,43 @@ function looksLikeCsv(bytes: Uint8Array): boolean {
 // A name that says CSV; with the type text/csv it is what an attachment or an archive entry needs to be filed.
 export const isCsvName = (name: string): boolean => /\.csv$/i.test(name.trim());
 
+const HTML_OR_SVG_ROOT = /^<!doctype\s+(?:html|svg)(?=[\s/>]|$)|^<(?:[a-z_][a-z0-9_.-]*:)?(?:html|svg|script)(?=[\s/>]|$)/i;
+const UTF8_LOSSY = new TextDecoder('utf-8', { fatal: false });
+
+// Skips leading whitespace, XML comments (including HTML5 abrupt <!--> / <!--->) and processing instructions in a
+// capped window (CSV_WINDOW), and reports whether the root markup token is HTML, XHTML, SVG or a script tag (#14157).
+// Bounded linear scan, no catastrophic backtracking.
+function isHtmlOrSvgMarkup(bytes: Uint8Array, start: number): boolean {
+  const end = Math.min(bytes.length, start + CSV_WINDOW);
+  const text = UTF8_LOSSY.decode(bytes.subarray(start, end));
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && ' \t\n\r\f\ufeff'.includes(text[i] ?? '')) i += 1;
+    if (text.startsWith('<!-->', i)) {
+      i += 5;
+      continue;
+    }
+    if (text.startsWith('<!--->', i)) {
+      i += 6;
+      continue;
+    }
+    if (text.startsWith('<!--', i)) {
+      const close = text.indexOf('-->', i + 4);
+      if (close < 0) return false;
+      i = close + 3;
+      continue;
+    }
+    if (text.startsWith('<?', i)) {
+      const close = text.indexOf('?>', i + 2);
+      if (close < 0) return false;
+      i = close + 2;
+      continue;
+    }
+    break;
+  }
+  return HTML_OR_SVG_ROOT.test(text.slice(i, i + 96));
+}
+
 export function sniffType(bytes: Uint8Array): string | null {
   if (startsWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])) return 'application/pdf';
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
@@ -46,10 +83,11 @@ export function sniffType(bytes: Uint8Array): string | null {
   // A ZIP archive (a local file header, or the end record of an empty one). Accepted only as a batch of documents
   // (#314); the sandbox opens it, and refuses an Office file, which is a ZIP too.
   if (startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]) || startsWith(bytes, [0x50, 0x4b, 0x05, 0x06])) return 'application/zip';
-  // XML: optional UTF-8 BOM and whitespace, then "<".
+  // XML: optional UTF-8 BOM and whitespace, then "<". HTML, XHTML, SVG and script tags are refused right away so
+  // they are never filed as XML or misclassified as CSV (#14157).
   let i = startsWith(bytes, [0xef, 0xbb, 0xbf]) ? 3 : 0;
   while (i < bytes.length && i < 1024 && [0x20, 0x09, 0x0a, 0x0d].includes(bytes[i] ?? 0)) i += 1;
-  if (bytes[i] === 0x3c) return 'application/xml';
+  if (bytes[i] === 0x3c) return isHtmlOrSvgMarkup(bytes, i) ? null : 'application/xml';
   if (looksLikeCsv(bytes)) return 'text/csv';
   return null;
 }

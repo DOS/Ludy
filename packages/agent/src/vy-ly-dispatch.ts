@@ -25,6 +25,7 @@ export const VY_LY_AGENT_DISPATCH_KINDS = [
   'vat_tie_audit_brief',
   'bank_unmatched_triage_pack',
   'books_health_and_unusual_entries_pack',
+  'bad_debt_and_cash_forecast_pack',
 ] as const;
 export const VY_LY_AGENT_READ_TOOL_NAMES = [
   'ly_finance_overview',
@@ -102,6 +103,15 @@ export type VyLyAgentDispatchInput =
       readonly kind: 'books_health_and_unusual_entries_pack';
       readonly month: string;
       readonly legalEntityId?: string | undefined;
+      readonly lang?: 'vi' | 'en' | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'bad_debt_and_cash_forecast_pack';
+      readonly legalEntityId?: string | undefined;
+      readonly asOfDate?: string | undefined;
+      readonly includeTaxEstimates?: boolean | undefined;
       readonly lang?: 'vi' | 'en' | undefined;
       readonly idempotencyKey: string;
       readonly taintedAiInput?: boolean | undefined;
@@ -240,8 +250,15 @@ function sanitizeTaskText(raw: string): string {
   return createPiiShield().maskText(cleaned);
 }
 
-function allowedRationaleFigures(facts: VyLyDispatchPlanFacts, plannedMonth?: string | null): string[] {
+function allowedRationaleFigures(
+  facts: VyLyDispatchPlanFacts,
+  plannedMonth?: string | null,
+  plannedKind?: VyLyAgentDispatchKind | null,
+): string[] {
   const nums = new Set<string>();
+  if (plannedKind === 'bad_debt_and_cash_forecast_pack') {
+    nums.add('13');
+  }
   const addMonth = (m: string | null | undefined) => {
     if (!m) return;
     const parts = m.split('-');
@@ -271,6 +288,7 @@ function isUnsafeRationale(
   text: string,
   facts: VyLyDispatchPlanFacts,
   plannedMonth?: string | null,
+  plannedKind?: VyLyAgentDispatchKind | null,
 ): boolean {
   if (hasStealthControls(text) || hasInvisibleFormat(text)) return true;
   const normalized = text.normalize('NFKC');
@@ -284,7 +302,7 @@ function isUnsafeRationale(
   if (AUTONOMOUS_EXECUTION_CLAIM_RE.test(normalizeTextForMatch(normalized))) return true;
   if (hasNumberWords(normalized) || hasUngroundedMoneyOrScaleWords(normalized)) return true;
   if (hasNegativeNumberSign(normalized)) return true;
-  const allowed = allowedRationaleFigures(facts, plannedMonth);
+  const allowed = allowedRationaleFigures(facts, plannedMonth, plannedKind);
   if (draftFiguresOutside(normalized, allowed).length > 0) return true;
   return false;
 }
@@ -336,7 +354,7 @@ function extractVatPeriodFromText(text: string, defaultMonth: string): string {
 
 /**
  * 100% deterministic fallback planner working with AI OFF.
- * Classifies Vy -> Ly operational dispatch requests strictly into the 8 draft-only kinds.
+ * Classifies Vy -> Ly operational dispatch requests strictly into the 9 draft-only kinds.
  */
 export function deterministicVyLyDispatchPlanFallback(
   facts: VyLyDispatchPlanFacts,
@@ -348,6 +366,9 @@ export function deterministicVyLyDispatchPlanFallback(
   const matchesBooksHealthStrong = /(?:suc khoe so sach|books[- ]?health|unusual entr(?:y|ies)|but toan bat thuong)/.test(text);
   const matchesBooksHealthWeak = /(?:kiem tra so sach|ra soat but toan)/.test(text);
   const matchesBooksHealth = matchesBooksHealthStrong || (matchesBooksHealthWeak && !matchesClose);
+  const matchesBadDebtStrong = /(?:no xau|kho doi|du phong no|du phong phai thu|\b2293\b|bad[- ]?debt|doubtful[- ]?debt|allowance for (?:credit|doubtful)|credit loss|thieu hut tien|hut tien mat|cash[- ]?shortfall|13[- ]?week|13 tuan)/.test(text);
+  const matchesBadDebtWeak = /(?:du bao dong tien|cash[- ]?(?:flow[- ]?)?forecast)/.test(text);
+  const matchesBadDebtCash = matchesBadDebtStrong || (matchesBadDebtWeak && !matchesClose);
   const matchesVatTie = /(?:doi chieu (?:thue )?gtgt|doi chieu vat|so khop (?:thue )?gtgt|vat[- ]?tie|vat ledger|reconcile vat|vat reconcile|01\/gtgt|\b133\b.*\b3331\b|\b3331\b.*\b133\b|kiem tra thue gtgt)/.test(text);
   const matchesBankTriage = /(?:sao ke chua khop|dong sao ke chua khop|giao dich ngan hang chua khop|phan loai sao ke|goi y hach toan sao ke|unmatched bank|bank[- ]?triage|bank unmatched|triage bank|triage unmatched)/.test(text);
   const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);
@@ -371,6 +392,18 @@ export function deterministicVyLyDispatchPlanFallback(
 
   const matchesApAction = /(?:chi tra|thanh toan ncc|chi ho|lo chi|payout|supplier payment|ap batch)/.test(text);
   const matchesArAction = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder)/.test(text);
+  if (matchesBadDebtCash && !matchesApAction && !matchesArAction) {
+    return {
+      kind: 'bad_debt_and_cash_forecast_pack',
+      month: null,
+      stage: null,
+      readTools: ['ly_cash_forecast', 'ly_receivables_aging'],
+      rationale: isEn
+        ? 'Prepare a review-only bad-debt provision and 13-week cash shortfall brief; nothing is posted, sent, or transferred.'
+        : 'Lập báo cáo dự phòng nợ xấu và cảnh báo thiếu hụt tiền 13 tuần để rà soát; chưa ghi sổ, gửi hay chuyển khoản.',
+    };
+  }
+
   if (matchesBooksHealth && !matchesApAction && !matchesArAction) {
     const month = extractMonthFromText(text, previousMonthOf(facts.todayIso.slice(0, 7)));
     return {
@@ -485,7 +518,7 @@ export function deterministicVyLyDispatchPlanFallback(
     readTools: [],
     rationale: isEn
       ? 'No supported draft-only Ly dispatch action matched this request.'
-      : 'Yêu cầu chưa khớp với 8 tác vụ nháp hỗ trợ giữa Vy và Ly.',
+      : 'Yêu cầu chưa khớp với 9 tác vụ nháp hỗ trợ giữa Vy và Ly.',
   };
 }
 
@@ -567,7 +600,7 @@ export function validateVyLyDispatchPlanOutput(
       return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
     }
   }
-  if (isUnsafeRationale(rationale, facts, output.month)) {
+  if (isUnsafeRationale(rationale, facts, output.month, output.kind)) {
     return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
   }
 
@@ -995,6 +1028,16 @@ export async function orchestrateVyToLyDispatch(
         idempotencyKey: input.idempotencyKey,
         taintedAiInput: planRes.tainted,
       };
+    } else if (planRes.plan.kind === 'bad_debt_and_cash_forecast_pack') {
+      dispatchInput = {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        asOfDate: input.todayIso,
+        includeTaxEstimates: true,
+        lang: language,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
     } else if (planRes.plan.kind === 'ar_reminder_drafts') {
       dispatchInput = {
         kind: 'ar_reminder_drafts',
@@ -1101,7 +1144,9 @@ export async function orchestrateVyToLyDispatch(
   if (!killSwitched && deps.config && !wasExplicitReplay && result.status === 'prepared') {
     if (
       deps.explainCashForecast &&
-      (dispatchInput.kind === 'month_end_close_pack' || dispatchInput.kind === 'recurring_expense_draft_pack')
+      (dispatchInput.kind === 'month_end_close_pack' ||
+        dispatchInput.kind === 'recurring_expense_draft_pack' ||
+        dispatchInput.kind === 'bad_debt_and_cash_forecast_pack')
     ) {
       const rawCashNote = await deps.explainCashForecast({
         legalEntityId: result.legalEntityId,

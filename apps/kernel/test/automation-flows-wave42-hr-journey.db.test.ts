@@ -856,4 +856,82 @@ suite('Wave 42-5 hr.journey.overdue trigger & PDPL-safe template (#14048)', () =
     expect(leakRes.status).toBe('failed');
     expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
   });
+
+  it('evaluates custom hr.journey.overdue conditions before recording dedup run keys (#14178)', async () => {
+    const thresholdFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'HR Journey 21d Threshold Test',
+        triggerType: 'schedule',
+        triggerEvent: 'hr.journey.overdue',
+        legalEntityId: entityA,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'journey.daysOverdue', op: 'gte', value: 21 }],
+        },
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { actor: asUser(owner), orgId },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: thresholdFlow.id },
+      { actor: asUser(owner), orgId },
+    );
+
+    // overdueD14ItemId is currently 15 days overdue (bucket d14, below threshold 21).
+    const beforeSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: thresholdFlow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(beforeSweep.candidates.some((c) => c.rawPayload.journeyItemId === overdueD14ItemId)).toBe(false);
+
+    // Verify no CONDITIONS_NOT_MET run row was recorded for the d14 bucket.
+    await admin(async (c) => {
+      const { rows } = await c.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM ludy_kernel.automation_flow_run
+          WHERE org_id = $1 AND flow_id = $2`,
+        [orgId, thresholdFlow.id],
+      );
+      expect(rows[0]!.cnt).toBe(0);
+
+      // Advance due_on so the item is now 21 days overdue (still in the same d14 bucket).
+      await c.query(
+        `UPDATE ludy_hr.employee_journey_item SET due_on = $3::date WHERE org_id = $1 AND id = $2`,
+        [orgId, overdueD14ItemId, plusDays(-21)],
+      );
+    });
+
+    const afterSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: thresholdFlow.id, limit: 25 },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    const hit = afterSweep.candidates.find((c) => c.rawPayload.journeyItemId === overdueD14ItemId);
+    expect(hit).toBeDefined();
+    expect(hit!.rawPayload.daysOverdue).toBe(21);
+    expect(hit!.rawPayload.bucket).toBe('d14');
+
+    const dispatched = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: thresholdFlow.id,
+        triggerEventId: hit!.triggerEventId,
+        triggerEventType: 'hr.journey.overdue',
+        rawPayload: hit!.rawPayload,
+        idempotencyKey: hit!.idempotencyKey,
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId },
+    );
+    expect(dispatched.status).toBe('succeeded');
+  });
 });

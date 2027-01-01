@@ -11,12 +11,14 @@ import { NavIcon } from '@ludy/ui/components/nav-icon';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ludy/ui/components/tooltip';
 import { cn } from '@ludy/ui/lib/utils';
 import { parseOrgPathname } from '../lib/org-path.ts';
+import { hasDesktopInsetTitleBar } from '../lib/desktop-bridge.ts';
 import type { QuickCreateItem } from '../lib/quick-create.ts';
 import { isVyWorkspacePath, showTopBarAiPill } from '../lib/vy.ts';
 import { DesktopNotetakerPill } from './desktop-notetaker-controls.tsx';
 import { NotificationCenterPopover } from './notification-center-popover.tsx';
 import { QuickCreateMenu } from './quick-create-menu.tsx';
 import { Logo } from './ui.tsx';
+import { WhatsNewPopover } from './whats-new-popover.tsx';
 
 export interface GlobalTopBarProps {
   slug: string;
@@ -36,13 +38,14 @@ export interface GlobalTopBarProps {
   aiMeter?: AiMeter | undefined;
   canViewAiBudgets: boolean;
   identityPending?: boolean | undefined;
+  onOpenShortcuts?: (() => void) | undefined;
   headerRef?: Ref<HTMLElement>;
   toggleRef?: Ref<HTMLButtonElement>;
 }
 
 const iconLinkClass = (active: boolean) =>
   cn(
-    'relative inline-flex size-7 shrink-0 items-center justify-center rounded-lg transition-colors motion-reduce:transition-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+    'relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg transition-colors motion-reduce:transition-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
     active ? 'bg-primary/15 text-foreground' : 'text-muted-foreground',
   );
 
@@ -75,6 +78,7 @@ export function GlobalTopBar({
   aiMeter,
   canViewAiBudgets,
   identityPending = false,
+  onOpenShortcuts,
   headerRef,
   toggleRef,
 }: GlobalTopBarProps) {
@@ -85,6 +89,7 @@ export function GlobalTopBar({
   const isVyWorkspace = isVyWorkspacePath(pathname);
   const aiState = aiMeter?.aiOn ? aiMeter.state : 'off';
   const showAiPill = showTopBarAiPill(aiMeter);
+  const insetTitleBar = hasDesktopInsetTitleBar();
 
   const aiPillTitle = showAiPill
     ? t(
@@ -106,10 +111,13 @@ export function GlobalTopBar({
     <header
       ref={headerRef}
       data-testid="global-top-bar"
-      className="hidden h-10 shrink-0 items-center justify-between gap-3 bg-sidebar px-3 md:flex print:hidden"
+      className={cn(
+        'hidden h-10 shrink-0 items-center justify-between gap-3 bg-sidebar px-3 md:flex print:hidden',
+        insetTitleBar && 'pl-[76px] [-webkit-app-region:drag]',
+      )}
     >
       {/* Left slot: persistent Logo -> /vy + optional `[` secondary menu toggle */}
-      <div className="flex shrink-0 items-center gap-1">
+      <div className={cn('flex shrink-0 items-center gap-1', insetTitleBar && '[-webkit-app-region:no-drag]')}>
         <Tooltip>
           <TooltipTrigger
             render={
@@ -159,7 +167,10 @@ export function GlobalTopBar({
                 type="button"
                 onClick={onOpenPalette}
                 data-testid="topbar-search-btn"
-                className="flex h-7 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-2.5 text-left text-xs text-subtle-foreground shadow-2xs transition-colors hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none"
+                className={cn(
+                  'flex h-7 w-full max-w-md items-center justify-between gap-2 rounded-lg border border-field-border bg-background px-2.5 text-left text-xs text-subtle-foreground shadow-2xs transition-colors hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none',
+                  insetTitleBar && '[-webkit-app-region:no-drag]',
+                )}
               />
             }
           >
@@ -176,8 +187,11 @@ export function GlobalTopBar({
         </Tooltip>
       </div>
 
-      {/* Right compact utility cluster: desktop Notetaker pill -> conditional AI budget pill -> slim icon-only Vy (non-/vy) -> + quick create -> Notifications bell */}
-      <div className="flex shrink-0 items-center gap-1" data-testid="topbar-utility-cluster">
+      {/* Right compact utility cluster: conditional pills (Notetaker, AI meter, Vy on non-/vy) strictly left of locked [+], [Bell], [What's New & Help] */}
+      <div
+        className={cn('flex shrink-0 items-center gap-1', insetTitleBar && '[-webkit-app-region:no-drag]')}
+        data-testid="topbar-utility-cluster"
+      >
         <DesktopNotetakerPill slug={slug} />
         {showAiPill &&
           (canViewAiBudgets ? (
@@ -270,13 +284,20 @@ export function GlobalTopBar({
           />
         ) : null}
 
-        <NotificationCenterPopover
-          slug={slug}
-          bellLabel={bellLabel}
-          unreadNotices={unreadNotices}
-          active={notificationsSelected}
-          triggerClassName={iconLinkClass(notificationsSelected)}
-        />
+        <div
+          data-testid="topbar-notifications-slot"
+          className="flex w-16 shrink-0 items-center justify-end"
+        >
+          <NotificationCenterPopover
+            slug={slug}
+            bellLabel={bellLabel}
+            unreadNotices={unreadNotices}
+            active={notificationsSelected}
+            triggerClassName={iconLinkClass(notificationsSelected)}
+          />
+        </div>
+
+        <WhatsNewPopover slug={slug} onOpenShortcuts={onOpenShortcuts} />
       </div>
     </header>
   );

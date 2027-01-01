@@ -99,12 +99,12 @@ function makeOwnerCommandCtx(trx: Transaction<Database>): CommandContext {
 }
 
 function assertExplicitSourceKindAllowlist(queries: CompiledQuery[], expectedCount: number): void {
-  const sourceKindQueries = queries.filter((q) => q.sql.includes('"e"."source_kind"'));
+  const sourceKindQueries = queries.filter((q) => /(?:"e"\.)?"source_kind"/.test(q.sql));
   expect(sourceKindQueries).toHaveLength(expectedCount);
 
   for (const q of sourceKindQueries) {
     expect(q.sql.toLowerCase()).not.toContain('not in');
-    const match = /"e"\."source_kind"\s+in\s*\(([^)]+)\)/i.exec(q.sql);
+    const match = /(?:"e"\.)?"source_kind"\s+in\s*\(([^)]+)\)/i.exec(q.sql);
     expect(match).not.toBeNull();
     const placeholderIndices = [...match![1]!.matchAll(/\$(\d+)/g)].map((m) => Number(m[1]) - 1);
     expect(placeholderIndices).toHaveLength(EXPECTED_ALLOWED_SOURCE_KINDS.length);
@@ -113,6 +113,7 @@ function assertExplicitSourceKindAllowlist(queries: CompiledQuery[], expectedCou
     for (const kind of SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS) {
       expect(q.parameters).not.toContain(kind);
     }
+    expect(q.sql.toLowerCase()).toContain('retained_org_visible is distinct from false');
   }
 }
 
@@ -129,7 +130,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
         | 'renewal_and_expiry_pack'
         | 'post_seal_handoff_pack'
         | 'stuck_signers_and_installments_pack'
-        | 'obligations_and_milestones_pack',
+        | 'obligations_and_milestones_pack'
+        | 'bulk_velocity_and_deposit_health_pack',
         number,
       ]
     > = [
@@ -137,6 +139,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       ['post_seal_handoff_pack', 2],
       ['stuck_signers_and_installments_pack', 4],
       ['obligations_and_milestones_pack', 2],
+      ['bulk_velocity_and_deposit_health_pack', 3],
     ];
 
     for (const [kind, expectedCount] of expectedQueriesByPack) {
@@ -572,5 +575,251 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       status: 403,
       details: { rule: 'branch_scope_sealed_closed' },
     });
+  });
+
+  it('aggregates bulk_velocity_and_deposit_health_pack with decimal totals, truncation, settled exclusion, and zero leaks (#14192)', async () => {
+    vi.useFakeTimers();
+    try {
+      const fixedNow = new Date('2026-12-30T03:00:00.000Z');
+      vi.setSystemTime(fixedNow);
+      const today = vietnamToday(fixedNow);
+      const currencies = ['VND', 'USD', 'EUR', 'JPY', 'GBP', 'AUD', 'CAD', 'SGD', 'ZAR'];
+
+      const runPack = async (currencyList: readonly string[]): Promise<SignVyOpsDispatchResult> => {
+        const { trx, queries } = createFakeTrx((compiled) => {
+          if (compiled.sql.includes('ctx_le_scope')) {
+            return { rows: [{ whole_org: true }] };
+          }
+          if (compiled.sql.includes('envelope_deposit')) {
+            return {
+              rows: [
+                ...currencyList.map((currency, idx) => ({
+                  amount: idx === 1 ? '100.5000' : '2000000.0000',
+                  currency,
+                  due_days: idx === 0 ? 1 : idx === 1 ? 5 : 20,
+                  snapshot_frozen_at: addDaysIso(today, idx === 0 ? -3 : -1) + 'T03:00:00.000Z',
+                  completed_at: addDaysIso(today, idx === 0 ? -3 : -1) + 'T03:00:00.000Z',
+                  signer_notice_at: idx === 0 ? fixedNow.toISOString() : null,
+                  signer_proof_file_id: idx === 0 ? 'file-proof-1' : null,
+                  source_kind: 'crm_quote',
+                  retained_org_visible: true,
+                })),
+                // Undated frozen unmatched deposit (due_days = null).
+                {
+                  amount: '500000.0000',
+                  currency: 'VND',
+                  due_days: null,
+                  snapshot_frozen_at: addDaysIso(today, -2) + 'T03:00:00.000Z',
+                  completed_at: addDaysIso(today, -2) + 'T03:00:00.000Z',
+                  signer_notice_at: null,
+                  signer_proof_file_id: null,
+                  source_kind: 'standalone',
+                  retained_org_visible: true,
+                },
+                // Defense-in-depth JS exclusions: hr_contract, meeting_minutes, retained_org_visible = false.
+                {
+                  amount: '999999.0000',
+                  currency: 'VND',
+                  due_days: 1,
+                  snapshot_frozen_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
+                  completed_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
+                  signer_notice_at: null,
+                  signer_proof_file_id: null,
+                  source_kind: 'hr_contract',
+                  retained_org_visible: true,
+                },
+                {
+                  amount: '888888.0000',
+                  currency: 'VND',
+                  due_days: 1,
+                  snapshot_frozen_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
+                  completed_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
+                  signer_notice_at: null,
+                  signer_proof_file_id: null,
+                  source_kind: 'meeting_minutes',
+                  retained_org_visible: true,
+                },
+                {
+                  amount: '666666.0000',
+                  currency: 'VND',
+                  due_days: 1,
+                  snapshot_frozen_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
+                  completed_at: addDaysIso(today, -5) + 'T03:00:00.000Z',
+                  signer_notice_at: null,
+                  signer_proof_file_id: null,
+                  source_kind: 'standalone',
+                  retained_org_visible: false,
+                },
+              ],
+            };
+          }
+          if (compiled.sql.includes('"bulk_send_id" is not null')) {
+            return {
+              rows: [
+                {
+                  status: 'completed',
+                  sent_at: new Date(fixedNow.getTime() - 10 * 3_600_000).toISOString(),
+                  completed_at: new Date(fixedNow.getTime() - 4 * 3_600_000).toISOString(),
+                  source_kind: 'standalone',
+                  retained_org_visible: true,
+                },
+                {
+                  status: 'sent',
+                  sent_at: new Date(fixedNow.getTime() - 5 * 3_600_000).toISOString(),
+                  completed_at: null,
+                  source_kind: 'standalone',
+                  retained_org_visible: true,
+                },
+                {
+                  status: 'completed',
+                  sent_at: new Date(fixedNow.getTime() - 5 * 3_600_000).toISOString(),
+                  completed_at: new Date(fixedNow.getTime() - 4 * 3_600_000).toISOString(),
+                  source_kind: 'hr_contract',
+                  retained_org_visible: true,
+                },
+              ],
+            };
+          }
+          if (compiled.sql.includes('"created_by"')) {
+            return {
+              rows: [
+                {
+                  id: 'SECRET-ANALYTICS-ENV',
+                  status: 'completed',
+                  created_by: 'SECRET-USER-ID',
+                  sent_at: new Date(fixedNow.getTime() - 10 * 3_600_000).toISOString(),
+                  completed_at: new Date(fixedNow.getTime() - 4 * 3_600_000).toISOString(),
+                  bulk_send_id: 'bs-1',
+                  source_kind: 'standalone',
+                  retained_org_visible: true,
+                },
+                {
+                  id: 'env-dec-1',
+                  status: 'declined',
+                  created_by: 'SECRET-USER-ID',
+                  sent_at: new Date(fixedNow.getTime() - 6 * 3_600_000).toISOString(),
+                  completed_at: null,
+                  bulk_send_id: null,
+                  source_kind: 'crm_quote',
+                  retained_org_visible: true,
+                },
+                {
+                  id: 'SECRET-HR-ANALYTICS',
+                  status: 'completed',
+                  created_by: 'SECRET-USER-ID',
+                  sent_at: new Date(fixedNow.getTime() - 3 * 3_600_000).toISOString(),
+                  completed_at: new Date(fixedNow.getTime() - 2 * 3_600_000).toISOString(),
+                  bulk_send_id: null,
+                  source_kind: 'hr_contract',
+                  retained_org_visible: true,
+                },
+                {
+                  id: 'SECRET-PRIV-ANALYTICS',
+                  status: 'completed',
+                  created_by: 'SECRET-USER-ID',
+                  sent_at: new Date(fixedNow.getTime() - 3 * 3_600_000).toISOString(),
+                  completed_at: new Date(fixedNow.getTime() - 2 * 3_600_000).toISOString(),
+                  bulk_send_id: null,
+                  source_kind: 'standalone',
+                  retained_org_visible: false,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        });
+
+        const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+          kind: 'bulk_velocity_and_deposit_health_pack',
+          windowDays: 30,
+          horizonDays: 30,
+          stageTasks: false,
+          language: 'en',
+          taintedAiInput: false,
+        });
+        assertExplicitSourceKindAllowlist(queries, 3);
+        const depositQuery = queries.find((q) => q.sql.includes('envelope_deposit'));
+        expect(depositQuery).toBeDefined();
+        expect(depositQuery!.sql.toLowerCase()).toContain('not exists');
+        expect(depositQuery!.sql.toLowerCase()).toContain('envelope_installment');
+        expect(depositQuery!.sql.toLowerCase()).not.toContain('memo_token" as');
+        expect(depositQuery!.sql.toLowerCase()).not.toContain('envelope_id" as');
+        return res;
+      };
+
+      const overflow = await runPack(currencies);
+      expect(overflow.pack.kind).toBe('bulk_velocity_and_deposit_health_pack');
+      if (overflow.pack.kind === 'bulk_velocity_and_deposit_health_pack') {
+        expect(overflow.pack.velocity).toMatchObject({
+          sentCount: 2,
+          completedCount: 1,
+          inProgressCount: 0,
+          declinedCount: 1,
+          expiredCount: 0,
+          completionRatePct: '50.0',
+          avgTurnaroundHours: '6.0',
+          medianTurnaroundHours: '6.0',
+          bulkSentCount: 2,
+          bulkCompletedCount: 1,
+          bulkInProgressCount: 1,
+          bulkConversionRatePct: '50.0',
+          bulkAvgTurnaroundHours: '6.0',
+          bulkMedianTurnaroundHours: '6.0',
+          truncated: false,
+        });
+        expect(overflow.pack.deposits.frozenUnmatchedCount).toBe(10);
+        expect(overflow.pack.deposits.overdueCount).toBe(1);
+        expect(overflow.pack.deposits.dueSoon7dCount).toBe(1);
+        expect(overflow.pack.deposits.dueInHorizonCount).toBe(8);
+        expect(overflow.pack.deposits.undatedCount).toBe(1);
+        expect(overflow.pack.deposits.signerNoticedCount).toBe(1);
+        expect(overflow.pack.deposits.withProofCount).toBe(1);
+        expect(overflow.pack.deposits.truncated).toBe(true);
+        expect(overflow.pack.truncated).toBe(true);
+        expect(overflow.pack.deposits.totalsByCurrency).toHaveLength(8);
+        expect(overflow.pack.deposits.totalsByCurrency.find((c) => c.currency === 'VND')).toEqual({
+          currency: 'VND',
+          frozenUnmatchedTotal: '2500000',
+          overdueTotal: '2000000',
+          dueSoon7dTotal: '0',
+        });
+        expect(overflow.pack.deposits.totalsByCurrency.find((c) => c.currency === 'USD')).toEqual({
+          currency: 'USD',
+          frozenUnmatchedTotal: '100.5',
+          overdueTotal: '0',
+          dueSoon7dTotal: '100.5',
+        });
+      }
+
+      const serialized = JSON.stringify(overflow);
+      for (const secret of [
+        'env-dep-0',
+        'env-settled-1',
+        'CK-SECRET0',
+        'CK-SETTLED1',
+        'CK-UNDAT01',
+        'SECRET-HR-ENV',
+        'SECRET-MIN-ENV',
+        'SECRET-PRIV-ENV',
+        'SECRET-USER-ID',
+        'SECRET-ANALYTICS-ENV',
+        '999999',
+        '888888',
+        '777777',
+        '666666',
+      ]) {
+        expect(serialized).not.toContain(secret);
+      }
+
+      const exactEight = await runPack(currencies.slice(0, 8));
+      expect(exactEight.pack.kind).toBe('bulk_velocity_and_deposit_health_pack');
+      if (exactEight.pack.kind === 'bulk_velocity_and_deposit_health_pack') {
+        expect(exactEight.pack.deposits.truncated).toBe(false);
+        expect(exactEight.pack.truncated).toBe(false);
+        expect(exactEight.pack.deposits.totalsByCurrency).toHaveLength(8);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

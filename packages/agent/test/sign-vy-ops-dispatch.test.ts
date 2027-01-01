@@ -58,7 +58,7 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(built.prompt).toContain('renewal_and_expiry_pack');
   });
 
-  it('routes all 4 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+  it('routes all 5 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
     expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
       kind: 'renewal_and_expiry_pack',
       horizonDays: 30,
@@ -155,6 +155,94 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
         language: 'en',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra tốc độ ký và tiền cọc VietQR trong 90 ngày, hạn 45 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 45,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check overdue deposits due in 14 days over the last 90 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 14,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check signing velocity over the last 90 days, deposits due in 30 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra tốc độ ký trong 90 ngày, hạn cọc 30 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng đặt cọc sắp hết hạn',
+        language: 'vi',
+      }).kind,
+    ).toBe('renewal_and_expiry_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Conversion and turnaround',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check signing turnaround in 30 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check bulk send turnaround and overdue deposits in 90 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 90,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check renewals and VietQR deposits together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(hasSingleSignVyOpsTopic('Check signing velocity and deposit health')).toBe(true);
     expect(hasSingleSignVyOpsTopic(FACTS.taskText)).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check renewals and post-seal handoffs together')).toBe(false);
     expect(hasSingleSignVyOpsTopic('What is the weather today?')).toBe(false);

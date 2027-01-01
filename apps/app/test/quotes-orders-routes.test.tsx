@@ -36,6 +36,8 @@ const QUOTE_3_ID = '00000000-0000-4000-8000-000000000130';
 const ORDER_1_ID = '00000000-0000-4000-8000-000000000210';
 const ORDER_2_ID = '00000000-0000-4000-8000-000000000220';
 const ORDER_3_ID = '00000000-0000-4000-8000-000000000230';
+const ORDER_4_ID = '00000000-0000-4000-8000-000000000240';
+const ORDER_5_ID = '00000000-0000-4000-8000-000000000250';
 
 const testState = vi.hoisted(() => ({
   queryClient: null as unknown as import('@tanstack/react-query').QueryClient,
@@ -57,6 +59,8 @@ const testState = vi.hoisted(() => ({
   quoteListCalls: [] as Array<Record<string, unknown>>,
   orderPages: [] as Array<{ items: SalesOrderSummary[]; next: { createdAt: string; id: string } | null }>,
   orderListCalls: [] as Array<Record<string, unknown>>,
+  orderGetCalls: [] as Array<Record<string, unknown>>,
+  orderVersionsById: {} as Record<string, number>,
   settlementItems: [] as SalesOrderSettlementItem[],
   settlementCalls: [] as Array<Record<string, unknown>>,
   settlementShouldFail: false,
@@ -162,7 +166,12 @@ vi.mock('../src/lib/api.ts', async () => {
             return {
               queryKey: input === undefined ? path : [...path, input],
               queryFn: async () => {
-                if (route === 'org.get') return { role: testState.role, members: [] };
+                if (route === 'org.get') return { slug: 'acme', role: testState.role, members: [] };
+                if (route === 'crm.salesOrders.get') {
+                  testState.orderGetCalls.push(input ?? {});
+                  const orderId = String(input?.orderId ?? '');
+                  return { id: orderId, version: testState.orderVersionsById[orderId] ?? 1 };
+                }
                 if (route === 'crm.quotes.report') {
                   if (testState.quoteReportShouldFail) throw new Error('REPORT_UNAVAILABLE');
                   return testState.quoteReport;
@@ -230,6 +239,7 @@ vi.mock('../src/lib/api.ts', async () => {
     orpc: node([]),
     client: node([]),
     queryClient: testState.queryClient,
+    getCurrentOrg: () => 'acme',
     errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
     apiFetch: async (url: string) => {
       testState.pdfFetchUrls.push(url);
@@ -380,6 +390,8 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     testState.quoteListCalls = [];
     testState.orderPages = [];
     testState.orderListCalls = [];
+    testState.orderGetCalls = [];
+    testState.orderVersionsById = {};
     testState.settlementItems = [];
     testState.settlementCalls = [];
     testState.settlementShouldFail = false;
@@ -1093,5 +1105,87 @@ describe('CRM UX Wave 2 Slice 1B: org-wide Quotes and Sales Orders routes (#1065
     expect(ordersHtml).toContain('$1,250.50 · €800.00');
     expect(ordersHtml).not.toContain('2,050.50');
     expect(ordersHtml).not.toContain('₫');
+  });
+
+  it('prefetches only direct sales orders on idle warm and hover intent (#14186)', async () => {
+    const reactProps = (node: FakeDomNode): Record<string, unknown> => {
+      const key = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
+      return key ? ((node as unknown as Record<string, Record<string, unknown>>)[key] ?? {}) : {};
+    };
+    const dealLinked = makeOrder(ORDER_1_ID, { dealId: DEAL_1_ID, dealTitle: 'Deal A' });
+    const chatLinked = makeOrder(ORDER_2_ID, {
+      dealId: null,
+      dealTitle: null,
+      quoteId: null,
+      quoteNumber: null,
+      conversationId: '00000000-0000-4000-8000-000000000900',
+    });
+    const direct1 = makeOrder(ORDER_3_ID, { dealId: null, dealTitle: null, quoteId: null, quoteNumber: null, number: 'DH-2026-0003' });
+    const direct2 = makeOrder(ORDER_4_ID, { dealId: null, dealTitle: null, quoteId: null, quoteNumber: null, number: 'DH-2026-0004' });
+    const direct3 = makeOrder(ORDER_5_ID, { dealId: null, dealTitle: null, quoteId: null, quoteNumber: null, number: 'DH-2026-0005' });
+
+    testState.orderPages = [{ items: [dealLinked, chatLinked, direct1, direct2, direct3], next: null }];
+    const mounted = mountIntoScopedDom(domHarness);
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).visibilityState = 'visible';
+    (globalThis.document as unknown as { visibilityState: string; hidden: boolean }).hidden = false;
+
+    await act(async () => {
+      mounted.root.render(
+        <QueryClientProvider client={testState.queryClient}>
+          <I18nProvider>
+            <SalesOrdersPage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await waitUntil(
+      () => mounted.container.querySelectorAll('[data-testid="order-workspace-row"]').length === 5,
+      '5 mixed sales order rows rendered',
+    );
+
+    // Wait for setTimeout(300) idle warming fallback (tolerant of busy CI event loops).
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 380));
+    });
+    await waitUntil(() => testState.orderGetCalls.length >= 2, 'idle warm top 2 direct orders');
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+    });
+    expect(testState.orderGetCalls).toEqual([
+      { orderId: ORDER_3_ID },
+      { orderId: ORDER_4_ID },
+    ]);
+
+    const rows = mounted.container.querySelectorAll('[data-testid="order-workspace-row"]');
+    expect(reactProps(rows[0]!).onPointerEnter).toBeUndefined();
+    expect(reactProps(rows[1]!).onPointerEnter).toBeUndefined();
+
+    // Pointer leave before 120ms cancels hover prefetch for direct3.
+    const onEnter3 = reactProps(rows[4]!).onPointerEnter as ((e: { pointerType: string }) => void) | undefined;
+    const onLeave3 = reactProps(rows[4]!).onPointerLeave as (() => void) | undefined;
+    expect(typeof onEnter3).toBe('function');
+    expect(typeof onLeave3).toBe('function');
+
+    await act(async () => {
+      onEnter3?.({ pointerType: 'mouse' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      onLeave3?.();
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.orderGetCalls).toEqual([
+      { orderId: ORDER_3_ID },
+      { orderId: ORDER_4_ID },
+    ]);
+
+    // Holding hover past 120ms prefetches direct3.
+    await act(async () => {
+      onEnter3?.({ pointerType: 'mouse' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+    });
+    expect(testState.orderGetCalls).toEqual([
+      { orderId: ORDER_3_ID },
+      { orderId: ORDER_4_ID },
+      { orderId: ORDER_5_ID },
+    ]);
   });
 });

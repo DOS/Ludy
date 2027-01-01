@@ -7,6 +7,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query';
 import {
   PROJECT_RETAINER_OPS_BATCH_MAX,
+  isGlobalPack,
   vietnamToday,
   type ProjectMilestoneVatRate,
   type ProjectRetainerBatchRolloverTarget,
@@ -148,9 +149,9 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
   const t = useTranslations('projectRetainerOps');
   const locale = useLocale() === 'en' ? 'en' : 'vi';
   const baseId = useId();
-  const initialMonth = useMemo(() => vietnamToday(new Date()).slice(0, 7), []);
+  const todayVn = vietnamToday();
 
-  const [billingMonth, setBillingMonth] = useState(initialMonth);
+  const [billingMonth, setBillingMonth] = useState(() => todayVn.slice(0, 7));
   const [healthFilter, setHealthFilter] = useState<ProjectRetainerOpsFilter>('all');
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -187,6 +188,15 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
     () => createOrgScopedKeepPreviousData(queryClient, slug, captureCurrentOrg),
     [slug],
   );
+
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const orgLocalizationPack =
+    orgQuery.data?.slug === slug ? orgQuery.data.localizationPack : undefined;
+  const isGlobalOrg = isGlobalPack(orgLocalizationPack);
 
   const consoleQuery = useQuery({
     ...orpc.projects.retainer.monthEndConsole.queryOptions({
@@ -391,7 +401,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       rows: eligible,
       rolloverTarget: defaultTarget,
       spawnTasksOnRollover: true,
-      vatRate: defaultSalesVatRate(vietnamToday()),
+      vatRate: defaultSalesVatRate(todayVn),
       createPaymentIntent: false,
     });
   };
@@ -485,6 +495,18 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
       hasVnd,
     };
   }, [dialogState]);
+
+  const billingVatRateOptions = projectVatRateOptions(
+    todayVn,
+    dialogState?.vatRate ?? null,
+    orgLocalizationPack,
+  );
+  const billingVatExpired =
+    !isGlobalOrg &&
+    dialogDryRun?.mode === 'billing' &&
+    dialogDryRun.hasVnd &&
+    dialogState?.vatRate === '8%' &&
+    !reducedRateApplies(todayVn);
 
   const filterPills: Array<{
     key: ProjectRetainerOpsFilter;
@@ -1437,11 +1459,7 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                     <NativeSelect
                       id={`${baseId}-vat`}
                       value={dialogState.vatRate}
-                      aria-describedby={
-                        dialogState.vatRate === '8%' && !reducedRateApplies(vietnamToday())
-                          ? `${baseId}-vat-warning`
-                          : undefined
-                      }
+                      aria-describedby={billingVatExpired ? `${baseId}-vat-warning` : undefined}
                       onChange={(e) =>
                         setDialogState((prev) =>
                           prev
@@ -1451,15 +1469,15 @@ export function ProjectRetainerOpsView({ slug }: ProjectRetainerOpsViewProps) {
                       }
                       className="min-h-11 md:min-h-9"
                     >
-                      {projectVatRateOptions(vietnamToday(), dialogState.vatRate).map((rate) => (
+                      {billingVatRateOptions.map((rate) => (
                         <NativeSelectOption key={rate} value={rate}>
                           {rate}
                         </NativeSelectOption>
                       ))}
                     </NativeSelect>
-                    {dialogState.vatRate === '8%' && !reducedRateApplies(vietnamToday()) && (
+                    {billingVatExpired && (
                       <p id={`${baseId}-vat-warning`} className="text-xs text-destructive" data-testid="retainer-ops-vat-warning">
-                        {t('dialog.billing.vatReducedExpiredWarning', { date: vietnamToday() })}
+                        {t('dialog.billing.vatReducedExpiredWarning', { date: todayVn })}
                       </p>
                     )}
                   </div>

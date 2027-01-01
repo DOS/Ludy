@@ -32,6 +32,7 @@ const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, '/$slug/sign/envelopes'
   post_seal_handoff_pack: '/$slug/sign/envelopes',
   stuck_signers_and_installments_pack: '/$slug/sign/envelopes',
   obligations_and_milestones_pack: '/$slug/sign/envelopes',
+  bulk_velocity_and_deposit_health_pack: '/$slug/sign/envelopes',
 };
 
 function makeIdempotencyNonce(): string {

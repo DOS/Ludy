@@ -94,6 +94,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.month_end.approaching',
   'finance.tax_deadline.approaching',
   'finance.stock.low',
+  'finance.fx.revaluation_due',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
@@ -434,6 +435,10 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
       optional: true,
     },
   ],
+  'finance.fx.revaluation_due': [
+    { kind: 'integer', key: 'leadDays', min: 0, max: 15, defaultValue: 5 },
+    { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
+  ],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
   'hr.journey.overdue': [
@@ -664,6 +669,7 @@ export const zFlowDryRunInput = z.strictObject({
   flowId: zId.optional(),
   triggerType: z.enum(FLOW_TRIGGER_TYPES).optional(),
   triggerEvent: z.enum(FLOW_TRIGGER_EVENTS).optional(),
+  triggerConfig: zTriggerConfigValue.optional(),
   conditions: zFlowConditions.optional(),
   legalEntityId: zId.nullable().optional(),
   limit: z.number().int().min(1).max(FLOW_LIMITS.DRY_RUN_LIMIT).optional(),

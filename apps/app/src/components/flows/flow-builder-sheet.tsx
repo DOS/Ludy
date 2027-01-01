@@ -1878,6 +1878,14 @@ export function FlowBuilderSheet({
       setValidationError(t(`builder.errors.${parsedConds.errorKey}` as never));
       return;
     }
+    const nextTriggerConfig = canonicalizeTriggerConfig(triggerConfig);
+    if (triggerType === 'schedule') {
+      const triggerConfigIssue = validateFlowTriggerConfigIssue(triggerEvent, nextTriggerConfig);
+      if (triggerConfigIssue) {
+        setValidationError(formatTriggerConfigError(triggerConfigIssue));
+        return;
+      }
+    }
     const seq = ++dryRunSeqRef.current;
     setDryRunLoading(true);
     setDryRunError(null);
@@ -1885,6 +1893,7 @@ export function FlowBuilderSheet({
       const res = await client.flows.dryRun({
         triggerType,
         triggerEvent,
+        ...(triggerType === 'schedule' ? { triggerConfig: nextTriggerConfig } : {}),
         conditions: parsedConds.conditions,
         ...(legalEntityId ? { legalEntityId } : {}),
         limit: 10,

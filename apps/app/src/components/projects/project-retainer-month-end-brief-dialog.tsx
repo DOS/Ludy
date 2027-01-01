@@ -3,8 +3,9 @@
 // Strictly Vy (gm) persona only, lazy-mounted, cross-org & cache-epoch guarded, per-currency separated
 // figures using MoneyText, 100% deterministic AI-off fallback, >= 44px mobile touch targets, focusable
 // scroll region, and explicit human confirmation before executing any S1 batch command (never auto-posting).
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import {
+  isGlobalPack,
   vietnamToday,
   type ProjectMilestoneVatRate,
   type ProjectRetainerBatchRolloverTarget,
@@ -124,6 +125,7 @@ function isWriteActionKind(
 function resolveDefaultVatRate(
   action: ProjectRetainerBriefRecommendedAction,
   brief: ProjectRetainerMonthEndBriefResult | null,
+  fallbackDate: string,
 ): ProjectMilestoneVatRate {
   if (action.defaultVatRate) return action.defaultVatRate;
   if (brief) {
@@ -138,7 +140,7 @@ function resolveDefaultVatRate(
     );
     if (byProject?.defaultVatRate) return byProject.defaultVatRate;
   }
-  return defaultSalesVatRate(vietnamToday());
+  return defaultSalesVatRate(fallbackDate);
 }
 
 function resolveRolloverTarget(
@@ -174,13 +176,26 @@ function ProjectRetainerMonthEndBriefDialogContent({
   const hasFetchedOnOpenRef = useRef(false);
 
   const vatSelectId = useId();
+  const todayVn = vietnamToday();
+  const orgQuery = useQuery({
+    ...orpc.org.get.queryOptions(),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const orgLocalizationPack =
+    orgQuery.data?.slug === slug ? orgQuery.data.localizationPack : undefined;
+  const isGlobalOrg = isGlobalPack(orgLocalizationPack);
+
   const [brief, setBrief] = useState<ProjectRetainerMonthEndBriefResult | null>(initialBrief);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pendingAction, setPendingAction] =
     useState<ProjectRetainerBriefRecommendedAction | null>(null);
   const [selectedVatRate, setSelectedVatRate] = useState<ProjectMilestoneVatRate>(() =>
-    defaultSalesVatRate(vietnamToday()),
+    defaultSalesVatRate(todayVn),
   );
+  const selectedVatRateOptions = projectVatRateOptions(todayVn, selectedVatRate, orgLocalizationPack);
+  const selectedVatExpired =
+    !isGlobalOrg && selectedVatRate === '8%' && !reducedRateApplies(todayVn);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -648,26 +663,22 @@ function ProjectRetainerMonthEndBriefDialogContent({
                             id={vatSelectId}
                             value={selectedVatRate}
                             disabled={isAnyActionPending}
-                            aria-describedby={
-                              selectedVatRate === '8%' && !reducedRateApplies(vietnamToday())
-                                ? `${vatSelectId}-warning`
-                                : undefined
-                            }
+                            aria-describedby={selectedVatExpired ? `${vatSelectId}-warning` : undefined}
                             onChange={(e) =>
                               setSelectedVatRate(e.target.value as ProjectMilestoneVatRate)
                             }
                             className="min-h-11 md:min-h-9"
                             data-testid="retainer-brief-vat-select"
                           >
-                            {projectVatRateOptions(vietnamToday(), selectedVatRate).map((rate) => (
+                            {selectedVatRateOptions.map((rate) => (
                               <NativeSelectOption key={rate} value={rate}>
                                 {rate}
                               </NativeSelectOption>
                             ))}
                           </NativeSelect>
-                          {selectedVatRate === '8%' && !reducedRateApplies(vietnamToday()) && (
+                          {selectedVatExpired && (
                             <p id={`${vatSelectId}-warning`} className="text-xs text-destructive" data-testid="retainer-brief-vat-warning">
-                              {t('vatReducedExpiredWarning', { date: vietnamToday() })}
+                              {t('vatReducedExpiredWarning', { date: todayVn })}
                             </p>
                           )}
                         </div>
@@ -735,7 +746,7 @@ function ProjectRetainerMonthEndBriefDialogContent({
                                 setActionError(null);
                                 setActionFeedback(null);
                                 if (act.kind === 'propose_billing') {
-                                  setSelectedVatRate(resolveDefaultVatRate(act, brief));
+                                  setSelectedVatRate(resolveDefaultVatRate(act, brief, todayVn));
                                 }
                                 setPendingAction(act);
                               }}

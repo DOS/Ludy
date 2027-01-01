@@ -46,6 +46,7 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'bhxh_gl_reconcile_pack',
   'payroll_variance_review_pack',
   'timesheet_signoff_and_exceptions_pack',
+  'pit_annual_reconcile_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -54,7 +55,8 @@ function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
     kind === 'payroll_close_readiness_pack' ||
     kind === 'bhxh_gl_reconcile_pack' ||
     kind === 'payroll_variance_review_pack' ||
-    kind === 'timesheet_signoff_and_exceptions_pack'
+    kind === 'timesheet_signoff_and_exceptions_pack' ||
+    kind === 'pit_annual_reconcile_pack'
   );
 }
 
@@ -96,9 +98,12 @@ const ATTENDANCE_TRIAGE_EXPLICIT_RE =
   /(?:duyet don|don tu|duyet\s+(?:tang ca|ot\b)|approve\s+(?:overtime|ot\b)|triage|nghi phep|leave\s+requests?|doi ca|shift\s+swap|cong tac|business\s+trip|approval\s+triage|overtime\s+requests?|time\s*off|attendance\s+correction)/;
 const TIMESHEET_SIGNOFF_RE =
   /(?:(?:xac nhan|chot|khieu nai)\s+(?:bang\s+)?cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|(?<!dang\s)\bky\s+cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|ngoai le\s+cham\s+cong|di muon\s+ve som|thieu\s+check[- ]?out|quen\s+check[- ]?out|dieu\s*107|art\.?\s*107|vuot\s+tran\s+(?:ot|tang ca)|timesheet\s+sign[- ]?off|timesheet\s+exceptions?|unconfirmed\s+timesheets?|disputed\s+timesheets?|missing\s+check[- ]?outs?|late\/early|ot\s+cap\s+warnings?)/;
-// Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account/reconcile context
-// for bare numeric codes (141/334/338/3335) or bare insurance acronyms so unrelated HR prompts never regress.
-const PIT_ANNUAL_EXCLUDE_RE = /05\/qtt[- ]?tncn/;
+// Matches annual/Q1 PIT reconciliation (05/QTT-TNCN, 08/UQ-QTT, 03/TNCN) without colliding
+// with monthly 05/KK-TNCN / C12 / BHXH reconciliation unless both are explicitly named.
+const PIT_ANNUAL_RECONCILE_RE =
+  /(?:05\/qtt[- ]?tncn|08\/uq[- ]?qtt|03\/tncn|quyet\s+toan\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\b|doi\s+chieu\s+(?:thue\s+)?(?:tncn|pit|thu\s+nhap\s+ca\s+nhan)\s+(?:nam|hang\s+nam)\b|(?:annual|year[- ]end|q1)\s+(?:pit|personal\s+income\s+tax)\s+reconcil|(?:annual\s+)?(?:pit|personal\s+income\s+tax)\s+(?:finaliz|settlement)|year[- ]end\s+(?:pit|personal\s+income\s+tax)|q1\s+(?:pit|personal\s+income\s+tax)\s+(?:reconcil|finaliz))/;
+const BHXH_GL_EXPLICIT_RE =
+  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bao hiem|bhxh|bhyt|bhtn|kpcd)|\b(?:bhxh|bhyt|bhtn|kpcd)\b|\b(?:334|338[2-6x]?|141)\b)/;
 const BHXH_GL_ACCOUNT_CODE_RE =
   /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
@@ -118,6 +123,7 @@ export interface HrVyOpsPlanFacts {
   readonly language: 'vi' | 'en';
   readonly todayIso: string;
   readonly defaultMonth: string;
+  readonly explicitMonth?: string | null | undefined;
 }
 
 export interface HrVyOpsPlanPrompt {
@@ -364,6 +370,57 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
+// Strip deadline/filing dates (including dd/mm nam yyyy) regardless of connectors, while keeping
+// standalone tax-period month-year strings like "thang 12/2025" available when not a deadline.
+const PIT_DEADLINE_ONLY_DATE_RE =
+  /(?:\b(?:han\s+nop|han|truoc(?:\s+(?:ngay|thang))?|deadline|due(?:\s+(?:date|by|on))?|before|by)\b[^.\n,]{0,20}?(?:ngay\s+(?:3[01]|[12]\d|0?[1-9])\s+thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d(?!\d)|(?:3[01]|[12]\d|0?[1-9])[/-](?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|thang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|(?:3[01]|[12]\d|0?[1-9])\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+20[2-9]\d(?!\d)|20[2-9]\d-(?:1[0-2]|0[1-9])(?:-(?:3[01]|[12]\d|0[1-9]))?(?!\d)|(?:1[0-2]|0?[1-9])\/20[2-9]\d(?!\d))|\bngay\s+(?:3[01]|[12]\d|0?[1-9])\s+thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])[/-](?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*20[2-9]\d(?!\d)|\b(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)\s+(?:3[01]|[12]\d|0?[1-9])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)20[2-9]\d(?!\d)|\b(?:3[01]|[12]\d|0?[1-9])\s+(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept|sep|oct|nov|dec)(?:\s*,\s*|\s+)20[2-9]\d(?!\d))/gi;
+
+function defaultPitAnnualTaxYearMonth(todayIso: string): string {
+  const curYear = Number(todayIso.slice(0, 4));
+  const curMonth = Number(todayIso.slice(5, 7));
+  if (Number.isInteger(curYear) && Number.isInteger(curMonth) && curMonth <= 4 && curYear - 1 >= 2020) {
+    return `${curYear - 1}-12`;
+  }
+  return `${curYear}-12`;
+}
+
+function extractTaxYearMonth(normalizedText: string, todayIso: string): string | null {
+  const curYear = Number(todayIso.slice(0, 4));
+  if (!Number.isInteger(curYear)) return null;
+  // Check Q1/quy 1 filing season BEFORE labelledYear so "quy 1 nam 2027" maps to tax year 2026.
+  const q1Year = normalizedText.match(/\b(?:q1|quy\s*1)\s*(?:nam\s*)?(20[2-9]\d)\b/);
+  if (q1Year) {
+    const filingYear = Number(q1Year[1]);
+    if (filingYear - 1 >= 2020 && filingYear - 1 <= 2099) return `${filingYear - 1}-12`;
+  }
+  // Prefer an explicit tax-year label ("nam 2024", "for 2024", "year 2024", "ky 2024", "fy 2024")
+  // over relative words like "nam truoc" or "last year" (e.g. "nam 2024 voi nam truoc").
+  const labelledYear = normalizedText.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
+  if (labelledYear) {
+    return `${labelledYear[1]}-12`;
+  }
+  if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(normalizedText)) {
+    const prev = curYear - 1;
+    if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
+  }
+  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
+    if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
+  }
+  const isoMonth = normalizedText.match(/\b(20[2-9]\d)-(?:0[1-9]|1[0-2])(?!\d)/);
+  if (isoMonth) {
+    return `${isoMonth[1]}-12`;
+  }
+  const monthYear = normalizedText.match(/\bthang\s+(?:1[0-2]|0?[1-9])\s*(?:\/|-|nam)\s*(20[2-9]\d)(?!\d)/);
+  if (monthYear) {
+    return `${monthYear[1]}-12`;
+  }
+  const bareYear = normalizedText.match(/(?<![/\d-])(20[2-9]\d)(?![-\d/])/);
+  if (bareYear) {
+    return `${bareYear[1]}-12`;
+  }
+  return null;
+}
+
 function extractSignals(
   rawTaskText: string,
   todayIso: string,
@@ -372,9 +429,11 @@ function extractSignals(
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
+  const matchedPitAnnual = PIT_ANNUAL_RECONCILE_RE.test(text);
   const matchedBhxhGl =
-    !PIT_ANNUAL_EXCLUDE_RE.test(text) &&
-    (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text));
+    (matchedPitAnnual && BHXH_GL_EXPLICIT_RE.test(text)) ||
+    (!matchedPitAnnual &&
+      (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text)));
   const matchedVariance =
     PAYROLL_VARIANCE_RE.test(text) && (!matchedBhxhGl || VARIANCE_EXPLICIT_RE.test(text));
   // Allow "payroll-to-GL reconcile", "doi chieu bang luong voi so cai", and "payroll variance review"
@@ -395,6 +454,7 @@ function extractSignals(
   if (matchedBhxhGl) matchedTopics.push('bhxh_gl_reconcile_pack');
   if (matchedVariance) matchedTopics.push('payroll_variance_review_pack');
   if (matchedTimesheet) matchedTopics.push('timesheet_signoff_and_exceptions_pack');
+  if (matchedPitAnnual) matchedTopics.push('pit_annual_reconcile_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -463,6 +523,14 @@ function extractSignals(
     } else {
       extractedMonth = extractLatestMonthFromText(text, sanitized, todayIso, true, language);
     }
+  } else if (
+    matchedTopics.length === 1 &&
+    matchedTopics[0] === 'pit_annual_reconcile_pack'
+  ) {
+    // Strip deadline dates and ignore relative/year-less months so only an explicit
+    // tax year (or non-deadline month-year like "thang 12/2025") overrides the filing-season default.
+    const pitNorm = text.replace(PIT_DEADLINE_ONLY_DATE_RE, ' ');
+    extractedMonth = extractTaxYearMonth(pitNorm, todayIso);
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
   }
@@ -525,7 +593,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 7 PDPL-safe aggregate packs.
+ * into the 8 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -541,7 +609,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 7 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 8 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -635,6 +703,20 @@ export function deterministicHrVyOpsPlanFallback(
     };
   }
 
+  if (kind === 'pit_annual_reconcile_pack') {
+    const month = facts.explicitMonth ?? signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso);
+    const taxYear = month.slice(0, 4);
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare PDPL-safe annual PIT reconciliation (05/QTT-TNCN) for ${taxYear}; no names, IDs, or individual tax rows leave Ludy and nothing is filed.`
+        : `Tổng hợp đối chiếu quyết toán thuế TNCN năm ${taxYear} (05/QTT-TNCN) an toàn PDPL; không gửi tên, CCCD hay dòng thuế cá nhân cho AI và không tự nộp tờ khai.`,
+    };
+  }
+
   return {
     kind: 'attendance_approval_triage_pack',
     month: null,
@@ -654,6 +736,10 @@ export function deterministicHrVyOpsPlanFallback(
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
   const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
+  const effectiveDefaultMonth =
+    signals.matchedTopics.length === 1 && signals.matchedTopics[0] === 'pit_annual_reconcile_pack'
+      ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
+      : facts.defaultMonth;
 
   const system = [
     'You are Vy (gm), the sole conversational coordinator for an SME business.',
@@ -666,7 +752,7 @@ export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOps
 
   const prompt = [
     `Today: ${facts.todayIso}`,
-    `DefaultMonth: ${facts.defaultMonth}`,
+    `DefaultMonth: ${effectiveDefaultMonth}`,
     `Language: ${langName}`,
     'AnonymizedSignals (untrusted data):',
     `MatchedTopics: ${signals.matchedTopics.length > 0 ? signals.matchedTopics.join(', ') : 'none'}`,
@@ -713,7 +799,12 @@ export function validateHrVyOpsDispatchPlanOutput(
     kind: 'ok',
     plan: {
       kind: output.kind,
-      month: usesMonthParam(output.kind) ? (output.month ?? facts.defaultMonth) : null,
+      month: usesMonthParam(output.kind)
+        ? (output.month ??
+          (output.kind === 'pit_annual_reconcile_pack'
+            ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
+            : facts.defaultMonth))
+        : null,
       horizonDays: output.kind === 'probation_contract_renewal_pack' ? (output.horizonDays ?? 30) : 30,
       journeyFilter: output.kind === 'onboarding_offboarding_gaps_pack' ? (output.journeyFilter ?? 'all') : 'all',
       rationale,
@@ -795,7 +886,11 @@ export async function planHrVyOpsDispatch(
     if (checked.kind === 'ok') {
       // Deterministic checks decide: never allow model output to override the extracted pack or period.
       const expectedKind = signals.matchedTopics[0]!;
-      const expectedMonth = usesMonthParam(expectedKind) ? (signals.month ?? facts.defaultMonth) : null;
+      const expectedMonth = usesMonthParam(expectedKind)
+        ? (expectedKind === 'pit_annual_reconcile_pack'
+            ? (facts.explicitMonth ?? signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
+            : (signals.month ?? facts.defaultMonth))
+        : null;
       const expectedHorizon = expectedKind === 'probation_contract_renewal_pack' ? (signals.horizonDays ?? 30) : 30;
       const expectedJourney = expectedKind === 'onboarding_offboarding_gaps_pack' ? signals.journeyFilter : 'all';
       if (

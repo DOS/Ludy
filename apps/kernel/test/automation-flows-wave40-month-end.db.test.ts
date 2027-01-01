@@ -768,4 +768,77 @@ suite('Ludy Flows Wave 40-5 finance.month_end.approaching (#13969)', () => {
       expect(latestTask.description).not.toContain('555566667777');
     });
   });
+
+  it('paginates legal entities past index 50 and applies draft triggerConfig in dry_run (#14178)', async () => {
+    const pagedOrg = (await createOrg(app, asUser(ownerA), 'Month End Paged Org')).orgId;
+    const extraEntityIds: string[] = [];
+    for (let i = 0; i < 51; i += 1) {
+      extraEntityIds.push(randomUUID());
+    }
+    extraEntityIds.sort();
+    const lastEntityId = extraEntityIds[extraEntityIds.length - 1]!;
+
+    await admin(async (c) => {
+      for (let i = 0; i < extraEntityIds.length; i += 1) {
+        await c.query(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+           VALUES ($1, $2, $3, 'branch', $4)`,
+          [pagedOrg, extraEntityIds[i]!, `Branch ${String(i + 1).padStart(2, '0')}`, ownerA],
+        );
+      }
+      // Seed open finance data ONLY on the 52nd legal entity (ordered last by is_default DESC, id ASC).
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line (
+           org_id, legal_entity_id, bank_account, import_id, position, value_date, description, amount, created_by
+         ) VALUES ($1, $2, '1121', $3, 1, $4::date, 'Entity 52 activity', 1000000, $5)`,
+        [pagedOrg, lastEntityId, randomUUID(), `${targetWindow.monthFrom}`, ownerA],
+      );
+    });
+
+    const pagedFlow = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'finance_month_end_kickoff', enable: false },
+      { orgId: pagedOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      { flowId: pagedFlow.id, triggerConfig: { leadDays: 15, graceDaysAfter: 15 } },
+      { orgId: pagedOrg, actor: asUser(ownerA) },
+    );
+    await app.execute('kernel.flow.enable', { flowId: pagedFlow.id }, { orgId: pagedOrg, actor: asUser(ownerA) });
+
+    const sweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: pagedFlow.id, limit: 5 },
+      { orgId: pagedOrg, actor: asSystem },
+    );
+    expect(sweep.candidates.some((c) => c.rawPayload.legalEntityId === lastEntityId)).toBe(true);
+
+    // Draft triggerConfig override in kernel.flow.dry_run reflects unsaved triggerConfig edits.
+    const narrowDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        flowId: pagedFlow.id,
+        triggerConfig: { leadDays: 0, graceDaysAfter: 0 },
+        legalEntityId: lastEntityId,
+        limit: 5,
+      },
+      { orgId: pagedOrg, actor: asUser(ownerA) },
+    );
+    const wideDryRun = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        triggerType: 'schedule',
+        triggerEvent: 'finance.month_end.approaching',
+        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        legalEntityId: lastEntityId,
+        limit: 5,
+      },
+      { orgId: pagedOrg, actor: asUser(ownerA) },
+    );
+    expect(wideDryRun.samples.length).toBeGreaterThanOrEqual(1);
+    if (todayIso !== targetWindow.monthEndDate) {
+      expect(narrowDryRun.samples).toHaveLength(0);
+    }
+  });
 });

@@ -505,3 +505,28 @@ In the identity provider (DOS ID) OAuth App configuration used by `AUTH_OAUTH_CL
   3. Revoke `https://app.ludy.so/oauth-login/callback` (and `/hosted-login/callback` / `GOTRUE_URI_ALLOW_LIST` if added) from DOS ID / Auth.
   4. Remove or point away the Cloudflare DNS records for `app.ludy.so` and `api.ludy.so` before detaching the custom domains from Vercel and the API ingress. (Long-lived webhooks, feeds, embeds, and verification links stay anchored on canonical `https://api.ludy.vn`. Because Email API Playground on `https://app.ludy.so` hands out `https://api.ludy.so` in snippets and OpenAPI `servers` (#11196), announce a deprecation/migration notice window so external Email API integrators move to `https://api.ludy.vn` before removing the `api.ludy.so` DNS record.)
 
+## Optional release changelog broadcast (`release-notify`, #14208)
+
+After a pushed Production `v*` tag deploy succeeds (first attempt only, never on manual re-deploys), `release-branch` syncs, and `release-notes` publishes the GitHub Release, the optional non-blocking `release-broadcast` job in `.github/workflows/deploy.yml` runs `tools/ci/release-broadcast.mjs` to post a filtered, detailed Vietnamese changelog (grouped into features, improvements, and important fixes; when `apps/app/src/lib/whats-new.ts` exists on the release commit and contains a matching entry, its curated Vietnamese highlights are included at the top; for PRs lacking a `Release note (vi):` line, non-noise conventional commit subjects are intentionally included as a fallback so releases never broadcast empty placeholders) to Telegram and/or Zalo Bot.
+
+**Environment protection (do this BEFORE adding secrets):** In GitHub **Settings -> Environments -> `release-notify`**, set **Deployment branches and tags** to **Selected branches and tags** and add only the tag rule **`v*`** (matching the environment restriction rules under `Settings of each GitHub environment` above). Do not leave `release-notify` unrestricted, or workflows on arbitrary branches could read its bot tokens.
+
+Define these values in the **`release-notify`** Environment only (never at repository or organization level, and never in code or logs). When `RELEASE_BROADCAST_ENABLED` is not `'true'`, the job skips cleanly without reading inherited repository/org secrets. When enabled and a channel's secrets are absent, that channel is skipped cleanly with exit `0`:
+
+| Name | Kind | Purpose |
+|---|---|---|
+| `RELEASE_BROADCAST_ENABLED` | variable | Explicit opt-in: set to `true` in `release-notify` only after setting the `v*` tag restriction |
+| `TELEGRAM_BOT_TOKEN` | secret | Telegram Bot API token used to send release notes |
+| `TELEGRAM_CHAT_ID` | secret | Target Telegram channel or group chat ID |
+| `ZALO_BOT_TOKEN` | secret | Zalo Bot API token used to send release notes |
+| `ZALO_BOT_CHAT_ID` | secret | Target Zalo Bot user or group chat ID |
+| `ZALO_BOT_API_BASE` | variable (optional) | HTTPS origin override (`https://bot-api.zaloplatforms.com` default, or `https://bot-api.zapps.me`) |
+
+The job runs with `continue-on-error: true` and `permissions: { contents: read }`, fetches the GitHub Release notes in a separate step without bot tokens in its environment, and requires `ok: true` JSON responses before reporting delivery. Notification failures never fail or roll back a Production deploy. Bot tokens and request URLs containing tokens are redacted from stdout, stderr, and error messages.
+
+Dry-run preview without secrets:
+
+```bash
+node tools/ci/release-broadcast.mjs --tag v0.3.114 --previous-tag v0.3.113 --dry-run
+```
+

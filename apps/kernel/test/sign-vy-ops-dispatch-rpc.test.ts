@@ -22,6 +22,7 @@ const READY: SignVyOpsReadinessResult = {
     'post_seal_handoff_pack',
     'stuck_signers_and_installments_pack',
     'obligations_and_milestones_pack',
+    'bulk_velocity_and_deposit_health_pack',
   ],
   actionHintVi: 'ready',
   actionHintEn: 'ready',

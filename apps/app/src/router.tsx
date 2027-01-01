@@ -11,6 +11,7 @@ import { useTranslations } from 'use-intl';
 import { ensureLocaleChunksLoaded, type LocaleChunkId } from './i18n/runtime.ts';
 import { Button } from '@ludy/ui/components/button';
 import { AppErrorPage } from './components/app-error-page.tsx';
+import { DesktopDragStrip } from './components/desktop-drag-strip.tsx';
 import { ScreenTitle } from './components/ui.tsx';
 import { VnOnlyRouteGuard } from './components/vn-only-guard.tsx';
 import { getCurrentOrg, isUnauthenticated, orpc, queryClient, setCurrentOrg } from './lib/api.ts';
@@ -104,7 +105,6 @@ import { RecordingChip } from './components/recording-chip.tsx';
 import { RecordingHost } from './components/recording-host.tsx';
 import { RoutePendingSkeleton } from './components/route-pending-skeleton.tsx';
 import { Toaster } from './components/toaster.tsx';
-import { VersionBanner } from './components/version-banner.tsx';
 import { parseSignBulkSearch } from './lib/sign-bulk-search.ts';
 import { parseSignTemplatesSearch } from './lib/sign-templates-search.ts';
 import {
@@ -401,7 +401,7 @@ function requireInstalledOutside(matches: readonly { fullPath: unknown }[]) {
 const rootRoute = createRootRoute({
   component: () => (
     <>
-      <VersionBanner />
+      <DesktopDragStrip />
       <Outlet />
       {/* The recording bar and the recorder's host (#3197): a recording can run on any screen, so they live above the org layout. */}
       <RecordingChip />

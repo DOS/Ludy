@@ -14,6 +14,7 @@
 //     6. vat_tie_audit_brief -> reads finance.vat.period + finance.vat.ledger_tie (zero ledger post/send)
 //     7. bank_unmatched_triage_pack -> unmatched open bank lines + TT133/TT99 suggestions (zero ledger post/transfer)
 //     8. books_health_and_unusual_entries_pack -> reads finance.books_health.summary + finance.unusual_entries.list (zero post/send/auto-review-mark)
+//     9. bad_debt_and_cash_forecast_pack -> reads finance.bad_debt.provision (reuses provisionBalance) + finance.cash_forecast (zero post/send/transfer)
 // - finance.vy_ly.draft_acknowledge (R3 proposal command, owner/admin, four-eyes, fresh step-up):
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
@@ -25,8 +26,11 @@ import { createPiiShield, deterministicTaxRiskExplanationFallback, type PiiShiel
 import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
+  ACCOUNTING_STANDARD_META,
   CLOSE_AUTOPILOT_PACK_VERSION,
+  RECEIVABLE_REVIEW_BANDS,
   VY_LY_BOOKS_HEALTH_CHECKS_MAX,
+  VY_LY_CASH_SHORTFALL_WEEKS_MAX,
   VY_LY_DISPATCH_COMMAND,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_DRAFT_PROPOSAL_KIND,
@@ -46,8 +50,10 @@ import {
   type FinanceCloseAutopilotPrepareResult,
   type VyLyApPayoutDraftItem,
   type VyLyArReminderDraftItem,
+  type VyLyBadDebtBucketItem,
   type VyLyBankUnmatchedTriageItem,
   type VyLyBooksHealthCheckItem,
+  type VyLyCashShortfallWeekItem,
   type VyLyDispatchInput,
   type VyLyDispatchResult,
   type VyLyDraftAckPayload,
@@ -70,19 +76,24 @@ import {
 } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
 import { prefixConditionSql } from './account-prefix-sql.ts';
+import { badDebtProvision } from './bad-debt-provision.ts';
 import { suggestBankLineAccountFromMatch, type BankAccountSuggestCache } from './bank-account-suggest.ts';
 import { BANK_LINE_PENDING_COMMANDS, findBankLines, lineMatchesFor, readParties } from './bank-match.ts';
 import { openBankLine } from './bank-open-line.ts';
 import { orgLocale } from './book-currency.ts';
 import { financeBooksHealthSummary } from './books-health.ts';
+import { financeCashForecast } from './cash-forecast.ts';
 import { readCollectionSetting } from './collection-settings.ts';
 import { dailyDisbursementSpent, getOrgDisbursementPolicy, vietnamToday } from './disbursement.ts';
+import { badDebtAccountsFor } from './domain/bad-debt-provision.ts';
 import {
   suggestDisbursementBatch,
   type DisbursementCandidate,
 } from './domain/disbursement-advisor.ts';
+import { canonical } from './domain/money.ts';
 import { lockCovers, monthBounds } from './domain/month-close.ts';
 import { invoicesForStage, noticeLevel, totalOf, type NoticeLevel } from './domain/payment-reminder.ts';
+import { REFERENCE_PERCENT } from './domain/receivable-review.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
@@ -96,6 +107,7 @@ import {
 import { invoiceKey, loadCustomers, receivableAccountPrefix } from './payment-reminders.ts';
 import { databaseToday, monthOf, periodLockedThrough } from './period-lock.ts';
 import { financeRecurringExpenseTemplatesListQuery } from './recurring-expenses.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
 import { financeUnusualEntriesQuery } from './unusual-entries.ts';
 import { vatLedgerTieQuery, vatPeriodQuery } from './vat.ts';
@@ -266,7 +278,15 @@ export function computeVyLyDispatchRequestHash(
                     month: input.month,
                     lang: input.lang ?? 'vi',
                   }
-                : input.kind === 'ar_reminder_drafts'
+                : input.kind === 'bad_debt_and_cash_forecast_pack'
+                  ? {
+                      kind: input.kind,
+                      legalEntityId: legalEntityId.toLowerCase(),
+                      asOfDate: input.asOfDate ?? null,
+                      includeTaxEstimates: input.includeTaxEstimates ?? true,
+                      lang: input.lang ?? 'vi',
+                    }
+                  : input.kind === 'ar_reminder_drafts'
             ? {
                 kind: input.kind,
                 legalEntityId: legalEntityId.toLowerCase(),
@@ -361,7 +381,8 @@ type VyLyDraftProposalType =
   | 'recurring_expense_draft_pack'
   | 'vat_tie_audit_brief'
   | 'bank_unmatched_triage_pack'
-  | 'books_health_and_unusual_entries_pack';
+  | 'books_health_and_unusual_entries_pack'
+  | 'bad_debt_and_cash_forecast_pack';
 
 async function findExistingDraftProposal(
   ctx: CommandContext,
@@ -2445,6 +2466,320 @@ async function handleBooksHealthAndUnusualEntriesPackDispatch(
   });
 }
 
+function buildShortfallWeeks(
+  series: readonly { readonly date: string; readonly balance: string }[],
+): VyLyCashShortfallWeekItem[] {
+  const weeks: VyLyCashShortfallWeekItem[] = [];
+  for (let w = 0; w < VY_LY_CASH_SHORTFALL_WEEKS_MAX; w += 1) {
+    const slice = series.slice(w * 7, w * 7 + 7);
+    if (slice.length === 0) break;
+    let minDay = slice[0]!;
+    let minBal = money(minDay.balance);
+    for (let i = 1; i < slice.length; i += 1) {
+      const candidate = slice[i]!;
+      const bal = money(candidate.balance);
+      if (bal.lessThan(minBal)) {
+        minBal = bal;
+        minDay = candidate;
+      }
+    }
+    if (minBal.isNegative()) {
+      weeks.push({
+        week: w + 1,
+        startDate: slice[0]!.date,
+        endDate: slice[slice.length - 1]!.date,
+        minBalance: canonical(minBal),
+        minDate: minDay.date,
+        shortfall: canonical(minBal.abs()),
+      });
+    }
+  }
+  return weeks;
+}
+
+function buildBadDebtBuckets(
+  rows: readonly {
+    readonly band: (typeof RECEIVABLE_REVIEW_BANDS)[number];
+    readonly amountDue: string;
+    readonly provision: string;
+  }[],
+): { buckets: VyLyBadDebtBucketItem[]; overdueTotal: string } {
+  const acc = new Map<
+    (typeof RECEIVABLE_REVIEW_BANDS)[number],
+    { count: number; amountDue: ReturnType<typeof money>; provision: ReturnType<typeof money> }
+  >();
+  let overdue = money('0');
+  for (const row of rows) {
+    const due = money(row.amountDue);
+    const prov = money(row.provision);
+    overdue = overdue.plus(due);
+    const existing = acc.get(row.band);
+    if (existing) {
+      existing.count += 1;
+      existing.amountDue = existing.amountDue.plus(due);
+      existing.provision = existing.provision.plus(prov);
+    } else {
+      acc.set(row.band, { count: 1, amountDue: due, provision: prov });
+    }
+  }
+  const buckets: VyLyBadDebtBucketItem[] = [];
+  for (const band of RECEIVABLE_REVIEW_BANDS) {
+    const entry = acc.get(band);
+    if (!entry || entry.count === 0) continue;
+    buckets.push({
+      band,
+      invoiceCount: entry.count,
+      amountDue: canonical(entry.amountDue),
+      referencePercent: REFERENCE_PERCENT[band],
+      requiredProvision: canonical(entry.provision),
+    });
+  }
+  return { buckets, overdueTotal: canonical(overdue) };
+}
+
+async function handleBadDebtAndCashForecastPackDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'bad_debt_and_cash_forecast_pack' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được báo cáo dự phòng nợ xấu và dự báo dòng tiền',
+    );
+  }
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'bad_debt_and_cash_forecast_pack',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'bad_debt_and_cash_forecast_pack',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const queryCtx = ctx as unknown as QueryContext;
+  const dbToday = await databaseToday(ctx.trx);
+  // Clamp future dates once so badDebtProvision and financeCashForecast share one reporting date.
+  const effectiveAsOf = input.asOfDate !== undefined && input.asOfDate < dbToday ? input.asOfDate : dbToday;
+  const includeTaxEstimates = input.includeTaxEstimates ?? true;
+  const lang = input.lang ?? 'vi';
+
+  // badDebtProvision internally calls provisionBalance(ctx, legalEntityId, asOf, accounts.provision),
+  // reusing both without issuing a duplicate aggregate scan on ludy_finance.journal_line.
+  const [provision, forecast, locale] = await Promise.all([
+    badDebtProvision(queryCtx, { asOf: effectiveAsOf, legalEntityId, overrides: [] }),
+    financeCashForecast(queryCtx, {
+      asOf: effectiveAsOf,
+      legalEntityId,
+      includeTaxEstimates,
+    }),
+    orgLocale(ctx),
+  ]);
+
+  const currency = (provision.bookCurrency ?? locale.baseCurrency).trim().toUpperCase();
+  const hasForecastMovement =
+    forecast.topItems.length > 0 ||
+    forecast.checkpoints.some((c) => !money(c.receipts).isZero() || !money(c.payments).isZero());
+  const hasData =
+    !forecast.empty ||
+    hasForecastMovement ||
+    provision.rows.length > 0 ||
+    !money(provision.existing).isZero() ||
+    !money(provision.undated).isZero();
+
+  if (!hasData) {
+    ctx.audit({
+      dispatch_kind: 'bad_debt_and_cash_forecast_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      as_of_date: effectiveAsOf,
+      status: 'empty',
+      no_data: true,
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'bad_debt_and_cash_forecast_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  const regime =
+    provision.regime ?? (await effectiveBooksRegime(queryCtx, legalEntityId, effectiveAsOf)).regime;
+  const accounts = provision.accounts ?? badDebtAccountsFor(regime);
+
+  // Strictly zero-PII aggregate aging/provision buckets (zero party names, party IDs, or invoice numbers).
+  const { buckets, overdueTotal } = buildBadDebtBuckets(provision.rows);
+  const shortfallWeeks = buildShortfallWeeks(forecast.series);
+
+  const requiredDec = money(provision.required);
+  const bookedDec = money(provision.existing);
+  const diffDec = money(provision.difference);
+  const lowDec = money(forecast.low.balance);
+  const shortfallDec = lowDec.isNegative() ? lowDec.abs() : money('0');
+  const totalExposureDec = diffDec.abs().plus(shortfallDec);
+
+  const checkpointOf = (days: 30 | 60 | 90): string =>
+    forecast.checkpoints.find((c) => c.days === days)?.balance ??
+    forecast.series[days]?.balance ??
+    forecast.low.balance;
+
+  const day30Balance = canonical(money(checkpointOf(30)));
+  const day60Balance = canonical(money(checkpointOf(60)));
+  const day90Balance = canonical(money(checkpointOf(90)));
+  const requiredProvision = canonical(requiredDec);
+  const bookedProvision = canonical(bookedDec);
+  const provisionDifference = canonical(diffDec);
+  const shortfallAmount = canonical(shortfallDec);
+  const totalAmount = canonical(totalExposureDec);
+  const itemCount = buckets.length + shortfallWeeks.length;
+
+  const regimeLabel = ACCOUNTING_STANDARD_META[regime].shortLabel;
+  const reviewBriefRaw =
+    lang === 'en'
+      ? `${regimeLabel} (${accounts.provision}/${accounts.expense}): required allowance ${requiredProvision} vs booked ${bookedProvision} ${currency} (${provision.kind}: ${provisionDifference}). 13-week low ${canonical(lowDec)} ${currency} on ${forecast.low.date} (${shortfallWeeks.length} shortfall weeks). Review only; nothing posted, sent, or transferred.`
+      : `${regimeLabel} (TK ${accounts.provision}/TK ${accounts.expense}): dự phòng cần trích ${requiredProvision} so với đã trích ${bookedProvision} ${currency} (${provision.kind === 'top_up' ? 'trích thêm' : provision.kind === 'release' ? 'hoàn nhập' : 'không đổi'}: ${provisionDifference}). Điểm thấp 13 tuần ${canonical(lowDec)} ${currency} ngày ${forecast.low.date} (${shortfallWeeks.length} tuần thiếu hụt). Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
+  const reviewBrief = reviewBriefRaw.slice(0, 600);
+
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'bad_debt_and_cash_forecast_pack',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    asOfDate: effectiveAsOf,
+    currency,
+    regime,
+    badDebt: {
+      expenseAccount: accounts.expense,
+      provisionAccount: accounts.provision,
+      ruleSource: provision.rule.source.slice(0, 120),
+      ruleExpired: provision.rule.expired,
+      overdueTotal,
+      undatedReceivables: canonical(money(provision.undated)),
+      requiredProvision,
+      bookedProvision,
+      provisionDifference,
+      provisionKind: provision.kind,
+      truncated: provision.truncated,
+      buckets,
+    },
+    cashForecast: {
+      openingCash: canonical(money(forecast.openingCash)),
+      day30Balance,
+      day60Balance,
+      day90Balance,
+      lowDate: forecast.low.date,
+      lowBalance: canonical(lowDec),
+      shortfallAmount,
+      overdueReceiptsNotCounted: canonical(money(forecast.overdueReceiptsNotCounted)),
+      unlinkedReceivablesNotCounted: canonical(money(forecast.unlinkedReceivablesNotCounted)),
+      includeTaxEstimates,
+      hasDipAlert: Boolean(forecast.cashDipAlert),
+      truncated: forecast.truncated,
+      shortfallWeeks,
+    },
+    reviewBrief,
+    totalAmount,
+    itemCount,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    outboundSendAllowed: false,
+    ledgerPostAllowed: false,
+    bankTransferAllowed: false,
+  });
+
+  const title = `Vy -> Ly: Dự phòng nợ xấu (TK ${accounts.provision}: ${provisionDifference} ${currency}) & dự báo tiền 13 tuần (${shortfallWeeks.length} tuần thiếu hụt) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'bad_debt_and_cash_forecast_pack',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    as_of_date: effectiveAsOf,
+    proposal_id: inserted.id,
+    provision_account: accounts.provision,
+    expense_account: accounts.expense,
+    provision_kind: provision.kind,
+    shortfall_weeks: shortfallWeeks.length,
+    item_count: itemCount,
+    total_amount: totalAmount,
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', 'Vy giao Ly lập báo cáo dự phòng nợ xấu và dự báo tiền 13 tuần chờ rà soát (chưa ghi sổ)');
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'bad_debt_and_cash_forecast_pack' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'bad_debt_and_cash_forecast_pack',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount,
+    totalAmount,
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: 0,
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
 export const vyLyReadinessQuery = defineQuery({
   name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
@@ -2523,6 +2858,9 @@ export const vyLyDispatchCommand = defineCommand({
     if (input.kind === 'books_health_and_unusual_entries_pack') {
       return handleBooksHealthAndUnusualEntriesPackDispatch(ctx, legalEntityId, input, requestHash);
     }
+    if (input.kind === 'bad_debt_and_cash_forecast_pack') {
+      return handleBadDebtAndCashForecastPackDispatch(ctx, legalEntityId, input, requestHash);
+    }
     return handleApPayoutBatchDraftDispatch(ctx, legalEntityId, input, requestHash);
   },
 });
@@ -2580,7 +2918,8 @@ export const vyLyDraftAcknowledgeCommand = defineCommand({
                 ? '/vat'
                 : payload.draftType === 'bank_unmatched_triage_pack'
                   ? '/bank'
-                  : payload.draftType === 'books_health_and_unusual_entries_pack'
+                  : payload.draftType === 'books_health_and_unusual_entries_pack' ||
+                      payload.draftType === 'bad_debt_and_cash_forecast_pack'
                     ? '/accounting'
                     : '/vendors',
     };

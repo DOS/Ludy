@@ -569,4 +569,91 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('forwards pit_annual_reconcile_pack tax year month and idempotencyKey from free-text dispatch', async () => {
+    const pitAnnualResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'pit_annual_reconcile_pack',
+      pack: {
+        kind: 'pit_annual_reconcile_pack',
+        taxYear: 2025,
+        glAvailable: false,
+        status: 'unposted',
+        totalsSuppressed: true,
+        employeePitSuppressed: true,
+        contractorPitSuppressed: false,
+        totals: {
+          employeePitTotal: null,
+          contractorPitTotal: null,
+          expectedTotalPit: null,
+          gl3335OpeningCredit: null,
+          gl3335OpeningDebit: null,
+          gl3335AnnualCredit: null,
+          gl3335AnnualDebit: null,
+          gl3335ClosingCredit: null,
+          gl3335ClosingDebit: null,
+          annualDelta: null,
+          unpaidRemaining: null,
+        },
+        discrepancies: {
+          mismatchMonths: 0,
+          unpostedMonths: 1,
+          partialPaymentMonths: 0,
+          matchedMonths: 0,
+          notDueMonths: 11,
+          frozenRunCount: 1,
+        },
+        suppressedMonthCount: 1,
+        checklist: {
+          total: 1,
+          eligible: 0,
+          authorized: 0,
+          pendingAuth: 1,
+          declined: 0,
+          missing03Tncn: 0,
+          erasedCount: 0,
+        },
+        months: [],
+      },
+      summaryVi: 'Quyết toán TNCN 2025 (05/QTT-TNCN, unposted)',
+      summaryEn: 'Annual PIT reconcile 2025 (05/QTT-TNCN, unposted)',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [...readinessOk.supportedPacks, 'pit_annual_reconcile_pack' as const],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => pitAnnualResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-pit-2025';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'đối chiếu quyết toán 05/QTT-TNCN năm 2025',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('pit_annual_reconcile_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'pit_annual_reconcile_pack',
+        month: '2025-12',
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });
