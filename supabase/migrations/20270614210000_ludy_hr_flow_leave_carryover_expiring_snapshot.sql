@@ -114,11 +114,12 @@ BEGIN
     SELECT
       ar.le_id,
       ar.target_year,
+      (ar.expires_on < p_as_of_date) AS is_overdue,
       COUNT(*) FILTER (WHERE ar.expires_on >= p_as_of_date)::integer AS expiring_soon_cnt,
       COUNT(*) FILTER (WHERE ar.expires_on < p_as_of_date)::integer AS expired_unprocessed_cnt,
       MIN(ar.expires_on) AS earliest_exp
     FROM at_risk ar
-    GROUP BY ar.le_id, ar.target_year
+    GROUP BY ar.le_id, ar.target_year, (ar.expires_on < p_as_of_date)
   )
   SELECT
     g.le_id,
@@ -128,14 +129,14 @@ BEGIN
     (g.expiring_soon_cnt + g.expired_unprocessed_cnt)::integer,
     g.earliest_exp,
     CASE
-      WHEN g.expired_unprocessed_cnt > 0 THEN 'overdue'::text
+      WHEN g.is_overdue THEN 'overdue'::text
       WHEN (g.earliest_exp - p_as_of_date) <= 7 THEN 'd7'::text
       WHEN (g.earliest_exp - p_as_of_date) <= 14 THEN 'd14'::text
       ELSE 'd30'::text
     END
   FROM grouped g
   WHERE (g.expiring_soon_cnt + g.expired_unprocessed_cnt) > 0
-  ORDER BY g.le_id ASC, g.target_year ASC;
+  ORDER BY g.le_id ASC, g.target_year ASC, g.is_overdue DESC;
 END $$;
 
 REVOKE ALL ON FUNCTION ludy_hr.flow_leave_carryover_expiring_snapshot(date, integer, uuid, integer)

@@ -533,7 +533,9 @@ interface HrLeaveCarryoverExpiringSnapshotRow {
   bucket: string;
 }
 
-function resolveLeaveCarryoverHorizonDays(triggerConfig: Record<string, unknown> | undefined): number {
+function resolveLeaveCarryoverHorizonDays(
+  triggerConfig: Readonly<Record<string, unknown>> | undefined,
+): number {
   const raw = triggerConfig?.horizonDays;
   if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1) {
     return Math.min(30, Math.max(1, Math.floor(raw)));
@@ -6069,7 +6071,10 @@ async function hydrateTriggerSnapshot(
           ${toYearFilter}::integer
         )
       `.execute(trx);
-      const row = rows[0];
+      const row =
+        typeof ref.scalars.bucket === 'string'
+          ? rows.find((r) => (r.bucket === 'overdue') === (ref.scalars.bucket === 'overdue'))
+          : rows[0];
       if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -9843,11 +9848,12 @@ async function loadDryRunSamples(
           SELECT
             ar.le_id,
             ar.target_year,
+            (ar.expires_on < ${asOfDate}::date) AS is_overdue,
             COUNT(*) FILTER (WHERE ar.expires_on >= ${asOfDate}::date)::integer AS expiring_soon_cnt,
             COUNT(*) FILTER (WHERE ar.expires_on < ${asOfDate}::date)::integer AS expired_unprocessed_cnt,
             MIN(ar.expires_on) AS earliest_exp
           FROM at_risk ar
-          GROUP BY ar.le_id, ar.target_year
+          GROUP BY ar.le_id, ar.target_year, (ar.expires_on < ${asOfDate}::date)
         )
         SELECT
           g.le_id AS legal_entity_id,
@@ -9857,14 +9863,14 @@ async function loadDryRunSamples(
           (g.expiring_soon_cnt + g.expired_unprocessed_cnt)::integer AS total_at_risk_count,
           g.earliest_exp AS earliest_expiry_on,
           CASE
-            WHEN g.expired_unprocessed_cnt > 0 THEN 'overdue'::text
+            WHEN g.is_overdue THEN 'overdue'::text
             WHEN (g.earliest_exp - ${asOfDate}::date) <= 7 THEN 'd7'::text
             WHEN (g.earliest_exp - ${asOfDate}::date) <= 14 THEN 'd14'::text
             ELSE 'd30'::text
           END AS bucket
         FROM grouped g
         WHERE (g.expiring_soon_cnt + g.expired_unprocessed_cnt) > 0
-        ORDER BY g.le_id ASC, g.target_year ASC
+        ORDER BY g.le_id ASC, g.target_year ASC, g.is_overdue DESC
         LIMIT ${limit}
       `.execute(ctx.trx);
 
@@ -9882,7 +9888,9 @@ async function loadDryRunSamples(
             expiringSoonCount,
           }) ?? 'd30';
         return {
-          recordId: row.legal_entity_id,
+          recordId: deterministicFlowUuid(
+            `${ctx.orgId}:${row.legal_entity_id}:${toYear}:${bucket === 'overdue' ? 'overdue' : 'upcoming'}`,
+          ),
           values: {
             'leaveCarryover.legalEntityId': row.legal_entity_id,
             'leaveCarryover.toYear': toYear,

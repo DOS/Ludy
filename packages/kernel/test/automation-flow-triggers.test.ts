@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   getDefaultFlowTriggerConfig,
   validateFlowTriggerConfig,
+  zFlowSteps,
 } from '@ludy/kernel-contract';
 import {
   evaluateFlowConditions,
@@ -2177,6 +2178,7 @@ describe('Wave 46-5 PDPL-safe hr.leave.carryover_expiring trigger and template (
     expect(copy).not.toMatch(/\bAsk\s+\w+/i);
 
     const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
     expect(steps.map((s) => s.actionType)).toEqual([
       'kernel.flow.create_task',
       'kernel.notification.dispatch',
@@ -2185,5 +2187,6 @@ describe('Wave 46-5 PDPL-safe hr.leave.carryover_expiring trigger and template (
     expect(String(steps[0]?.config.title)).not.toContain('{{');
     expect(String(steps[0]?.config.description)).not.toContain('{{');
     expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(copy).not.toMatch(/admin-only review task|chỉ cho quản trị viên/i);
   });
 });

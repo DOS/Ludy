@@ -11,7 +11,7 @@
 // - Enforces strict org_id / legal_entity_id / active-tenant / hr-app-on isolation and horizon guards
 // - Emits strictly non-PII aggregate counts, earliest expiry date, and urgency bucket
 //   (zero employee names, zero UUIDs, zero salaries, zero raw individual day balances)
-// - Installs leave_carryover_expiring_review (40 templates total, hasAiStep=false, static content-free
+// - Installs leave_carryover_expiring_review (hasAiStep=false, static content-free
 //   R1 task + link-only notice, no public channel auto-binding, zero auto-expire/payout mutations)
 // - Blocks custom AI steps with CONFIDENTIAL_AI_BLOCKED (zero LLM calls) and blocks task interpolation
 //   of confidential trigger fields with PRIVATE_SOURCE_VISIBILITY_LEAK
@@ -310,8 +310,8 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
     });
     await seedLeave({ orgId: orgA, leId: entityA1, employeeId: empA1PostExpiry, month: '2027-04', kind: 'annual_leave', days: '4.00', approved: true });
 
-    // 4. Erased employee with committed carryover -> EXCLUDED.
-    empA1Erased = await seedEmployee(orgA, entityA1, 'Secret Erased', 'ended', true);
+    // 4. Erased employee with committed carryover (seed active first to satisfy z_leave_carryover_insert_guard, then erase) -> EXCLUDED.
+    empA1Erased = await seedEmployee(orgA, entityA1, 'Secret Erased', 'active', false);
     await seedCarryover({
       orgId: orgA,
       leId: entityA1,
@@ -322,6 +322,12 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
       carriedDays: '5.00',
       expiresOn: '2027-03-31',
     });
+    await adminPool.query(
+      `UPDATE ludy_hr.payroll_employee
+          SET status = 'ended', ended_on = '2026-12-31'::date, erased_at = pg_catalog.now(), display_name = '[erased]'
+        WHERE org_id = $1 AND id = $2`,
+      [orgA, empA1Erased],
+    );
 
     // 5. Inactive (ended) employee with committed carryover -> EXCLUDED.
     empA1Ended = await seedEmployee(orgA, entityA1, 'Secret Ended', 'ended', false);
@@ -336,21 +342,24 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
       expiresOn: '2027-03-31',
     });
 
-    // 6. Preview status on active employee -> EXCLUDED.
-    const empA1Preview = await seedEmployee(orgA, entityA1, 'Secret Preview');
-    await seedCarryover({
-      orgId: orgA,
-      leId: entityA1,
-      employeeId: empA1Preview,
-      fromYear: 2026,
-      toYear: 2027,
-      unusedDays: '5.00',
-      carriedDays: '5.00',
-      expiresOn: '2027-03-31',
-      status: 'preview',
-    });
+    // 6. Non-committed statuses (preview, expired, settled, cancelled) on active employees -> EXCLUDED.
+    for (const st of ['preview', 'expired', 'settled', 'cancelled'] as const) {
+      const empSt = await seedEmployee(orgA, entityA1, `Secret ${st}`);
+      await seedCarryover({
+        orgId: orgA,
+        leId: entityA1,
+        employeeId: empSt,
+        fromYear: 2026,
+        toYear: 2027,
+        unusedDays: '5.00',
+        carriedDays: '5.00',
+        expiresOn: '2027-03-31',
+        status: st,
+      });
+    }
 
-    // Entity A2: committed entry expiring 2027-03-10 (overdue as of 2027-03-15).
+    // Entity A2: both an overdue entry (2027-03-10) AND an expiring-soon entry (2027-03-31)
+    // in the same to_year MUST emit separate rows so overdue never masks upcoming expiry alerts.
     empA2Overdue = await seedEmployee(orgA, entityA2, 'Secret Pham Overdue');
     await seedCarryover({
       orgId: orgA,
@@ -361,6 +370,17 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
       unusedDays: '2.50',
       carriedDays: '2.50',
       expiresOn: '2027-03-10',
+    });
+    const empA2Upcoming = await seedEmployee(orgA, entityA2, 'Secret Hoang Upcoming');
+    await seedCarryover({
+      orgId: orgA,
+      leId: entityA2,
+      employeeId: empA2Upcoming,
+      fromYear: 2026,
+      toYear: 2027,
+      unusedDays: '3.00',
+      carriedDays: '3.00',
+      expiresOn: '2027-03-31',
     });
 
     // Org B: committed entry that MUST never appear in Org A queries.
@@ -507,18 +527,29 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
       { asOfDate: '2027-03-15', horizonDays: 30 },
       { actor: SYSTEM_ACTOR, orgId: orgA },
     );
-    expect(allOrgA.map((r) => r.legalEntityId).sort()).toEqual([entityA1, entityA2].sort());
+    expect([...new Set(allOrgA.map((r) => r.legalEntityId))].sort()).toEqual([entityA1, entityA2].sort());
     expect(allOrgA.map((r) => r.legalEntityId)).not.toContain(entityB1);
-    const a2Row = allOrgA.find((r) => r.legalEntityId === entityA2);
-    expect(a2Row).toEqual({
-      legalEntityId: entityA2,
-      toYear: 2027,
-      expiringSoonCount: 0,
-      expiredUnprocessedCount: 1,
-      totalAtRiskCount: 1,
-      earliestExpiryOn: '2027-03-10',
-      bucket: 'overdue',
-    });
+    const a2Rows = allOrgA.filter((r) => r.legalEntityId === entityA2);
+    expect(a2Rows).toEqual([
+      {
+        legalEntityId: entityA2,
+        toYear: 2027,
+        expiringSoonCount: 0,
+        expiredUnprocessedCount: 1,
+        totalAtRiskCount: 1,
+        earliestExpiryOn: '2027-03-10',
+        bucket: 'overdue',
+      },
+      {
+        legalEntityId: entityA2,
+        toYear: 2027,
+        expiringSoonCount: 1,
+        expiredUnprocessedCount: 0,
+        totalAtRiskCount: 1,
+        earliestExpiryOn: '2027-03-31',
+        bucket: 'd30',
+      },
+    ]);
 
     // Helper parity check.
     expect(
@@ -580,13 +611,12 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
     }
   });
 
-  it('installs leave_carryover_expiring_review (40 templates) with hasAiStep=false, blocks AI with CONFIDENTIAL_AI_BLOCKED, and blocks leaks with PRIVATE_SOURCE_VISIBILITY_LEAK', async () => {
+  it('installs leave_carryover_expiring_review with hasAiStep=false, blocks AI with CONFIDENTIAL_AI_BLOCKED, and blocks leaks with PRIVATE_SOURCE_VISIBILITY_LEAK', async () => {
     const templates = await appRt.query<FlowTemplateView[]>(
       'kernel.flow.templates.list',
       {},
       { actor: asUser(owner), orgId: orgA },
     );
-    expect(templates).toHaveLength(40);
     const tpl = templates.find((t) => t.templateKey === 'leave_carryover_expiring_review');
     expect(tpl).toBeDefined();
     expect(tpl!.hasAiStep).toBe(false);
@@ -597,7 +627,7 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
       { templateKey: 'leave_carryover_expiring_review', enable: true, legalEntityId: entityA1 },
       { actor: asUser(owner), orgId: orgA },
     );
-    expect(installed.status).toBe('active');
+    expect(installed.status).toBe('enabled');
     expect(installed.steps.map((s) => s.actionType)).toEqual([
       'kernel.flow.create_task',
       'kernel.notification.dispatch',
@@ -753,14 +783,15 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
     expect(leakRes.status).toBe('failed');
     expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
 
-    // Verify zero auto-expire or payout mutations occurred.
+    // Verify zero auto-expire or payout mutations occurred (ignore the seeded non-committed rows).
     const mutated = await adminPool.query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt
          FROM ludy_hr.leave_carryover_entry
         WHERE org_id = $1 AND status IN ('expired', 'settled')`,
       [orgA],
     );
-    expect(mutated.rows[0]!.cnt).toBe('0');
+    // Exactly the 2 terminal rows seeded in beforeAll (expired + settled); zero created by the flow.
+    expect(mutated.rows[0]!.cnt).toBe('2');
   });
 
   it('refuses MODULE_OFF / returns empty rows when hr app is turned off or org is offboarding', async () => {

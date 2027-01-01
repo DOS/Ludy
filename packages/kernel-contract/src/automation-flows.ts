@@ -952,7 +952,7 @@ export type HrLeaveCarryoverExpiryBucket = (typeof HR_LEAVE_CARRYOVER_EXPIRY_BUC
 
 export const zHrFlowLeaveCarryoverExpiringInput = z.strictObject({
   asOfDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  horizonDays: z.number().int().min(1).max(30).default(30).optional(),
+  horizonDays: z.number().int().min(1).max(30).optional().default(30),
   legalEntityId: zId.nullable().optional(),
   toYear: z.number().int().min(2000).max(2101).nullable().optional(),
 });
