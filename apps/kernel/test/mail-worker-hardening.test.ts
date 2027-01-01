@@ -4595,4 +4595,166 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     ).rejects.toThrow('boom');
     expect(errCloseCount).toBe(1);
   });
+
+  it('persists and clears per-folder condstoreSynced marker across idle and transition IMAP sync passes (#14317)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'u@example.com', password: 'pw' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    const folders = [{ providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 }];
+    let savedCursor: string | null = JSON.stringify({
+      v: 1,
+      flagOffsets: { INBOX: 200 },
+      condstoreSynced: ['DeletedFolder'],
+      condstoreFullSweeps: ['DeletedFolder'],
+    });
+    let returnCondstoreSynced = true;
+    let returnNextCondstoreAfterUid = 0;
+    let returnNextCondstoreTargetModseq: string | null = null;
+    let returnNextCondstoreFullSweep = false;
+    const seenPrior: Array<{ condstoreSynced?: boolean | undefined; condstoreFullSweep?: boolean | undefined }> = [];
+
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') {
+          return {
+            mailboxId: MAILBOX_ID,
+            scope: 'private',
+            ownerUserId: null,
+            provider: 'imap_smtp',
+            emailAddress: 'u@example.com',
+            status: 'active',
+            syncCursor: savedCursor,
+            lastSyncedAt: null,
+            imapHost: 'imap.example.com',
+            imapPort: 993,
+            smtpHost: 'smtp.example.com',
+            smtpPort: 465,
+            credential: {
+              keyId: sealed.keyId,
+              envelope: sealed.envelope.toString('base64'),
+              tokenExpiresAt: null,
+            },
+          } satisfies MailMailboxWorkerContextView;
+        }
+        if (name === 'mail.sync.imap_state') {
+          return {
+            folders: [
+              {
+                folderId: '00000000-0000-4000-8000-000000000001',
+                providerFolderId: 'INBOX',
+                name: 'Inbox',
+                kind: 'inbox',
+                sortOrder: 10,
+                imapUidvalidity: 77,
+                imapUidnext: 601,
+                imapHighestmodseq: '500',
+                knownUids: [1, 2, 3],
+              },
+            ],
+          } satisfies MailSyncImapStateView;
+        }
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        zMailSyncApplyInput.parse(input);
+        if (input.nextCursor !== undefined) savedCursor = input.nextCursor;
+        return { mailboxId: MAILBOX_ID, upserted: 0, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      openSyncSession() {
+        return {
+          async listFoldersDetailed() {
+            return { folders, foldersComplete: true };
+          },
+          async syncFolder(_folderName: string, prior: { condstoreSynced?: boolean | undefined; condstoreFullSweep?: boolean | undefined }) {
+            seenPrior.push({
+              condstoreSynced: prior.condstoreSynced,
+              condstoreFullSweep: prior.condstoreFullSweep,
+            });
+            return {
+              state: {
+                providerFolderId: 'INBOX',
+                uidvalidity: 77,
+                uidnext: 601,
+                highestmodseq: '500',
+                uidvalidityReset: false,
+              },
+              upserts: [],
+              deletedUids: [],
+              flagUpdates: [],
+              nextFlagSweepOffset: 0,
+              nextCondstoreAfterUid: returnNextCondstoreAfterUid,
+              nextCondstoreTargetModseq: returnNextCondstoreTargetModseq,
+              condstoreSynced: returnCondstoreSynced,
+              nextCondstoreFullSweep: returnNextCondstoreFullSweep,
+              hasMore: returnNextCondstoreFullSweep,
+            };
+          },
+          async close() {},
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    const deps = {
+      workerDb: {} as Db,
+      runtime,
+      store: makeMemoryStore(),
+      extract: makeExtractStub(),
+      broker,
+      mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+    };
+
+    // Pass 1: interrupted full sweep persists condstoreFullSweeps: ['INBOX'] and prunes DeletedFolder markers.
+    returnCondstoreSynced = false;
+    returnNextCondstoreAfterUid = 500;
+    returnNextCondstoreTargetModseq = '500';
+    returnNextCondstoreFullSweep = true;
+    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
+    expect(seenPrior).toEqual([{ condstoreSynced: false, condstoreFullSweep: false }]);
+    expect(JSON.parse(savedCursor ?? '{}')).toEqual({
+      v: 1,
+      flagOffsets: { INBOX: 0 },
+      condstoreAfterUids: { INBOX: 500 },
+      condstoreTargets: { INBOX: '500' },
+      condstoreFullSweeps: ['INBOX'],
+    });
+
+    // Pass 2: resumed full sweep receives condstoreFullSweep: true; completion clears it and persists condstoreSynced.
+    returnCondstoreSynced = true;
+    returnNextCondstoreAfterUid = 0;
+    returnNextCondstoreTargetModseq = null;
+    returnNextCondstoreFullSweep = false;
+    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
+    expect(seenPrior).toEqual([
+      { condstoreSynced: false, condstoreFullSweep: false },
+      { condstoreSynced: false, condstoreFullSweep: true },
+    ]);
+    expect(JSON.parse(savedCursor ?? '{}')).toEqual({
+      v: 1,
+      flagOffsets: { INBOX: 0 },
+      condstoreSynced: ['INBOX'],
+    });
+
+    // Pass 3: saved marker passes condstoreSynced: true; returning false clears the field cleanly.
+    returnCondstoreSynced = false;
+    await runMailSyncJob(deps, { orgId: ORG_ID, mailboxId: MAILBOX_ID });
+    expect(seenPrior).toEqual([
+      { condstoreSynced: false, condstoreFullSweep: false },
+      { condstoreSynced: false, condstoreFullSweep: true },
+      { condstoreSynced: true, condstoreFullSweep: false },
+    ]);
+    expect(JSON.parse(savedCursor ?? '{}')).toEqual({
+      v: 1,
+      flagOffsets: { INBOX: 0 },
+    });
+  });
 });
