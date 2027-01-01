@@ -6,10 +6,13 @@ import { EgressError, type EgressOptions, type EgressResponse, type GuardedReque
 import { FxRateMemoryCache } from '@ludy/mod-finance';
 import {
   FX_RATE_ENDPOINTS,
+  FX_RATE_FAILURE_BACKOFF_BASE_MS,
+  FX_RATE_FAILURE_BACKOFF_MAX_MS,
   FX_RATE_FETCH_TIMEOUT_MS,
   FX_RATE_FORCE_REFRESH_COOLDOWN_MS,
   FX_RATE_FORCE_REFRESH_ROLES,
   FX_RATE_MAX_RESPONSE_BYTES,
+  FX_RATE_WAF_BACKOFF_BASE_MS,
   buildFxRateEgressOptions,
   lookupFxRates,
   type FxRateFetcher,
@@ -33,7 +36,7 @@ const SAMPLE_BIDV_JSON = JSON.stringify({
   ],
 });
 
-function okResponse(url: string, body: string, contentType = 'application/json'): EgressResponse {
+function okResponse(url: string, body: string, contentType: string | null = 'application/json'): EgressResponse {
   return {
     url,
     status: 200,
@@ -42,6 +45,14 @@ function okResponse(url: string, body: string, contentType = 'application/json')
     truncated: false,
   };
 }
+
+const SAMPLE_SBV_JSON = JSON.stringify({
+  effectiveDate: '2026-12-10',
+  centralRate: '24,256',
+});
+
+const SAMPLE_WAF_REJECTED_HTML =
+  '<html><head><title>Request Rejected</title></head><body>The requested URL was rejected. Please consult with your administrator.<br><br>Your support ID is: 9876543210123456789</body></html>';
 
 describe('lookupFxRates', () => {
   it('enforces hardcoded HTTPS JSON allowlist, timeout, and 512 KB cap on EgressOptions', () => {
@@ -258,5 +269,223 @@ describe('lookupFxRates', () => {
     expect(warmDisabled.stale).toBe(true);
     expect(warmDisabled.unavailableReason).toBe('disabled');
     expect(warmDisabled.rates.map((r) => r.currency)).toEqual(['USD']);
+  });
+
+  it('rejects HTTP 200 HTML "Request Rejected" WAF responses without leaking HTML and applies exponential WAF backoff (#14312)', async () => {
+    const cache = new FxRateMemoryCache();
+    let nowMs = Date.UTC(2027, 0, 1, 12, 0, 0);
+    const fetcher = vi.fn<FxRateFetcher>(async (url) =>
+      okResponse(url, SAMPLE_WAF_REJECTED_HTML, 'text/html; charset=utf-8'),
+    );
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const first = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+      expect(first).toEqual({
+        source: 'sbv',
+        effectiveDate: null,
+        fetchedAt: null,
+        stale: true,
+        unavailableReason: 'upstream_unavailable',
+        rates: [],
+      });
+      const serialized = JSON.stringify(first).toLowerCase();
+      expect(serialized).not.toContain('request rejected');
+      expect(serialized).not.toContain('9876543210123456789');
+      expect(serialized).not.toContain('<html');
+      expect(logSpy).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      // Repeated requests (including owner forceRefresh) inside 15m WAF backoff must not hammer upstream.
+      nowMs += FX_RATE_WAF_BACKOFF_BASE_MS - 1_000;
+      const backedOff = await lookupFxRates(
+        { source: 'sbv', forceRefresh: true, actorRole: 'owner' },
+        { cache, fetcher, now: () => nowMs, enabled: true },
+      );
+      expect(backedOff.stale).toBe(true);
+      expect(backedOff.unavailableReason).toBe('upstream_unavailable');
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      // After 15m backoff expires, one probe fires; second WAF rejection doubles backoff to 30m.
+      nowMs += 1_000;
+      await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      nowMs += FX_RATE_WAF_BACKOFF_BASE_MS * 2 - 1_000;
+      await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // Third failure hits the 60m cap; subsequent recovery clears backoff immediately.
+      nowMs += 1_000;
+      await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+
+      nowMs += FX_RATE_FAILURE_BACKOFF_MAX_MS - 1_000;
+      await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+
+      nowMs += 1_000;
+      fetcher.mockResolvedValueOnce(okResponse(FX_RATE_ENDPOINTS.sbv.url, SAMPLE_SBV_JSON, 'application/json; charset=utf-8'));
+      const recovered = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      expect(recovered.stale).toBe(false);
+      expect(recovered.unavailableReason).toBeNull();
+      expect(recovered.rates[0]?.mid).toBe('24256');
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('rejects disguised HTML WAF body with JSON content-type and rejects non-JSON content-type early (#14312)', async () => {
+    const cache = new FxRateMemoryCache();
+    let nowMs = Date.UTC(2027, 0, 1, 12, 0, 0);
+
+    // Disguised HTML/WAF response claiming application/json.
+    const disguisedFetcher = vi.fn<FxRateFetcher>(async (url) =>
+      okResponse(url, `\uFEFF  ${SAMPLE_WAF_REJECTED_HTML}`, 'application/json'),
+    );
+    const disguised = await lookupFxRates(
+      { source: 'sbv' },
+      { cache, fetcher: disguisedFetcher, now: () => nowMs, enabled: true },
+    );
+    expect(disguised.stale).toBe(true);
+    expect(disguised.unavailableReason).toBe('upstream_unavailable');
+    expect(disguised.rates).toEqual([]);
+    expect(JSON.stringify(disguised).toLowerCase()).not.toContain('request rejected');
+    expect(disguisedFetcher).toHaveBeenCalledTimes(1);
+
+    // Within WAF backoff, disguised rejection is not refetched.
+    nowMs += FX_RATE_WAF_BACKOFF_BASE_MS - 1_000;
+    await lookupFxRates({ source: 'sbv' }, { cache, fetcher: disguisedFetcher, now: () => nowMs, enabled: true });
+    expect(disguisedFetcher).toHaveBeenCalledTimes(1);
+
+    // Non-JSON content-type (text/plain) rejected early even when body looks like JSON, and triggers WAF backoff.
+    const plainFetcher = vi.fn<FxRateFetcher>(async (url) =>
+      okResponse(url, SAMPLE_BIDV_JSON, 'text/plain; charset=utf-8'),
+    );
+    const plain = await lookupFxRates(
+      { source: 'bidv' },
+      { cache, fetcher: plainFetcher, now: () => nowMs, enabled: true },
+    );
+    expect(plain.stale).toBe(true);
+    expect(plain.unavailableReason).toBe('upstream_unavailable');
+    expect(plain.rates).toEqual([]);
+    expect(plainFetcher).toHaveBeenCalledTimes(1);
+
+    nowMs += 60_000;
+    await lookupFxRates({ source: 'bidv' }, { cache, fetcher: plainFetcher, now: () => nowMs, enabled: true });
+    expect(plainFetcher).toHaveBeenCalledTimes(1);
+
+    // vietcombank direct JSON feed with charset, +json, or null content-type continues to work cleanly.
+    const vcbFetcher = vi.fn<FxRateFetcher>(async (url) =>
+      okResponse(url, SAMPLE_VCB_JSON, 'application/vnd.api+json; charset=utf-8'),
+    );
+    const vcb = await lookupFxRates(
+      { source: 'vietcombank', currencies: ['USD'] },
+      { cache, fetcher: vcbFetcher, now: () => nowMs, enabled: true },
+    );
+    expect(vcb.stale).toBe(false);
+    expect(vcb.unavailableReason).toBeNull();
+    expect(vcb.rates[0]?.sell).toBe('25540');
+
+    // Omitted content-type (null) with valid JSON also works; HTML with null content-type is rejected.
+    const nullCache = new FxRateMemoryCache();
+    const nullJson = await lookupFxRates(
+      { source: 'bidv', currencies: ['USD'] },
+      { cache: nullCache, fetcher: async (url) => okResponse(url, SAMPLE_BIDV_JSON, null), now: () => nowMs, enabled: true },
+    );
+    expect(nullJson.stale).toBe(false);
+    expect(nullJson.rates[0]?.sell).toBe('25530');
+
+    const nullHtml = await lookupFxRates(
+      { source: 'sbv' },
+      { cache: nullCache, fetcher: async (url) => okResponse(url, SAMPLE_WAF_REJECTED_HTML, null), now: () => nowMs, enabled: true },
+    );
+    expect(nullHtml.stale).toBe(true);
+    expect(nullHtml.unavailableReason).toBe('upstream_unavailable');
+  });
+
+  it('preserves stale-cache fallback during WAF backoff, keeps fresh cache on failed forceRefresh, and applies transient backoff (#14312)', async () => {
+    const cache = new FxRateMemoryCache();
+    let nowMs = Date.UTC(2027, 0, 1, 9, 0, 0);
+    const fetcher = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_SBV_JSON, 'application/json'));
+
+    // Seed cache with valid SBV rates.
+    const seeded = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(seeded.stale).toBe(false);
+    expect(seeded.rates[0]?.mid).toBe('24256');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Admin forceRefresh hits WAF page -> caller sees stale unavailable, failure backoff starts,
+    // while regular reader still gets the fresh cached rate.
+    nowMs += FX_RATE_FORCE_REFRESH_COOLDOWN_MS + 1_000;
+    fetcher.mockResolvedValueOnce(okResponse(FX_RATE_ENDPOINTS.sbv.url, SAMPLE_WAF_REJECTED_HTML, 'text/html'));
+    const failedForce = await lookupFxRates(
+      { source: 'sbv', forceRefresh: true, actorRole: 'admin' },
+      { cache, fetcher, now: () => nowMs, enabled: true },
+    );
+    expect(failedForce.stale).toBe(true);
+    expect(failedForce.unavailableReason).toBe('upstream_unavailable');
+    expect(failedForce.rates[0]?.mid).toBe('24256');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    const normalWhileFresh = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(normalWhileFresh.stale).toBe(false);
+    expect(normalWhileFresh.rates[0]?.mid).toBe('24256');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+
+    // Advance past 30m fresh TTL (and past 15m WAF backoff): upstream fails with HTTP 500 -> consecutive failure 2 (2m backoff) + stale fallback.
+    nowMs += 31 * 60 * 1000;
+    fetcher.mockResolvedValueOnce({
+      url: FX_RATE_ENDPOINTS.sbv.url,
+      status: 500,
+      contentType: 'text/plain',
+      body: Buffer.from('error', 'utf8'),
+      truncated: false,
+    });
+    const staleOn500 = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(staleOn500.stale).toBe(true);
+    expect(staleOn500.unavailableReason).toBe('upstream_unavailable');
+    expect(staleOn500.rates[0]?.mid).toBe('24256');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    nowMs += FX_RATE_FAILURE_BACKOFF_BASE_MS - 1_000;
+    const staleDuringBackoff = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(staleDuringBackoff.stale).toBe(true);
+    expect(staleDuringBackoff.unavailableReason).toBe('upstream_unavailable');
+    expect(staleDuringBackoff.rates[0]?.mid).toBe('24256');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    // Kill switch takes precedence over active backoff.
+    const disabledDuringBackoff = await lookupFxRates(
+      { source: 'sbv' },
+      { cache, fetcher, now: () => nowMs, enabled: false },
+    );
+    expect(disabledDuringBackoff.unavailableReason).toBe('disabled');
+    expect(disabledDuringBackoff.rates[0]?.mid).toBe('24256');
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('clears failure backoff if system clock moves backwards (#14312)', async () => {
+    const cache = new FxRateMemoryCache();
+    let nowMs = Date.UTC(2027, 0, 1, 12, 0, 0);
+    const fetcher = vi.fn<FxRateFetcher>(async (url) => okResponse(url, SAMPLE_WAF_REJECTED_HTML, 'text/html'));
+
+    await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Clock steps back by 10 minutes: failure state is cleared and probe succeeds.
+    nowMs -= 10 * 60 * 1000;
+    fetcher.mockResolvedValueOnce(okResponse(FX_RATE_ENDPOINTS.sbv.url, SAMPLE_SBV_JSON, 'application/json'));
+    const recovered = await lookupFxRates({ source: 'sbv' }, { cache, fetcher, now: () => nowMs, enabled: true });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(recovered.stale).toBe(false);
+    expect(recovered.rates[0]?.mid).toBe('24256');
   });
 });
