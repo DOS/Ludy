@@ -2518,6 +2518,29 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(normRemitRes.pack.months.find((m) => m.month === '2026-02')!.gl3335Debit).toBe('3000000');
     }
 
+    // Case 7h (#14220): Split remittance across months (credit 1.4M in M04, debit 500k in M04 +
+    // debit 900k in M05) must null gl3335Debit on EVERY month row and annual debit/closing/unpaid.
+    const splitRemitRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '1400000', debit: '1400000', closingCredit: '0' },
+      '2026-04': { openingCredit: '0', credit: '1400000', debit: '500000', closingCredit: '900000' },
+      '2026-05': { openingCredit: '900000', credit: '0', debit: '900000', closingCredit: '0' },
+    });
+    const splitRemitRes = await splitRemitRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-split-${randomUUID().slice(0, 8)}` },
+    );
+    expect(splitRemitRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (splitRemitRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(splitRemitRes.pack.totals.gl3335AnnualDebit).toBeNull();
+      expect(splitRemitRes.pack.totals.gl3335ClosingCredit).toBeNull();
+      expect(splitRemitRes.pack.totals.unpaidRemaining).toBeNull();
+      expect(splitRemitRes.pack.months.find((m) => m.month === '2026-04')!.gl3335Debit).toBeNull();
+      expect(splitRemitRes.pack.months.find((m) => m.month === '2026-05')!.gl3335Debit).toBeNull();
+    }
+    expect(JSON.stringify(splitRemitRes)).not.toContain('500000');
+    expect(JSON.stringify(splitRemitRes)).not.toContain('900000');
+
     // Case 8 (#14220): All-prior-year opening GL 3335 guard.
     // A solo unpaid cohort in year - 2 (2024-06) with empty year - 1 (2025) must still suppress
     // all 8 GL-derived totals and monthly GL columns in 2026.
@@ -2700,5 +2723,61 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(y2PartialOpenRes.pack.months.find((m) => m.month === '2026-01')!.gl3335Debit).toBeNull();
     }
     expect(JSON.stringify(y2PartialOpenRes)).not.toContain('600000');
+
+    // Case 8f (#14220): Full 2025 (12 safe months, 3M each) with only December 3M carried into 2026,
+    // and full 2026 (12 safe months, 3M each) with December 3M unpaid until Jan 2027. Routine
+    // year-end December carryover must remain visible.
+    const { orgId: fullYrOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Full Year Carryover Org');
+    const fullYrEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [fullYrOrgId],
+      )
+    ).rows[0]!.id;
+    const fyE1 = randomUUID();
+    const fyE2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, 'PIT FY Emp A', 'active', $4),
+         ($1, $5, $3, 'PIT FY Emp B', 'active', $4)`,
+      [fullYrOrgId, fyE1, fullYrEntityId, owner, fyE2],
+    );
+    for (let m = 1; m <= 12; m += 1) {
+      const mm = String(m).padStart(2, '0');
+      await seedFrozenRun(fullYrOrgId, fullYrEntityId, `2025-${mm}`, [
+        { employeeId: fyE1, pit: '1000000.00' },
+        { employeeId: fyE2, pit: '2000000.00' },
+      ]);
+      await seedFrozenRun(fullYrOrgId, fullYrEntityId, `2026-${mm}`, [
+        { employeeId: fyE1, pit: '1000000.00' },
+        { employeeId: fyE2, pit: '2000000.00' },
+      ]);
+    }
+    const fullYrLedger: Record<string, { openingCredit: string; debit: string; credit: string; closingCredit: string }> = {
+      '2026': { openingCredit: '3000000', credit: '36000000', debit: '36000000', closingCredit: '3000000' },
+    };
+    for (let m = 1; m <= 12; m += 1) {
+      const mm = String(m).padStart(2, '0');
+      fullYrLedger[`2026-${mm}`] = { openingCredit: '3000000', credit: '3000000', debit: '3000000', closingCredit: '3000000' };
+    }
+    const fullYrRt = makeGlRuntime(fullYrLedger);
+    const fullYrRes = await fullYrRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: fullYrOrgId, idempotencyKey: `hr-vy-pit-fy-${randomUUID().slice(0, 8)}` },
+    );
+    expect(fullYrRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (fullYrRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(fullYrRes.pack.glAvailable).toBe(true);
+      expect(fullYrRes.pack.status).toBe('matched');
+      expect(fullYrRes.pack.totals.gl3335OpeningCredit).toBe('3000000');
+      expect(fullYrRes.pack.totals.gl3335AnnualCredit).toBe('36000000');
+      expect(fullYrRes.pack.totals.gl3335AnnualDebit).toBe('36000000');
+      expect(fullYrRes.pack.totals.gl3335ClosingCredit).toBe('3000000');
+      expect(fullYrRes.pack.totals.unpaidRemaining).toBe('0');
+      expect(fullYrRes.pack.months.find((m) => m.month === '2026-01')!.gl3335Debit).toBe('3000000');
+      expect(fullYrRes.pack.months.find((m) => m.month === '2026-12')!.gl3335Debit).toBe('3000000');
+    }
   });
 });

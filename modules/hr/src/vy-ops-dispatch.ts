@@ -1820,17 +1820,21 @@ interface PitSnapshotMonthRow {
   conPit: string;
 }
 
+interface PitSnapshotPriorMonthRow {
+  month: string;
+  empCount: number;
+  conCount: number;
+  empPit: string;
+  conPit: string;
+}
+
 interface PitSnapshotRow {
   annual_emp_count: number;
   annual_con_count: number;
   annual_emp_pit: string;
   annual_con_pit: string;
-  prior_emp_count: number;
-  prior_con_count: number;
-  prior_emp_pit: string;
-  prior_con_pit: string;
   has_solo_prev_year_month: boolean;
-  has_solo_prior_month: boolean;
+  prior_months: PitSnapshotPriorMonthRow[] | string;
   months: PitSnapshotMonthRow[] | string;
 }
 
@@ -1927,22 +1931,24 @@ async function buildPitAnnualReconcilePack(
         (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month >= ${fromMonth} AND pit <> 0) AS annual_emp_count,
         (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month >= ${fromMonth} AND pit_amount <> 0) AS annual_con_count,
         (SELECT COALESCE(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month >= ${fromMonth}) AS annual_emp_pit,
-        (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month >= ${fromMonth}) AS annual_con_pit,
-        (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month < ${fromMonth} AND pit <> 0) AS prior_emp_count,
-        (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month < ${fromMonth} AND pit_amount <> 0) AS prior_con_count,
-        (SELECT COALESCE(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month < ${fromMonth}) AS prior_emp_pit,
-        (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month < ${fromMonth}) AS prior_con_pit
+        (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month >= ${fromMonth}) AS annual_con_pit
     ),
     prior_emp_month AS (
-      SELECT month, pg_catalog.count(DISTINCT employee_id)::int AS emp_count
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT employee_id) FILTER (WHERE pit <> 0)::int AS emp_count,
+        COALESCE(pg_catalog.sum(pit), 0)::text AS emp_pit
       FROM emp_lines
-      WHERE month < ${fromMonth} AND pit <> 0
+      WHERE month < ${fromMonth}
       GROUP BY month
     ),
     prior_con_month AS (
-      SELECT month, pg_catalog.count(DISTINCT contractor_id)::int AS con_count
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT contractor_id) FILTER (WHERE pit_amount <> 0)::int AS con_count,
+        COALESCE(pg_catalog.sum(pit_amount), 0)::text AS con_pit
       FROM con_payouts
-      WHERE month < ${fromMonth} AND pit_amount <> 0
+      WHERE month < ${fromMonth}
       GROUP BY month
     ),
     prior_months AS (
@@ -1950,42 +1956,50 @@ async function buildPitAnnualReconcilePack(
       UNION
       SELECT month FROM prior_con_month
     ),
+    prior_month_rows AS (
+      SELECT
+        pm.month,
+        COALESCE(pe.emp_count, 0)::int AS emp_count,
+        COALESCE(pc.con_count, 0)::int AS con_count,
+        COALESCE(pe.emp_pit, '0') AS emp_pit,
+        COALESCE(pc.con_pit, '0') AS con_pit
+      FROM prior_months pm
+      LEFT JOIN prior_emp_month pe ON pe.month = pm.month
+      LEFT JOIN prior_con_month pc ON pc.month = pm.month
+    ),
     prior_safety AS (
       SELECT
         COALESCE(
           pg_catalog.bool_or(
-            pm.month >= ${prevFromMonth}
-            AND (
-              COALESCE(pe.emp_count, 0) = 1
-              OR COALESCE(pc.con_count, 0) = 1
-              OR COALESCE(pe.emp_count, 0) + COALESCE(pc.con_count, 0) = 1
-            )
+            pmr.month >= ${prevFromMonth}
+            AND (pmr.emp_count = 1 OR pmr.con_count = 1 OR pmr.emp_count + pmr.con_count = 1)
           ),
           false
-        ) AS has_solo_prev_year_month,
-        COALESCE(
-          pg_catalog.bool_or(
-            COALESCE(pe.emp_count, 0) = 1
-            OR COALESCE(pc.con_count, 0) = 1
-            OR COALESCE(pe.emp_count, 0) + COALESCE(pc.con_count, 0) = 1
-          ),
-          false
-        ) AS has_solo_prior_month
-      FROM prior_months pm
-      LEFT JOIN prior_emp_month pe ON pe.month = pm.month
-      LEFT JOIN prior_con_month pc ON pc.month = pm.month
+        ) AS has_solo_prev_year_month
+      FROM prior_month_rows pmr
     )
     SELECT
       ac.annual_emp_count,
       ac.annual_con_count,
       ac.annual_emp_pit,
       ac.annual_con_pit,
-      ac.prior_emp_count,
-      ac.prior_con_count,
-      ac.prior_emp_pit,
-      ac.prior_con_pit,
       ps.has_solo_prev_year_month,
-      ps.has_solo_prior_month,
+      COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object(
+              'month', pmr.month,
+              'empCount', pmr.emp_count,
+              'conCount', pmr.con_count,
+              'empPit', pmr.emp_pit,
+              'conPit', pmr.con_pit
+            )
+            ORDER BY pmr.month DESC
+          )
+          FROM prior_month_rows pmr
+        ),
+        '[]'::jsonb
+      ) AS prior_months,
       COALESCE(
         (
           SELECT pg_catalog.jsonb_agg(
@@ -2014,15 +2028,15 @@ async function buildPitAnnualReconcilePack(
   const snapshotByMonth = new Map<string, PitSnapshotMonthRow>();
   for (const m of parsedMonths) snapshotByMonth.set(m.month, m);
 
+  const rawPriorMonths = snapshot?.prior_months ?? [];
+  const parsedPriorMonths: PitSnapshotPriorMonthRow[] =
+    typeof rawPriorMonths === 'string'
+      ? (JSON.parse(rawPriorMonths) as PitSnapshotPriorMonthRow[])
+      : rawPriorMonths;
+
   const annualEmpCount = Number(snapshot?.annual_emp_count ?? 0);
   const annualConCount = Number(snapshot?.annual_con_count ?? 0);
-  const priorEmpCount = Number(snapshot?.prior_emp_count ?? 0);
-  const priorConCount = Number(snapshot?.prior_con_count ?? 0);
-  const priorTotalPitDec = money(snapshot?.prior_emp_pit ?? '0').plus(
-    money(snapshot?.prior_con_pit ?? '0'),
-  );
   const hasSoloPrevYearMonth = Boolean(snapshot?.has_solo_prev_year_month ?? false);
-  const hasSoloPriorMonth = Boolean(snapshot?.has_solo_prior_month ?? false);
 
   const employeePitTotalDec = money(snapshot?.annual_emp_pit ?? '0');
   const contractorPitTotalDec = money(snapshot?.annual_con_pit ?? '0');
@@ -2031,23 +2045,32 @@ async function buildPitAnnualReconcilePack(
   // Guard opening/closing/annual GL and monthly GL figures whenever GL is available and either:
   // - the immediately preceding year had a solo monthly cohort (covers late-posted Jan accruals
   //   even with a zero opening balance), OR
-  // - opening GL 3335 is non-zero and ANY prior period (< taxYear-01) has a solo monthly cohort,
-  //   solo cumulative cohort, < 2 distinct prior contributors, non-zero opening debit, or opening
-  //   credit that does not reconcile to the full prior withheld total (prevents partial pre-year
-  //   settlements from splitting a 2-person prior cohort).
+  // - opening GL 3335 is non-zero and cannot be proven to equal the sum of the most recent N
+  //   whole prior months with safe cohorts (prevents solo prior-year carryovers AND partial
+  //   pre-year settlements from leaking, while allowing routine year-end December carryover).
   const openingCreditDec = money(core.gl3335OpeningCredit);
   const openingDebitDec = money(core.gl3335OpeningDebit);
   const hasOpeningBalance = !openingCreditDec.isZero() || !openingDebitDec.isZero();
+  let openingProvenBySafeTrailingMonths = false;
+  if (hasOpeningBalance && openingDebitDec.isZero() && openingCreditDec.isPositive()) {
+    let trailingSum = money(0);
+    for (const pm of parsedPriorMonths) {
+      const pe = Number(pm.empCount ?? 0);
+      const pc = Number(pm.conCount ?? 0);
+      const pmPit = money(pm.empPit ?? '0').plus(money(pm.conPit ?? '0'));
+      if (pe === 1 || pc === 1 || pe + pc === 1) {
+        break;
+      }
+      trailingSum = trailingSum.plus(pmPit);
+      if (trailingSum.equals(openingCreditDec)) {
+        openingProvenBySafeTrailingMonths = true;
+        break;
+      }
+    }
+  }
   const prevYearUnsafe =
     core.glAvailable &&
-    (hasSoloPrevYearMonth ||
-      (hasOpeningBalance &&
-        (hasSoloPriorMonth ||
-          priorEmpCount === 1 ||
-          priorConCount === 1 ||
-          priorEmpCount + priorConCount < 2 ||
-          !openingDebitDec.isZero() ||
-          !openingCreditDec.equals(priorTotalPitDec))));
+    (hasSoloPrevYearMonth || (hasOpeningBalance && !openingProvenBySafeTrailingMonths));
 
   const states = core.months.map((row) => {
     const snap = snapshotByMonth.get(row.month);
@@ -2171,15 +2194,42 @@ async function buildPitAnnualReconcilePack(
       const glDebitDec = money(s.row.gl3335Debit);
       return glCreditDec.isZero() && !glDebitDec.isZero() && !money(s.row.expectedPit).isZero();
     });
-  // Guard annual settlement (including opening balance): a non-zero annual debit that does not
-  // equal openingCredit + expectedAnnualPostedPit (e.g. paying current PIT + only A's arrears, or
-  // paying only A's current PIT) suppresses annual debit, closing balances, and unpaidRemaining,
-  // while normal next-month remittance (Jan accrued/debit 0, Feb debit = full Jan) stays visible.
-  const totalSettleableDec = openingCreditDec.plus(expectedAnnualPostedPitDec);
+  // Whole-month cohort settlement boundaries: opening balance plus any chronological prefix of
+  // posted current-year months. Every non-zero cumulative debit (monthly running total AND annual
+  // total) must land on one of these boundaries; otherwise a split remittance (e.g. Jan debit = A,
+  // Feb debit = B) or partial arrears settlement suppresses all debit/closing/unpaid figures,
+  // while routine December-unpaid / next-month remittance stays visible.
+  const allowedDebitBoundaries = new Set<string>([toMoney(money(0)), toMoney(openingCreditDec)]);
+  let runningBoundaryDec = openingCreditDec;
+  for (const s of states) {
+    const glCreditDec = money(s.row.gl3335Credit);
+    if (!glCreditDec.isZero()) {
+      runningBoundaryDec = runningBoundaryDec.plus(money(s.row.expectedPit));
+      allowedDebitBoundaries.add(toMoney(runningBoundaryDec));
+    }
+  }
+  let hasSplitOrPartialDebit = false;
+  if (core.glAvailable) {
+    let cumDebitDec = money(0);
+    for (const s of states) {
+      const glDebitDec = money(s.row.gl3335Debit);
+      if (glDebitDec.isNegative()) {
+        hasSplitOrPartialDebit = true;
+        break;
+      }
+      if (glDebitDec.isPositive()) {
+        cumDebitDec = cumDebitDec.plus(glDebitDec);
+        if (!allowedDebitBoundaries.has(toMoney(cumDebitDec))) {
+          hasSplitOrPartialDebit = true;
+          break;
+        }
+      }
+    }
+  }
   const hasAnnualPartialDebit =
     core.glAvailable &&
     (glAnnualDebitDec.isNegative() ||
-      (glAnnualDebitDec.isPositive() && !glAnnualDebitDec.equals(totalSettleableDec)));
+      (glAnnualDebitDec.isPositive() && !allowedDebitBoundaries.has(toMoney(glAnnualDebitDec))));
   // Because PIT for month M is normally remitted via GL 3335 debit in M+1 (or posted late),
   // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed,
   // when a prior period had a solo/unproven cohort, or when GL credit differs from expected PIT.
@@ -2191,8 +2241,10 @@ async function buildPitAnnualReconcilePack(
   // ledger sums, remittance timing, or a partial posting subset never reconstruct a solo taxpayer.
   const suppressAnnualGl =
     !core.glAvailable || anyMonthSuppressed || prevYearUnsafe || hasGlCreditMismatch;
-  const suppressAnnualDebit = suppressAnnualGl || hasAnnualPartialDebit || hasUnpostedDebit;
-  const suppressMonthDebit = suppressAllMonthGl || hasAnnualPartialDebit || hasUnpostedDebit;
+  const suppressAnnualDebit =
+    suppressAnnualGl || hasAnnualPartialDebit || hasSplitOrPartialDebit || hasUnpostedDebit;
+  const suppressMonthDebit =
+    suppressAllMonthGl || hasAnnualPartialDebit || hasSplitOrPartialDebit || hasUnpostedDebit;
 
   let mismatchMonths = 0;
   let unpostedMonths = 0;
