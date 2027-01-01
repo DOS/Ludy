@@ -2757,9 +2757,15 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     const sysActor = { type: 'system' as const, component: 'mail.sync' };
     const sentAt = new Date(Date.UTC(2026, 11, 2, 9)).toISOString();
 
-    const makeOutbound = (folder: string, uid: number, rfcMessageId: string) => ({
+    const makeOutbound = (
+      folder: string,
+      uid: number,
+      rfcMessageId: string,
+      isSentFolder: boolean,
+    ) => ({
       providerMessageId: `imap:${folder}:7:${uid}`,
-      providerThreadId: `imap-msg:${rfcMessageId}`,
+      // Real connector shape: Sent derives imap-msg:<id>, custom folders use imap:<folder>:<uv>:<uid>.
+      providerThreadId: isSentFolder ? `imap-msg:${rfcMessageId.replace(/^<|>$/g, '')}` : `imap:${folder}:7:${uid}`,
       providerFolderIds: [folder],
       providerUid: uid,
       rfcMessageId,
@@ -2786,8 +2792,10 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         folders: [
           { providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20, imapUidvalidity: 7 },
           { providerFolderId: 'Projects', name: 'Projects', kind: 'custom', sortOrder: 100, imapUidvalidity: 7 },
+          { providerFolderId: 'Clients', name: 'Clients', kind: 'custom', sortOrder: 101, imapUidvalidity: 7 },
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox', sortOrder: 10, imapUidvalidity: 7 },
         ],
-        messages: [makeOutbound('Sent', 11, '<sent-first@example.com>')],
+        messages: [makeOutbound('Sent', 11, '<sent-first@example.com>', true)],
       },
       { actor: sysActor, orgId },
     );
@@ -2795,34 +2803,145 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       'mail.sync.apply',
       {
         mailboxId: box.id,
-        messages: [makeOutbound('Projects', 21, '<sent-first@example.com>')],
+        messages: [makeOutbound('Projects', 21, '<sent-first@example.com>', false)],
       },
       { actor: sysActor, orgId },
     );
 
-    // Case B: Custom folder synced first (UID 31), Sent copy arrives second (UID 41).
+    // Case B: Custom folder synced first (UID 31) with a CRM link, Sent copy arrives second (UID 41) with imap-msg threadId.
     await worker.execute(
       'mail.sync.apply',
       {
         mailboxId: box.id,
-        messages: [makeOutbound('Projects', 31, '<custom-first@example.com>')],
+        messages: [makeOutbound('Projects', 31, '<custom-first@example.com>', false)],
       },
       { actor: sysActor, orgId },
     );
+    const customFirstDealId = randomUUID();
+    const customFirstThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:Projects:7:31'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, customFirstDealId, owner.id],
+      );
+      return tid;
+    });
     await worker.execute(
       'mail.sync.apply',
       {
         mailboxId: box.id,
-        messages: [makeOutbound('Sent', 41, '<custom-first@example.com>')],
+        messages: [makeOutbound('Sent', 41, '<custom-first@example.com>', true)],
       },
       { actor: sysActor, orgId },
     );
 
-    // Both messages must live in Sent, with their custom folder UIDs recorded as duplicate aliases (zero bounce).
+    // Case C: Sent email filed in two custom folders with no Sent copy -> aliases second folder without bouncing.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Projects', 51, '<two-custom@example.com>', false)],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Clients', 61, '<two-custom@example.com>', false)],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Case D: Inbound copy/label across INBOX + Projects deduplicates via imap_duplicate_uid.
+    const makeInbound = (folder: string, uid: number, rfcMessageId: string) => ({
+      providerMessageId: `imap:${folder}:7:${uid}`,
+      providerThreadId: `imap:${folder}:7:${uid}`,
+      providerFolderIds: [folder],
+      providerUid: uid,
+      rfcMessageId,
+      direction: 'inbound' as const,
+      fromAddress: 'vendor@partner.test',
+      fromName: 'Vendor',
+      toAddresses: [{ email: 'me@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Invoice',
+      bodyText: 'Inbound body',
+      isRead: false,
+      isFlagged: false,
+      labels: [],
+      sentAt,
+      attachments: [],
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('INBOX', 71, '<inbound-dup@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('Projects', 81, '<inbound-dup@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Case E: Inbound IMAP move across passes (INBOX deleted before Projects read) keeps linked thread & link.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('INBOX', 91, '<inbound-move@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    const inboundMoveDealId = randomUUID();
+    const inboundMoveThreadId = await withAdmin(async (c) => {
+      const tid = (
+        await c.query<{ thread_id: string }>(
+          `SELECT thread_id FROM ludy_mail.message WHERE org_id = $1 AND provider_message_id = 'imap:INBOX:7:91'`,
+          [orgId],
+        )
+      ).rows[0]!.thread_id;
+      await c.query(
+        `INSERT INTO ludy_mail.thread_link (org_id, mailbox_id, thread_id, target_kind, target_id, created_by)
+         VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
+        [orgId, box.id, tid, inboundMoveDealId, owner.id],
+      );
+      return tid;
+    });
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [{ providerFolderId: 'INBOX', uid: 91 }],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeInbound('Projects', 92, '<inbound-move@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+
     const state = await withAdmin(async (c) => {
       const msgs = (
-        await c.query<{ rfc_message_id: string; provider_folder_id: string; provider_uid: string }>(
-          `SELECT m.rfc_message_id, f.provider_folder_id, m.provider_uid
+        await c.query<{ rfc_message_id: string; provider_folder_id: string; provider_uid: string; thread_id: string }>(
+          `SELECT m.rfc_message_id, f.provider_folder_id, m.provider_uid, m.thread_id
            FROM ludy_mail.message m
            JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
            WHERE m.org_id = $1 AND m.mailbox_id = $2
@@ -2847,16 +2966,40 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
           [orgId, box.id],
         )
       ).rows;
-      return { msgs, aliases };
+      const links = (
+        await c.query<{ thread_id: string; target_id: string }>(
+          `SELECT thread_id, target_id FROM ludy_mail.thread_link WHERE org_id = $1 AND mailbox_id = $2 ORDER BY thread_id`,
+          [orgId, box.id],
+        )
+      ).rows;
+      return { msgs, aliases, links };
     });
 
-    expect(state.msgs).toEqual([
-      { rfc_message_id: '<custom-first@example.com>', provider_folder_id: 'Sent', provider_uid: '41' },
-      { rfc_message_id: '<sent-first@example.com>', provider_folder_id: 'Sent', provider_uid: '11' },
+    expect(state.msgs.map((m) => [m.rfc_message_id, m.provider_folder_id, m.provider_uid])).toEqual([
+      ['<custom-first@example.com>', 'Sent', '41'],
+      ['<inbound-dup@example.com>', 'INBOX', '71'],
+      ['<inbound-move@example.com>', 'Projects', '92'],
+      ['<sent-first@example.com>', 'Sent', '11'],
+      ['<two-custom@example.com>', 'Projects', '51'],
     ]);
+    // Custom-first outbound kept its original thread_id and link; inbound move re-attached to its original thread_id and link.
+    expect(state.msgs.find((m) => m.rfc_message_id === '<custom-first@example.com>')?.thread_id).toBe(
+      customFirstThreadId,
+    );
+    expect(state.msgs.find((m) => m.rfc_message_id === '<inbound-move@example.com>')?.thread_id).toBe(
+      inboundMoveThreadId,
+    );
+    expect(state.links).toEqual(
+      [
+        { thread_id: customFirstThreadId, target_id: customFirstDealId },
+        { thread_id: inboundMoveThreadId, target_id: inboundMoveDealId },
+      ].sort((a, b) => a.thread_id.localeCompare(b.thread_id)),
+    );
     expect(state.aliases).toEqual([
       { dup_folder: 'Projects', dup_uid: '21', kept_folder: 'Sent', kept_uid: '11' },
       { dup_folder: 'Projects', dup_uid: '31', kept_folder: 'Sent', kept_uid: '41' },
+      { dup_folder: 'Clients', dup_uid: '61', kept_folder: 'Projects', kept_uid: '51' },
+      { dup_folder: 'Projects', dup_uid: '81', kept_folder: 'INBOX', kept_uid: '71' },
     ]);
   });
 });

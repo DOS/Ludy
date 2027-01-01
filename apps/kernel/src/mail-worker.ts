@@ -1281,13 +1281,25 @@ async function syncSingleMailbox(
         if (committedAnyFolder && error instanceof EgressError && error.code === 'timeout' && Date.now() >= mailboxSyncDeadline) {
           return 'timeout_stop';
         }
+        const errnoCode =
+          error instanceof Error && 'code' in error ? String((error as NodeJS.ErrnoException).code ?? '') : '';
+        const isSkippableSocketError =
+          errnoCode === 'ECONNRESET' ||
+          errnoCode === 'EPIPE' ||
+          errnoCode === 'ETIMEDOUT' ||
+          errnoCode === 'ECONNABORTED' ||
+          errnoCode === 'ENETRESET' ||
+          errnoCode === 'ECONNREFUSED' ||
+          errnoCode === 'EHOSTUNREACH';
         if (
           allowSkipOnExamineFailure &&
           (error instanceof EgressError ||
+            isSkippableSocketError ||
             (error instanceof DomainError &&
               (error.code === 'MAILBOX_SYNC_FAILED' ||
                 error.code === 'MAILBOX_PROTOCOL_OVERFLOW' ||
-                error.code === 'MAILBOX_PROTOCOL_INVALID')))
+                error.code === 'MAILBOX_PROTOCOL_INVALID' ||
+                error.code === 'MAILBOX_CONNECTION_CLOSED')))
         ) {
           console.warn(
             `[mail-sync] skipping IMAP custom folder ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,

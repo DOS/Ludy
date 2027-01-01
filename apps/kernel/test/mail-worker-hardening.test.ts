@@ -3104,7 +3104,9 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
           { providerFolderId: 'BadSearch', name: 'BadSearch', kind: 'custom' as const, sortOrder: 100 },
           { providerFolderId: 'BadOverflow', name: 'BadOverflow', kind: 'custom' as const, sortOrder: 101 },
           { providerFolderId: 'BadTimeout', name: 'BadTimeout', kind: 'custom' as const, sortOrder: 102 },
-          { providerFolderId: 'GoodAfter', name: 'GoodAfter', kind: 'custom' as const, sortOrder: 103 },
+          { providerFolderId: 'BadClosed', name: 'BadClosed', kind: 'custom' as const, sortOrder: 103 },
+          { providerFolderId: 'BadReset', name: 'BadReset', kind: 'custom' as const, sortOrder: 104 },
+          { providerFolderId: 'GoodAfter', name: 'GoodAfter', kind: 'custom' as const, sortOrder: 105 },
         ];
       },
       async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
@@ -3117,6 +3119,14 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
         }
         if (folderName === 'BadTimeout') {
           throw new EgressError('timeout', 'per-folder timeout before mailbox deadline');
+        }
+        if (folderName === 'BadClosed') {
+          throw new DomainError('MAILBOX_CONNECTION_CLOSED', 503, 'Mail server closed connection unexpectedly');
+        }
+        if (folderName === 'BadReset') {
+          const err = new Error('read ECONNRESET') as NodeJS.ErrnoException;
+          err.code = 'ECONNRESET';
+          throw err;
         }
         return {
           state: {
@@ -3151,6 +3161,6 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
       { orgId: ORG_ID, mailboxId: MAILBOX_ID },
     );
 
-    expect(synced).toEqual(['INBOX', 'BadSearch', 'BadOverflow', 'BadTimeout', 'GoodAfter']);
+    expect(synced).toEqual(['INBOX', 'BadSearch', 'BadOverflow', 'BadTimeout', 'BadClosed', 'BadReset', 'GoodAfter']);
   });
 });

@@ -46,6 +46,14 @@ function normalizeImapProviderMessageId(
   return `${cut}:${digest}`;
 }
 
+function imapMovedThreadKey(rfcMessageId: string, fromAddress: string): string {
+  const digest = createHash('sha256')
+    .update(`${rfcMessageId}\0${fromAddress.trim().toLowerCase()}`, 'utf8')
+    .digest('hex')
+    .slice(0, 32);
+  return `imap-moved:${digest}`;
+}
+
 function isSpamOrTrashKind(kind: string | undefined): boolean {
   return kind === 'spam' || kind === 'trash';
 }
@@ -611,9 +619,9 @@ export const mailSyncApply = defineCommand({
       }
 
       // Keep the row pointed at its first synced copy when a server files a second copy with the same Message-ID
-      // in the same folder, across Sent folders (Sent, Sent Items, Sent Messages), or in a custom folder after Sent
-      // (#13943, #13850), so every sync does not bounce and re-download the copies in turn. Real moves (e.g.
-      // Drafts/Inbox -> Sent, or custom -> Sent) still update normally.
+      // in the same folder, across Sent folders (Sent, Sent Items, Sent Messages), in a custom folder after Sent,
+      // or across two custom folders (#13943, #13850), so every sync does not bounce and re-download the copies
+      // in turn. Real moves (Drafts/Inbox -> Sent, custom -> Sent, or deleting the kept UID) still update cleanly.
       const existingKind = existingMsg ? folderKindById.get(existingMsg.folder_id) : undefined;
       const primaryKind = folderKindById.get(primaryFolderId);
       if (
@@ -623,7 +631,8 @@ export const mailSyncApply = defineCommand({
         existingMsg.provider_uid != null &&
         msg.providerUid != null &&
         (existingMsg.folder_id === primaryFolderId ||
-          (existingKind === 'sent' && (primaryKind === 'sent' || primaryKind === 'custom'))) &&
+          (existingKind === 'sent' && (primaryKind === 'sent' || primaryKind === 'custom')) ||
+          (existingKind === 'custom' && primaryKind === 'custom')) &&
         !(existingMsg.folder_id === primaryFolderId && existingMsg.provider_uid === String(msg.providerUid))
       ) {
         const keptUidStr = existingMsg.provider_uid;
@@ -663,14 +672,107 @@ export const mailSyncApply = defineCommand({
         }
       }
 
-      // Resolve thread: first by provider_thread_id, then by RFC 5322 In-Reply-To / References match.
-      let threadRow = await ctx.trx
-        .selectFrom('ludy_mail.thread')
-        .select('id')
-        .where('org_id', '=', ctx.orgId)
-        .where('mailbox_id', '=', mailbox.id)
-        .where('provider_thread_id', '=', msg.providerThreadId)
-        .executeTakeFirst();
+      // Dedupe inbound IMAP copies of the same message across folders (e.g. Gmail IMAP labels or server rules
+      // copying mail into a custom folder). Require matching sender and sent_at so a spoofed Message-ID cannot
+      // hide an unrelated email, and skip Spam/Trash so user spam/delete moves still apply (#13850).
+      if (
+        !existingMsg &&
+        msg.direction === 'inbound' &&
+        msg.providerUid != null &&
+        msg.rfcMessageId &&
+        msg.sentAt &&
+        !isSpamOrTrashKind(primaryKind)
+      ) {
+        const dupCandidates = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select(['id', 'folder_id', 'provider_uid'])
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('direction', '=', 'inbound')
+          .where('status', '=', 'received')
+          .where('rfc_message_id', '=', msg.rfcMessageId)
+          .where('from_address', '=', msg.fromAddress.toLowerCase())
+          .where('sent_at', '=', sentAt)
+          .where('provider_uid', 'is not', null)
+          .limit(2)
+          .execute();
+        if (dupCandidates.length === 1) {
+          const kept = dupCandidates[0]!;
+          const keptKind = folderKindById.get(kept.folder_id);
+          const keptUidStr = kept.provider_uid!;
+          const keptPfid = folderProviderById.get(kept.folder_id);
+          const keptWasDeleted =
+            keptPfid !== undefined && deletedUidByFolder.get(keptPfid)?.has(keptUidStr) === true;
+          const keptUidNum = Number(keptUidStr);
+          if (
+            !keptWasDeleted &&
+            !isSpamOrTrashKind(keptKind) &&
+            (keptKind === 'custom' || primaryKind === 'custom') &&
+            !(kept.folder_id === primaryFolderId && keptUidStr === String(msg.providerUid)) &&
+            Number.isSafeInteger(keptUidNum) &&
+            keptUidNum > 0 &&
+            Number.isSafeInteger(msg.providerUid) &&
+            msg.providerUid > 0
+          ) {
+            await ctx.trx
+              .insertInto('ludy_mail.imap_duplicate_uid')
+              .values({
+                org_id: ctx.orgId,
+                mailbox_id: mailbox.id,
+                folder_id: primaryFolderId,
+                duplicate_uid: String(msg.providerUid),
+                kept_folder_id: kept.folder_id,
+                kept_uid: keptUidStr,
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              })
+              .onConflict((oc) =>
+                oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
+                  kept_folder_id: kept.folder_id,
+                  kept_uid: keptUidStr,
+                  updated_at: ctx.now,
+                }),
+              )
+              .execute();
+            continue;
+          }
+        }
+      }
+
+      // Resolve thread: first by existing custom-folder conversation when moving custom -> Sent so replies and
+      // thread_link rows stay on the same thread (#13850); then by provider_thread_id, emptied IMAP moved thread
+      // key, outbound sentHere, and RFC 5322 In-Reply-To / References match.
+      let threadRow: { id: string } | undefined;
+      if (matchedByRfcMessageId && existingMsg && existingKind === 'custom' && primaryKind === 'sent') {
+        threadRow = { id: existingMsg.thread_id };
+      }
+      if (!threadRow) {
+        threadRow = await ctx.trx
+          .selectFrom('ludy_mail.thread')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('provider_thread_id', '=', msg.providerThreadId)
+          .executeTakeFirst();
+      }
+
+      // Re-attach an IMAP email moved across folders to its preserved empty linked thread (#13850).
+      if (
+        !threadRow &&
+        msg.providerUid != null &&
+        msg.rfcMessageId &&
+        (msg.providerThreadId.startsWith('imap:') || msg.providerThreadId.startsWith('imap-msg:'))
+      ) {
+        const movedKey = imapMovedThreadKey(msg.rfcMessageId, msg.fromAddress);
+        threadRow = await ctx.trx
+          .selectFrom('ludy_mail.thread')
+          .select('id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('provider_thread_id', '=', movedKey)
+          .where('message_count', '=', 0)
+          .executeTakeFirst();
+      }
 
       // An email Ludy sent stays in the conversation it was written in when its copy comes back from the Sent folder,
       // also when its References point at another one (#13942).
@@ -1084,13 +1186,39 @@ export const mailSyncApply = defineCommand({
         .where('folder_id', '=', fid)
         .where('provider_uid', '=', delUidStr)
         .where('status', '<>', 'draft')
-        .returning(['thread_id', 'folder_id'])
+        .returning(['thread_id', 'folder_id', 'rfc_message_id', 'from_address'])
         .execute();
       deleted += removed.length;
       for (const row of removed) {
         affectedThreads.add(row.thread_id);
         markPruneCandidate(row.thread_id, row.folder_id);
         pruneCustomIfAllGoneThreads.add(row.thread_id);
+        // When deleting the last message of an IMAP thread that carries CRM/task links, store a non-PII
+        // deterministic hash key in provider_thread_id so a moved copy arriving in another folder re-attaches
+        // to the preserved linked thread (#13850).
+        if (row.rfc_message_id && row.from_address) {
+          const movedKey = imapMovedThreadKey(row.rfc_message_id, row.from_address);
+          await sql`
+            UPDATE ludy_mail.thread t
+            SET provider_thread_id = ${movedKey},
+                updated_at = ${ctx.now}
+            WHERE t.org_id = ${ctx.orgId}::uuid
+              AND t.mailbox_id = ${mailbox.id}::uuid
+              AND t.id = ${row.thread_id}::uuid
+              AND pg_catalog.left(t.provider_thread_id, 5) = 'imap:'
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_mail.message m
+                WHERE m.org_id = t.org_id AND m.mailbox_id = t.mailbox_id AND m.thread_id = t.id
+              )
+              AND EXISTS (
+                SELECT 1 FROM ludy_mail.thread_link tl
+                WHERE tl.org_id = t.org_id AND tl.mailbox_id = t.mailbox_id AND tl.thread_id = t.id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_mail.thread t2
+                WHERE t2.org_id = t.org_id AND t2.mailbox_id = t.mailbox_id AND t2.provider_thread_id = ${movedKey}
+              )`.execute(ctx.trx);
+        }
       }
     }
 
