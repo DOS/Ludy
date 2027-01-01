@@ -33,6 +33,7 @@ import {
   ProjectIntakeCustomQuestionsEditor,
   customQuestionValidationMessage,
 } from './projects/project-intake-custom-questions-editor.tsx';
+import { ProjectNativeShareButton } from './projects/project-native-share-button.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { errorMessage, getCurrentOrg, orpc } from '../lib/api.ts';
@@ -547,6 +548,27 @@ export function ProjectIntakeFormsDialog({
                   >
                     {copiedUrl ? t('copiedBtn') : t('copyLinkBtn')}
                   </Button>
+                  <ProjectNativeShareButton
+                    url={createdBanner.url}
+                    title={createdBanner.title}
+                    label={t('shareBtn')}
+                    ariaLabel={t('shareAriaLabel', { title: createdBanner.title })}
+                    sharedToast={t('sharedToast')}
+                    copiedToast={t('copiedToast')}
+                    failedToast={t('shareFailedToast')}
+                    size="sm"
+                    testId="intake-created-share-btn"
+                    onShared={() => setCopiedUrl(false)}
+                    onCopied={() => setCopiedUrl(true)}
+                    createStaleCheck={() => {
+                      const sessionAtStart = sessionSeqRef.current;
+                      const orgAtStart = getCurrentOrg();
+                      return () =>
+                        !currentScopeRef.current.open ||
+                        sessionSeqRef.current !== sessionAtStart ||
+                        getCurrentOrg() !== orgAtStart;
+                    }}
+                  />
                 </div>
 
                 {createdEmbedSnippet ? (
@@ -754,6 +776,25 @@ export function ProjectIntakeFormsDialog({
                                 <ProjectIcon name="link" className="size-3.5" />
                                 <span>{t('copyLinkBtn')}</span>
                               </Button>
+                              <ProjectNativeShareButton
+                                url={sessionUrl}
+                                title={form.title}
+                                label={t('shareBtn')}
+                                ariaLabel={t('shareAriaLabel', { title: form.title })}
+                                sharedToast={t('sharedToast')}
+                                copiedToast={t('copiedToast')}
+                                failedToast={t('shareFailedToast')}
+                                size="sm"
+                                testId={`intake-form-share-link-${form.id}`}
+                                createStaleCheck={() => {
+                                  const sessionAtStart = sessionSeqRef.current;
+                                  const orgAtStart = getCurrentOrg();
+                                  return () =>
+                                    !currentScopeRef.current.open ||
+                                    sessionSeqRef.current !== sessionAtStart ||
+                                    getCurrentOrg() !== orgAtStart;
+                                }}
+                              />
                               {rowEmbedSnippet && (
                                 <Button
                                   type="button"
