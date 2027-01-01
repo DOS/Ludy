@@ -356,6 +356,33 @@ export const mailSyncApply = defineCommand({
       removedImapRowsByThread.clear();
     };
 
+    const isThreadOnlyInSpamOrTrash = async (threadId: string): Promise<boolean> => {
+      const res = await sql<{ in_trash_only: boolean }>`
+        SELECT (
+          EXISTS (
+            SELECT 1
+            FROM ludy_mail.thread_folder tf
+            JOIN ludy_mail.folder f
+              ON f.org_id = tf.org_id AND f.mailbox_id = tf.mailbox_id AND f.id = tf.folder_id
+            WHERE tf.org_id = ${ctx.orgId}::uuid
+              AND tf.mailbox_id = ${mailbox.id}::uuid
+              AND tf.thread_id = ${threadId}::uuid
+              AND f.kind IN ('spam', 'trash')
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM ludy_mail.thread_folder tf
+            JOIN ludy_mail.folder f
+              ON f.org_id = tf.org_id AND f.mailbox_id = tf.mailbox_id AND f.id = tf.folder_id
+            WHERE tf.org_id = ${ctx.orgId}::uuid
+              AND tf.mailbox_id = ${mailbox.id}::uuid
+              AND tf.thread_id = ${threadId}::uuid
+              AND f.kind NOT IN ('spam', 'trash', 'sent', 'drafts')
+          )
+        ) AS in_trash_only`.execute(ctx.trx);
+      return res.rows[0]?.in_trash_only === true;
+    };
+
     const restoreOrphanedThreadPlacements = async (threadIds: readonly string[]): Promise<void> => {
       if (threadIds.length === 0) return;
       // Restore placements for live threads moved into a deleted/renamed folder (or whose last alias was removed)
@@ -767,7 +794,10 @@ export const mailSyncApply = defineCommand({
               }),
             )
             .execute();
-          if (existingKind === 'custom' || primaryKind === 'custom') {
+          if (
+            (existingKind === 'custom' || primaryKind === 'custom') &&
+            !(await isThreadOnlyInSpamOrTrash(existingMsg.thread_id))
+          ) {
             await ctx.trx
               .insertInto('ludy_mail.thread_folder')
               .values({
@@ -870,22 +900,24 @@ export const mailSyncApply = defineCommand({
                     }),
                   )
                   .execute();
-                await ctx.trx
-                  .insertInto('ludy_mail.thread_folder')
-                  .values({
-                    org_id: ctx.orgId,
-                    mailbox_id: mailbox.id,
-                    folder_id: primaryFolderId,
-                    thread_id: kept.thread_id,
-                    last_message_at: sentAt,
-                  })
-                  .onConflict((oc) =>
-                    oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
-                      last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
-                    }),
-                  )
-                  .execute();
-                affectedThreads.add(kept.thread_id);
+                if (!(await isThreadOnlyInSpamOrTrash(kept.thread_id))) {
+                  await ctx.trx
+                    .insertInto('ludy_mail.thread_folder')
+                    .values({
+                      org_id: ctx.orgId,
+                      mailbox_id: mailbox.id,
+                      folder_id: primaryFolderId,
+                      thread_id: kept.thread_id,
+                      last_message_at: sentAt,
+                    })
+                    .onConflict((oc) =>
+                      oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                        last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+                      }),
+                    )
+                    .execute();
+                  affectedThreads.add(kept.thread_id);
+                }
                 continue;
               }
             }
@@ -897,10 +929,16 @@ export const mailSyncApply = defineCommand({
       // custom -> system folder (inbound) so replies and thread_link rows stay intact (#13850);
       // then check provider_thread_id, emptied IMAP moved thread key, outbound sentHere, and References.
       const effectiveExistingKind = existingMsg ? folderKindById.get(existingMsg.folder_id) : undefined;
+      const keptWasDeletedForExisting =
+        existingMsg?.provider_uid != null &&
+        deletedUidByFolder
+          .get(folderProviderById.get(existingMsg.folder_id) ?? '')
+          ?.has(existingMsg.provider_uid) === true;
       let threadRow: { id: string } | undefined;
       if (
         existingMsg &&
-        ((matchedByRfcMessageId && effectiveExistingKind === 'custom' && primaryKind === 'sent') ||
+        ((matchedByRfcMessageId &&
+          ((effectiveExistingKind === 'custom' && primaryKind === 'sent') || keptWasDeletedForExisting)) ||
           matchedInboundSystemPromotion)
       ) {
         threadRow = { id: existingMsg.thread_id };
@@ -976,6 +1014,29 @@ export const mailSyncApply = defineCommand({
           if (parentMsg) {
             threadRow = { id: parentMsg.thread_id };
           }
+        }
+      }
+
+      // Reverse-reference match: if a root email moved across folders (or returned after UIDVALIDITY reset)
+      // while a reply survived in Sent or another folder, rejoin the surviving conversation instead of
+      // splitting it and stranding its CRM/task links (#13850).
+      if (!threadRow && msg.rfcMessageId) {
+        const childMsg = await ctx.trx
+          .selectFrom('ludy_mail.message')
+          .select('thread_id')
+          .where('org_id', '=', ctx.orgId)
+          .where('mailbox_id', '=', mailbox.id)
+          .where('status', '<>', 'draft')
+          .where((eb) =>
+            eb.or([
+              eb('in_reply_to', '=', msg.rfcMessageId!),
+              sql<boolean>`${msg.rfcMessageId} = ANY(references_ids)`,
+            ]),
+          )
+          .limit(1)
+          .executeTakeFirst();
+        if (childMsg) {
+          threadRow = { id: childMsg.thread_id };
         }
       }
 

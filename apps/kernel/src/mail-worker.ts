@@ -1541,8 +1541,10 @@ async function syncSingleMailbox(
         maxRawBytes: maxRawBufferBytes,
         folderDeltaLinks: storedFolderDeltaLinks,
       });
+      const skippedIds = new Set(batch.skippedProviderFolderIds ?? []);
       const discoveredIds = new Set<string>();
       for (const f of batch.folders ?? []) {
+        if (skippedIds.has(f.providerFolderId)) continue;
         discoveredIds.add(f.providerFolderId);
         const baseItem = {
           providerFolderId: f.providerFolderId,
@@ -1621,10 +1623,15 @@ async function syncSingleMailbox(
       : {}),
     ...(clearedDeltaFolderIds.length > 0 ? { clearedDeltaFolderIds } : {}),
     ...(ctx.provider === 'outlook' && batch.foldersComplete === true && batch.folders && batch.folders.length > 0
-      ? {
-          pruneMissingCustomFolders: true,
-          presentProviderFolderIds: batch.folders.map((f) => f.providerFolderId),
-        }
+      ? (() => {
+          const skippedIds = new Set(batch.skippedProviderFolderIds ?? []);
+          const present = batch.folders
+            .filter((f) => !skippedIds.has(f.providerFolderId))
+            .map((f) => f.providerFolderId);
+          return present.length > 0
+            ? { pruneMissingCustomFolders: true, presentProviderFolderIds: present }
+            : {};
+        })()
       : {}),
     ...(expectedSyncCursor !== undefined ? { expectedSyncCursor } : {}),
     ...(expectedLastSyncedAt !== undefined ? { expectedLastSyncedAt } : {}),

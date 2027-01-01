@@ -3024,8 +3024,10 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
                   folders: [
                     { providerFolderId: 'inbox-1', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
                     { providerFolderId: 'Archive', name: 'Archive', kind: 'archive' as const, sortOrder: 40 },
+                    { providerFolderId: 'deleted-sub', name: 'Deleted/Old', kind: 'custom' as const, sortOrder: 100 },
                   ],
                   foldersComplete,
+                  skippedProviderFolderIds: ['deleted-sub'],
                   upserts,
                   deletedProviderMessageIds: ['om-old-0'],
                   flagUpdates: [],

@@ -125,6 +125,8 @@ export interface WebmailSyncBatchResult {
   folders?: WebmailFolderSummary[];
   /** True only when the provider returned a complete folder listing (safe to prune missing custom folders). */
   foldersComplete?: boolean;
+  /** Provider folder IDs in skipped subtrees (e.g. Outlook Deleted Items subfolders) excluded from sync and pruning (#13850). */
+  skippedProviderFolderIds?: string[];
   upserts: WebmailSyncedRawMessage[];
   deletedProviderMessageIds: string[];
   deletedProviderUids?: Array<{ providerFolderId: string; uid: number }>;

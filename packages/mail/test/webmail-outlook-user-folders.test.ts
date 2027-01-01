@@ -441,5 +441,14 @@ describe('Outlook sync of the user own folders (#13844)', () => {
     });
     expect(emptyBatch.foldersComplete).toBe(false);
     expect(emptyBatch.folderDeltaLinks).not.toHaveProperty('cust-1');
+
+    // A custom folder moved under Deleted Items (trash-1) must be reported in skippedProviderFolderIds so worker pruning removes it (#13850).
+    const underTrash = fakeGraph({
+      folders: [...SYSTEM, { id: 'deleted-sub', name: 'OldFolder', parent: 'trash-1' }, { id: 'live-sub', name: 'Live' }],
+    });
+    const underTrashBatch = await underTrash.connector.syncIncremental('tok', null, { folderDeltaLinks: {} });
+    expect(underTrashBatch.foldersComplete).toBe(true);
+    expect(underTrashBatch.skippedProviderFolderIds).toContain('deleted-sub');
+    expect(underTrashBatch.skippedProviderFolderIds).not.toContain('live-sub');
   });
 });
