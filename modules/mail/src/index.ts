@@ -65,8 +65,10 @@ export {
 export {
   MAIL_MAILBOX_SYNC_REQUESTED_EVENT,
   MAIL_THREAD_TRIAGE_REQUESTED_EVENT,
+  normalizeImapProviderMessageId,
   resolveRemovedFolderIds,
 } from './sync.ts';
+export { MAIL_MAILBOX_WRITEBACK_REQUESTED_EVENT } from './threads.ts';
 export const mailCommands = [
   ...mailboxCommands,
   ...hostedDomainCommands,

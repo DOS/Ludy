@@ -85,6 +85,8 @@ const state = vi.hoisted(() => ({
 
 vi.mock('@tanstack/react-router', () => ({
   useParams: () => ({ slug: state.slug }),
+  useSearch: () => ({}),
+  useNavigate: () => () => Promise.resolve(),
   Link: ({
     to,
     params,

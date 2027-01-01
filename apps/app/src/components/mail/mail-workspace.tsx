@@ -94,6 +94,8 @@ export interface MailWorkspaceProps {
   onSelectMailbox?: ((mailboxId: string) => void) | undefined;
   onSelectFolder?: ((folderId: string) => void) | undefined;
   onSelectThread?: ((threadId: string) => void) | undefined;
+  onThreadPrefetchStart?: ((threadId: string) => void) | undefined;
+  onThreadPrefetchCancel?: ((threadId?: string) => void) | undefined;
   onToggleStar?: ((threadId: string, nextFlagged: boolean) => void) | undefined;
   onToggleImportant?: ((threadId: string, nextImportant: boolean) => void) | undefined;
   onArchiveThreads?: ((threadIds: string[]) => void) | undefined;
@@ -294,6 +296,8 @@ export function MailWorkspace({
   onSelectMailbox,
   onSelectFolder,
   onSelectThread,
+  onThreadPrefetchStart,
+  onThreadPrefetchCancel,
   onToggleStar,
   onToggleImportant,
   onArchiveThreads,
@@ -1040,6 +1044,8 @@ export function MailWorkspace({
           }}
           loading={threadsLoading}
           onSelectThread={handleSelectThread}
+          onThreadPrefetchStart={onThreadPrefetchStart}
+          onThreadPrefetchCancel={onThreadPrefetchCancel}
           onToggleStar={canSend ? onToggleStar : undefined}
           onToggleImportant={canSend ? onToggleImportant : undefined}
           onToggleBulkSelect={canSend ? handleToggleBulkSelect : undefined}

@@ -2452,6 +2452,72 @@ export async function loadRecruitingPipelineTodayWatchSignals(
   };
 }
 
+export interface RecruitingPipelineAggregateCounts {
+  openRolesCount: number;
+  activeCandidatesCount: number;
+  stageCounts: {
+    applied: number;
+    screening: number;
+    interview: number;
+    offer: number;
+    hired: number;
+  };
+  slaOverdueStagesCount: number;
+  slaOverdueScreeningCount: number;
+  slaOverdueInterviewCount: number;
+  overdueScorecardsCount: number;
+  expiringOffersCount: number;
+  acceptedNotHiredOffersCount: number;
+  missingOnboardingCount: number;
+  bottleneckCandidatesCount: number;
+}
+
+/**
+ * PDPL-safe aggregate-only recruiting pipeline snapshot for Vy -> HR dispatch (#14300).
+ * Reuses `loadRecruitingPipelineSnapshot` with `includeForbiddenTerms: false` so zero candidate
+ * names, emails, phones, notes, wages, opening titles, or UUIDs leave this helper.
+ */
+export async function computeRecruitingPipelineAggregateCounts(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  opts: { legalEntityId?: string | undefined; openingId?: string | undefined },
+  now: Date,
+): Promise<RecruitingPipelineAggregateCounts> {
+  const snapshot = await loadRecruitingPipelineSnapshot(
+    ctx,
+    {
+      ...(opts.legalEntityId !== undefined ? { legalEntityId: opts.legalEntityId } : {}),
+      ...(opts.openingId !== undefined ? { openingId: opts.openingId } : {}),
+      includeForbiddenTerms: false,
+    },
+    now,
+  );
+  const slaOverdueScreeningCount = snapshot.stalledRows.filter((r) => r.stage === 'screening').length;
+  const slaOverdueInterviewCount = snapshot.stalledRows.filter((r) => r.stage === 'interview').length;
+  const expiringOffers = snapshot.offerAlertRows.filter((r) => r.alertKind === 'sent_expiring_soon');
+  const acceptedNotHiredOffersCount = snapshot.offerAlertRows.filter(
+    (r) => r.alertKind === 'accepted_not_hired',
+  ).length;
+  const bottleneckCandidateIds = new Set<string>([
+    ...snapshot.stalledRows.map((r) => r.candidateId),
+    ...snapshot.overdueScorecardRows.map((r) => r.candidateId),
+    ...expiringOffers.map((r) => r.candidateId),
+  ]);
+
+  return {
+    openRolesCount: snapshot.openOpeningsCount,
+    activeCandidatesCount: snapshot.activeCandidatesCount,
+    stageCounts: { ...snapshot.stageCounts },
+    slaOverdueStagesCount: snapshot.stalledRows.length,
+    slaOverdueScreeningCount,
+    slaOverdueInterviewCount,
+    overdueScorecardsCount: snapshot.overdueScorecardRows.length,
+    expiringOffersCount: expiringOffers.length,
+    acceptedNotHiredOffersCount,
+    missingOnboardingCount: snapshot.missingOnboardingRows.length,
+    bottleneckCandidatesCount: bottleneckCandidateIds.size,
+  };
+}
+
 export const hrRecruitingPipelineQueries = [
   recruitingPipelineBoard,
   recruitingCandidateDetail360,

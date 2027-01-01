@@ -4,26 +4,30 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 9 SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+// - All 11 SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
 //   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, annual PIT (05/QTT-TNCN)
-//   reconciliation totals/statuses, and payroll budget vs actual / TT133-TT99 cost-function allocations
-//   (with headcount = 1 and complementary suppression),
-//   and day buckets.
-//   Zero salaries (individual or single-person), zero CCCDs, zero employee names, zero raw employee UUIDs,
-//   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
+//   reconciliation totals/statuses, payroll budget vs actual / TT133-TT99 cost-function allocations
+//   (with headcount = 1 and complementary suppression), contractor compliance/unpaid payout totals
+//   (with k-anonymity and complementary suppression), recruiting pipeline SLA/funnel counts,
+//   offboarding settlement readiness, staff expense claim soft-cap/duplicate flags, sales commission
+//   approval/clawback totals (with k-anonymity and complementary suppression), and day buckets.
+//   Zero salaries (individual or single-person), zero individual contractor payouts/expenses/commissions, zero CCCDs,
+//   zero employee/candidate/contractor names, zero raw UUIDs, zero insurance_number_sealed values, zero hr_contract text,
+//   zero dispute_reason/resolution_note, candidate notes, or receipt notes/vendor/invoice free text,
 //   zero individual tax rows,
 //   zero sensitive journey items (`is_sensitive = true`),
 //   and zero undisclosed exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
 // - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, `computeBhxhFundReconcile`,
 //   `computePayrollVarianceCore`, `computeTimesheetPeriodAggregateCore`, `computeAttendanceExceptionWorkbenchData`,
 //   `computePitAnnualReconcile` / `classifyPitAnnualStatus`,
-//   `computeBudgetForecastSnapshot`, and `computeDepartmentCostSummary`
+//   `computeBudgetForecastSnapshot`, `computeDepartmentCostSummary`, `loadQtt052Document` (`openSealed: false`),
+//   `computeRecruitingPipelineAggregateCounts`, and `computeRecruitingAnalyticsCore`
 //   directly (never calls sensitive queries via ctx.query; zero cross-module SQL)
 //   and runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
-//   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
+//   attendance approval triage (`erased_at IS NULL` across all 7 tables), and contractor compliance/unpaid payout k-anonymity.
 // - Optional `stageTasks: true` creates ONLY a generic, zero-count, zero-PII admin-only reminder via
 //   `ctx.run('kernel.task.create', ...)` so org-visible tasks never leak HR counts to members/viewers.
-// - Zero auto-approve, zero auto-terminate, zero outbound Email/Zalo/SMS sends.
+// - Zero auto-approve, zero auto-terminate, zero auto-payout, zero auto-reject, zero outbound Email/Zalo/SMS sends.
 import { sql } from 'kysely';
 import {
   HR_ATTENDANCE_WORKBENCH_ANOMALY_KINDS,
@@ -47,6 +51,7 @@ import {
   type HrContractForm,
   type HrContractType,
   type HrDepartmentCostResult,
+  type HrOffboardingHubEmployeeRow,
   type HrOtCapWarningCode,
   type HrPayFunction,
   type HrPayrollBhxhReconcileResult,
@@ -54,18 +59,24 @@ import {
   type HrPayrollGuidedStateResult,
   type HrPayrollPitAnnualReconcileResult,
   type HrPayrollVarianceReason,
+  type HrStaffExpenseCategoryValue,
+  type HrStaffExpenseStatusValue,
   type HrVyOpsAlertKind,
   type HrVyOpsAttendanceTriagePack,
   type HrVyOpsBhxhGlReconcilePack,
   type HrVyOpsBudgetCostDeptRow,
   type HrVyOpsBudgetCostFunctionRow,
   type HrVyOpsBudgetScopeSummary,
+  type HrVyOpsCommissionBucket,
+  type HrVyOpsContractorPayoutBucket,
+  type HrVyOpsContractorsRecruitingPack,
   type HrVyOpsDayBucket,
   type HrVyOpsDispatchInput,
   type HrVyOpsDispatchResult,
   type HrVyOpsDraftTaskSpec,
   type HrVyOpsJourneyGapsPack,
   type HrVyOpsLifecycleAlertItem,
+  type HrVyOpsOffboardingExpensesCommissionPack,
   type HrVyOpsPackPayload,
   type HrVyOpsPayrollBudgetDeptCostPack,
   type HrVyOpsPayrollClosePack,
@@ -75,6 +86,7 @@ import {
   type HrVyOpsProbationContractPack,
   type HrVyOpsReadinessInput,
   type HrVyOpsReadinessResult,
+  type HrVyOpsStaffExpenseBucket,
   type HrVyOpsTimesheetAnomalyKindCount,
   type HrVyOpsTimesheetArt107WarningCount,
   type HrVyOpsTimesheetDepartment,
@@ -90,9 +102,12 @@ import {
   deriveFixedTermEndDateIso,
   diffCalendarDays,
   evaluateArt20OverdueConversion,
+  formatPayrollAmount,
   money,
   parseIsoCalendarDate,
+  payrollCurrencyMinorUnits,
   toMoney,
+  type LeaveEntry,
 } from '@ludy/l10n-vn';
 import {
   DomainError,
@@ -109,25 +124,57 @@ import {
   type ComputedWorkbenchData,
 } from './attendance-workbench.ts';
 import { computeBhxhFundReconcile } from './bhxh-fund-reconcile.ts';
+import { loadQtt052Document } from './contractor-declarations.ts';
+import {
+  buildD02LtListing,
+  type DeclarationBreakdown,
+  type DeclarationContractTerm,
+  type DeclarationContractType,
+  type DeclarationLine,
+  type DeclarationPerson,
+} from './declarations.ts';
 import { computeDepartmentCostSummary } from './department-cost.ts';
 import { MANAGERS, assertLegalEntityAllowed, legalEntityScopeSql } from './employees.ts';
 import { resolveScopedEntity } from './executive-dashboard.ts';
+import {
+  HR_OFFBOARDING_HUB_MAX_EMPLOYEES,
+  aggregateOffboardingHubTotals,
+  classifyCert03Readiness,
+  classifyD02DecreaseReadiness,
+  deriveOffboardingBlockers,
+  nextMonth,
+} from './offboarding-hub.ts';
 import { computeBudgetForecastSnapshot, type ComputedBudgetForecastInternal } from './payroll-budget.ts';
-import { monthEnd, monthStart } from './payroll-dates.ts';
+import { isoDate, monthEnd, monthStart, previousMonth } from './payroll-dates.ts';
 import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { computePayrollVarianceCore, type PayrollVarianceCoreResult } from './payroll-variance.ts';
 import { classifyPitAnnualStatus, computePitAnnualReconcile } from './pit-annual-reconcile.ts';
+import { computeRecruitingAnalyticsCore } from './recruiting-analytics.ts';
+import { computeRecruitingPipelineAggregateCounts } from './recruiting-pipeline.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
+import {
+  computeMonthlySoftCapBuckets,
+  loadActivePolicyRows,
+  loadCrossTableDuplicateInfos,
+  monthDateRange,
+  resolveEffectivePolicyFromRows,
+} from './staff-expenses.ts';
+import {
+  computeOffboardingSettlementFromData,
+  loadOpenSalaryAdvancesByEmployee,
+  loadPendingTimesheetCountsByEmployee,
+  safeParsePayrollInputs,
+} from './stage8d.ts';
 import {
   computeTimesheetPeriodAggregateCore,
   type TimesheetPeriodAggregateCoreResult,
 } from './timesheet-signoff.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 9 gói vận hành nhân sự an toàn PDPL (chốt lương, HĐ, hành trình, chấm công, BHXH/GL, biến động, bảng công, TNCN năm, ngân sách/chi phí); không gửi PII hay lương cá nhân cho AI.';
+  'Vy sẵn sàng tổng hợp 11 gói vận hành nhân sự an toàn PDPL (chốt lương, HĐ, hành trình, chấm công, BHXH/GL, biến động, bảng công, TNCN năm, ngân sách/chi phí, CTV/tuyển dụng, nghỉ việc/chi phí/hoa hồng); không gửi PII hay lương cá nhân cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 9 PDPL-safe HR ops packs (payroll close, contracts, journeys, attendance, BHXH/GL, variance, timesheets, annual PIT, budget/dept cost); zero salaries, IDs, names, or contract text leave Ludy.';
+  'Vy is ready to prepare 11 PDPL-safe HR ops packs (payroll close, contracts, journeys, attendance, BHXH/GL, variance, timesheets, annual PIT, budget/cost, contractors/recruiting, offboarding/expenses/commission); zero PII or individual amounts leave Ludy.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -3535,6 +3582,1469 @@ async function buildPayrollBudgetDeptCostPack(
   };
 }
 
+interface ContractorsRecruitingSnapshotRow {
+  active_contractors_count: number;
+  resident_active_count: number;
+  non_resident_active_count: number;
+  missing_tax_code_count: number;
+  active_commitment_08_count: number;
+  missing_commitment_08_count: number;
+  missing_commitment_08_with_unpaid_count: number;
+  split_payment_warning_payout_count: number;
+  erased_contractors_excluded_count: number;
+  other_currency_unpaid_payout_count: number;
+  pending_payout_count: number;
+  pending_contractor_count: number;
+  pending_gross_contributors: number;
+  pending_pit_contributors: number;
+  pending_net_contributors: number;
+  pending_gross_sum: string;
+  pending_pit_sum: string;
+  pending_net_sum: string;
+  approved_payout_count: number;
+  approved_contractor_count: number;
+  approved_gross_contributors: number;
+  approved_pit_contributors: number;
+  approved_net_contributors: number;
+  approved_gross_sum: string;
+  approved_pit_sum: string;
+  approved_net_sum: string;
+  total_payout_count: number;
+  total_contractor_count: number;
+  total_gross_contributors: number;
+  total_pit_contributors: number;
+  total_net_contributors: number;
+  total_gross_sum: string;
+  total_pit_sum: string;
+  total_net_sum: string;
+}
+
+function formatContractorPackMoney(raw: string | null | undefined, currency: string): string {
+  const minorUnits = payrollCurrencyMinorUnits(currency);
+  return formatPayrollAmount(money(raw ?? '0'), minorUnits);
+}
+
+async function buildContractorsRecruitingPack(
+  ctx: CommandContext,
+  entityId: string,
+  month: string,
+  now: Date,
+): Promise<HrVyOpsContractorsRecruitingPack> {
+  const taxYear = Number(month.slice(0, 4));
+  const yearStartMonth = `${taxYear}-01`;
+  const yearEndMonth = `${taxYear}-12`;
+
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['base_currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const currency = tenant?.base_currency?.trim().toUpperCase() || 'VND';
+  const isGlobalPack = tenant?.localization_pack === 'global';
+
+  // Single MVCC SQL snapshot for contractor compliance counts, unpaid payout totals, and
+  // per-column distinct non-zero contributor counts (zero names, sealed fields, or UUIDs leave PostgreSQL).
+  const snapshotRes = await sql<ContractorsRecruitingSnapshotRow>`
+    WITH active_contractors AS (
+      SELECT
+        c.id,
+        c.residency_status,
+        (c.has_tax_code AND c.tax_code_sealed IS NOT NULL) AS has_valid_tax_code,
+        EXISTS (
+          SELECT 1
+          FROM ludy_hr.contractor_commitment cc
+          WHERE cc.org_id = c.org_id
+            AND cc.contractor_id = c.id
+            AND cc.tax_year = ${taxYear}
+            AND cc.commitment_code = '08/CK-TNCN'
+            AND cc.status = 'active'
+            AND cc.estimated_annual_income_below_threshold = true
+        ) AS has_active_commitment_08
+      FROM ludy_hr.contractor c
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.legal_entity_id = ${entityId}::uuid
+        AND c.status = 'active'
+        AND c.erased_at IS NULL
+        AND ${legalEntityScopeSql('c.legal_entity_id')}
+    ),
+    unpaid_all_currencies AS (
+      SELECT
+        cp.contractor_id,
+        cp.payout_month,
+        cp.status,
+        cp.currency,
+        cp.gross_amount,
+        cp.pit_amount,
+        cp.net_amount,
+        cp.split_payment_warning
+      FROM ludy_hr.contractor_payout cp
+      WHERE cp.org_id = ${ctx.orgId}::uuid
+        AND cp.legal_entity_id = ${entityId}::uuid
+        AND cp.status IN ('draft', 'approved')
+        AND ${legalEntityScopeSql('cp.legal_entity_id')}
+    ),
+    unpaid_currency AS (
+      SELECT *
+      FROM unpaid_all_currencies
+      WHERE currency = ${currency}
+    ),
+    unpaid_in_year AS (
+      SELECT DISTINCT contractor_id
+      FROM unpaid_all_currencies
+      WHERE payout_month >= ${yearStartMonth}
+        AND payout_month <= ${yearEndMonth}
+    )
+    SELECT
+      (SELECT pg_catalog.count(*)::int FROM active_contractors) AS active_contractors_count,
+      (SELECT pg_catalog.count(*)::int FROM active_contractors WHERE residency_status = 'resident') AS resident_active_count,
+      (SELECT pg_catalog.count(*)::int FROM active_contractors WHERE residency_status = 'non_resident') AS non_resident_active_count,
+      (SELECT pg_catalog.count(*)::int FROM active_contractors WHERE NOT has_valid_tax_code) AS missing_tax_code_count,
+      (SELECT pg_catalog.count(*)::int FROM active_contractors WHERE residency_status = 'resident' AND has_active_commitment_08) AS active_commitment_08_count,
+      (SELECT pg_catalog.count(*)::int FROM active_contractors WHERE residency_status = 'resident' AND NOT has_active_commitment_08) AS missing_commitment_08_count,
+      (
+        SELECT pg_catalog.count(*)::int
+        FROM active_contractors ac
+        INNER JOIN unpaid_in_year uy ON uy.contractor_id = ac.id
+        WHERE ac.residency_status = 'resident'
+          AND NOT ac.has_active_commitment_08
+      ) AS missing_commitment_08_with_unpaid_count,
+      (SELECT pg_catalog.count(*)::int FROM unpaid_all_currencies WHERE split_payment_warning) AS split_payment_warning_payout_count,
+      (
+        SELECT pg_catalog.count(*)::int
+        FROM ludy_hr.contractor c
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.legal_entity_id = ${entityId}::uuid
+          AND c.erased_at IS NOT NULL
+          AND ${legalEntityScopeSql('c.legal_entity_id')}
+      ) AS erased_contractors_excluded_count,
+      (SELECT pg_catalog.count(*)::int FROM unpaid_all_currencies WHERE currency <> ${currency}) AS other_currency_unpaid_payout_count,
+      (SELECT pg_catalog.count(*)::int FROM unpaid_currency WHERE status = 'draft') AS pending_payout_count,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'draft') AS pending_contractor_count,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'draft' AND gross_amount <> 0) AS pending_gross_contributors,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'draft' AND pit_amount <> 0) AS pending_pit_contributors,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'draft' AND net_amount <> 0) AS pending_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(gross_amount), 0)::text FROM unpaid_currency WHERE status = 'draft') AS pending_gross_sum,
+      (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM unpaid_currency WHERE status = 'draft') AS pending_pit_sum,
+      (SELECT COALESCE(pg_catalog.sum(net_amount), 0)::text FROM unpaid_currency WHERE status = 'draft') AS pending_net_sum,
+      (SELECT pg_catalog.count(*)::int FROM unpaid_currency WHERE status = 'approved') AS approved_payout_count,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'approved') AS approved_contractor_count,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'approved' AND gross_amount <> 0) AS approved_gross_contributors,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'approved' AND pit_amount <> 0) AS approved_pit_contributors,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE status = 'approved' AND net_amount <> 0) AS approved_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(gross_amount), 0)::text FROM unpaid_currency WHERE status = 'approved') AS approved_gross_sum,
+      (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM unpaid_currency WHERE status = 'approved') AS approved_pit_sum,
+      (SELECT COALESCE(pg_catalog.sum(net_amount), 0)::text FROM unpaid_currency WHERE status = 'approved') AS approved_net_sum,
+      (SELECT pg_catalog.count(*)::int FROM unpaid_currency) AS total_payout_count,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency) AS total_contractor_count,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE gross_amount <> 0) AS total_gross_contributors,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE pit_amount <> 0) AS total_pit_contributors,
+      (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM unpaid_currency WHERE net_amount <> 0) AS total_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(gross_amount), 0)::text FROM unpaid_currency) AS total_gross_sum,
+      (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM unpaid_currency) AS total_pit_sum,
+      (SELECT COALESCE(pg_catalog.sum(net_amount), 0)::text FROM unpaid_currency) AS total_net_sum
+  `.execute(ctx.trx);
+
+  const row = snapshotRes.rows[0];
+  const pendingRaw = {
+    payoutCount: Number(row?.pending_payout_count ?? 0),
+    contractorCount: Number(row?.pending_contractor_count ?? 0),
+    grossContributors: Number(row?.pending_gross_contributors ?? 0),
+    pitContributors: Number(row?.pending_pit_contributors ?? 0),
+    netContributors: Number(row?.pending_net_contributors ?? 0),
+    grossSum: row?.pending_gross_sum ?? '0',
+    pitSum: row?.pending_pit_sum ?? '0',
+    netSum: row?.pending_net_sum ?? '0',
+  };
+  const approvedRaw = {
+    payoutCount: Number(row?.approved_payout_count ?? 0),
+    contractorCount: Number(row?.approved_contractor_count ?? 0),
+    grossContributors: Number(row?.approved_gross_contributors ?? 0),
+    pitContributors: Number(row?.approved_pit_contributors ?? 0),
+    netContributors: Number(row?.approved_net_contributors ?? 0),
+    grossSum: row?.approved_gross_sum ?? '0',
+    pitSum: row?.approved_pit_sum ?? '0',
+    netSum: row?.approved_net_sum ?? '0',
+  };
+  const totalRaw = {
+    payoutCount: Number(row?.total_payout_count ?? 0),
+    contractorCount: Number(row?.total_contractor_count ?? 0),
+    grossContributors: Number(row?.total_gross_contributors ?? 0),
+    pitContributors: Number(row?.total_pit_contributors ?? 0),
+    netContributors: Number(row?.total_net_contributors ?? 0),
+    grossSum: row?.total_gross_sum ?? '0',
+    pitSum: row?.total_pit_sum ?? '0',
+    netSum: row?.total_net_sum ?? '0',
+  };
+
+  // Direct k-anonymity (k >= 2) per bucket and per monetary column (gross, pit, net):
+  // if any column or the bucket itself has exactly 1 contributor, mask all three amounts
+  // so `gross = net + pit` never reconstructs the suppressed cell.
+  const isBucketDirectlySuppressed = (b: {
+    payoutCount: number;
+    contractorCount: number;
+    grossContributors: number;
+    pitContributors: number;
+    netContributors: number;
+  }): boolean =>
+    b.payoutCount > 0 &&
+    (b.contractorCount === 1 ||
+      b.grossContributors === 1 ||
+      b.pitContributors === 1 ||
+      b.netContributors === 1);
+
+  const pendingDirect = isBucketDirectlySuppressed(pendingRaw);
+  const approvedDirect = isBucketDirectlySuppressed(approvedRaw);
+  const totalDirect = isBucketDirectlySuppressed(totalRaw);
+  // Complementary suppression: if total is suppressed, mask non-empty sub-buckets; if either
+  // sub-bucket is suppressed, mask totalUnpaid so `total - visibleBucket` never leaks the masked bucket.
+  const pendingSuppressed = pendingRaw.payoutCount > 0 && (pendingDirect || totalDirect);
+  const approvedSuppressed = approvedRaw.payoutCount > 0 && (approvedDirect || totalDirect);
+  const totalSuppressed =
+    totalRaw.payoutCount > 0 && (totalDirect || pendingSuppressed || approvedSuppressed);
+
+  const toBucket = (
+    raw: typeof pendingRaw,
+    suppressed: boolean,
+  ): HrVyOpsContractorPayoutBucket => ({
+    payoutCount: raw.payoutCount,
+    contractorCount: raw.contractorCount,
+    suppressed,
+    grossAmount: suppressed ? null : formatContractorPackMoney(raw.grossSum, currency),
+    pitAmount: suppressed ? null : formatContractorPackMoney(raw.pitSum, currency),
+    netAmount: suppressed ? null : formatContractorPackMoney(raw.netSum, currency),
+  });
+
+  // Reuse loadQtt052Document with openSealed: false (zero SubjectVault unseals) for VN tenants only.
+  // Extract ONLY integer annual readiness counts from summarySheet and immediately discard detailSheet.
+  let qtt052 = {
+    taxYear,
+    available: !isGlobalPack,
+    contractorCount: 0,
+    residentCount: 0,
+    nonResidentCount: 0,
+    withCommitment08Count: 0,
+    approvedOrPaidPayoutCount: 0,
+  };
+  let qtt052Truncated = false;
+  if (!isGlobalPack) {
+    try {
+      const doc = await loadQtt052Document(
+        ctx,
+        entityId,
+        { name: '', taxCode: null, address: null },
+        taxYear,
+        { openSealed: false },
+      );
+      const summarySheet = doc.sheets.find((s) => s.name === 'Tong hop 05-2');
+      const readCount = (label: string): number => {
+        const rawValue = summarySheet?.rows.find((r) => r.item === label)?.value;
+        const parsed = typeof rawValue === 'string' && /^\d+$/.test(rawValue.trim()) ? Number(rawValue.trim()) : 0;
+        return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+      };
+      qtt052 = {
+        taxYear,
+        available: true,
+        contractorCount: readCount('Tổng số cá nhân được chi trả trong năm'),
+        residentCount: readCount('Trong đó: cá nhân cư trú (khấu trừ 10% / cam kết 08)'),
+        nonResidentCount: readCount('Trong đó: cá nhân không cư trú (khấu trừ 20%)'),
+        withCommitment08Count: readCount('Số cá nhân có cam kết 08/CK-TNCN'),
+        approvedOrPaidPayoutCount: readCount('Tổng số lượt chi trả đã duyệt hoặc đã chi'),
+      };
+    } catch (err: unknown) {
+      if (err instanceof DomainError && err.code === 'EXPORT_TOO_LARGE') {
+        qtt052 = { ...qtt052, available: false };
+        qtt052Truncated = true;
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  // Reuse recruiting-pipeline and recruiting-analytics core helpers sequentially on ctx.trx.
+  const pipeline = await computeRecruitingPipelineAggregateCounts(
+    ctx,
+    { legalEntityId: entityId },
+    now,
+  );
+  const analytics = await computeRecruitingAnalyticsCore(ctx, {
+    legalEntityId: entityId,
+  });
+
+  const tthSuppressed = analytics.timeToHire.sampleSize === 1;
+  const otherCurrencyUnpaidPayoutCount = Number(row?.other_currency_unpaid_payout_count ?? 0);
+
+  return {
+    kind: 'contractors_and_recruiting_pipeline_pack',
+    month,
+    taxYear,
+    currency,
+    isGlobalPack,
+    contractors: {
+      activeContractorsCount: Number(row?.active_contractors_count ?? 0),
+      residentActiveCount: Number(row?.resident_active_count ?? 0),
+      nonResidentActiveCount: Number(row?.non_resident_active_count ?? 0),
+      missingTaxCodeCount: Number(row?.missing_tax_code_count ?? 0),
+      activeCommitment08Count: isGlobalPack ? 0 : Number(row?.active_commitment_08_count ?? 0),
+      missingCommitment08Count: isGlobalPack ? 0 : Number(row?.missing_commitment_08_count ?? 0),
+      missingCommitment08WithUnpaidCount: isGlobalPack
+        ? 0
+        : Number(row?.missing_commitment_08_with_unpaid_count ?? 0),
+      splitPaymentWarningPayoutCount: Number(row?.split_payment_warning_payout_count ?? 0),
+      erasedContractorsExcludedCount: Number(row?.erased_contractors_excluded_count ?? 0),
+      otherCurrencyUnpaidPayoutCount,
+      qtt052,
+      payouts: {
+        pending: toBucket(pendingRaw, pendingSuppressed),
+        approvedUnpaid: toBucket(approvedRaw, approvedSuppressed),
+        totalUnpaid: toBucket(totalRaw, totalSuppressed),
+      },
+    },
+    recruiting: {
+      openRolesCount: pipeline.openRolesCount,
+      activeCandidatesCount: pipeline.activeCandidatesCount,
+      stages: {
+        applied: pipeline.stageCounts.applied,
+        screening: pipeline.stageCounts.screening,
+        interview: pipeline.stageCounts.interview,
+        offer: pipeline.stageCounts.offer,
+        hired: pipeline.stageCounts.hired,
+        rejected: analytics.rejectedCount,
+      },
+      slaOverdueStagesCount: pipeline.slaOverdueStagesCount,
+      slaOverdueScreeningCount: pipeline.slaOverdueScreeningCount,
+      slaOverdueInterviewCount: pipeline.slaOverdueInterviewCount,
+      overdueScorecardsCount: pipeline.overdueScorecardsCount,
+      expiringOffersCount: pipeline.expiringOffersCount,
+      acceptedNotHiredOffersCount: pipeline.acceptedNotHiredOffersCount,
+      missingOnboardingCount: pipeline.missingOnboardingCount,
+      bottleneckCandidatesCount: pipeline.bottleneckCandidatesCount,
+      erasedExcludedCount: analytics.erasedExcludedCount,
+      timeToHire: {
+        sampleSize: analytics.timeToHire.sampleSize,
+        suppressed: tthSuppressed,
+        avgDays: tthSuppressed ? null : analytics.timeToHire.avgDays,
+        medianDays: tthSuppressed ? null : analytics.timeToHire.medianDays,
+      },
+    },
+    truncated: qtt052Truncated || otherCurrencyUnpaidPayoutCount > 0,
+  };
+}
+
+const OFFBOARDING_EXPENSES_DUP_LIMIT = 500;
+const OFFBOARDING_FROZEN_RUN_STATUSES = ['approved', 'paid', 'closed'] as const;
+
+interface StaffExpenseBucketRaw {
+  claimCount: number;
+  employeeCount: number;
+  nonZeroContributors: number;
+  amountSum: string;
+}
+
+interface CommissionBucketRaw {
+  lineCount: number;
+  employeeCount: number;
+  nonZeroLineContributors: number;
+  nonZeroNetContributors: number;
+  amountSum: string;
+}
+
+function parseD02BreakdownForVyOps(raw: unknown, kind: string): DeclarationBreakdown | null {
+  if (raw === null || raw === undefined || kind === 'adjustment') return null;
+  let parsed: Record<string, unknown> | null = null;
+  if (typeof raw === 'string') {
+    try {
+      const obj = JSON.parse(raw) as unknown;
+      parsed = obj && typeof obj === 'object' && !Array.isArray(obj) ? (obj as Record<string, unknown>) : null;
+    } catch {
+      parsed = null;
+    }
+  } else if (typeof raw === 'object' && !Array.isArray(raw)) {
+    parsed = raw as Record<string, unknown>;
+  }
+  const br = parsed as DeclarationBreakdown | null;
+  if (!br?.insurance?.funds || !br?.tax) return null;
+  return {
+    insurance: {
+      suspended: br.insurance.suspended,
+      funds: br.insurance.funds.map((f) => ({
+        fund: f.fund,
+        wage: f.wage,
+        employee: f.employee,
+        employer: f.employer,
+      })),
+    },
+    tax: br.tax,
+  };
+}
+
+async function buildOffboardingExpensesCommissionPack(
+  ctx: CommandContext,
+  entityId: string,
+  month: string,
+  asOf: string,
+): Promise<HrVyOpsOffboardingExpensesCommissionPack> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['base_currency', 'localization_pack'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const currency = tenant?.base_currency?.trim().toUpperCase() || 'VND';
+  const isGlobalPack = tenant?.localization_pack === 'global';
+  const prevMonth = previousMonth(month);
+  const nxtMonth = nextMonth(month);
+  const windowStart = monthStart(prevMonth);
+  const windowEnd = monthEnd(nxtMonth);
+  const taxYear = Number(month.slice(0, 4));
+  const claimRange = monthDateRange(month);
+
+  // =========================================================================
+  // 1. Offboarding settlement readiness (strictly disclosed exits only, #13735)
+  //    Zero display_name, zero sealed values, zero employee UUIDs leave this function.
+  // =========================================================================
+  const exitCandidates = await ctx.trx
+    .selectFrom('ludy_hr.payroll_employee as e')
+    .select([
+      'e.id',
+      'e.status',
+      'e.ended_on',
+      'e.erased_at',
+      sql<boolean>`e.tax_code_sealed IS NOT NULL`.as('has_tax_code'),
+      sql<boolean>`e.national_id_sealed IS NOT NULL`.as('has_national_id'),
+      sql<boolean>`e.insurance_number_sealed IS NOT NULL`.as('has_insurance_number'),
+    ])
+    .where('e.org_id', '=', ctx.orgId)
+    .where('e.legal_entity_id', '=', entityId)
+    .where('e.ended_on', 'is not', null)
+    .where('e.ended_on', '>=', windowStart)
+    .where('e.ended_on', '<=', windowEnd)
+    .where(legalEntityScopeSql('e.legal_entity_id'))
+    .orderBy('e.ended_on', 'asc')
+    .orderBy('e.id', 'asc')
+    .limit(HR_OFFBOARDING_HUB_MAX_EMPLOYEES)
+    .execute();
+
+  const offboardingTruncated = exitCandidates.length >= HR_OFFBOARDING_HUB_MAX_EMPLOYEES;
+  const offboardingErasedCount = exitCandidates.filter((r) => r.erased_at !== null).length;
+  const disclosedExits = exitCandidates.filter((r) => r.erased_at === null && r.ended_on !== null);
+
+  let offboardingSummary: HrVyOpsOffboardingExpensesCommissionPack['offboarding'] = {
+    employeeCount: 0,
+    readyCount: 0,
+    blockedCount: 0,
+    erasedExcludedCount: offboardingErasedCount,
+    settlementSuppressed: false,
+    estimatedFinalPayNet: '0',
+    unreturnedAssetsCount: 0,
+    pendingTasksCount: 0,
+    pendingExitJourneyItemsCount: 0,
+    pendingLeaveRequestsCount: 0,
+    pendingAttendanceCorrectionsCount: 0,
+    unconfirmedTimesheetsCount: 0,
+    openSalaryAdvancesCount: 0,
+    unsyncedSettlementCount: 0,
+    cert03IssuedCount: 0,
+    cert03EligibleCount: 0,
+    cert03MissingTaxCodeCount: 0,
+    d02ReadyCount: 0,
+    d02NeedsInsuranceNoCount: 0,
+    d02ReportedCount: 0,
+  };
+
+  if (disclosedExits.length > 0) {
+    const empIds = disclosedExits.map((e) => e.id);
+    const [
+      assetRows,
+      taskRows,
+      journeyRows,
+      leaveRows,
+      corrRows,
+      unconfirmedTimesheetCounts,
+      openAdvancesByEmp,
+      employmentRows,
+      leaveEntryRows,
+      settlementTaskRows,
+      pitRows,
+      c12ConfirmedRow,
+      runRows,
+      finalPayAggRes,
+    ] = await Promise.all([
+      ctx.trx
+        .selectFrom('ludy_hr.employee_asset_handover')
+        .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where('status', '=', 'assigned')
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy('employee_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.offboarding_task')
+        .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where('status', '=', 'pending')
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy('employee_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.employee_journey_item')
+        .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where('journey_kind', '=', 'exit')
+        .where('status', '=', 'pending')
+        .where('is_sensitive', '=', false)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy('employee_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.leave_request')
+        .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where('status', 'in', ['pending_l1', 'pending_final'])
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy('employee_id')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.attendance_correction_request')
+        .select(['employee_id', sql<number>`pg_catalog.count(*)::int`.as('n')])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where('status', 'in', ['pending', 'pending_l1', 'pending_final'])
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .groupBy('employee_id')
+        .execute(),
+      loadPendingTimesheetCountsByEmployee(ctx, entityId, empIds),
+      loadOpenSalaryAdvancesByEmployee(ctx, empIds, entityId),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_employment')
+        .select(['employee_id', 'effective_from', 'base_wage', 'contract_type'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .orderBy('effective_from', 'asc')
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_leave_entry')
+        .select(['employee_id', 'month', 'kind', 'days', 'approved'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.offboarding_task')
+        .select(['employee_id', 'note'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('employee_id', 'in', empIds)
+        .where('category', '=', 'settlement')
+        .where('status', '=', 'completed')
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .orderBy('created_at', 'asc')
+        .orderBy('id', 'asc')
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.pit_finalization_item')
+        .select(['employee_id', 'certificate_03_issued'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('tax_year', '=', taxYear)
+        .where('erased_at', 'is', null)
+        .where('employee_id', 'in', empIds)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .execute(),
+      ctx.trx
+        .selectFrom('ludy_hr.bhxh_c12_reconcile')
+        .select(['id'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('period_month', '=', month)
+        .where('status', '=', 'confirmed')
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .limit(1)
+        .executeTakeFirst(),
+      ctx.trx
+        .selectFrom('ludy_hr.payroll_run')
+        .select(['id', 'month', 'status', 'created_at'])
+        .where('org_id', '=', ctx.orgId)
+        .where('legal_entity_id', '=', entityId)
+        .where('month', '<=', nxtMonth)
+        .where(legalEntityScopeSql('legal_entity_id'))
+        .orderBy('month', 'desc')
+        .orderBy('created_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(120)
+        .execute(),
+      // Aggregate latest target-month pay line per disclosed exit in SQL (frozen preferred over draft).
+      sql<{
+        non_zero_contributors: number;
+        net_sum: string;
+      }>`
+        WITH target_exits AS (
+          SELECT e.id, pg_catalog.to_char(e.ended_on, 'YYYY-MM') AS target_month
+          FROM ludy_hr.payroll_employee e
+          WHERE e.org_id = ${ctx.orgId}::uuid
+            AND e.legal_entity_id = ${entityId}::uuid
+            AND e.id IN (${sql.join(empIds.map((id) => sql`${id}::uuid`))})
+            AND e.erased_at IS NULL
+            AND e.ended_on IS NOT NULL
+            AND ${legalEntityScopeSql('e.legal_entity_id')}
+        ),
+        ranked_lines AS (
+          SELECT DISTINCT ON (pl.employee_id)
+            pl.employee_id,
+            COALESCE(pl.net, 0) AS net
+          FROM target_exits te
+          INNER JOIN ludy_hr.payroll_run pr
+            ON pr.org_id = ${ctx.orgId}::uuid
+            AND pr.legal_entity_id = ${entityId}::uuid
+            AND pr.month = te.target_month
+            AND ${legalEntityScopeSql('pr.legal_entity_id')}
+          INNER JOIN ludy_hr.payroll_line pl
+            ON pl.org_id = pr.org_id
+            AND pl.legal_entity_id = pr.legal_entity_id
+            AND pl.run_id = pr.id
+            AND pl.employee_id = te.id
+            AND pl.kind = 'pay'
+            AND pl.status = 'calculated'
+            AND ${legalEntityScopeSql('pl.legal_entity_id')}
+          ORDER BY
+            pl.employee_id ASC,
+            CASE WHEN pr.status IN ('approved', 'paid', 'closed') THEN 0 ELSE 1 END ASC,
+            pr.created_at DESC,
+            pr.id DESC
+        )
+        SELECT
+          pg_catalog.count(DISTINCT employee_id) FILTER (WHERE net <> 0)::int AS non_zero_contributors,
+          COALESCE(pg_catalog.sum(net), 0)::text AS net_sum
+        FROM ranked_lines
+      `.execute(ctx.trx),
+    ]);
+
+    const runIds = runRows.map((r) => r.id);
+    const payLineRows =
+      runIds.length === 0
+        ? []
+        : await ctx.trx
+            .selectFrom('ludy_hr.payroll_line')
+            .select([
+              'run_id',
+              'employee_id',
+              'kind',
+              'gross',
+              'employee_insurance',
+              'employer_insurance',
+              'union_fee',
+              'taxable_income',
+              'pit',
+              'inputs',
+              'breakdown',
+            ])
+            .where('org_id', '=', ctx.orgId)
+            .where('legal_entity_id', '=', entityId)
+            .where('run_id', 'in', runIds)
+            .where('employee_id', 'in', empIds)
+            .where('status', '=', 'calculated')
+            .where(legalEntityScopeSql('legal_entity_id'))
+            .execute();
+
+    const termsByEmp = new Map<string, typeof employmentRows>();
+    const startedOnByEmp = new Map<string, string>();
+    const contractsByEmp = new Map<string, DeclarationContractTerm[]>();
+    for (const t of employmentRows) {
+      const list = termsByEmp.get(t.employee_id) ?? [];
+      list.push(t);
+      termsByEmp.set(t.employee_id, list);
+      const eff = isoDate(t.effective_from);
+      if (!startedOnByEmp.has(t.employee_id)) startedOnByEmp.set(t.employee_id, eff);
+      const cList = contractsByEmp.get(t.employee_id) ?? [];
+      cList.push({ effectiveFrom: eff, contractType: t.contract_type as DeclarationContractType });
+      contractsByEmp.set(t.employee_id, cList);
+    }
+
+    const leaveEntriesByEmp = new Map<
+      string,
+      Array<{ month: string; kind: LeaveEntry['kind']; days: string; approved: boolean }>
+    >();
+    for (const row of leaveEntryRows) {
+      const list = leaveEntriesByEmp.get(row.employee_id) ?? [];
+      list.push({
+        month: row.month,
+        kind: row.kind as LeaveEntry['kind'],
+        days: row.days,
+        approved: row.approved,
+      });
+      leaveEntriesByEmp.set(row.employee_id, list);
+    }
+
+    const settlementTasksByEmp = new Map<string, Array<{ note: string | null }>>();
+    for (const t of settlementTaskRows) {
+      const list = settlementTasksByEmp.get(t.employee_id) ?? [];
+      list.push({ note: t.note });
+      settlementTasksByEmp.set(t.employee_id, list);
+    }
+
+    const runById = new Map(runRows.map((r) => [r.id, r]));
+    const frozenPayLinesByEmp = new Map<string, Array<{ month: string; inputs: unknown; breakdown: unknown }>>();
+    const payLineByEmpMonth = new Map<string, { runStatus: string; inputs: unknown }>();
+    for (const line of payLineRows) {
+      const run = runById.get(line.run_id);
+      if (!run || line.kind !== 'pay') continue;
+      if (run.status !== 'draft') {
+        const hist = frozenPayLinesByEmp.get(line.employee_id) ?? [];
+        hist.push({ month: run.month, inputs: line.inputs, breakdown: line.breakdown });
+        frozenPayLinesByEmp.set(line.employee_id, hist);
+      }
+      const key = `${line.employee_id}:${run.month}`;
+      const existing = payLineByEmpMonth.get(key);
+      const isFrozen = (OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(run.status);
+      const existingFrozen =
+        existing !== undefined &&
+        (OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(existing.runStatus);
+      if (!existing || (isFrozen && !existingFrozen)) {
+        payLineByEmpMonth.set(key, { runStatus: run.status, inputs: line.inputs });
+      }
+    }
+
+    const c12Confirmed = Boolean(c12ConfirmedRow);
+    const d02DecreaseListedIds = new Set<string>();
+    if (c12Confirmed) {
+      const approvedMonthsSet = new Set(
+        runRows
+          .filter((r) => (OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(r.status))
+          .map((r) => r.month),
+      );
+      const declLines: DeclarationLine[] = [];
+      for (const l of payLineRows) {
+        const run = runById.get(l.run_id);
+        if (!run || !(OFFBOARDING_FROZEN_RUN_STATUSES as readonly string[]).includes(run.status)) continue;
+        if (run.month !== month && run.month !== prevMonth) continue;
+        declLines.push({
+          month: run.month,
+          employeeId: l.employee_id,
+          kind: l.kind as 'pay' | 'adjustment',
+          gross: String(l.gross ?? '0'),
+          employeeInsurance: String(l.employee_insurance ?? '0'),
+          employerInsurance: String(l.employer_insurance ?? '0'),
+          unionFee: String(l.union_fee ?? '0'),
+          taxableIncome: String(l.taxable_income ?? '0'),
+          pit: String(l.pit ?? '0'),
+          breakdown: parseD02BreakdownForVyOps(l.breakdown, l.kind),
+          adjustsMonth: null,
+        });
+      }
+      if (declLines.length > 0) {
+        const persons: DeclarationPerson[] = disclosedExits.map((e) => ({
+          employeeId: e.id,
+          name: e.id,
+          birthDate: null,
+          taxCode: null,
+          insuranceNumber: null,
+          identityNumber: null,
+          position: null,
+          workplace: null,
+          contracts: contractsByEmp.get(e.id) ?? [],
+          startedOn: startedOnByEmp.get(e.id) ?? '1900-01-01',
+          endedOn: isoDate(e.ended_on!),
+          finalizationAuthorizedYears: [],
+        }));
+        const { document: d02Doc } = buildD02LtListing({
+          month,
+          employer: { name: entityId, taxCode: null, address: null },
+          persons,
+          lines: declLines.filter((l) => l.month === month),
+          previousLines: approvedMonthsSet.has(prevMonth)
+            ? declLines.filter((l) => l.month === prevMonth && l.kind === 'pay')
+            : null,
+          approvedMonths: [...new Set([month, prevMonth].filter((m) => approvedMonthsSet.has(m)))].sort(),
+        });
+        for (const r of d02Doc.sheets[0]?.rows ?? []) {
+          if (r.movement === 'Giảm lao động' && typeof r.name === 'string') {
+            d02DecreaseListedIds.add(r.name);
+          }
+        }
+      }
+    }
+
+    const toCountMap = (rows: ReadonlyArray<{ employee_id: string; n: number }>) =>
+      new Map(rows.map((r) => [r.employee_id, Number(r.n)]));
+    const assetByEmp = toCountMap(assetRows);
+    const taskByEmp = toCountMap(taskRows);
+    const journeyByEmp = toCountMap(journeyRows);
+    const leaveByEmp = toCountMap(leaveRows);
+    const corrByEmp = toCountMap(corrRows);
+    const pitIssuedByEmp = new Set<string>();
+    for (const p of pitRows) {
+      if (p.certificate_03_issued) pitIssuedByEmp.add(p.employee_id);
+    }
+
+    const currentMonth = asOf.slice(0, 7);
+    const settlementToday = month < currentMonth ? monthEnd(month) : asOf;
+    const settlementMinorUnits = payrollCurrencyMinorUnits(currency);
+    const fmtSettlement = (v: ReturnType<typeof money>) =>
+      settlementMinorUnits > 0 ? formatPayrollAmount(v, settlementMinorUnits) : toMoney(v);
+    let pendingExitJourneyItemsCount = 0;
+    let unsyncedSettlementCount = 0;
+    // Reuse classifyCert03Readiness, classifyD02DecreaseReadiness, deriveOffboardingBlockers,
+    // and aggregateOffboardingHubTotals with zero-PII synthetic rows (no real names, IDs, or individual amounts).
+    const syntheticRows: HrOffboardingHubEmployeeRow[] = disclosedExits.map((emp) => {
+      const endedOn = isoDate(emp.ended_on!);
+      const settlement = computeOffboardingSettlementFromData({
+        termsAsc: termsByEmp.get(emp.id) ?? [],
+        leaveRows: leaveEntriesByEmp.get(emp.id) ?? [],
+        payLines: frozenPayLinesByEmp.get(emp.id) ?? [],
+        endedOn: emp.ended_on,
+        today: settlementToday,
+        allowEndBeforeStartFallback: true,
+        settlementTasks: settlementTasksByEmp.get(emp.id) ?? [],
+        localizationPack: isGlobalPack ? 'global' : 'vn',
+        minorUnits: settlementMinorUnits,
+      });
+      const targetMonth = endedOn.slice(0, 7);
+      const payLine = payLineByEmpMonth.get(`${emp.id}:${targetMonth}`) ?? null;
+      let syncedLeaveAmount = '0';
+      let syncedSeveranceAmount = '0';
+      if (payLine) {
+        const parsedInputs = safeParsePayrollInputs(payLine.inputs);
+        syncedLeaveAmount = fmtSettlement(money(parsedInputs.offboardingLeavePayout ?? '0'));
+        syncedSeveranceAmount = fmtSettlement(money(parsedInputs.offboardingSeverance ?? '0'));
+      }
+      const leaveEstDec = money(settlement.estimatedLeavePayoutAmount);
+      const sevEstDec = money(settlement.severanceAmount);
+      const settlementSynced =
+        payLine !== null &&
+        ((leaveEstDec.isZero() && sevEstDec.isZero()) ||
+          (money(syncedLeaveAmount).gte(leaveEstDec) && money(syncedSeveranceAmount).gte(sevEstDec)));
+
+      const unreturnedAssetsCount = assetByEmp.get(emp.id) ?? 0;
+      const pendingTasksCount = taskByEmp.get(emp.id) ?? 0;
+      const pendingJourneyCount = journeyByEmp.get(emp.id) ?? 0;
+      pendingExitJourneyItemsCount += pendingJourneyCount;
+      const pendingLeaveRequestsCount = leaveByEmp.get(emp.id) ?? 0;
+      const pendingAttendanceCorrectionsCount = corrByEmp.get(emp.id) ?? 0;
+      const unconfirmedTimesheetsCount = unconfirmedTimesheetCounts.get(emp.id) ?? 0;
+      const openSalaryAdvancesCount = openAdvancesByEmp.get(emp.id)?.count ?? 0;
+      const cert03Readiness = isGlobalPack
+        ? 'issued'
+        : classifyCert03Readiness({
+            certificate03Issued: pitIssuedByEmp.has(emp.id),
+            hasTaxCode: emp.has_tax_code === true,
+            hasNationalId: emp.has_national_id === true,
+          });
+      const d02DecreaseReadiness = isGlobalPack
+        ? 'reported'
+        : classifyD02DecreaseReadiness({
+            hasInsuranceNumber: emp.has_insurance_number === true,
+            employeeStatus: emp.status,
+            endedOn,
+            month,
+            d02DecreaseListed: d02DecreaseListedIds.has(emp.id),
+            c12Confirmed,
+          });
+      const blockers = deriveOffboardingBlockers({
+        unreturnedAssetsCount,
+        pendingTasksCount: pendingTasksCount + pendingJourneyCount,
+        pendingLeaveRequestsCount,
+        pendingAttendanceCorrectionsCount,
+        unconfirmedTimesheetsCount,
+        openSalaryAdvancesCount,
+        cert03Readiness,
+        d02DecreaseReadiness,
+        leavePayoutEstimate: settlement.estimatedLeavePayoutAmount,
+        severanceEstimate: settlement.severanceAmount,
+        settlementSynced,
+      }).filter((code) => !isGlobalPack || (code !== 'missing_tax_code' && code !== 'missing_insurance_no'));
+      if (blockers.includes('settlement_not_synced')) {
+        unsyncedSettlementCount += 1;
+      }
+      return {
+        employeeId: '00000000-0000-0000-0000-000000000000',
+        displayName: '',
+        jobTitle: null,
+        departmentName: null,
+        employeeStatus: emp.status,
+        endedOn,
+        asOfDate: asOf,
+        inTargetMonth: endedOn.slice(0, 7) === month,
+        estimatedFinalPayNet: '0',
+        unusedLeaveDays: '0',
+        leavePayoutEstimate: '0',
+        openAdvanceClawbackTotal: '0',
+        severanceEstimate: '0',
+        totalNetPayable: '0',
+        payrollRunId: null,
+        payrollRunStatus: null,
+        payrollLineId: null,
+        settlementSynced,
+        unreturnedAssetsCount,
+        pendingTasksCount,
+        pendingLeaveRequestsCount,
+        pendingAttendanceCorrectionsCount,
+        unconfirmedTimesheetsCount,
+        openSalaryAdvancesCount,
+        blockingItemsCount:
+          unreturnedAssetsCount +
+          pendingTasksCount +
+          pendingJourneyCount +
+          pendingLeaveRequestsCount +
+          pendingAttendanceCorrectionsCount +
+          unconfirmedTimesheetsCount +
+          openSalaryAdvancesCount,
+        cert03Readiness,
+        d02DecreaseReadiness,
+        d02DecreaseListed: d02DecreaseListedIds.has(emp.id),
+        blockers,
+      };
+    });
+
+    const agg = aggregateOffboardingHubTotals(syntheticRows, offboardingErasedCount);
+    const nonZeroNetContributors = Number(finalPayAggRes.rows[0]?.non_zero_contributors ?? 0);
+    const rawNetSum = finalPayAggRes.rows[0]?.net_sum ?? '0';
+    const settlementSuppressed =
+      agg.totals.employeeCount === 1 || nonZeroNetContributors === 1;
+
+    offboardingSummary = {
+      employeeCount: agg.totals.employeeCount,
+      readyCount: agg.totals.readyCount,
+      blockedCount: agg.totals.blockedCount,
+      erasedExcludedCount: agg.totals.erasedCount,
+      settlementSuppressed,
+      estimatedFinalPayNet: settlementSuppressed
+        ? null
+        : formatContractorPackMoney(rawNetSum, currency),
+      unreturnedAssetsCount: agg.totals.unreturnedAssetsCount,
+      pendingTasksCount: agg.totals.pendingTasksCount,
+      pendingExitJourneyItemsCount,
+      pendingLeaveRequestsCount: agg.totals.pendingLeaveRequestsCount,
+      pendingAttendanceCorrectionsCount: agg.totals.pendingAttendanceCorrectionsCount,
+      unconfirmedTimesheetsCount: agg.totals.unconfirmedTimesheetsCount,
+      openSalaryAdvancesCount: agg.totals.openSalaryAdvancesCount,
+      unsyncedSettlementCount,
+      cert03IssuedCount: isGlobalPack ? 0 : agg.totals.cert03IssuedCount,
+      cert03EligibleCount: isGlobalPack ? 0 : agg.totals.cert03EligibleCount,
+      cert03MissingTaxCodeCount: isGlobalPack ? 0 : agg.totals.cert03MissingTaxCodeCount,
+      d02ReadyCount: isGlobalPack ? 0 : agg.totals.d02ReadyCount,
+      d02NeedsInsuranceNoCount: isGlobalPack ? 0 : agg.totals.d02NeedsInsuranceNoCount,
+      d02ReportedCount: isGlobalPack ? 0 : agg.totals.d02ReportedCount,
+    };
+  }
+
+  // =========================================================================
+  // 2. Staff expense claims (soft-cap, VAT threshold, duplicates, k >= 2)
+  //    Zero vendor names, invoice numbers, receipt notes, or hashes leave this function.
+  // =========================================================================
+  const expenseAggRes = await sql<{
+    erased_excluded_count: number;
+    draft_claim_count: number;
+    draft_emp_count: number;
+    draft_nz_contributors: number;
+    draft_sum: string;
+    submitted_claim_count: number;
+    submitted_emp_count: number;
+    submitted_nz_contributors: number;
+    submitted_sum: string;
+    unsettled_claim_count: number;
+    unsettled_emp_count: number;
+    unsettled_nz_contributors: number;
+    unsettled_sum: string;
+    settled_claim_count: number;
+    settled_emp_count: number;
+    settled_nz_contributors: number;
+    settled_sum: string;
+    total_claim_count: number;
+    total_emp_count: number;
+    total_nz_contributors: number;
+    total_sum: string;
+  }>`
+    WITH scoped_claims AS (
+      SELECT
+        c.employee_id,
+        c.status,
+        c.settlement_mode,
+        c.amount,
+        (e.erased_at IS NOT NULL) AS is_erased
+      FROM ludy_hr.staff_expense_claim c
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = c.org_id AND e.id = c.employee_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.legal_entity_id = ${entityId}::uuid
+        AND c.expense_on >= ${claimRange.start}::date
+        AND c.expense_on < ${claimRange.nextStart}::date
+        AND ${legalEntityScopeSql('c.legal_entity_id')}
+    ),
+    live_active AS (
+      SELECT * FROM scoped_claims
+      WHERE NOT is_erased AND status IN ('draft', 'submitted', 'approved')
+    )
+    SELECT
+      (SELECT pg_catalog.count(*)::int FROM scoped_claims WHERE is_erased) AS erased_excluded_count,
+      (SELECT pg_catalog.count(*)::int FROM live_active WHERE status = 'draft') AS draft_claim_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'draft') AS draft_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'draft' AND amount <> 0) AS draft_nz_contributors,
+      (SELECT COALESCE(pg_catalog.sum(amount), 0)::text FROM live_active WHERE status = 'draft') AS draft_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_active WHERE status = 'submitted') AS submitted_claim_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'submitted') AS submitted_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'submitted' AND amount <> 0) AS submitted_nz_contributors,
+      (SELECT COALESCE(pg_catalog.sum(amount), 0)::text FROM live_active WHERE status = 'submitted') AS submitted_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_active WHERE status = 'approved' AND settlement_mode IS NULL) AS unsettled_claim_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'approved' AND settlement_mode IS NULL) AS unsettled_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'approved' AND settlement_mode IS NULL AND amount <> 0) AS unsettled_nz_contributors,
+      (SELECT COALESCE(pg_catalog.sum(amount), 0)::text FROM live_active WHERE status = 'approved' AND settlement_mode IS NULL) AS unsettled_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_active WHERE status = 'approved' AND settlement_mode IS NOT NULL) AS settled_claim_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'approved' AND settlement_mode IS NOT NULL) AS settled_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE status = 'approved' AND settlement_mode IS NOT NULL AND amount <> 0) AS settled_nz_contributors,
+      (SELECT COALESCE(pg_catalog.sum(amount), 0)::text FROM live_active WHERE status = 'approved' AND settlement_mode IS NOT NULL) AS settled_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_active) AS total_claim_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active) AS total_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_active WHERE amount <> 0) AS total_nz_contributors,
+      (SELECT COALESCE(pg_catalog.sum(amount), 0)::text FROM live_active) AS total_sum
+  `.execute(ctx.trx);
+
+  const er = expenseAggRes.rows[0];
+  const draftExpRaw: StaffExpenseBucketRaw = {
+    claimCount: Number(er?.draft_claim_count ?? 0),
+    employeeCount: Number(er?.draft_emp_count ?? 0),
+    nonZeroContributors: Number(er?.draft_nz_contributors ?? 0),
+    amountSum: er?.draft_sum ?? '0',
+  };
+  const submittedExpRaw: StaffExpenseBucketRaw = {
+    claimCount: Number(er?.submitted_claim_count ?? 0),
+    employeeCount: Number(er?.submitted_emp_count ?? 0),
+    nonZeroContributors: Number(er?.submitted_nz_contributors ?? 0),
+    amountSum: er?.submitted_sum ?? '0',
+  };
+  const unsettledExpRaw: StaffExpenseBucketRaw = {
+    claimCount: Number(er?.unsettled_claim_count ?? 0),
+    employeeCount: Number(er?.unsettled_emp_count ?? 0),
+    nonZeroContributors: Number(er?.unsettled_nz_contributors ?? 0),
+    amountSum: er?.unsettled_sum ?? '0',
+  };
+  const settledExpRaw: StaffExpenseBucketRaw = {
+    claimCount: Number(er?.settled_claim_count ?? 0),
+    employeeCount: Number(er?.settled_emp_count ?? 0),
+    nonZeroContributors: Number(er?.settled_nz_contributors ?? 0),
+    amountSum: er?.settled_sum ?? '0',
+  };
+  const totalExpRaw: StaffExpenseBucketRaw = {
+    claimCount: Number(er?.total_claim_count ?? 0),
+    employeeCount: Number(er?.total_emp_count ?? 0),
+    nonZeroContributors: Number(er?.total_nz_contributors ?? 0),
+    amountSum: er?.total_sum ?? '0',
+  };
+
+  const isExpBucketDirectSup = (b: StaffExpenseBucketRaw): boolean =>
+    b.claimCount > 0 && (b.employeeCount === 1 || b.nonZeroContributors === 1);
+  const draftExpDirect = isExpBucketDirectSup(draftExpRaw);
+  const submittedExpDirect = isExpBucketDirectSup(submittedExpRaw);
+  const unsettledExpDirect = isExpBucketDirectSup(unsettledExpRaw);
+  const settledExpDirect = isExpBucketDirectSup(settledExpRaw);
+  const totalExpDirect = isExpBucketDirectSup(totalExpRaw);
+  const anySubExpDirect = draftExpDirect || submittedExpDirect || unsettledExpDirect || settledExpDirect;
+  const draftExpSup = draftExpRaw.claimCount > 0 && (draftExpDirect || totalExpDirect);
+  const submittedExpSup = submittedExpRaw.claimCount > 0 && (submittedExpDirect || totalExpDirect);
+  const unsettledExpSup = unsettledExpRaw.claimCount > 0 && (unsettledExpDirect || totalExpDirect);
+  const settledExpSup = settledExpRaw.claimCount > 0 && (settledExpDirect || totalExpDirect);
+  const totalExpSup = totalExpRaw.claimCount > 0 && (totalExpDirect || anySubExpDirect);
+
+  const toExpBucket = (raw: StaffExpenseBucketRaw, suppressed: boolean): HrVyOpsStaffExpenseBucket => ({
+    claimCount: raw.claimCount,
+    employeeCount: raw.employeeCount,
+    suppressed,
+    amount: suppressed ? null : formatContractorPackMoney(raw.amountSum, currency),
+  });
+
+  // Soft-cap checks (reusing loadActivePolicyRows + computeMonthlySoftCapBuckets) and
+  // cross-table duplicate check (reusing loadCrossTableDuplicateInfos; integer counts only).
+  const [policyRows, softCapSpendRows, softCapEmpCounts, dupProbeRows] = await Promise.all([
+    loadActivePolicyRows(ctx.trx, ctx.orgId, [entityId]),
+    sql<{
+      legal_entity_id: string;
+      work_location_id: string | null;
+      category: HrStaffExpenseCategoryValue;
+      status: HrStaffExpenseStatusValue;
+      amount: string;
+    }>`
+      SELECT
+        c.legal_entity_id,
+        c.work_location_id,
+        c.category,
+        c.status,
+        pg_catalog.sum(c.amount)::text AS amount
+      FROM ludy_hr.staff_expense_claim c
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = c.org_id AND e.id = c.employee_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.legal_entity_id = ${entityId}::uuid
+        AND c.status IN ('submitted', 'approved')
+        AND c.expense_on >= ${claimRange.start}::date
+        AND c.expense_on < ${claimRange.nextStart}::date
+        AND e.erased_at IS NULL
+        AND ${legalEntityScopeSql('c.legal_entity_id')}
+      GROUP BY c.legal_entity_id, c.work_location_id, c.category, c.status
+      ORDER BY c.legal_entity_id ASC, c.work_location_id ASC NULLS FIRST, c.category ASC, c.status ASC
+      LIMIT 500
+    `.execute(ctx.trx),
+    sql<{
+      legal_entity_id: string;
+      work_location_id: string | null;
+      is_entity_total: boolean;
+      category: HrStaffExpenseCategoryValue;
+      distinct_emp_count: number;
+    }>`
+      WITH live_soft_cap_claims AS (
+        SELECT
+          c.legal_entity_id,
+          c.work_location_id,
+          c.category,
+          c.employee_id
+        FROM ludy_hr.staff_expense_claim c
+        INNER JOIN ludy_hr.payroll_employee e
+          ON e.org_id = c.org_id AND e.id = c.employee_id
+        WHERE c.org_id = ${ctx.orgId}::uuid
+          AND c.legal_entity_id = ${entityId}::uuid
+          AND c.status IN ('submitted', 'approved')
+          AND c.amount <> 0
+          AND c.expense_on >= ${claimRange.start}::date
+          AND c.expense_on < ${claimRange.nextStart}::date
+          AND e.erased_at IS NULL
+          AND ${legalEntityScopeSql('c.legal_entity_id')}
+      )
+      SELECT
+        legal_entity_id,
+        work_location_id,
+        (GROUPING(work_location_id) = 1) AS is_entity_total,
+        category,
+        pg_catalog.count(DISTINCT employee_id)::int AS distinct_emp_count
+      FROM live_soft_cap_claims
+      GROUP BY GROUPING SETS (
+        (legal_entity_id, work_location_id, category),
+        (legal_entity_id, category)
+      )
+    `.execute(ctx.trx),
+    ctx.trx
+      .selectFrom('ludy_hr.staff_expense_claim as c')
+      .innerJoin('ludy_hr.payroll_employee as e', (j) =>
+        j.onRef('e.org_id', '=', 'c.org_id').onRef('e.id', '=', 'c.employee_id'),
+      )
+      .select([
+        'c.id',
+        'c.status',
+        'c.work_location_id',
+        'c.category',
+        'c.expense_on',
+        'c.amount',
+        'c.has_vat_invoice',
+        'c.vendor_name',
+        'c.invoice_number',
+        'c.receipt_sha256',
+      ])
+      .where('c.org_id', '=', ctx.orgId)
+      .where('c.legal_entity_id', '=', entityId)
+      .where('c.status', 'in', ['draft', 'submitted', 'approved'])
+      .where('c.expense_on', '>=', claimRange.start)
+      .where('c.expense_on', '<', claimRange.nextStart)
+      .where('e.erased_at', 'is', null)
+      .where(legalEntityScopeSql('c.legal_entity_id'))
+      .orderBy('c.expense_on', 'desc')
+      .orderBy('c.id', 'asc')
+      .limit(OFFBOARDING_EXPENSES_DUP_LIMIT)
+      .execute(),
+  ]);
+
+  const expensesTruncated =
+    dupProbeRows.length >= OFFBOARDING_EXPENSES_DUP_LIMIT ||
+    softCapSpendRows.rows.length >= 500;
+  let missingVatAboveThresholdCount = 0;
+  if (!isGlobalPack) {
+    for (const c of dupProbeRows) {
+      if (c.has_vat_invoice) continue;
+      const effPolicy = resolveEffectivePolicyFromRows(
+        policyRows,
+        entityId,
+        c.category as HrStaffExpenseCategoryValue,
+        c.work_location_id,
+      );
+      if (money(c.amount).gte(money(effPolicy.vatInvoiceThresholdVnd))) {
+        missingVatAboveThresholdCount += 1;
+      }
+    }
+  }
+
+  let softCapsSuppressed = false;
+  let softCapAlertCount = 0;
+  let softCapExceededCount = 0;
+  if (policyRows.some((p) => p.monthly_soft_cap_vnd !== null)) {
+    const softCapBuckets = computeMonthlySoftCapBuckets({
+      claims: softCapSpendRows.rows.map((r) => ({
+        legal_entity_id: r.legal_entity_id,
+        work_location_id: r.work_location_id,
+        category: r.category,
+        amount: r.amount,
+        status: r.status,
+      })),
+      policies: policyRows,
+      scope: 'org',
+      managedLocationIds: new Set<string>(),
+    });
+    // Suppress soft-cap alert/exceeded flags if any evaluated category/branch bucket has exactly 1 distinct contributor.
+    const distinctCountMap = new Map<string, number>();
+    for (const r of softCapEmpCounts.rows) {
+      const key = r.is_entity_total
+        ? `${r.legal_entity_id}|*|${r.category}`
+        : `${r.legal_entity_id}|${r.work_location_id ?? 'null'}|${r.category}`;
+      distinctCountMap.set(key, Number(r.distinct_emp_count ?? 0));
+    }
+    const soloSoftCapScope = softCapBuckets.some((b) => {
+      const key =
+        b.workLocationId === null
+          ? `${b.legalEntityId}|*|${b.category}`
+          : `${b.legalEntityId}|${b.workLocationId}|${b.category}`;
+      return (distinctCountMap.get(key) ?? 0) === 1;
+    });
+    if (soloSoftCapScope) {
+      softCapsSuppressed = true;
+    } else {
+      for (const b of softCapBuckets) {
+        if (b.alert) softCapAlertCount += 1;
+        if (b.exceeded) softCapExceededCount += 1;
+      }
+    }
+  }
+
+  // Strictly integer counts extracted from loadCrossTableDuplicateInfos; zero vendor/invoice/sha values leave.
+  const dupMap = await loadCrossTableDuplicateInfos(
+    ctx.trx,
+    ctx.orgId,
+    dupProbeRows.map((c) => ({
+      id: c.id,
+      status: c.status as HrStaffExpenseStatusValue,
+      vendorName: c.vendor_name,
+      invoiceNumber: c.invoice_number,
+      amount: c.amount,
+      expenseOn: c.expense_on,
+      receiptSha256: c.receipt_sha256,
+    })),
+    { legalEntityId: entityId, excludeErased: true },
+  );
+  let duplicateFlaggedCount = 0;
+  let invoiceTupleDuplicateCount = 0;
+  let receiptShaDuplicateCount = 0;
+  let vendorTupleDuplicateCount = 0;
+  for (const info of dupMap.values()) {
+    if (!info.duplicateWarning) continue;
+    duplicateFlaggedCount += 1;
+    if (info.duplicateReasons.includes('invoice_tuple')) invoiceTupleDuplicateCount += 1;
+    if (info.duplicateReasons.includes('receipt_sha256')) receiptShaDuplicateCount += 1;
+    if (info.duplicateReasons.includes('vendor_tuple')) vendorTupleDuplicateCount += 1;
+  }
+
+  // =========================================================================
+  // 3. Sales commission approval, payroll sync & clawback status (k >= 2)
+  //    Zero notes, decision notes, order numbers, or employee IDs/names leave.
+  // =========================================================================
+  const commAggRes = await sql<{
+    erased_excluded_count: number;
+    rejected_count: number;
+    cancelled_count: number;
+    clawback_draft_count: number;
+    clawback_approved_count: number;
+    dc_line_count: number;
+    dc_emp_count: number;
+    dc_nz_line_contributors: number;
+    dc_nz_net_contributors: number;
+    dc_sum: string;
+    dcl_line_count: number;
+    dcl_emp_count: number;
+    dcl_nz_line_contributors: number;
+    dcl_nz_net_contributors: number;
+    dcl_sum: string;
+    as_line_count: number;
+    as_emp_count: number;
+    as_nz_line_contributors: number;
+    as_nz_net_contributors: number;
+    as_sum: string;
+    au_line_count: number;
+    au_emp_count: number;
+    au_nz_line_contributors: number;
+    au_nz_net_contributors: number;
+    au_sum: string;
+    ta_line_count: number;
+    ta_emp_count: number;
+    ta_nz_line_contributors: number;
+    ta_nz_net_contributors: number;
+    ta_sum: string;
+  }>`
+    WITH scoped_lines AS (
+      SELECT
+        c.employee_id,
+        c.line_kind,
+        c.status,
+        c.payroll_run_id,
+        c.commission_amount_vnd,
+        (e.erased_at IS NOT NULL) AS is_erased
+      FROM ludy_hr.commission_statement_line c
+      INNER JOIN ludy_hr.payroll_employee e
+        ON e.org_id = c.org_id AND e.id = c.employee_id
+      WHERE c.org_id = ${ctx.orgId}::uuid
+        AND c.legal_entity_id = ${entityId}::uuid
+        AND c.period_month = ${month}
+        AND ${legalEntityScopeSql('c.legal_entity_id')}
+    ),
+    live_lines AS (
+      SELECT * FROM scoped_lines WHERE NOT is_erased
+    ),
+    emp_bucket_net AS (
+      SELECT
+        employee_id,
+        COALESCE(pg_catalog.sum(commission_amount_vnd) FILTER (WHERE status = 'draft' AND line_kind IN ('commission', 'adjustment')), 0) AS dc_net,
+        COALESCE(pg_catalog.sum(commission_amount_vnd) FILTER (WHERE status = 'draft' AND line_kind = 'clawback'), 0) AS dcl_net,
+        COALESCE(pg_catalog.sum(commission_amount_vnd) FILTER (WHERE status = 'approved' AND payroll_run_id IS NOT NULL), 0) AS as_net,
+        COALESCE(pg_catalog.sum(commission_amount_vnd) FILTER (WHERE status = 'approved' AND payroll_run_id IS NULL), 0) AS au_net,
+        COALESCE(pg_catalog.sum(commission_amount_vnd) FILTER (WHERE status = 'approved'), 0) AS ta_net
+      FROM live_lines
+      GROUP BY employee_id
+    )
+    SELECT
+      (SELECT pg_catalog.count(*)::int FROM scoped_lines WHERE is_erased) AS erased_excluded_count,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'rejected') AS rejected_count,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'cancelled') AS cancelled_count,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'draft' AND line_kind = 'clawback') AS clawback_draft_count,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'approved' AND line_kind = 'clawback') AS clawback_approved_count,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'draft' AND line_kind IN ('commission', 'adjustment')) AS dc_line_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'draft' AND line_kind IN ('commission', 'adjustment')) AS dc_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'draft' AND line_kind IN ('commission', 'adjustment') AND commission_amount_vnd <> 0) AS dc_nz_line_contributors,
+      (SELECT pg_catalog.count(*)::int FROM emp_bucket_net WHERE dc_net <> 0) AS dc_nz_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(commission_amount_vnd), 0)::text FROM live_lines WHERE status = 'draft' AND line_kind IN ('commission', 'adjustment')) AS dc_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'draft' AND line_kind = 'clawback') AS dcl_line_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'draft' AND line_kind = 'clawback') AS dcl_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'draft' AND line_kind = 'clawback' AND commission_amount_vnd <> 0) AS dcl_nz_line_contributors,
+      (SELECT pg_catalog.count(*)::int FROM emp_bucket_net WHERE dcl_net <> 0) AS dcl_nz_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(commission_amount_vnd), 0)::text FROM live_lines WHERE status = 'draft' AND line_kind = 'clawback') AS dcl_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NOT NULL) AS as_line_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NOT NULL) AS as_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NOT NULL AND commission_amount_vnd <> 0) AS as_nz_line_contributors,
+      (SELECT pg_catalog.count(*)::int FROM emp_bucket_net WHERE as_net <> 0) AS as_nz_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(commission_amount_vnd), 0)::text FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NOT NULL) AS as_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NULL) AS au_line_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NULL) AS au_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NULL AND commission_amount_vnd <> 0) AS au_nz_line_contributors,
+      (SELECT pg_catalog.count(*)::int FROM emp_bucket_net WHERE au_net <> 0) AS au_nz_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(commission_amount_vnd), 0)::text FROM live_lines WHERE status = 'approved' AND payroll_run_id IS NULL) AS au_sum,
+      (SELECT pg_catalog.count(*)::int FROM live_lines WHERE status = 'approved') AS ta_line_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'approved') AS ta_emp_count,
+      (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM live_lines WHERE status = 'approved' AND commission_amount_vnd <> 0) AS ta_nz_line_contributors,
+      (SELECT pg_catalog.count(*)::int FROM emp_bucket_net WHERE ta_net <> 0) AS ta_nz_net_contributors,
+      (SELECT COALESCE(pg_catalog.sum(commission_amount_vnd), 0)::text FROM live_lines WHERE status = 'approved') AS ta_sum
+  `.execute(ctx.trx);
+
+  const cr = commAggRes.rows[0];
+  const dcRaw: CommissionBucketRaw = {
+    lineCount: Number(cr?.dc_line_count ?? 0),
+    employeeCount: Number(cr?.dc_emp_count ?? 0),
+    nonZeroLineContributors: Number(cr?.dc_nz_line_contributors ?? 0),
+    nonZeroNetContributors: Number(cr?.dc_nz_net_contributors ?? 0),
+    amountSum: cr?.dc_sum ?? '0',
+  };
+  const dclRaw: CommissionBucketRaw = {
+    lineCount: Number(cr?.dcl_line_count ?? 0),
+    employeeCount: Number(cr?.dcl_emp_count ?? 0),
+    nonZeroLineContributors: Number(cr?.dcl_nz_line_contributors ?? 0),
+    nonZeroNetContributors: Number(cr?.dcl_nz_net_contributors ?? 0),
+    amountSum: cr?.dcl_sum ?? '0',
+  };
+  const asRaw: CommissionBucketRaw = {
+    lineCount: Number(cr?.as_line_count ?? 0),
+    employeeCount: Number(cr?.as_emp_count ?? 0),
+    nonZeroLineContributors: Number(cr?.as_nz_line_contributors ?? 0),
+    nonZeroNetContributors: Number(cr?.as_nz_net_contributors ?? 0),
+    amountSum: cr?.as_sum ?? '0',
+  };
+  const auRaw: CommissionBucketRaw = {
+    lineCount: Number(cr?.au_line_count ?? 0),
+    employeeCount: Number(cr?.au_emp_count ?? 0),
+    nonZeroLineContributors: Number(cr?.au_nz_line_contributors ?? 0),
+    nonZeroNetContributors: Number(cr?.au_nz_net_contributors ?? 0),
+    amountSum: cr?.au_sum ?? '0',
+  };
+  const taRaw: CommissionBucketRaw = {
+    lineCount: Number(cr?.ta_line_count ?? 0),
+    employeeCount: Number(cr?.ta_emp_count ?? 0),
+    nonZeroLineContributors: Number(cr?.ta_nz_line_contributors ?? 0),
+    nonZeroNetContributors: Number(cr?.ta_nz_net_contributors ?? 0),
+    amountSum: cr?.ta_sum ?? '0',
+  };
+
+  const isCommDirectSup = (b: CommissionBucketRaw): boolean =>
+    b.lineCount > 0 &&
+    (b.employeeCount === 1 || b.nonZeroLineContributors === 1 || b.nonZeroNetContributors === 1);
+  const dcSup = isCommDirectSup(dcRaw);
+  const dclSup = isCommDirectSup(dclRaw);
+  const asDirect = isCommDirectSup(asRaw);
+  const auDirect = isCommDirectSup(auRaw);
+  const taDirect = isCommDirectSup(taRaw);
+  const asSup = asRaw.lineCount > 0 && (asDirect || taDirect);
+  const auSup = auRaw.lineCount > 0 && (auDirect || taDirect);
+  const taSup = taRaw.lineCount > 0 && (taDirect || asSup || auSup);
+
+  const toCommBucket = (raw: CommissionBucketRaw, suppressed: boolean): HrVyOpsCommissionBucket => ({
+    lineCount: raw.lineCount,
+    employeeCount: raw.employeeCount,
+    suppressed,
+    amount: suppressed ? null : formatContractorPackMoney(raw.amountSum, 'VND'),
+  });
+
+  return {
+    kind: 'offboarding_expenses_and_commission_pack',
+    month,
+    currency,
+    isGlobalPack,
+    offboarding: offboardingSummary,
+    staffExpenses: {
+      erasedExcludedCount: Number(er?.erased_excluded_count ?? 0),
+      missingVatAboveThresholdCount,
+      softCapsSuppressed,
+      softCapAlertCount,
+      softCapExceededCount,
+      duplicateFlaggedCount,
+      invoiceTupleDuplicateCount,
+      receiptShaDuplicateCount,
+      vendorTupleDuplicateCount,
+      buckets: {
+        draft: toExpBucket(draftExpRaw, draftExpSup),
+        submitted: toExpBucket(submittedExpRaw, submittedExpSup),
+        approvedUnsettled: toExpBucket(unsettledExpRaw, unsettledExpSup),
+        approvedSettled: toExpBucket(settledExpRaw, settledExpSup),
+        totalActive: toExpBucket(totalExpRaw, totalExpSup),
+      },
+    },
+    salesCommissions: {
+      erasedExcludedCount: Number(cr?.erased_excluded_count ?? 0),
+      rejectedCount: Number(cr?.rejected_count ?? 0),
+      cancelledCount: Number(cr?.cancelled_count ?? 0),
+      clawbackDraftCount: Number(cr?.clawback_draft_count ?? 0),
+      clawbackApprovedCount: Number(cr?.clawback_approved_count ?? 0),
+      buckets: {
+        draftCommission: toCommBucket(dcRaw, dcSup),
+        draftClawback: toCommBucket(dclRaw, dclSup),
+        approvedSynced: toCommBucket(asRaw, asSup),
+        approvedUnsynced: toCommBucket(auRaw, auSup),
+        totalApproved: toCommBucket(taRaw, taSup),
+      },
+    },
+    truncated: offboardingTruncated || expensesTruncated,
+  };
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -3790,6 +5300,94 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         },
       ];
     }
+    case 'contractors_and_recruiting_pipeline_pack': {
+      const tasks: HrVyOpsDraftTaskSpec[] = [];
+      const contractorIssues =
+        pack.contractors.missingCommitment08Count +
+        pack.contractors.missingTaxCodeCount +
+        pack.contractors.splitPaymentWarningPayoutCount +
+        pack.contractors.payouts.pending.payoutCount +
+        pack.contractors.payouts.approvedUnpaid.payoutCount +
+        pack.contractors.otherCurrencyUnpaidPayoutCount;
+      if (contractorIssues > 0) {
+        const high =
+          pack.contractors.splitPaymentWarningPayoutCount > 0 ||
+          pack.contractors.payouts.approvedUnpaid.payoutCount > 0;
+        tasks.push({
+          key: 'contractors.compliance_review',
+          titleVi: `Rà soát tuân thủ & chi trả CTV năm ${pack.taxYear} (${contractorIssues} mục ẩn danh)`,
+          titleEn: `Review contractor compliance and unpaid payouts for ${pack.taxYear} (${contractorIssues} anonymized items)`,
+          priority: high ? 'high' : 'medium',
+          count: contractorIssues,
+        });
+      }
+      const recruitingIssues =
+        pack.recruiting.slaOverdueStagesCount +
+        pack.recruiting.overdueScorecardsCount +
+        pack.recruiting.expiringOffersCount +
+        pack.recruiting.acceptedNotHiredOffersCount +
+        pack.recruiting.missingOnboardingCount;
+      if (recruitingIssues > 0) {
+        const high =
+          pack.recruiting.expiringOffersCount > 0 ||
+          pack.recruiting.acceptedNotHiredOffersCount > 0 ||
+          pack.recruiting.overdueScorecardsCount > 0;
+        tasks.push({
+          key: 'recruiting.pipeline_sla_review',
+          titleVi: `Rà soát điểm nghẽn SLA tuyển dụng (${recruitingIssues} mục ẩn danh)`,
+          titleEn: `Review recruiting pipeline SLA bottlenecks (${recruitingIssues} anonymized items)`,
+          priority: high ? 'high' : 'medium',
+          count: recruitingIssues,
+        });
+      }
+      return tasks;
+    }
+    case 'offboarding_expenses_and_commission_pack': {
+      const tasks: HrVyOpsDraftTaskSpec[] = [];
+      const offboardingIssues = pack.offboarding.blockedCount;
+      if (offboardingIssues > 0) {
+        tasks.push({
+          key: 'offboarding.settlement_review',
+          titleVi: `Rà soát sẵn sàng quyết toán nghỉ việc (${offboardingIssues} mục ẩn danh)`,
+          titleEn: `Review offboarding settlement readiness (${offboardingIssues} anonymized items)`,
+          priority: 'high',
+          count: offboardingIssues,
+        });
+      }
+      const expenseIssues =
+        pack.staffExpenses.buckets.submitted.claimCount +
+        pack.staffExpenses.buckets.approvedUnsettled.claimCount +
+        pack.staffExpenses.softCapAlertCount +
+        pack.staffExpenses.duplicateFlaggedCount +
+        pack.staffExpenses.missingVatAboveThresholdCount;
+      if (expenseIssues > 0) {
+        const high =
+          pack.staffExpenses.softCapExceededCount > 0 ||
+          pack.staffExpenses.duplicateFlaggedCount > 0;
+        tasks.push({
+          key: 'staff_expenses.review',
+          titleVi: `Rà soát hoàn ứng chi phí & cảnh báo trùng/hạn mức (${expenseIssues} mục ẩn danh)`,
+          titleEn: `Review staff expense claims and soft-cap/duplicate flags (${expenseIssues} anonymized items)`,
+          priority: high ? 'high' : 'medium',
+          count: expenseIssues,
+        });
+      }
+      const commissionIssues =
+        pack.salesCommissions.buckets.draftCommission.lineCount +
+        pack.salesCommissions.buckets.draftClawback.lineCount +
+        pack.salesCommissions.buckets.approvedUnsynced.lineCount;
+      if (commissionIssues > 0) {
+        const high = pack.salesCommissions.clawbackDraftCount > 0;
+        tasks.push({
+          key: 'sales_commissions.review',
+          titleVi: `Rà soát duyệt & đồng bộ hoa hồng tháng ${pack.month} (${commissionIssues} dòng ẩn danh)`,
+          titleEn: `Review sales commission approvals and sync for ${pack.month} (${commissionIssues} anonymized lines)`,
+          priority: high ? 'high' : 'medium',
+          count: commissionIssues,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -3965,6 +5563,47 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       return {
         summaryVi: `Ngân sách & chi phí phòng ban ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} phạm vi vượt hạn mức, ${pack.nearCapScopeCount} gần trần, ${cliffVi}, ${pack.deptCost.payrollRunCount} kỳ lương đã chốt${supVi}.`,
         summaryEn: `Budget & dept cost ${pack.month}${statusTag}: ${pack.overBudgetScopeCount} over-budget scope(s), ${pack.nearCapScopeCount} near cap, ${cliffEn}, ${pack.deptCost.payrollRunCount} locked run(s)${supEn}.`,
+      };
+    }
+    case 'contractors_and_recruiting_pipeline_pack': {
+      const anyPayoutSuppressed =
+        pack.contractors.payouts.pending.suppressed ||
+        pack.contractors.payouts.approvedUnpaid.suppressed ||
+        pack.contractors.payouts.totalUnpaid.suppressed;
+      const supPartsVi: string[] = [];
+      const supPartsEn: string[] = [];
+      if (anyPayoutSuppressed) {
+        supPartsVi.push('ẩn tổng chi trả CTV (PDPL)');
+        supPartsEn.push('contractor payout totals suppressed (PDPL)');
+      }
+      if (pack.recruiting.timeToHire.suppressed) {
+        supPartsVi.push('ẩn thời gian tuyển (PDPL)');
+        supPartsEn.push('time-to-hire suppressed (PDPL)');
+      }
+      const supVi = supPartsVi.length > 0 ? `, ${supPartsVi.join(', ')}` : '';
+      const supEn = supPartsEn.length > 0 ? `, ${supPartsEn.join(', ')}` : '';
+      const commitmentVi = pack.isGlobalPack
+        ? ''
+        : ` thiếu 08/CK-TNCN: ${pack.contractors.missingCommitment08Count},`;
+      const commitmentEn = pack.isGlobalPack
+        ? ''
+        : ` missing 08/CK-TNCN: ${pack.contractors.missingCommitment08Count},`;
+      return {
+        summaryVi: `CTV & tuyển dụng ${pack.month}: ${pack.contractors.activeContractorsCount} CTV hoạt động,${commitmentVi} ${pack.contractors.payouts.pending.payoutCount} chi trả nháp / ${pack.contractors.payouts.approvedUnpaid.payoutCount} đã duyệt chưa chi; ${pack.recruiting.openRolesCount} vị trí mở, ${pack.recruiting.slaOverdueStagesCount} quá hạn SLA, ${pack.recruiting.overdueScorecardsCount} phiếu đánh giá trễ, ${pack.recruiting.expiringOffersCount} offer sắp hết hạn${supVi}.`,
+        summaryEn: `Contractors & recruiting ${pack.month}: ${pack.contractors.activeContractorsCount} active contractor(s),${commitmentEn} ${pack.contractors.payouts.pending.payoutCount} pending / ${pack.contractors.payouts.approvedUnpaid.payoutCount} approved-unpaid payout(s); ${pack.recruiting.openRolesCount} open role(s), ${pack.recruiting.slaOverdueStagesCount} SLA-overdue stage(s), ${pack.recruiting.overdueScorecardsCount} overdue scorecard(s), ${pack.recruiting.expiringOffersCount} expiring offer(s)${supEn}.`,
+      };
+    }
+    case 'offboarding_expenses_and_commission_pack': {
+      const anySup =
+        pack.offboarding.settlementSuppressed ||
+        pack.staffExpenses.softCapsSuppressed ||
+        pack.staffExpenses.buckets.totalActive.suppressed ||
+        pack.salesCommissions.buckets.totalApproved.suppressed;
+      const supVi = anySup ? ', ẩn một số tổng/cảnh báo (PDPL)' : '';
+      const supEn = anySup ? ', some totals/alerts suppressed (PDPL)' : '';
+      return {
+        summaryVi: `Nghỉ việc, hoàn ứng & hoa hồng ${pack.month}: ${pack.offboarding.employeeCount} hồ sơ đã công bố (${pack.offboarding.blockedCount} bị chặn); ${pack.staffExpenses.buckets.submitted.claimCount} hoàn ứng chờ duyệt, ${pack.staffExpenses.duplicateFlaggedCount} cảnh báo trùng; ${pack.salesCommissions.buckets.draftCommission.lineCount} dòng hoa hồng nháp, ${pack.salesCommissions.clawbackDraftCount} truy thu nháp${supVi}.`,
+        summaryEn: `Offboarding, expenses & commission ${pack.month}: ${pack.offboarding.employeeCount} disclosed exit(s) (${pack.offboarding.blockedCount} blocked); ${pack.staffExpenses.buckets.submitted.claimCount} submitted claim(s), ${pack.staffExpenses.duplicateFlaggedCount} duplicate flag(s); ${pack.salesCommissions.buckets.draftCommission.lineCount} draft commission line(s), ${pack.salesCommissions.clawbackDraftCount} draft clawback(s)${supEn}.`,
       };
     }
   }
@@ -4151,6 +5790,18 @@ export const hrVyOpsDispatch = defineCommand({
           budgetComputed,
           costSummary,
         );
+        break;
+      }
+      case 'contractors_and_recruiting_pipeline_pack': {
+        const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
+        effectiveLegalEntityId = entity.id;
+        pack = await buildContractorsRecruitingPack(ctx, entity.id, month, new Date());
+        break;
+      }
+      case 'offboarding_expenses_and_commission_pack': {
+        const entity = await resolveScopedEntity(ctx, legalEntityId ?? undefined);
+        effectiveLegalEntityId = entity.id;
+        pack = await buildOffboardingExpensesCommissionPack(ctx, entity.id, month, asOf);
         break;
       }
     }

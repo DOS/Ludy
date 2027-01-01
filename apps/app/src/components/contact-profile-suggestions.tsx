@@ -2,7 +2,7 @@
 // Contact profile suggestions (#6494 Phase 1a, #6496 Phase 1c of #6362):
 // - Tier-1 deterministic suggestions (email, phone, website, and taxCode for organizations)
 // - Optional on-demand Tier-2 Dy signature extraction (jobTitle, website, phone, companyHint)
-//   triggered strictly by clicking "Ask Dy to read signature" and applied via 1-click kernel.party.update.
+//   triggered strictly by clicking "Read signature with Dy" and applied via 1-click kernel.party.update.
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { useTranslations } from 'use-intl';

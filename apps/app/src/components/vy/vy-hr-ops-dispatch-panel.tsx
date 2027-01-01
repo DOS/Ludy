@@ -9,8 +9,10 @@ import { useTranslations } from 'use-intl';
 import {
   HR_VY_OPS_DISPATCH_KINDS,
   type HrVyOpsBhxhGlReconcilePack,
+  type HrVyOpsContractorsRecruitingPack,
   type HrVyOpsDispatchKind,
   type HrVyOpsDispatchResult,
+  type HrVyOpsOffboardingExpensesCommissionPack,
   type HrVyOpsPayrollBudgetDeptCostPack,
   type HrVyOpsPayrollVarianceReviewPack,
   type HrVyOpsPitAnnualReconcilePack,
@@ -42,6 +44,8 @@ const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
   timesheet_signoff_and_exceptions_pack: '/$slug/hr/attendance',
   pit_annual_reconcile_pack: '/$slug/hr/payroll',
   payroll_budget_and_dept_cost_pack: '/$slug/hr/payroll',
+  contractors_and_recruiting_pipeline_pack: '/$slug/hr/recruiting',
+  offboarding_expenses_and_commission_pack: '/$slug/hr/payroll',
 };
 
 function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
@@ -504,6 +508,220 @@ function BudgetDeptCostBadges({ pack }: { pack: HrVyOpsPayrollBudgetDeptCostPack
   );
 }
 
+function ContractorsRecruitingBadges({ pack }: { pack: HrVyOpsContractorsRecruitingPack }) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  const { contractors, recruiting } = pack;
+  return (
+    <div
+      role="group"
+      aria-label={t('contractorsRecruiting.badgesLabel')}
+      data-testid="vy-hr-ops-contractors-recruiting-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      <Badge variant="outline" className="tabular-nums">
+        {t('contractorsRecruiting.activeContractorsBadge', {
+          count: String(contractors.activeContractorsCount),
+        })}
+      </Badge>
+      {!pack.isGlobalPack ? (
+        <Badge
+          variant={contractors.missingCommitment08Count > 0 ? 'warning' : 'outline'}
+          className="tabular-nums"
+        >
+          {t('contractorsRecruiting.missing08Badge', {
+            count: String(contractors.missingCommitment08Count),
+          })}
+        </Badge>
+      ) : null}
+      {contractors.missingTaxCodeCount > 0 ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('contractorsRecruiting.missingTaxCodeBadge', {
+            count: String(contractors.missingTaxCodeCount),
+          })}
+        </Badge>
+      ) : null}
+      {contractors.payouts.pending.suppressed ? (
+        <Badge variant="warning">{t('contractorsRecruiting.pendingSuppressed')}</Badge>
+      ) : (
+        <Badge variant="outline" className="tabular-nums">
+          {t('contractorsRecruiting.pendingBadge', {
+            count: String(contractors.payouts.pending.payoutCount),
+            amount: contractors.payouts.pending.netAmount ?? '0',
+            currency: pack.currency,
+          })}
+        </Badge>
+      )}
+      {contractors.payouts.approvedUnpaid.suppressed ? (
+        <Badge variant="warning">{t('contractorsRecruiting.approvedSuppressed')}</Badge>
+      ) : (
+        <Badge
+          variant={contractors.payouts.approvedUnpaid.payoutCount > 0 ? 'warning' : 'outline'}
+          className="tabular-nums"
+        >
+          {t('contractorsRecruiting.approvedBadge', {
+            count: String(contractors.payouts.approvedUnpaid.payoutCount),
+            amount: contractors.payouts.approvedUnpaid.netAmount ?? '0',
+            currency: pack.currency,
+          })}
+        </Badge>
+      )}
+      {contractors.payouts.totalUnpaid.suppressed ? (
+        <Badge variant="secondary">{t('contractorsRecruiting.totalSuppressed')}</Badge>
+      ) : null}
+      {contractors.splitPaymentWarningPayoutCount > 0 ? (
+        <Badge variant="destructive" className="tabular-nums">
+          {t('contractorsRecruiting.splitWarningBadge', {
+            count: String(contractors.splitPaymentWarningPayoutCount),
+          })}
+        </Badge>
+      ) : null}
+      <Badge variant="outline" className="tabular-nums">
+        {t('contractorsRecruiting.openRolesBadge', {
+          count: String(recruiting.openRolesCount),
+        })}
+      </Badge>
+      <Badge
+        variant={recruiting.slaOverdueStagesCount > 0 ? 'warning' : 'outline'}
+        className="tabular-nums"
+      >
+        {t('contractorsRecruiting.slaOverdueBadge', {
+          count: String(recruiting.slaOverdueStagesCount),
+        })}
+      </Badge>
+      <Badge
+        variant={recruiting.overdueScorecardsCount > 0 ? 'warning' : 'outline'}
+        className="tabular-nums"
+      >
+        {t('contractorsRecruiting.overdueScorecardsBadge', {
+          count: String(recruiting.overdueScorecardsCount),
+        })}
+      </Badge>
+      <Badge
+        variant={recruiting.expiringOffersCount > 0 ? 'destructive' : 'outline'}
+        className="tabular-nums"
+      >
+        {t('contractorsRecruiting.expiringOffersBadge', {
+          count: String(recruiting.expiringOffersCount),
+        })}
+      </Badge>
+      {recruiting.timeToHire.suppressed ? (
+        <Badge variant="secondary">{t('contractorsRecruiting.timeToHireSuppressed')}</Badge>
+      ) : recruiting.timeToHire.avgDays !== null ? (
+        <Badge variant="outline" className="tabular-nums">
+          {t('contractorsRecruiting.timeToHireBadge', {
+            days: recruiting.timeToHire.avgDays,
+          })}
+        </Badge>
+      ) : null}
+      {pack.truncated ? (
+        <Badge variant="secondary">{t('contractorsRecruiting.truncatedBadge')}</Badge>
+      ) : null}
+    </div>
+  );
+}
+
+function OffboardingExpensesCommissionBadges({
+  pack,
+}: {
+  pack: HrVyOpsOffboardingExpensesCommissionPack;
+}) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  const { offboarding, staffExpenses, salesCommissions } = pack;
+  return (
+    <div
+      role="group"
+      aria-label={t('offboardingExpensesCommission.badgesLabel')}
+      data-testid="vy-hr-ops-offboarding-expenses-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      <Badge variant="outline" className="tabular-nums">
+        {t('offboardingExpensesCommission.offboardingCountBadge', {
+          count: String(offboarding.employeeCount),
+          blocked: String(offboarding.blockedCount),
+        })}
+      </Badge>
+      {offboarding.settlementSuppressed ? (
+        <Badge variant="warning">{t('offboardingExpensesCommission.settlementSuppressed')}</Badge>
+      ) : (
+        <Badge variant="outline" className="tabular-nums">
+          {t('offboardingExpensesCommission.settlementBadge', {
+            amount: offboarding.estimatedFinalPayNet ?? '0',
+            currency: pack.currency,
+          })}
+        </Badge>
+      )}
+      {!pack.isGlobalPack && (offboarding.cert03MissingTaxCodeCount > 0 || offboarding.d02NeedsInsuranceNoCount > 0) ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('offboardingExpensesCommission.statutoryGapsBadge', {
+            cert03: String(offboarding.cert03MissingTaxCodeCount),
+            d02: String(offboarding.d02NeedsInsuranceNoCount),
+          })}
+        </Badge>
+      ) : null}
+      {staffExpenses.buckets.totalActive.suppressed ? (
+        <Badge variant="warning">{t('offboardingExpensesCommission.expensesSuppressed')}</Badge>
+      ) : (
+        <Badge variant="outline" className="tabular-nums">
+          {t('offboardingExpensesCommission.expensesTotalBadge', {
+            count: String(staffExpenses.buckets.totalActive.claimCount),
+            amount: staffExpenses.buckets.totalActive.amount ?? '0',
+            currency: pack.currency,
+          })}
+        </Badge>
+      )}
+      {staffExpenses.softCapsSuppressed ? (
+        <Badge variant="secondary">{t('offboardingExpensesCommission.softCapsSuppressed')}</Badge>
+      ) : staffExpenses.softCapAlertCount > 0 || staffExpenses.softCapExceededCount > 0 ? (
+        <Badge
+          variant={staffExpenses.softCapExceededCount > 0 ? 'destructive' : 'warning'}
+          className="tabular-nums"
+        >
+          {t('offboardingExpensesCommission.softCapBadge', {
+            alert: String(staffExpenses.softCapAlertCount),
+            exceeded: String(staffExpenses.softCapExceededCount),
+          })}
+        </Badge>
+      ) : null}
+      {staffExpenses.duplicateFlaggedCount > 0 ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('offboardingExpensesCommission.duplicateBadge', {
+            count: String(staffExpenses.duplicateFlaggedCount),
+          })}
+        </Badge>
+      ) : null}
+      {!pack.isGlobalPack && staffExpenses.missingVatAboveThresholdCount > 0 ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('offboardingExpensesCommission.missingVatBadge', {
+            count: String(staffExpenses.missingVatAboveThresholdCount),
+          })}
+        </Badge>
+      ) : null}
+      {salesCommissions.buckets.totalApproved.suppressed ? (
+        <Badge variant="warning">{t('offboardingExpensesCommission.commissionsSuppressed')}</Badge>
+      ) : (
+        <Badge variant="outline" className="tabular-nums">
+          {t('offboardingExpensesCommission.commissionsApprovedBadge', {
+            count: String(salesCommissions.buckets.totalApproved.lineCount),
+            amount: salesCommissions.buckets.totalApproved.amount ?? '0',
+            currency: 'VND',
+          })}
+        </Badge>
+      )}
+      {salesCommissions.clawbackDraftCount > 0 || salesCommissions.clawbackApprovedCount > 0 ? (
+        <Badge variant="warning" className="tabular-nums">
+          {t('offboardingExpensesCommission.clawbackBadge', {
+            draft: String(salesCommissions.clawbackDraftCount),
+            approved: String(salesCommissions.clawbackApprovedCount),
+          })}
+        </Badge>
+      ) : null}
+      {pack.truncated ? (
+        <Badge variant="secondary">{t('offboardingExpensesCommission.truncatedBadge')}</Badge>
+      ) : null}
+    </div>
+  );
+}
+
 export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatchPanelProps) {
   const t = useTranslations('vyWorkspace.hrOpsDispatch');
   const { locale } = useLocaleSetting();
@@ -755,6 +973,14 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.pack.kind === 'payroll_budget_and_dept_cost_pack' ? (
                 <BudgetDeptCostBadges pack={lastResult.pack} />
+              ) : null}
+
+              {lastResult.pack.kind === 'contractors_and_recruiting_pipeline_pack' ? (
+                <ContractorsRecruitingBadges pack={lastResult.pack} />
+              ) : null}
+
+              {lastResult.pack.kind === 'offboarding_expenses_and_commission_pack' ? (
+                <OffboardingExpensesCommissionBadges pack={lastResult.pack} />
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (

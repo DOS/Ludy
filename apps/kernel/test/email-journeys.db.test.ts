@@ -27,6 +27,7 @@ import {
 import { CredentialVault, Runtime, parseVaultKey, sha256Hex, type UserActor } from '@ludy/kernel-runtime';
 import {
   EMAIL_DKIM_PROVIDER,
+  buildEmailCommands,
   configureEmail,
   emailCommands,
   emailQueries,
@@ -1318,5 +1319,314 @@ suite('Multi-Branch Customer Journeys end-to-end (#13110)', () => {
     const dirtyStatus = await dirtyOrg.query<EmailMarketingStatus>('email.marketing.status');
     expect(dirtyStatus.setting.guardPausedAt).toBeNull();
     expect(dirtyStatus.setting.warmupDailyCap).toBe(50);
+  });
+
+  it('validates fast-path deferral hints and re-checks live guard/cap/quota state on email.journey.dispatch_enrollment (#14326)', async () => {
+    const org = await makeOrg('defer-val-14326');
+    const simpleGraph: JourneyGraph = {
+      version: 1,
+      entryNodeId: 'trig',
+      nodes: [
+        { id: 'trig', type: 'trigger', label: 'Start', triggerKind: 'manual' },
+        {
+          id: 'act_email',
+          type: 'action_email',
+          label: 'Send email',
+          locale: 'vi',
+          subject: 'Chào {{recipient_name}}',
+          preheader: 'Kiểm tra defer',
+          blocks: [{ type: 'text', text: 'Nội dung kiểm tra.' }],
+        },
+        { id: 'done', type: 'exit', label: 'Exit' },
+      ],
+      edges: [
+        { from: 'trig', to: 'act_email', branch: 'next' },
+        { from: 'act_email', to: 'done', branch: 'next' },
+      ],
+    };
+
+    const created = await org.exec<EmailJourneyDetail>('email.journey.create', {
+      name: 'Journey Defer Validation 14326',
+      topicId: org.topic.id,
+      graph: simpleGraph,
+      quietHoursEnabled: false,
+      quietStartHour: 21,
+      quietEndHour: 8,
+      maxStepsPerEnrollment: 25,
+      maxSendsPer24h: 3,
+      requiresExternalApproval: true,
+    });
+    const sub = await org.exec<EmailJourneyDetail>('email.journey.submit', { id: created.id });
+    await org.exec<EmailJourneyDetail>('email.journey.decide', {
+      id: created.id,
+      decision: 'approve',
+      expectedContentHash: sub.contentHash,
+    });
+
+    const enrollDue = async (email: string) => {
+      const contact = await org.exec<{ id: string }>('email.contact.create', {
+        email,
+        name: email,
+        topicIds: [org.topic.id],
+        consentBasis: 'in_person',
+        consentSource: 'front_desk',
+      });
+      const enrolled = await org.exec<{ enrollment: { id: string } }>('email.journey.enroll', {
+        journeyId: created.id,
+        contactPointId: contact.id,
+      });
+      await admin((c) =>
+        c.query(
+          `UPDATE ludy_email.journey_enrollment
+              SET next_run_at = now() - interval '1 minute'
+            WHERE org_id = $1 AND id = $2`,
+          [org.orgId, enrolled.enrollment.id],
+        ),
+      );
+      return enrolled.enrollment.id;
+    };
+
+    const seedCurrentMonthMessage = async (orgId: string) => {
+      const msgId = randomUUID();
+      const now = new Date();
+      await admin(async (c) => {
+        await c.query(
+          `INSERT INTO ludy_kernel.mail_message (org_id, id, stream, source, template_key, to_hash, message_id_header, status, created_at, updated_at)
+           VALUES ($1::uuid, $2::uuid, 'marketing', 'email.journey', 'email.journey', $3, $4, 'sending', $5::timestamptz, $5::timestamptz)`,
+          [orgId, msgId, sha256Hex(`${orgId}-${msgId}`), `<${msgId}@example.test>`, now],
+        );
+        await c.query(
+          `UPDATE ludy_kernel.mail_message
+              SET status = 'sent', sent_at = $3::timestamptz, updated_at = $3::timestamptz
+            WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, msgId, now],
+        );
+        await c.query(
+          `UPDATE ludy_kernel.mail_message
+              SET status = 'delivered', updated_at = $3::timestamptz
+            WHERE org_id = $1::uuid AND id = $2::uuid`,
+          [orgId, msgId, now],
+        );
+      });
+    };
+
+    const latestAuditFastPath = async (enrollmentId: string) => {
+      const res = await admin((c) =>
+        c.query<{ fast_path: string | null; defer_reason: string | null }>(
+          `SELECT detail->>'fastPath' AS fast_path, detail->>'deferReason' AS defer_reason
+             FROM ludy_kernel.audit_event
+            WHERE org_id = $1
+              AND command = 'email.journey.dispatch_enrollment'
+              AND target_id = $2
+            ORDER BY occurred_at DESC
+            LIMIT 1`,
+          [org.orgId, enrollmentId],
+        ),
+      );
+      return res.rows[0] ?? null;
+    };
+
+    const sweepActor = { type: 'system', component: 'email.journey' } as const;
+    const vnDayEnd = vietnamDayBounds(vietnamToday(new Date())).end;
+    const enrUnpaired = await enrollDue('j-defer-unpaired@example.test');
+
+    // 1. Unpaired reason/until parameters are rejected.
+    await expect(
+      worker.execute(
+        'email.journey.dispatch_enrollment',
+        { enrollmentId: enrUnpaired, orgEmailDeferReason: 'guard_paused' },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      worker.execute(
+        'email.journey.dispatch_enrollment',
+        { enrollmentId: enrUnpaired, orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString() },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // 2. Far-future orgEmailDeferUntil exceeding allowed window is rejected for all three reasons.
+    await expect(
+      worker.execute(
+        'email.journey.dispatch_enrollment',
+        {
+          enrollmentId: enrUnpaired,
+          orgEmailDeferReason: 'guard_paused',
+          orgEmailDeferUntil: new Date(Date.now() + 7 * 60 * 60_000).toISOString(),
+        },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      worker.execute(
+        'email.journey.dispatch_enrollment',
+        {
+          enrollmentId: enrUnpaired,
+          orgEmailDeferReason: 'daily_cap',
+          orgEmailDeferUntil: new Date(vnDayEnd.getTime() + 60 * 60_000).toISOString(),
+        },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+    await expect(
+      worker.execute(
+        'email.journey.dispatch_enrollment',
+        {
+          enrollmentId: enrUnpaired,
+          orgEmailDeferReason: 'monthly_cap',
+          orgEmailDeferUntil: new Date(vnDayEnd.getTime() + 60 * 60_000).toISOString(),
+        },
+        { actor: sweepActor, orgId: org.orgId },
+      ),
+    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
+
+    // 3. Valid-window guard_paused hint when guard is NOT paused falls through and sends email.
+    const unpausedRes = await worker.execute<{ action: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrUnpaired,
+        orgEmailDeferReason: 'guard_paused',
+        orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(unpausedRes.action).toBe('completed');
+
+    // 4. Valid-window daily_cap hint when under daily cap falls through and sends email.
+    const enrDaily = await enrollDue('j-defer-daily@example.test');
+    const underDailyRes = await worker.execute<{ action: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrDaily,
+        orgEmailDeferReason: 'daily_cap',
+        orgEmailDeferUntil: vnDayEnd.toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(underDailyRes.action).toBe('completed');
+
+    // 5. Valid-window monthly_cap hint when under monthly cap falls through and sends email.
+    const enrMonthlyUnder = await enrollDue('j-defer-monthly-under@example.test');
+    const underMonthlyRes = await worker.execute<{ action: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrMonthlyUnder,
+        orgEmailDeferReason: 'monthly_cap',
+        orgEmailDeferUntil: vnDayEnd.toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(underMonthlyRes.action).toBe('completed');
+
+    // 6. Monthly cap reached -> fast-path defers; raising monthly_send_cap -> falls through and completes.
+    await seedCurrentMonthMessage(org.orgId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, monthly_send_cap)
+         VALUES ($1, 1)
+         ON CONFLICT (org_id) DO UPDATE SET monthly_send_cap = 1`,
+        [org.orgId],
+      ),
+    );
+    const enrMonthlyOver = await enrollDue('j-defer-monthly-over@example.test');
+    const monthlyDeferred = await worker.execute<{ action: string; deferReason?: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrMonthlyOver,
+        orgEmailDeferReason: 'monthly_cap',
+        orgEmailDeferUntil: vnDayEnd.toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(monthlyDeferred.action).toBe('deferred');
+    expect(monthlyDeferred.deferReason).toBe('monthly_cap');
+    expect(await latestAuditFastPath(enrMonthlyOver)).toEqual({ fast_path: 'true', defer_reason: 'monthly_cap' });
+
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_email.marketing_setting SET monthly_send_cap = 100 WHERE org_id = $1`, [org.orgId]);
+      await c.query(
+        `UPDATE ludy_email.journey_enrollment SET next_run_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
+        [org.orgId, enrMonthlyOver],
+      );
+    });
+    const afterCapRaise = await worker.execute<{ action: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrMonthlyOver,
+        orgEmailDeferReason: 'monthly_cap',
+        orgEmailDeferUntil: vnDayEnd.toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(afterCapRaise.action).toBe('completed');
+
+    // 7. Commercial hard quota reached -> fast-path monthly_cap deferral triggers even when org monthly_send_cap is high.
+    const quotaWorker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register({
+      commands: [
+        ...kernelCommands,
+        ...buildEmailCommands({
+          billingSnapshot: async () => ({
+            kind: 'fresh',
+            snapshot: { quotas: { outboundEmailsPerMonth: { soft: 0, hard: 1 } } },
+          }),
+        }),
+      ],
+      queries: [...kernelQueries({ inboundDomain: null }), ...emailQueries],
+    });
+    const enrQuota = await enrollDue('j-defer-quota@example.test');
+    const quotaDeferred = await quotaWorker.execute<{ action: string; deferReason?: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrQuota,
+        orgEmailDeferReason: 'monthly_cap',
+        orgEmailDeferUntil: vnDayEnd.toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(quotaDeferred.action).toBe('deferred');
+    expect(quotaDeferred.deferReason).toBe('monthly_cap');
+    expect(await latestAuditFastPath(enrQuota)).toEqual({ fast_path: 'true', defer_reason: 'monthly_cap' });
+
+    // 8. Guard paused -> valid hint uses fast-path deferral; past hint is safely dropped (falls through to slow path).
+    const enrGuard = await enrollDue('j-defer-guard@example.test');
+    const enrPastHint = await enrollDue('j-defer-past@example.test');
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_email.marketing_setting (org_id, guard_paused_at, guard_pause_reason)
+         VALUES ($1, now(), 'complaint_rate')
+         ON CONFLICT (org_id) DO UPDATE SET guard_paused_at = now(), guard_pause_reason = 'complaint_rate'`,
+        [org.orgId],
+      ),
+    );
+    const fastGuardDeferred = await worker.execute<{ action: string; deferReason?: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrGuard,
+        orgEmailDeferReason: 'guard_paused',
+        orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(fastGuardDeferred.action).toBe('deferred');
+    expect(fastGuardDeferred.deferReason).toBe('guard_paused');
+    expect(await latestAuditFastPath(enrGuard)).toEqual({ fast_path: 'true', defer_reason: 'guard_paused' });
+
+    const pastHintRes = await worker.execute<{ action: string; deferReason?: string }>(
+      'email.journey.dispatch_enrollment',
+      {
+        enrollmentId: enrPastHint,
+        orgEmailDeferReason: 'guard_paused',
+        orgEmailDeferUntil: new Date(Date.now() - 60_000).toISOString(),
+      },
+      { actor: sweepActor, orgId: org.orgId },
+    );
+    expect(pastHintRes.action).toBe('deferred');
+    expect(pastHintRes.deferReason).toBe('guard_paused');
+    const pastAudit = await latestAuditFastPath(enrPastHint);
+    expect(pastAudit?.defer_reason).toBe('guard_paused');
+    expect(pastAudit?.fast_path).not.toBe('true');
+
+    await org.exec('email.journey.pause', { id: created.id });
   });
 });

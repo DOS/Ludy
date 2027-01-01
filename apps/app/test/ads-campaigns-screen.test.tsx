@@ -534,13 +534,13 @@ describe('asking the AI coworker for a draft', () => {
     expect(html).toMatch(new RegExp(`text-xs font-medium text-foreground[^>]*>${uy}<`));
     expect(html).toContain('the dates and the budget follow your spend caps');
     expect(html).not.toContain('{marketing}');
-    expect(buttonState(html, `Ask ${uy}`)).toBe('enabled');
+    expect(buttonState(html, `Draft with ${uy}`)).toBe('enabled');
   });
 
   it('waits for a request that is open: the button is held and the row says it is being written', () => {
     const html = ask([request()]);
     expect(html).toContain(`${uy} is writing the draft.`);
-    expect(buttonState(html, `Ask ${uy}`)).toBe('disabled');
+    expect(buttonState(html, `Draft with ${uy}`)).toBe('disabled');
   });
 
   it('offers the draft of a request that was written', () => {

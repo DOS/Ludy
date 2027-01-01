@@ -14,6 +14,7 @@ import { TableCell, TableRow } from '@ludy/ui/components/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@ludy/ui/components/tabs';
 import { cn } from '@ludy/ui/lib/utils';
 import { ConfirmDialog } from '../components/confirm-dialog.tsx';
+import { NativeShareButton } from '../components/native-share-button.tsx';
 import { SignBulkProgressStrip } from '../components/sign/sign-bulk-progress-strip.tsx';
 import { SignBulkRosterPanel } from '../components/sign/sign-bulk-roster-panel.tsx';
 import { SignBulkWizard } from '../components/sign/sign-bulk-wizard.tsx';
@@ -321,6 +322,7 @@ export function SignBulkBatchDetailPage() {
   const mintReqSeqRef = useRef(0);
   const anomalyReqSeqRef = useRef(0);
   const prevSlugForResetRef = useRef(slug);
+  const activeBatchIdRef = useRef(batchId);
   const [latestMintedLink, setLatestMintedLink] = useState<{
     recipientId: string;
     recipientName: string;
@@ -336,6 +338,7 @@ export function SignBulkBatchDetailPage() {
 
   useEffect(() => {
     prevSlugForResetRef.current = slug;
+    activeBatchIdRef.current = batchId;
     mintReqSeqRef.current += 1;
     anomalyReqSeqRef.current += 1;
     setMintingRecipientId(null);
@@ -667,14 +670,34 @@ export function SignBulkBatchDetailPage() {
 
               {latestMintedLink ? (
                 <div
-                  className="rounded-lg border border-border bg-muted/30 p-3"
+                  className="flex flex-wrap items-end gap-2 rounded-lg border border-border bg-muted/30 p-3"
                   data-testid="sign-bulk-minted-link-box"
                 >
                   <CopyField
                     value={latestMintedLink.url}
                     label={t('mintedLinkBoxTitle', { name: latestMintedLink.recipientName })}
                     copyLabel={t('copyLinkButton')}
+                    buttonClassName="min-h-11"
+                    className="min-w-full flex-1 sm:min-w-64"
                     onCopied={() => toast(t('mintedLinkCopiedToast'))}
+                  />
+                  <NativeShareButton
+                    key={`${slug ?? ''}:${batchId}:${latestMintedLink.recipientId}`}
+                    url={latestMintedLink.url}
+                    title={t('shareLinkTitle')}
+                    label={t('shareLinkButton')}
+                    ariaLabel={t('shareLinkAria')}
+                    sharedToast={t('mintedLinkSharedToast')}
+                    copiedToast={t('mintedLinkCopiedToast')}
+                    failedToast={t('shareFailedToast')}
+                    testId="sign-bulk-minted-link-share"
+                    createStaleCheck={() => {
+                      const startedSlug = prevSlugForResetRef.current;
+                      const startedBatchId = activeBatchIdRef.current;
+                      return () =>
+                        prevSlugForResetRef.current !== startedSlug ||
+                        activeBatchIdRef.current !== startedBatchId;
+                    }}
                   />
                 </div>
               ) : null}

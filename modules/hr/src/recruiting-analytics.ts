@@ -9,6 +9,7 @@ import {
   HR_CANDIDATE_STAGES,
   type HrCandidateSource,
   type HrCandidateStage,
+  type HrRecruitingAnalyticsQuery,
   type HrRecruitingAnalyticsResult,
   type HrRecruitingChannelMetric,
   type HrRecruitingConversionStep,
@@ -17,6 +18,7 @@ import {
   zHrRecruitingAnalyticsQuery,
 } from '@ludy/kernel-contract';
 import { DomainError, defineQuery } from '@ludy/kernel-runtime';
+import { type QueryContext } from '@ludy/kernel-runtime';
 import { Decimal } from '@ludy/l10n-vn';
 import { MANAGERS, resolveEntity } from './employees.ts';
 import { openingNotFound } from './recruiting.ts';
@@ -37,11 +39,10 @@ function vnDayStart(dateIso: string): Date {
   return new Date(`${dateIso}T00:00:00.000+07:00`);
 }
 
-export const recruitingAnalyticsQuery = defineQuery({
-  name: 'hr.recruiting.analytics',
-  input: zHrRecruitingAnalyticsQuery,
-  access: MANAGERS,
-  handler: async (ctx, input): Promise<HrRecruitingAnalyticsResult> => {
+export async function computeRecruitingAnalyticsCore(
+  ctx: Pick<QueryContext, 'trx' | 'orgId'>,
+  input: HrRecruitingAnalyticsQuery,
+): Promise<HrRecruitingAnalyticsResult> {
     let targetEntityId = input.legalEntityId;
     if (input.openingId !== undefined) {
       const opening = await ctx.trx
@@ -361,7 +362,14 @@ export const recruitingAnalyticsQuery = defineQuery({
       sources,
       channelMetrics,
     };
-  },
+}
+
+export const recruitingAnalyticsQuery = defineQuery({
+  name: 'hr.recruiting.analytics',
+  input: zHrRecruitingAnalyticsQuery,
+  access: MANAGERS,
+  handler: async (ctx, input): Promise<HrRecruitingAnalyticsResult> =>
+    computeRecruitingAnalyticsCore(ctx, input),
 });
 
 export const hrRecruitingAnalyticsQueries = [recruitingAnalyticsQuery];

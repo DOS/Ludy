@@ -12,6 +12,9 @@ import {
   SUPPLIER_PAYMENT_KIND,
   VOUCHER_KIND,
   VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_DRAFT_REDACTED_TITLE,
+  isRedactedVyLyDraft as isRedactedVyLyDraftForRole,
+  isVyLyDraftAdmin,
   zAdvanceRefundProposalPayload,
   zAdvanceRequestProposalPayload,
   zCashVoucherProposal,
@@ -440,14 +443,16 @@ function toInboxItem(row: {
   source_flow_id?: string | null;
   source_flow_run_id?: string | null;
   legal_entity_id: string;
-}, agentName: string | null, parsedJournalVoucher?: InboxJournalVoucherProposal | null, sourceFlowName?: string | null) {
+}, agentName: string | null, parsedJournalVoucher?: InboxJournalVoucherProposal | null, sourceFlowName?: string | null, options?: { isAdmin?: boolean }) {
+  const isAdmin = options?.isAdmin === true;
+  const isRedactedVyLyDraft = row.kind === VY_LY_DRAFT_PROPOSAL_KIND && !isAdmin;
   const payload = parsePayload(row.kind, row.payload);
   const cashVoucher = parseVoucher(row.kind, row.payload);
   const supplierPayment = parseSupplierPayment(row.kind, row.payload);
   const advanceRequest = parseAdvanceRequest(row.kind, row.payload);
   const advanceRefund = parseAdvanceRefund(row.kind, row.payload);
   const expenseClaim = parseExpenseClaim(row.kind, row.payload);
-  const vyLyDraft = parseVyLyDraft(row.kind, row.payload);
+  const vyLyDraft = isRedactedVyLyDraft ? null : parseVyLyDraft(row.kind, row.payload);
   const voucher = cashVoucher ?? (parsedJournalVoucher !== undefined ? parsedJournalVoucher : parseJournalVoucher(row.kind, row.command ?? null, row.payload));
   // An invoice's checks, or the warnings a payment voucher carries (#2419).
   const checks = payload?.checks ?? cashVoucher?.checks ?? [];
@@ -456,14 +461,14 @@ function toInboxItem(row: {
     id: row.id,
     kind: row.kind,
     status: row.status,
-    title: row.title,
+    title: isRedactedVyLyDraft ? VY_LY_DRAFT_REDACTED_TITLE : row.title,
     direction,
     sellerName: payload?.seller.name ?? null,
     buyerName: direction === 'sale' ? (payload?.buyer.name ?? null) : null,
     // The legal entity the revision names (#1543), else the proposal's own (#1764), as the list gives it (#1625).
     legalEntityId: revisionLegalEntity(row.kind, payloadKey(row.payload, 'legalEntityId'), row.legal_entity_id),
-    total: payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? vyLyDraft?.totalAmount ?? null,
-    issueDate: payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? vyLyDraft?.asOfDate ?? null,
+    total: isRedactedVyLyDraft ? null : (payload?.invoice.total ?? voucher?.total ?? supplierPayment?.amount ?? advanceRequest?.total ?? advanceRefund?.total ?? expenseClaim?.total ?? vyLyDraft?.totalAmount ?? null),
+    issueDate: isRedactedVyLyDraft ? null : (payload?.invoice.issueDate ?? voucher?.date ?? advanceRequest?.date ?? advanceRefund?.date ?? expenseClaim?.date ?? vyLyDraft?.asOfDate ?? null),
     failedChecks: countChecks(checks, 'fail'),
     warnChecks: countChecks(checks, 'warn'),
     anomalyChecks: checks.filter((c) => c.id.startsWith(ANOMALY_CHECK_PREFIX)).length,
@@ -745,8 +750,11 @@ export const inboxList = defineQuery({
       })),
     );
     return rows.map((row, idx) => {
+      const isRedactedVyLyDraft = isRedactedVyLyDraftForRole(row.kind, ctx.role);
       const ruleInfo = preparedRules[idx] ?? { learnedRuleIds: [], otherRuleLines: 0 };
-      const total = row.total && zMoney.safeParse(row.total).success ? row.total : null;
+      const title = isRedactedVyLyDraft ? VY_LY_DRAFT_REDACTED_TITLE : row.title;
+      const total = isRedactedVyLyDraft ? null : (row.total && zMoney.safeParse(row.total).success ? row.total : null);
+      const issueDate = isRedactedVyLyDraft ? null : (row.issue_date && zLocalDate.safeParse(row.issue_date).success ? row.issue_date : null);
       const signatureStatus = row.kind === PURCHASE_KIND ? signatureStatusOf(row.signature_status) : null;
       const failedChecks = Number(row.failed_checks);
       const warnChecks = Number(row.warn_checks);
@@ -782,7 +790,7 @@ export const inboxList = defineQuery({
         id: row.id,
         kind: row.kind,
         status: row.status,
-        title: row.title,
+        title,
         direction: row.kind === PURCHASE_KIND ? (row.is_sale ? ('sale' as const) : ('purchase' as const)) : null,
         // The revision the list shows, which a bulk approval names (it refuses a proposal edited since: STALE_REVISION).
         revision: row.revision,
@@ -790,7 +798,7 @@ export const inboxList = defineQuery({
         buyerName: row.kind === PURCHASE_KIND && row.is_sale ? row.buyer_name : null,
         legalEntityId: revisionLegalEntity(row.kind, row.named_entity, row.legal_entity_id),
         total,
-        issueDate: row.issue_date && zLocalDate.safeParse(row.issue_date).success ? row.issue_date : null,
+        issueDate,
         failedChecks,
         warnChecks,
         anomalyChecks,
@@ -993,8 +1001,9 @@ export const inboxGet = defineQuery({
           .where('id', '=', parsedSupplierPayment.partyId.toLowerCase())
           .executeTakeFirst()
       : undefined;
-    // Vy -> Ly draft action proposals expose itemized party names and amounts strictly to owner/admin reviewers (#13376).
-    const parsedVyLyDraft = ctx.role === 'owner' || ctx.role === 'admin' ? parseVyLyDraft(row.kind, row.payload) : null;
+    // Vy -> Ly draft action proposals expose itemized party names, amounts, and titles strictly to owner/admin reviewers (#13376, #14310).
+    const isAdmin = isVyLyDraftAdmin(ctx.role);
+    const parsedVyLyDraft = isAdmin ? parseVyLyDraft(row.kind, row.payload) : null;
     let vyLyDraftPreview: InboxVyLyDraftPreview | null = null;
     if (parsedVyLyDraft) {
       if (parsedVyLyDraft.draftType === 'ar_reminder_drafts') {
@@ -1450,6 +1459,185 @@ export const inboxGet = defineQuery({
           itemCount: parsedVyLyDraft.itemCount,
           taintedAiInput: parsedVyLyDraft.taintedAiInput,
         };
+      } else if (parsedVyLyDraft.draftType === 'tax_filing_and_purchase_reconcile_pack') {
+        vyLyDraftPreview = {
+          draftType: 'tax_filing_and_purchase_reconcile_pack',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          period: parsedVyLyDraft.period,
+          citQuarter: parsedVyLyDraft.citQuarter,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          localizationPack: parsedVyLyDraft.localizationPack,
+          regime: parsedVyLyDraft.regime,
+          vnTaxScanSkipped: parsedVyLyDraft.vnTaxScanSkipped,
+          missingInvoices: {
+            skippedReason: parsedVyLyDraft.missingInvoices.skippedReason,
+            periodsScanned: parsedVyLyDraft.missingInvoices.periodsScanned,
+            periodsSkippedTooLarge: parsedVyLyDraft.missingInvoices.periodsSkippedTooLarge,
+            listDoneCount: parsedVyLyDraft.missingInvoices.listDoneCount,
+            missingCount: parsedVyLyDraft.missingInvoices.missingCount,
+            missingTotal: parsedVyLyDraft.missingInvoices.missingTotal,
+            missingTotalUnknownCount: parsedVyLyDraft.missingInvoices.missingTotalUnknownCount,
+          },
+          citEstimate: {
+            skippedReason: parsedVyLyDraft.citEstimate.skippedReason,
+            quarterEnded: parsedVyLyDraft.citEstimate.quarterEnded,
+            profitYtd: parsedVyLyDraft.citEstimate.profitYtd,
+            profitQuarter: parsedVyLyDraft.citEstimate.profitQuarter,
+            ratePercent: parsedVyLyDraft.citEstimate.ratePercent,
+            estimateYtd: parsedVyLyDraft.citEstimate.estimateYtd,
+            estimateQuarter: parsedVyLyDraft.citEstimate.estimateQuarter,
+            booked3334YearCredit: parsedVyLyDraft.citEstimate.booked3334YearCredit,
+            booked3334Balance: parsedVyLyDraft.citEstimate.booked3334Balance,
+            priorYearTrueUps: parsedVyLyDraft.citEstimate.priorYearTrueUps,
+            toBook: parsedVyLyDraft.citEstimate.toBook,
+          },
+          fct: {
+            skippedReason: parsedVyLyDraft.fct.skippedReason,
+            draftCount: parsedVyLyDraft.fct.draftCount,
+            postedCount: parsedVyLyDraft.fct.postedCount,
+            voidedCount: parsedVyLyDraft.fct.voidedCount,
+            assessedTaxTotal: parsedVyLyDraft.fct.assessedTaxTotal,
+            assessedCitTotal: parsedVyLyDraft.fct.assessedCitTotal,
+            assessedVatTotal: parsedVyLyDraft.fct.assessedVatTotal,
+            unassessedCandidateCount: parsedVyLyDraft.fct.unassessedCandidateCount,
+            unassessedCandidateTotal: parsedVyLyDraft.fct.unassessedCandidateTotal,
+            filingStatus: parsedVyLyDraft.fct.filingStatus,
+          },
+          receipts: {
+            storedKindCount: parsedVyLyDraft.receipts.storedKindCount,
+            totalKindCount: 7,
+            statuses: parsedVyLyDraft.receipts.statuses.map((s) => ({
+              returnKind: s.returnKind,
+              basisPeriod: s.basisPeriod,
+              status: s.status,
+              receiptCount: s.receiptCount,
+              latestSubmittedOn: s.latestSubmittedOn,
+            })),
+          },
+          reviewBrief: parsedVyLyDraft.reviewBrief,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+        };
+      } else if (parsedVyLyDraft.draftType === 'close_intelligence_and_cap_guard_pack') {
+        vyLyDraftPreview = {
+          draftType: 'close_intelligence_and_cap_guard_pack',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          month: parsedVyLyDraft.month,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          localizationPack: parsedVyLyDraft.localizationPack,
+          regime: parsedVyLyDraft.regime,
+          varianceMemo: {
+            status: parsedVyLyDraft.varianceMemo.status,
+            hasData: parsedVyLyDraft.varianceMemo.hasData,
+            skippedReason: parsedVyLyDraft.varianceMemo.skippedReason,
+            materialCount: parsedVyLyDraft.varianceMemo.materialCount,
+            moderateCount: parsedVyLyDraft.varianceMemo.moderateCount,
+            alignedCount: parsedVyLyDraft.varianceMemo.alignedCount,
+            zeroBaselineCount: parsedVyLyDraft.varianceMemo.zeroBaselineCount,
+            missingSourceCount: parsedVyLyDraft.varianceMemo.missingSourceCount,
+            totalCount: parsedVyLyDraft.varianceMemo.totalCount,
+            maxAbsDeltaAmount: parsedVyLyDraft.varianceMemo.maxAbsDeltaAmount,
+            flaggedItems: parsedVyLyDraft.varianceMemo.flaggedItems.map((item) => ({
+              lineKey: item.lineKey,
+              category: item.category,
+              materiality: item.materiality,
+              sourceStatus: item.sourceStatus,
+              taxOrBaselineAmount: item.taxOrBaselineAmount,
+              glOrCurrentAmount: item.glOrCurrentAmount,
+              deltaAmount: item.deltaAmount,
+              deltaPct: item.deltaPct,
+            })),
+          },
+          cashflowTaxTrends: {
+            status: parsedVyLyDraft.cashflowTaxTrends.status,
+            hasData: parsedVyLyDraft.cashflowTaxTrends.hasData,
+            lookbackMonths: parsedVyLyDraft.cashflowTaxTrends.lookbackMonths,
+            windowStartPeriod: parsedVyLyDraft.cashflowTaxTrends.windowStartPeriod,
+            windowEndPeriod: parsedVyLyDraft.cashflowTaxTrends.windowEndPeriod,
+            periodsInWindow: parsedVyLyDraft.cashflowTaxTrends.periodsInWindow,
+            periodsWithData: parsedVyLyDraft.cashflowTaxTrends.periodsWithData,
+            highCount: parsedVyLyDraft.cashflowTaxTrends.highCount,
+            mediumCount: parsedVyLyDraft.cashflowTaxTrends.mediumCount,
+            lowCount: parsedVyLyDraft.cashflowTaxTrends.lowCount,
+            totalAlertCount: parsedVyLyDraft.cashflowTaxTrends.totalAlertCount,
+            maxNegativeNetStreak: parsedVyLyDraft.cashflowTaxTrends.maxNegativeNetStreak,
+            currentNegativeNetStreak: parsedVyLyDraft.cashflowTaxTrends.currentNegativeNetStreak,
+            latestEndingCash: parsedVyLyDraft.cashflowTaxTrends.latestEndingCash,
+            totalNetCashflow: parsedVyLyDraft.cashflowTaxTrends.totalNetCashflow,
+            totalVatPayable: parsedVyLyDraft.cashflowTaxTrends.totalVatPayable,
+            latestDsoDays: parsedVyLyDraft.cashflowTaxTrends.latestDsoDays,
+            latestDpoDays: parsedVyLyDraft.cashflowTaxTrends.latestDpoDays,
+            alertCodes: [...parsedVyLyDraft.cashflowTaxTrends.alertCodes],
+          },
+          closeSummary: {
+            dataCompleteness: parsedVyLyDraft.closeSummary.dataCompleteness,
+            skippedReason: parsedVyLyDraft.closeSummary.skippedReason,
+            revenueTotal: parsedVyLyDraft.closeSummary.revenueTotal,
+            otherIncomeTotal: parsedVyLyDraft.closeSummary.otherIncomeTotal,
+            cogsOrExpenseTotal: parsedVyLyDraft.closeSummary.cogsOrExpenseTotal,
+            interimProfitLoss: parsedVyLyDraft.closeSummary.interimProfitLoss,
+            vatPayable: parsedVyLyDraft.closeSummary.vatPayable,
+            vatCreditCarriedForward: parsedVyLyDraft.closeSummary.vatCreditCarriedForward,
+            pitPayable: parsedVyLyDraft.closeSummary.pitPayable,
+            citPayable: parsedVyLyDraft.closeSummary.citPayable,
+            fctPayable: parsedVyLyDraft.closeSummary.fctPayable,
+            totalTaxPayable: parsedVyLyDraft.closeSummary.totalTaxPayable,
+            periodLocked: parsedVyLyDraft.closeSummary.periodLocked,
+            riskBand: parsedVyLyDraft.closeSummary.riskBand,
+            hardBlockers: parsedVyLyDraft.closeSummary.hardBlockers,
+            highCount: parsedVyLyDraft.closeSummary.highCount,
+            mediumCount: parsedVyLyDraft.closeSummary.mediumCount,
+            filingStatus: parsedVyLyDraft.closeSummary.filingStatus,
+            missingSourceCount: parsedVyLyDraft.closeSummary.missingSourceCount,
+            internalWarningCount: parsedVyLyDraft.closeSummary.internalWarningCount,
+            draftSha256: parsedVyLyDraft.closeSummary.draftSha256,
+          },
+          capitalizationGuard: {
+            totalCandidates: parsedVyLyDraft.capitalizationGuard.totalCandidates,
+            tscdCount: parsedVyLyDraft.capitalizationGuard.tscdCount,
+            prepaidCount: parsedVyLyDraft.capitalizationGuard.prepaidCount,
+            totalAtRisk: parsedVyLyDraft.capitalizationGuard.totalAtRisk,
+            tscdExposure: parsedVyLyDraft.capitalizationGuard.tscdExposure,
+            prepaidExposure: parsedVyLyDraft.capitalizationGuard.prepaidExposure,
+            tscdThreshold: parsedVyLyDraft.capitalizationGuard.tscdThreshold,
+            prepaidMinThreshold: parsedVyLyDraft.capitalizationGuard.prepaidMinThreshold,
+            truncated: parsedVyLyDraft.capitalizationGuard.truncated,
+          },
+          tbRollForward: {
+            trackedAccountCount: parsedVyLyDraft.tbRollForward.trackedAccountCount,
+            completeCount: parsedVyLyDraft.tbRollForward.completeCount,
+            carriedForwardCount: parsedVyLyDraft.tbRollForward.carriedForwardCount,
+            needsEvidenceCount: parsedVyLyDraft.tbRollForward.needsEvidenceCount,
+            needsNewEvidenceCount: parsedVyLyDraft.tbRollForward.needsNewEvidenceCount,
+            partialSettlementCheckCount: parsedVyLyDraft.tbRollForward.partialSettlementCheckCount,
+            settledCount: parsedVyLyDraft.tbRollForward.settledCount,
+            noBalanceCount: parsedVyLyDraft.tbRollForward.noBalanceCount,
+            attentionRequiredCount: parsedVyLyDraft.tbRollForward.attentionRequiredCount,
+            totalEvidenceCount: parsedVyLyDraft.tbRollForward.totalEvidenceCount,
+            anyTruncated: parsedVyLyDraft.tbRollForward.anyTruncated,
+            attentionAccounts: parsedVyLyDraft.tbRollForward.attentionAccounts.map((acc) => ({
+              accountCode: acc.accountCode,
+              displayAccountCode: acc.displayAccountCode,
+              folderStatus: acc.folderStatus,
+              balanceChange: acc.balanceChange,
+              currentClosingNet: acc.currentClosingNet,
+              deltaNet: acc.deltaNet,
+            })),
+          },
+          stockClose1381: {
+            balance1381: parsedVyLyDraft.stockClose1381.balance1381,
+            applies: parsedVyLyDraft.stockClose1381.applies,
+          },
+          reviewBrief: parsedVyLyDraft.reviewBrief,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+        };
       }
     }
     const sourceFlow = row.source_flow_id
@@ -1460,7 +1648,7 @@ export const inboxGet = defineQuery({
           .where('id', '=', row.source_flow_id)
           .executeTakeFirst()
       : undefined;
-    const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher, sourceFlow?.name ?? null);
+    const baseItem = toInboxItem(row, agent?.display_name ?? null, journalVoucher, sourceFlow?.name ?? null, { isAdmin });
     const parsedPurchasePayload = parsePayload(row.kind, row.payload);
     const detailOverrideStats =
       baseItem.learnedRuleIds.length > 0

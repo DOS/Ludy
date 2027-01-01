@@ -22,6 +22,7 @@ import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
   createOrg,
   evaluateMonthEndWindow,
+  monthEndPeriodBounds,
   kernelCommands,
   kernelQueries,
   upsertIdentity,
@@ -31,6 +32,7 @@ import {
 } from '@ludy/kernel';
 import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
+  type FlowDryRunResult,
   type FlowView,
 } from '@ludy/kernel-contract';
 import { Runtime } from '@ludy/kernel-runtime';
@@ -941,5 +943,151 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
     const serialized = JSON.stringify(evalRows);
     expect(serialized).not.toContain('Secret Asset Beyond 5000 Cap');
     expect(serialized).not.toContain(newerAssetId);
+  });
+
+  it('previews real caller-scoped depreciation candidates in kernel.flow.dry_run with zero PII (#14329)', async () => {
+    const dryRunOrg = (await createOrg(app, asUser(ownerA), 'Depr Dry Run Org')).orgId;
+    const activeEntity = await admin(async (c) =>
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [dryRunOrg])).rows[0]!.id,
+    );
+    const lockedEntity = randomUUID();
+    const emptyEntity = randomUUID();
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'Locked Depr Branch', 'branch', $3),
+                ($1, $4, 'Empty Depr Branch', 'branch', $3)`,
+        [dryRunOrg, lockedEntity, ownerA, emptyEntity],
+      );
+    });
+
+    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
+    const targetMonth = targetWindow.period;
+    const secretAssetName = 'Secret DryRun Machine XYZ-99';
+    const activeAssetId = await seedAsset({
+      orgId: dryRunOrg,
+      legalEntityId: activeEntity,
+      kind: 'fixed_asset',
+      name: secretAssetName,
+      cost: '12000000',
+      startMonth: targetMonth,
+      months: 12,
+    });
+    await seedAsset({
+      orgId: dryRunOrg,
+      legalEntityId: lockedEntity,
+      kind: 'fixed_asset',
+      name: 'Locked Branch Asset',
+      cost: '6000000',
+      startMonth: targetMonth,
+      months: 12,
+    });
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.period_lock (org_id, legal_entity_id, locked_from, locked_through)
+         VALUES ($1, $2, $3::date, $4::date)
+         ON CONFLICT (org_id, legal_entity_id) DO UPDATE SET locked_from = EXCLUDED.locked_from, locked_through = EXCLUDED.locked_through`,
+        [dryRunOrg, lockedEntity, `${targetMonth}-01`, targetWindow.monthEndDate],
+      ),
+    );
+
+    // Wide explicit window returns real aggregate preview for activeEntity (skips lockedEntity & emptyEntity, zero PII).
+    const widePreview = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        triggerType: 'schedule',
+        triggerEvent: 'finance.depreciation.due',
+        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'depreciation.dueCount', op: 'gte', value: 1 }],
+        },
+        limit: 10,
+      },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    expect(widePreview.triggerEvent).toBe('finance.depreciation.due');
+    expect(widePreview.checked).toBe(1);
+    expect(widePreview.matched).toBe(1);
+    expect(widePreview.samples).toHaveLength(1);
+    expect(widePreview.samples[0]!.recordId).toBe(activeEntity);
+    expect(widePreview.samples[0]!.matched).toBe(true);
+    expect(widePreview.samples[0]!.summary).toMatchObject({
+      legalEntityId: activeEntity,
+      hasData: true,
+      status: 'active',
+      month: targetMonth,
+      reportingDate: targetWindow.monthEndDate,
+      dueCount: 1,
+      fixedAssetDueCount: 1,
+      prepaidDueCount: 0,
+      dueMonthlyCharge: '1000000',
+      needsReview: true,
+      truncated: false,
+    });
+    const serialized = JSON.stringify(widePreview);
+    expect(serialized).not.toContain(secretAssetName);
+    expect(serialized).not.toContain(activeAssetId);
+    expect(serialized).not.toContain(lockedEntity);
+    expect(serialized).not.toContain(emptyEntity);
+
+    // Limit cap is honored strictly.
+    const limitedPreview = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      {
+        triggerType: 'schedule',
+        triggerEvent: 'finance.depreciation.due',
+        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        limit: 1,
+      },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    expect(limitedPreview.checked).toBe(1);
+    expect(limitedPreview.samples).toHaveLength(1);
+
+    // Saved-flow dry run without explicit triggerConfig falls back to current month when outside the default window.
+    const installed = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'depreciation_due_review', enable: false },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    const savedWindow =
+      evaluateMonthEndWindow(todayIso, { leadDays: 5, graceDaysAfter: 5 })[0] ??
+      monthEndPeriodBounds(todayIso.slice(0, 7), todayIso)!;
+    const savedPreview = await app.query<FlowDryRunResult>(
+      'kernel.flow.dry_run',
+      { flowId: installed.id, limit: 10 },
+      { orgId: dryRunOrg, actor: asUser(ownerA) },
+    );
+    expect(savedPreview.checked).toBe(savedWindow.period === targetMonth ? 1 : 2);
+
+    // Explicit narrow triggerConfig returns empty when today is outside the month-end window.
+    if (todayIso !== targetWindow.monthEndDate) {
+      const narrowPreview = await app.query<FlowDryRunResult>(
+        'kernel.flow.dry_run',
+        {
+          flowId: installed.id,
+          triggerConfig: { leadDays: 0, graceDaysAfter: 0 },
+          limit: 10,
+        },
+        { orgId: dryRunOrg, actor: asUser(ownerA) },
+      );
+      expect(narrowPreview.checked).toBe(0);
+      expect(narrowPreview.samples).toEqual([]);
+    }
+
+    // Cross-org isolation: ownerB cannot dry-run dryRunOrg's entity.
+    await expect(
+      app.query<FlowDryRunResult>(
+        'kernel.flow.dry_run',
+        {
+          triggerType: 'schedule',
+          triggerEvent: 'finance.depreciation.due',
+          legalEntityId: activeEntity,
+          limit: 5,
+        },
+        { orgId: orgB, actor: asUser(ownerB) },
+      ),
+    ).rejects.toThrow();
   });
 });

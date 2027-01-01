@@ -81,6 +81,7 @@ vi.mock('../src/lib/api.ts', async () => {
   });
   return {
     queryClient: qc,
+    getCurrentOrg: () => routeMockState.slug,
     errorMessage: (err: unknown) => (err instanceof Error ? err.message : String(err)),
     isTrustedMailPreviewUrl: () => true,
     clientForOrg: () => ({}),

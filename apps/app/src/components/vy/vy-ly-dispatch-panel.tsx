@@ -52,7 +52,8 @@ function packNeedsMonth(kind: VyLyDispatchKind): boolean {
     kind === 'month_end_close_pack' ||
     kind === 'tax_risk_audit_brief' ||
     kind === 'recurring_expense_draft_pack' ||
-    kind === 'books_health_and_unusual_entries_pack'
+    kind === 'books_health_and_unusual_entries_pack' ||
+    kind === 'close_intelligence_and_cap_guard_pack'
   );
 }
 
@@ -299,6 +300,31 @@ export function VyLyDispatchPanel({
       explicitRequest = {
         kind: 'working_capital_and_inventory_health_pack',
         ...(normalizedPeriod.length > 0 ? { period: normalizedPeriod } : {}),
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'tax_filing_and_purchase_reconcile_pack') {
+      const normalizedPeriod = vatPeriod.trim().toUpperCase();
+      if (!VAT_PERIOD_RE.test(normalizedPeriod)) {
+        setValidationError(t('errors.invalidTaxFilingPeriod'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: normalizedPeriod,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'close_intelligence_and_cap_guard_pack') {
+      if (!MONTH_RE.test(month)) {
+        setValidationError(t('errors.invalidMonth'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month,
         lang,
         idempotencyKey: intentKey,
         ...entityField,
@@ -558,10 +584,13 @@ export function VyLyDispatchPanel({
                     </div>
                   ) : null}
 
-                  {selectedKind === 'vat_tie_audit_brief' ? (
+                  {selectedKind === 'vat_tie_audit_brief' ||
+                  selectedKind === 'tax_filing_and_purchase_reconcile_pack' ? (
                     <div className="min-w-0 space-y-1">
                       <label htmlFor={`${idBase}-vat-period`} className="block text-xs font-medium text-foreground">
-                        {t('fields.vatPeriod')}
+                        {selectedKind === 'tax_filing_and_purchase_reconcile_pack'
+                          ? t('fields.taxFilingPeriod')
+                          : t('fields.vatPeriod')}
                       </label>
                       <Input
                         id={`${idBase}-vat-period`}

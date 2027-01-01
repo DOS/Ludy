@@ -2396,3 +2396,453 @@ describe('Wave 47-2 finance.stock_lot.expiring_soon trigger & starter template (
     expect(validateFlowTriggerConfig('finance.stock_lot.expiring_soon', { warnDays: 45 })).toBeNull();
   });
 });
+
+describe('Wave 47-4 PDPL-safe hr.compliance_doc.expiring_soon trigger and template (#14274)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000991';
+  const EMP_ID = '00000000-0000-4000-8000-000000000992';
+  const FILE_ID = '00000000-0000-4000-8000-000000000993';
+
+  it('marks hr.compliance_doc.expiring_soon confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.compliance_doc.expiring_soon'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'complianceDoc.bucket',
+      'complianceDoc.expiredCertCount',
+      'complianceDoc.expiredDocCount',
+      'complianceDoc.expiringCertCount',
+      'complianceDoc.expiringDocCount',
+      'complianceDoc.legalEntityId',
+      'complianceDoc.missingMandatoryDocCount',
+    ]);
+  });
+
+  it('normalizes hr.compliance_doc.expiring_soon (snake_case) while stripping employee PII, CCCDs, and file names', () => {
+    const res = normalizeTriggerEvent('hr.compliance_doc.expiring_soon', {
+      legal_entity_id: ENTITY_ID,
+      expired_cert_count: 2,
+      expiring_cert_count: 3,
+      expired_doc_count: 1,
+      expiring_doc_count: 4,
+      missing_mandatory_doc_count: 5,
+      bucket: 'expired',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      cccd: '079090001234',
+      certificateNo: 'CERT-SECRET-99',
+      fileId: FILE_ID,
+      fileName: 'cccd-front-secret.pdf',
+      title: 'Work Permit Secret',
+    });
+    expect(res).toEqual({
+      eventType: 'hr.compliance_doc.expiring_soon',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        expiredCertCount: 2,
+        expiringCertCount: 3,
+        expiredDocCount: 1,
+        expiringDocCount: 4,
+        missingMandatoryDocCount: 5,
+        bucket: 'expired',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      EMP_ID,
+      FILE_ID,
+      'Nguyen Van Secret',
+      '079090001234',
+      'CERT-SECRET-99',
+      'cccd-front-secret.pdf',
+      'Work Permit Secret',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('hr.compliance_doc.expiring_soon', {
+      legalEntityId: ENTITY_ID,
+      bucket: 'critical',
+    });
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers compliance_doc_expiring_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('compliance_doc_expiring_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.compliance_doc.expiring_soon');
+    expect(tpl!.triggerConfig).toEqual({ horizonDays: 30 });
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/\bHỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
+
+    expect(getDefaultFlowTriggerConfig('hr.compliance_doc.expiring_soon')).toEqual({
+      horizonDays: 30,
+    });
+    expect(validateFlowTriggerConfig('hr.compliance_doc.expiring_soon', { horizonDays: 60 })).toBeNull();
+    expect(validateFlowTriggerConfig('hr.compliance_doc.expiring_soon', { horizonDays: 61 })).not.toBeNull();
+  });
+});
+
+describe('Wave 48-1 finance.fct.unassessed_due trigger and template (#14297)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000481';
+  const DOC_ID = '00000000-0000-4000-8000-000000000482';
+  const PARTY_ID = '00000000-0000-4000-8000-000000000483';
+
+  it('normalizes finance.fct.unassessed_due without trusting caller counts, amounts, supplier names, tax codes, invoice IDs, or free text', () => {
+    const res = normalizeTriggerEvent('finance.fct.unassessed_due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      unassessedCount: 77,
+      unassessedTotalVnd: '999999999',
+      draftCount: 12,
+      postedCount: 8,
+      totalTaxVnd: '55555555',
+      documentId: DOC_ID,
+      partyId: PARTY_ID,
+      partyName: 'Secret Foreign Cloud Vendor Pte. Ltd.',
+      partyTaxCode: '9999888877',
+      invoiceNumber: 'INV-SECRET-2027',
+      invoiceSeries: 'SG-01',
+      freeText: 'Confidential SaaS renewal contract',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.fct.unassessed_due',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '77',
+      '999999999',
+      '55555555',
+      DOC_ID,
+      PARTY_ID,
+      'Secret Foreign Cloud Vendor Pte. Ltd.',
+      '9999888877',
+      'INV-SECRET-2027',
+      'SG-01',
+      'Confidential SaaS renewal contract',
+      'unassessedCount',
+      'unassessedTotalVnd',
+      'draftCount',
+      'postedCount',
+      'totalTaxVnd',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.fct.unassessed_due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-13',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of ['unassessed', 'draft_assessments', 'missing_receipt'] as const) {
+      const valid = normalizeTriggerEvent('finance.fct.unassessed_due', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2026-Q4',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({ asOfDate: '2027-01-15', period: '2026-Q4', bucket: validBucket });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.fct.unassessed_due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('fct.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /supplier|party|taxCode|invoice|document|freeText|note|description/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup fct_unassessed_due_review template with AI-off fallback, Vy-only rule, and zero auto-posting or auto-filing', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('fct_unassessed_due_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.fct.unassessed_due');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('fct.period');
+    expect(String(steps[1]?.config.description)).toContain('33382');
+    expect(String(steps[1]?.config.description)).toContain('không tự động hạch toán');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(fct|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.fct.unassessed_due')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.fct.unassessed_due', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.fct.unassessed_due', { unknownKey: 1 })).not.toBeNull();
+  });
+});
+
+describe('Wave 48-2 finance.missing_invoices.detected trigger and template (#14298)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000488';
+  const DOC_ID = '00000000-0000-4000-8000-000000000489';
+
+  it('normalizes finance.missing_invoices.detected without trusting caller counts, amounts, seller names, tax codes, invoice numbers, or free text', () => {
+    const res = normalizeTriggerEvent('finance.missing_invoices.detected', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      missingCount: 42,
+      missingTotalVnd: '888888888',
+      amountMismatchCount: 7,
+      amountMismatchTotalVnd: '111111111',
+      documentId: DOC_ID,
+      sellerName: 'Secret Domestic Supplier Co., Ltd.',
+      sellerTaxCode: '0109998887',
+      invoiceNumber: '00001234',
+      invoiceSeries: 'C26TAA',
+      freeText: 'Confidential portal export note',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.missing_invoices.detected',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '42',
+      '888888888',
+      '111111111',
+      DOC_ID,
+      'Secret Domestic Supplier Co., Ltd.',
+      '0109998887',
+      '00001234',
+      'C26TAA',
+      'Confidential portal export note',
+      'missingCount',
+      'missingTotalVnd',
+      'amountMismatchCount',
+      'amountMismatchTotalVnd',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.missing_invoices.detected', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-13',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of ['missing', 'amount_mismatch'] as const) {
+      const valid = normalizeTriggerEvent('finance.missing_invoices.detected', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2026-Q4',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({ asOfDate: '2027-01-15', period: '2026-Q4', bucket: validBucket });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.missing_invoices.detected'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('missingInvoices.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /seller|supplier|party|taxCode|invoiceNumber|invoiceSeries|document|filename|freeText|note|description/i.test(
+          k,
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup missing_invoices_review template with AI-off fallback, Vy-only rule, and zero auto-email or auto-posting', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('missing_invoices_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.missing_invoices.detected');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('missingInvoices.period');
+    expect(String(steps[1]?.config.description)).toContain('không tự động gửi email');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(missing_invoices\.request|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.missing_invoices.detected')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.missing_invoices.detected', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.missing_invoices.detected', { unknownKey: 1 })).not.toBeNull();
+  });
+});
+
+describe('Wave 49-1 finance.document_request.overdue trigger and template (#14334)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000491';
+  const REQUEST_ID = '00000000-0000-4000-8000-000000000492';
+
+  it('normalizes finance.document_request.overdue without trusting caller counts, recipient PII, bank line notes, request IDs, or link tokens', () => {
+    const res = normalizeTriggerEvent('finance.document_request.overdue', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      overdueRequestCount: 99,
+      openItemCount: 150,
+      requestId: REQUEST_ID,
+      recipientName: 'Nguyen Van Secret',
+      recipientEmail: 'secret@example.com',
+      note: 'Confidential bank transfer note',
+      bankLineDescription: 'CHUYEN TIEN HOP DONG 999',
+      uploadToken: 'super-secret-upload-token-value',
+    });
+    expect(res).toEqual({
+      eventType: 'finance.document_request.overdue',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: { asOfDate: '2027-01-15', period: null, bucket: null },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '150',
+      REQUEST_ID,
+      'Nguyen Van Secret',
+      'secret@example.com',
+      'Confidential bank transfer note',
+      'CHUYEN TIEN HOP DONG 999',
+      'super-secret-upload-token-value',
+      'overdueRequestCount',
+      'openItemCount',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.document_request.overdue', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      period: '2027-Q1',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
+
+    for (const validBucket of ['overdue_d8_plus', 'overdue_d4_7', 'overdue_d1_3'] as const) {
+      const valid = normalizeTriggerEvent('finance.document_request.overdue', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        period: '2027-01',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({ asOfDate: '2027-01-15', period: '2027-01', bucket: validBucket });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.document_request.overdue'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('documentRequest.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields)
+        .filter((k) => k !== 'documentRequest.channelEmailCount')
+        .some((k) =>
+          /recipient|email|name|note|description|token|bankLine|requestId/i.test(k),
+        ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup document_request_overdue_review template with AI-off fallback, Vy-only rule, and zero auto-send', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('document_request_overdue_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.document_request.overdue');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('documentRequest.bucketLabel');
+    expect(String(steps[1]?.config.description)).toContain('không tự động gửi email');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(document_request\.remind|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.document_request.overdue')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.document_request.overdue', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.document_request.overdue', { unknownKey: 1 })).not.toBeNull();
+  });
+});

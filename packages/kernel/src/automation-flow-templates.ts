@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (41 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (45 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, #14272, #14274, #14297, #14298, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -1875,6 +1875,43 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     ],
   },
   {
+    templateKey: 'compliance_doc_expiring_review',
+    titleVi: 'Chứng chỉ & hồ sơ nhân sự sắp hết hạn / còn thiếu -> Tạo việc rà soát & nhắc nội bộ',
+    titleEn: 'Compliance certificates & onboarding docs expiring/missing -> Review task & link-only notice',
+    descriptionVi:
+      'Định kỳ kiểm tra chứng chỉ, giấy phép, khám sức khỏe sắp/quá hạn và hồ sơ hội nhập bắt buộc còn thiếu. Chỉ dùng số đếm tổng hợp không chứa PII (không tên, mã NV, CCCD, tên tệp); chỉ chủ sở hữu/quản trị viên đánh giá. Tạo việc rà soát nội bộ (R1) không nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự thu hồi/chấm dứt hợp đồng, không gửi ra ngoài.',
+    descriptionEn:
+      'Checks active employee certificates, work permits, health checks near/past expiry, and missing mandatory onboarding docs. Uses non-PII aggregate counts and buckets only (no names, UUIDs, CCCDs, file names); owner/admin evaluation only. Creates a content-free R1 review task and link-only notice. Zero AI calls, zero auto-revoke or termination, zero outbound sends.',
+    category: 'operations_hr',
+    triggerType: 'schedule',
+    triggerEvent: 'hr.compliance_doc.expiring_soon',
+    triggerConfig: { horizonDays: 30 },
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['hr'],
+    hasAiStep: false,
+    buildSteps: (d) => [
+      {
+        id: 'create_compliance_doc_review_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát chứng chỉ và hồ sơ nhân sự sắp hết hạn hoặc còn thiếu',
+          description:
+            'Có chứng chỉ, tài liệu tuân thủ sắp hết hạn/đã quá hạn hoặc hồ sơ hội nhập bắt buộc còn thiếu trong pháp nhân. Mở Ludy Nhân sự (Chứng chỉ & Đào tạo / Hồ sơ tài liệu nhân sự) để rà soát và xử lý thủ công. Thông báo này không chứa tên nhân viên, mã hồ sơ, số CCCD hay tên tệp; hệ thống không tự động thu hồi chứng chỉ, không chấm dứt hợp đồng và không gửi tin nhắn ra ngoài.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
     templateKey: 'depreciation_due_review',
     titleVi: 'Khấu hao TSCĐ & phân bổ CCDC đến hạn -> Tóm tắt & tạo việc rà soát',
     titleEn: 'Fixed asset & prepaid depreciation due -> Summary & review task',
@@ -2008,6 +2045,153 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát lô hàng cận hạn/hết hạn FEFO kỳ {{trigger.stockLot.period}}',
           description:
             '{{steps.summarize_stock_lot_expiring.summary}}\nMở Ludy Tài chính (Kho hàng / Lô & hạn sử dụng) để kiểm tra và xử lý theo thứ tự FEFO. Hệ thống không tự động xuất hủy hay điều chỉnh tồn kho.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'fct_unassessed_due_review',
+    titleVi: 'Hóa đơn ngoại tệ chưa tính thuế nhà thầu (01/NTNN) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Unassessed foreign-currency invoices (FCT 01/NTNN) -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát hóa đơn ngoại tệ chưa tính thuế nhà thầu (TT 103/2014, mẫu 01/NTNN), bản tính nháp chưa hạch toán và thiếu biên lai nộp 01/NTNN cho kỳ đã đóng. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu tên NCC, MST, mã hóa đơn, số tiền hay nội dung tự do), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động hạch toán TK 33382 hay nộp tờ khai.',
+    descriptionEn:
+      'Automatically checks unassessed foreign-currency vendor invoices for Foreign Contractor Tax (Circular 103/2014, Form 01/NTNN), draft assessments awaiting posting, and missing 01/NTNN receipts for closed periods. AI and deterministic fallback use aggregate counts only (zero supplier names, tax codes, invoice IDs, totals, or free text), create an R1 review task, and send a link-only notice. Zero automatic TK 33382 posting or e-filing.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.fct.unassessed_due',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_fct_unassessed_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình thuế nhà thầu nước ngoài (TT 103/2014, mẫu 01/NTNN) chỉ dựa trên kỳ, mức ưu tiên, tài khoản 33382, trạng thái biên lai và số lượng tổng hợp. Tuyệt đối không nêu tên nhà cung cấp, mã số thuế, mã hóa đơn, số tiền hay đề xuất tự động hạch toán hoặc nộp tờ khai.',
+        },
+      },
+      {
+        id: 'create_fct_unassessed_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát thuế nhà thầu nước ngoài (01/NTNN) kỳ {{trigger.fct.period}}',
+          description:
+            '{{steps.summarize_fct_unassessed_due.summary}}\nMở Ludy Tài chính (Thuế nhà thầu 01/NTNN) để lập bản tính, trình duyệt bút toán TK 33382 và tải biên lai nộp tờ khai. Hệ thống không tự động hạch toán hay nộp tờ khai.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'missing_invoices_review',
+    titleVi: 'Hóa đơn mua vào còn thiếu hoặc chênh lệch trên cổng thuế -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Missing or mismatched purchase invoices on tax portal -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát hóa đơn mua vào trên cổng thuế còn thiếu hoặc chênh lệch số tiền trong các kỳ đang hoạt động trước khi kê khai GTGT. AI và bản dự phòng chỉ dùng số lượng tổng hợp (không nêu tên người bán, MST, số hóa đơn, số tiền hay nội dung tự do), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi email hay hạch toán.',
+    descriptionEn:
+      'Automatically checks active VAT periods when portal-listed purchase invoices remain missing or mismatched before filing. AI and deterministic fallback use aggregate counts only (zero seller names, tax codes, invoice numbers, totals, or free text), create an R1 review task, and send a link-only notice. Zero automatic email (missingInvoicesRequest stays human-approved) or posting.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.missing_invoices.detected',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_missing_invoices',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình đối chiếu hóa đơn mua vào trên cổng thuế chỉ dựa trên kỳ, loại cảnh báo, số lượng tổng hợp và cờ kiểm tra. Tuyệt đối không nêu tên người bán, mã số thuế, số hóa đơn, số tiền hay đề xuất tự động gửi email hoặc hạch toán.',
+        },
+      },
+      {
+        id: 'create_missing_invoices_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát hóa đơn mua vào còn thiếu/chênh lệch kỳ {{trigger.missingInvoices.period}}',
+          description:
+            '{{steps.summarize_missing_invoices.summary}}\nMở Ludy Tài chính (Đối chiếu cổng thuế) để kiểm tra danh sách và duyệt gửi yêu cầu bổ sung hóa đơn khi cần. Hệ thống không tự động gửi email hay hạch toán.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'document_request_overdue_review',
+    titleVi: 'Yêu cầu chứng từ sao kê quá hạn -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Overdue bank-line document requests -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát các yêu cầu bổ sung chứng từ gắn với dòng sao kê đã quá hạn theo nhóm ngày quá hạn (1-3, 4-7, 8+ ngày). AI và bản dự phòng chỉ dùng số lượng tổng hợp và nhóm quá hạn (không nêu tên/email người nhận, ghi chú sao kê hay mã UUID), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động gửi nhắc nhở hay email.',
+    descriptionEn:
+      'Automatically checks overdue bank-line-linked document requests grouped by days overdue (1-3, 4-7, 8+ days). AI and deterministic fallback use aggregate counts and day-overdue buckets only (zero recipient names/emails, bank line notes, or UUIDs), create an R1 review task, and send a link-only notice. Zero automatic reminders or emails (finance.document_request.remind stays human-approved).',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.document_request.overdue',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_document_request_overdue',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình yêu cầu chứng từ sao kê quá hạn chỉ dựa trên kỳ, nhóm ngày quá hạn và số lượng tổng hợp. Tuyệt đối không nêu tên/email người nhận, ghi chú dòng sao kê, mã UUID hay đề xuất tự động gửi email hoặc nhắc nhở.',
+        },
+      },
+      {
+        id: 'create_document_request_overdue_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát yêu cầu chứng từ quá hạn ({{trigger.documentRequest.bucketLabel}})',
+          description:
+            '{{steps.summarize_document_request_overdue.summary}}\nMở Ludy Tài chính (Yêu cầu chứng từ) để kiểm tra file đã tải và duyệt thủ công khi cần gửi nhắc nhở. Hệ thống không tự động gửi email hay nhắc nhở.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

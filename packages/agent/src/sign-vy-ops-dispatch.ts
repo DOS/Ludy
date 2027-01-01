@@ -48,6 +48,8 @@ export const SIGN_VY_OPS_AGENT_DISPATCH_KINDS = [
   'bulk_velocity_and_deposit_health_pack',
   'dossier_readiness_and_playbook_pack',
   'approvals_redlines_and_kyc_pack',
+  'ca_webhooks_and_turnaround_health_pack',
+  'vault_seal_and_scheduled_send_health_pack',
 ] as const;
 export type SignVyOpsAgentDispatchKind = (typeof SIGN_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -62,7 +64,7 @@ const LONG_ID_RE = /\b\d{7,12}\b/g;
 const AMOUNT_RE =
   /\b\d{1,3}(?:[.,\s]\d{3})+(?:\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m))?(?![\p{L}\p{N}])|\b\d+(?:[.,]\d+)?\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m)(?![\p{L}\p{N}])/giu;
 const CONFIDENTIAL_HINT_RE =
-  /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token)\b/giu;
+  /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token|webhook_secret|ca_secret|secret_envelope|cert_serial|credential_ciphertext|csc_api_secret|pkcs12_passphrase|p12_passphrase)\b/giu;
 const AUTONOMOUS_SIGN_CLAIM_RE =
   /(?<![\p{L}])(?:auto[-_ ]?(?:send(?:ing)?|sign(?:ed|ing)?|mint(?:ed|ing)?)|automatically\s+(?:sent|signed|sealed|minted|reminded|emailed|voided|send|sign|seal|mint|remind|email|void)|already\s+(?:automatically\s+)?(?:sent|signed|sealed|minted|reminded|emailed|voided)|will\s+(?:automatically\s+|auto[-_ ]?)?(?:send|sign|seal|mint|remind|email|void)|tu\s+dong\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac|huy)|da\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link|nhac)|se\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link))(?![\p{L}])/iu;
 
@@ -82,12 +84,24 @@ const DOSSIER_PLAYBOOK_RE =
   /(?:ho so kiem toan|bo chung tu|audit dossier|tax audit|dossier readiness|4[- ]piece|playbook|bo quy tac|dieu khoan rui ro|risk findings?|kiem tra chung tu|doi chieu chung tu|san sang kiem toan)/;
 const APPROVALS_REDLINES_KYC_RE =
   /(?:duyet noi bo|phe duyet noi bo|duyet truoc khi gui|cho duyet noi bo|pre[- ]?send approvals?|internal approvals?|approval bottlenecks?|stalled approvals?|redlines?|sua dieu khoan|yeu cau sua dieu khoan|phan hoi dieu khoan|change requests?|clause (?:redlines?|changes?|requests?)|\bkyc\b|dkkd|xac minh nguoi ky|doi chieu ho so tuy than)/;
+const CA_WEBHOOKS_TURNAROUND_RE =
+  /(?:\bwebhooks?\b|\bca\s+(?:connection|connections|health|status|provider|providers|signing|request|requests|cert|certs|reliability)\b|\b(?:vnpt_smartca|viettel_mysign|misa_wesign|smartca|mysign|wesign)\b|\bpades\b|(?:nha cung cap|ket noi|yeu cau ky|suc khoe)\s+ca\b(?!\s+(?:nhan|hai)\b)|loi\s+webhook|giao\s+nhan\s+webhook|webhook\s+(?:deliver(?:y|ies)|fail(?:ure|ures|ing)?|status|health|reliability)|http\s*(?:4xx|5xx|429))/;
+const CA_CHU_KY_SO_WEAK_RE = /chu ky so/;
+const BARE_UPPERCASE_CA_RE = /(?<![\p{L}\p{N}_])CA(?![\p{L}\p{N}_])/u;
+const CA_VELOCITY_OVERLAP_RE = /(?:toc do ky(?![a-z])|(?:signing|completion)\s*velocity)/g;
 const BULK_CONVERSION_PHRASE_RE =
   /(?:ti|ty)\s+le\s+ky(?=\s+(?:(?:khi|cua|cho|voi|tu|trong|theo)\s+){0,2}(?:(?:cac|nhung|moi)\s+)?(?:lo\s+)?(?:gui\s+hang\s+loat|bulk\s*(?:send|velocity))\b)/g;
 const BARE_48H_RE = /(?:\bqua\s*48(?:\s*(?:hours?|hrs?|h|gio))?\b|\b48\s*(?:hours?|hrs?|h|gio)\b)/g;
 const BARE_KYC_RE = /\bkyc\b/g;
 const TURNAROUND_ONLY_RE = /(?:thoi gian ky(?![a-z])|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
+const VAULT_SEAL_SCHEDULED_RE =
+  /(?:\bvault\s+(?:portfolio|summary|health|overview|status|value)\b|\btong\s+quan\s+kho\s+ho\s+so\b|\bbyo\s+(?:seal|sealing|pdf|certs?|certificates?)\b|\b(?:expiring|expired)\s+(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?)\b|\b(?:seal|sealing)\s+(?:certs?|certificates?|config|mode|status|health|expiry|expiring|expired|renewal?)\b|\b(?:cau\s+hinh|trang\s+thai|che\s+do)\s+niem\s+phong(?:\s+pdf)?\b|\bchung\s+thu\s+niem\s+phong\b|\bchung\s+chi\s+niem\s+phong\b|\b(?:pkcs#?12|aatl|csc\s+(?:hsm|cloud|seal))\b|\bscheduled[- ]?sends?\b|\bsend\s+later\s+(?:queue|health|status|missed)\b|\bmissed\s+scheduled\b|\bhen\s+gio\s+gui\b|\bgui\s+theo\s+lich\b|\blen\s+lich\s+gui\b|\bbo\s+lo\s+lich\s+gui\b|\blich\s+gui\s+bi\s+(?:bo\s+)?lo\b|\blich\s+gui\s+den\s+han\b)/;
+const VAULT_PORTFOLIO_WEAK_RE = /\bkho\s+hop\s+dong\b/;
+const SEAL_CERT_PHRASE_RE =
+  /(?:cau\s+hinh|trang\s+thai|che\s+do)\s+niem\s+phong(?:\s+pdf)?|(?:chung\s+thu|chung\s+chi)\s+niem\s+phong|\b(?:expiring|expired)\s+(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?)\b|\b(?:byo\s+)?(?:seal|sealing)\s+(?:certs?|certificates?|config|mode|status|health|expiry|expiring|expired|renewal?)\b/g;
+const SEAL_CERT_EXPIRY_OVERLAP_RE =
+  /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?|(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?(?:\s+(?:pdf|byo|pkcs#?12|csc|aatl|cua|da|sap|khi|nao|bao|nhieu|ngay|nua|gio|con|hieu|luc|hay|se|bi|co|chua)){0,6}\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:expir(?:y|ing|ed)|renew(?:al)?)\s+(?:of\s+)?(?:(?:my|our|the)\s+)?(?:byo\s+)?(?:pdf\s+)?(?:seal(?:ing)?\s+)?(?:certs?|certificates?)\b|\b(?:seal(?:ing)?\s+)?(?:certs?|certificates?)(?:\s+(?:is|has|are|will|be|going|to|about|of|the|our|my|for|pdf|byo|pkcs#?12|csc|aatl|document|signing)){0,4}\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b|\b(?:byo\s+)?seal(?:ing)?\s+(?:expir(?:y|ing|ed)|renew(?:al)?)\b)/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -156,6 +170,13 @@ function normalizeTextForMatch(raw: string): string {
     .toLowerCase();
 }
 
+function normalizeTextForCaMatch(raw: string): string {
+  // Mask every accented Vietnamese "ca*" word (e.g. "cá", "cả", "cà", "cã", "cạ", "că*", "câ*")
+  // before stripping diacritics so common words like "cá nhân" or "cả hai" never collide with "CA".
+  const masked = raw.normalize('NFC').replace(/(?<!\p{L})c[àáảãạăằắẳẵặâầấẩẫậ](?!\p{L})/giu, 'ca_word');
+  return normalizeTextForMatch(masked);
+}
+
 /**
  * Scrubs raw user task text BEFORE truncation: strips stealth/invisible controls,
  * runs PiiShield (emails, phones, tax/bank/IDs), redacts decimal/spaced amounts,
@@ -214,14 +235,24 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   const sanitized = sanitizeSignVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: SignVyOpsAgentDispatchKind[] = [];
-  if (RENEWAL_EXPIRY_RE.test(text)) matchedTopics.push('renewal_and_expiry_pack');
-  if (POST_SEAL_RE.test(text)) matchedTopics.push('post_seal_handoff_pack');
+  const matchedVaultSealPack = VAULT_SEAL_SCHEDULED_RE.test(text);
+  const textForRenewal = matchedVaultSealPack
+    ? text.replace(SEAL_CERT_EXPIRY_OVERLAP_RE, ' ').replace(SEAL_CERT_PHRASE_RE, ' ')
+    : text;
+  const textForPostSeal = matchedVaultSealPack ? text.replace(SEAL_CERT_PHRASE_RE, ' ') : text;
+  if (RENEWAL_EXPIRY_RE.test(textForRenewal)) matchedTopics.push('renewal_and_expiry_pack');
+  if (POST_SEAL_RE.test(textForPostSeal)) matchedTopics.push('post_seal_handoff_pack');
   const matchedDossierPack = DOSSIER_PLAYBOOK_RE.test(text);
   const matchedApprovalsPack = APPROVALS_REDLINES_KYC_RE.test(text);
+  const isAllCaps = /\p{L}/u.test(sanitized) && sanitized === sanitized.toUpperCase();
+  const matchedBareCa = !isAllCaps && BARE_UPPERCASE_CA_RE.test(sanitized);
+  const matchedCaWebhooksPack =
+    matchedBareCa || CA_WEBHOOKS_TURNAROUND_RE.test(normalizeTextForCaMatch(sanitized));
   const textWithoutBulkConversion = text.replace(BULK_CONVERSION_PHRASE_RE, ' ');
-  const textForStuck = matchedApprovalsPack
-    ? textWithoutBulkConversion.replace(BARE_48H_RE, ' ')
-    : textWithoutBulkConversion;
+  const textForStuck =
+    matchedApprovalsPack || matchedCaWebhooksPack
+      ? textWithoutBulkConversion.replace(BARE_48H_RE, ' ')
+      : textWithoutBulkConversion;
   if (STUCK_INSTALLMENTS_RE.test(textForStuck)) {
     matchedTopics.push('stuck_signers_and_installments_pack');
   }
@@ -230,9 +261,14 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
     matchedTopics.push('obligations_and_milestones_pack');
   }
   const textWithoutDepositContracts = text.replace(DEPOSIT_CONTRACT_PHRASE_RE, ' ');
-  const matchedVelocityDeposit = VELOCITY_DEPOSIT_RE.test(textWithoutDepositContracts);
+  const textForVelocity = matchedCaWebhooksPack
+    ? textWithoutDepositContracts.replace(CA_VELOCITY_OVERLAP_RE, ' ')
+    : textWithoutDepositContracts;
+  const matchedVelocityDeposit = VELOCITY_DEPOSIT_RE.test(textForVelocity);
   const matchedTurnaroundOnly =
-    TURNAROUND_ONLY_RE.test(text) && !matchedTopics.includes('stuck_signers_and_installments_pack');
+    TURNAROUND_ONLY_RE.test(text) &&
+    !matchedTopics.includes('stuck_signers_and_installments_pack') &&
+    !matchedCaWebhooksPack;
   if (matchedVelocityDeposit || matchedTurnaroundOnly) {
     matchedTopics.push('bulk_velocity_and_deposit_health_pack');
   }
@@ -247,11 +283,24 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (matchedApprovalsPack && (!matchedDossierPack || matchedApprovalsWithoutBareKyc)) {
     matchedTopics.push('approvals_redlines_and_kyc_pack');
   }
+  if (matchedCaWebhooksPack) {
+    matchedTopics.push('ca_webhooks_and_turnaround_health_pack');
+  } else if (matchedTopics.length === 0 && CA_CHU_KY_SO_WEAK_RE.test(text)) {
+    // Treat generic "chu ky so" as a weak signal so it never makes existing renewal/other prompts ambiguous.
+    matchedTopics.push('ca_webhooks_and_turnaround_health_pack');
+  }
+  if (matchedVaultSealPack) {
+    matchedTopics.push('vault_seal_and_scheduled_send_health_pack');
+  } else if (matchedTopics.length === 0 && VAULT_PORTFOLIO_WEAK_RE.test(text)) {
+    // Treat bare "kho hop dong" as a weak signal so existing renewal/other prompts stay unambiguous.
+    matchedTopics.push('vault_seal_and_scheduled_send_health_pack');
+  }
 
   const hasWindowOnlyPack =
     matchedTopics.length === 1 &&
     (matchedTopics[0] === 'dossier_readiness_and_playbook_pack' ||
-      matchedTopics[0] === 'approvals_redlines_and_kyc_pack');
+      matchedTopics[0] === 'approvals_redlines_and_kyc_pack' ||
+      matchedTopics[0] === 'ca_webhooks_and_turnaround_health_pack');
   const textForWindow = hasWindowOnlyPack ? text : text.replace(EXPLICIT_HORIZON_RE, ' ');
   const windowDays = extractWindowDays(textForWindow);
   return {
@@ -266,7 +315,7 @@ function allowedRationaleFigures(
   windowDays?: 30 | 90 | null,
   horizonDays?: number | null,
 ): string[] {
-  const nums = new Set<string>(['4', '48', '72', '7', '30', '90']);
+  const nums = new Set<string>(['4', '48', '72', '7', '30', '60', '90']);
   for (const part of facts.todayIso.split('-')) {
     if (part && /^\d+$/.test(part)) {
       nums.add(part);
@@ -313,7 +362,7 @@ export function hasSingleSignVyOpsTopic(taskText: string): boolean {
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME eSign operational prompts
- * into the 7 non-confidential aggregate packs.
+ * into the 9 non-confidential aggregate packs.
  */
 export function deterministicSignVyOpsPlanFallback(
   facts: SignVyOpsPlanFacts,
@@ -328,7 +377,7 @@ export function deterministicSignVyOpsPlanFallback(
       horizonDays: 30,
       rationale: isEn
         ? 'No supported non-confidential eSign operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 7 gói tổng hợp vận hành ký kết không mật.',
+        : 'Yêu cầu chưa khớp với 9 gói tổng hợp vận hành ký kết không mật.',
     };
   }
 
@@ -416,6 +465,29 @@ export function deterministicSignVyOpsPlanFallback(
     };
   }
 
+  if (kind === 'ca_webhooks_and_turnaround_health_pack') {
+    const windowDays = signals.windowDays ?? 30;
+    return {
+      kind,
+      windowDays,
+      horizonDays: 30,
+      rationale: isEn
+        ? `Prepare ${windowDays}-day CA connection/request health, 30-day webhook HTTP status failure buckets, and 30/90-day signing turnaround counts; no URLs, secrets, payloads, or confidential envelopes are exposed.`
+        : `Tổng hợp sức khỏe kết nối/yêu cầu CA (${windowDays} ngày), phân loại mã lỗi HTTP webhook (30 ngày) và tốc độ ký 30/90 ngày; ẩn URL, khóa bí mật, payload và loại trừ hồ sơ mật.`,
+    };
+  }
+
+  if (kind === 'vault_seal_and_scheduled_send_health_pack') {
+    return {
+      kind,
+      windowDays: 30,
+      horizonDays: 30,
+      rationale: isEn
+        ? 'Prepare non-confidential Vault portfolio summary, BYO PDF seal certificate expiry status, and scheduled-send queue counts; no certificate serials, credentials, envelope IDs, or confidential envelopes are exposed.'
+        : 'Tổng hợp kho hợp đồng không mật, hạn chứng thư niêm phong PDF BYO và hàng đợi hẹn giờ gửi; ẩn số sê-ri, thông tin xác thực, mã hồ sơ và loại trừ hồ sơ mật.',
+    };
+  }
+
   const windowDays = signals.windowDays ?? 30;
   const horizonDays = signals.horizonDays ?? 30;
   return {
@@ -498,7 +570,8 @@ export function validateSignVyOpsDispatchPlanOutput(
       windowDays:
         output.kind === 'stuck_signers_and_installments_pack' ||
         output.kind === 'bulk_velocity_and_deposit_health_pack' ||
-        output.kind === 'approvals_redlines_and_kyc_pack'
+        output.kind === 'approvals_redlines_and_kyc_pack' ||
+        output.kind === 'ca_webhooks_and_turnaround_health_pack'
           ? (output.windowDays ?? 30)
           : output.kind === 'dossier_readiness_and_playbook_pack'
             ? (output.windowDays ?? 90)
@@ -590,7 +663,8 @@ export async function planSignVyOpsDispatch(
       const expectedWindow: 30 | 90 =
         expectedKind === 'stuck_signers_and_installments_pack' ||
         expectedKind === 'bulk_velocity_and_deposit_health_pack' ||
-        expectedKind === 'approvals_redlines_and_kyc_pack'
+        expectedKind === 'approvals_redlines_and_kyc_pack' ||
+        expectedKind === 'ca_webhooks_and_turnaround_health_pack'
           ? (signals.windowDays ?? 30)
           : expectedKind === 'dossier_readiness_and_playbook_pack'
             ? (signals.windowDays ?? 90)

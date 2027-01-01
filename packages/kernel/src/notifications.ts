@@ -14,7 +14,7 @@
 // and turn kinds off (kernel.notification.mute); a restrictive policy keeps each member to their own rows.
 import { sql } from 'kysely';
 import { z } from 'zod';
-import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, TASK_COMMENT_MENTIONS_MAX, isAdProviderId, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
+import { ADS_AUTOPILOT_REASON_CODES, DESKTOP_FEED_KINDS, FINANCE_ACCOUNTANT_ROLE_KEYS, TASK_COMMENT_MENTIONS_MAX, isAdProviderId, vyLyDraftTitleForRole, zId, zNotificationKind, type DesktopFeedKind, type DesktopNotificationItem } from '@ludy/kernel-contract';
 import type { MemberRole } from '@ludy/db';
 import { DomainError, defineCommand, defineQuery, type CommandContext } from '@ludy/kernel-runtime';
 import { decideApproval, eligibleApprovers } from './approval.ts';
@@ -990,6 +990,7 @@ export const notificationList = defineQuery({
       legal_entity_id: string;
       detail: Record<string, unknown>;
       subject_title: string | null;
+      subject_kind: string | null;
       subject_tainted: boolean | null;
       subject_filename: string | null;
       created_at: Date;
@@ -1000,6 +1001,9 @@ export const notificationList = defineQuery({
                WHEN 'kernel.proposal' THEN (SELECT p.title FROM ludy_kernel.proposal p WHERE p.org_id = n.org_id AND p.id = n.subject_id)
                WHEN 'kernel.task' THEN (SELECT t.title FROM ludy_kernel.task t WHERE t.org_id = n.org_id AND t.id = n.subject_id)
              END AS subject_title,
+             CASE WHEN n.subject_type = 'kernel.proposal'
+               THEN (SELECT p.kind FROM ludy_kernel.proposal p WHERE p.org_id = n.org_id AND p.id = n.subject_id)
+             END AS subject_kind,
              CASE WHEN n.subject_type = 'kernel.task'
                THEN (SELECT t.tainted FROM ludy_kernel.task t WHERE t.org_id = n.org_id AND t.id = n.subject_id)
              END AS subject_tainted,
@@ -1046,7 +1050,9 @@ export const notificationList = defineQuery({
     return {
       items: rows.map((r) => {
         const resolvedTitle =
-          r.subject_title ?? (r.subject_type === 'projects.project' && r.subject_id ? (projectNames.get(r.subject_id) ?? null) : null);
+          r.subject_type === 'kernel.proposal' && r.subject_kind !== null && r.subject_title !== null
+            ? vyLyDraftTitleForRole(r.subject_kind, r.subject_title, ctx.role)
+            : (r.subject_title ?? (r.subject_type === 'projects.project' && r.subject_id ? (projectNames.get(r.subject_id) ?? null) : null));
         return {
           id: r.id,
           kind: r.kind,

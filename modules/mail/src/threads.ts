@@ -48,6 +48,8 @@ import { DomainError, defineCommand, defineQuery, type CommandContext, type Quer
 const MEMBERS: readonly MemberRole[] = ['owner', 'admin', 'member'];
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 
+export const MAIL_MAILBOX_WRITEBACK_REQUESTED_EVENT = 'mail.mailbox.writeback_requested';
+
 export const isoOf = (value: Date | string): string =>
   value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 
@@ -71,6 +73,7 @@ export interface AccessibleMailbox {
   id: string;
   scope: MailMailboxScope;
   owner_user_id: string | null;
+  provider: string;
   email_address: string;
   display_name: string;
   status: MailMailboxStatus;
@@ -85,7 +88,7 @@ export async function requireMailboxAccess(
 
   const mailbox = await ctx.trx
     .selectFrom('ludy_mail.mailbox_account')
-    .select(['id', 'scope', 'owner_user_id', 'email_address', 'display_name', 'status'])
+    .select(['id', 'scope', 'owner_user_id', 'provider', 'email_address', 'display_name', 'status'])
     .where('org_id', '=', ctx.orgId)
     .where('id', '=', mailboxId)
     .executeTakeFirst();
@@ -1338,11 +1341,79 @@ export const mailMessagePreviewSource = defineQuery({
 // Commands (Thread mutations)
 // ============================================================================
 
+async function queueThreadWriteback(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'now' | 'emit'>,
+  mailbox: Pick<AccessibleMailbox, 'id' | 'provider' | 'status'>,
+  threadId: string,
+  patch: {
+    moveFolderId?: string;
+    targetProviderFolderId?: string;
+    removeLabels?: readonly string[];
+    read?: boolean;
+    flagged?: boolean;
+  },
+): Promise<void> {
+  if (mailbox.provider === 'hosted_jmap') return;
+  if (mailbox.status !== 'active' && mailbox.status !== 'needs_reauth') return;
+  const setMove = patch.moveFolderId !== undefined;
+  const setRead = patch.read !== undefined;
+  const setFlag = patch.flagged !== undefined;
+  if (!setMove && !setRead && !setFlag) return;
+
+  let mergedRemoveLabels: string[] = [];
+  if (setMove) {
+    const prev = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select(['pending_move_folder_id', 'pending_move_remove_labels'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', mailbox.id)
+      .where('id', '=', threadId)
+      .executeTakeFirst();
+    const keepOld = prev?.pending_move_folder_id != null ? (prev.pending_move_remove_labels ?? []) : [];
+    const targetPfid = patch.targetProviderFolderId ?? null;
+    mergedRemoveLabels = [
+      ...new Set(
+        [...keepOld, ...(patch.removeLabels ?? [])].filter(
+          (l) => l.length > 0 && l.length <= 256 && l !== targetPfid,
+        ),
+      ),
+    ].slice(0, 50);
+  }
+
+  await sql`
+    UPDATE ludy_mail.thread
+    SET writeback_gen = writeback_gen + 1,
+        pending_move_folder_id = CASE WHEN ${setMove} THEN ${patch.moveFolderId ?? null}::uuid ELSE pending_move_folder_id END,
+        pending_move_gen = CASE WHEN ${setMove} THEN writeback_gen + 1 ELSE pending_move_gen END,
+        pending_move_at = CASE WHEN ${setMove} THEN ${ctx.now}::timestamptz ELSE pending_move_at END,
+        pending_move_remove_labels = CASE WHEN ${setMove} THEN ${mergedRemoveLabels}::text[] ELSE pending_move_remove_labels END,
+        pending_read = CASE WHEN ${setRead} THEN ${patch.read ?? null}::boolean ELSE pending_read END,
+        pending_read_gen = CASE WHEN ${setRead} THEN writeback_gen + 1 ELSE pending_read_gen END,
+        pending_read_at = CASE WHEN ${setRead} THEN ${ctx.now}::timestamptz ELSE pending_read_at END,
+        pending_flag = CASE WHEN ${setFlag} THEN ${patch.flagged ?? null}::boolean ELSE pending_flag END,
+        pending_flag_gen = CASE WHEN ${setFlag} THEN writeback_gen + 1 ELSE pending_flag_gen END,
+        writeback_cursor_at = NULL,
+        writeback_cursor_id = NULL,
+        writeback_attempts = 0,
+        writeback_next_attempt_at = NULL,
+        writeback_last_error = NULL,
+        updated_at = ${ctx.now}
+    WHERE org_id = ${ctx.orgId}::uuid
+      AND mailbox_id = ${mailbox.id}::uuid
+      AND id = ${threadId}::uuid`.execute(ctx.trx);
+
+  if (mailbox.status === 'active') {
+    await ctx.emit(MAIL_MAILBOX_WRITEBACK_REQUESTED_EVENT, {
+      mailboxId: mailbox.id,
+    });
+  }
+}
+
 export const mailThreadMarkRead = defineCommand({
   name: 'mail.thread.mark_read',
   input: zMailThreadMarkReadInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: MEMBERS,
   handler: async (ctx, input): Promise<MailThreadSummaryView> => {
     const thread = await ctx.trx
@@ -1355,7 +1426,7 @@ export const mailThreadMarkRead = defineCommand({
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
     }
-    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+    const { mailbox } = await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
 
     await ctx.trx
       .updateTable('ludy_mail.message')
@@ -1368,6 +1439,7 @@ export const mailThreadMarkRead = defineCommand({
 
     await recomputeThreadMetadata(ctx, thread.mailbox_id, thread.id);
     await refreshFolderUnreadCounts(ctx, thread.mailbox_id);
+    await queueThreadWriteback(ctx, mailbox, thread.id, { read: input.read });
 
     const updated = await ctx.trx
       .selectFrom('ludy_mail.thread')
@@ -1384,8 +1456,8 @@ export const mailThreadMarkRead = defineCommand({
 export const mailThreadSetFlagged = defineCommand({
   name: 'mail.thread.set_flagged',
   input: zMailThreadSetFlaggedInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: MEMBERS,
   handler: async (ctx, input): Promise<MailThreadSummaryView> => {
     const thread = await ctx.trx
@@ -1398,14 +1470,22 @@ export const mailThreadSetFlagged = defineCommand({
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
     }
-    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+    const { mailbox } = await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
 
-    const updated = await ctx.trx
+    await ctx.trx
       .updateTable('ludy_mail.thread')
       .set({ is_flagged: input.flagged, updated_at: ctx.now })
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', thread.id)
-      .returningAll()
+      .execute();
+
+    await queueThreadWriteback(ctx, mailbox, thread.id, { flagged: input.flagged });
+
+    const updated = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', thread.id)
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, flagged: input.flagged });
@@ -1453,8 +1533,8 @@ export const mailThreadSetImportant = defineCommand({
 export const mailThreadMove = defineCommand({
   name: 'mail.thread.move',
   input: zMailThreadMoveInput,
-  risk: 'R1',
-  sideEffect: 'internal',
+  risk: 'R2',
+  sideEffect: 'external',
   access: MEMBERS,
   handler: async (ctx, input): Promise<MailThreadSummaryView> => {
     const thread = await ctx.trx
@@ -1467,19 +1547,19 @@ export const mailThreadMove = defineCommand({
     if (!thread) {
       throw new DomainError('MAIL_THREAD_NOT_FOUND', 404, 'Không tìm thấy chuỗi email');
     }
-    await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
+    const { mailbox } = await requireMailboxAccess(ctx, thread.mailbox_id, 'write');
 
     let targetFolder = input.targetFolderId
       ? await ctx.trx
           .selectFrom('ludy_mail.folder')
-          .select(['id', 'kind'])
+          .select(['id', 'kind', 'provider_folder_id'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', thread.mailbox_id)
           .where('id', '=', input.targetFolderId)
           .executeTakeFirst()
       : await ctx.trx
           .selectFrom('ludy_mail.folder')
-          .select(['id', 'kind'])
+          .select(['id', 'kind', 'provider_folder_id'])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', thread.mailbox_id)
           .where('kind', '=', input.targetFolderKind!)
@@ -1506,7 +1586,7 @@ export const mailThreadMove = defineCommand({
           created_at: ctx.now,
           updated_at: ctx.now,
         })
-        .returning(['id', 'kind'])
+        .returning(['id', 'kind', 'provider_folder_id'])
         .executeTakeFirstOrThrow();
     }
 
@@ -1515,7 +1595,7 @@ export const mailThreadMove = defineCommand({
     }
 
     // Remove previous primary placement (inbox/archive/trash/spam/custom), keeping sent/drafts intact.
-    await sql`
+    const removedCustomLabels = await sql<{ provider_folder_id: string }>`
       DELETE FROM ludy_mail.thread_folder tf
       USING ludy_mail.folder f
       WHERE tf.org_id = ${ctx.orgId}::uuid
@@ -1524,7 +1604,11 @@ export const mailThreadMove = defineCommand({
         AND f.org_id = tf.org_id
         AND f.mailbox_id = tf.mailbox_id
         AND f.id = tf.folder_id
-        AND f.kind NOT IN ('sent', 'drafts')`.execute(ctx.trx);
+        AND f.kind NOT IN ('sent', 'drafts')
+      RETURNING CASE WHEN f.kind = 'custom' AND f.id <> ${targetFolder.id}::uuid THEN f.provider_folder_id ELSE NULL END AS provider_folder_id`.execute(ctx.trx);
+    const removeLabels = removedCustomLabels.rows
+      .map((r) => r.provider_folder_id)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
     await ctx.trx
       .insertInto('ludy_mail.thread_folder')
@@ -1543,13 +1627,17 @@ export const mailThreadMove = defineCommand({
       .execute();
 
     await refreshFolderUnreadCounts(ctx, thread.mailbox_id);
+    await queueThreadWriteback(ctx, mailbox, thread.id, {
+      moveFolderId: targetFolder.id,
+      targetProviderFolderId: targetFolder.provider_folder_id,
+      removeLabels,
+    });
 
     const updated = await ctx.trx
-      .updateTable('ludy_mail.thread')
-      .set({ updated_at: ctx.now })
+      .selectFrom('ludy_mail.thread')
+      .selectAll()
       .where('org_id', '=', ctx.orgId)
       .where('id', '=', thread.id)
-      .returningAll()
       .executeTakeFirstOrThrow();
 
     ctx.audit({ threadId: thread.id, mailboxId: thread.mailbox_id, targetFolderId: targetFolder.id, targetKind: targetFolder.kind });

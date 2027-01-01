@@ -488,6 +488,7 @@ export {
 } from './party-cluster.ts';
 export {
   buildCompactLoyaltyQuery,
+  buildEffectiveTierSql,
   buildPartyLoyaltyCompact,
   crmMcpLoyaltyStatus,
   crmSegmentLoyaltyParties,
@@ -506,6 +507,7 @@ export {
   recomputeOrgLoyaltyInTrx,
   recomputePartyLoyaltyInTrx,
   resolveLoyaltyTierProgress,
+  selectHomogeneousLoyaltyTiers,
   type EffectiveLoyaltyConfig,
   type EffectiveLoyaltyTier,
   type LoyaltyCampaignSuggestSource,
