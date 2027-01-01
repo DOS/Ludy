@@ -16,6 +16,7 @@ import type {
 import { catalog } from '../src/i18n/runtime.ts';
 import {
   buildMentionCandidateGroups,
+  coworkerAvatarTone,
   detectCoworkerMentionsClient,
   detectUnhiredCoworkerNotice,
   findActiveMentionQuery,
@@ -397,6 +398,13 @@ describe('messenger-mentions pure helpers (#13436)', () => {
     expect(humanInitials('Anh(JOY)Le')).toBe('AL');
     expect(humanInitials('(John Doe)')).toBe('JD');
     expect(humanInitials('A\u0301nh')).toBe('ÁN');
+  });
+
+  it('uses text-link for coworkerAvatarTone("marketing") to preserve >= 4.5:1 contrast on selected bg-accent rows (#14149)', () => {
+    const tone = coworkerAvatarTone('marketing');
+    expect(tone).toContain('bg-primary/15');
+    expect(tone).toContain('text-link');
+    expect(tone).not.toContain('text-primary');
   });
 });
 
