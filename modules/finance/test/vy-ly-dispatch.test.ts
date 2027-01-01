@@ -16,6 +16,10 @@ import {
   sanitizeDraftNote,
   type LyFinanceQueryRunner,
 } from '../src/index.ts';
+import {
+  formatCitExpenseActivityMessage,
+  formatCitExpenseProposalTitle,
+} from '../src/vy-ly-dispatch.ts';
 
 const ORG_ID = '11111111-1111-4111-8111-111111111111';
 const ENTITY_ID = '22222222-2222-4222-8222-222222222222';
@@ -1132,5 +1136,34 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         { actor: USER_ACTOR, orgId: ORG_ID },
       ),
     ).rejects.toMatchObject({ code: 'LY_TOOL_NOT_ALLOWED', status: 400 });
+  });
+
+  it('Wave 47-6: cites varianceMonth explicitly on quarterly CIT proposal titles and activity logs (#14276)', () => {
+    const quarterlyTitle = formatCitExpenseProposalTitle({
+      period: '2026-Q3',
+      varianceMonth: '2026-09',
+      flaggedInvoiceCount: 4,
+      totalCitExposure: '12500000',
+      currency: 'VND',
+      varianceLineCount: 2,
+    });
+    expect(quarterlyTitle).toContain('kỳ 2026-Q3');
+    expect(quarterlyTitle).toContain('biến động chi phí tháng 2026-09');
+    expect(quarterlyTitle.length).toBeLessThanOrEqual(300);
+
+    const monthlyTitle = formatCitExpenseProposalTitle({
+      period: '2026-10',
+      varianceMonth: '2026-10',
+      flaggedInvoiceCount: 1,
+      totalCitExposure: '500000',
+      currency: 'VND',
+      varianceLineCount: 1,
+    });
+    expect(monthlyTitle).toContain('biến động chi phí kỳ 2026-10');
+    expect(monthlyTitle).not.toContain('tháng 2026-10');
+
+    expect(formatCitExpenseActivityMessage('2026-Q3', '2026-09')).toContain('kỳ 2026-Q3');
+    expect(formatCitExpenseActivityMessage('2026-Q3', '2026-09')).toContain('tháng 2026-09');
+    expect(formatCitExpenseActivityMessage('2026-10', '2026-10')).toContain('kỳ 2026-10');
   });
 });

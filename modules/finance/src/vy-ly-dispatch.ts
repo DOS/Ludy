@@ -2808,6 +2808,33 @@ async function handleBadDebtAndCashForecastPackDispatch(
   });
 }
 
+export function formatCitExpenseProposalTitle(params: {
+  readonly period: string;
+  readonly varianceMonth: string;
+  readonly flaggedInvoiceCount: number;
+  readonly totalCitExposure: string;
+  readonly currency: string;
+  readonly varianceLineCount: number;
+}): string {
+  if (params.varianceMonth !== params.period) {
+    return `Vy -> Ly: Chứng từ TNDN kỳ ${params.period} (${params.flaggedInvoiceCount} HĐ, ${params.totalCitExposure} ${params.currency}) & biến động chi phí tháng ${params.varianceMonth} (${params.varianceLineCount} TK) - Chỉ rà soát, chưa ghi sổ`.slice(
+      0,
+      300,
+    );
+  }
+  return `Vy -> Ly: Chứng từ TNDN (${params.flaggedInvoiceCount} HĐ, ${params.totalCitExposure} ${params.currency}) & biến động chi phí kỳ ${params.period} (${params.varianceLineCount} TK) - Chỉ rà soát, chưa ghi sổ`.slice(
+    0,
+    300,
+  );
+}
+
+export function formatCitExpenseActivityMessage(period: string, varianceMonth: string): string {
+  if (varianceMonth !== period) {
+    return `Vy giao Ly lập báo cáo chứng từ TNDN kỳ ${period} và biến động chi phí tháng ${varianceMonth} chờ rà soát (chưa ghi sổ)`;
+  }
+  return `Vy giao Ly lập báo cáo chứng từ TNDN và biến động chi phí kỳ ${period} chờ rà soát (chưa ghi sổ)`;
+}
+
 function expandCitExpensePeriodMonths(period: string): { months: string[]; varianceMonth: string } {
   const qMatch = period.match(/^(\d{4})-Q([1-4])$/);
   if (!qMatch) {
@@ -3163,7 +3190,14 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
     bankTransferAllowed: false,
   });
 
-  const title = `Vy -> Ly: Chứng từ TNDN (${flaggedInvoiceCount} HĐ, ${totalCitExposure} ${currency}) & biến động chi phí kỳ ${input.period} (${varianceLines.length} TK) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const title = formatCitExpenseProposalTitle({
+    period: input.period,
+    varianceMonth,
+    flaggedInvoiceCount,
+    totalCitExposure,
+    currency,
+    varianceLineCount: varianceLines.length,
+  });
   const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
   const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
   if (!actorUserId) {
@@ -3205,7 +3239,7 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
     bank_transfers_created: 0,
     tainted: true,
   });
-  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', `Vy giao Ly lập báo cáo chứng từ TNDN và biến động chi phí kỳ ${input.period} chờ rà soát (chưa ghi sổ)`);
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', formatCitExpenseActivityMessage(input.period, varianceMonth));
   await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'cit_evidence_and_expense_variance_pack' });
 
   return zVyLyDispatchResult.parse({

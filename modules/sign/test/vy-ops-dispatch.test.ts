@@ -1560,4 +1560,219 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('Wave 47-6: batches deduplicated can_read_sign_file checks in dossier_readiness_and_playbook_pack, skips dead file IDs, and stays fail-closed (#14276)', async () => {
+    const envId = '01900000-0000-7000-8000-000000000801';
+    const draftParentId = '01900000-0000-7000-8000-000000000802';
+    const shadowedSourceFileId = '01900000-0000-7000-8000-000000000811';
+    const docFileId = '01900000-0000-7000-8000-000000000812';
+    const sealedFileId = '01900000-0000-7000-8000-000000000813';
+    const draftParentFileId = '01900000-0000-7000-8000-000000000814';
+    const draftParentDocFileId = '01900000-0000-7000-8000-000000000815';
+    const unrelatedAttachmentId = '01900000-0000-7000-8000-000000000816';
+    const invoiceAttachmentId = '01900000-0000-7000-8000-000000000817';
+    const kycAttachmentId = '01900000-0000-7000-8000-000000000818';
+    const depositProofFileId = '01900000-0000-7000-8000-000000000819';
+    const kycFieldId = '01900000-0000-7000-8000-000000000820';
+
+    const runScenario = async (denySealed: boolean) => {
+      const { trx, queries } = createFakeTrx((compiled) => {
+        const s = compiled.sql.toLowerCase();
+        if (s.includes('ctx_le_scope')) {
+          return { rows: [{ whole_org: true }] };
+        }
+        if (s.includes('can_read_sign_file')) {
+          const ids = Array.isArray(compiled.parameters[0])
+            ? (compiled.parameters[0] as string[])
+            : [];
+          return {
+            rows: ids.map((id) => ({
+              id,
+              allowed: denySealed && id === sealedFileId ? false : true,
+            })),
+          };
+        }
+        if (s.includes('from "ludy_kernel"."file"')) {
+          const ids = compiled.parameters.slice(1) as string[];
+          return { rows: ids.map((id) => ({ id })) };
+        }
+        if (s.includes('from "ludy_sign"."envelope" as "e"') && s.includes('"e"."id" in')) {
+          return {
+            rows: [
+              {
+                id: draftParentId,
+                parent_envelope_id: null,
+                relationship_kind: null,
+                status: 'sent',
+                seal_status: 'unsealed',
+                source_kind: 'standalone',
+                retained_org_visible: true,
+                source_file_id: draftParentFileId,
+                sealed_file_id: null,
+                certificate_file_id: null,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."envelope" as "e"') && !s.includes('parent_envelope_id" in')) {
+          return {
+            rows: [
+              {
+                id: envId,
+                title: 'Hop dong dich vu',
+                status: 'completed',
+                seal_status: 'sealed',
+                source_kind: 'standalone',
+                source_file_id: shadowedSourceFileId,
+                sealed_file_id: sealedFileId,
+                certificate_file_id: null,
+                source_sha256: 'a'.repeat(64),
+                parent_envelope_id: draftParentId,
+                relationship_kind: null,
+                sent_at: new Date('2026-12-10T02:00:00.000Z'),
+                completed_at: new Date('2026-12-11T02:00:00.000Z'),
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."envelope_document"')) {
+          if (s.includes('doc_index')) {
+            return {
+              rows: [
+                {
+                  envelope_id: envId,
+                  doc_index: 1,
+                  file_id: docFileId,
+                  source_sha256: 'a'.repeat(64),
+                  source_kind: 'standalone',
+                  retained_org_visible: true,
+                },
+              ],
+            };
+          }
+          return {
+            rows: [
+              {
+                envelope_id: draftParentId,
+                file_id: draftParentDocFileId,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."field"')) {
+          return {
+            rows: [
+              {
+                id: '01900000-0000-7000-8000-000000000821',
+                envelope_id: envId,
+                field_type: 'attachment',
+                field_key: 'brochure',
+                label: 'Catalog brochure',
+                value_text: null,
+                attachment_file_id: unrelatedAttachmentId,
+                attachment_filename: 'brochure.pdf',
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                id: '01900000-0000-7000-8000-000000000822',
+                envelope_id: envId,
+                field_type: 'attachment',
+                field_key: 'invoice',
+                label: 'Hoa don GTGT',
+                value_text: null,
+                attachment_file_id: invoiceAttachmentId,
+                attachment_filename: 'invoice.pdf',
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                id: kycFieldId,
+                envelope_id: envId,
+                field_type: 'attachment',
+                field_key: 'id_card',
+                label: 'Giay to tuy than',
+                value_text: null,
+                attachment_file_id: kycAttachmentId,
+                attachment_filename: 'id-card.pdf',
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."kyc_check"')) {
+          return {
+            rows: [
+              {
+                envelope_id: envId,
+                field_id: kycFieldId,
+                file_id: kycAttachmentId,
+                status: 'matched',
+                findings_json: {},
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."envelope_deposit"')) {
+          return {
+            rows: [
+              {
+                envelope_id: envId,
+                amount: '1000000.00',
+                currency: 'VND',
+                signer_proof_file_id: depositProofFileId,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'dossier_readiness_and_playbook_pack',
+        windowDays: 90,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'en',
+        taintedAiInput: false,
+      });
+      const canReadQueries = queries.filter((q) => q.sql.toLowerCase().includes('can_read_sign_file'));
+      return { res, canReadQueries };
+    };
+
+    const allowedRun = await runScenario(false);
+    expect(allowedRun.canReadQueries).toHaveLength(1);
+    const checkedIds = allowedRun.canReadQueries[0]!.parameters[0] as string[];
+    expect(new Set(checkedIds).size).toBe(checkedIds.length);
+    // Required files must still be evaluated by can_read_sign_file.
+    expect(checkedIds).toContain(docFileId);
+    expect(checkedIds).toContain(sealedFileId);
+    expect(checkedIds).toContain(invoiceAttachmentId);
+    expect(checkedIds).toContain(kycAttachmentId);
+    expect(checkedIds).toContain(depositProofFileId);
+    // Shadowed source_file_id, unrelated non-KYC attachment, and non-completed parent files are skipped.
+    expect(checkedIds).not.toContain(shadowedSourceFileId);
+    expect(checkedIds).not.toContain(unrelatedAttachmentId);
+    expect(checkedIds).not.toContain(draftParentFileId);
+    expect(checkedIds).not.toContain(draftParentDocFileId);
+    expect(allowedRun.res.pack.kind).toBe('dossier_readiness_and_playbook_pack');
+    if (allowedRun.res.pack.kind === 'dossier_readiness_and_playbook_pack') {
+      expect(allowedRun.res.pack.dossier.issueCounts.coreEvidenceRestricted).toBe(0);
+    }
+
+    // Fail-closed: denying sealed_file_id still marks coreEvidenceRestricted = 1.
+    const deniedRun = await runScenario(true);
+    expect(deniedRun.res.pack.kind).toBe('dossier_readiness_and_playbook_pack');
+    if (deniedRun.res.pack.kind === 'dossier_readiness_and_playbook_pack') {
+      expect(deniedRun.res.pack.dossier.issueCounts.coreEvidenceRestricted).toBe(1);
+    }
+  });
 });

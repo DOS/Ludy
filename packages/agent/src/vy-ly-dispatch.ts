@@ -300,6 +300,13 @@ function allowedRationaleFigures(
   addMonth(facts.defaultMonth);
   addMonth(previousMonthOf(facts.todayIso.slice(0, 7)));
   addMonth(plannedMonth);
+  if (
+    plannedKind === 'cit_evidence_and_expense_variance_pack' &&
+    plannedMonth &&
+    /^\d{4}-Q[1-4]$/.test(plannedMonth)
+  ) {
+    addMonth(periodEndMonth(plannedMonth));
+  }
   if (extraMonths) {
     for (const m of extraMonths) addMonth(m);
   }
@@ -679,16 +686,32 @@ function isWcInventoryPeriodGuaranteedFuture(period: string, currentMonth: strin
 }
 
 function extractExplicitWcAsOfDate(rawText: string): string | null {
-  const cleaned = sanitizeTaskText(rawText)
-    .replace(
-      /\b(?:nghi\s+dinh|nghị\s+định|thong\s+tu|thông\s+tư|luat|luật|quyet\s+dinh|quyết\s+định|cong\s+van|công\s+văn|nd|nđ|tt|qd|qđ|cv)\s*(?:so\s+|số\s+)?\d{1,4}\/\d{4}(?:\/[\p{L}0-9-]+)?\b/giu,
-      ' ',
-    )
-    .replace(/\[DPHTK:[^\]]*\]/gi, ' ');
+  const cleaned = stripDeadlineDates(
+    normalizeTextForMatch(
+      sanitizeTaskText(rawText)
+        .replace(
+          /\b(?:nghi\s+dinh|nghị\s+định|thong\s+tu|thông\s+tư|luat|luật|quyet\s+dinh|quyết\s+định|cong\s+van|công\s+văn|nd|nđ|tt|qd|qđ|cv)\s*(?:so\s+|số\s+)?\d{1,4}\/\d{4}(?:\/[\p{L}0-9-]+)?\b/giu,
+          ' ',
+        )
+        .replace(/\[DPHTK:[^\]]*\]/gi, ' '),
+    ),
+  );
   const matches = [
     ...new Set(cleaned.match(/\b20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b/g) ?? []),
   ].filter((d) => zIsoDateStr.safeParse(d).success);
   return matches.length === 1 ? matches[0]! : null;
+}
+
+function formatCitExpenseRationale(targetPeriod: string, language: 'vi' | 'en'): string {
+  const varianceMonth = periodEndMonth(targetPeriod);
+  if (varianceMonth !== targetPeriod) {
+    return language === 'en'
+      ? `Prepare a review-only CIT deductibility evidence brief for ${targetPeriod} and expense variance for ${varianceMonth}; nothing is posted, sent, or transferred.`
+      : `Lập báo cáo chứng từ chi phí được trừ TNDN kỳ ${targetPeriod} và biến động chi phí tháng ${varianceMonth} để rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
+  }
+  return language === 'en'
+    ? `Prepare a review-only CIT deductibility evidence and expense variance brief for ${targetPeriod}; nothing is posted, sent, or transferred.`
+    : `Lập báo cáo chứng từ chi phí được trừ TNDN và biến động chi phí kỳ ${targetPeriod} để rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
 }
 
 function periodEndMonth(period: string): string {
@@ -1237,6 +1260,7 @@ export function deterministicVyLyDispatchPlanFallback(
     !matchesRecurring &&
     !matchesBadDebtStrong &&
     !matchesApAction &&
+    !matchesSequencedApAction &&
     !matchesArAction
   ) {
     return {
@@ -1255,6 +1279,7 @@ export function deterministicVyLyDispatchPlanFallback(
     !matchesRecurring &&
     !matchesBadDebtStrong &&
     !matchesApAction &&
+    !matchesSequencedApAction &&
     !matchesArAction
   ) {
     const currentMonth = facts.todayIso.slice(0, 7);
@@ -1288,9 +1313,7 @@ export function deterministicVyLyDispatchPlanFallback(
       month: period,
       stage: null,
       readTools: ['ly_expense_variance'],
-      rationale: isEn
-        ? `Prepare a review-only CIT deductibility evidence and expense variance brief for ${period}; nothing is posted, sent, or transferred.`
-        : `Lập báo cáo chứng từ chi phí được trừ TNDN và biến động chi phí kỳ ${period} để rà soát; chưa ghi sổ, gửi hay chuyển khoản.`,
+      rationale: formatCitExpenseRationale(period, facts.language),
     };
   }
 
@@ -1467,9 +1490,7 @@ export function validateVyLyDispatchPlanOutput(
       ? `Prepare a review-only books health and unusual entries pack for ${targetMonth}; nothing is posted or marked reviewed.`
       : `Lập báo cáo sức khỏe sổ sách và bút toán bất thường tháng ${targetMonth} để rà soát; chưa ghi sổ hay đánh dấu đã xem.`;
   const citExpenseRationale = (targetPeriod: string) =>
-    facts.language === 'en'
-      ? `Prepare a review-only CIT deductibility evidence and expense variance brief for ${targetPeriod}; nothing is posted, sent, or transferred.`
-      : `Lập báo cáo chứng từ chi phí được trừ TNDN và biến động chi phí kỳ ${targetPeriod} để rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
+    formatCitExpenseRationale(targetPeriod, facts.language);
   const wcInventoryRationale = (targetPeriod: string | null) =>
     facts.language === 'en'
       ? targetPeriod
@@ -1551,8 +1572,19 @@ export function validateVyLyDispatchPlanOutput(
       finalRationale = citExpenseRationale(lastEndedMonth);
     }
     if (month !== null) {
+      const varianceMonth = periodEndMonth(month);
+      const rationaleCheckText =
+        varianceMonth !== month
+          ? sanitizeTaskText(finalRationale).replace(
+              new RegExp(
+                `(?:\\b(?:and\\s+)?expense\\s+variance\\s+for\\s+|\\b(?:v[àa]\\s+)?bi[ếe]n\\s+[đd][ộo]ng\\s+chi\\s+ph[íi]\\s+th[áa]ng\\s+)${varianceMonth}\\b`,
+                'giu',
+              ),
+              ' ',
+            )
+          : finalRationale;
       const rationalePeriod = extractCitExpensePeriodCandidates(
-        finalRationale,
+        rationaleCheckText,
         facts.todayIso,
         facts.language,
       );

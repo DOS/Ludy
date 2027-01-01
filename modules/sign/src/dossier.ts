@@ -1305,14 +1305,19 @@ async function hydrateDossierEnvelopes(
     }
   >();
 
-  // Always check can_read_sign_file for core envelope evidence and active KYC attachment files,
-  // even when includeFiles is false (readiness check), so restricted files or KYC findings never leak.
+  // Always check can_read_sign_file for files whose readability affects the response:
+  // core evidence, active KYC attachments, deposit proof, and (when includeFiles is false)
+  // tax-audit attachments only, skipping shadowed source_file_id and unrelated attachments
+  // to avoid redundant per-file SQL evaluations on large orgs without weakening authorization.
   const collectedIds: string[] = [];
   for (const env of envRows) {
-    if (env.source_file_id) collectedIds.push(env.source_file_id);
+    const envDocs = docsByEnv.get(env.id) ?? [];
+    if (options.includeFiles || envDocs.length === 0) {
+      if (env.source_file_id) collectedIds.push(env.source_file_id);
+    }
     if (env.sealed_file_id) collectedIds.push(env.sealed_file_id);
     if (env.certificate_file_id) collectedIds.push(env.certificate_file_id);
-    for (const doc of docsByEnv.get(env.id) ?? []) {
+    for (const doc of envDocs) {
       collectedIds.push(doc.file_id);
     }
     if (!isConfidentialSourceKind(env.source_kind)) {
@@ -1321,6 +1326,10 @@ async function hydrateDossierEnvelopes(
       if (dep?.signer_proof_file_id) collectedIds.push(dep.signer_proof_file_id);
       for (const fld of fieldsByEnv.get(env.id) ?? []) {
         if (fld.field_type === 'attachment' && fld.attachment_file_id) {
+          if (!options.includeFiles) {
+            const cls = classifyTaxAttachmentEvidence(fld.label, fld.attachment_filename);
+            if (!cls.isInvoice && !cls.isBankProof) continue;
+          }
           collectedIds.push(fld.attachment_file_id);
         }
       }
@@ -1398,14 +1407,30 @@ async function hydrateDossierEnvelopes(
     ancestorFrontier = nextAncestorFrontier;
   }
 
+  const completedSealedParentIds = new Set<string>();
+  for (const parent of allParentRows.values()) {
+    if (
+      !isConfidentialSourceKind(parent.source_kind) &&
+      parent.status === 'completed' &&
+      (parent.source_kind === 'external_archived' || parent.seal_status === 'sealed')
+    ) {
+      completedSealedParentIds.add(parent.id);
+    }
+  }
   for (const pd of [...parentDocs, ...extraParentDocs]) {
     const arr = parentDocsByEnv.get(pd.envelope_id) ?? [];
     arr.push(pd.file_id);
     parentDocsByEnv.set(pd.envelope_id, arr);
-    collectedIds.push(pd.file_id);
+    if (options.includeFiles || completedSealedParentIds.has(pd.envelope_id)) {
+      collectedIds.push(pd.file_id);
+    }
   }
   for (const parent of allParentRows.values()) {
-    if (parent.source_file_id) collectedIds.push(parent.source_file_id);
+    if (!options.includeFiles && !completedSealedParentIds.has(parent.id)) continue;
+    const pDocs = parentDocsByEnv.get(parent.id) ?? [];
+    if (options.includeFiles || pDocs.length === 0) {
+      if (parent.source_file_id) collectedIds.push(parent.source_file_id);
+    }
     if (parent.sealed_file_id) collectedIds.push(parent.sealed_file_id);
     if (parent.certificate_file_id) collectedIds.push(parent.certificate_file_id);
   }
@@ -1413,7 +1438,10 @@ async function hydrateDossierEnvelopes(
     collectedIds.push(cd.file_id);
   }
   for (const child of childAcceptanceCandidates) {
-    if (child.source_file_id) collectedIds.push(child.source_file_id);
+    const cDocs = childDocsByEnv.get(child.id) ?? [];
+    if (options.includeFiles || cDocs.length === 0) {
+      if (child.source_file_id) collectedIds.push(child.source_file_id);
+    }
     if (child.sealed_file_id) collectedIds.push(child.sealed_file_id);
     if (child.certificate_file_id) collectedIds.push(child.certificate_file_id);
   }

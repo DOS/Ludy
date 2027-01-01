@@ -1780,6 +1780,19 @@ async function buildDossierReadinessAndPlaybookPack(
     ancestorFrontier = nextAncestorFrontier;
   }
 
+  // Deduplicate and batch ludy_sign.can_read_sign_file in one unnest query via filterReadableSignFileIds,
+  // checking only files that can affect readiness, tax-audit matrix, KYC, or parent/child lineage.
+  // We never skip can_read_sign_file for owners/admins because erased meeting minutes, orphaned
+  // attachments, and files shared with confidential envelopes remain blocked inside the SQL guard.
+  const completedSealedParentIds = new Set<string>();
+  for (const parent of allParentRows.values()) {
+    if (
+      parent.status === 'completed' &&
+      (parent.source_kind === 'external_archived' || parent.seal_status === 'sealed')
+    ) {
+      completedSealedParentIds.add(parent.id);
+    }
+  }
   const parentDocsByEnv = new Map<string, string[]>();
   const collectedIds: string[] = [];
   for (const pd of [...parentDocRows, ...extraParentDocs]) {
@@ -1787,10 +1800,14 @@ async function buildDossierReadinessAndPlaybookPack(
     const arr = parentDocsByEnv.get(pd.envelope_id) ?? [];
     arr.push(pd.file_id);
     parentDocsByEnv.set(pd.envelope_id, arr);
-    collectedIds.push(pd.file_id);
+    if (completedSealedParentIds.has(pd.envelope_id)) {
+      collectedIds.push(pd.file_id);
+    }
   }
   for (const parent of allParentRows.values()) {
-    if (parent.source_file_id) collectedIds.push(parent.source_file_id);
+    if (!completedSealedParentIds.has(parent.id)) continue;
+    const pDocs = parentDocsByEnv.get(parent.id) ?? [];
+    if (pDocs.length === 0 && parent.source_file_id) collectedIds.push(parent.source_file_id);
     if (parent.sealed_file_id) collectedIds.push(parent.sealed_file_id);
     if (parent.certificate_file_id) collectedIds.push(parent.certificate_file_id);
   }
@@ -1819,17 +1836,21 @@ async function buildDossierReadinessAndPlaybookPack(
   }
 
   for (const env of safeEnvRows) {
-    if (env.source_file_id) collectedIds.push(env.source_file_id);
+    const envDocs = docsByEnv.get(env.id) ?? [];
+    if (envDocs.length === 0 && env.source_file_id) collectedIds.push(env.source_file_id);
     if (env.sealed_file_id) collectedIds.push(env.sealed_file_id);
     if (env.certificate_file_id) collectedIds.push(env.certificate_file_id);
-    for (const doc of docsByEnv.get(env.id) ?? []) {
+    for (const doc of envDocs) {
       collectedIds.push(doc.file_id);
     }
     const dep = depositByEnv.get(env.id);
     if (dep?.signer_proof_file_id) collectedIds.push(dep.signer_proof_file_id);
     for (const fld of fieldsByEnv.get(env.id) ?? []) {
       if (fld.field_type === 'attachment' && fld.attachment_file_id) {
-        collectedIds.push(fld.attachment_file_id);
+        const cls = classifyTaxAttachmentEvidence(fld.label, fld.attachment_filename);
+        if (cls.isInvoice || cls.isBankProof) {
+          collectedIds.push(fld.attachment_file_id);
+        }
       }
     }
   }
@@ -1841,7 +1862,8 @@ async function buildDossierReadinessAndPlaybookPack(
     collectedIds.push(cd.file_id);
   }
   for (const child of childAcceptanceCandidates) {
-    if (child.source_file_id) collectedIds.push(child.source_file_id);
+    const cDocs = childDocsByEnv.get(child.id) ?? [];
+    if (cDocs.length === 0 && child.source_file_id) collectedIds.push(child.source_file_id);
     if (child.sealed_file_id) collectedIds.push(child.sealed_file_id);
     if (child.certificate_file_id) collectedIds.push(child.certificate_file_id);
   }
