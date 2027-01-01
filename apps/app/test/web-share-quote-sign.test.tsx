@@ -248,11 +248,11 @@ describe('Native Web Share on Quote send and eSign cover sheet (#14256)', () => 
       await flushReact();
 
       expect(share).toHaveBeenCalledTimes(1);
-      expect(share).toHaveBeenCalledWith({
-        title: 'Báo giá BG-2026-0001',
-        text: expect.stringContaining(`${ORIGIN}/-/q/public-sample-link`),
-        url: `${ORIGIN}/-/q/public-sample-link`,
-      });
+      const quotePayload = (share.mock.calls as unknown[][])[0]?.[0] as Record<string, string>;
+      expect(quotePayload.title).toBe('Báo giá BG-2026-0001');
+      expect(quotePayload.url).toBe(`${ORIGIN}/-/q/public-sample-link`);
+      expect(quotePayload.text).toContain('BG-2026-0001');
+      expect(quotePayload.text).not.toContain(`${ORIGIN}/-/q/public-sample-link`);
       expect(toastMock).toHaveBeenCalledWith('Đã chia sẻ liên kết báo giá.');
       expect(container.querySelector('[data-testid="quote-new-link-share-status"]')?.textContent).toBe(
         'Đã chia sẻ liên kết báo giá.',
@@ -278,11 +278,10 @@ describe('Native Web Share on Quote send and eSign cover sheet (#14256)', () => 
       });
       await flushReact();
 
-      expect(share).toHaveBeenCalledWith({
-        title: 'Quote link',
-        text: expect.stringContaining(`${ORIGIN}/-/q/public-sample-link`),
-        url: `${ORIGIN}/-/q/public-sample-link`,
-      });
+      const unnumberedPayload = (share.mock.calls as unknown[][])[0]?.[0] as Record<string, string>;
+      expect(unnumberedPayload.title).toBe('Quote link');
+      expect(unnumberedPayload.url).toBe(`${ORIGIN}/-/q/public-sample-link`);
+      expect(unnumberedPayload.text).not.toContain(`${ORIGIN}/-/q/public-sample-link`);
       expect(writeText).toHaveBeenCalledWith(`${ORIGIN}/-/q/public-sample-link`);
       expect(toastMock).toHaveBeenCalledWith('Copied');
       expect(container.querySelector('[data-testid="quote-new-link-share-status"]')?.textContent).toBe('Copied');

@@ -64,10 +64,13 @@ export function NewLink({ quote, link }: { quote: Quote; link: QuoteLinkCreated 
   const shareSeqRef = useRef(0);
   const label = quoteLabel(quote);
   const url = quoteUrl(link);
-  const message = t('message', { number: label, total: f.money(quote.total, quote.currency ?? 'VND'), date: f.date(quote.validUntil), url });
+  const formattedTotal = f.money(quote.total, quote.currency ?? 'VND');
+  const formattedValidUntil = f.date(quote.validUntil);
+  const message = t('message', { number: label, total: formattedTotal, date: formattedValidUntil, url });
+  const shareText = t('shareMessage', { number: label, total: formattedTotal, date: formattedValidUntil });
   const sharePayload = {
     title: label ? t('shareTitle', { number: label }) : t('linkLabel'),
-    text: message,
+    text: shareText,
     url,
   };
   const showNativeShare = canNativeShare(sharePayload);

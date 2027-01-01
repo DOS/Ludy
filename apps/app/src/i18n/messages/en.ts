@@ -27779,6 +27779,7 @@ export const en = {
       shareLinkAriaLabel: 'Share quote link',
       shared: 'Shared quote link.',
       shareFailed: 'Could not share quote link.',
+      shareMessage: 'Dear customer, here is quote no. {number}, total {total}, valid until {date}.',
       message: 'Dear customer, here is quote no. {number}, total {total}, valid until {date}: {url}',
       links: 'Links of the quote',
       newLink: 'Make a new link',

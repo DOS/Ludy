@@ -27808,6 +27808,7 @@ export const vi = {
       shareLinkAriaLabel: 'Chia sẻ liên kết báo giá',
       shared: 'Đã chia sẻ liên kết báo giá.',
       shareFailed: 'Không chia sẻ được liên kết báo giá.',
+      shareMessage: 'Gửi Quý khách báo giá số {number}, tổng cộng {total}, có hiệu lực đến {date}.',
       message: 'Gửi Quý khách báo giá số {number}, tổng cộng {total}, có hiệu lực đến {date}: {url}',
       links: 'Liên kết của báo giá',
       newLink: 'Tạo liên kết mới',
