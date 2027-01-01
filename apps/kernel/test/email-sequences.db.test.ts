@@ -1255,7 +1255,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
   });
 
   it('preserves concurrent manual stop and skips disabled-app or non-active-tenant enrollments on email.guard.resume (#13350)', async () => {
-    const waitForLock = async (blockedQueryPattern: string) => {
+    const waitForLock = async (blockerPid: number, label: string) => {
       const observer = new pg.Client({ connectionString: adminUrl });
       await observer.connect();
       try {
@@ -1267,15 +1267,14 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
                  FROM pg_stat_activity
                 WHERE datname = current_database()
                   AND pid <> pg_backend_pid()
-                  AND wait_event_type = 'Lock'
-                  AND query ILIKE $1
+                  AND $1::int = ANY(pg_catalog.pg_blocking_pids(pid))
              ) AS waiting`,
-            [blockedQueryPattern],
+            [blockerPid],
           );
           if (res.rows[0]?.waiting) return;
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
-        throw new Error(`Timed out waiting for lock matching ${blockedQueryPattern}`);
+        throw new Error(`Timed out waiting for backend blocked by ${label} (pid ${blockerPid})`);
       } finally {
         await observer.end();
       }
@@ -1339,6 +1338,8 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     await cStop.connect();
     let stopCommitted = false;
     try {
+      const { rows: pidRows } = await cStop.query<{ pid: number }>('SELECT pg_backend_pid()::int AS pid');
+      const stopPid = pidRows[0]!.pid;
       await cStop.query('BEGIN');
       await cStop.query(
         `UPDATE ludy_email.sequence_enrollment
@@ -1351,7 +1352,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
       );
 
       const resumePromise = race.org.exec('email.guard.resume', { reason: 'Concurrent manual stop race check' });
-      await waitForLock('%UPDATE ludy_email.sequence_enrollment AS e%');
+      await waitForLock(stopPid, 'concurrent stop_enrollment');
       await cStop.query('COMMIT');
       stopCommitted = true;
       await resumePromise;
@@ -1413,6 +1414,8 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     await cDisable.connect();
     let disableCommitted = false;
     try {
+      const { rows: pidRows } = await cDisable.query<{ pid: number }>('SELECT pg_backend_pid()::int AS pid');
+      const disablePid = pidRows[0]!.pid;
       await cDisable.query('BEGIN');
       await cDisable.query(`UPDATE ludy_email.marketing_setting SET updated_at = now() WHERE org_id = $1`, [
         appOff.org.orgId,
@@ -1425,7 +1428,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
         [appOff.org.orgId],
       );
       const resumePromise = appOff.org.exec('email.guard.resume', { reason: 'App-off guard resume check' });
-      await waitForLock('%marketing_setting%');
+      await waitForLock(disablePid, 'email app disable');
       await cDisable.query('COMMIT');
       disableCommitted = true;
       await resumePromise;
