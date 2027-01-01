@@ -3371,6 +3371,19 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
          VALUES ($1, $2, $3, $4, 'INV', 'FCT-SECRET-01', $5::date, 'USD', 400::numeric, 0, 400::numeric, 25000::numeric, 'entered', 10000000::numeric, 0, 10000000::numeric, 'purchase')`,
         [orgId, foreignDocId, entityId, foreignPartyId, pqFirstDate],
       );
+      const foreignEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Foreign purchase W48', 'finance.purchase_document', $5)`,
+        [orgId, foreignEntryId, entityId, pqFirstDate, foreignDocId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '156', 10000000::numeric, 0, NULL, $4),
+                ($1, $2, 2, '331', 0, 10000000::numeric, $3, $4)`,
+        [orgId, foreignEntryId, foreignPartyId, entityId],
+      );
+      await syncPeriodBalanceDelta(c, orgId, foreignEntryId);
       await c.query(
         `INSERT INTO ludy_finance.fct_assessment (
            org_id, legal_entity_id, period, party_id, contract_mode, service_category,
