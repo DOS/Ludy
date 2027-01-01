@@ -1757,7 +1757,8 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       { actor: asUser(owner), orgId },
     );
     expect(readiness.supportedPacks).toContain('pit_annual_reconcile_pack');
-    expect(readiness.supportedPacks).toHaveLength(8);
+    expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
+    expect(readiness.supportedPacks).toHaveLength(9);
 
     const taxYear = 2026;
     const month = `${taxYear}-12`;
@@ -2973,6 +2974,740 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(fullYrRes.pack.totals.unpaidRemaining).toBe('0');
       expect(fullYrRes.pack.months.find((m) => m.month === '2026-01')!.gl3335Debit).toBe('3000000');
       expect(fullYrRes.pack.months.find((m) => m.month === '2026-12')!.gl3335Debit).toBe('3000000');
+    }
+  });
+
+  it('supports PDPL-safe payroll_budget_and_dept_cost_pack with complementary suppression and safe task staging (#14246)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-14246',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const admin = await upsertIdentity(db, {
+      issuer: 'hr-vy-14246',
+      subject: `admin-${randomUUID()}`,
+      email: `admin-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-14246',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+
+    const createBudgetCaseOrg = async (name: string) => {
+      const caseOwner = await upsertIdentity(db, {
+        issuer: 'hr-vy-14246',
+        subject: `case-owner-${randomUUID()}`,
+        email: `case-owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+        name: null,
+      });
+      const { orgId } = await createOrg(rt, asUser(caseOwner), name);
+      await adminPool.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'admin')
+         ON CONFLICT DO NOTHING`,
+        [orgId, owner],
+      );
+      const entityId = (
+        await adminPool.query<{ id: string }>(
+          `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+          [orgId],
+        )
+      ).rows[0]!.id;
+      return { orgId, entityId };
+    };
+
+    const seedLockedRunWithLines = async (
+      targetOrg: string,
+      targetEntity: string,
+      runMonth: string,
+      lines: Array<{
+        employeeId: string;
+        employmentId: string;
+        gross: string;
+        employerInsurance: string;
+        unionFee: string;
+        employerCost: string;
+      }>,
+    ) => {
+      const runId = randomUUID();
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+         VALUES ($1, $2, $3, $4, 'draft', 22, $5)`,
+        [targetOrg, runId, targetEntity, runMonth, owner],
+      );
+      for (const l of lines) {
+        await adminPool.query(
+          `INSERT INTO ludy_hr.payroll_line
+             (org_id, id, legal_entity_id, run_id, employee_id, employment_id, kind, status,
+              gross, employee_insurance, employer_insurance, union_fee,
+              taxable_income, pit, net, employer_cost, created_by)
+           VALUES
+             ($1, $2, $3, $4, $5, $6, 'pay', 'calculated',
+              $7::numeric(20,2), 0.00, $8::numeric(20,2), $9::numeric(20,2),
+              0.00, 0.00, $7::numeric(20,2), $10::numeric(20,2), $11)`,
+          [
+            targetOrg,
+            randomUUID(),
+            targetEntity,
+            runId,
+            l.employeeId,
+            l.employmentId,
+            l.gross,
+            l.employerInsurance,
+            l.unionFee,
+            l.employerCost,
+            owner,
+          ],
+        );
+      }
+      await adminPool.query(
+        `UPDATE ludy_hr.payroll_run
+         SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+         WHERE org_id = $1 AND id = $2`,
+        [targetOrg, runId, owner],
+      );
+    };
+
+    const month = '2026-10';
+
+    // Case 1: Safe 2-department / 2-function org (2 employees each in admin/642 and sales/641)
+    // + generic zero-count admin task staging. Security denials (member/agent/MCP/cross-org)
+    // are enforced by the shared assertHrVyOpsHumanManager gate and invariant suite
+    // apps/kernel/test/invariant/hr-vy-ops-dispatch-pdpl.db.test.ts.
+    const { orgId: safeOrg, entityId: safeEntity } = await createBudgetCaseOrg('Vy Budget Safe Org');
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [safeOrg, admin, member],
+    );
+
+    const deptAdmin = randomUUID();
+    const deptSales = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Secret Admin Dept', 'ADM', 'admin', $4),
+         ($1, $5, $3, 'Secret Sales Dept', 'SLS', 'sales', $4)`,
+      [safeOrg, deptAdmin, safeEntity, owner, deptSales],
+    );
+
+    const empIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const emplIds = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const secretNames = ['Budget Alice Synthetic', 'Budget Bob Synthetic', 'Budget Carol Synthetic', 'Budget Dave Synthetic'];
+    for (let i = 0; i < 4; i += 1) {
+      const deptId = i < 2 ? deptAdmin : deptSales;
+      const fn = i < 2 ? 'admin' : 'sales';
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'active', $6)`,
+        [safeOrg, empIds[i]!, safeEntity, deptId, secretNames[i]!, owner],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employment
+           (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+         VALUES ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, $5, $6)`,
+        [safeOrg, emplIds[i]!, safeEntity, empIds[i]!, fn, owner],
+      );
+    }
+
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_budget_plan
+         (org_id, id, legal_entity_id, fiscal_year, period_month, scope_type, payroll_cap_vnd, employer_burden_included, status, created_by)
+       VALUES ($1, $2, $3, 2026, $4, 'org', 100000000.00, true, 'active', $5)`,
+      [safeOrg, randomUUID(), safeEntity, month, owner],
+    );
+
+    await seedLockedRunWithLines(safeOrg, safeEntity, month, [
+      { employeeId: empIds[0]!, employmentId: emplIds[0]!, gross: '20000000.00', employerInsurance: '4000000.00', unionFee: '400000.00', employerCost: '24400000.00' },
+      { employeeId: empIds[1]!, employmentId: emplIds[1]!, gross: '20000000.00', employerInsurance: '4000000.00', unionFee: '400000.00', employerCost: '24400000.00' },
+      { employeeId: empIds[2]!, employmentId: emplIds[2]!, gross: '25000000.00', employerInsurance: '5000000.00', unionFee: '500000.00', employerCost: '30500000.00' },
+      { employeeId: empIds[3]!, employmentId: emplIds[3]!, gross: '25000000.00', employerInsurance: '5000000.00', unionFee: '500000.00', employerCost: '30500000.00' },
+    ]);
+
+    const readiness = await rt.query<HrVyOpsReadinessResult>(
+      HR_VY_OPS_READINESS_QUERY,
+      {},
+      { actor: asUser(owner), orgId: safeOrg },
+    );
+    expect(readiness.supportedPacks).toContain('payroll_budget_and_dept_cost_pack');
+    expect(readiness.supportedPacks).toHaveLength(9);
+
+    const safeRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month, stageTasks: true, language: 'vi' },
+      { actor: asUser(admin), orgId: safeOrg, idempotencyKey: `hr-vy-bc-safe-${randomUUID().slice(0, 8)}` },
+    );
+    expect(safeRes.pack.kind).toBe('payroll_budget_and_dept_cost_pack');
+    expect(safeRes.autoApproved).toBe(0);
+    expect(safeRes.autoTerminated).toBe(0);
+    expect(safeRes.outboundSendsCreated).toBe(0);
+    expect(safeRes.requiresHumanApproval).toBe(true);
+    if (safeRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(safeRes.pack.budgetAvailable).toBe(true);
+      expect(safeRes.pack.budgetTotalsSuppressed).toBe(false);
+      expect(safeRes.pack.budgetOrg.status).toBe('over_budget');
+      expect(safeRes.pack.budgetOrg.actualPayroll).toBe('109800000');
+      expect(safeRes.pack.budgetOrg.varianceVsActual).toBe('-9800000');
+      expect(safeRes.pack.deptCost.totalsSuppressed).toBe(false);
+      expect(safeRes.pack.deptCost.employerCost).toBe('109800000');
+      expect(safeRes.pack.deptCost.accountAllocations).toHaveLength(2);
+      const adminAlloc = safeRes.pack.deptCost.accountAllocations.find((a) => a.payFunction === 'admin');
+      const salesAlloc = safeRes.pack.deptCost.accountAllocations.find((a) => a.payFunction === 'sales');
+      expect(adminAlloc).toMatchObject({ accountCode: 'TT133: 6422 / TT99: 6421', employeeCount: 2, suppressed: false, totalPersonnelCost: '48800000' });
+      expect(salesAlloc).toMatchObject({ accountCode: 'TT133: 6421 / TT99: 6411', employeeCount: 2, suppressed: false, totalPersonnelCost: '61000000' });
+      expect(safeRes.pack.budgetDepartments).toHaveLength(2);
+      expect(safeRes.pack.budgetDepartments.every((d) => !d.suppressed)).toBe(true);
+    }
+    expect(safeRes.stagedTaskIds).toHaveLength(1);
+    const taskRow = (
+      await adminPool.query<{ title: string; description: string }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [safeOrg, safeRes.stagedTaskIds[0]!],
+      )
+    ).rows[0]!;
+    expect(taskRow.title).not.toMatch(/109800000|9800000|Secret|Budget Alice/);
+    expect(taskRow.description).not.toMatch(/109800000|9800000|Secret|Budget Alice/);
+
+    const safeJson = JSON.stringify(safeRes);
+    for (const secret of [...secretNames, 'Secret Admin Dept', 'Secret Sales Dept', ...empIds, deptAdmin, deptSales]) {
+      expect(safeJson).not.toContain(secret);
+    }
+
+    // Pre-2026 month with an active 2025 employment gracefully degrades to budgetAvailable: false
+    const { orgId: preOrg, entityId: preEntity } = await createBudgetCaseOrg('Vy Budget Pre2026 Org');
+    const preEmp = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Pre2026 Synthetic', 'active', $4)`,
+      [preOrg, preEmp, preEntity, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+       VALUES ($1, $2, $3, $4, '2025-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5)`,
+      [preOrg, randomUUID(), preEntity, preEmp, owner],
+    );
+    const pre2026 = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month: '2025-12' },
+      { actor: asUser(owner), orgId: preOrg, idempotencyKey: `hr-vy-bc-pre-${randomUUID().slice(0, 8)}` },
+    );
+    if (pre2026.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(pre2026.pack.budgetAvailable).toBe(false);
+    }
+
+    // Case 2: >= 2 directly masked departments where only 1 has non-zero pay -> MUST also mask the
+    // visible 2-person department so orgTotal - visible never isolates the solo paid employee.
+    const { orgId: compOrg, entityId: compEntity } = await createBudgetCaseOrg('Vy Budget Complementary Org');
+    const cDeptPaid = randomUUID();
+    const cDeptZero = randomUUID();
+    const cDeptBig = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Solo Paid Dept', 'SP', 'sales', $4),
+         ($1, $5, $3, 'Solo Zero Dept', 'SZ', 'admin', $4),
+         ($1, $6, $3, 'Team Dept', 'TM', 'admin', $4)`,
+      [compOrg, cDeptPaid, compEntity, owner, cDeptZero, cDeptBig],
+    );
+    const cEmpPaid = randomUUID();
+    const cEmpZero = randomUUID();
+    const cEmpBig1 = randomUUID();
+    const cEmpBig2 = randomUUID();
+    const cEmplPaid = randomUUID();
+    const cEmplZero = randomUUID();
+    const cEmplBig1 = randomUUID();
+    const cEmplBig2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Solo Paid Name', 'active', $5),
+         ($1, $6, $3, $7, 'Solo Zero Name', 'active', $5),
+         ($1, $8, $3, $9, 'Team One Name', 'active', $5),
+         ($1, $10, $3, $9, 'Team Two Name', 'active', $5)`,
+      [compOrg, cEmpPaid, compEntity, cDeptPaid, owner, cEmpZero, cDeptZero, cEmpBig1, cDeptBig, cEmpBig2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 31234567, 'sales', $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 0, 'admin', $5),
+         ($1, $8, $3, $9, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5),
+         ($1, $10, $3, $11, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5)`,
+      [compOrg, cEmplPaid, compEntity, cEmpPaid, owner, cEmplZero, cEmpZero, cEmplBig1, cEmpBig1, cEmplBig2, cEmpBig2],
+    );
+    await seedLockedRunWithLines(compOrg, compEntity, month, [
+      { employeeId: cEmpPaid, employmentId: cEmplPaid, gross: '31234567.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '31234567.00' },
+      { employeeId: cEmpZero, employmentId: cEmplZero, gross: '0.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '0.00' },
+      { employeeId: cEmpBig1, employmentId: cEmplBig1, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
+      { employeeId: cEmpBig2, employmentId: cEmplBig2, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
+    ]);
+    // Also add 1 approved staff expense claim (settlement_month omitted so staff_expense_claim_settlement_ck passes).
+    await adminPool.query(
+      `INSERT INTO ludy_hr.staff_expense_claim
+         (org_id, id, legal_entity_id, employee_id, department_id, category, expense_on, amount, status, created_by)
+       VALUES ($1, $2, $3, $4, $5, 'transport_grab', '2026-10-15'::date, 4567890.00, 'approved', $6)`,
+      [compOrg, randomUUID(), compEntity, cEmpBig1, cDeptBig, owner],
+    );
+    // Also add 1 live committed job offer to test committedOffersSuppressed
+    const candId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, source, display_name, stage, created_by)
+       VALUES ($1, $2, $3, 'direct', 'Solo Offer Candidate', 'offer', $4)`,
+      [compOrg, candId, compEntity, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer (org_id, id, legal_entity_id, candidate_id, job_title, offered_base_wage, start_on, status, created_by)
+       VALUES ($1, $2, $3, $4, 'Engineer', 28765432.00, '2026-10-20'::date, 'accepted', $5)`,
+      [compOrg, randomUUID(), compEntity, candId, owner],
+    );
+
+    const compRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: compOrg, idempotencyKey: `hr-vy-bc-comp-${randomUUID().slice(0, 8)}` },
+    );
+    expect(compRes.pack.kind).toBe('payroll_budget_and_dept_cost_pack');
+    const compJson = JSON.stringify(compRes);
+    for (const secret of ['31234567', '4567890', '28765432', 'Solo Paid Name', 'Solo Zero Name', 'Solo Offer Candidate', 'Solo Paid Dept']) {
+      expect(compJson).not.toContain(secret);
+    }
+    if (compRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      // ALL 3 depts suppressed (complementary pulls in Team Dept because Solo Zero contributes 0 non-zero pay!)
+      expect(compRes.pack.deptCost.departments.every((d) => d.suppressed)).toBe(true);
+      expect(compRes.pack.budgetDepartments.every((d) => d.suppressed)).toBe(true);
+      // ALL 2 TT133/TT99 cost functions suppressed (sales/641 has 1 emp -> pulls in admin/642!)
+      expect(compRes.pack.deptCost.accountAllocations.every((a) => a.suppressed)).toBe(true);
+      // Single trip expense contributor -> tripExpensesSuppressed = true and totalPersonnelCost nulled
+      expect(compRes.pack.deptCost.tripExpensesSuppressed).toBe(true);
+      expect(compRes.pack.deptCost.approvedTripExpenses).toBeNull();
+      expect(compRes.pack.deptCost.totalPersonnelCost).toBeNull();
+      // Single committed offer -> committedOffersSuppressed = true and offer totals nulled
+      expect(compRes.pack.committedOffersSuppressed).toBe(true);
+      expect(compRes.pack.budgetOrg.committedOffers).toBeNull();
+      expect(compRes.pack.budgetOrg.actualPlusCommitted).toBeNull();
+      expect(compRes.pack.budgetOrg.totalForecast).toBeNull();
+    }
+
+    // Case 3: Unassigned solo paid employee (omitted from departmentSplits) triggers complementary
+    // suppression against a visible 2-person department so orgTotal - visible never leaks unassigned pay!
+    const { orgId: unassOrg, entityId: unassEntity } = await createBudgetCaseOrg('Vy Budget Unassigned Org');
+    const uDept = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Assigned Dept', 'ASG', 'admin', $4)`,
+      [unassOrg, uDept, unassEntity, owner],
+    );
+    const uSolo = randomUUID();
+    const uTeam1 = randomUUID();
+    const uTeam2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, NULL, 'Unassigned Solo Name', 'active', $4),
+         ($1, $5, $3, $6, 'Assigned One', 'active', $4),
+         ($1, $7, $3, $6, 'Assigned Two', 'active', $4)`,
+      [unassOrg, uSolo, unassEntity, owner, uTeam1, uDept, uTeam2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 41111222, 'admin', $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5),
+         ($1, $8, $3, $9, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5)`,
+      [unassOrg, randomUUID(), unassEntity, uSolo, owner, randomUUID(), uTeam1, randomUUID(), uTeam2],
+    );
+    const unassRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: unassOrg, idempotencyKey: `hr-vy-bc-unass-${randomUUID().slice(0, 8)}` },
+    );
+    expect(JSON.stringify(unassRes)).not.toContain('41111222');
+    expect(JSON.stringify(unassRes)).not.toContain('Unassigned Solo Name');
+    if (unassRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(unassRes.pack.budgetDepartments).toHaveLength(1);
+      expect(unassRes.pack.budgetDepartments[0]!.suppressed).toBe(true);
+    }
+
+    // Case 4: 2-person department with 1 insured and 1 uninsured employee MUST be suppressed so
+    // employerInsurance / unionFee never expose the insured employee's statutory wage.
+    const { orgId: insOrg, entityId: insEntity } = await createBudgetCaseOrg('Vy Budget Mixed Insurance Org');
+    const iDept = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Mixed Ins Dept', 'MXI', 'admin', $4)`,
+      [insOrg, iDept, insEntity, owner],
+    );
+    const iE1 = randomUUID();
+    const iE2 = randomUUID();
+    const iL1 = randomUUID();
+    const iL2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Insured Solo', 'active', $5),
+         ($1, $6, $3, $4, 'Uninsured Peer', 'active', $5)`,
+      [insOrg, iE1, insEntity, iDept, owner, iE2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000, 'admin', $5),
+         ($1, $6, $3, $7, '2026-01-01'::date, 'none', 'I', 20000000, 'admin', $5)`,
+      [insOrg, iL1, insEntity, iE1, owner, iL2, iE2],
+    );
+    await seedLockedRunWithLines(insOrg, insEntity, month, [
+      { employeeId: iE1, employmentId: iL1, gross: '20000000.00', employerInsurance: '4321000.00', unionFee: '432100.00', employerCost: '24753100.00' },
+      { employeeId: iE2, employmentId: iL2, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
+    ]);
+    const insRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: insOrg, idempotencyKey: `hr-vy-bc-ins-${randomUUID().slice(0, 8)}` },
+    );
+    const insJson = JSON.stringify(insRes);
+    expect(insJson).not.toContain('4321000');
+    expect(insJson).not.toContain('432100');
+    if (insRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(insRes.pack.deptCost.totalsSuppressed).toBe(true);
+      expect(insRes.pack.deptCost.employerInsurance).toBeNull();
+      expect(insRes.pack.deptCost.employerUnionFee).toBeNull();
+      expect(insRes.pack.deptCost.departments[0]!.suppressed).toBe(true);
+    }
+
+    // Case 5: Diverging budget vs cost complement ranks (shared suppression set) + cross-month offers.
+    const { orgId: divOrg, entityId: divEntity } = await createBudgetCaseOrg('Vy Budget Diverging Complement Org');
+    const d1 = randomUUID();
+    const d2 = randomUUID();
+    const d3 = randomUUID();
+    const d4 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Div Dept 1', 'D1', 'admin', $4),
+         ($1, $5, $3, 'Div Dept 2', 'D2', 'admin', $4),
+         ($1, $6, $3, 'Div Dept 3', 'D3', 'admin', $4),
+         ($1, $7, $3, 'Div Dept 4', 'D4', 'admin', $4)`,
+      [divOrg, d1, divEntity, owner, d2, d3, d4],
+    );
+    const op1 = randomUUID();
+    const op2 = randomUUID();
+    const op3 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_opening (org_id, id, legal_entity_id, department_id, title, region, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Open D1', 'I', 'open', $5),
+         ($1, $6, $3, $7, 'Open D2', 'I', 'open', $5),
+         ($1, $8, $3, $9, 'Open D3', 'I', 'open', $5)`,
+      [divOrg, op1, divEntity, d1, owner, op2, d2, op3, d3],
+    );
+    const dEmps: Array<{ id: string; emplId: string; dept: string; gross: string }> = [
+      { id: randomUUID(), emplId: randomUUID(), dept: d1, gross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: d1, gross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: d2, gross: '25000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: d2, gross: '25000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: d3, gross: '30000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: d3, gross: '30000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: d4, gross: '27654321.00' },
+    ];
+    for (const e of dEmps) {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+         VALUES ($1, $2, $3, $4, 'Div Synthetic', 'active', $5)`,
+        [divOrg, e.id, divEntity, e.dept, owner],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employment
+           (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+         VALUES ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', $5::numeric(20,2), 'admin', $6)`,
+        [divOrg, e.emplId, divEntity, e.id, e.gross, owner],
+      );
+    }
+    await seedLockedRunWithLines(
+      divOrg,
+      divEntity,
+      month,
+      dEmps.map((e) => ({
+        employeeId: e.id,
+        employmentId: e.emplId,
+        gross: e.gross,
+        employerInsurance: '0.00',
+        unionFee: '0.00',
+        employerCost: e.gross,
+      })),
+    );
+    // D1 has 1 offer starting in month0 (secret 19876543), D2 has 1 offer starting in month+2 (11111111),
+    // D3 has 2 offers starting in month0 (20000000 each).
+    const c1 = randomUUID();
+    const c2 = randomUUID();
+    const c3a = randomUUID();
+    const c3b = randomUUID();
+    for (const cid of [c1, c2, c3a, c3b]) {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.candidate (org_id, id, legal_entity_id, source, display_name, stage, created_by)
+         VALUES ($1, $2, $3, 'direct', 'Div Candidate', 'offer', $4)`,
+        [divOrg, cid, divEntity, owner],
+      );
+    }
+    await adminPool.query(
+      `INSERT INTO ludy_hr.job_offer (org_id, id, legal_entity_id, candidate_id, opening_id, job_title, offered_base_wage, start_on, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, $5, 'Eng D1', 19876543.00, '2026-10-20'::date, 'accepted', $6),
+         ($1, $7, $3, $8, $9, 'Eng D2', 11111111.00, '2026-12-20'::date, 'accepted', $6),
+         ($1, $10, $3, $11, $12, 'Eng D3a', 20000000.00, '2026-10-20'::date, 'accepted', $6),
+         ($1, $13, $3, $14, $12, 'Eng D3b', 20000000.00, '2026-10-20'::date, 'accepted', $6)`,
+      [divOrg, randomUUID(), divEntity, c1, op1, owner, randomUUID(), c2, op2, randomUUID(), c3a, op3, randomUUID(), c3b],
+    );
+    const divRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: divOrg, idempotencyKey: `hr-vy-bc-div-${randomUUID().slice(0, 8)}` },
+    );
+    const divJson = JSON.stringify(divRes);
+    expect(divJson).not.toContain('27654321');
+    expect(divJson).not.toContain('19876543');
+    if (divRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      // Every department suppressed in budgetDepartments must match suppressed count in deptCost.departments.
+      expect(divRes.pack.suppressedBudgetDepartmentCount).toBe(divRes.pack.deptCost.suppressedDepartmentCount);
+      // Verify no visible department in either view leaves D4 (headcount 1) isolable by subtraction.
+      const visibleBudgetSum = divRes.pack.budgetDepartments.filter((d) => !d.suppressed);
+      const visibleCostSum = divRes.pack.deptCost.departments.filter((d) => !d.suppressed);
+      expect(visibleBudgetSum.length).toBe(visibleCostSum.length);
+    }
+
+    // Case 6: Visible departments alongside suppressed sales function (bidirectional joint-cell guard).
+    // Dept X = {a: sales; b,c,d: admin}, Dept Y = {e,f: production}. Both depts have >= 2 people,
+    // so only sales is directly suppressed; costFnItems MUST all be suppressed so X - admin never leaks a!
+    const { orgId: jfOrg, entityId: jfEntity } = await createBudgetCaseOrg('Vy Budget Joint Cell Org');
+    const jx = randomUUID();
+    const jy = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Joint X', 'JX', 'admin', $4),
+         ($1, $5, $3, 'Joint Y', 'JY', 'production', $4)`,
+      [jfOrg, jx, jfEntity, owner, jy],
+    );
+    const jRows = [
+      { id: randomUUID(), emplId: randomUUID(), dept: jx, fn: 'sales', gross: '33445566.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: jx, fn: 'admin', gross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: jx, fn: 'admin', gross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: jx, fn: 'admin', gross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: jy, fn: 'production', gross: '22000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: jy, fn: 'production', gross: '22000000.00' },
+    ];
+    for (const r of jRows) {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+         VALUES ($1, $2, $3, $4, 'Joint Synthetic', 'active', $5)`,
+        [jfOrg, r.id, jfEntity, r.dept, owner],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employment
+           (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+         VALUES ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', $5::numeric(20,2), $6, $7)`,
+        [jfOrg, r.emplId, jfEntity, r.id, r.gross, r.fn, owner],
+      );
+    }
+    await seedLockedRunWithLines(
+      jfOrg,
+      jfEntity,
+      month,
+      jRows.map((r) => ({
+        employeeId: r.id,
+        employmentId: r.emplId,
+        gross: r.gross,
+        employerInsurance: '0.00',
+        unionFee: '0.00',
+        employerCost: r.gross,
+      })),
+    );
+    const jfRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: jfOrg, idempotencyKey: `hr-vy-bc-jf-${randomUUID().slice(0, 8)}` },
+    );
+    expect(JSON.stringify(jfRes)).not.toContain('33445566');
+    if (jfRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(jfRes.pack.deptCost.accountAllocations.every((a) => a.suppressed)).toBe(true);
+    }
+
+    // Case 7: Piece-rate employee with base_wage=0 and no locked piece pay + 1 monthly employee
+    // (no payroll run): run-rate MUST suppress the dept and org budgetCap so the monthly wage never leaks!
+    const { orgId: prOrg, entityId: prEntity } = await createBudgetCaseOrg('Vy Budget Piece Rate Org');
+    const prDept = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES ($1, $2, $3, 'Piece Dept', 'PRD', 'production', $4)`,
+      [prOrg, prDept, prEntity, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_budget_plan
+         (org_id, id, legal_entity_id, fiscal_year, period_month, scope_type, payroll_cap_vnd, employer_burden_included, status, created_by)
+       VALUES ($1, $2, $3, 2026, $4, 'org', 30000000.00, true, 'active', $5)`,
+      [prOrg, randomUUID(), prEntity, month, owner],
+    );
+    const prMonthly = randomUUID();
+    const prPiece = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'Monthly Solo', 'active', $5),
+         ($1, $6, $3, $4, 'New Piece Worker', 'active', $5)`,
+      [prOrg, prMonthly, prEntity, prDept, owner, prPiece],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employment
+         (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, pay_basis, base_wage, piece_rate, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 'monthly', 22334455, NULL, 'production', $5),
+         ($1, $6, $3, $7, '2026-10-01'::date, 'indefinite', 'I', 'piece_rate', 0, 50000, 'production', $5)`,
+      [prOrg, randomUUID(), prEntity, prMonthly, owner, randomUUID(), prPiece],
+    );
+    const prRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: prOrg, idempotencyKey: `hr-vy-bc-pr-${randomUUID().slice(0, 8)}` },
+    );
+    expect(JSON.stringify(prRes)).not.toContain('22334455');
+    if (prRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(prRes.pack.budgetTotalsSuppressed).toBe(true);
+      expect(prRes.pack.budgetOrg.budgetCap).toBeNull();
+      expect(prRes.pack.budgetOrg.status).toBe('no_budget');
+      expect(prRes.pack.overBudgetScopeCount).toBe(0);
+      expect(prRes.pack.nearCapScopeCount).toBe(0);
+      expect(prRes.pack.budgetDepartments[0]!.suppressed).toBe(true);
+      expect(prRes.pack.budgetDepartments[0]!.budgetCap).toBeNull();
+      expect(prRes.pack.budgetDepartments[0]!.status).toBe('no_budget');
+    }
+
+    // Case 8: Per-amount dept x payFunction solo-cell guard (insurance leak when every partition has >= 2 contributors).
+    // Dept X = {a: sales insured, b: sales uninsured, c,d: admin insured}; Dept Y = {e,f: sales insured}.
+    const { orgId: insCellOrg, entityId: insCellEntity } = await createBudgetCaseOrg('Vy Budget DeptFn Ins Cell Org');
+    const icX = randomUUID();
+    const icY = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'IC X', 'ICX', 'admin', $4),
+         ($1, $5, $3, 'IC Y', 'ICY', 'sales', $4)`,
+      [insCellOrg, icX, insCellEntity, owner, icY],
+    );
+    const icRows = [
+      { id: randomUUID(), emplId: randomUUID(), dept: icX, fn: 'sales', gross: '20000000.00', ins: '4455667.00', union: '445566.00', cost: '24901233.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: icX, fn: 'sales', gross: '20000000.00', ins: '0.00', union: '0.00', cost: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: icX, fn: 'admin', gross: '20000000.00', ins: '4000000.00', union: '400000.00', cost: '24400000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: icX, fn: 'admin', gross: '20000000.00', ins: '4000000.00', union: '400000.00', cost: '24400000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: icY, fn: 'sales', gross: '20000000.00', ins: '4000000.00', union: '400000.00', cost: '24400000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: icY, fn: 'sales', gross: '20000000.00', ins: '4000000.00', union: '400000.00', cost: '24400000.00' },
+    ];
+    for (const r of icRows) {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, display_name, status, created_by)
+         VALUES ($1, $2, $3, $4, 'IC Synthetic', 'active', $5)`,
+        [insCellOrg, r.id, insCellEntity, r.dept, owner],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employment
+           (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+         VALUES ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', $5::numeric(20,2), $6, $7)`,
+        [insCellOrg, r.emplId, insCellEntity, r.id, r.gross, r.fn, owner],
+      );
+    }
+    await seedLockedRunWithLines(
+      insCellOrg,
+      insCellEntity,
+      month,
+      icRows.map((r) => ({
+        employeeId: r.id,
+        employmentId: r.emplId,
+        gross: r.gross,
+        employerInsurance: r.ins,
+        unionFee: r.union,
+        employerCost: r.cost,
+      })),
+    );
+    const icRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: insCellOrg, idempotencyKey: `hr-vy-bc-ic-${randomUUID().slice(0, 8)}` },
+    );
+    expect(JSON.stringify(icRes)).not.toContain('4455667');
+    if (icRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(icRes.pack.deptCost.accountAllocations.every((a) => a.suppressed)).toBe(true);
+    }
+
+    // Case 9: Separate waged vs actual dept x branch cell guard (locked run, zero-pay colleague in shared cell).
+    // Dept X={a,b,c,d}, Dept Y={e,f}; Branch P={a,b,e,f}, Branch Q={c,d}; b has zero pay in the locked run.
+    const { orgId: brOrg, entityId: brEntity } = await createBudgetCaseOrg('Vy Budget DeptBranch Cell Org');
+    const bx = randomUUID();
+    const by = randomUUID();
+    const bp = randomUUID();
+    const bq = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'Br X', 'BX', 'admin', $4),
+         ($1, $5, $3, 'Br Y', 'BY', 'admin', $4)`,
+      [brOrg, bx, brEntity, owner, by],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.work_location (org_id, id, legal_entity_id, name, code, created_by)
+       VALUES
+         ($1, $2, $3, 'Loc P', 'LP', $4),
+         ($1, $5, $3, 'Loc Q', 'LQ', $4)`,
+      [brOrg, bp, brEntity, owner, bq],
+    );
+    const brRows = [
+      { id: randomUUID(), emplId: randomUUID(), dept: bx, loc: bp, wage: '29876543.00', runGross: '29876543.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: bx, loc: bp, wage: '20000000.00', runGross: '0.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: bx, loc: bq, wage: '20000000.00', runGross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: bx, loc: bq, wage: '20000000.00', runGross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: by, loc: bp, wage: '20000000.00', runGross: '20000000.00' },
+      { id: randomUUID(), emplId: randomUUID(), dept: by, loc: bp, wage: '20000000.00', runGross: '20000000.00' },
+    ];
+    for (const r of brRows) {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, home_location_id, display_name, status, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'Br Synthetic', 'active', $6)`,
+        [brOrg, r.id, brEntity, r.dept, r.loc, owner],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employment
+           (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+         VALUES ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', $5::numeric(20,2), 'admin', $6)`,
+        [brOrg, r.emplId, brEntity, r.id, r.wage, owner],
+      );
+    }
+    await seedLockedRunWithLines(
+      brOrg,
+      brEntity,
+      month,
+      brRows.map((r) => ({
+        employeeId: r.id,
+        employmentId: r.emplId,
+        gross: r.runGross,
+        employerInsurance: '0.00',
+        unionFee: '0.00',
+        employerCost: r.runGross,
+      })),
+    );
+    const brRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month },
+      { actor: asUser(owner), orgId: brOrg, idempotencyKey: `hr-vy-bc-br-${randomUUID().slice(0, 8)}` },
+    );
+    expect(JSON.stringify(brRes)).not.toContain('29876543');
+    if (brRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
+      expect(brRes.pack.budgetBranches.every((b) => b.suppressed)).toBe(true);
     }
   });
 });

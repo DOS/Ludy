@@ -657,4 +657,104 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
       }),
     );
   });
+
+  it('forwards payroll_budget_and_dept_cost_pack month and idempotencyKey from free-text dispatch', async () => {
+    const budgetCostResult: HrVyOpsDispatchResult = {
+      ...dispatchOk,
+      kind: 'payroll_budget_and_dept_cost_pack',
+      pack: {
+        kind: 'payroll_budget_and_dept_cost_pack',
+        month: '2026-10',
+        currency: 'VND',
+        budgetAvailable: true,
+        budgetTotalsSuppressed: false,
+        committedOffersSuppressed: false,
+        budgetOrg: {
+          hasBudget: true,
+          status: 'within_budget',
+          actualSource: 'locked_run',
+          activeHeadcount: 4,
+          committedOfferCount: 0,
+          approvedHeadcount: 4,
+          budgetCap: '200000000',
+          actualPayroll: '120000000',
+          committedOffers: '0',
+          plannedHires: '0',
+          actualPlusCommitted: '120000000',
+          totalForecast: '120000000',
+          varianceVsActual: '80000000',
+          varianceVsCommitted: '80000000',
+          varianceVsForecast: '80000000',
+          utilizationActualPct: '60.00',
+          utilizationCommittedPct: '60.00',
+          utilizationForecastPct: '60.00',
+        },
+        cashCliffCount60d: 0,
+        cashCliffReasons: [],
+        overBudgetScopeCount: 0,
+        nearCapScopeCount: 0,
+        budgetDepartments: [],
+        budgetBranches: [],
+        suppressedBudgetDepartmentCount: 0,
+        suppressedBudgetBranchCount: 0,
+        deptCost: {
+          payrollRunCount: 1,
+          hasLockedRun: true,
+          totalsSuppressed: false,
+          tripExpensesSuppressed: false,
+          totalEmployeeCount: 4,
+          grossPay: '100000000',
+          employerInsurance: '18000000',
+          employerUnionFee: '2000000',
+          employerCost: '120000000',
+          approvedTripExpenses: '0',
+          totalPersonnelCost: '120000000',
+          departments: [],
+          suppressedDepartmentCount: 0,
+          accountAllocations: [],
+          suppressedAllocationCount: 0,
+        },
+        truncated: false,
+      },
+      summaryVi: 'Ngân sách & chi phí phòng ban 2026-10 (within_budget)',
+      summaryEn: 'Budget & dept cost 2026-10 (within_budget)',
+    };
+    const query = vi.fn(async () => ({
+      ...readinessOk,
+      supportedPacks: [...readinessOk.supportedPacks, 'payroll_budget_and_dept_cost_pack' as const],
+    }));
+    const execute = vi.fn<
+      (cmd: string, payload: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<HrVyOpsDispatchResult>
+    >(async () => budgetCostResult);
+    const budget = { take: vi.fn() } as unknown as DraftBudget;
+    const idempotencyKey = 'hr-vy-budget-2026-10';
+
+    const res = await runHrVyOpsDispatchRpc(
+      hrVyOpsAi(null, budget),
+      { query, execute } as unknown as Pick<Runtime, 'query' | 'execute'>,
+      {
+        taskText: 'Kiểm tra ngân sách quỹ lương tháng 2026-10',
+        stageTasks: true,
+        language: 'vi',
+        idempotencyKey,
+      },
+      { actor, orgId },
+    );
+
+    expect(res.kind).toBe('payroll_budget_and_dept_cost_pack');
+    expect(execute).toHaveBeenCalledWith(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      expect.objectContaining({
+        kind: 'payroll_budget_and_dept_cost_pack',
+        month: '2026-10',
+        stageTasks: true,
+        taintedAiInput: true,
+        idempotencyKey,
+      }),
+      expect.objectContaining({
+        orgId,
+        idempotencyKey,
+      }),
+    );
+  });
 });
