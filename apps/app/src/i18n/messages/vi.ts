@@ -62,8 +62,6 @@ export const vi = {
     serverReconnecting: 'Đang tự động kết nối lại...',
     serverChecking: 'Đang kiểm tra kết nối...',
     serverRetryStopped: 'Đã ngừng tự động thử lại. Hãy kiểm tra mạng rồi bấm Thử lại ngay.',
-    newVersion: '{brand} có bản mới đang được cập nhật. Hãy tải lại trang; nếu vẫn thấy thông báo này, thử lại sau ít phút.',
-    newVersionReload: 'Tải lại',
     configLoadFailed: 'Không tải được cấu hình',
     reload: 'Tải lại',
     signOut: 'Đăng xuất',

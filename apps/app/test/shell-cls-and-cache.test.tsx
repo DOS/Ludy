@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Automated verification for #11741: strictly non-PII shell chrome cache, logout & user-switch wipe,
-// zero-CLS fixed VersionBanner overlay, matched route skeletons, and parallel router/auth boot.
+// Automated verification for #11741 and #14198: strictly non-PII shell chrome cache, logout & user-switch wipe,
+// no-cache HTML headers with silent chunk reload (no VersionBanner), matched route skeletons, and parallel router/auth boot.
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -325,5 +326,31 @@ describe('matched route skeletons & zero-CLS geometry (#11741)', () => {
     releaseAuth();
     await bootPromise;
     expect(events.at(-1)).toBe('render-router');
+  });
+});
+
+describe('HTML no-cache headers and silent chunk reload (#14198)', () => {
+  it('sets no-cache headers on HTML routes while keeping hashed assets immutable and connect-meta short-cached', () => {
+    const vercel = JSON.parse(readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')) as {
+      headers: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+    };
+    const cacheValue = (source: string) =>
+      vercel.headers
+        .find((rule) => rule.source === source)
+        ?.headers.find((h) => h.key.toLowerCase() === 'cache-control')?.value;
+
+    expect(cacheValue('/')).toBe('no-cache, no-store, must-revalidate');
+    expect(cacheValue('/((?!assets/|favicon.svg).*)')).toBe('no-cache, no-store, must-revalidate');
+    expect(cacheValue('/assets/h/(.*)')).toBe('public, max-age=31536000, immutable');
+    expect(cacheValue('/assets/connect-meta.json')).toBe('public, max-age=300');
+  });
+
+  it('removes VersionBanner from router.tsx and registers silent chunk reload in main.tsx', () => {
+    const routerSrc = readFileSync(new URL('../src/router.tsx', import.meta.url), 'utf8');
+    const mainSrc = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
+
+    expect(routerSrc).not.toContain('VersionBanner');
+    expect(routerSrc).not.toContain('version-banner');
+    expect(mainSrc).toContain('registerChunkReloadListener');
   });
 });
