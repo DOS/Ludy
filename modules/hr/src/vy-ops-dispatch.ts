@@ -3799,7 +3799,7 @@ async function buildContractorsRecruitingPack(
       const summarySheet = doc.sheets.find((s) => s.name === 'Tong hop 05-2');
       const readCount = (label: string): number => {
         const rawValue = summarySheet?.rows.find((r) => r.item === label)?.value;
-        const parsed = rawValue !== undefined && /^\d+$/.test(rawValue.trim()) ? Number(rawValue.trim()) : 0;
+        const parsed = typeof rawValue === 'string' && /^\d+$/.test(rawValue.trim()) ? Number(rawValue.trim()) : 0;
         return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
       };
       qtt052 = {

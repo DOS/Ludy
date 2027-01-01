@@ -760,9 +760,8 @@ describe('hr-vy-ops-dispatch follow-ups (#14001)', () => {
   });
 
   it('forwards contractors_and_recruiting_pipeline_pack free-text dispatch with month and idempotency (#14300)', async () => {
-    const actor = userActor();
     const crResult: HrVyOpsDispatchResult = {
-      ...baseResult,
+      ...dispatchOk,
       kind: 'contractors_and_recruiting_pipeline_pack',
       pack: {
         kind: 'contractors_and_recruiting_pipeline_pack',
