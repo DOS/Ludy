@@ -2674,7 +2674,7 @@ describe('Wave 48-2 finance.missing_invoices.detected trigger and template (#142
     });
     expect(invalidDate.scalars).toEqual({ asOfDate: null, period: null, bucket: null });
 
-    for (const validBucket of ['missing', 'amount_mismatch'] as const) {
+    for (const validBucket of ['missing', 'amount_mismatch', 'period_too_large'] as const) {
       const valid = normalizeTriggerEvent('finance.missing_invoices.detected', {
         legalEntityId: ENTITY_ID,
         asOfDate: '2027-01-15',

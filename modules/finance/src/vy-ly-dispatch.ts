@@ -4555,12 +4555,14 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
   const csCompleteness = closeSummary?.dataCompleteness ?? 'no_data';
   const csRiskBand = closeSummary?.review.riskBand ?? 'no_data';
 
+  const { totalCandidates: capGuardTotalCandidates } = capGuard.summary;
+  const { attentionRequiredCount: tbAttentionRequiredCount } = tbRollForward.summary;
   const itemCount =
     varMaterialCount +
     varZeroBaselineCount +
     trends.counts.high +
-    capGuard.summary.totalCandidates +
-    tbRollForward.summary.attentionRequiredCount +
+    capGuardTotalCandidates +
+    tbAttentionRequiredCount +
     (stockClose.applies ? 1 : 0);
 
   const stockWarningLabelEn = stockClose.applies
@@ -4733,17 +4735,11 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     trends_high_count: trends.counts.high,
     close_summary_completeness: csCompleteness,
     close_summary_skipped_reason: closeSummarySkippedReason,
-    cap_guard_candidates: capGuard.candidates.length,
+    cap_guard_candidates: capGuardTotalCandidates,
     cap_guard_at_risk: canonical(capAtRiskDec),
-    tb_attention_count: attentionAccounts.length,
+    tb_attention_count: tbAttentionRequiredCount,
     stock_1381_applies: stockClose.applies,
-    item_count:
-      varMaterialCount +
-      varZeroBaselineCount +
-      trends.counts.high +
-      capGuard.candidates.length +
-      attentionAccounts.length +
-      (stockClose.applies ? 1 : 0),
+    item_count: itemCount,
     total_amount: totalAmount,
     currency,
     posted_entries_created: 0,

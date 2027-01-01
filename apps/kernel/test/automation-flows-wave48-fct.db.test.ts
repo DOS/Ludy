@@ -1393,4 +1393,228 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     expect(mixedSweep).toHaveLength(1);
     expect(mixedSweep[0]!.legalEntityId).toBe(tt133Entity);
   });
+
+  it('computes full-period SQL counts and decimal totals when unassessed docs exceed 200 or assessments exceed 500', async () => {
+    // 1. 201 unassessed foreign-currency purchase docs (> FCT_CANDIDATE_LIMIT = 200).
+    const candOrg = (await createOrg(app, asUser(ownerA), 'FCT Over 200 Candidates Org')).orgId;
+    const candEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [candOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const candParty = await seedParty({
+      orgId: candOrg,
+      name: 'Bulk Foreign SaaS Vendor',
+      taxCode: 'US-2010001',
+    });
+    // 200 rows * 1,000,000 VND + 1 row * 2,500,000 VND = 202,500,000 VND exact.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `WITH docs AS (
+             INSERT INTO ludy_finance.purchase_document (
+               org_id, legal_entity_id, party_id, invoice_series, invoice_number,
+               invoice_date, currency, subtotal, vat_amount, total,
+               exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+               direction, created_by
+             )
+             SELECT
+               $1::uuid, $2::uuid, $3::uuid, 'FCT201', 'BULK-' || g::text,
+               $4::date, 'USD',
+               CASE WHEN g = 201 THEN 2500000::numeric ELSE 1000000::numeric END,
+               0,
+               CASE WHEN g = 201 THEN 2500000::numeric ELSE 1000000::numeric END,
+               25000::numeric, 'entered',
+               CASE WHEN g = 201 THEN 100::numeric ELSE 40::numeric END,
+               0,
+               CASE WHEN g = 201 THEN 100::numeric ELSE 40::numeric END,
+               'purchase', $5::uuid
+             FROM pg_catalog.generate_series(1, 201) AS g
+             RETURNING org_id, id, invoice_date, total, legal_entity_id, party_id
+           ),
+           jes AS (
+             INSERT INTO ludy_finance.journal_entry (
+               org_id, entry_date, description, source_type, source_id, legal_entity_id
+             )
+             SELECT
+               d.org_id, d.invoice_date, 'Bulk foreign invoice for FCT >200 test',
+               'finance.purchase_document', d.id, d.legal_entity_id
+             FROM docs d
+             RETURNING org_id, id, source_id, legal_entity_id
+           )
+           INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           )
+           SELECT j.org_id, j.id, 1, '6422', d.total, 0, NULL, j.legal_entity_id
+           FROM jes j
+           JOIN docs d ON d.org_id = j.org_id AND d.id = j.source_id
+           UNION ALL
+           SELECT j.org_id, j.id, 2, '331', 0, d.total, d.party_id, j.legal_entity_id
+           FROM jes j
+           JOIN docs d ON d.org_id = j.org_id AND d.id = j.source_id`,
+          [candOrg, candEntity, candParty, prevPeriodDate, ownerA],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const candRows = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: candEntity, asOfDate: todayIso },
+      { orgId: candOrg, actor: asSystem },
+    );
+    expect(candRows).toHaveLength(1);
+    expect(candRows[0]!.period).toBe(prevPeriodYm);
+    expect(candRows[0]!.bucket).toBe('unassessed');
+    expect(candRows[0]!.unassessedCount).toBe(201);
+    expect(candRows[0]!.unassessedTotalVnd).toBe('202500000');
+    expect(candRows[0]!.truncated).toBe(true);
+
+    // Condition fct.unassessedCount > 200 MUST match in schedule_candidates.
+    const candInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fct_unassessed_due_review', enable: false, legalEntityId: candEntity },
+      { orgId: candOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: candInstalled.id,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'fct.unassessedCount', op: 'gt', value: 200 }],
+        },
+      },
+      { orgId: candOrg, actor: asUser(ownerA) },
+    );
+    const candFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: candInstalled.id },
+      { orgId: candOrg, actor: asUser(ownerA) },
+    );
+    const candSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: candFlow.id, limit: 10 },
+      { orgId: candOrg, actor: asSystem },
+    );
+    expect(candSweep.candidates).toHaveLength(1);
+    expect(candSweep.candidates[0]!.rawPayload).toEqual({
+      legalEntityId: candEntity,
+      asOfDate: todayIso,
+      period: prevPeriodYm,
+      bucket: 'unassessed',
+    });
+
+    // 2. 502 assessments (> FCT_ASSESSMENT_LIMIT = 500):
+    //    - 1 oldest posted row (falls past LIMIT 500 DESC) with base=10,000,000, cit=500,000, vat=600,000
+    //    - 500 newer draft rows each with base=1,000,000, cit=50,000, vat=40,000
+    //    - 1 newest voided row (excluded from active counts/totals) with base=99,000,000, cit=9,000,000, vat=9,000,000
+    //    Expected active totals: draft=500, posted=1, voided=1, assessment=501,
+    //    base=510,000,000, cit=25,500,000, vat=20,600,000, totalTax=46,100,000.
+    const assOrg = (await createOrg(app, asUser(ownerA), 'FCT Over 500 Assessments Org')).orgId;
+    const assEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [assOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const assParty = await seedParty({
+      orgId: assOrg,
+      name: 'Bulk Assessed Foreign Vendor',
+      taxCode: 'US-5010001',
+    });
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        const je = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES (
+             $1, $2::date, 'Oldest posted FCT beyond 500 limit', 'finance.journal_voucher', $3, $4
+           ) RETURNING id`,
+          [assOrg, prevPeriodDate, randomUUID(), assEntity],
+        );
+        const jeId = je.rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES
+             ($1, $2, 1, '6422', 1100000, 0, NULL, $3),
+             ($1, $2, 2, '33382', 0, 1100000, NULL, $3)`,
+          [assOrg, jeId, assEntity],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.fct_assessment (
+             org_id, legal_entity_id, period, party_id,
+             contract_mode, service_category, currency, foreign_amount, exchange_rate,
+             base_vnd, cit_rate, vat_rate, cit_taxable_vnd, cit_amount_vnd,
+             vat_taxable_vnd, vat_amount_vnd, status, journal_entry_id, created_by, created_at
+           )
+           SELECT
+             $1::uuid, $2::uuid, $3, $4::uuid,
+             'net', 'services_saas', 'USD', 40, 25000,
+             CASE WHEN g = 1 THEN 10000000::numeric WHEN g = 502 THEN 99000000::numeric ELSE 1000000::numeric END,
+             0.05, 0.05, 1000000,
+             CASE WHEN g = 1 THEN 500000::numeric WHEN g = 502 THEN 9000000::numeric ELSE 50000::numeric END,
+             1000000,
+             CASE WHEN g = 1 THEN 600000::numeric WHEN g = 502 THEN 9000000::numeric ELSE 40000::numeric END,
+             CASE WHEN g = 1 THEN 'posted' WHEN g = 502 THEN 'voided' ELSE 'draft' END,
+             CASE WHEN g = 1 THEN $5::uuid ELSE NULL END,
+             $6::uuid,
+             TIMESTAMPTZ '2026-01-01T00:00:00Z' + (g * interval '1 second')
+           FROM pg_catalog.generate_series(1, 502) AS g`,
+          [assOrg, assEntity, prevPeriodYm, assParty, jeId, ownerA],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+
+    const assRows = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: assEntity, asOfDate: todayIso },
+      { orgId: assOrg, actor: asSystem },
+    );
+    expect(assRows).toHaveLength(1);
+    expect(assRows[0]!.period).toBe(prevPeriodYm);
+    expect(assRows[0]!.draftCount).toBe(500);
+    expect(assRows[0]!.postedCount).toBe(1);
+    expect(assRows[0]!.voidedCount).toBe(1);
+    expect(assRows[0]!.assessmentCount).toBe(501);
+    expect(assRows[0]!.assessedBaseVnd).toBe('510000000');
+    expect(assRows[0]!.citAmountVnd).toBe('25500000');
+    expect(assRows[0]!.vatAmountVnd).toBe('20600000');
+    expect(assRows[0]!.totalTaxVnd).toBe('46100000');
+    expect(assRows[0]!.truncated).toBe(true);
+    expect(assRows[0]!.matchingBuckets).toEqual(['draft_assessments', 'missing_receipt']);
+
+    // Pinned preferredBucket='missing_receipt' must also preserve full-period SQL totals.
+    const pinnedReceipt = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      {
+        legalEntityId: assEntity,
+        asOfDate: todayIso,
+        period: prevPeriodYm,
+        preferredBucket: 'missing_receipt',
+      },
+      { orgId: assOrg, actor: asSystem },
+    );
+    expect(pinnedReceipt).toHaveLength(1);
+    expect(pinnedReceipt[0]!.bucket).toBe('missing_receipt');
+    expect(pinnedReceipt[0]!.postedCount).toBe(1);
+    expect(pinnedReceipt[0]!.assessmentCount).toBe(501);
+    expect(pinnedReceipt[0]!.assessedBaseVnd).toBe('510000000');
+    expect(pinnedReceipt[0]!.totalTaxVnd).toBe('46100000');
+  }, 60_000);
 });

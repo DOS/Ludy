@@ -2173,19 +2173,19 @@ async function fetchFctUnassessedCandidateForDispatch(
 
 interface FlowMissingInvoicesEntryShape {
   readonly period: string;
-  readonly bucket: 'missing' | 'amount_mismatch';
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly truncated: boolean;
   readonly runKey: string;
@@ -2198,21 +2198,21 @@ interface FlowMissingInvoicesCandidateShape {
   readonly asOfDate: string;
   readonly period: string;
   readonly currency: string;
-  readonly bucket: 'missing' | 'amount_mismatch';
-  readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch')[];
+  readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
+  readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch' | 'period_too_large')[];
   readonly matchingEntries?: readonly FlowMissingInvoicesEntryShape[];
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly needsReview: boolean;
   readonly truncated: boolean;
@@ -2221,10 +2221,12 @@ interface FlowMissingInvoicesCandidateShape {
 
 function flowMissingInvoicesBucketLabel(bucket: string, language: 'vi' | 'en' = 'vi'): string {
   if (language === 'en') {
+    if (bucket === 'period_too_large') return 'period too large to scan automatically';
     return bucket === 'amount_mismatch'
       ? 'purchase invoices with amount mismatch'
       : 'missing purchase invoices';
   }
+  if (bucket === 'period_too_large') return 'kỳ quá lớn, cần rà soát thủ công';
   return bucket === 'amount_mismatch'
     ? 'hóa đơn mua vào chênh lệch số tiền'
     : 'hóa đơn mua vào còn thiếu';
@@ -2245,6 +2247,12 @@ function flowMissingInvoicesFallbackSummary(
   const portalInvoiceCount = Number(triggerMap.get('missingInvoices.portalInvoiceCount') ?? 0);
   const hasSkippedRows = triggerMap.get('missingInvoices.hasSkippedRows') === true;
   const truncated = triggerMap.get('missingInvoices.truncated') === true;
+  if (bucket === 'period_too_large') {
+    if (language === 'en') {
+      return `Missing/mismatched purchase invoices ${period} (${bucketLabel}, as of ${asOfDate}): period exceeded the automatic reconciliation limit and was skipped. Zero PII or totals; review in Tax Portal Reconciliation before manually approving any email request.`;
+    }
+    return `Hóa đơn mua vào thiếu/chênh lệch ${period} (${bucketLabel}, chốt ${asOfDate}): kỳ vượt giới hạn đối chiếu tự động nên đã tạm bỏ qua. Không PII hay số tiền; mở Đối chiếu cổng thuế để rà soát thủ công và duyệt trước khi gửi email.`;
+  }
   if (language === 'en') {
     const skippedNote = hasSkippedRows ? ' Portal list has skipped rows.' : '';
     const truncNote = truncated ? ' Period scan capped.' : '';
@@ -2294,7 +2302,7 @@ async function fetchMissingInvoicesCandidateForDispatch(
       : null;
   const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
   const preferredBucket =
-    rawBucket === 'missing' || rawBucket === 'amount_mismatch'
+    rawBucket === 'missing' || rawBucket === 'amount_mismatch' || rawBucket === 'period_too_large'
       ? rawBucket
       : null;
   const lookup = await ctx.query<FlowMissingInvoicesCandidateShape[]>(
@@ -13253,7 +13261,26 @@ async function collectTriggerAiContext(
         delete facts[k];
       }
     }
-    sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    const isPeriodTooLarge = hydratedValues['missingInvoices.bucket'] === 'period_too_large';
+    if (isPeriodTooLarge) {
+      for (const k of [
+        'missingInvoices.missingCount',
+        'missingInvoices.missingForeignCount',
+        'missingInvoices.missingUnvaluedCount',
+        'missingInvoices.amountMismatchCount',
+        'missingInvoices.amountMismatchForeignCount',
+        'missingInvoices.inInboxCount',
+        'missingInvoices.voidInLudyCount',
+        'missingInvoices.portalInvoiceCount',
+        'missingInvoices.matchedCount',
+        'missingInvoices.totalFlaggedCount',
+      ]) {
+        delete facts[k];
+      }
+      sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=period_too_large, truncated=true): period exceeded the automatic reconciliation limit and was skipped; counts are unknown. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews in Tax Portal Reconciliation before manually approving any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    } else {
+      sourceText = `Purchase portal invoice reconciliation review (period=${String(hydratedValues['missingInvoices.period'] ?? '')}, asOfDate=${String(hydratedValues['missingInvoices.asOfDate'] ?? '')}, bucket=${String(hydratedValues['missingInvoices.bucket'] ?? '')}): missingCount=${String(hydratedValues['missingInvoices.missingCount'] ?? 0)}, amountMismatchCount=${String(hydratedValues['missingInvoices.amountMismatchCount'] ?? 0)}, inInboxCount=${String(hydratedValues['missingInvoices.inInboxCount'] ?? 0)}, matchedCount=${String(hydratedValues['missingInvoices.matchedCount'] ?? 0)}, portalInvoiceCount=${String(hydratedValues['missingInvoices.portalInvoiceCount'] ?? 0)}, hasSkippedRows=${String(hydratedValues['missingInvoices.hasSkippedRows'] === true)}, truncated=${String(hydratedValues['missingInvoices.truncated'] === true)}. Zero seller names, tax codes, invoice numbers, invoice IDs, free text, or monetary totals provided. Human reviews and manually approves any email request (missingInvoicesRequest); zero auto-email or auto-posting.`;
+    }
   } else if (triggerEvent === 'finance.document_request.overdue') {
     // Strict allowlist: keep only non-PII aggregate counts and day-overdue bucket metadata
     // (excludes legalEntityId UUID, runKey, recipient names/emails, bank line notes, and link tokens).

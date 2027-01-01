@@ -26,24 +26,25 @@ const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 export const MISSING_INVOICES_BUCKET_KEYS = [
   'missing',
   'amount_mismatch',
+  'period_too_large',
 ] as const;
 export type MissingInvoicesBucketKey = (typeof MISSING_INVOICES_BUCKET_KEYS)[number];
 
 export interface FlowMissingInvoicesEntry {
   readonly period: string;
   readonly bucket: MissingInvoicesBucketKey;
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly truncated: boolean;
   readonly runKey: string;
@@ -59,18 +60,18 @@ export interface FlowMissingInvoicesCandidate {
   readonly bucket: MissingInvoicesBucketKey;
   readonly matchingBuckets: readonly MissingInvoicesBucketKey[];
   readonly matchingEntries: readonly FlowMissingInvoicesEntry[];
-  readonly missingCount: number;
-  readonly missingTotalVnd: string;
-  readonly missingForeignCount: number;
-  readonly missingUnvaluedCount: number;
-  readonly amountMismatchCount: number;
-  readonly amountMismatchTotalVnd: string;
-  readonly amountMismatchForeignCount: number;
-  readonly inInboxCount: number;
-  readonly voidInLudyCount: number;
-  readonly portalInvoiceCount: number;
-  readonly matchedCount: number;
-  readonly totalFlaggedCount: number;
+  readonly missingCount: number | null;
+  readonly missingTotalVnd: string | null;
+  readonly missingForeignCount: number | null;
+  readonly missingUnvaluedCount: number | null;
+  readonly amountMismatchCount: number | null;
+  readonly amountMismatchTotalVnd: string | null;
+  readonly amountMismatchForeignCount: number | null;
+  readonly inInboxCount: number | null;
+  readonly voidInLudyCount: number | null;
+  readonly portalInvoiceCount: number | null;
+  readonly matchedCount: number | null;
+  readonly totalFlaggedCount: number | null;
   readonly hasSkippedRows: boolean;
   readonly needsReview: boolean;
   readonly truncated: boolean;
@@ -145,8 +146,8 @@ function resolveMissingInvoicesTargetPeriods(asOfDate: string): TargetPeriods {
   };
 }
 
-// Compact UUID + urgency bucket + YYYY-MM or YYYY-Qn + open|closed phase run key (<= 63 chars,
-// fitting sched:<flowId>:minv:<runKey> <= 111 <= 160 chars) with zero seller names, tax codes,
+// Compact UUID + urgency bucket + YYYY-MM or YYYY-Qn + open|closed phase run key (<= 64 chars,
+// fitting sched:<flowId>:minv:<runKey> <= 112 <= 160 chars) with zero seller names, tax codes,
 // invoice numbers, invoice IDs, or monetary totals embedded.
 // Including the phase ensures an early open-period alert never suppresses the closed-period
 // pre-filing reminder when the month or quarter closes.
@@ -158,6 +159,44 @@ export function compactMissingInvoicesRunKey(
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
   return `${compactEntity}:${bucket}:${periodKey}:${phase}`;
+}
+
+function buildMissingInvoicesCandidate(
+  legalEntityId: string,
+  asOfDate: string,
+  matchingBuckets: MissingInvoicesBucketKey[],
+  matchingEntries: FlowMissingInvoicesEntry[],
+): FlowMissingInvoicesCandidate {
+  const primary = matchingEntries[0]!;
+  // Strictly emit non-PII aggregate counts and canonical decimal.js VND totals.
+  // Zero seller names, tax codes, invoice numbers/series, invoice IDs, filenames, or free text.
+  return {
+    legalEntityId,
+    hasData: true,
+    status: 'active',
+    asOfDate,
+    period: primary.period,
+    currency: 'VND',
+    bucket: primary.bucket,
+    matchingBuckets,
+    matchingEntries,
+    missingCount: primary.missingCount,
+    missingTotalVnd: primary.missingTotalVnd,
+    missingForeignCount: primary.missingForeignCount,
+    missingUnvaluedCount: primary.missingUnvaluedCount,
+    amountMismatchCount: primary.amountMismatchCount,
+    amountMismatchTotalVnd: primary.amountMismatchTotalVnd,
+    amountMismatchForeignCount: primary.amountMismatchForeignCount,
+    inInboxCount: primary.inInboxCount,
+    voidInLudyCount: primary.voidInLudyCount,
+    portalInvoiceCount: primary.portalInvoiceCount,
+    matchedCount: primary.matchedCount,
+    totalFlaggedCount: primary.totalFlaggedCount,
+    hasSkippedRows: primary.hasSkippedRows,
+    needsReview: true,
+    truncated: primary.truncated,
+    runKey: primary.runKey,
+  };
 }
 
 function invoiceDedupeKey(item: {
@@ -221,15 +260,22 @@ async function evaluateEntityMissingInvoices(
   const targetPeriodKeys = targetPeriods.map((s) => s.period);
 
   const listRows = await ctx.trx
-    .selectFrom('ludy_finance.portal_invoice_list')
-    .select('period')
+    .selectFrom('ludy_finance.portal_invoice_list as pil')
+    .select('pil.period')
     .distinct()
-    .where('org_id', '=', ctx.orgId)
-    .where('legal_entity_id', '=', entity)
-    .where('direction', '=', 'purchase')
-    .where('status', '=', 'done')
-    .where('removed_at', 'is', null)
-    .where(sql<boolean>`period = ANY(${sql.val(targetPeriodKeys)}::text[])`)
+    .where('pil.org_id', '=', ctx.orgId)
+    .where('pil.legal_entity_id', '=', entity)
+    .where('pil.direction', '=', 'purchase')
+    .where('pil.status', '=', 'done')
+    .where('pil.removed_at', 'is', null)
+    .where(sql<boolean>`pil.period = ANY(${sql.val(targetPeriodKeys)}::text[])`)
+    .where(sql<boolean>`EXISTS (
+      SELECT 1
+      FROM ludy_finance.portal_invoice_row pir
+      WHERE pir.org_id = pil.org_id
+        AND pir.list_id = pil.id
+        AND pir.status NOT IN ('replaced', 'cancelled')
+    )`)
     .execute();
 
   if (listRows.length === 0) {
@@ -329,7 +375,41 @@ async function evaluateEntityMissingInvoices(
 
   for (const period of activePeriods) {
     if (pinnedPeriod !== null && period !== pinnedPeriod) continue;
-    if (skippedSet.has(period)) continue;
+    if (skippedSet.has(period)) {
+      const spec = specByPeriod.get(period);
+      if (!spec) continue;
+      const phase: 'open' | 'closed' = spec.isClosed ? 'closed' : 'open';
+      const skippedEntry: FlowMissingInvoicesEntry = {
+        period,
+        bucket: 'period_too_large',
+        missingCount: null,
+        missingTotalVnd: null,
+        missingForeignCount: null,
+        missingUnvaluedCount: null,
+        amountMismatchCount: null,
+        amountMismatchTotalVnd: null,
+        amountMismatchForeignCount: null,
+        inInboxCount: null,
+        voidInLudyCount: null,
+        portalInvoiceCount: null,
+        matchedCount: null,
+        totalFlaggedCount: null,
+        hasSkippedRows: false,
+        truncated: true,
+        runKey: compactMissingInvoicesRunKey(entity, 'period_too_large', period, phase),
+      };
+      if (preferredBucket !== null) {
+        if (preferredBucket !== 'period_too_large') continue;
+        if (excludedRunKeys.has(skippedEntry.runKey.toLowerCase())) continue;
+        return buildMissingInvoicesCandidate(entity, asOfDate, [skippedEntry.bucket], [skippedEntry]);
+      }
+      if (excludedRunKeys.has(skippedEntry.runKey.toLowerCase())) continue;
+      if (primaryBuckets === null) {
+        primaryBuckets = [skippedEntry.bucket];
+      }
+      matchingEntries.push(skippedEntry);
+      continue;
+    }
     const stats = periodStats.get(period);
     if (!stats) continue;
 
@@ -377,33 +457,7 @@ async function evaluateEntityMissingInvoices(
       if (excludedRunKeys.has(preferredEntry.runKey.toLowerCase())) {
         continue;
       }
-      return {
-        legalEntityId: entity,
-        hasData: true,
-        status: 'active',
-        asOfDate,
-        period: preferredEntry.period,
-        currency: 'VND',
-        bucket: preferredEntry.bucket,
-        matchingBuckets: [preferredEntry.bucket],
-        matchingEntries: [preferredEntry],
-        missingCount: preferredEntry.missingCount,
-        missingTotalVnd: preferredEntry.missingTotalVnd,
-        missingForeignCount: preferredEntry.missingForeignCount,
-        missingUnvaluedCount: preferredEntry.missingUnvaluedCount,
-        amountMismatchCount: preferredEntry.amountMismatchCount,
-        amountMismatchTotalVnd: preferredEntry.amountMismatchTotalVnd,
-        amountMismatchForeignCount: preferredEntry.amountMismatchForeignCount,
-        inInboxCount: preferredEntry.inInboxCount,
-        voidInLudyCount: preferredEntry.voidInLudyCount,
-        portalInvoiceCount: preferredEntry.portalInvoiceCount,
-        matchedCount: preferredEntry.matchedCount,
-        totalFlaggedCount: preferredEntry.totalFlaggedCount,
-        hasSkippedRows: preferredEntry.hasSkippedRows,
-        needsReview: true,
-        truncated: preferredEntry.truncated,
-        runKey: preferredEntry.runKey,
-      };
+      return buildMissingInvoicesCandidate(entity, asOfDate, [preferredEntry.bucket], [preferredEntry]);
     }
 
     const activeBuckets = buckets.filter(
@@ -429,36 +483,7 @@ async function evaluateEntityMissingInvoices(
     return null;
   }
 
-  const primary = matchingEntries[0]!;
-  // Strictly emit non-PII aggregate counts and canonical decimal.js VND totals.
-  // Zero seller names, tax codes, invoice numbers/series, invoice IDs, filenames, or free text.
-  return {
-    legalEntityId: entity,
-    hasData: true,
-    status: 'active',
-    asOfDate,
-    period: primary.period,
-    currency: 'VND',
-    bucket: primary.bucket,
-    matchingBuckets: primaryBuckets,
-    matchingEntries,
-    missingCount: primary.missingCount,
-    missingTotalVnd: primary.missingTotalVnd,
-    missingForeignCount: primary.missingForeignCount,
-    missingUnvaluedCount: primary.missingUnvaluedCount,
-    amountMismatchCount: primary.amountMismatchCount,
-    amountMismatchTotalVnd: primary.amountMismatchTotalVnd,
-    amountMismatchForeignCount: primary.amountMismatchForeignCount,
-    inInboxCount: primary.inInboxCount,
-    voidInLudyCount: primary.voidInLudyCount,
-    portalInvoiceCount: primary.portalInvoiceCount,
-    matchedCount: primary.matchedCount,
-    totalFlaggedCount: primary.totalFlaggedCount,
-    hasSkippedRows: primary.hasSkippedRows,
-    needsReview: true,
-    truncated: primary.truncated,
-    runKey: primary.runKey,
-  };
+  return buildMissingInvoicesCandidate(entity, asOfDate, primaryBuckets, matchingEntries);
 }
 
 async function findFlowMissingInvoicesCandidates(
