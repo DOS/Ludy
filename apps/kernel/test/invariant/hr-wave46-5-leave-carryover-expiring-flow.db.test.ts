@@ -324,7 +324,7 @@ suite('invariant: Wave 46-5 hr.leave.carryover_expiring snapshot & PDPL isolatio
     });
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
-          SET status = 'ended', ended_on = '2026-12-31'::date, erased_at = pg_catalog.now(), display_name = '[erased]'
+          SET status = 'ended', ended_on = '2015-12-31'::date, erased_at = pg_catalog.now(), display_name = '[erased]'
         WHERE org_id = $1 AND id = $2`,
       [orgA, empA1Erased],
     );
