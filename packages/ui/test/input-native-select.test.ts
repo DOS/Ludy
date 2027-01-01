@@ -30,9 +30,15 @@ describe('Input and NativeSelect mobile touch parity', () => {
         ),
       );
       const selectTag = /<select [^>]*>/.exec(markup)?.[0] ?? '';
+      expect(selectTag, size).toContain('block');
       expect(selectTag, size).toContain('h-8');
+      expect(selectTag, size).toContain('max-md:h-11');
       expect(selectTag, size).toContain('max-md:min-h-11');
+      expect(selectTag, size).toContain('leading-5');
+      expect(selectTag, size).toContain('max-md:py-[calc(0.75rem-1px)]');
       expect(selectTag, size).toContain('data-[size=sm]:h-7');
+      expect(selectTag, size).toContain('max-md:data-[size=sm]:h-11');
+      expect(selectTag, size).toContain('max-md:data-[size=sm]:py-[calc(0.75rem-1px)]');
       expect(selectTag, size).toContain('appearance-none');
       expect(selectTag, size).toContain('[-webkit-appearance:none]');
       expect(selectTag, size).toContain('[&amp;::picker-icon]:hidden');
