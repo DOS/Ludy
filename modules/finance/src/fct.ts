@@ -276,7 +276,7 @@ export async function loadFctPeriodExposure(
   };
 }
 
-async function loadFctPeriodReport(ctx: Ctx, periodRaw: string, legalEntityId: string): Promise<FctPeriodReportContract> {
+export async function loadFctPeriodReport(ctx: Ctx, periodRaw: string, legalEntityId: string): Promise<FctPeriodReportContract> {
   const period = vatPeriod(periodRaw);
   const rows = await ctx.trx
     .selectFrom('ludy_finance.fct_assessment as a')
