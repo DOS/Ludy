@@ -281,6 +281,42 @@ export const mailSyncApply = defineCommand({
     const markPruneCandidate = (threadId: string, folderId: string) => {
       candidatePruneFolders.set(`${threadId}:${folderId}`, { threadId, folderId });
     };
+    const detachErasedMessages = async (ids: readonly string[], fallbackFolderId?: string | null): Promise<void> => {
+      if (ids.length === 0) return;
+      // Production PDPL erasure only redacts matched fields and keeps message_attachment rows; once the
+      // email is deleted at the provider, wipe residual PII and attachment metadata/storage_keys so the
+      // hidden tombstone retains only the non-PII matching fields needed to block re-import.
+      await ctx.trx
+        .deleteFrom('ludy_mail.message_attachment')
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('message_id', 'in', [...ids])
+        .execute();
+      await ctx.trx
+        .updateTable('ludy_mail.message')
+        .set({
+          ...(fallbackFolderId ? { folder_id: fallbackFolderId } : {}),
+          provider_uid: null,
+          provider_message_id: null,
+          from_address: 'redacted@erased.invalid',
+          from_name: null,
+          to_addresses: JSON.stringify([]),
+          cc_addresses: JSON.stringify([]),
+          bcc_addresses: JSON.stringify([]),
+          reply_to_addresses: JSON.stringify([]),
+          subject: '',
+          body_text: '',
+          sanitized_html_key: null,
+          has_remote_images: false,
+          in_reply_to: null,
+          references_ids: [],
+          updated_at: ctx.now,
+        })
+        .where('org_id', '=', ctx.orgId)
+        .where('mailbox_id', '=', mailbox.id)
+        .where('id', 'in', [...ids])
+        .execute();
+    };
     const deletedUidByFolder = new Map<string, Set<string>>();
     for (const delUid of [...input.deletedProviderUids, ...input.pendingDeletedProviderUids]) {
       let set = deletedUidByFolder.get(delUid.providerFolderId);
@@ -643,17 +679,7 @@ export const mailSyncApply = defineCommand({
           .where('pii_erased_at', 'is not', null)
           .execute();
         if (erasedToDetach.length > 0) {
-          await ctx.trx
-            .updateTable('ludy_mail.message')
-            .set({
-              provider_uid: null,
-              provider_message_id: null,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('mailbox_id', '=', mailbox.id)
-            .where('id', 'in', erasedToDetach.map((r) => r.id))
-            .execute();
+          await detachErasedMessages(erasedToDetach.map((r) => r.id));
           for (const row of erasedToDetach) {
             affectedThreads.add(row.thread_id);
             markPruneCandidate(row.thread_id, row.folder_id);
@@ -990,6 +1016,9 @@ export const mailSyncApply = defineCommand({
       // any folder including Spam/Trash, any provider) so a detached or moved erased email
       // never re-imports unredacted subject, snippet, body, HTML, or attachments.
       if (!existingMsg && msg.rfcMessageId) {
+        // Do not filter on direction (IMAP/Outlook mark Sent mail moved to Trash as inbound), and do not
+        // require equal sent_at for outbound erased rows (mail.message.record_send records post-send time,
+        // not the RFC Date header).
         let erasedQuery = ctx.trx
           .selectFrom('ludy_mail.message')
           .select([
@@ -997,6 +1026,18 @@ export const mailSyncApply = defineCommand({
             'thread_id',
             'folder_id',
             'status',
+            'direction',
+            'rfc_message_id',
+            'in_reply_to',
+            'references_ids',
+            'from_address',
+            'from_name',
+            'to_addresses',
+            'cc_addresses',
+            'bcc_addresses',
+            'reply_to_addresses',
+            'subject',
+            'body_text',
             'sent_at',
             'external_call_key',
             'pii_erased_at',
@@ -1005,13 +1046,14 @@ export const mailSyncApply = defineCommand({
           ])
           .where('org_id', '=', ctx.orgId)
           .where('mailbox_id', '=', mailbox.id)
-          .where('direction', '=', msg.direction)
           .where('status', '<>', 'draft')
           .where('rfc_message_id', '=', msg.rfcMessageId)
           .where('pii_erased_at', 'is not', null);
-        // Only filter on sent_at when the incoming message supplied one (otherwise sentAt defaults to ctx.now).
+        // Only filter on sent_at for inbound rows when the incoming message supplied one (otherwise sentAt defaults to ctx.now).
         if (msg.sentAt) {
-          erasedQuery = erasedQuery.where((eb) => eb.or([eb('sent_at', '=', sentAt), eb('sent_at', 'is', null)]));
+          erasedQuery = erasedQuery.where((eb) =>
+            eb.or([eb('direction', '=', 'outbound'), eb('sent_at', '=', sentAt), eb('sent_at', 'is', null)]),
+          );
         }
         const erasedCandidates = await erasedQuery
           .orderBy(
@@ -1050,9 +1092,75 @@ export const mailSyncApply = defineCommand({
               kept.provider_message_id !== msg.providerMessageId &&
               msg.providerUid == null
             ) {
-              // Non-IMAP duplicate copy while the first erased copy is still attached and not deleted:
-              // keep the first copy's provider_message_id bound so deleting the second copy never
-              // detaches and hides the surviving first copy.
+              // Non-IMAP duplicate copy (e.g. Outlook moving across folders without immutable IDs where the
+              // new ID arrives before the old @removed): insert a redacted copy bound to the new provider id
+              // so deleting either copy never hides the surviving one or re-imports unredacted PII.
+              await ctx.trx
+                .insertInto('ludy_mail.message')
+                .values({
+                  org_id: ctx.orgId,
+                  mailbox_id: mailbox.id,
+                  thread_id: kept.thread_id,
+                  folder_id: primaryFolderId,
+                  provider_message_id: msg.providerMessageId,
+                  provider_uid: null,
+                  rfc_message_id: kept.rfc_message_id,
+                  in_reply_to: kept.in_reply_to,
+                  references_ids: kept.references_ids,
+                  direction: kept.direction,
+                  status:
+                    kept.status === 'received' || kept.status === 'sent'
+                      ? kept.status
+                      : msg.direction === 'outbound'
+                        ? 'sent'
+                        : 'received',
+                  draft_author_user_id: null,
+                  draft_visibility: 'shared',
+                  draft_version: 1,
+                  draft_content_hash: null,
+                  from_address: kept.from_address,
+                  from_name: kept.from_name,
+                  to_addresses: JSON.stringify(kept.to_addresses),
+                  cc_addresses: JSON.stringify(kept.cc_addresses),
+                  bcc_addresses: JSON.stringify(kept.bcc_addresses),
+                  reply_to_addresses: JSON.stringify(kept.reply_to_addresses),
+                  subject: kept.subject,
+                  body_text: kept.body_text,
+                  sanitized_html_key: null,
+                  has_remote_images: false,
+                  is_read: msg.isRead,
+                  send_attempt: 0,
+                  sent_at: kept.sent_at ?? sentAt,
+                  pii_erased_at: kept.pii_erased_at,
+                  tainted: true,
+                  external_call_key: null,
+                  error_code: null,
+                  created_at: ctx.now,
+                  updated_at: ctx.now,
+                })
+                .execute();
+              for (const fid of folderIds) {
+                await ctx.trx
+                  .insertInto('ludy_mail.thread_folder')
+                  .values({
+                    org_id: ctx.orgId,
+                    mailbox_id: mailbox.id,
+                    folder_id: fid,
+                    thread_id: kept.thread_id,
+                    last_message_at: kept.sent_at ?? sentAt,
+                  })
+                  .onConflict((oc) =>
+                    oc.columns(['org_id', 'mailbox_id', 'folder_id', 'thread_id']).doUpdateSet({
+                      last_message_at: sql`GREATEST(ludy_mail.thread_folder.last_message_at, EXCLUDED.last_message_at)`,
+                    }),
+                  )
+                  .execute();
+              }
+              if (isSpamOrTrashKind(primaryKind)) {
+                pruneCustomIfAllGoneThreads.add(kept.thread_id);
+              }
+              affectedThreads.add(kept.thread_id);
+              upserted += 1;
               continue;
             }
             if (
@@ -1547,17 +1655,7 @@ export const mailSyncApply = defineCommand({
         .where('pii_erased_at', 'is not', null)
         .execute();
       if (erasedToDetach.length > 0) {
-        await ctx.trx
-          .updateTable('ludy_mail.message')
-          .set({
-            provider_uid: null,
-            provider_message_id: null,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('id', 'in', erasedToDetach.map((r) => r.id))
-          .execute();
+        await detachErasedMessages(erasedToDetach.map((r) => r.id));
         deleted += erasedToDetach.length;
         for (const row of erasedToDetach) {
           affectedThreads.add(row.thread_id);
@@ -1650,17 +1748,7 @@ export const mailSyncApply = defineCommand({
         .where('pii_erased_at', 'is not', null)
         .execute();
       if (erasedToDetach.length > 0) {
-        await ctx.trx
-          .updateTable('ludy_mail.message')
-          .set({
-            provider_uid: null,
-            provider_message_id: null,
-            updated_at: ctx.now,
-          })
-          .where('org_id', '=', ctx.orgId)
-          .where('mailbox_id', '=', mailbox.id)
-          .where('id', 'in', erasedToDetach.map((r) => r.id))
-          .execute();
+        await detachErasedMessages(erasedToDetach.map((r) => r.id));
         deleted += erasedToDetach.length;
         for (const row of erasedToDetach) {
           affectedThreads.add(row.thread_id);
@@ -1778,18 +1866,10 @@ export const mailSyncApply = defineCommand({
           .where('pii_erased_at', 'is not', null)
           .execute();
         if (erasedInMissing.length > 0) {
-          await ctx.trx
-            .updateTable('ludy_mail.message')
-            .set({
-              ...(fallbackFolderId ? { folder_id: fallbackFolderId } : {}),
-              provider_uid: null,
-              provider_message_id: null,
-              updated_at: ctx.now,
-            })
-            .where('org_id', '=', ctx.orgId)
-            .where('mailbox_id', '=', mailbox.id)
-            .where('id', 'in', erasedInMissing.map((r) => r.id))
-            .execute();
+          await detachErasedMessages(
+            erasedInMissing.map((r) => r.id),
+            fallbackFolderId,
+          );
           for (const row of erasedInMissing) {
             affectedThreads.add(row.thread_id);
             markPruneCandidate(row.thread_id, row.folder_id);

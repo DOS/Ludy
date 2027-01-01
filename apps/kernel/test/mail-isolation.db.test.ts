@@ -3860,14 +3860,14 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       provider_uid: '20',
       provider_message_id: 'imap:NewName:7:20',
       from_address: 'redacted@erased.invalid',
-      subject: '[đã xóa]',
-      body_text: '[đã xóa]',
+      subject: '',
+      body_text: '',
       sanitized_html_key: null,
       has_remote_images: false,
     });
     expect(afterRenameSync.msgs[0]?.pii_erased_at).not.toBeNull();
     expect(afterRenameSync.attCount).toBe(0);
-    expect(afterRenameSync.thread).toEqual({ subject: '[đã xóa]', snippet: '[đã xóa]' });
+    expect(afterRenameSync.thread).toEqual({ subject: '', snippet: '' });
 
     // 2. Erased INBOX-to-custom move across separate applies: delete INBOX UID first, sync Projects later.
     await worker.execute(
@@ -3931,8 +3931,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterMoveSync.msgs[0]).toMatchObject({
       id: moveRow.id,
       thread_id: moveRow.thread_id,
-      subject: '[đã xóa]',
-      body_text: '[đã xóa]',
+      subject: '',
+      body_text: '',
       sanitized_html_key: null,
       has_remote_images: false,
     });
@@ -4006,8 +4006,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterTrashResync.msgs[0]).toMatchObject({
       id: trashRow.id,
       thread_id: trashRow.thread_id,
-      subject: '[đã xóa]',
-      body_text: '[đã xóa]',
+      subject: '',
+      body_text: '',
       sanitized_html_key: null,
       has_remote_images: false,
     });
@@ -4270,15 +4270,21 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       }
     }
 
-    // 8. Mirror production erasure (which keeps ludy_mail.message_attachment rows): after detaching
-    // the erased message (including when parked in Trash via folder prune), attachment list omits it
-    // and attachment get / preview_source return 404.
+    // 8. Mirror production Cc-only erasure (residual PII and message_attachment rows remain until delete):
+    // detaching wipes all residual PII and deletes attachment rows; even if a pre-existing tombstone still
+    // had an attachment row, list omits it and get / preview_source return 404.
     await worker.execute(
       'mail.sync.apply',
       {
         mailboxId: box.id,
         folders: [{ providerFolderId: 'EraseAttDir', name: 'EraseAttDir', kind: 'custom', sortOrder: 105, imapUidvalidity: 7 }],
-        messages: [makeFullInbound('EraseAttDir', 7, 80, '<erased-keep-att@example.com>', 'Erased keep att')],
+        messages: [
+          {
+            ...makeFullInbound('EraseAttDir', 7, 80, '<erased-keep-att@example.com>', 'Residual subject'),
+            ccAddresses: [{ email: 'redacted@erased.invalid', name: null }],
+            bodyText: 'Residual body text from another person',
+          },
+        ],
       },
       { actor: sysActor, orgId },
     );
@@ -4287,9 +4293,6 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
         await c.query<{ id: string; thread_id: string }>(
           `UPDATE ludy_mail.message
            SET pii_erased_at = now(),
-               from_address = 'redacted@erased.invalid',
-               subject = '[đã xóa]',
-               body_text = '[đã xóa]',
                sanitized_html_key = NULL,
                has_remote_images = false
            WHERE org_id = $1 AND provider_message_id = 'imap:EraseAttDir:7:80'
@@ -4297,13 +4300,7 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
           [orgId],
         )
       ).rows[0]!;
-      const att = (
-        await c.query<{ id: string }>(
-          `SELECT id FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`,
-          [orgId, msg.id],
-        )
-      ).rows[0]!;
-      return { messageId: msg.id, threadId: msg.thread_id, attachmentId: att.id };
+      return { messageId: msg.id, threadId: msg.thread_id };
     });
     await worker.execute(
       'mail.sync.apply',
@@ -4314,14 +4311,63 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       },
       { actor: sysActor, orgId },
     );
+    const detachedWiped = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{
+          from_address: string;
+          from_name: string | null;
+          to_addresses: unknown[];
+          cc_addresses: unknown[];
+          subject: string;
+          body_text: string;
+          sanitized_html_key: string | null;
+        }>(
+          `SELECT from_address, from_name, to_addresses, cc_addresses, subject, body_text, sanitized_html_key
+           FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
+          [orgId, keepAttInfo.messageId],
+        )
+      ).rows[0];
+      const attCount =
+        (
+          await c.query(`SELECT 1 FROM ludy_mail.message_attachment WHERE org_id = $1 AND message_id = $2`, [
+            orgId,
+            keepAttInfo.messageId,
+          ])
+        ).rowCount ?? 0;
+      return { msg, attCount };
+    });
+    expect(detachedWiped.msg).toEqual({
+      from_address: 'redacted@erased.invalid',
+      from_name: null,
+      to_addresses: [],
+      cc_addresses: [],
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+    });
+    expect(detachedWiped.attCount).toBe(0);
+
+    // Defense-in-depth check: even if a legacy detached tombstone still has an attachment row, reads hide it.
+    const orphanAttId = await withAdmin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_mail.message_attachment (
+               org_id, mailbox_id, message_id, filename, content_type, size_bytes, sha256, storage_key, is_inline
+             ) VALUES ($1, $2, $3, 'legacy.pdf', 'application/pdf', 16, $4, $5, false)
+             RETURNING id`,
+            [orgId, box.id, keepAttInfo.messageId, attSha, attKey],
+          )
+        ).rows[0]!.id,
+    );
     const attListAfterDetach = await api.query<MailAttachmentFinderItem[]>(
       'mail.attachment.list',
       { mailboxId: box.id },
       { actor: asUser(owner.id), orgId },
     );
-    expect(attListAfterDetach.map((a) => a.id)).not.toContain(keepAttInfo.attachmentId);
+    expect(attListAfterDetach.map((a) => a.id)).not.toContain(orphanAttId);
     await expect(
-      api.query('mail.attachment.get', { attachmentId: keepAttInfo.attachmentId }, { actor: asUser(owner.id), orgId }),
+      api.query('mail.attachment.get', { attachmentId: orphanAttId }, { actor: asUser(owner.id), orgId }),
     ).rejects.toMatchObject({ status: 404 });
     await expect(
       api.query('mail.message.preview_source', { messageId: keepAttInfo.messageId }, { actor: asUser(owner.id), orgId }),
@@ -4391,8 +4437,8 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     expect(failedDetail.messages).toHaveLength(0);
 
-    // 10. Non-IMAP duplicate copy while the first erased copy is still attached does not overwrite
-    // the first copy's provider_message_id, so deleting the second copy keeps the first copy alive.
+    // 10. Non-IMAP move where the new ID arrives before the old @removed stores a redacted copy bound to
+    // the new provider_message_id, so deleting the old ID later keeps the redacted email visible.
     await worker.execute(
       'mail.sync.apply',
       {
@@ -4428,18 +4474,144 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     );
     await worker.execute(
       'mail.sync.apply',
-      { mailboxId: box.id, deletedProviderMessageIds: ['om-erased-dup-b'] },
+      { mailboxId: box.id, deletedProviderMessageIds: ['om-erased-dup-a'] },
       { actor: sysActor, orgId },
     );
-    const dupAAfter = await withAdmin(
+    const dupAfterOldRemoved = await withAdmin(async (c) => {
+      const rows = (
+        await c.query<{
+          id: string;
+          provider_message_id: string | null;
+          subject: string;
+          sanitized_html_key: string | null;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT id, provider_message_id, subject, sanitized_html_key, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND rfc_message_id = '<nonimap-dup@example.com>'
+           ORDER BY provider_message_id NULLS LAST`,
+          [orgId],
+        )
+      ).rows;
+      return rows;
+    });
+    expect(dupAfterOldRemoved).toHaveLength(2);
+    expect(dupAfterOldRemoved[0]).toMatchObject({
+      provider_message_id: 'om-erased-dup-b',
+      subject: '[đã xóa]',
+      sanitized_html_key: null,
+    });
+    expect(dupAfterOldRemoved[0]?.pii_erased_at).not.toBeNull();
+    expect(dupAfterOldRemoved[1]).toMatchObject({
+      id: dupA.id,
+      provider_message_id: null,
+      subject: '',
+      sanitized_html_key: null,
+    });
+    const dupDetail = await api.query<MailThreadDetailView>(
+      'mail.thread.get',
+      { threadId: dupA.thread_id },
+      { actor: asUser(owner.id), orgId },
+    );
+    expect(dupDetail.messages).toHaveLength(1);
+    expect(dupDetail.messages[0]?.providerMessageId).toBe('om-erased-dup-b');
+
+    // 11. Erased outbound Sent email deleted from Sent and later synced from Trash as direction='inbound'
+    // (with a different sent_at than the RFC Date header, as mail.message.record_send writes post-send time)
+    // still matches the detached outbound tombstone and never restores PII.
+    const postSendAt = new Date(Date.UTC(2026, 11, 5, 10, 0, 5)).toISOString();
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20, imapUidvalidity: 7 }],
+        messages: [
+          {
+            ...makeFullInbound('Sent', 7, 101, '<sent-to-trash-imap@example.com>', 'Secret sent IMAP'),
+            direction: 'outbound',
+            sentAt: postSendAt,
+          },
+          {
+            ...makeFullInbound('Sent', 7, 102, '<sent-to-trash-om@example.com>', 'Secret sent Outlook'),
+            providerMessageId: 'om-sent-erased-1',
+            providerThreadId: 'om-sent-erased-thread',
+            providerUid: null,
+            direction: 'outbound',
+            sentAt: postSendAt,
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const sentImapErased = await eraseMessage('imap:Sent:7:101');
+    const sentOmErased = await eraseMessage('om-sent-erased-1');
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        deletedProviderUids: [{ providerFolderId: 'Sent', uid: 101 }],
+        deletedProviderMessageIds: ['om-sent-erased-1'],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          {
+            ...makeFullInbound('Trash', 8, 50, '<sent-to-trash-imap@example.com>', 'Secret sent IMAP'),
+            direction: 'inbound',
+            sentAt,
+          },
+          {
+            ...makeFullInbound('Trash', 8, 51, '<sent-to-trash-om@example.com>', 'Secret sent Outlook'),
+            providerMessageId: 'om-sent-erased-trash-1',
+            providerThreadId: 'om-sent-erased-thread',
+            providerUid: null,
+            direction: 'inbound',
+            sentAt,
+          },
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+    const sentTrashCheck = await withAdmin(
       async (c) =>
         (
-          await c.query<{ provider_message_id: string | null; subject: string }>(
-            `SELECT provider_message_id, subject FROM ludy_mail.message WHERE org_id = $1 AND id = $2`,
-            [orgId, dupA.id],
+          await c.query<{
+            id: string;
+            rfc_message_id: string;
+            from_address: string;
+            subject: string;
+            body_text: string;
+            sanitized_html_key: string | null;
+            pii_erased_at: Date | null;
+          }>(
+            `SELECT id, rfc_message_id, from_address, subject, body_text, sanitized_html_key, pii_erased_at
+             FROM ludy_mail.message
+             WHERE org_id = $1 AND rfc_message_id IN ('<sent-to-trash-imap@example.com>', '<sent-to-trash-om@example.com>')
+             ORDER BY rfc_message_id`,
+            [orgId],
           )
-        ).rows[0],
+        ).rows,
     );
-    expect(dupAAfter).toEqual({ provider_message_id: 'om-erased-dup-a', subject: '[đã xóa]' });
+    expect(sentTrashCheck).toHaveLength(2);
+    expect(sentTrashCheck[0]).toMatchObject({
+      id: sentImapErased.id,
+      from_address: 'redacted@erased.invalid',
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+    });
+    expect(sentTrashCheck[1]).toMatchObject({
+      id: sentOmErased.id,
+      from_address: 'redacted@erased.invalid',
+      subject: '',
+      body_text: '',
+      sanitized_html_key: null,
+    });
+    expect(sentTrashCheck[0]?.pii_erased_at).not.toBeNull();
+    expect(sentTrashCheck[1]?.pii_erased_at).not.toBeNull();
   });
 });
