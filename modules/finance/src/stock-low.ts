@@ -184,18 +184,50 @@ async function warehouseBalancesOf(
   return result;
 }
 
+export interface LowStockItemFilterCandidate {
+  readonly itemId: string;
+  readonly legalEntityId: string;
+  readonly code: string;
+  readonly onHand: string;
+  readonly coverDays: number;
+}
+
 /** The items running low (see the header), the shortest cover first, then by code; `legalEntityId` limits the read to one entity (the caller's row policies keep an entity they may not
  * see out of it either way). */
-export async function lowStockItems(ctx: Ctx, options: { legalEntityId?: string | undefined; leadDays?: number | undefined; limit: number; suppliers?: boolean }): Promise<StockLowItem[]> {
+export async function lowStockItems(
+  ctx: Ctx,
+  options: {
+    legalEntityId?: string | undefined;
+    leadDays?: number | undefined;
+    today?: string | undefined;
+    limit: number;
+    suppliers?: boolean;
+    filter?: ((candidate: LowStockItemFilterCandidate) => boolean) | undefined;
+    sort?: ((a: LowStockItemFilterCandidate, b: LowStockItemFilterCandidate) => number) | undefined;
+  },
+): Promise<StockLowItem[]> {
   const leadDays = options.leadDays ?? (await readStockLeadDays(ctx));
-  const today = await databaseToday(ctx.trx);
+  const today = options.today ?? (await databaseToday(ctx.trx));
   const { rows } = await buildLowStockItemsQuery(ctx.orgId, today, options.legalEntityId ?? null).execute(ctx.trx);
   const low = rows
     .flatMap((row) => {
       const figures = lowFigures({ onHand: row.on_hand, sold: row.sold, days: observedDays(today, row.first_move), leadDays });
-      return figures === null ? [] : [{ row, figures }];
+      if (figures === null) return [];
+      const candidate: LowStockItemFilterCandidate = {
+        itemId: row.item_id,
+        legalEntityId: row.legal_entity_id,
+        code: row.code,
+        onHand: plainQuantity(row.on_hand),
+        coverDays: figures.coverDays,
+      };
+      if (options.filter && !options.filter(candidate)) return [];
+      return [{ row, figures, candidate }];
     })
-    .sort((a, b) => a.figures.coverDays - b.figures.coverDays || a.row.code.localeCompare(b.row.code))
+    .sort((a, b) =>
+      options.sort
+        ? options.sort(a.candidate, b.candidate)
+        : a.figures.coverDays - b.figures.coverDays || a.row.code.localeCompare(b.row.code),
+    )
     .slice(0, options.limit);
   // A caller that only counts (Home) asks for no suppliers.
   const suppliers = options.suppliers === false ? new Map<string, Supplier>() : await suppliersOf(ctx, low.map((l) => l.row.item_id));
