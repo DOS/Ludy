@@ -2053,6 +2053,14 @@ export interface BudgetMonth0ContributorRef {
   workLocationId: string | null;
 }
 
+export interface BudgetMonth0RunLineContributorRef {
+  employeeId: string;
+  departmentId: string | null;
+  workLocationId: string | null;
+  hasNonZeroGross: boolean;
+  hasNonZeroCost: boolean;
+}
+
 export interface ComputedBudgetForecastInternal {
   result: HrBudgetForecastResult;
   legalEntityName: string;
@@ -2062,6 +2070,7 @@ export interface ComputedBudgetForecastInternal {
   resolveWorkLocationIdForLabel: (rawWorkLocation: string | null) => string | null;
   month0NonZeroEmployees: BudgetMonth0ContributorRef[];
   month0NonZeroOffers: BudgetMonth0ContributorRef[];
+  month0RunLineContributors: BudgetMonth0RunLineContributorRef[];
 }
 
 export interface ComputeBudgetForecastOptions {
@@ -3833,6 +3842,52 @@ async function computeBudgetForecastSnapshotInner(
       workLocationId: se.workLocationId,
     }));
 
+  const month0Runs = runsByMonth.get(startMonth) ?? [];
+  const month0LockedRuns = month0Runs.filter((r) =>
+    (LOCKED_RUN_STATUSES as readonly string[]).includes(r.status),
+  );
+  const month0DraftRuns = month0Runs.filter((r) => r.status === 'draft');
+  const month0ChosenRuns = month0LockedRuns.length > 0 ? month0LockedRuns : month0DraftRuns;
+  const month0LineAcc = new Map<
+    string,
+    {
+      employeeId: string;
+      departmentId: string | null;
+      workLocationId: string | null;
+      gross: ReturnType<typeof money>;
+      cost: ReturnType<typeof money>;
+    }
+  >();
+  for (const run of month0ChosenRuns) {
+    for (const line of linesByRun.get(run.id) ?? []) {
+      if (line.status === 'refused') continue;
+      const key = `${line.employee_id}::${line.department_id ?? ''}::${line.home_location_id ?? ''}`;
+      let acc = month0LineAcc.get(key);
+      if (!acc) {
+        acc = {
+          employeeId: line.employee_id,
+          departmentId: line.department_id,
+          workLocationId: line.home_location_id,
+          gross: ZERO,
+          cost: ZERO,
+        };
+        month0LineAcc.set(key, acc);
+      }
+      if (line.gross !== null) acc.gross = acc.gross.plus(money(line.gross));
+      const costVal = line.employer_cost ?? line.gross;
+      if (costVal !== null) acc.cost = acc.cost.plus(money(costVal));
+    }
+  }
+  const month0RunLineContributors: BudgetMonth0RunLineContributorRef[] = [
+    ...month0LineAcc.values(),
+  ].map((acc) => ({
+    employeeId: acc.employeeId,
+    departmentId: acc.departmentId,
+    workLocationId: acc.workLocationId,
+    hasNonZeroGross: !acc.gross.isZero(),
+    hasNonZeroCost: !acc.cost.isZero(),
+  }));
+
   return {
     legalEntityName: entityRow?.name ?? legalEntityId,
     forbiddenTerms: [...forbiddenSet].slice(0, 300),
@@ -3841,6 +3896,7 @@ async function computeBudgetForecastSnapshotInner(
     resolveWorkLocationIdForLabel: resolveOfferWorkLocationId,
     month0NonZeroEmployees,
     month0NonZeroOffers,
+    month0RunLineContributors,
     result: {
       legalEntityId,
       fiscalYear,

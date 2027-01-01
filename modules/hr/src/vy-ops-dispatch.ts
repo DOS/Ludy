@@ -2561,7 +2561,6 @@ async function buildPayrollBudgetDeptCostPack(
   // hourly_rate, raises, and offer deduplication have exact parity with payroll-budget.ts.
   const [
     deptMetaRows,
-    locMetaRows,
     budgetRunRows,
     costEmpRows,
     costTripRows,
@@ -2569,14 +2568,7 @@ async function buildPayrollBudgetDeptCostPack(
   ] = await Promise.all([
     ctx.trx
       .selectFrom('ludy_hr.department')
-      .select(['id', 'pay_function', 'archived_at'])
-      .where('org_id', '=', ctx.orgId)
-      .where('legal_entity_id', '=', entityId)
-      .limit(500)
-      .execute(),
-    ctx.trx
-      .selectFrom('ludy_hr.work_location')
-      .select(['id', 'name', 'code', 'archived_at'])
+      .select(['id', 'pay_function'])
       .where('org_id', '=', ctx.orgId)
       .where('legal_entity_id', '=', entityId)
       .limit(500)
@@ -2653,9 +2645,7 @@ async function buildPayrollBudgetDeptCostPack(
     costTripRows.length >= EXPENSE_QUERY_LIMIT ||
     costStaffRows.length >= EXPENSE_QUERY_LIMIT;
 
-  const activeDeptIds = new Set(deptMetaRows.filter((d) => d.archived_at === null).map((d) => d.id));
   const allDeptIds = new Set(deptMetaRows.map((d) => d.id));
-  const activeLocIds = new Set(locMetaRows.filter((l) => l.archived_at === null).map((l) => l.id));
   const deptPayFnById = new Map<string, HrPayFunction>();
   for (const d of deptMetaRows) {
     deptPayFnById.set(
@@ -2667,16 +2657,15 @@ async function buildPayrollBudgetDeptCostPack(
   const lockedRunIds = budgetRunRows
     .filter((r) => (BUDGET_COST_LOCKED_RUN_STATUSES as readonly string[]).includes(r.status))
     .map((r) => r.id);
-  const draftRunIds = budgetRunRows.filter((r) => r.status === 'draft').map((r) => r.id);
-  const budgetActualRunIds = lockedRunIds.length > 0 ? lockedRunIds : draftRunIds;
 
   // Query aggregated per-employee boolean non-zero flags directly in SQL so offsetting lines
   // (+X and -X) net to 0 and zero individual salaries ever enter JS.
   // Dept-cost lines match department-cost.ts (status = 'calculated' AND kind IN ('pay', 'adjustment')).
-  // Budget-actual lines match payroll-budget.ts (status <> 'refused').
-  const [costLineAggRes, budgetLineAggRes] = await Promise.all([
+  // Budget-actual contributors come straight from budgetComputed.month0RunLineContributors (same
+  // MVCC statement snapshot as actualPayrollVnd, avoiding equal-total READ COMMITTED substitution).
+  const costLineAggRes =
     lockedRunIds.length === 0
-      ? Promise.resolve({
+      ? {
           rows: [] as Array<{
             employee_id: string;
             department_id: string | null;
@@ -2691,8 +2680,8 @@ async function buildPayrollBudgetDeptCostPack(
             union_sum: string;
             cost_sum: string;
           }>,
-        })
-      : sql<{
+        }
+      : await sql<{
           employee_id: string;
           department_id: string | null;
           pay_function: string | null;
@@ -2732,47 +2721,7 @@ async function buildPayrollBudgetDeptCostPack(
             AND pl.status = 'calculated'
             AND pl.kind IN ('pay', 'adjustment')
           GROUP BY pl.employee_id, e.department_id, pe.pay_function
-        `.execute(ctx.trx),
-    budgetActualRunIds.length === 0
-      ? Promise.resolve({
-          rows: [] as Array<{
-            employee_id: string;
-            department_id: string | null;
-            home_location_id: string | null;
-            has_non_zero_gross: boolean;
-            has_non_zero_cost: boolean;
-            gross_sum: string;
-            cost_sum: string;
-          }>,
-        })
-      : sql<{
-          employee_id: string;
-          department_id: string | null;
-          home_location_id: string | null;
-          has_non_zero_gross: boolean;
-          has_non_zero_cost: boolean;
-          gross_sum: string;
-          cost_sum: string;
-        }>`
-          SELECT
-            pl.employee_id,
-            e.department_id,
-            e.home_location_id,
-            (SUM(COALESCE(pl.gross, 0)) <> 0) AS has_non_zero_gross,
-            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0) AS has_non_zero_cost,
-            SUM(COALESCE(pl.gross, 0))::text AS gross_sum,
-            SUM(COALESCE(pl.employer_cost, pl.gross, 0))::text AS cost_sum
-          FROM ludy_hr.payroll_line pl
-          INNER JOIN ludy_hr.payroll_employee e
-            ON e.org_id = pl.org_id
-            AND e.id = pl.employee_id
-          WHERE pl.org_id = ${ctx.orgId}::uuid
-            AND pl.legal_entity_id = ${entityId}::uuid
-            AND pl.run_id IN (${sql.join(budgetActualRunIds.map((id) => sql`${id}::uuid`))})
-            AND pl.status <> 'refused'
-          GROUP BY pl.employee_id, e.department_id, e.home_location_id
-        `.execute(ctx.trx),
-  ]);
+        `.execute(ctx.trx);
 
   const empDeptIdAll = new Map<string, string | null>(costEmpRows.map((e) => [e.id, e.department_id]));
 
@@ -3084,12 +3033,21 @@ async function buildPayrollBudgetDeptCostPack(
     const budgetBranchOfferCells = new Map<string, Set<string>>();
     const orgWagedEmps = new Set<string>();
 
+    // Use exact active department & branch sets from budgetComputed so concurrent archival
+    // cannot disagree with res.departmentSplits / res.branchSplits.
+    const budgetActiveDeptIds = new Set(
+      res.departmentSplits.map((s) => s.scopeId).filter((id): id is string => id !== null),
+    );
+    const budgetActiveLocIds = new Set(
+      res.branchSplits.map((s) => s.scopeId).filter((id): id is string => id !== null),
+    );
+
     // Use exact month-0 non-zero active employees & deduplicated offers from budgetComputed.
     for (const emp of budgetComputed.month0NonZeroEmployees) {
-      const deptKey = emp.departmentId && activeDeptIds.has(emp.departmentId)
+      const deptKey = emp.departmentId && budgetActiveDeptIds.has(emp.departmentId)
         ? emp.departmentId
         : BUDGET_COST_UNASSIGNED_KEY;
-      const locKey = emp.workLocationId && activeLocIds.has(emp.workLocationId)
+      const locKey = emp.workLocationId && budgetActiveLocIds.has(emp.workLocationId)
         ? emp.workLocationId
         : BUDGET_COST_UNASSIGNED_KEY;
       orgWagedEmps.add(emp.id);
@@ -3102,32 +3060,20 @@ async function buildPayrollBudgetDeptCostPack(
 
     const orgBurdenIncluded = budgetComputed.scopeEmployerBurdenByKey.get('org:') ?? true;
     const isRowNonZeroForBurden = (
-      row: { has_non_zero_gross: boolean; has_non_zero_cost: boolean },
+      row: { hasNonZeroGross: boolean; hasNonZeroCost: boolean },
       burdenIncluded: boolean,
-    ): boolean => (burdenIncluded ? row.has_non_zero_cost : row.has_non_zero_gross);
+    ): boolean => (burdenIncluded ? row.hasNonZeroCost : row.hasNonZeroGross);
 
-    let snapBudgetOrgGross = money(0);
-    let snapBudgetOrgCost = money(0);
-    const snapBudgetDeptGross = new Map<string, ReturnType<typeof money>>();
-    const snapBudgetDeptCost = new Map<string, ReturnType<typeof money>>();
-    const snapBudgetBranchGross = new Map<string, ReturnType<typeof money>>();
-    const snapBudgetBranchCost = new Map<string, ReturnType<typeof money>>();
-
-    for (const row of budgetLineAggRes.rows) {
-      const deptKey = row.department_id && activeDeptIds.has(row.department_id)
-        ? row.department_id
+    // Contributors come from the exact same payrollLinesRaw MVCC snapshot that computed
+    // budgetComputed.result actualPayrollVnd totals, closing the READ COMMITTED equal-total
+    // A -> A+B substitution race for both draft_run and locked_run.
+    for (const row of budgetComputed.month0RunLineContributors) {
+      const deptKey = row.departmentId && budgetActiveDeptIds.has(row.departmentId)
+        ? row.departmentId
         : BUDGET_COST_UNASSIGNED_KEY;
-      const locKey = row.home_location_id && activeLocIds.has(row.home_location_id)
-        ? row.home_location_id
+      const locKey = row.workLocationId && budgetActiveLocIds.has(row.workLocationId)
+        ? row.workLocationId
         : BUDGET_COST_UNASSIGNED_KEY;
-      const rowGross = money(row.gross_sum);
-      const rowCost = money(row.cost_sum);
-      snapBudgetOrgGross = snapBudgetOrgGross.plus(rowGross);
-      snapBudgetOrgCost = snapBudgetOrgCost.plus(rowCost);
-      snapBudgetDeptGross.set(deptKey, (snapBudgetDeptGross.get(deptKey) ?? money(0)).plus(rowGross));
-      snapBudgetDeptCost.set(deptKey, (snapBudgetDeptCost.get(deptKey) ?? money(0)).plus(rowCost));
-      snapBudgetBranchGross.set(locKey, (snapBudgetBranchGross.get(locKey) ?? money(0)).plus(rowGross));
-      snapBudgetBranchCost.set(locKey, (snapBudgetBranchCost.get(locKey) ?? money(0)).plus(rowCost));
       const deptBurdenIncluded =
         deptKey !== BUDGET_COST_UNASSIGNED_KEY
           ? (budgetComputed.scopeEmployerBurdenByKey.get(`department:${deptKey}`) ?? true)
@@ -3137,45 +3083,25 @@ async function buildPayrollBudgetDeptCostPack(
           ? (budgetComputed.scopeEmployerBurdenByKey.get(`work_location:${locKey}`) ?? true)
           : orgBurdenIncluded;
       if (isRowNonZeroForBurden(row, orgBurdenIncluded)) {
-        orgBudgetActualEmps.add(row.employee_id);
+        orgBudgetActualEmps.add(row.employeeId);
       }
       if (isRowNonZeroForBurden(row, deptBurdenIncluded)) {
-        ensureSet(actualEmpsByDept, deptKey).add(row.employee_id);
+        ensureSet(actualEmpsByDept, deptKey).add(row.employeeId);
       }
       if (isRowNonZeroForBurden(row, locBurdenIncluded)) {
-        ensureSet(actualEmpsByBranch, locKey).add(row.employee_id);
+        ensureSet(actualEmpsByBranch, locKey).add(row.employeeId);
       }
       if (isRowNonZeroForBurden(row, orgBurdenIncluded)) {
-        ensureSet(budgetDeptBranchActualCells, `${deptKey}::${locKey}`).add(row.employee_id);
+        ensureSet(budgetDeptBranchActualCells, `${deptKey}::${locKey}`).add(row.employeeId);
       }
     }
 
-    // Fail-closed same-snapshot verification for locked_run AND draft_run budget actuals.
-    const clampZero = (d: ReturnType<typeof money>) => (d.isNegative() ? money(0) : d);
-    const budgetSnapshotMismatch =
-      (res.currentMonthVariance.actualSource !== 'active_run_rate' &&
-        !clampZero(orgBurdenIncluded ? snapBudgetOrgCost : snapBudgetOrgGross).equals(
-          money(res.currentMonthVariance.actualPayrollVnd),
-        )) ||
-      res.departmentSplits.some((s) => {
-        if (s.actualSource === 'active_run_rate' || s.scopeId === null) return false;
-        const b = budgetComputed.scopeEmployerBurdenByKey.get(`department:${s.scopeId}`) ?? true;
-        const sum = clampZero((b ? snapBudgetDeptCost : snapBudgetDeptGross).get(s.scopeId) ?? money(0));
-        return !sum.equals(money(s.actualPayrollVnd));
-      }) ||
-      res.branchSplits.some((s) => {
-        if (s.actualSource === 'active_run_rate' || s.scopeId === null) return false;
-        const b = budgetComputed.scopeEmployerBurdenByKey.get(`work_location:${s.scopeId}`) ?? true;
-        const sum = clampZero((b ? snapBudgetBranchCost : snapBudgetBranchGross).get(s.scopeId) ?? money(0));
-        return !sum.equals(money(s.actualPayrollVnd));
-      });
-
     for (const offer of budgetComputed.month0NonZeroOffers) {
       orgBudgetOfferCands.add(offer.id);
-      const deptKey = offer.departmentId && activeDeptIds.has(offer.departmentId)
+      const deptKey = offer.departmentId && budgetActiveDeptIds.has(offer.departmentId)
         ? offer.departmentId
         : BUDGET_COST_UNASSIGNED_KEY;
-      const locKey = offer.workLocationId && activeLocIds.has(offer.workLocationId)
+      const locKey = offer.workLocationId && budgetActiveLocIds.has(offer.workLocationId)
         ? offer.workLocationId
         : BUDGET_COST_UNASSIGNED_KEY;
       ensureSet(offerCandsByDept, deptKey).add(offer.id);
@@ -3348,12 +3274,12 @@ async function buildPayrollBudgetDeptCostPack(
     const hasSoloBudgetBranchCostFnCell = (() => {
       if (res.currentMonthVariance.actualSource !== 'locked_run') return false;
       const locByEmp = new Map<string, string>();
-      for (const row of budgetLineAggRes.rows) {
+      for (const row of budgetComputed.month0RunLineContributors) {
         if (!isRowNonZeroForBurden(row, orgBurdenIncluded)) continue;
-        const locKey = row.home_location_id && activeLocIds.has(row.home_location_id)
-          ? row.home_location_id
+        const locKey = row.workLocationId && budgetActiveLocIds.has(row.workLocationId)
+          ? row.workLocationId
           : BUDGET_COST_UNASSIGNED_KEY;
-        locByEmp.set(row.employee_id, locKey);
+        locByEmp.set(row.employeeId, locKey);
       }
       const grossCells = new Map<string, Set<string>>();
       const insUnionCells = new Map<string, Set<string>>();
@@ -3399,21 +3325,12 @@ async function buildPayrollBudgetDeptCostPack(
       branchSup.unsafeDimensions[2] === true;
 
     budgetTotalsSuppressed =
-      budgetSnapshotMismatch ||
       res.currentMonthVariance.activeHeadcount === 1 ||
       orgBudgetActualEmps.size === 1 ||
       deptSup.unsafeDimensions[0] === true ||
       deptSup.unsafeDimensions[1] === true ||
       branchSup.unsafeDimensions[0] === true ||
       branchSup.unsafeDimensions[1] === true;
-    if (budgetSnapshotMismatch) {
-      for (const item of budgetDeptItems) {
-        if (!item.isVirtual) item.suppressed = true;
-      }
-      for (const item of budgetBranchItems) {
-        if (!item.isVirtual) item.suppressed = true;
-      }
-    }
 
     if (res.currentMonthVariance.actualSource === 'locked_run') {
       if (costTotalsSuppressed) budgetTotalsSuppressed = true;
