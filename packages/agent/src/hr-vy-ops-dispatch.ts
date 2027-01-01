@@ -49,6 +49,7 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'pit_annual_reconcile_pack',
   'payroll_budget_and_dept_cost_pack',
   'contractors_and_recruiting_pipeline_pack',
+  'offboarding_expenses_and_commission_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -60,7 +61,8 @@ function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
     kind === 'timesheet_signoff_and_exceptions_pack' ||
     kind === 'pit_annual_reconcile_pack' ||
     kind === 'payroll_budget_and_dept_cost_pack' ||
-    kind === 'contractors_and_recruiting_pipeline_pack'
+    kind === 'contractors_and_recruiting_pipeline_pack' ||
+    kind === 'offboarding_expenses_and_commission_pack'
   );
 }
 
@@ -120,6 +122,14 @@ const CONTRACTORS_RECRUITING_RE =
 // testing PROBATION_CONTRACT_RE, while keeping genuine dual-intent prompts ("thu viec va tuyen dung") ambiguous.
 const CONTRACTORS_RECRUITING_PROBATION_COLLISION_RE =
   /(?:(?:phu\s+luc|bang\s+ke|mau)\s+05[- ]?2(?:\/bk[- ]?qtt[- ]?tncn)?\b|\boffer\s+(?:sap\s+)?het\s+han\b)/g;
+const OFFBOARDING_EXPENSES_COMMISSION_RE =
+  /(?:offboarding\s*,?\s+expenses?\s+(?:&|and)\s+commissions?|nghi\s+viec\s*,?\s+hoan\s+ung\s+(?:&|va)\s+hoa\s+hong|quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement|\bhoan\s+ung(?:\s+chi\s+phi)?\b(?!\s+(?:chi\s+phi\s+)?cong\s+tac(?!\s+vien))|chi\s+phi\s+nhan\s+vien|quy\s+lat\s+vat|petty\s+cash|staff\s+expenses?|(?<!trip\s)\bexpense\s+claims?|(?<!trip\s)(?<!payroll\s)\bexpenses?\b|duplicate\s+(?:receipts?|expenses?|invoices?)|(?<!tap\s)\btrung\s+(?:hoa\s+don|bien\s+lai|chi\s+phi)\b|\bsoft[- ]?cap\b|\bhoa\s+hong(?:\s+ban\s+hang)?\b|truy\s+thu\s+hoa\s+hong|sales\s+commissions?|\bcommissions?\b|\bclawbacks?\b)/;
+// Strip pack #11 compound phrases that share a generic word with JOURNEY_RE ("nghi viec", "offboarding")
+// or ATTENDANCE_RE ("approval") while keeping genuine dual-intent prompts ambiguous.
+const OFFBOARDING_EXPENSES_JOURNEY_COLLISION_RE =
+  /(?:offboarding\s*,?\s+expenses?\s+(?:&|and)\s+commissions?|nghi\s+viec\s*,?\s+hoan\s+ung\s+(?:&|va)\s+hoa\s+hong|quyet\s+toan\s+nghi\s+viec|offboarding\s+settlement)/g;
+const ATTENDANCE_EXPLICIT_NON_APPROVAL_RE =
+  /(?:cham cong|nghi phep|tang ca|\bot\b|correction|don tu|duyet don|doi ca|cong tac(?!\s+vien)|triage|leave\s+requests?|overtime\s+requests?|time\s*off|attendance\s+correction|shift\s+swap|business\s+trip)/;
 
 export const zHrVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(HR_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -486,8 +496,18 @@ function extractSignals(
   if (PROBATION_CONTRACT_RE.test(textWithoutPack10Collisions)) {
     matchedTopics.push('probation_contract_renewal_pack');
   }
-  if (JOURNEY_RE.test(text)) matchedTopics.push('onboarding_offboarding_gaps_pack');
-  if (ATTENDANCE_RE.test(text) && (!matchedTimesheet || ATTENDANCE_TRIAGE_EXPLICIT_RE.test(text))) {
+  const matchedOffboardingExpenses = OFFBOARDING_EXPENSES_COMMISSION_RE.test(text);
+  const textWithoutPack11JourneyCollisions = text.replace(OFFBOARDING_EXPENSES_JOURNEY_COLLISION_RE, ' ');
+  if (JOURNEY_RE.test(textWithoutPack11JourneyCollisions)) {
+    matchedTopics.push('onboarding_offboarding_gaps_pack');
+  }
+  const attendanceMatched = matchedOffboardingExpenses
+    ? ATTENDANCE_EXPLICIT_NON_APPROVAL_RE.test(text)
+    : ATTENDANCE_RE.test(text);
+  if (
+    attendanceMatched &&
+    (!matchedTimesheet || ATTENDANCE_TRIAGE_EXPLICIT_RE.test(text))
+  ) {
     matchedTopics.push('attendance_approval_triage_pack');
   }
   if (matchedBhxhGl) matchedTopics.push('bhxh_gl_reconcile_pack');
@@ -496,6 +516,9 @@ function extractSignals(
   if (matchedPitAnnual) matchedTopics.push('pit_annual_reconcile_pack');
   if (matchedBudgetDeptCost) matchedTopics.push('payroll_budget_and_dept_cost_pack');
   if (CONTRACTORS_RECRUITING_RE.test(text)) matchedTopics.push('contractors_and_recruiting_pipeline_pack');
+  if (matchedOffboardingExpenses) {
+    matchedTopics.push('offboarding_expenses_and_commission_pack');
+  }
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -634,7 +657,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 10 PDPL-safe aggregate packs.
+ * into the 11 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -650,7 +673,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 10 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 11 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -784,6 +807,19 @@ export function deterministicHrVyOpsPlanFallback(
     };
   }
 
+  if (kind === 'offboarding_expenses_and_commission_pack') {
+    const month = facts.explicitMonth ?? signals.month ?? facts.defaultMonth;
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare PDPL-safe offboarding readiness, staff expense soft-cap/duplicate flags, and sales commission approval/clawback totals for ${month}; no names, notes, or individual amounts leave Ludy.`
+        : `Tổng hợp sẵn sàng quyết toán nghỉ việc, cảnh báo hoàn ứng chi phí và duyệt/truy thu hoa hồng tháng ${month} an toàn PDPL; không gửi tên, ghi chú hay số tiền cá nhân cho AI.`,
+    };
+  }
+
   return {
     kind: 'attendance_approval_triage_pack',
     month: null,
@@ -803,16 +839,17 @@ export function deterministicHrVyOpsPlanFallback(
 export function buildHrVyOpsDispatchPlanPrompt(facts: HrVyOpsPlanFacts): HrVyOpsPlanPrompt {
   const langName = facts.language === 'vi' ? 'Vietnamese' : 'English';
   const signals = extractSignals(facts.taskText, facts.todayIso, facts.language);
-  const isPack10Single =
+  const isPack10Or11Single =
     signals.matchedTopics.length === 1 &&
-    signals.matchedTopics[0] === 'contractors_and_recruiting_pipeline_pack';
+    (signals.matchedTopics[0] === 'contractors_and_recruiting_pipeline_pack' ||
+      signals.matchedTopics[0] === 'offboarding_expenses_and_commission_pack');
   const effectiveDefaultMonth =
     signals.matchedTopics.length === 1 && signals.matchedTopics[0] === 'pit_annual_reconcile_pack'
       ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
-      : isPack10Single
+      : isPack10Or11Single
         ? (facts.explicitMonth ?? facts.defaultMonth)
         : facts.defaultMonth;
-  const effectiveExtractedMonth = isPack10Single
+  const effectiveExtractedMonth = isPack10Or11Single
     ? (facts.explicitMonth ?? signals.month)
     : signals.month;
 
@@ -878,7 +915,10 @@ export function validateHrVyOpsDispatchPlanOutput(
         ? (output.month ??
           (output.kind === 'pit_annual_reconcile_pack'
             ? (facts.explicitMonth ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
-            : facts.defaultMonth))
+            : output.kind === 'contractors_and_recruiting_pipeline_pack' ||
+                output.kind === 'offboarding_expenses_and_commission_pack'
+              ? (facts.explicitMonth ?? facts.defaultMonth)
+              : facts.defaultMonth))
         : null,
       horizonDays: output.kind === 'probation_contract_renewal_pack' ? (output.horizonDays ?? 30) : 30,
       journeyFilter: output.kind === 'onboarding_offboarding_gaps_pack' ? (output.journeyFilter ?? 'all') : 'all',
@@ -964,7 +1004,8 @@ export async function planHrVyOpsDispatch(
       const expectedMonth = usesMonthParam(expectedKind)
         ? (expectedKind === 'pit_annual_reconcile_pack'
             ? (facts.explicitMonth ?? signals.month ?? defaultPitAnnualTaxYearMonth(facts.todayIso))
-            : expectedKind === 'contractors_and_recruiting_pipeline_pack'
+            : expectedKind === 'contractors_and_recruiting_pipeline_pack' ||
+                expectedKind === 'offboarding_expenses_and_commission_pack'
               ? (facts.explicitMonth ?? signals.month ?? facts.defaultMonth)
               : (signals.month ?? facts.defaultMonth))
         : null;

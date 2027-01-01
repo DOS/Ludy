@@ -1337,4 +1337,160 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).not.toContain('15000000');
     expect(built.prompt).toContain('contractors_and_recruiting_pipeline_pack');
   });
+
+  it('routes offboarding_expenses_and_commission_pack deterministically and guards dual-intent and PII (#14336)', () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra quyết toán nghỉ việc tháng 2026-11',
+      }),
+    ).toMatchObject({ kind: 'offboarding_expenses_and_commission_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát hoàn ứng chi phí và cảnh báo trùng hóa đơn tháng 2026-10',
+      }),
+    ).toMatchObject({ kind: 'offboarding_expenses_and_commission_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra truy thu hoa hồng bán hàng tháng 2026-10',
+      }),
+    ).toMatchObject({ kind: 'offboarding_expenses_and_commission_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review offboarding settlement, expense claims, and duplicate receipts for 2026-11',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'offboarding_expenses_and_commission_pack', month: '2026-11' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review sales commission approvals and clawbacks for 2026-10',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'offboarding_expenses_and_commission_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra hoa hồng tháng 2026-11',
+        explicitMonth: '2026-09',
+      }),
+    ).toMatchObject({ kind: 'offboarding_expenses_and_commission_pack', month: '2026-09' });
+    const builtExplicit = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Kiểm tra hoàn ứng tháng 2026-11',
+      explicitMonth: '2026-09',
+    });
+    expect(builtExplicit.prompt).toContain('DefaultMonth: 2026-09');
+    expect(builtExplicit.prompt).toContain('ExtractedMonth: 2026-09');
+    // Dual-intent prompts stay ambiguous (kind: null).
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra hành trình nghỉ việc và hoàn ứng chi phí tháng 2026-10',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Chốt lương và truy thu hoa hồng tháng 2026-10',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra CTV và hoa hồng tháng 2026-10',
+      }).kind,
+    ).toBeNull();
+    // Ensure unrelated journey/attendance/budget prompts remain unaffected and word boundaries hold.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tập trung chi phí nhân sự theo phòng ban tháng 2026-10',
+      }).kind,
+    ).toBe('payroll_budget_and_dept_cost_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Offboarding, expenses & commission',
+        language: 'en',
+      }).kind,
+    ).toBe('offboarding_expenses_and_commission_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Nghỉ việc, hoàn ứng & hoa hồng',
+      }).kind,
+    ).toBe('offboarding_expenses_and_commission_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Business trip expense approval for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Business trip expense claims pending approval for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt hoàn ứng công tác phí tháng 2026-10',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review payroll expenses for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBe('payroll_close_readiness_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review expense claims pending approval for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBe('offboarding_expenses_and_commission_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Review expense approval and leave requests for 2026-10',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra khoa hong tháng 2026-10',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra hành trình nghỉ việc tháng 2026-10',
+      }).kind,
+    ).toBe('onboarding_offboarding_gaps_pack');
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt đơn nghỉ phép tháng 2026-10',
+      }).kind,
+    ).toBe('attendance_approval_triage_pack');
+    // Zero PII in outbound prompt.
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Hoàn ứng chi phí cho Private Employee Name, 2500000 VND, hóa đơn Grab',
+    });
+    expect(built.prompt).not.toContain('Private Employee Name');
+    expect(built.prompt).not.toContain('2500000');
+    expect(built.prompt).not.toContain('Grab');
+    expect(built.prompt).toContain('offboarding_expenses_and_commission_pack');
+  });
 });

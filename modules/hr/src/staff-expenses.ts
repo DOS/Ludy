@@ -387,7 +387,11 @@ export async function loadCrossTableDuplicateInfos(
   trx: Trx,
   orgId: string,
   targets: readonly DuplicateCandidate[],
-  options: { employeeId?: string | undefined } = {},
+  options: {
+    employeeId?: string | undefined;
+    legalEntityId?: string | undefined;
+    excludeErased?: boolean | undefined;
+  } = {},
 ): Promise<Map<string, DuplicateInfo>> {
   const result = new Map<string, DuplicateInfo>();
   for (const t of targets) {
@@ -414,6 +418,20 @@ export async function loadCrossTableDuplicateInfos(
     options.employeeId !== undefined
       ? sql`AND x.employee_id = ${options.employeeId}::uuid`
       : sql``;
+  const claimLeFilter =
+    options.legalEntityId !== undefined
+      ? sql`AND c.legal_entity_id = ${options.legalEntityId}::uuid AND ${legalEntityScopeSql('c.legal_entity_id')}`
+      : sql``;
+  const tripLeFilter =
+    options.legalEntityId !== undefined
+      ? sql`AND b.legal_entity_id = ${options.legalEntityId}::uuid AND ${legalEntityScopeSql('b.legal_entity_id')}`
+      : sql``;
+  const claimErasedJoin = options.excludeErased
+    ? sql`INNER JOIN ludy_hr.payroll_employee ec ON ec.org_id = c.org_id AND ec.id = c.employee_id AND ec.erased_at IS NULL`
+    : sql``;
+  const tripErasedJoin = options.excludeErased
+    ? sql`INNER JOIN ludy_hr.payroll_employee eb ON eb.org_id = b.org_id AND eb.id = b.employee_id AND eb.erased_at IS NULL`
+    : sql``;
 
   const { rows: aggRows } = await sql<{
     target_id: string;
@@ -455,8 +473,10 @@ export async function loadCrossTableDuplicateInfos(
         c.invoice_number,
         c.receipt_sha256
       FROM ludy_hr.staff_expense_claim c
+      ${claimErasedJoin}
       WHERE c.org_id = ${orgId}::uuid
         AND c.status IN ('draft', 'submitted', 'approved')
+        ${claimLeFilter}
       UNION ALL
       SELECT
         b.id,
@@ -468,8 +488,10 @@ export async function loadCrossTableDuplicateInfos(
         b.invoice_number,
         b.receipt_sha256
       FROM ludy_hr.business_trip_expense b
+      ${tripErasedJoin}
       WHERE b.org_id = ${orgId}::uuid
         AND b.status IN ('draft', 'submitted', 'approved')
+        ${tripLeFilter}
     )
     SELECT
       t.target_key AS target_id,
