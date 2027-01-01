@@ -1,6 +1,6 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearch } from '@tanstack/react-router';
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import type { z } from 'zod';
 import { UNCLASSIFIED_ACCOUNT_CODE, vietnamToday, type zPurchaseDocument } from '@ludy/kernel-contract';
@@ -15,7 +15,8 @@ import { useChosenEntity } from '../components/entity-switcher.tsx';
 import { RecordNotesPanel, notesInstalled } from '../components/notes-panel.tsx';
 import { CoworkerAttribution, ProposalSurface } from '../components/proposal-surface.tsx';
 import { CodeText, DataTable, Empty, ErrorText, LoadError, MoneyText, PageHeader, PeekSheet, TableSkeleton } from '../components/ui.tsx';
-import { errorMessage, fetchFile, orpc } from '../lib/api.ts';
+import { errorMessage, fetchFile, getCurrentOrg, orpc } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
 import { isZeroAmount } from '../lib/decimal.ts';
 import { isXmlInvoiceFile, parseEInvoiceXmlPreview, type EInvoiceXmlPreview } from '../lib/einvoice-xml-preview.ts';
 import { useFormat, useOrgCurrency } from '../i18n/provider.tsx';
@@ -31,10 +32,23 @@ import {
   type DocumentDirectionFilter,
   type DocumentStatusFilter,
 } from '../lib/documents-csv.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultDocumentExportsInput,
+  defaultFilesBatchInput,
+  defaultJournalGetInput,
+  normalizeDocumentId,
+  prefetchDocumentDetail,
+  scheduleIdleDocumentWarm,
+  selectIdleWarmDocumentIds,
+  type HoverPrefetchScheduler,
+} from '../lib/documents-prefetch.ts';
 import { useListPeekNav } from '../lib/list-peek-nav.ts';
 import { installedModules } from '../lib/org-modules.ts';
 import { proposalSource } from '../lib/proposed-by.ts';
+import { isSaveDataEnabled } from '../lib/route-prefetch.ts';
 import { documentNumber } from '../lib/search.ts';
+import { useDocumentVisible } from '../lib/use-document-visible.ts';
 import { InvoiceCorrections } from '../components/invoice-corrections.tsx';
 import { VoucherPrintSheet } from '../components/voucher-print-sheet.tsx';
 
@@ -351,6 +365,8 @@ function DocumentRow({
   selected,
   onInspect,
   onRowClick,
+  onPrefetchStart,
+  onPrefetchCancel,
 }: {
   d: PurchaseDocument;
   slug: string;
@@ -358,6 +374,8 @@ function DocumentRow({
   selected: boolean;
   onInspect: (id: string, trigger: HTMLElement) => void;
   onRowClick: (id: string, event: MouseEvent<HTMLTableRowElement>) => void;
+  onPrefetchStart: (id: string) => void;
+  onPrefetchCancel: (id: string) => void;
 }) {
   const t = useTranslations('documents');
   const tn = useTranslations('notes');
@@ -370,7 +388,37 @@ function DocumentRow({
         data-testid="document-row"
         data-peek-row={d.id}
         data-selected={selected ? 'true' : undefined}
-        onClick={(event) => onRowClick(d.id, event)}
+        onClick={(event) => {
+          onPrefetchCancel(d.id);
+          onRowClick(d.id, event);
+        }}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'touch') return;
+          onPrefetchStart(d.id);
+        }}
+        onPointerLeave={() => onPrefetchCancel(d.id)}
+        onFocus={(e) => {
+          if (
+            typeof Node !== 'undefined' &&
+            e.relatedTarget instanceof Node &&
+            typeof e.currentTarget.contains === 'function' &&
+            e.currentTarget.contains(e.relatedTarget)
+          ) {
+            return;
+          }
+          onPrefetchStart(d.id);
+        }}
+        onBlur={(e) => {
+          if (
+            typeof Node !== 'undefined' &&
+            e.relatedTarget instanceof Node &&
+            typeof e.currentTarget.contains === 'function' &&
+            e.currentTarget.contains(e.relatedTarget)
+          ) {
+            return;
+          }
+          onPrefetchCancel(d.id);
+        }}
         className={cn(
           'cursor-pointer',
           d.voided && 'opacity-60',
@@ -407,7 +455,10 @@ function DocumentRow({
               data-peek-trigger={d.id}
               data-testid="document-peek-btn"
               aria-label={t('peek.inspectOf', { name })}
-              onClick={(event) => onInspect(d.id, event.currentTarget)}
+              onClick={(event) => {
+                onPrefetchCancel(d.id);
+                onInspect(d.id, event.currentTarget);
+              }}
             >
               {t('peek.inspect')}
             </Button>
@@ -559,6 +610,9 @@ export function DocumentsPage() {
   });
 
   const activeDoc = peek.activeItem;
+  const activeQueryClient = useQueryClient();
+  const pageVisible = useDocumentVisible();
+  const cacheEpoch = getCacheEpoch(activeQueryClient);
   const filesBatchSupported = Boolean((orpc as { files?: { batch?: { queryOptions?: unknown } } }).files?.batch?.queryOptions);
   const fileQuery = useQuery({
     ...(filesBatchSupported && activeDoc?.sourceFileId
@@ -603,6 +657,194 @@ export function DocumentsPage() {
       : { queryKey: ['documents', 'exports', 'noop'], queryFn: async () => [] }),
     enabled: Boolean(peek.open && activeDoc && exportsSupported && installedModules().includes('finance')),
   });
+
+  const entityScopeKey = `${slug}:${entity.legalEntityId ?? ''}`;
+  const activeSlugRef = useRef(slug);
+  activeSlugRef.current = slug;
+  const activeEntityScopeKeyRef = useRef(entityScopeKey);
+  activeEntityScopeKeyRef.current = entityScopeKey;
+  const visibleDocsById = useMemo(() => {
+    const map = new Map<string, PurchaseDocument>();
+    for (const item of visibleDocs) {
+      const normalized = normalizeDocumentId(item.id);
+      if (normalized && !map.has(normalized)) {
+        map.set(normalized, item);
+      }
+    }
+    return map;
+  }, [visibleDocs]);
+  const visibleDocsByIdRef = useRef<ReadonlyMap<string, PurchaseDocument>>(visibleDocsById);
+  visibleDocsByIdRef.current = visibleDocsById;
+  const pendingPrefetchRef = useRef<{ id: string; org: string; entityKey: string; epoch: number } | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+
+  const triggerDocumentPrefetch = useCallback(
+    (
+      docId: string,
+      expectedOrg: string,
+      expectedEntityKey: string,
+      expectedEpoch: number,
+      opts?: { ignoreInvalidatedWithinStaleTime?: boolean | undefined },
+    ) => {
+      const normalizedId = normalizeDocumentId(docId);
+      if (!normalizedId) return Promise.resolve();
+      if (!expectedOrg || activeSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (activeEntityScopeKeyRef.current !== expectedEntityKey) return Promise.resolve();
+      if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return Promise.resolve();
+      if (getCurrentOrg() !== expectedOrg) return Promise.resolve();
+      const targetDoc = visibleDocsByIdRef.current.get(normalizedId);
+      if (!targetDoc) return Promise.resolve();
+
+      const financeInstalled = installedModules().includes('finance');
+      return prefetchDocumentDetail(
+        {
+          queryClient: activeQueryClient,
+          orgSlug: expectedOrg,
+          getCurrentOrg: () => {
+            if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return null;
+            return getCurrentOrg();
+          },
+          isCancelled: () => {
+            if (activeSlugRef.current !== expectedOrg) return true;
+            if (activeEntityScopeKeyRef.current !== expectedEntityKey) return true;
+            if (getCacheEpoch(activeQueryClient) !== expectedEpoch) return true;
+            return getCurrentOrg() !== expectedOrg;
+          },
+          getFileBatchQueryOptions: filesBatchSupported
+            ? (sourceFileId) =>
+                orpc.files.batch.queryOptions({ input: defaultFilesBatchInput(sourceFileId) })
+            : undefined,
+          getJournalGetQueryOptions: journalGetSupported
+            ? (journalEntryId) =>
+                orpc.journal.get.queryOptions({ input: defaultJournalGetInput(journalEntryId) })
+            : undefined,
+          getExportsQueryOptions:
+            exportsSupported && financeInstalled
+              ? (documentId) =>
+                  orpc.documents.exports.queryOptions({ input: defaultDocumentExportsInput(documentId) })
+              : undefined,
+          getEpoch: () => getCacheEpoch(activeQueryClient),
+          ignoreInvalidatedWithinStaleTime: opts?.ignoreInvalidatedWithinStaleTime,
+        },
+        targetDoc,
+      );
+    },
+    [activeQueryClient, filesBatchSupported, journalGetSupported, exportsSupported],
+  );
+
+  const warmFilterKey = JSON.stringify({
+    slug,
+    legalEntityId: entity.legalEntityId ?? '',
+    directionFilter,
+    statusFilter,
+    term,
+  });
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((docId) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.id !== docId) return;
+      if (!visibleDocsByIdRef.current.has(docId)) return;
+      void triggerDocumentPrefetch(docId, pending.org, pending.entityKey, pending.epoch);
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [triggerDocumentPrefetch]);
+
+  useEffect(() => {
+    return () => {
+      pendingPrefetchRef.current = null;
+      prefetchSchedulerRef.current?.cancel();
+    };
+  }, [slug, cacheEpoch, warmFilterKey]);
+
+  const scheduleDocumentPrefetch = useCallback(
+    (docId: string) => {
+      const normalizedId = normalizeDocumentId(docId);
+      if (!normalizedId || !visibleDocsByIdRef.current.has(normalizedId)) return;
+      const originOrg = activeSlugRef.current;
+      if (!originOrg || getCurrentOrg() !== originOrg) return;
+      pendingPrefetchRef.current = {
+        id: normalizedId,
+        org: originOrg,
+        entityKey: activeEntityScopeKeyRef.current,
+        epoch: getCacheEpoch(activeQueryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(normalizedId);
+    },
+    [activeQueryClient],
+  );
+
+  const cancelDocumentPrefetch = useCallback((docId?: string) => {
+    const normalizedId = docId !== undefined ? normalizeDocumentId(docId) : undefined;
+    if (docId !== undefined && !normalizedId) return;
+    if (normalizedId === undefined || pendingPrefetchRef.current?.id === normalizedId) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(normalizedId ?? undefined);
+  }, []);
+
+  const listReadyForWarm =
+    entity.ready &&
+    Boolean(slug) &&
+    !docs.isPending &&
+    !docs.isFetching &&
+    !docs.isPlaceholderData &&
+    !docs.error &&
+    visibleDocs.length > 0;
+  const idleWarmIds = useMemo(
+    () => selectIdleWarmDocumentIds(visibleDocs),
+    [visibleDocs],
+  );
+  const idleWarmKey = idleWarmIds.join(',');
+  const idleWarmIdsRef = useRef(idleWarmIds);
+  idleWarmIdsRef.current = idleWarmIds;
+
+  // Idle-warm preview detail queries (`files.batch`, `journal.get`, `documents.exports` when supported)
+  // for up to 2 visible documents, skipping hidden tabs, Save-Data, and empty lists.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const targets = idleWarmIdsRef.current;
+    if (targets.length === 0) return;
+    if (document.visibilityState !== 'visible' || isSaveDataEnabled()) return;
+    const originSlug = slug;
+    const originEntityKey = entityScopeKey;
+    const originEpoch = getCacheEpoch(activeQueryClient);
+    if (!originSlug || getCurrentOrg() !== originSlug) return;
+
+    const handle = scheduleIdleDocumentWarm({
+      ids: targets,
+      isCancelled: () => {
+        if (activeSlugRef.current !== originSlug) return true;
+        if (activeEntityScopeKeyRef.current !== originEntityKey) return true;
+        if (getCacheEpoch(activeQueryClient) !== originEpoch) return true;
+        return getCurrentOrg() !== originSlug;
+      },
+      onWarm: (targetId) =>
+        triggerDocumentPrefetch(targetId, originSlug, originEntityKey, originEpoch, {
+          ignoreInvalidatedWithinStaleTime: true,
+        }),
+    });
+    return () => handle.cancel();
+  }, [
+    activeQueryClient,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    entityScopeKey,
+    cacheEpoch,
+    warmFilterKey,
+    idleWarmKey,
+    triggerDocumentPrefetch,
+  ]);
 
   const [fileAction, setFileAction] = useState<'open' | 'download' | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -865,6 +1107,8 @@ export function DocumentsPage() {
                     selected={peek.selectedId === d.id}
                     onInspect={peek.openPeek}
                     onRowClick={peek.onRowClick}
+                    onPrefetchStart={scheduleDocumentPrefetch}
+                    onPrefetchCancel={cancelDocumentPrefetch}
                   />
                 ))}
               </DataTable>
