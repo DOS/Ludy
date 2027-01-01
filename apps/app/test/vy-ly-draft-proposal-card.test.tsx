@@ -327,4 +327,27 @@ describe('VyLyDraftProposalCard CIT evidence & expense variance (#14245)', () =>
     expect(enHtml).not.toContain('\u2014');
     expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
   });
+
+  it('shows non-VND skip notice and truncated warning instead of clean message', () => {
+    const base = makeCitExpenseDraft();
+    const nonVndHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        currency: 'USD',
+        citEvidence: { ...base.citEvidence, categories: [], scannedDocumentCount: 0, flaggedInvoiceCount: 0, totalCitExposure: '0' },
+      }),
+    );
+    expect(nonVndHtml).toContain('data-testid="vy-ly-cit-skipped-non-vnd"');
+    expect(nonVndHtml).toContain('skipped for USD');
+    expect(nonVndHtml).not.toContain('No purchase invoices require additional CIT evidence');
+
+    const truncHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        citEvidence: { ...base.citEvidence, categories: [], sourceTruncated: true },
+      }),
+    );
+    expect(truncHtml).toContain('No flagged invoices in the scanned slice');
+    expect(truncHtml).not.toContain('No purchase invoices require additional CIT evidence');
+  });
 });

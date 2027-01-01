@@ -613,6 +613,27 @@ function resolveBooksHealthCandidates(
   return { months, explicitMonths: [...explicitSet], ambiguousDate: explicit.ambiguousDate };
 }
 
+function parseQuarterNumber(raw: string): number | null {
+  const token = raw.toLowerCase();
+  if (token === '1' || token === 'i') return 1;
+  if (token === '2' || token === 'ii') return 2;
+  if (token === '3' || token === 'iii') return 3;
+  if (token === '4' || token === 'iv') return 4;
+  return null;
+}
+
+function currentQuarterOf(currentMonth: string): string {
+  const year = Number(currentMonth.slice(0, 4));
+  const q = Math.ceil(Number(currentMonth.slice(5, 7)) / 3);
+  return `${year}-Q${q}`;
+}
+
+function previousQuarterOf(currentMonth: string): string {
+  const year = Number(currentMonth.slice(0, 4));
+  const q = Math.ceil(Number(currentMonth.slice(5, 7)) / 3);
+  return q === 1 ? `${year - 1}-Q4` : `${year}-Q${q - 1}`;
+}
+
 function resolveYearlessQuarter(quarter: number, currentMonth: string): string {
   const curYear = Number(currentMonth.slice(0, 4));
   const endMonth = `${curYear}-${String(quarter * 3).padStart(2, '0')}`;
@@ -644,8 +665,9 @@ function extractCitExpensePeriodCandidates(
     }
   };
   let outOfRangeYear = false;
-  const recordExplicitQuarter = (year: string, q: string) => {
-    const candidate = `${year}-Q${q}`;
+  const recordExplicitQuarter = (year: string, qRaw: string) => {
+    const q = parseQuarterNumber(qRaw);
+    const candidate = q !== null ? `${year}-Q${q}` : '';
     if (zCitExpensePeriodStr.safeParse(candidate).success) {
       addQuarter(candidate);
     } else {
@@ -658,23 +680,56 @@ function extractCitExpensePeriodCandidates(
     recordExplicitQuarter(y, q);
     return ' ';
   });
-  remainder = remainder.replace(/\b(?:q|quy)\s*([1-4])\s*(?:[/-]|nam)\s*(\d{4})\b/gi, (_m, q: string, y: string) => {
-    recordExplicitQuarter(y, q);
-    return ' ';
-  });
-  remainder = remainder.replace(/\b(?:q|quy)\s*([1-4])\s+(\d{4})\b/gi, (_m, q: string, y: string) => {
-    recordExplicitQuarter(y, q);
-    return ' ';
-  });
-  remainder = remainder.replace(/\b(?:q|quy)\s*([1-4])(?![0-9])/gi, (_m, q: string) => {
-    const candidate = resolveYearlessQuarter(Number(q), currentMonth);
-    if (zCitExpensePeriodStr.safeParse(candidate).success) {
-      addQuarter(candidate);
-    } else {
-      outOfRangeYear = true;
-    }
-    return ' ';
-  });
+  remainder = remainder.replace(
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s*(?:[/-]|nam)\s*(\d{4})\b/gi,
+    (_m, q: string, y: string) => {
+      recordExplicitQuarter(y, q);
+      return ' ';
+    },
+  );
+  remainder = remainder.replace(
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s+(\d{4})\b/gi,
+    (_m, q: string, y: string) => {
+      recordExplicitQuarter(y, q);
+      return ' ';
+    },
+  );
+  remainder = remainder.replace(
+    /\b(?:quy\s+(?:truoc|vua\s+roi)|(?:last|previous)\s+quarter)\b/gi,
+    () => {
+      const candidate = previousQuarterOf(currentMonth);
+      if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
+      else outOfRangeYear = true;
+      return ' ';
+    },
+  );
+  remainder = remainder.replace(
+    /\b(?:quy\s+nay|(?:this|current)\s+quarter)\b/gi,
+    () => {
+      const candidate = currentQuarterOf(currentMonth);
+      if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
+      else outOfRangeYear = true;
+      return ' ';
+    },
+  );
+  remainder = remainder.replace(
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)(?![a-z0-9])/gi,
+    (_m, qRaw: string) => {
+      const q = parseQuarterNumber(qRaw);
+      if (q === null) {
+        outOfRangeYear = true;
+        return ' ';
+      }
+      const candidate = resolveYearlessQuarter(q, currentMonth);
+      if (zCitExpensePeriodStr.safeParse(candidate).success) {
+        addQuarter(candidate);
+      } else {
+        outOfRangeYear = true;
+      }
+      return ' ';
+    },
+  );
+  const unparsedQuarterMention = /\b(?:quarter|quy)\b/i.test(remainder);
 
   const resolvedMonths = resolveBooksHealthCandidates(remainder, todayIso, language);
   const validMonths = resolvedMonths.months.filter((m) => zCitExpensePeriodStr.safeParse(m).success);
@@ -683,7 +738,7 @@ function extractCitExpensePeriodCandidates(
   }
 
   const total = quarters.length + validMonths.length;
-  if (outOfRangeYear || resolvedMonths.ambiguousDate || total > 1) {
+  if (unparsedQuarterMention || outOfRangeYear || resolvedMonths.ambiguousDate || total > 1) {
     return { period: null, hasAnyMention: true, ambiguous: true };
   }
   if (quarters.length === 1) {
@@ -1112,10 +1167,18 @@ export function validateVyLyDispatchPlanOutput(
       facts.todayIso,
       facts.language,
     );
-    if (month !== null && !isPeriodEnded(month, currentMonth)) {
-      if (taskPeriod.hasAnyMention) {
+    if (taskPeriod.ambiguous) {
+      return { kind: 'none', reason: 'ambiguous_month' };
+    }
+    if (taskPeriod.period !== null) {
+      if (!isPeriodEnded(taskPeriod.period, currentMonth)) {
         return { kind: 'none', reason: 'unended_period' };
       }
+      if (output.month !== taskPeriod.period) {
+        month = taskPeriod.period;
+        finalRationale = citExpenseRationale(taskPeriod.period);
+      }
+    } else if (month !== null && !isPeriodEnded(month, currentMonth)) {
       month = lastEndedMonth;
       finalRationale = citExpenseRationale(lastEndedMonth);
     }

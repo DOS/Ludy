@@ -41526,6 +41526,8 @@ export const en = {
     vyLyDraftCitEvidenceMissingItemsLabel: 'Missing items',
     vyLyDraftCitEvidenceExposureLabel: 'CIT exposure',
     vyLyDraftCitEvidenceClean: 'No purchase invoices require additional CIT evidence in this period.',
+    vyLyDraftCitEvidenceSkippedNonVnd: 'Vietnamese CIT evidence checks apply to VND books only (skipped for {currency}).',
+    vyLyDraftCitEvidenceTruncatedNoMatches: 'No flagged invoices in the scanned slice; completeness could not be verified.',
     vyLyDraftExpenseVarianceHeading: 'Top expense-account variance ({month})',
     vyLyDraftExpenseVarianceEmpty: 'No expense accounts exceeded the variance thresholds in this month.',
     vyLyDraftExpenseActualCol: 'Actual',

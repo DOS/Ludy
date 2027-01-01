@@ -2569,8 +2569,77 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       ]);
       expect(qDetail.vyLyDraft.citEvidence.scannedDocumentCount).toBe(1);
       expect(qDetail.vyLyDraft.citEvidence.flaggedInvoiceCount).toBe(1);
+      expect(qDetail.vyLyDraft.citEvidence.categories).toEqual([
+        { category: 'non_cash_over_threshold', invoiceCount: 1 },
+      ]);
       expect(qDetail.vyLyDraft.citEvidence.totalCitExposure).toBe(expectedQExposure.toString());
       expect(qDetail.vyLyDraft.expenseVariance.month).toBe(`${qYear}-12`);
+    }
+
+    // Below-threshold invoice dated in month 1 and posted in month 2 of the same quarter
+    // must NOT be spuriously flagged as cross_period_accrual.
+    const { orgId: qSmallOrgId } = await createOrg(rt, asUser(owner), `W46QSmall ${randomUUID().slice(0, 6)}`);
+    await setLyEntitlement(qSmallOrgId, 'active', true);
+    const qSmallEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [qSmallOrgId],
+          )
+        ).rows[0]!.id,
+    );
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const vId = randomUUID();
+      const dId = randomUUID();
+      const eId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name, email)
+         VALUES ($1, $2, 'organization', 'Small Cross Period Q', $3)`,
+        [qSmallOrgId, vId, `qs-${vId.slice(0, 8)}@example.test`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (org_id, id, legal_entity_id, party_id, invoice_series, invoice_number, invoice_date, currency, subtotal, vat_amount, total, direction, payment_method)
+         VALUES ($1, $2, $3, $4, 'C26TQS', 'QS-SMALL-1', $5::date, 'VND', 2000000::numeric, 0, 2000000::numeric, 'purchase', 'bank_transfer')`,
+        [qSmallOrgId, dId, qSmallEntityId, vId, `${qYear}-10-30`],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, legal_entity_id, entry_date, description, source_type, source_id)
+         VALUES ($1, $2, $3, $4::date, 'Small cross period Q', 'finance.purchase_document', $5)`,
+        [qSmallOrgId, eId, qSmallEntityId, `${qYear}-11-02`, dId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id)
+         VALUES ($1, $2, 1, '1561', 2000000::numeric, 0, $3, $4),
+                ($1, $2, 2, '331', 0, 2000000::numeric, $3, $4)`,
+        [qSmallOrgId, eId, vId, qSmallEntityId],
+      );
+      await syncPeriodBalanceDelta(c, qSmallOrgId, eId);
+      await c.query('COMMIT');
+    });
+    const qSmallRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: endedQuarter,
+        legalEntityId: qSmallEntityId,
+        lang: 'en',
+        idempotencyKey: 'cit-qsmall-001',
+      },
+      { actor: asUser(owner), orgId: qSmallOrgId, idempotencyKey: randomUUID() },
+    );
+    expect(qSmallRes.status).toBe('prepared');
+    const qSmallDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: qSmallRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId: qSmallOrgId },
+    );
+    if (qSmallDetail.vyLyDraft?.draftType === 'cit_evidence_and_expense_variance_pack') {
+      expect(qSmallDetail.vyLyDraft.citEvidence.scannedDocumentCount).toBe(1);
+      expect(qSmallDetail.vyLyDraft.citEvidence.flaggedInvoiceCount).toBe(0);
+      expect(qSmallDetail.vyLyDraft.citEvidence.totalCitExposure).toBe('0');
+      expect(qSmallDetail.vyLyDraft.citEvidence.categories).toEqual([]);
     }
 
     // Kill switch skips AI while routing deterministically.

@@ -912,7 +912,11 @@ export function VyLyDraftProposalCard({
                 </dd>
               </div>
             </dl>
-            {draft.citEvidence.categories.length > 0 ? (
+            {draft.currency !== 'VND' ? (
+              <p className="text-subtle-foreground" data-testid="vy-ly-cit-skipped-non-vnd">
+                {t('vyLyDraftCitEvidenceSkippedNonVnd', { currency: draft.currency })}
+              </p>
+            ) : draft.citEvidence.categories.length > 0 ? (
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {draft.citEvidence.categories.map((cat) => (
                   <Badge key={cat.category} variant="outline" className="tabular-nums">
@@ -920,6 +924,8 @@ export function VyLyDraftProposalCard({
                   </Badge>
                 ))}
               </div>
+            ) : draft.citEvidence.sourceTruncated ? (
+              <p className="text-subtle-foreground">{t('vyLyDraftCitEvidenceTruncatedNoMatches')}</p>
             ) : (
               <p className="text-subtle-foreground">{t('vyLyDraftCitEvidenceClean')}</p>
             )}

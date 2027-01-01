@@ -2912,6 +2912,10 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
       citRate = cit.summary.citRate;
       sourceTruncated = sourceTruncated || cit.sourceTruncated || cit.summary.sourceTruncated;
       for (const inv of cit.invoices) {
+        // An invoice dated in another month of the same quarter belongs to its own invoice month
+        // and must not be counted (or spuriously flagged as cross_period_accrual) from a later month.
+        const invMonth = inv.invoiceDate.slice(0, 7);
+        if (months.includes(invMonth) && invMonth !== month) continue;
         if (!uniqueInvoices.has(inv.documentId)) {
           uniqueInvoices.set(inv.documentId, inv);
         }
@@ -2972,10 +2976,11 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
         ON d.org_id = ${ctx.orgId}::uuid
        AND d.id = s.id
        AND d.legal_entity_id = ${legalEntityId}::uuid
-      WHERE NOT EXISTS (
-        SELECT 1 FROM ludy_finance.purchase_document_void v
-        WHERE v.org_id = d.org_id AND v.document_id = d.id
-      )`.execute(ctx.trx);
+      WHERE d.total > 0
+        AND NOT EXISTS (
+          SELECT 1 FROM ludy_finance.purchase_document_void v
+          WHERE v.org_id = d.org_id AND v.document_id = d.id
+        )`.execute(ctx.trx);
     scannedDocumentCount = Number(qScanRes.rows[0]?.n ?? 0);
     flaggedInvoiceCount = uniqueInvoices.size;
     for (const row of uniqueInvoices.values()) {

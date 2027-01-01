@@ -2325,6 +2325,50 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     });
     expect(closeAndVariance.kind).toBeNull();
 
+    // Extended quarter wordings: "quarter 3/2026", Roman numerals, "quý trước", "last quarter".
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for quarter 3/2026',
+      }).month,
+    ).toBe('2026-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát chứng từ TNDN quý III/2026',
+      }).month,
+    ).toBe('2026-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN quý trước',
+      }).month,
+    ).toBe('2026-Q4');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-04-15',
+        defaultMonth: '2027-04',
+        taskText: 'CIT evidence for last quarter',
+      }).month,
+    ).toBe('2027-Q1');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra chứng từ TNDN quý X',
+      }).kind,
+    ).toBeNull();
+
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
     const okQuarter = validateVyLyDispatchPlanOutput(
       {
@@ -2337,6 +2381,87 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       { ...FACTS, language: 'en', todayIso: '2027-01-01', defaultMonth: '2027-01' },
     );
     expect(okQuarter.kind).toBe('ok');
+
+    // Enforce task period over AI null, mismatched ended month, or wrong unended AI month.
+    const aiNullTaskQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2026-Q3',
+      },
+    );
+    expect(aiNullTaskQuarter.kind).toBe('ok');
+    if (aiNullTaskQuarter.kind === 'ok') {
+      expect(aiNullTaskQuarter.plan.month).toBe('2026-Q3');
+    }
+
+    const aiMismatchTaskQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-09',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-09.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2026-Q3',
+      },
+    );
+    expect(aiMismatchTaskQuarter.kind).toBe('ok');
+    if (aiMismatchTaskQuarter.kind === 'ok') {
+      expect(aiMismatchTaskQuarter.plan.month).toBe('2026-Q3');
+    }
+
+    const aiAmbiguousMultiQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q2',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-Q2.',
+      },
+      {
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Kiểm tra biến động chi phí quý 2/2026 và quý 3/2026',
+      },
+    );
+    expect(aiAmbiguousMultiQuarter).toEqual({ kind: 'none', reason: 'ambiguous_month' });
+
+    const aiWrongUnendedTaskEnded = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2027-01.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'Check CIT evidence for 2026-10',
+      },
+    );
+    expect(aiWrongUnendedTaskEnded.kind).toBe('ok');
+    if (aiWrongUnendedTaskEnded.kind === 'ok') {
+      expect(aiWrongUnendedTaskEnded.plan.month).toBe('2026-10');
+    }
 
     // When task names no period and AI returns the unended current month/quarter, validator clamps to LastEndedMonth.
     const clampedMonth = validateVyLyDispatchPlanOutput(

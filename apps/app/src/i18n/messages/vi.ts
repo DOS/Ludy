@@ -41553,6 +41553,8 @@ export const vi = {
     vyLyDraftCitEvidenceMissingItemsLabel: 'Mục còn thiếu',
     vyLyDraftCitEvidenceExposureLabel: 'Rủi ro TNDN',
     vyLyDraftCitEvidenceClean: 'Không có hóa đơn mua vào nào cần bổ sung chứng từ TNDN trong kỳ này.',
+    vyLyDraftCitEvidenceSkippedNonVnd: 'Kiểm tra chứng từ TNDN Việt Nam chỉ áp dụng cho sổ VND (bỏ qua với {currency}).',
+    vyLyDraftCitEvidenceTruncatedNoMatches: 'Chưa thấy hóa đơn thiếu chứng từ trong phần đã quét; chưa thể kết luận đầy đủ cả kỳ.',
     vyLyDraftExpenseVarianceHeading: 'Top tài khoản chi phí biến động mạnh ({month})',
     vyLyDraftExpenseVarianceEmpty: 'Không có tài khoản chi phí nào vượt ngưỡng biến động trong tháng này.',
     vyLyDraftExpenseActualCol: 'Thực tế',
