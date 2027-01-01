@@ -679,7 +679,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
       expiryDate: addDaysUtc(todayIso, 10),
       quantity: '5',
     });
-    await seedTrackedItemAndLot({
+    const lotC = await seedTrackedItemAndLot({
       orgId: orgA,
       ownerId: ownerA,
       legalEntityId: dynEntity,
@@ -733,7 +733,7 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
     );
     expect(sweepUnchanged.candidates).toEqual([]);
 
-    // 3. Selling out lot B (pure removal leaving already-alerted lot C) must NOT re-trigger.
+    // 3. Selling out lot B (pure removal) + note-only edit on lot C must NOT re-trigger.
     await app.execute(
       'finance.stock_move.record',
       {
@@ -741,6 +741,17 @@ suite('Ludy Flows Wave 47-2 finance.stock_lot.expiring_soon (#14272)', () => {
         date: todayIso,
         quantity: '-5',
         lotId: lotB.lotId,
+      },
+      { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
+    );
+    await app.execute(
+      'finance.stock_lot.save',
+      {
+        lotId: lotC.lotId,
+        itemId: lotC.itemId,
+        lotCode: 'DYN-LOT-C',
+        expiryDate: addDaysUtc(todayIso, 12),
+        note: 'Updated shelf label only',
       },
       { orgId: orgA, actor: asUser(ownerA), idempotencyKey: randomUUID() },
     );

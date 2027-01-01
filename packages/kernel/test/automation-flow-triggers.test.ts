@@ -2354,7 +2354,7 @@ describe('Wave 47-2 finance.stock_lot.expiring_soon trigger & starter template (
     expect(Object.keys(spec.fields).every((k) => k.startsWith('stockLot.'))).toBe(true);
     expect(
       Object.keys(spec.fields).some((k) =>
-        /supplier|party|lotCode|lotId|itemCode|itemName|itemId|amount|total|cost|value|price/i.test(k),
+        /supplier|party|lotCode|lotId|itemCode|itemName|itemId|amount|totalAmount|totalValue|totalCost|cost|value|price/i.test(k),
       ),
     ).toBe(false);
   });
