@@ -651,11 +651,13 @@ function isPeriodEnded(period: string, currentMonth: string): boolean {
 }
 
 function extractCitExpensePeriodCandidates(
-  text: string,
+  rawText: string,
   todayIso: string,
   language: 'vi' | 'en' = 'vi',
 ): { period: string | null; hasAnyMention: boolean; ambiguous: boolean } {
   const currentMonth = todayIso.slice(0, 7);
+  const text = normalizeTextForMatch(rawText);
+  const rawLower = rawText.toLowerCase();
   const quarters: string[] = [];
   const seenQuarters = new Set<string>();
   const addQuarter = (value: string) => {
@@ -675,61 +677,88 @@ function extractCitExpensePeriodCandidates(
     }
   };
 
+  // Detect coordinated quarter lists (e.g. "quý 3 và 4 năm 2026", "Q3 & Q4 2026") before single-quarter stripping.
+  const coordinatedQuarters =
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s*(?:,|va|and|&|-|\/|den|to)\s*(?:(?:quarter|q|quy)\s*)?([1-4]|iv|iii|ii|i)(?![a-z0-9])/i.test(
+      text,
+    );
+
+  // Track raw diacritic-preserving quarter mentions so common Vietnamese words
+  // ("theo quy định", "quy trình", "quỹ", "quý công ty") are never misread as quarters.
+  let rawRemainder = rawLower;
   let remainder = text;
-  remainder = remainder.replace(/\b(\d{4})-q([1-4])\b/gi, (_m, y: string, q: string) => {
-    recordExplicitQuarter(y, q);
-    return ' ';
-  });
-  remainder = remainder.replace(
+  const stripBoth = (re: RegExp, onMatch: (...args: string[]) => void) => {
+    remainder = remainder.replace(re, (...args) => {
+      onMatch(...(args.slice(0, -2) as string[]));
+      return ' ';
+    });
+    rawRemainder = rawRemainder.replace(
+      new RegExp(
+        re.source
+          .replace(/quy/g, '(?:quý|quy)')
+          .replace(/nam/g, '(?:năm|nam)')
+          .replace(/truoc/g, '(?:trước|truoc)')
+          .replace(/ngoai/g, '(?:ngoái|ngoai)')
+          .replace(/nay/g, '(?:này|nay)')
+          .replace(/vua/g, '(?:vừa|vua)')
+          .replace(/roi/g, '(?:rồi|roi)'),
+        re.flags,
+      ),
+      ' ',
+    );
+  };
+
+  // 1. Explicit 4-digit year forms (2026-Q3, Q3/2026, quarter 3/2026, quý III năm 2026, Q3 2026).
+  stripBoth(/\b(\d{4})-q([1-4])\b/gi, (_m, y, q) => recordExplicitQuarter(y!, q!));
+  stripBoth(
     /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s*(?:[/-]|nam)\s*(\d{4})\b/gi,
-    (_m, q: string, y: string) => {
-      recordExplicitQuarter(y, q);
-      return ' ';
-    },
+    (_m, q, y) => recordExplicitQuarter(y!, q!),
   );
-  remainder = remainder.replace(
+  stripBoth(
     /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s+(\d{4})\b/gi,
-    (_m, q: string, y: string) => {
-      recordExplicitQuarter(y, q);
-      return ' ';
-    },
+    (_m, q, y) => recordExplicitQuarter(y!, q!),
   );
-  remainder = remainder.replace(
-    /\b(?:quy\s+(?:truoc|vua\s+roi)|(?:last|previous)\s+quarter)\b/gi,
-    () => {
-      const candidate = previousQuarterOf(currentMonth);
-      if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
-      else outOfRangeYear = true;
-      return ' ';
-    },
+  // 2. Compact 2-digit year forms (quý 3/25, Q3/25).
+  stripBoth(
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s*\/\s*(\d{2})\b/gi,
+    (_m, q, yy) => recordExplicitQuarter(normalizeTwoDigitYear(yy!), q!),
   );
-  remainder = remainder.replace(
-    /\b(?:quy\s+nay|(?:this|current)\s+quarter)\b/gi,
-    () => {
-      const candidate = currentQuarterOf(currentMonth);
-      if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
-      else outOfRangeYear = true;
-      return ' ';
-    },
+  // 3. Explicit relative previous year (quý 3 năm ngoái, quý 3 năm trước, Q3 last year).
+  stripBoth(
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s+(?:nam\s+(?:ngoai|truoc)|last\s+year)\b/gi,
+    (_m, q) => recordExplicitQuarter(String(Number(currentMonth.slice(0, 4)) - 1), q!),
   );
-  remainder = remainder.replace(
-    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)(?![a-z0-9])/gi,
-    (_m, qRaw: string) => {
-      const q = parseQuarterNumber(qRaw);
-      if (q === null) {
-        outOfRangeYear = true;
-        return ' ';
-      }
-      const candidate = resolveYearlessQuarter(q, currentMonth);
-      if (zCitExpensePeriodStr.safeParse(candidate).success) {
-        addQuarter(candidate);
-      } else {
-        outOfRangeYear = true;
-      }
-      return ' ';
-    },
-  );
-  const unparsedQuarterMention = /\b(?:quarter|quy)\b/i.test(remainder);
+  // 4. Relative quarters ("quý trước"/"last quarter", "quý này"/"this quarter").
+  stripBoth(/\b(?:quy\s+(?:truoc|vua\s+roi)|(?:last|previous)\s+quarter)\b/gi, () => {
+    const candidate = previousQuarterOf(currentMonth);
+    if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
+    else outOfRangeYear = true;
+  });
+  stripBoth(/\b(?:quy\s+nay|(?:this|current)\s+quarter)\b/gi, () => {
+    const candidate = currentQuarterOf(currentMonth);
+    if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
+    else outOfRangeYear = true;
+  });
+  // 5. Yearless quarters (quý 4, Q4, quarter 2) -> most recent ENDED quarter with that number.
+  stripBoth(/\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)(?![a-z0-9])/gi, (_m, qRaw) => {
+    const q = parseQuarterNumber(qRaw!);
+    if (q === null) {
+      outOfRangeYear = true;
+      return;
+    }
+    const candidate = resolveYearlessQuarter(q, currentMonth);
+    if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
+    else outOfRangeYear = true;
+  });
+
+  // Check only true unparsed quarter tokens (English "quarter", diacritic "quý" excluding honorifics,
+  // or ASCII "quy" followed by an invalid quarter label like "quy X" / "quy 5").
+  const unparsedQuarterMention =
+    /\bquarter\b/i.test(rawRemainder) ||
+    /(?<!\p{L})quý(?!\s+(?:công\s+ty|khách|đối\s+tác|vị|doanh\s+nghiệp|đơn\s+vị|hội|bạn|cơ\s+quan|ngài|bà|ông))(?![\p{L}])/iu.test(
+      rawRemainder,
+    ) ||
+    /\bquy\s+(?:[5-9]|0|x)\b/i.test(remainder);
 
   const resolvedMonths = resolveBooksHealthCandidates(remainder, todayIso, language);
   const validMonths = resolvedMonths.months.filter((m) => zCitExpensePeriodStr.safeParse(m).success);
@@ -738,7 +767,15 @@ function extractCitExpensePeriodCandidates(
   }
 
   const total = quarters.length + validMonths.length;
-  if (unparsedQuarterMention || outOfRangeYear || resolvedMonths.ambiguousDate || total > 1) {
+  const bareYearMention = total === 0 && /\b(?:nam|year|fy)\s*20\d{2}\b/i.test(remainder);
+  if (
+    coordinatedQuarters ||
+    unparsedQuarterMention ||
+    bareYearMention ||
+    outOfRangeYear ||
+    resolvedMonths.ambiguousDate ||
+    total > 1
+  ) {
     return { period: null, hasAnyMention: true, ambiguous: true };
   }
   if (quarters.length === 1) {
@@ -776,7 +813,8 @@ function extractVatPeriodFromText(text: string, defaultMonth: string): string {
 export function deterministicVyLyDispatchPlanFallback(
   facts: VyLyDispatchPlanFacts,
 ): VyLyDispatchPlanResponse['plan'] {
-  const text = normalizeTextForMatch(sanitizeTaskText(facts.taskText));
+  const rawTaskText = sanitizeTaskText(facts.taskText);
+  const text = normalizeTextForMatch(rawTaskText);
   const isEn = facts.language === 'en';
 
   const matchesClose = /(?:khoa so|chot so|cuoi thang|month[- ]?end|close pack|autopilot|dong ky)/.test(text);
@@ -948,8 +986,9 @@ export function deterministicVyLyDispatchPlanFallback(
     !matchesApAction &&
     !matchesArAction
   ) {
-    const defaultEndedMonth = previousMonthOf(facts.todayIso.slice(0, 7));
-    const parsedPeriod = extractCitExpensePeriodCandidates(text, facts.todayIso, facts.language);
+    const currentMonth = facts.todayIso.slice(0, 7);
+    const defaultEndedMonth = previousMonthOf(currentMonth);
+    const parsedPeriod = extractCitExpensePeriodCandidates(rawTaskText, facts.todayIso, facts.language);
     if (parsedPeriod.ambiguous) {
       return {
         kind: null,
@@ -962,6 +1001,17 @@ export function deterministicVyLyDispatchPlanFallback(
       };
     }
     const period = parsedPeriod.period ?? defaultEndedMonth;
+    if (!isPeriodEnded(period, currentMonth)) {
+      return {
+        kind: null,
+        month: null,
+        stage: null,
+        readTools: [],
+        rationale: isEn
+          ? 'This period has not ended yet; please specify an ended month or quarter for CIT evidence and expense variance review.'
+          : 'Kỳ này chưa kết thúc; vui lòng chọn một tháng hoặc quý đã kết thúc để rà soát chứng từ TNDN và biến động chi phí.',
+      };
+    }
     return {
       kind: 'cit_evidence_and_expense_variance_pack',
       month: period,
@@ -1163,7 +1213,7 @@ export function validateVyLyDispatchPlanOutput(
   let finalRationale = rationale;
   if (output.kind === 'cit_evidence_and_expense_variance_pack') {
     const taskPeriod = extractCitExpensePeriodCandidates(
-      normalizeTextForMatch(sanitizeTaskText(facts.taskText)),
+      sanitizeTaskText(facts.taskText),
       facts.todayIso,
       facts.language,
     );

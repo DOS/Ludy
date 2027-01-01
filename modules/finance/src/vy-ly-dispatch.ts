@@ -2981,7 +2981,12 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
           SELECT 1 FROM ludy_finance.purchase_document_void v
           WHERE v.org_id = d.org_id AND v.document_id = d.id
         )`.execute(ctx.trx);
-    scannedDocumentCount = Number(qScanRes.rows[0]?.n ?? 0);
+    const rawQuarterScanned = Number(qScanRes.rows[0]?.n ?? 0);
+    // Match each monthly scan's CIT_EVIDENCE_SCAN_DOC_LIMIT cap so truncated quarters never claim
+    // more evaluated invoices than the per-month scans can inspect.
+    scannedDocumentCount = sourceTruncated
+      ? Math.min(rawQuarterScanned, months.length * 1000)
+      : rawQuarterScanned;
     flaggedInvoiceCount = uniqueInvoices.size;
     for (const row of uniqueInvoices.values()) {
       if (row.status === 'complete') completeInvoiceCount += 1;

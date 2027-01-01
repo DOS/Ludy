@@ -2369,6 +2369,87 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }).kind,
     ).toBeNull();
 
+    // Vietnamese homonyms ("theo quy định", "quy trình", "quỹ", "quý công ty") must NOT be misread as quarters.
+    for (const taskText of [
+      'Kiểm tra chứng từ TNDN theo quy định tháng 10/2026',
+      'Rà soát chứng từ TNDN theo quy trình kế toán tháng 10/2026',
+      'Kiểm tra chứng từ TNDN và biến động chi phí quỹ tháng 10/2026',
+      'Báo cáo chứng từ TNDN của quý công ty tháng 10/2026',
+    ]) {
+      const res = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText,
+      });
+      expect(res.kind, taskText).toBe('cit_evidence_and_expense_variance_pack');
+      expect(res.month, taskText).toBe('2026-10');
+    }
+
+    // Compact 2-digit year and relative previous year quarters keep their explicit year.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'Rà soát chứng từ TNDN quý 3/25',
+      }).month,
+    ).toBe('2025-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText: 'Rà soát chứng từ TNDN quý 3 năm ngoái',
+      }).month,
+    ).toBe('2025-Q3');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language: 'en',
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText: 'CIT evidence for Q3 last year',
+      }).month,
+    ).toBe('2025-Q3');
+    const validatorLastYear = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief for 2026-Q3.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText: 'CIT evidence for Q3 last year',
+      },
+    );
+    expect(validatorLastYear.kind).toBe('ok');
+    if (validatorLastYear.kind === 'ok') {
+      expect(validatorLastYear.plan.month).toBe('2025-Q3');
+    }
+
+    // Bare year, coordinated quarter list, and unended current month return clarification (null).
+    for (const taskText of [
+      'Kiểm tra chứng từ TNDN năm 2026',
+      'Kiểm tra biến động chi phí quý 3 và 4 năm 2026',
+      'Biến động chi phí tháng này',
+    ]) {
+      expect(
+        deterministicVyLyDispatchPlanFallback({
+          ...FACTS,
+          todayIso: '2027-01-15',
+          defaultMonth: '2027-01',
+          taskText,
+        }).kind,
+        taskText,
+      ).toBeNull();
+    }
+
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
     const okQuarter = validateVyLyDispatchPlanOutput(
       {
