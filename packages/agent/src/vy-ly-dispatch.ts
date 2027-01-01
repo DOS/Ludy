@@ -585,14 +585,18 @@ function resolveBooksHealthCandidates(
   // (e.g. "sep" from "sếp") are never misread as English months. Deadlines are already stripped above,
   // so leftover day-month ranges like "from October 1 to October 31" resolve as inferred candidates.
   if (language === 'en') {
-    for (const enShort of withoutExplicitLists.matchAll(
-      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?!\s*(?:of\s+|,\s*|\()?\s*20\d{2}|\s+last\s+year\b)/g,
+    const withoutExplicitEnglish = withoutExplicitLists.replace(
+      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:(?:\s+(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?(?:\s*,\s*|\s+)|\s+(?:of\s+)?|\s*,\s*|\s*\()20\d{2}(?:\)|\b)|\s+last\s+year\b)/g,
+      ' ',
+    );
+    for (const enShort of withoutExplicitEnglish.matchAll(
+      /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/g,
     )) {
       const mNum = EN_MONTH_NUM[enShort[1]!];
       if (mNum) add(resolveRecentEndedOrCurrentMonth(mNum, currentMonth), false);
     }
     // Accept yearless "May" only after prepositions ("for May", "in May", "of May") so modal "may" never triggers.
-    if (/\b(?:for|in|of)\s+may\b(?!\s*(?:of\s+|,\s*|\()?\s*20\d{2}|\s+last\s+year\b)/.test(withoutExplicitLists)) {
+    if (/\b(?:for|in|of)\s+may\b/.test(withoutExplicitEnglish)) {
       add(resolveRecentEndedOrCurrentMonth(5, currentMonth), false);
     }
   }

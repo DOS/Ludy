@@ -1401,6 +1401,17 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }).month,
     ).toBe('2026-10');
 
+    // Explicit English date ranges with year are stripped before the yearless English month scan.
+    const explicitEnglishDateRange = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Review unusual entries for 2025-10 from October 1, 2025 to October 31, 2025',
+    });
+    expect(explicitEnglishDateRange.kind).toBe('books_health_and_unusual_entries_pack');
+    expect(explicitEnglishDateRange.month).toBe('2025-10');
+
     // AI-off fallback resolves English yearless month, "N tháng trước", and "tháng M năm ngoái".
     expect(
       deterministicVyLyDispatchPlanFallback({
@@ -1770,11 +1781,11 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       expect(englishMonthWithRelative.plan.month).toBe('2026-10');
     }
 
-    // Relative / yearless / ordinal-date phrasings never override a valid closed AI month.
+    // Relative / yearless / ordinal-date phrasings resolve accurately for todayIso = 2027-01-01.
     for (const [taskText, aiMonth] of [
       ['Kiểm tra sức khỏe sổ sách 2 tháng trước', '2026-11'],
-      ['Kiểm tra sức khỏe sổ sách tháng 10 năm ngoái', '2025-10'],
-      ['Run books health for October last year', '2025-10'],
+      ['Kiểm tra sức khỏe sổ sách tháng 10 năm ngoái', '2026-10'],
+      ['Run books health for October last year', '2026-10'],
       ['Run books health, due 5th January', '2026-12'],
     ] as const) {
       const preserved = validateVyLyDispatchPlanOutput(
