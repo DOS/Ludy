@@ -10,6 +10,7 @@ import {
   ADVANCE_OVERDUE_BUCKET_KEYS,
   BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
+  FX_REVALUATION_DESTINATIONS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
   SIGN_ATTENTION_REASONS,
   SIGN_STUCK_VIEWED_HOURS,
@@ -22,6 +23,7 @@ import {
   formatAdvanceOverdueBucketLabel,
   formatBankBalanceDriftBucketLabel,
   formatBankBalanceLikelyCauseLabel,
+  formatFxRevaluationDestinationLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
   formatStockLowBucketLabel,
@@ -1791,5 +1793,108 @@ describe('Wave 44-1 finance.advance.overdue trigger & starter template (#14164)'
     expect(String(steps[1]?.config.description)).toContain('không tự động khấu trừ lương');
     expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
     expect(steps.some((s) => /^(finance|hr)\.(voucher|journal|reverse|payroll|advance)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#14188)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000901';
+  const PARTY_ID = '00000000-0000-4000-8000-000000000902';
+  const DOC_ID = '00000000-0000-4000-8000-000000000903';
+
+  it('defines TT133/TT99/international FX revaluation destination labels in VI/EN without dashes', () => {
+    expect([...FX_REVALUATION_DESTINATIONS]).toEqual([
+      'tt133_413_net',
+      'tt99_direct',
+      'intl_direct',
+    ]);
+    for (const dest of FX_REVALUATION_DESTINATIONS) {
+      const vi = formatFxRevaluationDestinationLabel(dest, 'vi');
+      const en = formatFxRevaluationDestinationLabel(dest, 'en');
+      expect(vi.length).toBeGreaterThan(0);
+      expect(en.length).toBeGreaterThan(0);
+      expect(vi).not.toMatch(/[\u2013\u2014]/);
+      expect(en).not.toMatch(/[\u2013\u2014]/);
+    }
+    expect(formatFxRevaluationDestinationLabel('tt133_413_net', 'vi')).toContain('413');
+    expect(formatFxRevaluationDestinationLabel('tt99_direct', 'vi')).toContain('515/635');
+    expect(formatFxRevaluationDestinationLabel('intl_direct', 'en')).toContain('7050/7150');
+  });
+
+  it('normalizes finance.fx.revaluation_due without trusting caller amounts, rates, party names, or invoice details', () => {
+    const res = normalizeTriggerEvent('finance.fx.revaluation_due', {
+      legalEntityId: ENTITY_ID,
+      currency: 'usd',
+      arForeignTotal: '999999',
+      apBookTotal: '888888888',
+      exposureBookTotal: '777777777',
+      rate: '25500',
+      partyId: PARTY_ID,
+      partyName: 'Secret Foreign Partner Ltd',
+      documentId: DOC_ID,
+      invoiceNumber: 'INV-FX-999',
+      itemCount: 42,
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ currency: 'USD' });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '999999',
+      '888888888',
+      '777777777',
+      '25500',
+      PARTY_ID,
+      'Secret Foreign Partner',
+      DOC_ID,
+      'INV-FX-999',
+      '42',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('finance.fx.revaluation_due', {
+      legalEntityId: ENTITY_ID,
+      currency: 'US1',
+    });
+    expect(invalid.scalars).toEqual({ currency: null });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.fx.revaluation_due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('fxReval.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /party|document|invoice|label|bankAccount|iban/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup fx_revaluation_review template with AI-off fallback and zero auto-posting', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('fx_revaluation_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.fx.revaluation_due');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('fxReval.currency');
+    expect(String(steps[1]?.config.title)).toContain('fxReval.period');
+    expect(String(steps[1]?.config.description)).toContain('Không tự động ghi sổ');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(steps.some((s) => /^(finance)\.(voucher|journal|reverse|fx)/i.test(s.actionType))).toBe(false);
   });
 });

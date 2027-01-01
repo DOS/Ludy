@@ -397,6 +397,31 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'stockLow.hasData': { kind: 'boolean' },
     },
   },
+  'finance.fx.revaluation_due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'fxReval.legalEntityId': { kind: 'string' },
+      'fxReval.asOfDate': { kind: 'string' },
+      'fxReval.period': { kind: 'string' },
+      'fxReval.regime': { kind: 'string' },
+      'fxReval.destination': { kind: 'string' },
+      'fxReval.destinationLabel': { kind: 'string' },
+      'fxReval.currency': { kind: 'string' },
+      'fxReval.bookCurrency': { kind: 'string' },
+      'fxReval.itemCount': { kind: 'number' },
+      'fxReval.arCount': { kind: 'number' },
+      'fxReval.apCount': { kind: 'number' },
+      'fxReval.arForeignTotal': { kind: 'decimal' },
+      'fxReval.apForeignTotal': { kind: 'decimal' },
+      'fxReval.arBookTotal': { kind: 'decimal' },
+      'fxReval.apBookTotal': { kind: 'decimal' },
+      'fxReval.exposureBookTotal': { kind: 'decimal' },
+      'fxReval.hasPendingProposal': { kind: 'boolean' },
+      'fxReval.truncated': { kind: 'boolean' },
+      'fxReval.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -887,6 +912,37 @@ export function formatStockLowBucketLabel(
   }
 }
 
+export const FX_REVALUATION_DESTINATIONS = [
+  'tt133_413_net',
+  'tt99_direct',
+  'intl_direct',
+] as const;
+export type FxRevaluationDestination = (typeof FX_REVALUATION_DESTINATIONS)[number];
+
+export function formatFxRevaluationDestinationLabel(
+  destination: FxRevaluationDestination,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (destination) {
+      case 'tt133_413_net':
+        return 'TT133 via 413 net then 515/635';
+      case 'tt99_direct':
+        return 'TT99 direct to 515/635';
+      case 'intl_direct':
+        return 'direct to 7050/7150';
+    }
+  }
+  switch (destination) {
+    case 'tt133_413_net':
+      return 'TT133 qua TK 413 bù trừ rồi 515/635';
+    case 'tt99_direct':
+      return 'TT99 trực tiếp vào 515/635';
+    case 'intl_direct':
+      return 'trực tiếp vào 7050/7150';
+  }
+}
+
 export function bankBalanceDriftBucket(
   difference: string,
   currency: string = 'VND',
@@ -1260,6 +1316,23 @@ export function normalizeTriggerEvent(
         recordId: itemId ?? legalEntityId,
         ids: { legalEntityId, itemId },
         scalars: { asOfDate, bucket },
+      };
+    }
+    case 'finance.fx.revaluation_due': {
+      // Strictly exclude caller-supplied amounts, counts, rates, party names, party UUIDs, document IDs, or invoice details.
+      // Aggregate FX revaluation facts are always hydrated authoritatively via finance.flow.fx_revaluation_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawCurrency = readStr(rawPayload, 'currency');
+      const normalizedCurrency = rawCurrency !== null ? rawCurrency.trim().toUpperCase() : null;
+      const currency =
+        normalizedCurrency !== null && /^[A-Z]{3}$/.test(normalizedCurrency)
+          ? normalizedCurrency
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { currency },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {

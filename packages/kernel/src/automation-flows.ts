@@ -110,6 +110,7 @@ import {
   ADVANCE_OVERDUE_BUCKET_KEYS,
   BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
+  FX_REVALUATION_DESTINATIONS,
   MONTH_END_WINDOW_KEYS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
   SIGN_ATTENTION_REASONS,
@@ -120,6 +121,7 @@ import {
   formatAdvanceOverdueBucketLabel,
   formatBankBalanceDriftBucketLabel,
   formatBankBalanceLikelyCauseLabel,
+  formatFxRevaluationDestinationLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
   formatStockLowBucketLabel,
@@ -130,6 +132,7 @@ import {
   STOCK_LOW_BUCKET_KEYS,
   type AdvanceOverdueBucketKey,
   type BankBalanceDriftBucketKey,
+  type FxRevaluationDestination,
   type MonthEndWindowKey,
   type NormalizedTriggerRef,
   type PayableOverdueBucketKey,
@@ -1430,6 +1433,112 @@ async function fetchStockLowCandidateForDispatch(
         (!bucket || r.bucket === bucket),
     ) ?? null
   );
+}
+
+interface FlowFxRevaluationCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly period: string;
+  readonly regime: string;
+  readonly destination: FxRevaluationDestination;
+  readonly currency: string;
+  readonly bookCurrency: string;
+  readonly itemCount: number;
+  readonly arCount: number;
+  readonly apCount: number;
+  readonly arForeignTotal: string;
+  readonly apForeignTotal: string;
+  readonly arBookTotal: string;
+  readonly apBookTotal: string;
+  readonly exposureBookTotal: string;
+  readonly hasPendingProposal: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
+function flowFxRevaluationFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const rawDest = String(triggerMap.get('fxReval.destination') ?? 'tt133_413_net');
+  const destination: FxRevaluationDestination = (
+    FX_REVALUATION_DESTINATIONS as readonly string[]
+  ).includes(rawDest)
+    ? (rawDest as FxRevaluationDestination)
+    : 'tt133_413_net';
+  const destinationText = formatFxRevaluationDestinationLabel(destination, language);
+  const asOfDate = String(triggerMap.get('fxReval.asOfDate') ?? '');
+  const period = String(triggerMap.get('fxReval.period') ?? '');
+  const currency = String(triggerMap.get('fxReval.currency') ?? '');
+  const bookCurrency = String(triggerMap.get('fxReval.bookCurrency') ?? 'VND');
+  const itemCount = Number(triggerMap.get('fxReval.itemCount') ?? 0);
+  const arCount = Number(triggerMap.get('fxReval.arCount') ?? 0);
+  const apCount = Number(triggerMap.get('fxReval.apCount') ?? 0);
+  const arForeignTotal = String(triggerMap.get('fxReval.arForeignTotal') ?? '0');
+  const apForeignTotal = String(triggerMap.get('fxReval.apForeignTotal') ?? '0');
+  const arBookTotal = String(triggerMap.get('fxReval.arBookTotal') ?? '0');
+  const apBookTotal = String(triggerMap.get('fxReval.apBookTotal') ?? '0');
+  const hasPendingProposal = triggerMap.get('fxReval.hasPendingProposal') === true;
+  const truncated = triggerMap.get('fxReval.truncated') === true;
+  if (language === 'en') {
+    const pendingNote = hasPendingProposal ? ' An FX revaluation proposal is already waiting in the Inbox.' : '';
+    const truncNote = truncated ? ' Invoice scan limit reached; open Ludy Finance for the full list.' : '';
+    return `FX revaluation review for ${currency} (period ${period}, as of ${asOfDate}, ${destinationText}): ${itemCount} open items (AR: ${arCount} / ${arForeignTotal} ${currency}, book ${arBookTotal} ${bookCurrency}; AP: ${apCount} / ${apForeignTotal} ${currency}, book ${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} Zero party names or invoice details exposed; add FX cash/bank balances (1112/1122) and bank average transfer rates before manual voucher approval. Zero automatic FX voucher posting.`;
+  }
+  const pendingNote = hasPendingProposal ? ' Đã có đề xuất đánh giá lại tỷ giá đang chờ duyệt trong Hộp duyệt.' : '';
+  const truncNote = truncated ? ' Đã chạm giới hạn đọc hóa đơn; vui lòng mở Ludy Tài chính để xem đầy đủ.' : '';
+  return `Rà soát đánh giá lại tỷ giá ${currency} (kỳ ${period}, tính đến ${asOfDate}, ${destinationText}): ${itemCount} khoản mục mở (phải thu: ${arCount} / ${arForeignTotal} ${currency}, sổ sách ${arBookTotal} ${bookCurrency}; phải trả: ${apCount} / ${apForeignTotal} ${currency}, sổ sách ${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} Không nêu tên đối tác hay chi tiết từng hóa đơn; vui lòng bổ sung số dư tiền mặt/ngân hàng ngoại tệ (TK 1112/1122) và tỷ giá chuyển khoản trung bình của ngân hàng rồi tự duyệt bút toán. Không tự động ghi sổ bút toán chênh lệch tỷ giá.`;
+}
+
+async function fetchFxRevaluationCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query' | 'now'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowFxRevaluationCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawCurrency = typeof ref.scalars.currency === 'string' ? ref.scalars.currency.trim().toUpperCase() : null;
+  const currency = rawCurrency !== null && /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : null;
+  const lookup = await ctx.query<FlowFxRevaluationCandidateShape[]>(
+    'finance.flow.fx_revaluation_candidates_eval',
+    {
+      legalEntityId,
+      asOfDate: vietnamDateIso(ctx.now),
+      limit: 50,
+      ...(currency ? { filterCurrency: currency } : {}),
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const rows = lookup.value;
+  if (rows.length === 0) return null;
+  if (currency) {
+    return rows.find((r) => r.hasData && r.currency === currency) ?? null;
+  }
+  return rows[0] ?? null;
 }
 
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
@@ -3695,6 +3804,7 @@ async function hydrateTriggerSnapshot(
     readonly advanceOverdueCandidate?: FlowOverdueAdvanceCandidateShape | null | 'module_disabled';
     readonly bankBalanceMismatchCandidate?: FlowBankBalanceMismatchCandidateShape | null | 'module_disabled';
     readonly stockLowCandidate?: FlowStockLowCandidateShape | null | 'module_disabled';
+    readonly fxRevaluationCandidate?: FlowFxRevaluationCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -5039,6 +5149,54 @@ async function hydrateTriggerSnapshot(
       values['stockLow.coverDays'] = candidate.coverDays;
       values['stockLow.suggestedQuantity'] = candidate.suggestedQuantity;
       values['stockLow.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
+    case 'finance.fx.revaluation_due': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.fxRevaluationCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate currency totals and counts (zero party names, party UUIDs, or individual invoice details).
+      values['fxReval.legalEntityId'] = candidate.legalEntityId;
+      values['fxReval.asOfDate'] = candidate.asOfDate;
+      values['fxReval.period'] = candidate.period;
+      values['fxReval.regime'] = candidate.regime;
+      values['fxReval.destination'] = candidate.destination;
+      values['fxReval.destinationLabel'] = formatFxRevaluationDestinationLabel(candidate.destination, 'vi');
+      values['fxReval.currency'] = candidate.currency;
+      values['fxReval.bookCurrency'] = candidate.bookCurrency;
+      values['fxReval.itemCount'] = candidate.itemCount;
+      values['fxReval.arCount'] = candidate.arCount;
+      values['fxReval.apCount'] = candidate.apCount;
+      values['fxReval.arForeignTotal'] = candidate.arForeignTotal;
+      values['fxReval.apForeignTotal'] = candidate.apForeignTotal;
+      values['fxReval.arBookTotal'] = candidate.arBookTotal;
+      values['fxReval.apBookTotal'] = candidate.apBookTotal;
+      values['fxReval.exposureBookTotal'] = candidate.exposureBookTotal;
+      values['fxReval.hasPendingProposal'] = candidate.hasPendingProposal;
+      values['fxReval.truncated'] = candidate.truncated;
+      values['fxReval.hasData'] = candidate.hasData;
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
@@ -7039,6 +7197,15 @@ export const flowDispatch = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const fxRevaluationCandidate =
+      input.triggerEventType === 'finance.fx.revaluation_due'
+        ? await fetchFxRevaluationCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -7056,6 +7223,7 @@ export const flowDispatch = defineCommand({
         ...(advanceOverdueCandidate !== undefined ? { advanceOverdueCandidate } : {}),
         ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
         ...(stockLowCandidate !== undefined ? { stockLowCandidate } : {}),
+        ...(fxRevaluationCandidate !== undefined ? { fxRevaluationCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -7445,6 +7613,9 @@ export const flowDispatch = defineCommand({
           const isStockLowReview =
             input.triggerEventType === 'finance.stock.low' &&
             step.actionType === 'ai.summarize';
+          const isFxRevaluationReview =
+            input.triggerEventType === 'finance.fx.revaluation_due' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -7485,9 +7656,11 @@ export const flowDispatch = defineCommand({
                         ? flowBankBalanceMismatchFallbackSummary(triggerMap, fallbackLang)
                         : isStockLowReview
                           ? flowStockLowFallbackSummary(triggerMap, fallbackLang)
-                          : signStuckFallback
-                            ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                            : 'Ludy Flow deterministic fallback';
+                          : isFxRevaluationReview
+                            ? flowFxRevaluationFallbackSummary(triggerMap, fallbackLang)
+                            : signStuckFallback
+                              ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                              : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -7502,7 +7675,8 @@ export const flowDispatch = defineCommand({
             isOriginalFlagged ||
             isSignStuckViewedDraft ||
             isBankBalanceMismatchReview ||
-            isStockLowReview
+            isStockLowReview ||
+            isFxRevaluationReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -10423,6 +10597,21 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Low-stock reorder alert (asOfDate=${String(hydratedValues['stockLow.asOfDate'] ?? '')}, bucket=${String(hydratedValues['stockLow.bucket'] ?? '')}, coverDays=${String(hydratedValues['stockLow.coverDays'] ?? 0)}, leadDays=${String(hydratedValues['stockLow.leadDays'] ?? 14)}). Zero item names, SKU codes, supplier details, prices, or raw quantities provided. Human reviews reorder list in Ludy Finance; zero automatic purchase orders or outbound supplier messages.`;
+  } else if (triggerEvent === 'finance.fx.revaluation_due') {
+    // Strictly sanitized currency, regime, destination, and aggregate counts only (zero party names, party UUIDs, invoice details, or monetary totals sent to LLM).
+    for (const k of Object.keys(facts)) {
+      if (
+        !k.startsWith('fxReval.') ||
+        k === 'fxReval.arForeignTotal' ||
+        k === 'fxReval.apForeignTotal' ||
+        k === 'fxReval.arBookTotal' ||
+        k === 'fxReval.apBookTotal' ||
+        k === 'fxReval.exposureBookTotal'
+      ) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Period-end FX revaluation review (${String(hydratedValues['fxReval.currency'] ?? '')}, period=${String(hydratedValues['fxReval.period'] ?? '')}, asOfDate=${String(hydratedValues['fxReval.asOfDate'] ?? '')}, regime=${String(hydratedValues['fxReval.regime'] ?? '')}, destination=${String(hydratedValues['fxReval.destination'] ?? '')}): itemCount=${String(hydratedValues['fxReval.itemCount'] ?? 0)}, arCount=${String(hydratedValues['fxReval.arCount'] ?? 0)}, apCount=${String(hydratedValues['fxReval.apCount'] ?? 0)}, hasPendingProposal=${String(hydratedValues['fxReval.hasPendingProposal'] === true)}, truncated=${String(hydratedValues['fxReval.truncated'] === true)}. Zero party names, party UUIDs, invoice details, or monetary amounts provided. Human adds FX cash/bank balances and rates in Ludy Finance; zero automatic voucher posting.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -10794,6 +10983,15 @@ export const flowAiPreflight = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const fxRevaluationCandidate =
+      triggerEvent === 'finance.fx.revaluation_due'
+        ? await fetchFxRevaluationCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -10811,6 +11009,7 @@ export const flowAiPreflight = defineCommand({
         ...(advanceOverdueCandidate !== undefined ? { advanceOverdueCandidate } : {}),
         ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
         ...(stockLowCandidate !== undefined ? { stockLowCandidate } : {}),
+        ...(fxRevaluationCandidate !== undefined ? { fxRevaluationCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -10861,6 +11060,7 @@ export const flowAiPreflight = defineCommand({
       triggerEvent !== 'finance.bank.balance_mismatch' &&
       triggerEvent !== 'finance.stock.low' &&
       triggerEvent !== 'finance.advance.overdue' &&
+      triggerEvent !== 'finance.fx.revaluation_due' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
         ? resolveStepString(step.config.sourceText, snapshot, taintedStepIds, 4000).value
@@ -10926,13 +11126,16 @@ export const flowAiPreflight = defineCommand({
                     ? flowBankBalanceMismatchFallbackSummary(snapshot.trigger, language)
                     : triggerEvent === 'finance.stock.low'
                       ? flowStockLowFallbackSummary(snapshot.trigger, language)
-                      : undefined;
+                      : triggerEvent === 'finance.fx.revaluation_due'
+                        ? flowFxRevaluationFallbackSummary(snapshot.trigger, language)
+                        : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
           triggerEvent === 'kernel.proposal.original_flagged' ||
           triggerEvent === 'finance.bank.balance_mismatch' ||
-          triggerEvent === 'finance.stock.low'
+          triggerEvent === 'finance.stock.low' ||
+          triggerEvent === 'finance.fx.revaluation_due'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -12184,6 +12387,86 @@ async function evaluateFlowScheduleCandidates(
               itemId: row.itemId,
               asOfDate: row.asOfDate,
               bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'finance.fx.revaluation_due': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const keyPrefix = `sched:${flow.id}:fx:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const lookup = await ctx.query<FlowFxRevaluationCandidateShape[]>(
+          'finance.flow.fx_revaluation_candidates_eval',
+          {
+            ...(flow.legal_entity_id !== null
+              ? { legalEntityId: flow.legal_entity_id }
+              : targetEntityIds
+                ? { legalEntityIds: targetEntityIds }
+                : {}),
+            asOfDate: vietnamDateIso(now),
+            limit: Math.min(50, effectiveLimit * 5),
+            excludeRunKeys,
+          },
+        );
+        if (lookup.status !== 'ok') break;
+        for (const row of lookup.value) {
+          if (candidates.length >= effectiveLimit) break;
+          if (!row.hasData || !row.runKey) {
+            continue;
+          }
+          const idempotencyKey = `${keyPrefix}${row.runKey}`;
+          if (await alreadyHasRun(idempotencyKey)) continue;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'finance.fx.revaluation_due',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              currency: row.currency,
             },
           });
         }
