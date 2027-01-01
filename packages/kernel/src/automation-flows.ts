@@ -1848,11 +1848,20 @@ async function fetchRecurringSalesDueCandidateForDispatch(
     return null;
   }
   const horizonDays = clampRecurringSalesHorizonDays(triggerConfig.horizonDays);
+  const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
+  const preferredBucket =
+    rawBucket === 'overdue' ||
+    rawBucket === 'failed_runs' ||
+    rawBucket === 'due_today' ||
+    rawBucket === 'upcoming'
+      ? rawBucket
+      : null;
   const lookup = await ctx.query<FlowRecurringSalesDueCandidateShape[]>(
     'finance.flow.recurring_sales_due_candidates_eval',
     {
       legalEntityId,
       horizonDays,
+      ...(preferredBucket ? { preferredBucket } : {}),
       limit: 1,
     },
   );
@@ -14280,6 +14289,7 @@ async function evaluateFlowScheduleCandidates(
               rawPayload: {
                 legalEntityId: row.legalEntityId,
                 asOfDate: row.asOfDate,
+                bucket: row.bucket,
               },
             });
           }

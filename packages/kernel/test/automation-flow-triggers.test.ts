@@ -2215,7 +2215,7 @@ describe('Wave 47-1 finance.recurring_sales.due trigger & starter template (#142
     });
     expect(res.recordId).toBe(ENTITY_ID);
     expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
-    expect(res.scalars).toEqual({ asOfDate: '2027-01-15' });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', bucket: null });
     const serialized = JSON.stringify(res);
     for (const secret of [
       '90',
@@ -2237,8 +2237,16 @@ describe('Wave 47-1 finance.recurring_sales.due trigger & starter template (#142
     const invalid = normalizeTriggerEvent('finance.recurring_sales.due', {
       legalEntityId: ENTITY_ID,
       asOfDate: '2027-13-45',
+      bucket: 'bogus_bucket',
     });
-    expect(invalid.scalars).toEqual({ asOfDate: null });
+    expect(invalid.scalars).toEqual({ asOfDate: null, bucket: null });
+
+    const validBucket = normalizeTriggerEvent('finance.recurring_sales.due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      bucket: 'failed_runs',
+    });
+    expect(validBucket.scalars).toEqual({ asOfDate: '2027-01-15', bucket: 'failed_runs' });
 
     const spec = FLOW_TRIGGER_SPECS['finance.recurring_sales.due'];
     expect(spec.module).toBe('finance');

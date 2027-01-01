@@ -491,8 +491,22 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
       expect(evalSerialized).not.toContain(secret);
     }
 
-    // 7. excludeRunKeys applies before limit.
+    // 7. excludeRunKeys applies before limit and falls through to the next matching urgency bucket.
     const excluded = await worker.query<FlowRecurringSalesDueCandidate[]>(
+      'finance.flow.recurring_sales_due_candidates_eval',
+      {
+        legalEntityId: entityA1,
+        horizonDays: 14,
+        limit: 1,
+        excludeRunKeys: [
+          compactRecurringSalesRunKey(entityA1, 'overdue', periodYm),
+          compactRecurringSalesRunKey(entityA1, 'due_today', periodYm),
+        ],
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(excluded).toEqual([]);
+    const fallthrough = await worker.query<FlowRecurringSalesDueCandidate[]>(
       'finance.flow.recurring_sales_due_candidates_eval',
       {
         legalEntityId: entityA1,
@@ -502,7 +516,8 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
       },
       { orgId: orgA, actor: asSystem },
     );
-    expect(excluded).toEqual([]);
+    expect(fallthrough).toHaveLength(1);
+    expect(fallthrough[0]!.bucket).toBe('due_today');
 
     // 8. Cross-org lookup rejected with LEGAL_ENTITY_NOT_ALLOWED.
     await expect(
@@ -536,7 +551,11 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
     expect(sweep1.candidates).toHaveLength(1);
     const cand = sweep1.candidates[0]!;
     expect(cand.idempotencyKey.length).toBeLessThanOrEqual(160);
-    expect(cand.rawPayload).toEqual({ legalEntityId: entityA1, asOfDate: todayIso });
+    expect(cand.rawPayload).toEqual({
+      legalEntityId: entityA1,
+      asOfDate: todayIso,
+      bucket: 'overdue',
+    });
 
     const deferred = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
@@ -570,34 +589,96 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
       { orgId: orgA, actor: asSystem },
     );
     expect(preflight.proceed).toBe(true);
-    if (preflight.proceed && preflight.request.kind === 'ai.summarize') {
-      const reqSerialized = JSON.stringify({
-        sourceText: preflight.request.sourceText,
-        facts: preflight.request.facts,
-      });
-      for (const secret of [
-        entityA1,
-        'legalEntityId',
-        'Secret VIP Alpha Co',
-        'Secret Beta Ltd',
-        'Secret Gamma Corp',
-        'SPOOFED_BUYER',
-        'PREFLIGHT_SPOOF',
-        'Private advisory line item',
-        schedDueTodayId,
-        overdueDraftId,
-        '3300000',
-        '550000',
-        'dueWithinHorizonTotal',
-        'unissuedTotal',
-      ]) {
-        expect(reqSerialized).not.toContain(secret);
+    if (preflight.proceed) {
+      expect(preflight.request.kind).toBe('ai.summarize');
+      if (preflight.request.kind === 'ai.summarize') {
+        const reqSerialized = JSON.stringify({
+          sourceText: preflight.request.sourceText,
+          facts: preflight.request.facts,
+        });
+        for (const secret of [
+          entityA1,
+          'legalEntityId',
+          'Secret VIP Alpha Co',
+          'Secret Beta Ltd',
+          'Secret Gamma Corp',
+          'SPOOFED_BUYER',
+          'PREFLIGHT_SPOOF',
+          'Private advisory line item',
+          schedDueTodayId,
+          overdueDraftId,
+          '3300000',
+          '550000',
+          'dueWithinHorizonTotal',
+          'unissuedTotal',
+        ]) {
+          expect(reqSerialized).not.toContain(secret);
+        }
+        expect((preflight.request.fallbackText ?? '').length).toBeGreaterThan(0);
+        expect((preflight.request.fallbackText ?? '').length).toBeLessThanOrEqual(600);
       }
-      expect((preflight.request.fallbackText ?? '').length).toBeGreaterThan(0);
-      expect((preflight.request.fallbackText ?? '').length).toBeLessThanOrEqual(600);
     }
 
-    // Deduplication: repeat sweep on entityA1 yields 0 candidates.
+    // Deduplication: when overdue + due_today are both present, repeat sweep emits due_today once,
+    // then yields 0 candidates once both matching buckets have been dispatched.
+    const sweepDueToday = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepDueToday.candidates).toHaveLength(1);
+    expect(sweepDueToday.candidates[0]!.rawPayload).toEqual({
+      legalEntityId: entityA1,
+      asOfDate: todayIso,
+      bucket: 'due_today',
+    });
+    const dispatchedDueToday = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: sweepDueToday.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.recurring_sales.due',
+        rawPayload: sweepDueToday.candidates[0]!.rawPayload,
+        idempotencyKey: sweepDueToday.candidates[0]!.idempotencyKey,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(dispatchedDueToday.status).toBe('waiting_ai');
+
+    // A failed run appearing AFTER overdue was already dispatched MUST still fire failed_runs.
+    await seedFailedRun({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      scheduleId: schedDueTodayId,
+      billingPeriod: periodYm,
+      runDate: todayIso,
+    });
+    const sweepFailedAfterOverdue = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepFailedAfterOverdue.candidates).toHaveLength(1);
+    expect(sweepFailedAfterOverdue.candidates[0]!.idempotencyKey).toContain(':failed_runs:');
+    expect(sweepFailedAfterOverdue.candidates[0]!.rawPayload).toEqual({
+      legalEntityId: entityA1,
+      asOfDate: todayIso,
+      bucket: 'failed_runs',
+    });
+    await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: sweepFailedAfterOverdue.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.recurring_sales.due',
+        rawPayload: sweepFailedAfterOverdue.candidates[0]!.rawPayload,
+        idempotencyKey: sweepFailedAfterOverdue.candidates[0]!.idempotencyKey,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+
     const sweepRepeat = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -805,6 +886,7 @@ suite('Ludy Flows Wave 47-1 finance.recurring_sales.due (#14271)', () => {
     expect(manySweep.candidates[0]?.rawPayload).toEqual({
       legalEntityId: activeEntity,
       asOfDate: todayIso,
+      bucket: 'due_today',
     });
   });
 });

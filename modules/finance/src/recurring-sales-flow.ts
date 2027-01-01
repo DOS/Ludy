@@ -61,24 +61,28 @@ export function compactRecurringSalesRunKey(
   return `${compactEntity}:${bucket}:${periodYm}`;
 }
 
-function classifyRecurringSalesBucket(summary: {
+function classifyRecurringSalesBuckets(summary: {
   overdueUnissuedDraftCount: number;
   failedRunCount: number;
   dueTodayCount: number;
   dueWithinHorizonCount: number;
   unissuedDraftCount: number;
-}): RecurringSalesDueBucketKey | null {
-  if (summary.overdueUnissuedDraftCount > 0) return 'overdue';
-  if (summary.failedRunCount > 0) return 'failed_runs';
-  if (summary.dueTodayCount > 0) return 'due_today';
-  if (summary.dueWithinHorizonCount > 0 || summary.unissuedDraftCount > 0) return 'upcoming';
-  return null;
+}): RecurringSalesDueBucketKey[] {
+  const buckets: RecurringSalesDueBucketKey[] = [];
+  if (summary.overdueUnissuedDraftCount > 0) buckets.push('overdue');
+  if (summary.failedRunCount > 0) buckets.push('failed_runs');
+  if (summary.dueTodayCount > 0) buckets.push('due_today');
+  if (buckets.length === 0 && (summary.dueWithinHorizonCount > 0 || summary.unissuedDraftCount > 0)) {
+    buckets.push('upcoming');
+  }
+  return buckets;
 }
 
 const flowRecurringSalesDueCandidatesInput = z.strictObject({
   legalEntityId: zId.nullable().optional(),
   legalEntityIds: z.array(zId).max(500).optional(),
   horizonDays: z.number().int().min(1).max(90).default(DEFAULT_HORIZON_DAYS),
+  preferredBucket: z.enum(RECURRING_SALES_DUE_BUCKET_KEYS).nullable().optional(),
   limit: z.number().int().min(1).max(50).default(25),
   excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
   afterLegalEntityId: zId.nullable().optional(),
@@ -90,22 +94,41 @@ async function evaluateEntityRecurringSalesDue(
   params: {
     horizonDays: number;
     currency: string;
+    preferredBucket: RecurringSalesDueBucketKey | null;
     excludedRunKeys: ReadonlySet<string>;
   },
 ): Promise<FlowRecurringSalesDueCandidate | null> {
-  const { horizonDays, currency, excludedRunKeys } = params;
+  const { horizonDays, currency, preferredBucket, excludedRunKeys } = params;
   const { summary, truncated } = await evaluateRecurringSalesSummary(ctx, entity, horizonDays);
 
-  const bucket = classifyRecurringSalesBucket(summary);
-  if (bucket === null) {
+  const buckets = classifyRecurringSalesBuckets(summary);
+  if (buckets.length === 0) {
     return null;
   }
 
   const period = summary.asOfDate.slice(0, 7);
-  const runKey = compactRecurringSalesRunKey(entity, bucket, period);
-  if (excludedRunKeys.has(runKey)) {
+  // Honor preferredBucket only when it is genuinely active in the authoritative DB summary
+  // so dispatch preserves the exact triggered bucket without letting callers spoof urgency.
+  let bucket: RecurringSalesDueBucketKey | null = null;
+  if (preferredBucket && buckets.includes(preferredBucket)) {
+    const preferredKey = compactRecurringSalesRunKey(entity, preferredBucket, period);
+    if (!excludedRunKeys.has(preferredKey)) {
+      bucket = preferredBucket;
+    }
+  }
+  if (bucket === null) {
+    for (const candidateBucket of buckets) {
+      const candidateKey = compactRecurringSalesRunKey(entity, candidateBucket, period);
+      if (!excludedRunKeys.has(candidateKey)) {
+        bucket = candidateBucket;
+        break;
+      }
+    }
+  }
+  if (bucket === null) {
     return null;
   }
+  const runKey = compactRecurringSalesRunKey(entity, bucket, period);
 
   // Strictly emit non-PII aggregate counts and canonical decimal.js totals.
   // Zero customer names, buyer tax codes, invoice IDs, schedule IDs, or line descriptions.
@@ -168,6 +191,7 @@ async function findFlowRecurringSalesDueCandidates(
     const item = await evaluateEntityRecurringSalesDue(ctx, entity, {
       horizonDays: input.horizonDays,
       currency,
+      preferredBucket: input.preferredBucket ?? null,
       excludedRunKeys,
     });
     return item ? [item] : [];
@@ -227,6 +251,7 @@ async function findFlowRecurringSalesDueCandidates(
       const item = await evaluateEntityRecurringSalesDue(ctx, row.id, {
         horizonDays: input.horizonDays,
         currency,
+        preferredBucket: input.preferredBucket ?? null,
         excludedRunKeys,
       });
       if (item) results.push(item);

@@ -1447,11 +1447,19 @@ export function normalizeTriggerEvent(
         rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)
           ? rawAsOfDate
           : null;
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'overdue' ||
+        rawBucket === 'failed_runs' ||
+        rawBucket === 'due_today' ||
+        rawBucket === 'upcoming'
+          ? rawBucket
+          : null;
       return {
         eventType,
         recordId: legalEntityId,
         ids: { legalEntityId },
-        scalars: { asOfDate },
+        scalars: { asOfDate, bucket },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {
