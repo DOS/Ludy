@@ -3326,29 +3326,41 @@ async function ingestEvent(
       : { ...original, threadId: await nestedThreadId(ctx, connectionId, provider, original) };
   const normalizedAt = normalizeIsoUtc(original.at);
   const sentAtSql = sql<Date>`${normalizedAt}::timestamptz`;
-  const existing = await ctx.trx
+  const existingSelect = [
+    ...OBSERVED_HIDE_SELECT,
+    'conversation_id',
+    'kind',
+    'body',
+    'direction',
+    'sent_at',
+    'platform_removed_at',
+    'author_identity_id',
+    'sender_verified',
+    sql<string | null>`(SELECT i.external_user_id FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id)`.as('author_external_user_id'),
+    sql<string>`pg_catalog.to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US+00:00') || CASE WHEN sent_at < '0001-01-01 00:00:00+00'::timestamptz THEN ' BC' ELSE '' END`.as('sent_at_iso'),
+    sql<boolean>`COALESCE((SELECT i.erased_at IS NOT NULL AND (${normalizedAt}::timestamptz <= i.erased_at OR ludy_kernel.conversation_message.sent_at <= i.erased_at) FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id), false)`.as('author_erased_blocked'),
+  ] as const;
+  let existing = await ctx.trx
     .selectFrom('ludy_kernel.conversation_message')
-    .select([
-      ...OBSERVED_HIDE_SELECT,
-      'conversation_id',
-      'kind',
-      'body',
-      'direction',
-      'sent_at',
-      'platform_removed_at',
-      'author_identity_id',
-      'sender_verified',
-      sql<string | null>`(SELECT i.external_user_id FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id)`.as('author_external_user_id'),
-      sql<string>`pg_catalog.to_char(sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US+00:00') || CASE WHEN sent_at < '0001-01-01 00:00:00+00'::timestamptz THEN ' BC' ELSE '' END`.as('sent_at_iso'),
-      sql<boolean>`COALESCE((SELECT i.erased_at IS NOT NULL AND (${normalizedAt}::timestamptz <= i.erased_at OR ludy_kernel.conversation_message.sent_at <= i.erased_at) FROM ludy_kernel.conversation_identity i WHERE i.org_id = ludy_kernel.conversation_message.org_id AND i.id = ludy_kernel.conversation_message.author_identity_id), false)`.as('author_erased_blocked'),
-    ])
+    .select(existingSelect)
     .where('org_id', '=', ctx.orgId)
     .where('channel_connection_id', '=', connectionId)
     .where('external_message_id', '=', event.messageId)
     .forUpdate()
     .executeTakeFirst();
-  // Separate indexed fallback for secondary parts of multi-part outbound echoes (#13812).
-  if (!existing && event.direction === 'out') {
+  // Separate indexed fallback for secondary parts of multi-part outbound replies (#13812, #13889):
+  // removals load and lock the full row so body and attachments are scrubbed (including Telegram
+  // deleted_business_messages where direction is 'in'), while non-removed outbound echoes dedupe fast.
+  if (!existing && event.removed) {
+    existing = await ctx.trx
+      .selectFrom('ludy_kernel.conversation_message')
+      .select(existingSelect)
+      .where('org_id', '=', ctx.orgId)
+      .where('channel_connection_id', '=', connectionId)
+      .where(sql<boolean>`pg_catalog.cardinality(external_message_ids) > 0 AND external_message_ids @> ARRAY[${event.messageId}]::text[]`)
+      .forUpdate()
+      .executeTakeFirst();
+  } else if (!existing && event.direction === 'out') {
     const secondary = await ctx.trx
       .selectFrom('ludy_kernel.conversation_message')
       .select('id')

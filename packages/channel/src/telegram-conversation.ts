@@ -470,7 +470,14 @@ export class TelegramConversations implements ConversationAdapter {
         if (!id) return { kind: 'unknown', code: externalIds.length > 0 ? 'TELEGRAM_PARTIAL_MEDIA' : 'TELEGRAM_NO_MESSAGE_ID', ...(externalIds.length > 0 ? { externalIds } : {}) };
         externalIds.push(messageKey(input.threadId, id));
       } catch (error) {
-        return externalIds.length > 0 ? { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA', externalIds } : replyFailure(error);
+        if (externalIds.length > 0) {
+          return { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA', externalIds };
+        }
+        const failure = replyFailure(error);
+        if (failure.kind === 'unknown' && attachments.length > 1) {
+          return { kind: 'unknown', code: 'TELEGRAM_PARTIAL_MEDIA' };
+        }
+        return failure;
       }
     }
     if (externalIds.length === 0) return { kind: 'unknown', code: 'TELEGRAM_NO_MESSAGE_ID' };

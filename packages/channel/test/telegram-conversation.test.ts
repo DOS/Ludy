@@ -934,3 +934,50 @@ describe('TelegramConversations.profile (#11991)', () => {
     expect(await run([new Error(`network ${TOKEN}`)])).toEqual({ kind: 'failed', retry: true, code: 'NETWORK' });
   });
 });
+
+describe('outbound multi-part media replies (#13889)', () => {
+  const multipartBot = (answers: Array<Error | { status?: number; body: unknown }>): Fetch => {
+    return async () => {
+      const answer = answers.shift() ?? { status: 500, body: { ok: false, error_code: 500, description: 'no answer' } };
+      if (answer instanceof Error) throw answer;
+      return new Response(JSON.stringify(answer.body), { status: answer.status ?? 200, headers: { 'content-type': 'application/json' } });
+    };
+  };
+  const photo = (name: string) => ({ kind: 'image' as const, contentType: 'image/png', fileName: name, bytes: new Uint8Array([1, 2, 3]) });
+
+  it('maps unknown timeout/5xx on part 1 of a multi-part reply to TELEGRAM_PARTIAL_MEDIA when externalIds is empty', async () => {
+    const timeoutAdapter = new TelegramConversations({ fetch: multipartBot([new Error('timeout')]), sleep: async () => undefined });
+    expect(await timeoutAdapter.reply(reply({ attachments: [photo('1.png'), photo('2.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'TELEGRAM_PARTIAL_MEDIA',
+    });
+
+    const serverErrAdapter = new TelegramConversations({ fetch: multipartBot([fail(502, 'Bad Gateway')]), sleep: async () => undefined });
+    expect(await serverErrAdapter.reply(reply({ attachments: [photo('1.png'), photo('2.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'TELEGRAM_PARTIAL_MEDIA',
+    });
+  });
+
+  it('preserves NETWORK on single-attachment timeout, definite rejection on part 1, and externalIds on part 2 failure', async () => {
+    const singleAdapter = new TelegramConversations({ fetch: multipartBot([new Error('timeout')]), sleep: async () => undefined });
+    expect(await singleAdapter.reply(reply({ attachments: [photo('only.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'NETWORK',
+    });
+
+    const rejectedAdapter = new TelegramConversations({ fetch: multipartBot([fail(403, 'Forbidden: bot was blocked by the user')]), sleep: async () => undefined });
+    expect(await rejectedAdapter.reply(reply({ attachments: [photo('1.png'), photo('2.png')] }))).toEqual({
+      kind: 'rejected',
+      error: 'permission',
+      code: 'TELEGRAM_BOT_BLOCKED',
+    });
+
+    const part2Adapter = new TelegramConversations({ fetch: multipartBot([ok({ message_id: 77 }), new Error('socket hang up')]), sleep: async () => undefined });
+    expect(await part2Adapter.reply(reply({ threadId: '111', attachments: [photo('1.png'), photo('2.png')] }))).toEqual({
+      kind: 'unknown',
+      code: 'TELEGRAM_PARTIAL_MEDIA',
+      externalIds: ['111:77'],
+    });
+  });
+});

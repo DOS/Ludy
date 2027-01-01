@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Integration & security tests for staged outbound Inbox reply attachments on PostgreSQL 17 (#13812):
-// - SECURITY DEFINER helpers (insert/delete/attach): ludy_tenant-only EXECUTE, search_path = pg_catalog, pg_temp,
-//   raw INSERT/UPDATE/DELETE revoked from ludy_tenant, explicit ctx_actor_type = 'user' check.
-// - RLS: uploader reads own row, non-uploader member reads 0, lost channel access reads 0, cross-org reads 0,
-//   org-chart agent reads 0.
-// - Insert guards: storage_key prefix match, advisory-locked pending cap <= 20 per (org, conversation, user).
+// Integration tests for staged outbound Inbox reply attachments on PostgreSQL 17 (#13812, #13889):
+// (SECURITY DEFINER privilege, RLS, storage_key prefix, and pending cap <= 20 invariants live in
+//  apps/kernel/test/invariant/conversation-outbound-attachments.db.test.ts.)
 // - Atomic promotion via ludy_kernel.conversation_outbound_attachment_attach & kernel.conversation.reply:
 //   cross-org/cross-conversation/wrong-uploader/expired/double-claimed IDs rejected, preserves requested order,
 //   valid upload promoted into immutable conversation_attachment, media-only reply accepted,
 //   comment/IG-PDF/Zalo-video/WhatsApp-WebP refused, deleting claimed staging row never dooms blob while
 //   deleting unclaimed row does.
+// - Secondary IDs in external_message_ids handle event.removed (both out and in directions) idempotently.
 // - PDPL erasure removes both unclaimed and claimed staging rows matching party or file_name without double-dooming.
-// - org_active_storage_bytes() includes unclaimed staging rows (not claimed ones).
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -20,7 +17,6 @@ import { createDb, type Db } from '@ludy/db';
 import { migrate } from '@ludy/db/migrate';
 import { createOrg, kernelCommands, kernelQueries, upsertIdentity } from '@ludy/kernel';
 import { Runtime, conversationKey, newConversationBlobId, sha256Hex, type UserActor } from '@ludy/kernel-runtime';
-import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { enterUser } from './context-token.ts';
 import { createDbClient, createDbPool, resolveDbIdentifiers, setActiveRolePasswords, type DbIdentifiers } from './invariant/fixtures/db-identifiers.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -104,8 +100,8 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
     workerPool = createDbPool({ connectionString: loginUrl('ludy_worker', workerPass), max: 2 }, dbIds);
     appDb = createDb(appPool);
     const registry = {
-      commands: [...kernelCommands, ...financeCommands],
-      queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+      commands: [...kernelCommands],
+      queries: [...kernelQueries({ inboundDomain: null })],
     };
     rt = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(registry);
     workerRt = new Runtime(createDb(workerPool), { manifests: TEST_MANIFESTS }).register(registry);
@@ -204,158 +200,6 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
     );
     return { id, storageKey: key };
   }
-
-  it('pins helper privileges, isolates staged uploads via RLS, and enforces cap <= 20 and storage_key prefix', async () => {
-    // Pin SECURITY DEFINER, search_path, EXECUTE matrices, and raw write revokes on all 3 helpers.
-    const helperSigs = [
-      'ludy_kernel.conversation_outbound_attachment_attach(uuid,uuid,uuid[])',
-      'ludy_kernel.conversation_outbound_staging_insert(uuid,uuid,text,text,text,text,text,text,text,integer,integer,integer)',
-      'ludy_kernel.conversation_outbound_staging_delete(uuid,uuid)',
-    ];
-    await admin(async (c) => {
-      const tenantRole = dbIds!.roleName('ludy_tenant');
-      for (const sig of helperSigs) {
-        const meta = await c.query<{ prosecdef: boolean; proconfig: string[] | null; pub: boolean }>(
-          `SELECT
-             p.prosecdef,
-             p.proconfig,
-             pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub
-           FROM pg_catalog.pg_proc p
-           WHERE p.oid = pg_catalog.to_regprocedure($1)`,
-          [sig],
-        );
-        expect(meta.rows[0]?.prosecdef).toBe(true);
-        expect(meta.rows[0]?.proconfig).toContain('search_path=pg_catalog, pg_temp');
-        expect(meta.rows[0]?.pub).toBe(false);
-        const execMatrix = await c.query<{ rolname: string; ok: boolean; expected: boolean }>(
-          `SELECT r.rolname,
-                  pg_catalog.has_function_privilege(r.oid, $1::regprocedure, 'EXECUTE') AS ok,
-                  pg_catalog.pg_has_role(r.oid, $2, 'MEMBER') AS expected
-           FROM pg_catalog.pg_roles r
-           WHERE (r.rolname LIKE 'crove\\_%' OR r.rolname LIKE 'ludy\\_%')
-             AND r.rolname NOT LIKE '%\\_test\\_%'
-             AND r.rolname NOT LIKE 'crove\\_test%'`,
-          [sig, tenantRole],
-        );
-        expect(execMatrix.rows.length).toBeGreaterThan(0);
-        expect(execMatrix.rows.every((r) => r.ok === r.expected), `${sig} EXECUTE matrix mismatch`).toBe(true);
-      }
-      const privs = await c.query<{ ins: boolean; upd: boolean; del: boolean }>(
-        `SELECT
-           pg_catalog.has_table_privilege($1, 'ludy_kernel.conversation_outbound_staging', 'INSERT') AS ins,
-           pg_catalog.has_table_privilege($1, 'ludy_kernel.conversation_outbound_staging', 'UPDATE') AS upd,
-           pg_catalog.has_table_privilege($1, 'ludy_kernel.conversation_outbound_staging', 'DELETE') AS del`,
-        [tenantRole],
-      );
-      expect(privs.rows[0]).toEqual({ ins: false, upd: false, del: false });
-    });
-
-    const a = await seedOrgAndThread('web_chat', 'direct');
-    const b = await seedOrgAndThread('web_chat', 'direct');
-    const staged = await stageFile({ orgId: a.orgId, convId: a.convId, connectionId: a.connectionId, kind: 'direct', uploadedBy: a.owner });
-
-    // Uploader reads own row.
-    const ownRows = await asTenant(a.orgId, { kind: 'user', userId: a.owner }, (c) =>
-      c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
-    );
-    expect(ownRows.rows.map((r) => r.id)).toEqual([staged.id]);
-
-    // Non-uploader admin reads 0 rows and cannot delete uploader's row.
-    const otherUserRows = await asTenant(a.orgId, { kind: 'user', userId: a.member }, (c) =>
-      c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
-    );
-    expect(otherUserRows.rows).toEqual([]);
-    const delOther = await rt.execute<{ deleted: boolean }>(
-      'kernel.conversation.outbound_staging_delete',
-      { conversationId: a.convId, attachmentId: staged.id },
-      { actor: asUser(a.member), orgId: a.orgId },
-    );
-    expect(delOther.deleted).toBe(false);
-
-    // Cross-org owner reads 0 rows.
-    const crossOrgRows = await asTenant(b.orgId, { kind: 'user', userId: b.owner }, (c) =>
-      c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
-    );
-    expect(crossOrgRows.rows).toEqual([]);
-
-    // Org-chart agent reads 0 rows and is refused by DEFINER helper.
-    const { agentId, positionId } = await rt.execute<{ agentId: string; positionId: string }>(
-      'kernel.agent.template.install',
-      { templateKey: 'finance.chief_accountant', reportsTo: null },
-      { actor: asMfa(a.owner), orgId: a.orgId },
-    );
-    await rt.execute('kernel.task.create', { title: 'Staging guard check', assigneePositionId: positionId }, { actor: asUser(a.owner), orgId: a.orgId });
-    const started = await workerRt.execute<{ runId: string | null }>('kernel.agent.run.start', { agentId }, { actor: SYSTEM, orgId: a.orgId });
-    const runId = started.runId as string;
-    const agentRows = await asTenant(a.orgId, { kind: 'agent', agentId, runId }, (c) =>
-      c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
-    );
-    expect(agentRows.rows).toEqual([]);
-    await expect(
-      asTenant(a.orgId, { kind: 'agent', agentId, runId }, (c) =>
-        c.query(`SELECT ludy_kernel.conversation_outbound_staging_delete($1, $2)`, [a.convId, staged.id]),
-      ),
-    ).rejects.toMatchObject({ code: '42501' });
-
-    // Direct INSERT/UPDATE/DELETE refused for ludy_tenant.
-    await expect(
-      asTenant(a.orgId, { kind: 'user', userId: a.owner }, (c) =>
-        c.query(`DELETE FROM ludy_kernel.conversation_outbound_staging WHERE id = $1`, [staged.id]),
-      ),
-    ).rejects.toMatchObject({ code: '42501' });
-
-    // Mismatched storage_key prefix rejected.
-    const foreignKey = conversationKey(b.orgId, newConversationBlobId());
-    const badSha = sha256Hex(Buffer.from('bad'));
-    await expect(
-      rt.execute(
-        'kernel.conversation.outbound_staging_insert',
-        {
-          conversationId: a.convId,
-          channelConnectionId: a.connectionId,
-          kind: 'direct',
-          mediaKind: 'image',
-          fileName: 'evil.png',
-          storageKey: foreignKey,
-          generation: `content:${badSha}`,
-          sha256: badSha,
-          contentType: 'image/png',
-          sizeBytes: 128,
-          width: 10,
-          height: 10,
-        },
-        { actor: asUser(a.owner), orgId: a.orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
-
-    // Pending cap <= 20 enforced inside DB helper.
-    for (let i = 1; i < 20; i++) {
-      await stageFile({ orgId: a.orgId, convId: a.convId, connectionId: a.connectionId, kind: 'direct', uploadedBy: a.owner });
-    }
-    await expect(
-      stageFile({ orgId: a.orgId, convId: a.convId, connectionId: a.connectionId, kind: 'direct', uploadedBy: a.owner }),
-    ).rejects.toMatchObject({ code: 'RATE_LIMITED', status: 429 });
-
-    // Storage quota includes unclaimed staging rows (20 * 1024 = 20480).
-    const activeBytes = await asTenant(a.orgId, { kind: 'user', userId: a.owner }, (c) =>
-      c.query(`SELECT ludy_kernel.org_active_storage_bytes()::text AS bytes`),
-    );
-    expect(Number(activeBytes.rows[0]?.bytes ?? 0)).toBeGreaterThanOrEqual(20 * 1024);
-
-    // Uploader who loses channel write/read access reads 0 rows (use admin member so LAST_OWNER guard stays intact).
-    const memberStaged = await stageFile({ orgId: a.orgId, convId: a.convId, connectionId: a.connectionId, kind: 'direct', uploadedBy: a.member });
-    const memberBefore = await asTenant(a.orgId, { kind: 'user', userId: a.member }, (c) =>
-      c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
-    );
-    expect(memberBefore.rows.map((r) => r.id)).toEqual([memberStaged.id]);
-    await admin(async (c) => {
-      await c.query(`UPDATE ludy_kernel.tenant_member SET role = 'member' WHERE org_id = $1 AND user_id = $2`, [a.orgId, a.member]);
-    });
-    const lostAccessRows = await asTenant(a.orgId, { kind: 'user', userId: a.member }, (c) =>
-      c.query(`SELECT id FROM ludy_kernel.conversation_outbound_staging`),
-    );
-    expect(lostAccessRows.rows).toEqual([]);
-  });
 
   it('promotes staged upload atomically on reply, rejects cross-org/wrong-kind, and guards PDPL erasure & double-doom', async () => {
     const web = await seedOrgAndThread('web_chat', 'direct');
@@ -541,6 +385,95 @@ suite('outbound conversation attachments RLS, promotion, PDPL erasure, and chann
       );
       expect(cleared.rows[0]).toEqual({ external_message_id: null, external_message_ids: [] });
     });
+
+    // event.removed targeting a secondary ID in external_message_ids scrubs body, attachments, and conversation_attachment (#13889),
+    // for both direction='out' echoes and direction='in' removals (Telegram deleted_business_messages shape).
+    for (const direction of ['out', 'in'] as const) {
+      const rmThread = await seedOrgAndThread(direction === 'out' ? 'facebook_page' : 'telegram', 'direct');
+      const rmImg = await stageFile({
+        orgId: rmThread.orgId,
+        convId: rmThread.convId,
+        connectionId: rmThread.connectionId,
+        kind: 'direct',
+        uploadedBy: rmThread.owner,
+        fileName: `rm-${direction}.png`,
+      });
+      const rmReply = await rt.execute<{ messageId: string }>(
+        'kernel.conversation.reply',
+        { conversationId: rmThread.convId, body: `Secret ${direction}`, attachmentIds: [rmImg.id], lastSeenSeq: 1 },
+        { actor: asUser(rmThread.owner), orgId: rmThread.orgId },
+      );
+      const rmBegin = await workerRt.execute<{ action: string; callKey?: string }>(
+        'kernel.conversation.reply_begin',
+        { messageId: rmReply.messageId },
+        { actor: SYSTEM, orgId: rmThread.orgId },
+      );
+      expect(rmBegin.action).toBe('call');
+      const part1 = `${direction}.part1`;
+      const part2 = `${direction}.part2`;
+      await workerRt.execute(
+        'kernel.conversation.reply_record',
+        {
+          messageId: rmReply.messageId,
+          callKey: rmBegin.callKey!,
+          result: { kind: 'accepted', externalId: part1, externalIds: [part1, part2] },
+        },
+        { actor: SYSTEM, orgId: rmThread.orgId },
+      );
+      const rmRes = await workerRt.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: rmThread.connectionId,
+          events: [
+            {
+              kind: 'direct',
+              threadId: 'ignored-thread',
+              messageId: part2,
+              direction,
+              contact: { id: 'cust-rm' },
+              text: '',
+              removed: true,
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: SYSTEM, orgId: rmThread.orgId },
+      );
+      expect(rmRes).toEqual({ stored: 0, duplicates: 1, ignored: 0 });
+      await admin(async (c) => {
+        const msg = await c.query<{ body: string; attachments: string[]; platform_removed_at: Date | null }>(
+          `SELECT body, attachments, platform_removed_at FROM ludy_kernel.conversation_message WHERE org_id = $1 AND id = $2`,
+          [rmThread.orgId, rmReply.messageId],
+        );
+        expect(msg.rows[0]).toMatchObject({ body: '', attachments: [], platform_removed_at: expect.any(Date) });
+        const att = await c.query(
+          `SELECT id FROM ludy_kernel.conversation_attachment WHERE org_id = $1 AND message_id = $2`,
+          [rmThread.orgId, rmReply.messageId],
+        );
+        expect(att.rows).toEqual([]);
+      });
+      // Redelivery of the same secondary-ID removal is idempotent.
+      const rmAgain = await workerRt.execute<{ stored: number; duplicates: number; ignored: number }>(
+        'kernel.conversation.ingest',
+        {
+          connectionId: rmThread.connectionId,
+          events: [
+            {
+              kind: 'direct',
+              threadId: 'ignored-thread',
+              messageId: part2,
+              direction,
+              contact: { id: 'cust-rm' },
+              text: '',
+              removed: true,
+              at: new Date().toISOString(),
+            },
+          ],
+        },
+        { actor: SYSTEM, orgId: rmThread.orgId },
+      );
+      expect(rmAgain).toEqual({ stored: 0, duplicates: 1, ignored: 0 });
+    }
   });
 
   it('fails closed in reply_begin without external_call when any confirmed attachment is erased, non-stored, or invalid (#13812)', async () => {
