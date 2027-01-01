@@ -467,6 +467,54 @@ describe('prefetchMailThread (#14292)', () => {
     expect(queryFn).toHaveBeenCalledTimes(2);
   });
 
+  it('does not record error backoff when an observer cancels and reverts the query to pending mid-flight', async () => {
+    stubBrowserEnv();
+    const clock = 10_000;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let callCount = 0;
+    const queryFn = vi.fn(({ signal }: { signal: AbortSignal }) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            reject(new DOMException('aborted', 'AbortError'));
+          });
+        });
+      }
+      return Promise.resolve({ thread: { id: T_1, mailboxId: MB_A }, messages: [] });
+    });
+    const makeOpts = (threadId: string) => ({ queryKey: mailThreadQueryKey(threadId), queryFn });
+    const deps = {
+      queryClient: qc,
+      orgSlug: 'acme',
+      userId: 'u1',
+      mailboxId: MB_A,
+      now: () => clock,
+      getCurrentOrg: () => 'acme',
+      getQueryOptions: makeOpts,
+    };
+
+    const p = prefetchMailThread(deps, makeTarget());
+    const observer = new QueryObserver(qc, makeOpts(T_1));
+    const unsub = observer.subscribe(() => undefined);
+    const cancelPromise = qc.cancelQueries(
+      { queryKey: mailThreadQueryKey(T_1), exact: true },
+      { revert: true },
+    );
+    // Detach synchronously so hasObservers is false when prefetchMailThread resumes after abort.
+    unsub();
+    await cancelPromise;
+    await p;
+
+    expect(qc.getQueryState(mailThreadQueryKey(T_1))?.status).toBe('pending');
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    // No error backoff was recorded, so an immediate retry proceeds without waiting for TTL.
+    await prefetchMailThread(deps, makeTarget());
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryState(mailThreadQueryKey(T_1))?.status).toBe('success');
+  });
+
   it('invalidates cached entries on mailbox switch and removes unobserved entries on org switch', async () => {
     stubBrowserEnv();
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -511,10 +559,11 @@ describe('prefetchMailThread (#14292)', () => {
       getQueryOptions: makeOpts,
     };
 
-    const observer = new QueryObserver(qc, makeOpts(T_1));
+    // Prefetch T_1 first so it enters state.lru, then attach an observer without triggering a refetch.
+    await prefetchMailThread(deps, makeTarget({ threadId: T_1 }));
+    const observer = new QueryObserver(qc, { ...makeOpts(T_1), staleTime: Infinity });
     const unsub = observer.subscribe(() => undefined);
     try {
-      await prefetchMailThread(deps, makeTarget({ threadId: T_1 }));
       await prefetchMailThread(deps, makeTarget({ threadId: T_2 }));
       await prefetchMailThread(deps, makeTarget({ threadId: T_3 }));
 
@@ -526,6 +575,93 @@ describe('prefetchMailThread (#14292)', () => {
       expect(qc.getQueryData(mailThreadQueryKey(T_4))).toBeDefined();
     } finally {
       unsub();
+    }
+  });
+
+  it('removes unobserved expired queries from QueryClient while keeping observed and still-referenced entries', async () => {
+    stubBrowserEnv();
+    let clock = 10_000;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const makeOpts = (threadId: string) => ({
+      queryKey: mailThreadQueryKey(threadId),
+      queryFn: async () => ({ thread: { id: threadId, mailboxId: MB_A }, messages: [] }),
+    });
+    const baseDeps = {
+      queryClient: qc,
+      orgSlug: 'acme',
+      mailboxId: MB_A,
+      maxEntries: 10,
+      now: () => clock,
+      getCurrentOrg: () => 'acme',
+      getQueryOptions: makeOpts,
+    };
+
+    // T_1 is prefetched by user-1 (expires at 10_000 + TTL).
+    await prefetchMailThread({ ...baseDeps, userId: 'user-1' }, makeTarget({ threadId: T_1 }));
+    // T_2 is prefetched first so it enters state.lru, then observed with staleTime: Infinity so
+    // expiry hits the !hasObservers guard rather than the dataUpdatedAt refresh guard.
+    await prefetchMailThread({ ...baseDeps, userId: 'user-1' }, makeTarget({ threadId: T_2 }));
+    const observer = new QueryObserver(qc, { ...makeOpts(T_2), staleTime: Infinity });
+    const unsub = observer.subscribe(() => undefined);
+    try {
+      // T_3 is prefetched by user-1 and has no observer (should be evicted once expired).
+      await prefetchMailThread({ ...baseDeps, userId: 'user-1' }, makeTarget({ threadId: T_3 }));
+
+      // user-2 refreshes T_1 later so T_1 shares a live lru ref after user-1's entry expires.
+      clock += 10_000;
+      await prefetchMailThread({ ...baseDeps, userId: 'user-2' }, makeTarget({ threadId: T_1 }));
+
+      // Advance past user-1's expiry while user-2's T_1 entry is still unexpired.
+      clock = 10_000 + MAIL_PREFETCH_TTL_MS + 1;
+      await prefetchMailThread({ ...baseDeps, userId: 'user-2' }, makeTarget({ threadId: T_4 }));
+
+      expect(qc.getQueryState(mailThreadQueryKey(T_3))).toBeUndefined();
+      expect(qc.getQueryData(mailThreadQueryKey(T_2))).toBeDefined();
+      expect(qc.getQueryData(mailThreadQueryKey(T_1))).toBeDefined();
+      expect(qc.getQueryData(mailThreadQueryKey(T_4))).toBeDefined();
+    } finally {
+      unsub();
+    }
+  });
+
+  it('skips expiry eviction when QueryClient data was refreshed after the prefetch completed', async () => {
+    stubBrowserEnv();
+    let clock = 10_000;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const makeOpts = (threadId: string) => ({
+      queryKey: mailThreadQueryKey(threadId),
+      queryFn: async () => ({ thread: { id: threadId, mailboxId: MB_A }, messages: [] }),
+    });
+    const deps = {
+      queryClient: qc,
+      orgSlug: 'acme',
+      userId: 'user-1',
+      mailboxId: MB_A,
+      maxEntries: 10,
+      now: () => clock,
+      getCurrentOrg: () => 'acme',
+      getQueryOptions: makeOpts,
+    };
+
+    try {
+      await prefetchMailThread(deps, makeTarget({ threadId: T_1 }));
+
+      // Simulate an observer opening T_1, refetching newer data, and closing T_1.
+      const observer = new QueryObserver(qc, makeOpts(T_1));
+      const unsub = observer.subscribe(() => undefined);
+      clock += 10_000;
+      await qc.refetchQueries({ queryKey: mailThreadQueryKey(T_1), exact: true });
+      unsub();
+
+      // Registry entry is now expired, but QueryClient holds newer dataUpdatedAt.
+      clock = 10_000 + MAIL_PREFETCH_TTL_MS + 1;
+      await prefetchMailThread(deps, makeTarget({ threadId: T_2 }));
+
+      expect(qc.getQueryData(mailThreadQueryKey(T_1))).toBeDefined();
+      expect(qc.getQueryData(mailThreadQueryKey(T_2))).toBeDefined();
+    } finally {
+      dateNowSpy.mockRestore();
     }
   });
 

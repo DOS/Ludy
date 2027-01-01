@@ -339,6 +339,7 @@ export function MailPage() {
   const [pageVisible, setPageVisible] = useState(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
   );
+  const [warmGeneration, setWarmGeneration] = useState(0);
   const composerConflictRef = useRef<MailDraftConflict | null>(null);
   const savePendingRef = useRef(false);
   const sendInFlightRef = useRef(false);
@@ -1163,7 +1164,6 @@ export function MailPage() {
     Boolean(activeMailboxId) &&
     !attachmentsViewActive &&
     !threadsQuery.isPending &&
-    !threadsQuery.isFetching &&
     !threadsQuery.isPlaceholderData &&
     !threadsQuery.error &&
     mergedContractThreads.length > 0;
@@ -1219,6 +1219,7 @@ export function MailPage() {
     pageVisible,
     slug,
     triggerMailThreadPrefetch,
+    warmGeneration,
   ]);
 
   const invalidateMailQueries = useCallback(() => {
@@ -1228,10 +1229,15 @@ export function MailPage() {
       activeMailboxIdRef.current,
     );
     void queryClient.invalidateQueries({ queryKey: orpc.mail.folderList.key() });
-    void queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
+    const listInvalidation = queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.mailboxList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
+    void listInvalidation.finally(() => {
+      if (mountedRef.current) {
+        setWarmGeneration((prev) => prev + 1);
+      }
+    });
   }, []);
 
   // Mutations
