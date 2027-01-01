@@ -1085,7 +1085,8 @@ async function flushPendingWritebacks(args: {
       const hasAction =
         moveTo !== null || item.pendingRead !== null || item.pendingFlag !== null;
 
-      if (!hasAction || item.messages.length === 0) {
+      const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
+      if (!hasAction || (item.messages.length === 0 && !incompleteMove)) {
         await executeWithCredential('mail.sync.writeback_ack', {
           mailboxId,
           threadId: item.threadId,
@@ -1094,6 +1095,18 @@ async function flushPendingWritebacks(args: {
           appliedReadGen: item.pendingReadGen,
           appliedFlagGen: item.pendingFlagGen,
           nextMessageCursor: null,
+        });
+        continue;
+      }
+      if (item.messages.length === 0 && incompleteMove) {
+        await executeWithCredential('mail.sync.writeback_ack', {
+          mailboxId,
+          threadId: item.threadId,
+          expectedWritebackGen: item.writebackGen,
+          appliedMoveGen: null,
+          appliedReadGen: null,
+          appliedFlagGen: null,
+          nextMessageCursor: item.nextMessageCursor,
         });
         continue;
       }
@@ -1144,7 +1157,6 @@ async function flushPendingWritebacks(args: {
           };
         });
 
-      const incompleteMove = item.hasMoreMessages === true && item.nextMessageCursor !== null;
       try {
         let result: WebmailWritebackResult;
         if (ctx.provider === 'gmail') {

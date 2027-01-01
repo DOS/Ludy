@@ -155,7 +155,7 @@ export interface WebmailWritebackMessage {
   duplicateUids?: readonly {
     providerFolderId: string;
     uid: number;
-    expectedUidvalidity?: number | null;
+    expectedUidvalidity?: number | null | undefined;
   }[];
 }
 
