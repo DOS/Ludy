@@ -79,6 +79,8 @@ const VELOCITY_DEPOSIT_RE =
   /(?:toc do ky|van toc|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
 const DOSSIER_PLAYBOOK_RE =
   /(?:ho so kiem toan|bo chung tu|audit dossier|tax audit|dossier readiness|4[- ]piece|playbook|bo quy tac|dieu khoan rui ro|risk findings?|kiem tra chung tu|doi chieu chung tu|san sang kiem toan)/;
+const BULK_CONVERSION_PHRASE_RE =
+  /(?:ti|ty)\s+le\s+ky(?=\s+(?:(?:khi|cua|cho|voi|tu|trong|theo)\s+){0,2}(?:(?:cac|nhung|moi)\s+)?(?:lo\s+)?(?:gui\s+hang\s+loat|bulk\s*(?:send|velocity))\b)/g;
 const TURNAROUND_ONLY_RE = /(?:thoi gian ky|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 
@@ -209,7 +211,10 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   const matchedTopics: SignVyOpsAgentDispatchKind[] = [];
   if (RENEWAL_EXPIRY_RE.test(text)) matchedTopics.push('renewal_and_expiry_pack');
   if (POST_SEAL_RE.test(text)) matchedTopics.push('post_seal_handoff_pack');
-  if (STUCK_INSTALLMENTS_RE.test(text)) matchedTopics.push('stuck_signers_and_installments_pack');
+  const textWithoutBulkConversion = text.replace(BULK_CONVERSION_PHRASE_RE, ' ');
+  if (STUCK_INSTALLMENTS_RE.test(textWithoutBulkConversion)) {
+    matchedTopics.push('stuck_signers_and_installments_pack');
+  }
   const textWithoutPaymentMilestones = text.replace(PAYMENT_MILESTONE_PHRASE_RE, ' ');
   if (OBLIGATIONS_MILESTONES_RE.test(textWithoutPaymentMilestones)) {
     matchedTopics.push('obligations_and_milestones_pack');

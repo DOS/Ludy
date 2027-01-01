@@ -267,6 +267,95 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(hasSingleSignVyOpsTopic('Tỷ lệ ký khi gửi hàng loạt')).toBe(true);
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỉ lệ ký khi gửi hàng loạt trong 90 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 90,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký của lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký theo lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký của các lô gửi hàng loạt',
+        language: 'vi',
+      }).kind,
+    ).toBe('bulk_velocity_and_deposit_health_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt và người ký kẹt quá 48 giờ',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt và nhắc đợt thanh toán',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt và hợp đồng sắp gia hạn',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký khi gửi hàng loạt, và tỷ lệ ký quá 48 giờ',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký và tiền cọc VietQR',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Tỷ lệ ký trong 30 ngày',
+        language: 'vi',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check renewals and VietQR deposits together',
         language: 'en',
       }).kind,
