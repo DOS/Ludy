@@ -1188,7 +1188,8 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
 
   it('returns empty for global/USD orgs with domestic USD invoices and skips non-TT133/TT99 entities on VN/VND orgs', async () => {
     // 1. Global / USD org configured on us_gaap with a domestic USD purchase invoice must NOT trigger FCT 01/NTNN.
-    const globalOrg = (await createOrg(app, asUser(ownerA), 'FCT Global USD Org')).orgId;
+    // Use ownerB (1 prior org) to stay within the org_create_per_day (5/24h) limit.
+    const globalOrg = (await createOrg(app, asUser(ownerB), 'FCT Global USD Org')).orgId;
     const globalEntity = await admin(async (c) => {
       await c.query(
         `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
@@ -1204,7 +1205,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     await app.execute(
       'finance.books.configure_global',
       { legalEntityId: globalEntity, regime: 'us_gaap', fiscalYearEndMonth: 12 },
-      { orgId: globalOrg, actor: asUser(ownerA) },
+      { orgId: globalOrg, actor: asUser(ownerB) },
     );
     const globalParty = await seedParty({
       orgId: globalOrg,
@@ -1222,7 +1223,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       debitAccount: '6200',
       creditAccount: '2000',
       totalVnd: '1000',
-      createdBy: ownerA,
+      createdBy: ownerB,
     });
 
     expect(
@@ -1250,12 +1251,12 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     const globalInstalled = await app.execute<FlowView>(
       'kernel.flow.install_template',
       { templateKey: 'fct_unassessed_due_review', enable: false },
-      { orgId: globalOrg, actor: asUser(ownerA) },
+      { orgId: globalOrg, actor: asUser(ownerB) },
     );
     const globalFlow = await app.execute<FlowView>(
       'kernel.flow.enable',
       { flowId: globalInstalled.id },
-      { orgId: globalOrg, actor: asUser(ownerA) },
+      { orgId: globalOrg, actor: asUser(ownerB) },
     );
     const globalSweep = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
@@ -1266,7 +1267,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
 
     // 1b. Global / USD org WITHOUT configure_global (effective_books() falls back to tt133)
     // isolates the orgLocale guard so removing it would fail this test.
-    const globalFallbackOrg = (await createOrg(app, asUser(ownerA), 'FCT Global USD Fallback Org')).orgId;
+    const globalFallbackOrg = (await createOrg(app, asUser(ownerB), 'FCT Global USD Fallback Org')).orgId;
     const globalFallbackEntity = await admin(async (c) => {
       await c.query(
         `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
@@ -1293,7 +1294,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       currency: 'USD',
       baseCurrency: 'USD',
       totalVnd: '1000',
-      createdBy: ownerA,
+      createdBy: ownerB,
     });
     expect(
       await worker.query<FlowFctUnassessedDueCandidate[]>(
@@ -1318,7 +1319,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     ).toEqual([]);
 
     // 2. VN / VND org: skip an entity on a non-TT133/TT99 regime while keeping sibling TT133 entity active.
-    const mixedOrg = (await createOrg(app, asUser(ownerA), 'FCT Mixed Regime Org')).orgId;
+    const mixedOrg = (await createOrg(app, asUser(ownerB), 'FCT Mixed Regime Org')).orgId;
     const usGaapEntity = randomUUID();
     const tt133Entity = await admin(async (c) => {
       const defId = (
@@ -1330,7 +1331,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       await c.query(
         `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
          VALUES ($1, $2, 'Non-VN Regime Branch', 'branch', $3)`,
-        [mixedOrg, usGaapEntity, ownerA],
+        [mixedOrg, usGaapEntity, ownerB],
       );
       await c.query(
         `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
@@ -1342,7 +1343,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
     const mixedParty = await seedParty({
       orgId: mixedOrg,
       name: 'Foreign Vendor Pte. Ltd.',
-      taxCode: '9444555666',
+      taxCode: '9444555667',
     });
     await seedPurchaseDoc({
       orgId: mixedOrg,
@@ -1355,7 +1356,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       creditAccount: '2000',
       totalVnd: '25000000',
       foreignTotal: '1000',
-      createdBy: ownerA,
+      createdBy: ownerB,
     });
     await seedPurchaseDoc({
       orgId: mixedOrg,
@@ -1366,7 +1367,7 @@ suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
       currency: 'USD',
       totalVnd: '25000000',
       foreignTotal: '1000',
-      createdBy: ownerA,
+      createdBy: ownerB,
     });
 
     expect(
