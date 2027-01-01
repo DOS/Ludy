@@ -926,6 +926,47 @@ suite('Vy checking a draft quote against published meeting minutes (#6337)', () 
     expect(JSON.stringify(tailFacts)).not.toContain('CANARY_HEAD_CONTACT_');
   });
 
+  it('counts uninspected rows past the 4,200-row page cap when contact guards hold surviving items below 30 (#13353)', async () => {
+    const { deal, quote } = await seedDealAndQuote('Khách Overflow Guard 13353');
+    const meetingId = await seedMeeting({
+      dealId: deal.id,
+      visibility: 'org',
+      decisions: ['Quyết định tạm'],
+      items: [],
+    });
+    await sqlAdmin(
+      `UPDATE ludy_meetings.meeting_result SET decisions = '[]'::jsonb
+       WHERE org_id = $1 AND meeting_id = $2 AND stage = 'published'`,
+      [orgId, meetingId],
+    );
+    // 1 clean item + 4,199 unflagged contact items fill the 4,200-row page cap; 5 more rows lie past row 4,200.
+    await sqlAdmin(
+      `INSERT INTO ludy_meetings.action_item (org_id, meeting_id, title, who_drafted, when_drafted, stage, flags, transcript_seconds)
+       SELECT
+         $1,
+         $2,
+         CASE
+           WHEN g = 1 THEN 'Mục việc sạch đầu 13353'
+           WHEN g <= 4200 THEN 'CANARY_OVERFLOW_13353_' || g::text || ' 0912345678'
+           ELSE 'Mục việc vượt trần 13353 ' || g::text
+         END,
+         'Lan',
+         'tuần sau',
+         'published',
+         '[]'::jsonb,
+         g
+       FROM generate_series(1, 4205) AS g`,
+      [orgId, meetingId],
+    );
+
+    const facts = await runtime.query<QuoteCheckFacts>('meetings.quote_check.facts', { quoteId: quote.id }, { actor: asUser('seller'), orgId });
+    expect(facts.meetings).toHaveLength(1);
+    expect(facts.meetings[0]?.meetingId).toBe(meetingId);
+    expect(facts.meetings[0]?.items.map((i) => i.title)).toEqual(['Mục việc sạch đầu 13353']);
+    expect(facts.cut).toBe(5);
+    expect(JSON.stringify(facts)).not.toContain('CANARY_OVERFLOW_13353_');
+  });
+
   it('uses deterministic ctx.now Vietnam midnight cutoffs for text_retention_date across status, facts, and start (#10299)', async () => {
     const { deal, quote } = await seedDealAndQuote('Khách Mốc Giờ VN 10299');
     const meetingId = await seedMeeting({
