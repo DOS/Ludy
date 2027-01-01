@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Focused unit and SSR tests for #14200: What's New helpers (fail-safe localStorage),
+// bilingual WhatsNewPopover rendering, and non-overlapping NotificationCenterPopover badge layout.
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { createElement, type ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../src/i18n/provider.tsx';
+import { setActiveLocale } from '../src/i18n/runtime.ts';
+import {
+  WHATS_NEW_ENTRIES,
+  WHATS_NEW_SEEN_KEY,
+  getLatestWhatsNewId,
+  hasUnseenWhatsNew,
+  markWhatsNewSeen,
+  readSeenWhatsNewId,
+  type StorageLike,
+} from '../src/lib/whats-new.ts';
+
+const state = vi.hoisted(() => ({ qc: null as unknown as QueryClient }));
+
+vi.mock('../src/lib/auth.ts', () => ({
+  getConfig: () => ({ modules: ['kernel', 'finance', 'notes', 'projects'], supportUrl: 'mailto:support@example.com' }),
+}));
+
+vi.mock('../src/lib/api-base.ts', () => ({
+  serverOrigin: () => 'https://app.ludy.vn',
+}));
+
+vi.mock('@tanstack/react-router', () => ({
+  Link: ({
+    to,
+    params,
+    children,
+    ...rest
+  }: { to: string; params?: Record<string, string>; children?: ReactNode } & Record<string, unknown>) => {
+    const { activeOptions: _a, search: _s, hash: _h, ...anchor } = rest;
+    return createElement('a', { href: to.replace('$slug', params?.slug ?? ''), ...anchor }, children);
+  },
+  useParams: () => ({ slug: 'acme' }),
+  useLocation: () => ({ pathname: '/acme/overview' }),
+  useNavigate: () => () => Promise.resolve(),
+}));
+
+vi.mock('../src/lib/api.ts', async () => {
+  const { QueryClient: QC } = await import('@tanstack/react-query');
+  state.qc = new QC({ defaultOptions: { queries: { retry: false } } });
+  const node = (path: string[]): unknown =>
+    new Proxy(() => undefined, {
+      get: (_t, prop: string) => {
+        if (prop === 'queryOptions') {
+          return (opts?: { input?: unknown }) => ({
+            queryKey: opts && 'input' in opts ? [...path, opts.input] : path,
+            queryFn: () => Promise.reject(new Error('not fetched in SSR test')),
+          });
+        }
+        if (prop === 'key') return (opts?: { input?: unknown }) => (opts && 'input' in opts ? [...path, opts.input] : path);
+        return node([...path, prop]);
+      },
+    });
+  return { orpc: node([]), client: node([]), clientForOrg: () => node([]), queryClient: state.qc, errorMessage: String };
+});
+
+const { WhatsNewPopover, WhatsNewPopoverContent } = await import('../src/components/whats-new-popover.tsx');
+const { NotificationCenterPopover } = await import('../src/components/notification-center-popover.tsx');
+
+function createMemoryStorage(): StorageLike & { store: Map<string, string> } {
+  const store = new Map<string, string>();
+  return {
+    store,
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value);
+    },
+  };
+}
+
+function createThrowingStorage(): StorageLike {
+  return {
+    getItem: () => {
+      throw new Error('storage blocked');
+    },
+    setItem: () => {
+      throw new Error('storage full');
+    },
+  };
+}
+
+function render(locale: 'vi' | 'en', node: ReactNode): string {
+  state.qc.clear();
+  setActiveLocale(locale);
+  try {
+    return renderToStaticMarkup(
+      createElement(QueryClientProvider, { client: state.qc }, createElement(I18nProvider, null, node)),
+    );
+  } finally {
+    setActiveLocale('vi');
+  }
+}
+
+describe('whats-new helpers', () => {
+  it('defines bilingual release entries starting with v0.3.114 and v0.3.113 without em dashes', () => {
+    expect(WHATS_NEW_ENTRIES.length).toBeGreaterThanOrEqual(2);
+    expect(WHATS_NEW_ENTRIES[0]?.version).toBe('v0.3.114');
+    expect(WHATS_NEW_ENTRIES[1]?.version).toBe('v0.3.113');
+
+    const ids = new Set<string>();
+    for (const entry of WHATS_NEW_ENTRIES) {
+      expect(ids.has(entry.id)).toBe(false);
+      ids.add(entry.id);
+      expect(entry.title.vi.trim().length).toBeGreaterThan(0);
+      expect(entry.title.en.trim().length).toBeGreaterThan(0);
+      expect(entry.highlights.length).toBeGreaterThan(0);
+      expect(entry.title.vi).not.toContain('\u2014');
+      expect(entry.title.en).not.toContain('\u2014');
+      for (const item of entry.highlights) {
+        expect(item.vi.trim().length).toBeGreaterThan(0);
+        expect(item.en.trim().length).toBeGreaterThan(0);
+        expect(item.vi).not.toContain('\u2014');
+        expect(item.en).not.toContain('\u2014');
+      }
+    }
+  });
+
+  it('tracks seen state under ludy:whats-new-seen and clears unseen when latest matches', () => {
+    const memory = createMemoryStorage();
+    const latestId = getLatestWhatsNewId();
+    expect(latestId).toBe('v0.3.114');
+    expect(WHATS_NEW_SEEN_KEY).toBe('ludy:whats-new-seen');
+
+    expect(readSeenWhatsNewId(memory)).toBeNull();
+    expect(hasUnseenWhatsNew(readSeenWhatsNewId(memory))).toBe(true);
+    expect(hasUnseenWhatsNew('v0.3.113')).toBe(true);
+
+    expect(markWhatsNewSeen(latestId, memory)).toBe(true);
+    expect(memory.store.get(WHATS_NEW_SEEN_KEY)).toBe(latestId);
+    expect(hasUnseenWhatsNew(readSeenWhatsNewId(memory))).toBe(false);
+  });
+
+  it('fails safely when localStorage throws or is unavailable', () => {
+    const throwing = createThrowingStorage();
+    expect(readSeenWhatsNewId(throwing)).toBeNull();
+    expect(markWhatsNewSeen('v0.3.114', throwing)).toBe(false);
+    expect(readSeenWhatsNewId(null)).toBeNull();
+    expect(markWhatsNewSeen('v0.3.114', null)).toBe(false);
+    expect(markWhatsNewSeen('', createMemoryStorage())).toBe(false);
+    expect(hasUnseenWhatsNew(null, [])).toBe(false);
+  });
+});
+
+describe('WhatsNewPopover SSR', () => {
+  it('renders accessible trigger with no native title tooltip and no hydration-mismatch dot on SSR', () => {
+    const viHtml = render('vi', createElement(WhatsNewPopover, { slug: 'acme' }));
+    const enHtml = render('en', createElement(WhatsNewPopover, { slug: 'acme' }));
+
+    expect(viHtml).toContain('data-testid="topbar-whats-new-btn"');
+    expect(viHtml).toContain('aria-label="Có gì mới &amp; Trợ giúp"');
+    expect(viHtml).not.toContain('data-testid="whats-new-unread-dot"');
+    expect(viHtml).not.toMatch(/\stitle="/);
+
+    expect(enHtml).toContain('aria-label="What&#x27;s New &amp; Help"');
+    expect(enHtml).not.toMatch(/\stitle="/);
+  });
+
+  it('renders bilingual release highlights, keyboard shortcuts action, and Settings About link', () => {
+    const viHtml = render(
+      'vi',
+      createElement(WhatsNewPopoverContent, { slug: 'acme', onOpenShortcuts: () => undefined }),
+    );
+    expect(viHtml).toContain('data-testid="whats-new-popover-content"');
+    expect(viHtml).toContain('data-testid="whats-new-entry-v0.3.114"');
+    expect(viHtml).toContain('data-testid="whats-new-entry-v0.3.113"');
+    expect(viHtml).toContain('Có gì mới');
+    expect(viHtml).toContain('data-testid="whats-new-shortcuts-btn"');
+    expect(viHtml).toContain('Phím tắt');
+    expect(viHtml).toContain('href="/acme/settings/about"');
+    expect(viHtml).not.toMatch(/\stitle="/);
+
+    const enHtml = render(
+      'en',
+      createElement(WhatsNewPopoverContent, { slug: 'acme', onOpenShortcuts: () => undefined }),
+    );
+    expect(enHtml).toContain('What&#x27;s New');
+    expect(enHtml).toContain('Keyboard shortcuts');
+    expect(enHtml).toContain('About &amp; shortcuts');
+    expect(enHtml).toContain('href="/acme/settings/about"');
+    expect(enHtml).not.toMatch(/\stitle="/);
+  });
+
+  it('omits keyboard shortcuts action when no handler is provided while keeping Settings About link', () => {
+    const html = render('en', createElement(WhatsNewPopoverContent, { slug: 'acme' }));
+    expect(html).not.toContain('data-testid="whats-new-shortcuts-btn"');
+    expect(html).toContain('data-testid="whats-new-about-link"');
+  });
+});
+
+describe('NotificationCenterPopover inline badge SSR (#14200)', () => {
+  it('renders 1, 25, and 99+ inline beside the bell icon with text-xs and without overlapping absolute positioning', () => {
+    for (const count of ['1', '25', '99+'] as const) {
+      const html = render(
+        'vi',
+        createElement(NotificationCenterPopover, {
+          slug: 'acme',
+          bellLabel: `Thông báo (${count})`,
+          unreadNotices: count,
+          triggerClassName: 'relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg',
+        }),
+      );
+      expect(html).toContain('data-testid="topbar-notifications-badge"');
+      expect(html).toContain(`>${count}</span>`);
+      expect(html).toMatch(/data-testid="topbar-notifications-link"[^>]*class="[^"]*\bw-auto\b/);
+      expect(html).toMatch(/data-testid="topbar-notifications-badge"[^>]*class="[^"]*\binline-flex\b/);
+      expect(html).toMatch(/data-testid="topbar-notifications-badge"[^>]*class="[^"]*\btext-xs\b/);
+      expect(html).not.toMatch(/data-testid="topbar-notifications-badge"[^>]*class="[^"]*\babsolute\b/);
+      expect(html).not.toContain('text-[10px]');
+      expect(html).not.toContain('text-[11px]');
+    }
+  });
+
+  it('keeps compact size-7 icon trigger when unread count is null', () => {
+    const html = render(
+      'en',
+      createElement(NotificationCenterPopover, {
+        slug: 'acme',
+        bellLabel: 'Alerts',
+        unreadNotices: null,
+        triggerClassName: 'relative inline-flex h-7 min-w-7 shrink-0 items-center justify-center rounded-lg',
+      }),
+    );
+    expect(html).not.toContain('data-testid="topbar-notifications-badge"');
+    expect(html).toMatch(/data-testid="topbar-notifications-link"[^>]*class="[^"]*\bsize-7\b/);
+  });
+});
