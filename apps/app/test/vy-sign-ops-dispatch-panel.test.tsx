@@ -94,6 +94,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'dossier_readiness_and_playbook_pack',
                       'approvals_redlines_and_kyc_pack',
                       'ca_webhooks_and_turnaround_health_pack',
+                      'vault_seal_and_scheduled_send_health_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -259,6 +260,7 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-dossier_readiness_and_playbook_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-approvals_redlines_and_kyc_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-pack-ca_webhooks_and_turnaround_health_pack"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="vy-sign-ops-pack-vault_seal_and_scheduled_send_health_pack"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="vy-sign-ops-result"]')).not.toBeNull();
     expect(announcement.textContent).toContain(truncatedInstallmentsResult.summaryVi);
     expect(announcement.textContent).toContain('lược bỏ');
@@ -601,6 +603,129 @@ describe('VySignOpsDispatchPanel accessibility (#14029)', () => {
     expect(container.textContent).toContain('CA công khai chờ pháp lý (#62)');
     expect(container.textContent).toContain('Webhook HTTP 429');
     expect(container.textContent).toContain('Webhook HTTP 5xx');
+    expect(container.textContent).not.toContain('Hỏi ');
+  });
+
+  it('runs vault_seal_and_scheduled_send_health_pack and renders wrapping health badges without Ask buttons (#14337)', async () => {
+    const vaultSealResult: SignVyOpsDispatchResult = {
+      kind: 'vault_seal_and_scheduled_send_health_pack',
+      asOf: '2026-12-30',
+      pack: {
+        kind: 'vault_seal_and_scheduled_send_health_pack',
+        vault: {
+          asOfDate: '2026-12-30',
+          totalEnvelopes: 4,
+          statusCounts: {
+            activeCount: 1,
+            completedCount: 2,
+            draftCount: 1,
+            closedCount: 0,
+          },
+          currencyTotals: [
+            {
+              currency: 'VND',
+              totalValue: '50000000',
+              activeValue: '10000000',
+              completedValue: '40000000',
+              totalCount: 2,
+              activeCount: 1,
+              completedCount: 1,
+            },
+          ],
+          expiring: {
+            overdueExpired: { count: 1, valuesByCurrency: [] },
+            within30Days: { count: 0, valuesByCurrency: [] },
+            within60Days: { count: 0, valuesByCurrency: [] },
+            within90Days: { count: 1, valuesByCurrency: [] },
+          },
+          risks: {
+            playbookOpenRiskEnvelopes: 1,
+            playbookFailFindings: 1,
+            playbookWarnFindings: 0,
+            kycPendingCount: 0,
+            kycMismatchCount: 1,
+            kycNeedsReviewCount: 0,
+          },
+          truncated: false,
+        },
+        seal: {
+          mode: 'csc',
+          enabled: true,
+          expiryStatus: 'expiring_soon',
+          daysUntilExpiry: 10,
+        },
+        scheduledSend: {
+          totalScheduledCount: 2,
+          dueNowCount: 0,
+          missedCount: 1,
+          upcomingCount: 1,
+          oldestMissedHours: 36,
+          ageBuckets: {
+            missed: 1,
+            dueNow: 0,
+            d0_7: 1,
+            d8_14: 0,
+            d15_30: 0,
+            d31_plus: 0,
+          },
+          truncated: false,
+        },
+        healthFlags: [
+          'vault_expiring_overdue',
+          'seal_cert_expiring_soon',
+          'scheduled_send_missed',
+        ],
+        truncated: false,
+      },
+      draftTasks: [],
+      stagedTaskIds: [],
+      summaryVi: 'Kho hợp đồng, niêm phong & hẹn giờ gửi: 4 hồ sơ.',
+      summaryEn: 'Vault, seal & scheduled send: 4 envelopes.',
+      rationale: null,
+      ai: 'off',
+      fallback: false,
+      tainted: false,
+      requiresHumanApproval: true,
+      autoSent: 0,
+      autoSigned: 0,
+      tokensMinted: 0,
+    };
+
+    mockState.dispatchHandler.mockResolvedValueOnce(vaultSealResult);
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VySignOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector(
+      '[data-testid="vy-sign-ops-pack-vault_seal_and_scheduled_send_health_pack"]',
+    )!;
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(container.querySelector('[data-testid="vy-sign-ops-run-selected"]')!);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls[0]).toMatchObject({
+      kind: 'vault_seal_and_scheduled_send_health_pack',
+      windowDays: 30,
+    });
+    expect(container.textContent).toContain('Kho HĐ quá hạn hiệu lực');
+    expect(container.textContent).toContain('Chứng thư niêm phong sắp hết hạn');
+    expect(container.textContent).toContain('Lịch gửi bị bỏ lỡ');
     expect(container.textContent).not.toContain('Hỏi ');
   });
 });

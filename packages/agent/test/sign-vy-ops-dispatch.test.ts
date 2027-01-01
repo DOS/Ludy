@@ -58,7 +58,7 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(built.prompt).toContain('renewal_and_expiry_pack');
   });
 
-  it('routes all 8 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+  it('routes all 9 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
     expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
       kind: 'renewal_and_expiry_pack',
       horizonDays: 30,
@@ -738,6 +738,79 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(hasSingleSignVyOpsTopic('Check stalled internal approvals and KYC')).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check audit dossier readiness and Playbook risks')).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check signing velocity and deposit health')).toBe(true);
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra chứng thư niêm phong PDF sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'vault_seal_and_scheduled_send_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra chứng thư niêm phong PKCS12 sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'vault_seal_and_scheduled_send_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra kho hợp đồng và lịch gửi bị bỏ lỡ',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'vault_seal_and_scheduled_send_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check Vault portfolio summary, BYO seal certificate expiry, and missed scheduled sends',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'vault_seal_and_scheduled_send_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Bàn giao sau niêm phong và hẹn giờ gửi',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Gia hạn hợp đồng và hẹn giờ gửi',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hồ sơ đã niêm phong và chứng thư niêm phong PDF',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    const sanitizedSeal = sanitizeSignVyOpsTaskText(
+      'Check cert_serial csc_api_secret pkcs12_passphrase credential_ciphertext p12_passphrase for BYO seal',
+    );
+    expect(sanitizedSeal).not.toContain('cert_serial');
+    expect(sanitizedSeal).not.toContain('csc_api_secret');
+    expect(sanitizedSeal).not.toContain('pkcs12_passphrase');
+    expect(sanitizedSeal).not.toContain('credential_ciphertext');
+    expect(sanitizedSeal).not.toContain('p12_passphrase');
     expect(hasSingleSignVyOpsTopic(FACTS.taskText)).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check renewals and post-seal handoffs together')).toBe(false);
     expect(hasSingleSignVyOpsTopic('What is the weather today?')).toBe(false);

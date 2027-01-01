@@ -49,6 +49,7 @@ export const SIGN_VY_OPS_AGENT_DISPATCH_KINDS = [
   'dossier_readiness_and_playbook_pack',
   'approvals_redlines_and_kyc_pack',
   'ca_webhooks_and_turnaround_health_pack',
+  'vault_seal_and_scheduled_send_health_pack',
 ] as const;
 export type SignVyOpsAgentDispatchKind = (typeof SIGN_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -63,7 +64,7 @@ const LONG_ID_RE = /\b\d{7,12}\b/g;
 const AMOUNT_RE =
   /\b\d{1,3}(?:[.,\s]\d{3})+(?:\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m))?(?![\p{L}\p{N}])|\b\d+(?:[.,]\d+)?\s*(?:vnđ|vnd|đồng|dong|đ|tr|triệu|trieu|tỷ|ty|k|m)(?![\p{L}\p{N}])/giu;
 const CONFIDENTIAL_HINT_RE =
-  /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token|webhook_secret|ca_secret|secret_envelope)\b/giu;
+  /\b(?:hr_contract|meeting_minutes|retained_org_visible|cccd|cmnd|so\s*can\s*cuoc|id_number|bank_account|so\s*tai\s*khoan|signing_token|access_token|webhook_secret|ca_secret|secret_envelope|cert_serial|credential_ciphertext|csc_api_secret|pkcs12_passphrase|p12_passphrase)\b/giu;
 const AUTONOMOUS_SIGN_CLAIM_RE =
   /(?<![\p{L}])(?:auto[-_ ]?(?:send(?:ing)?|sign(?:ed|ing)?|mint(?:ed|ing)?)|automatically\s+(?:sent|signed|sealed|minted|reminded|emailed|voided|send|sign|seal|mint|remind|email|void)|already\s+(?:automatically\s+)?(?:sent|signed|sealed|minted|reminded|emailed|voided)|will\s+(?:automatically\s+|auto[-_ ]?)?(?:send|sign|seal|mint|remind|email|void)|tu\s+dong\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac|huy)|da\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link|nhac)|se\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link))(?![\p{L}])/iu;
 
@@ -94,6 +95,12 @@ const BARE_48H_RE = /(?:\bqua\s*48(?:\s*(?:hours?|hrs?|h|gio))?\b|\b48\s*(?:hour
 const BARE_KYC_RE = /\bkyc\b/g;
 const TURNAROUND_ONLY_RE = /(?:thoi gian ky(?![a-z])|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
+const VAULT_SEAL_SCHEDULED_RE =
+  /(?:\bvault\s+(?:portfolio|summary|health|overview|status|value)\b|\bkho\s+hop\s+dong\b|\btong\s+quan\s+kho\s+ho\s+so\b|\bbyo\s+(?:seal|pdf|cert|certificate)\b|\b(?:seal|sealing)\s+(?:cert|certificate|config|mode|status|health|expiry|expiring|expired)\b|\bchung\s+thu\s+niem\s+phong\b|\bchung\s+chi\s+niem\s+phong\b|\b(?:pkcs#?12|aatl|csc\s+(?:hsm|cloud|seal))\b|\bscheduled[- ]?sends?\b|\bsend\s+later\s+(?:queue|health|status|missed)\b|\bmissed\s+scheduled\b|\bhen\s+gio\s+gui\b|\bgui\s+theo\s+lich\b|\blen\s+lich\s+gui\b|\bbo\s+lo\s+lich\s+gui\b)/;
+const SEAL_CERT_PHRASE_RE =
+  /(?:chung\s+thu|chung\s+chi)\s+niem\s+phong|\b(?:byo\s+)?(?:seal|sealing)\s+(?:cert|certificate|config|mode|status|health|expiry|expiring|expired)\b/g;
+const SEAL_CERT_EXPIRY_OVERLAP_RE =
+  /(?:(?:het\s+han|sap\s+het\s+han|gia\s+han)(?:\s+cua)?\s+(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?|(?:chung\s+thu|chung\s+chi)(?:\s+niem\s+phong)?(?:\s+(?:pdf|byo|pkcs#?12|csc|aatl)){0,2}(?:\s+da|\s+sap)?\s+(?:het\s+han|sap\s+het\s+han|gia\s+han)|\b(?:cert|certificate)\s+(?:expiry|expiring|expired)\b)/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -227,8 +234,13 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   const sanitized = sanitizeSignVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: SignVyOpsAgentDispatchKind[] = [];
-  if (RENEWAL_EXPIRY_RE.test(text)) matchedTopics.push('renewal_and_expiry_pack');
-  if (POST_SEAL_RE.test(text)) matchedTopics.push('post_seal_handoff_pack');
+  const matchedVaultSealPack = VAULT_SEAL_SCHEDULED_RE.test(text);
+  const textForRenewal = matchedVaultSealPack
+    ? text.replace(SEAL_CERT_EXPIRY_OVERLAP_RE, ' ').replace(SEAL_CERT_PHRASE_RE, ' ')
+    : text;
+  const textForPostSeal = matchedVaultSealPack ? text.replace(SEAL_CERT_PHRASE_RE, ' ') : text;
+  if (RENEWAL_EXPIRY_RE.test(textForRenewal)) matchedTopics.push('renewal_and_expiry_pack');
+  if (POST_SEAL_RE.test(textForPostSeal)) matchedTopics.push('post_seal_handoff_pack');
   const matchedDossierPack = DOSSIER_PLAYBOOK_RE.test(text);
   const matchedApprovalsPack = APPROVALS_REDLINES_KYC_RE.test(text);
   const isAllCaps = /\p{L}/u.test(sanitized) && sanitized === sanitized.toUpperCase();
@@ -276,6 +288,9 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
     // Treat generic "chu ky so" as a weak signal so it never makes existing renewal/other prompts ambiguous.
     matchedTopics.push('ca_webhooks_and_turnaround_health_pack');
   }
+  if (matchedVaultSealPack) {
+    matchedTopics.push('vault_seal_and_scheduled_send_health_pack');
+  }
 
   const hasWindowOnlyPack =
     matchedTopics.length === 1 &&
@@ -296,7 +311,7 @@ function allowedRationaleFigures(
   windowDays?: 30 | 90 | null,
   horizonDays?: number | null,
 ): string[] {
-  const nums = new Set<string>(['4', '48', '72', '7', '30', '90']);
+  const nums = new Set<string>(['4', '48', '72', '7', '30', '60', '90']);
   for (const part of facts.todayIso.split('-')) {
     if (part && /^\d+$/.test(part)) {
       nums.add(part);
@@ -343,7 +358,7 @@ export function hasSingleSignVyOpsTopic(taskText: string): boolean {
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME eSign operational prompts
- * into the 8 non-confidential aggregate packs.
+ * into the 9 non-confidential aggregate packs.
  */
 export function deterministicSignVyOpsPlanFallback(
   facts: SignVyOpsPlanFacts,
@@ -358,7 +373,7 @@ export function deterministicSignVyOpsPlanFallback(
       horizonDays: 30,
       rationale: isEn
         ? 'No supported non-confidential eSign operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 8 gói tổng hợp vận hành ký kết không mật.',
+        : 'Yêu cầu chưa khớp với 9 gói tổng hợp vận hành ký kết không mật.',
     };
   }
 
@@ -455,6 +470,17 @@ export function deterministicSignVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare ${windowDays}-day CA connection/request health, 30-day webhook HTTP status failure buckets, and 30/90-day signing turnaround counts; no URLs, secrets, payloads, or confidential envelopes are exposed.`
         : `Tổng hợp sức khỏe kết nối/yêu cầu CA (${windowDays} ngày), phân loại mã lỗi HTTP webhook (30 ngày) và tốc độ ký 30/90 ngày; ẩn URL, khóa bí mật, payload và loại trừ hồ sơ mật.`,
+    };
+  }
+
+  if (kind === 'vault_seal_and_scheduled_send_health_pack') {
+    return {
+      kind,
+      windowDays: 30,
+      horizonDays: 30,
+      rationale: isEn
+        ? 'Prepare non-confidential Vault portfolio summary, BYO PDF seal certificate expiry status, and scheduled-send queue counts; no certificate serials, credentials, envelope IDs, or confidential envelopes are exposed.'
+        : 'Tổng hợp kho hợp đồng không mật, hạn chứng thư niêm phong PDF BYO và hàng đợi hẹn giờ gửi; ẩn số sê-ri, thông tin xác thực, mã hồ sơ và loại trừ hồ sơ mật.',
     };
   }
 

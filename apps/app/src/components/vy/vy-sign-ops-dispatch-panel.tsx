@@ -36,6 +36,7 @@ const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, '/$slug/sign/envelopes'
   dossier_readiness_and_playbook_pack: '/$slug/sign/envelopes',
   approvals_redlines_and_kyc_pack: '/$slug/sign/envelopes',
   ca_webhooks_and_turnaround_health_pack: '/$slug/sign/envelopes',
+  vault_seal_and_scheduled_send_health_pack: '/$slug/sign/envelopes',
 };
 
 function makeIdempotencyNonce(): string {
@@ -371,6 +372,25 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
                         className="h-auto max-w-full whitespace-normal py-1 text-left"
                       >
                         {t(`caWebhookHealthFlags.${flag}`)}
+                      </Badge>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {lastResult.pack.kind === 'vault_seal_and_scheduled_send_health_pack' &&
+              lastResult.pack.healthFlags.length > 0 ? (
+                <ul
+                  className="flex flex-wrap gap-1.5"
+                  aria-label={t('packs.vault_seal_and_scheduled_send_health_pack.title')}
+                >
+                  {lastResult.pack.healthFlags.map((flag) => (
+                    <li key={flag} className="max-w-full">
+                      <Badge
+                        variant="outline"
+                        className="h-auto max-w-full whitespace-normal py-1 text-left"
+                      >
+                        {t(`vaultSealHealthFlags.${flag}`)}
                       </Badge>
                     </li>
                   ))}
