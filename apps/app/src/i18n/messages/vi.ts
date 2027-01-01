@@ -68145,6 +68145,7 @@ export const vi = {
           admit: 'Kiểm tra lượt tải lên với giới hạn tải lên trong ngày của tổ chức',
           begin: 'Bắt đầu tải tệp lên',
           claim: 'Hoàn tất tải tệp lên',
+          release_reservation: 'Giải phóng hạn mức lưu trữ tạm khi tệp đính kèm được lưu',
         },
       },
       files: {

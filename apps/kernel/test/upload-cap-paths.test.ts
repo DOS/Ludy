@@ -10,10 +10,14 @@ import { BlobNotFoundError, DomainError, sha256Hex, type BlobStore, type Credent
 import { DraftBudget } from '../src/ai-draft-limit.ts';
 import type { AuthUser } from '../src/auth.ts';
 import { loadConfig } from '../src/config.ts';
+import { Hono } from 'hono';
+import { ConcurrencyLimiter } from '../src/concurrency.ts';
+import { handleConversationOutboundAttachmentUpload } from '../src/conversation-outbound-media.ts';
 import { handleHrCvExtractUpload } from '../src/hr-cv-http.ts';
 import { createHttpApp } from '../src/http.ts';
 import { handleMailAttachmentUpload } from '../src/mail-attachments-http.ts';
 import { handleMeetingTranscriptExtractUpload } from '../src/meeting-transcript-extract-http.ts';
+import { mountMessengerAttachmentRoutes } from '../src/messenger-attachments-http.ts';
 import { handleNoteAttachmentUpload } from '../src/note-attachments.ts';
 import { handleEnexImportUpload } from '../src/note-imports.ts';
 import { handleProjectCommsAttachmentUpload, handleProjectTaskAttachmentUpload } from '../src/project-attachments.ts';
@@ -566,4 +570,93 @@ describe('per-org upload cap on remaining member upload paths (#7263)', () => {
       });
     });
   }
+
+  it('forwards storageReservationId from admit to messenger.attachment.create and outbound_staging_insert (#13918)', async () => {
+    const orgId = randomUUID();
+    const channelId = randomUUID();
+    const convId = randomUUID();
+    const connId = randomUUID();
+    const user = makeUser();
+    const msgReservationId = randomUUID();
+    const inboxReservationId = randomUUID();
+    const store = makeMemoryStore();
+
+    const msgExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const msgRuntime = {
+      installed: () => true,
+      query: vi.fn(async () => ({ channelId })),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        msgExecuted.push({ name, input });
+        if (name === 'messenger.attachment.create') {
+          return { fileId: input.attachmentId, filename: input.filename, contentType: input.contentType, sizeBytes: input.sizeBytes };
+        }
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const msgApp = new Hono<{ Variables: { user: AuthUser } }>();
+    msgApp.use('*', async (c, next) => {
+      c.set('user', user);
+      await next();
+    });
+    mountMessengerAttachmentRoutes(msgApp, {
+      runtime: msgRuntime,
+      store,
+      directUploads: new ConcurrencyLimiter({ total: 2 }),
+      busy: () => new DomainError('BUSY', 503, 'busy'),
+      readOrgHeader: () => orgId,
+      resolveOrg: async () => orgId,
+      assertUploadOrigin: () => {},
+      admitUploadBytes: async () => ({ counted: true, storageReservationId: msgReservationId }),
+      putFile: async (s, key, bytes, ct) => s.put(key, bytes, ct),
+      readVerified: async () => {
+        throw new Error('unused');
+      },
+      problem: (c, err) => c.json({ error: String(err) }, 500),
+    });
+
+    const pdfReq = makeMultipartRequest(
+      `https://ludy.test/api/messenger/channels/${channelId}/attachments`,
+      SAMPLE_PDF,
+      'doc.pdf',
+      'application/pdf',
+    );
+    const msgRes = await msgApp.request(pdfReq);
+    expect(msgRes.status).toBe(201);
+    expect(msgExecuted).toHaveLength(1);
+    expect(msgExecuted[0]?.name).toBe('messenger.attachment.create');
+    expect(msgExecuted[0]?.input.storageReservationId).toBe(msgReservationId);
+
+    const inboxExecuted: Array<{ name: string; input: Record<string, unknown> }> = [];
+    const inboxRuntime = {
+      query: vi.fn(async () => ({
+        conversationId: convId,
+        channelConnectionId: connId,
+        kind: 'direct',
+        provider: 'facebook_page',
+        pendingCount: 0,
+      })),
+      execute: vi.fn(async (name: string, input: Record<string, unknown>) => {
+        inboxExecuted.push({ name, input });
+        if (name === 'kernel.file.upload.admit') return { counted: true, storageReservationId: inboxReservationId };
+        if (name === 'kernel.conversation.outbound_staging_insert') return { id: randomUUID() };
+        throw new Error(`unexpected command: ${name}`);
+      }),
+    } as unknown as Runtime;
+
+    const staged = await handleConversationOutboundAttachmentUpload({
+      runtime: inboxRuntime,
+      store,
+      user,
+      orgId,
+      conversationId: convId,
+      req: makeMultipartRequest('https://ludy.test/api/inbox/attachments', TINY_PNG_BYTES, 'photo.png', 'image/png'),
+    });
+    expect(staged.sizeBytes).toBe(TINY_PNG_BYTES.byteLength);
+    expect(inboxExecuted.map((e) => e.name)).toEqual([
+      'kernel.file.upload.admit',
+      'kernel.conversation.outbound_staging_insert',
+    ]);
+    expect(inboxExecuted[1]?.input.storageReservationId).toBe(inboxReservationId);
+  });
 });

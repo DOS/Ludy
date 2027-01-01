@@ -68086,6 +68086,7 @@ export const en = {
           admit: "Check an upload against the organization's daily upload limit",
           begin: 'Start a file upload',
           claim: 'Complete a file upload',
+          release_reservation: 'Release a temporary storage quota reservation when an attachment is committed',
         },
       },
       files: {
