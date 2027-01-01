@@ -583,7 +583,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       const fixedNow = new Date('2026-12-30T03:00:00.000Z');
       vi.setSystemTime(fixedNow);
       const today = vietnamToday(fixedNow);
-      const currencies = ['VND', 'USD', 'EUR', 'JPY', 'GBP', 'AUD', 'CAD', 'SGD', 'CHF'];
+      const currencies = ['VND', 'USD', 'EUR', 'JPY', 'GBP', 'AUD', 'CAD', 'SGD', 'ZAR'];
 
       const runPack = async (currencyList: readonly string[]): Promise<SignVyOpsDispatchResult> => {
         const { trx, queries } = createFakeTrx((compiled) => {

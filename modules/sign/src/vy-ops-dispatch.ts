@@ -991,7 +991,7 @@ async function buildBulkVelocityAndDepositHealthPack(
       .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
       // Exclude settled deposits in SQL before LIMIT (matching obligations.ts:2366-2375)
       // so old unpaid deposits are never displaced by >500 settled rows.
-      // Scope note: cross-module ludy_finance.payment_collection_intent settlement is intentionally not queried here.
+      // Scope note: cross-module finance payment collection settlement is intentionally not queried here.
       .where(
         sql<boolean>`NOT EXISTS (
           SELECT 1

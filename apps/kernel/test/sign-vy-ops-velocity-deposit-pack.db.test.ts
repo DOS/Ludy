@@ -310,8 +310,8 @@ suite('sign.vy_ops.dispatch bulk_velocity_and_deposit_health_pack DB integration
       await adminPool.query<{ id: string }>(
         `INSERT INTO ludy_sign.template (
            org_id, title, source_file_id, source_storage_key, source_generation, source_sha256,
-           inspect_status, status, created_by
-         ) VALUES ($1, 'SECRET-TEMPLATE-TITLE-14192', $2, $3, $4, $5, 'passed', 'active', $6)
+           inspect_status, page_count, status, created_by
+         ) VALUES ($1, 'SECRET-TEMPLATE-TITLE-14192', $2, $3, $4, $5, 'passed', 1, 'active', $6)
          RETURNING id`,
         [orgA, fileA.id, fileA.storageKey, fileA.generation, fileA.sha256, ownerA],
       )

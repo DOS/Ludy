@@ -75,7 +75,9 @@ const PAYMENT_MILESTONE_PHRASE_RE =
 const OBLIGATIONS_MILESTONES_RE =
   /(?:nghia vu|moc hop dong|de xuat cho duyet|pending proposal|obligation|milestone)/;
 const VELOCITY_DEPOSIT_RE =
-  /(?:toc do ky|van toc|thoi gian ky|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|turnaround|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
+  /(?:toc do ky|van toc|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
+const TURNAROUND_ONLY_RE = /(?:thoi gian ky|turnaround)/;
+const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -209,11 +211,16 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (OBLIGATIONS_MILESTONES_RE.test(textWithoutPaymentMilestones)) {
     matchedTopics.push('obligations_and_milestones_pack');
   }
-  if (VELOCITY_DEPOSIT_RE.test(text)) {
+  const textWithoutDepositContracts = text.replace(DEPOSIT_CONTRACT_PHRASE_RE, ' ');
+  const matchedVelocityDeposit = VELOCITY_DEPOSIT_RE.test(textWithoutDepositContracts);
+  const matchedTurnaroundOnly =
+    TURNAROUND_ONLY_RE.test(text) && !matchedTopics.includes('stuck_signers_and_installments_pack');
+  if (matchedVelocityDeposit || matchedTurnaroundOnly) {
     matchedTopics.push('bulk_velocity_and_deposit_health_pack');
   }
 
-  const windowDays = extractWindowDays(text);
+  const textForWindow = text.replace(EXPLICIT_HORIZON_RE, ' ');
+  const windowDays = extractWindowDays(textForWindow);
   return {
     matchedTopics,
     windowDays,

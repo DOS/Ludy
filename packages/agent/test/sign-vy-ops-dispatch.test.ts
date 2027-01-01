@@ -180,6 +180,53 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Check signing velocity over the last 90 days, deposits due in 30 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra tốc độ ký trong 90 ngày, hạn cọc 30 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng đặt cọc sắp hết hạn',
+        language: 'vi',
+      }).kind,
+    ).toBe('renewal_and_expiry_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Conversion and turnaround',
+        language: 'en',
+      }).kind,
+    ).toBe('stuck_signers_and_installments_pack');
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check signing turnaround in 30 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'bulk_velocity_and_deposit_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check bulk send turnaround and overdue deposits in 90 days',
         language: 'en',
       }),

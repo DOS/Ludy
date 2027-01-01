@@ -4,7 +4,7 @@
 // Uses decimal.js (via pulse.ts helpers) for exact percentage and turnaround hour arithmetic.
 import { sql } from 'kysely';
 import { Decimal } from '@ludy/l10n-vn';
-import type { MemberRole } from '@ludy/db';
+import type { MemberRole, SignSourceKind } from '@ludy/db';
 import {
   SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
   zSignAnalyticsSummaryInput,
@@ -31,7 +31,7 @@ const CONFIDENTIAL_SOURCE_KIND_SET: ReadonlySet<string> = new Set(
 
 export interface SignAnalyticsComputeOptions {
   readonly excludeConfidential?: boolean;
-  readonly allowedSourceKinds?: readonly string[];
+  readonly allowedSourceKinds?: readonly SignSourceKind[];
   readonly skipBreakdowns?: boolean;
 }
 
@@ -129,7 +129,7 @@ export async function computeSignAnalyticsSummary(
   const excludeConfidential = options.excludeConfidential === true;
   const skipBreakdowns = options.skipBreakdowns === true;
   const hasExplicitAllowlist = options.allowedSourceKinds !== undefined;
-  const allowedSourceKinds = hasExplicitAllowlist
+  const allowedSourceKinds: SignSourceKind[] | null = hasExplicitAllowlist
     ? options.allowedSourceKinds!.filter((kind) => !CONFIDENTIAL_SOURCE_KIND_SET.has(kind))
     : null;
   if (excludeConfidential && hasExplicitAllowlist && allowedSourceKinds!.length === 0) {
