@@ -2343,7 +2343,13 @@ async function handleBooksHealthAndUnusualEntriesPackDispatch(
     }));
 
   const score = Math.max(0, Math.min(100, Math.round(health.score)));
-  const totalAmount = sumDecimalStrings(items.map((item) => item.amount));
+  // Sum over distinct entryId values so an entry matching multiple rules is not double-counted.
+  const amountByEntryId = new Map<string, string>();
+  for (const item of items) {
+    const key = item.entryId.toLowerCase();
+    if (!amountByEntryId.has(key)) amountByEntryId.set(key, item.amount);
+  }
+  const totalAmount = sumDecimalStrings([...amountByEntryId.values()]);
   const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
     source: 'vy_to_ly',
     draftType: 'books_health_and_unusual_entries_pack',

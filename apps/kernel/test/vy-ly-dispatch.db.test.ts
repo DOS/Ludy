@@ -1617,22 +1617,29 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(emptyRes.createdProposalIds).toEqual([]);
     expect(emptyRes.totalAmount).toBe('0');
 
-    // Seed a Saturday (2026-10-17) cash_voucher entry >= 5,000,000 VND to trigger a real off_day hit,
-    // with a secret PII memo that must NOT leak into the draft proposal payload.
-    const offDayEntryId = randomUUID();
+    // Seed a Saturday (2026-10-17) manual journal voucher touching control account 331 (>= 5,000,000 VND)
+    // so ONE entry matches TWO rules (control_manual + off_day), verifying totalAmount does NOT double-count.
+    // The secret PII memo must NOT leak into the draft proposal payload.
+    const dualHitJvId = randomUUID();
+    const dualHitEntryId = randomUUID();
     const secretMemo = 'Confidential Director Bonus Tran Van C 0901234567';
     await admin(async (c) => {
       await c.query('BEGIN');
       await c.query(
+        `INSERT INTO ludy_finance.journal_voucher (org_id, id, legal_entity_id, number, voucher_date, description)
+         VALUES ($1, $2, $3, 1, '2026-10-17'::date, $4)`,
+        [orgId, dualHitJvId, entityId, secretMemo],
+      );
+      await c.query(
         `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
-         VALUES ($1, $2, '2026-10-17'::date, $3, 'finance.cash_voucher', $4, $5)`,
-        [orgId, offDayEntryId, secretMemo, randomUUID(), entityId],
+         VALUES ($1, $2, '2026-10-17'::date, $3, 'finance.journal_voucher', $4, $5)`,
+        [orgId, dualHitEntryId, secretMemo, dualHitJvId, entityId],
       );
       await c.query(
         `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
-         VALUES ($1, $2, 1, '6422', 6500000::numeric, 0, $3),
+         VALUES ($1, $2, 1, '331', 6500000::numeric, 0, $3),
                 ($1, $2, 2, '1111', 0, 6500000::numeric, $3)`,
-        [orgId, offDayEntryId, entityId],
+        [orgId, dualHitEntryId, entityId],
       );
       await c.query('COMMIT');
     });
@@ -1666,7 +1673,8 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
     );
     expect(res.status).toBe('prepared');
-    expect(res.itemCount).toBe(1);
+    expect(res.itemCount).toBe(2);
+    // Distinct entryId sum must be 6500000, NOT 13000000.
     expect(res.totalAmount).toBe('6500000');
     expect(res.createdProposalIds).toHaveLength(1);
     expect(res.postedEntriesCreated).toBe(0);
@@ -1686,11 +1694,11 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(detail.vyLyDraft.score).toBeGreaterThanOrEqual(0);
       expect(detail.vyLyDraft.score).toBeLessThanOrEqual(100);
       expect(detail.vyLyDraft.checks.length).toBeGreaterThan(0);
-      expect(detail.vyLyDraft.items).toHaveLength(1);
-      expect(detail.vyLyDraft.items[0]?.rule).toBe('off_day');
-      expect(detail.vyLyDraft.items[0]?.day).toBe('weekend');
-      expect(detail.vyLyDraft.items[0]?.amount).toBe('6500000');
-      expect(detail.vyLyDraft.items[0]?.entryId).toBe(offDayEntryId.toLowerCase());
+      expect(detail.vyLyDraft.items).toHaveLength(2);
+      expect(detail.vyLyDraft.totalAmount).toBe('6500000');
+      expect(detail.vyLyDraft.items.map((i) => i.rule).sort()).toEqual(['control_manual', 'off_day']);
+      expect(detail.vyLyDraft.items.every((i) => i.entryId === dualHitEntryId.toLowerCase())).toBe(true);
+      expect(detail.vyLyDraft.items.every((i) => i.amount === '6500000')).toBe(true);
     }
 
     // Stored proposal payload explicitly forbids auto review mark, ledger posting, and outbound sends.

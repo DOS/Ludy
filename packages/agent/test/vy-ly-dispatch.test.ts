@@ -17,6 +17,7 @@ import {
   deterministicVyLyDispatchPlanFallback,
   orchestrateVyToLyDispatch,
   planVyToLyDispatch,
+  validateVyLyDispatchPlanOutput,
   withAiScope,
   type AiMeter,
   type VyLyDispatchRuntimePort,
@@ -784,6 +785,60 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     });
     expect(withSupplierWord.kind).toBe('books_health_and_unusual_entries_pack');
     expect(withSupplierWord.month).toBe('2026-10');
+
+    // Broad "kiem tra so sach" must not hijack a month-end close request.
+    const checkThenClose = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra sổ sách rồi chốt sổ tháng 2026-12',
+    });
+    expect(checkThenClose.kind).toBe('month_end_close_pack');
+    expect(checkThenClose.month).toBe('2026-12');
+
+    // Prompt exposes LastEndedMonth and validator clamps undated current-month AI output to LastEndedMonth.
+    const undatedFacts = {
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Nhờ Ly kiểm tra sức khỏe sổ sách giúp tôi',
+    };
+    const builtPrompt = buildVyLyDispatchPlanPrompt(undatedFacts);
+    expect(builtPrompt.prompt).toContain('LastEndedMonth: 2026-12');
+    expect(builtPrompt.system).toContain('ended month');
+
+    const clamped = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2027-01.',
+      },
+      undatedFacts,
+    );
+    expect(clamped.kind).toBe('ok');
+    if (clamped.kind === 'ok') {
+      expect(clamped.plan.month).toBe('2026-12');
+      expect(clamped.plan.rationale).toContain('2026-12');
+      expect(clamped.plan.rationale).not.toContain('2027-01');
+    }
+
+    // Explicit current-month request is preserved so the server rejects MONTH_NOT_ENDED (422).
+    const explicitCurrent = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'books_health_and_unusual_entries_pack',
+        month: '2027-01',
+        stage: null,
+        readTools: ['ly_unusual_entries'],
+        rationale: 'Kiểm tra sức khỏe sổ sách tháng 2027-01.',
+      },
+      { ...undatedFacts, taskText: 'Kiểm tra sức khỏe sổ sách tháng 2027-01' },
+    );
+    expect(explicitCurrent.kind).toBe('ok');
+    if (explicitCurrent.kind === 'ok') {
+      expect(explicitCurrent.plan.month).toBe('2027-01');
+    }
 
     const generator = vi.fn();
     const execute = vi.fn(async () => ({
