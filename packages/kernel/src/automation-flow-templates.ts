@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Curated Vietnamese OPC/SME starter template catalog (41 one-click templates)
-// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, Refs #13365, docs/plan/ludy-flows.md §7).
+// Curated Vietnamese OPC/SME starter template catalog (44 one-click templates)
+// for Ludy Flows (#13534, #13754, #13755, #13796, #13795, #13797, #13967, #13969, #14016, #14020, #14045, #14046, #14047, #14048, #14060, #14061, #14063, #14064, #14164, #14168, #14188, #14191, #14244, #14248, #14271, #14272, #14274, #14297, Refs #13365, docs/plan/ludy-flows.md §7).
 import type {
   FlowConditions,
   FlowStep,
@@ -2045,6 +2045,55 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
           title: 'Rà soát lô hàng cận hạn/hết hạn FEFO kỳ {{trigger.stockLot.period}}',
           description:
             '{{steps.summarize_stock_lot_expiring.summary}}\nMở Ludy Tài chính (Kho hàng / Lô & hạn sử dụng) để kiểm tra và xử lý theo thứ tự FEFO. Hệ thống không tự động xuất hủy hay điều chỉnh tồn kho.',
+          ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
+        },
+      },
+      {
+        id: 'notify_owners',
+        kind: 'action',
+        actionType: 'kernel.notification.dispatch',
+        config: {
+          kind: 'kernel.flow_notice',
+        },
+      },
+    ],
+  },
+  {
+    templateKey: 'fct_unassessed_due_review',
+    titleVi: 'Hóa đơn ngoại tệ chưa tính thuế nhà thầu (01/NTNN) -> Tóm tắt & tạo việc rà soát',
+    titleEn: 'Unassessed foreign-currency invoices (FCT 01/NTNN) -> Summary & review task',
+    descriptionVi:
+      'Tự động rà soát hóa đơn nhà cung cấp nước ngoài bằng ngoại tệ (SaaS, quảng cáo, đám mây) chưa tính thuế nhà thầu theo Thông tư 103/2014 (mẫu 01/NTNN), bản tính nháp chưa hạch toán và trạng thái thiếu biên lai nộp tờ khai 01/NTNN. Chỉ tổng hợp số lượng và số tiền (không nêu tên NCC, MST, mã hóa đơn hay nội dung tự do; có mẫu dự phòng khi tắt AI), tạo đầu việc rà soát R1 và gửi thông báo chỉ kèm liên kết. Không tự động hạch toán TK 33382 hay nộp tờ khai.',
+    descriptionEn:
+      'Automatically checks unassessed foreign-currency vendor invoices (SaaS, ads, cloud) for Foreign Contractor Tax under Circular 103/2014 (Form 01/NTNN), draft assessments awaiting posting, and missing 01/NTNN filing receipts. Aggregates counts and totals only (zero supplier names, tax codes, invoice IDs, or free text; deterministic fallback when AI is off), creates an R1 review task, and sends a link-only notice. Zero automatic TK 33382 posting or e-filing.',
+    category: 'finance_ar',
+    triggerType: 'schedule',
+    triggerEvent: 'finance.fct.unassessed_due',
+    triggerConfig: {},
+    conditions: EMPTY_CONDITIONS,
+    requiredModules: ['finance'],
+    hasAiStep: true,
+    buildSteps: (d) => [
+      {
+        id: 'summarize_fct_unassessed_due',
+        kind: 'ai',
+        actionType: 'ai.summarize',
+        onAiUnavailable: 'use_deterministic_fallback',
+        config: {
+          coworkerKey: 'finance',
+          language: 'vi',
+          instruction:
+            'Tóm tắt ngắn gọn tình hình thuế nhà thầu nước ngoài (TT 103/2014, mẫu 01/NTNN) chỉ dựa trên kỳ, mức ưu tiên, tài khoản 33382, trạng thái biên lai và số lượng tổng hợp. Tuyệt đối không nêu tên nhà cung cấp, mã số thuế, mã hóa đơn, số tiền hay đề xuất tự động hạch toán hoặc nộp tờ khai.',
+        },
+      },
+      {
+        id: 'create_fct_unassessed_due_task',
+        kind: 'action',
+        actionType: 'kernel.flow.create_task',
+        config: {
+          title: 'Rà soát thuế nhà thầu nước ngoài (01/NTNN) kỳ {{trigger.fct.period}}',
+          description:
+            '{{steps.summarize_fct_unassessed_due.summary}}\nMở Ludy Tài chính (Thuế nhà thầu 01/NTNN) để lập bản tính, trình duyệt bút toán TK 33382 và tải biên lai nộp tờ khai. Hệ thống không tự động hạch toán hay nộp tờ khai.',
           ...(d.assigneePositionId ? { assigneePositionId: d.assigneePositionId } : {}),
         },
       },

@@ -497,6 +497,34 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'stockLot.hasData': { kind: 'boolean' },
     },
   },
+  'finance.fct.unassessed_due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'fct.legalEntityId': { kind: 'string' },
+      'fct.asOfDate': { kind: 'string' },
+      'fct.period': { kind: 'string' },
+      'fct.currency': { kind: 'string' },
+      'fct.liabilityAccount': { kind: 'string' },
+      'fct.bucket': { kind: 'string' },
+      'fct.bucketLabel': { kind: 'string' },
+      'fct.unassessedCount': { kind: 'number' },
+      'fct.unassessedTotalVnd': { kind: 'decimal' },
+      'fct.draftCount': { kind: 'number' },
+      'fct.postedCount': { kind: 'number' },
+      'fct.voidedCount': { kind: 'number' },
+      'fct.assessmentCount': { kind: 'number' },
+      'fct.assessedBaseVnd': { kind: 'decimal' },
+      'fct.citAmountVnd': { kind: 'decimal' },
+      'fct.vatAmountVnd': { kind: 'decimal' },
+      'fct.totalTaxVnd': { kind: 'decimal' },
+      'fct.filingLifecycle': { kind: 'string' },
+      'fct.hasReceipt': { kind: 'boolean' },
+      'fct.needsReview': { kind: 'boolean' },
+      'fct.truncated': { kind: 'boolean' },
+      'fct.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1507,6 +1535,33 @@ export function normalizeTriggerEvent(
       }
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket = rawBucket === 'expired' || rawBucket === 'expiring' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate, bucket },
+      };
+    }
+    case 'finance.fct.unassessed_due': {
+      // Strictly exclude caller-supplied counts, amounts, supplier names, tax codes, invoice numbers, invoice IDs, or free text.
+      // Aggregate FCT period facts are always hydrated authoritatively via finance.flow.fct_unassessed_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      let asOfDate: string | null = null;
+      if (rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)) {
+        const [y, m, d] = rawAsOfDate.split('-').map(Number) as [number, number, number];
+        const parsed = new Date(Date.UTC(y, m - 1, d));
+        if (parsed.toISOString().slice(0, 10) === rawAsOfDate) {
+          asOfDate = rawAsOfDate;
+        }
+      }
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket =
+        rawBucket === 'unassessed' ||
+        rawBucket === 'draft_assessments' ||
+        rawBucket === 'missing_receipt'
+          ? rawBucket
+          : null;
       return {
         eventType,
         recordId: legalEntityId,

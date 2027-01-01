@@ -2502,3 +2502,114 @@ describe('Wave 47-4 PDPL-safe hr.compliance_doc.expiring_soon trigger and templa
     expect(validateFlowTriggerConfig('hr.compliance_doc.expiring_soon', { horizonDays: 61 })).not.toBeNull();
   });
 });
+
+describe('Wave 48-1 finance.fct.unassessed_due trigger and template (#14297)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000481';
+  const DOC_ID = '00000000-0000-4000-8000-000000000482';
+  const PARTY_ID = '00000000-0000-4000-8000-000000000483';
+
+  it('normalizes finance.fct.unassessed_due without trusting caller counts, amounts, supplier names, tax codes, invoice IDs, or free text', () => {
+    const res = normalizeTriggerEvent('finance.fct.unassessed_due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      unassessedCount: 77,
+      unassessedTotalVnd: '999999999',
+      draftCount: 12,
+      postedCount: 8,
+      totalTaxVnd: '55555555',
+      documentId: DOC_ID,
+      partyId: PARTY_ID,
+      partyName: 'Secret Foreign Cloud Vendor Pte. Ltd.',
+      partyTaxCode: '9999888877',
+      invoiceNumber: 'INV-SECRET-2027',
+      invoiceSeries: 'SG-01',
+      freeText: 'Confidential SaaS renewal contract',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-15', bucket: null });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '77',
+      '999999999',
+      '12',
+      '8',
+      '55555555',
+      DOC_ID,
+      PARTY_ID,
+      'Secret Foreign Cloud Vendor Pte. Ltd.',
+      '9999888877',
+      'INV-SECRET-2027',
+      'SG-01',
+      'Confidential SaaS renewal contract',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalidDate = normalizeTriggerEvent('finance.fct.unassessed_due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-02-31',
+      bucket: 'bogus_bucket',
+    });
+    expect(invalidDate.scalars).toEqual({ asOfDate: null, bucket: null });
+
+    for (const validBucket of ['unassessed', 'draft_assessments', 'missing_receipt'] as const) {
+      const valid = normalizeTriggerEvent('finance.fct.unassessed_due', {
+        legalEntityId: ENTITY_ID,
+        asOfDate: '2027-01-15',
+        bucket: validBucket,
+      });
+      expect(valid.scalars).toEqual({ asOfDate: '2027-01-15', bucket: validBucket });
+    }
+
+    const spec = FLOW_TRIGGER_SPECS['finance.fct.unassessed_due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('fct.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /supplier|party|taxCode|invoice|document|freeText|note|description/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup fct_unassessed_due_review template with AI-off fallback, Vy-only rule, and zero auto-posting or auto-filing', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('fct_unassessed_due_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.fct.unassessed_due');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('fct.period');
+    expect(String(steps[1]?.config.description)).toContain('33382');
+    expect(String(steps[1]?.config.description)).toContain('không tự động hạch toán');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^finance\.(fct|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+
+    expect(getDefaultFlowTriggerConfig('finance.fct.unassessed_due')).toEqual({});
+    expect(validateFlowTriggerConfig('finance.fct.unassessed_due', {})).toBeNull();
+    expect(validateFlowTriggerConfig('finance.fct.unassessed_due', { unknownKey: 1 })).not.toBeNull();
+  });
+});

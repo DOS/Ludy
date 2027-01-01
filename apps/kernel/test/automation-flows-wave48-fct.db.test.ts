@@ -1,0 +1,969 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// DB integration tests for Ludy Flows Wave 48-1 (#14297):
+//   - Scheduled trigger finance.fct.unassessed_due and starter template fct_unassessed_due_review
+//   - Reuses loadFctPeriodReport (modules/finance/src/fct.ts) via read-only *_eval query
+//   - Strictly returns non-PII aggregate counts and canonical decimal.js VND totals (zero supplier
+//     names, tax codes, invoice numbers, invoice IDs, or free text)
+//   - Ignores VND-only invoices, voided foreign-currency purchase docs, voided assessments, and
+//     fully posted periods with an archived fct_01_ntnn receipt
+//   - Zero nested R0 audit_event writes from finance.flow.fct_unassessed_candidates_eval (#14104)
+//   - Evaluates flow.conditions per bucket before burning dedup keys (#14219 pattern)
+//   - Applies excludeRunKeys before limit and escalates across buckets
+//     (missing_receipt -> draft_assessments -> unassessed)
+//   - Strict preferredBucket pinning on dispatch hydration
+//   - AI-off deterministic fallback creates R1 review task + link-only notice with zero auto-posting
+//     or auto-filing (human approves R3 journal_voucher to TK 33382)
+//   - Strict LLM allowlist excludes legalEntityId, all monetary totals, and supplier/invoice PII
+//     from flowAiPreflight, with fallbackTainted parity
+//   - Multi-entity SQL EXISTS pre-filter + keyset pagination finds active entities past #50
+//   - Enforces tenant (LEGAL_ENTITY_NOT_ALLOWED) and legal-entity (blocked) isolation
+import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createDb, createPool } from '@ludy/db';
+import { migrate, setRolePasswords } from '@ludy/db/migrate';
+import {
+  createOrg,
+  kernelCommands,
+  kernelQueries,
+  upsertIdentity,
+  type FlowAiPreflightResult,
+  type FlowDispatchResult,
+  type FlowScheduleCandidatesResult,
+} from '@ludy/kernel';
+import {
+  FLOW_SCHEDULE_TRIGGER_EVENTS,
+  type FlowView,
+} from '@ludy/kernel-contract';
+import { Runtime } from '@ludy/kernel-runtime';
+import {
+  compactFctUnassessedRunKey,
+  financeCommands,
+  financeQueries,
+  type FlowFctUnassessedDueCandidate,
+} from '@ludy/mod-finance';
+import { TEST_MANIFESTS } from './manifests.ts';
+
+const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
+const MIGRATIONS = fileURLToPath(new URL('../../../supabase/migrations', import.meta.url));
+const suite = ADMIN ? describe : describe.skip;
+
+suite('Ludy Flows Wave 48-1 finance.fct.unassessed_due (#14297)', () => {
+  const dbName = `ludy_test_flows_w48_fct_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+  let adminUrl = '';
+  const pools: pg.Pool[] = [];
+  let app: Runtime;
+  let worker: Runtime;
+  let orgA = '';
+  let orgB = '';
+  let orgMany = '';
+  let ownerA = '';
+  let ownerB = '';
+  let ownerMany = '';
+  let entityA1 = '';
+  let entityA2 = '';
+  let entityB1 = '';
+  let todayIso = '';
+  let periodYm = '';
+
+  const asUser = (userId: string) => ({
+    type: 'user' as const,
+    userId,
+    aal: 'aal2' as const,
+    mfaAt: Math.floor(Date.now() / 1000),
+  });
+  const asSystem = { type: 'system' as const, component: 'kernel.flows' };
+
+  async function admin<T>(fn: (c: pg.Client) => Promise<T>): Promise<T> {
+    const c = new pg.Client({ connectionString: adminUrl });
+    await c.connect();
+    try {
+      return await fn(c);
+    } finally {
+      await c.end();
+    }
+  }
+
+  async function seedParty(opts: {
+    orgId: string;
+    name: string;
+    taxCode: string;
+  }): Promise<string> {
+    return admin(async (c) => {
+      const res = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.party (org_id, kind, name, tax_code)
+         VALUES ($1, 'organization', $2, $3) RETURNING id`,
+        [opts.orgId, opts.name, opts.taxCode],
+      );
+      return res.rows[0]!.id;
+    });
+  }
+
+  async function seedPurchaseDoc(opts: {
+    orgId: string;
+    legalEntityId: string;
+    partyId: string;
+    invoiceSeries?: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    currency: string;
+    totalVnd: string;
+    foreignTotal?: string;
+    exchangeRate?: string;
+    voided?: boolean;
+    createdBy: string;
+  }): Promise<{ docId: string; entryId: string }> {
+    const docId = randomUUID();
+    const isForeign = opts.currency.toUpperCase() !== 'VND';
+    let entryId = '';
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, legal_entity_id, party_id, invoice_series, invoice_number,
+             invoice_date, currency, subtotal, vat_amount, total,
+             exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+             direction, created_by
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             $7::date, $8, $9::numeric, 0, $9::numeric,
+             $10::numeric, $11, $12::numeric, $13::numeric, $14::numeric,
+             'purchase', $15
+           )`,
+          [
+            opts.orgId,
+            docId,
+            opts.legalEntityId,
+            opts.partyId,
+            opts.invoiceSeries ?? 'INV',
+            opts.invoiceNumber,
+            opts.invoiceDate,
+            opts.currency,
+            opts.totalVnd,
+            isForeign ? (opts.exchangeRate ?? '25000') : null,
+            isForeign ? 'entered' : null,
+            isForeign ? (opts.foreignTotal ?? '1000') : null,
+            isForeign ? '0' : null,
+            isForeign ? (opts.foreignTotal ?? '1000') : null,
+            opts.createdBy,
+          ],
+        );
+        const je = await c.query<{ id: string }>(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES (
+             $1, $2::date, 'Confidential foreign cloud invoice', 'finance.purchase_document', $3, $4
+           ) RETURNING id`,
+          [opts.orgId, opts.invoiceDate, docId, opts.legalEntityId],
+        );
+        entryId = je.rows[0]!.id;
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES
+             ($1, $2, 1, '6422', $3::numeric, 0, NULL, $4),
+             ($1, $2, 2, '331', 0, $3::numeric, $5, $4)`,
+          [opts.orgId, entryId, opts.totalVnd, opts.legalEntityId, opts.partyId],
+        );
+        if (opts.voided) {
+          const rev = await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (
+               org_id, entry_date, description, source_type, source_id, reverses_entry_id, legal_entity_id
+             ) VALUES (
+               $1, $2::date, 'Void foreign invoice', 'finance.reversal', $3, $4, $5
+             ) RETURNING id`,
+            [opts.orgId, opts.invoiceDate, randomUUID(), entryId, opts.legalEntityId],
+          );
+          const revId = rev.rows[0]!.id;
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (
+               org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+             ) VALUES
+               ($1, $2, 1, '331', $3::numeric, 0, $5, $4),
+               ($1, $2, 2, '6422', 0, $3::numeric, NULL, $4)`,
+            [opts.orgId, revId, opts.totalVnd, opts.legalEntityId, opts.partyId],
+          );
+          await c.query(
+            `INSERT INTO ludy_finance.purchase_document_void (
+               org_id, document_id, reversal_entry_id, reason, voided_by
+             ) VALUES ($1, $2, $3, 'Voided for duplicate upload', $4)`,
+            [opts.orgId, docId, revId, opts.createdBy],
+          );
+        }
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    return { docId, entryId };
+  }
+
+  async function seedFctAssessment(opts: {
+    orgId: string;
+    legalEntityId: string;
+    period: string;
+    purchaseDocumentId: string | null;
+    partyId: string;
+    status: 'draft' | 'posted' | 'voided';
+    baseVnd?: string;
+    citAmountVnd?: string;
+    vatAmountVnd?: string;
+    createdBy: string;
+  }): Promise<string> {
+    const id = randomUUID();
+    const baseVnd = opts.baseVnd ?? '25000000';
+    const citAmountVnd = opts.citAmountVnd ?? '1315789';
+    const vatAmountVnd = opts.vatAmountVnd ?? '1385042';
+    const totalTaxVnd = String(BigInt(citAmountVnd) + BigInt(vatAmountVnd));
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        let jeId: string | null = null;
+        if (opts.status === 'posted') {
+          const je = await c.query<{ id: string }>(
+            `INSERT INTO ludy_finance.journal_entry (
+               org_id, entry_date, description, source_type, source_id, legal_entity_id
+             ) VALUES (
+               $1, $2::date, $3, 'finance.journal_voucher', $4, $5
+             ) RETURNING id`,
+            [opts.orgId, todayIso, `Hach toan thue nha thau [fct:${id}]`, randomUUID(), opts.legalEntityId],
+          );
+          jeId = je.rows[0]!.id;
+          await c.query(
+            `INSERT INTO ludy_finance.journal_line (
+               org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+             ) VALUES
+               ($1, $2, 1, '6422', $3::numeric, 0, NULL, $4),
+               ($1, $2, 2, '33382', 0, $3::numeric, NULL, $4)`,
+            [opts.orgId, jeId, totalTaxVnd, opts.legalEntityId],
+          );
+        }
+        await c.query(
+          `INSERT INTO ludy_finance.fct_assessment (
+             org_id, id, legal_entity_id, period, purchase_document_id, party_id,
+             contract_mode, service_category, currency, foreign_amount, exchange_rate,
+             base_vnd, cit_rate, vat_rate, cit_taxable_vnd, cit_amount_vnd,
+             vat_taxable_vnd, vat_amount_vnd, status, journal_entry_id, created_by
+           ) VALUES (
+             $1, $2, $3, $4, $5, $6,
+             'net', 'services_saas', 'USD', 1000, 25000,
+             $7::numeric, 0.05, 0.05, 26315789, $8::numeric,
+             27700831, $9::numeric, $10, $11, $12
+           )`,
+          [
+            opts.orgId,
+            id,
+            opts.legalEntityId,
+            opts.period,
+            opts.purchaseDocumentId,
+            opts.partyId,
+            baseVnd,
+            citAmountVnd,
+            vatAmountVnd,
+            opts.status,
+            jeId,
+            opts.createdBy,
+          ],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    return id;
+  }
+
+  async function seedFctReceipt(opts: {
+    orgId: string;
+    legalEntityId: string;
+    period: string;
+    createdBy: string;
+  }): Promise<void> {
+    const fileId = randomUUID();
+    const receiptId = randomUUID();
+    const sha256 = createHash('sha256').update(`${receiptId}:fct-01ntnn.pdf`).digest('hex');
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_kernel.file (
+             org_id, id, sha256, storage_key, filename, content_type, size_bytes, source, created_by
+           ) VALUES ($1, $2, $3, $4, 'fct-01ntnn.pdf', 'application/pdf', 512, 'upload', $5)`,
+          [opts.orgId, fileId, sha256, `org/${opts.orgId}/${sha256}`, opts.createdBy],
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.tax_filing_receipt (
+             org_id, id, legal_entity_id, return_kind, period, file_id, file_sha256,
+             file_name, content_type, receipt_number, submitted_on, recorded_by
+           ) VALUES (
+             $1, $2, $3, 'fct_01_ntnn', $4, $5, $6,
+             'fct-01ntnn.pdf', 'application/pdf', 'SECRET-FCT-RCPT-901', $7::date, $8
+           )`,
+          [opts.orgId, receiptId, opts.legalEntityId, opts.period, fileId, sha256, todayIso, opts.createdBy],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+  }
+
+  beforeAll(async () => {
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    await root.query(`CREATE DATABASE ${dbName}`);
+    await root.end();
+
+    const base = new URL(ADMIN as string);
+    base.pathname = `/${dbName}`;
+    adminUrl = base.toString();
+
+    await migrate({ adminUrl, dir: MIGRATIONS });
+    await setRolePasswords(adminUrl, {
+      ludy_app: 'test-app-pw',
+      ludy_worker: 'test-worker-pw',
+    });
+
+    const login = (user: string, password: string) => {
+      const url = new URL(adminUrl);
+      url.username = user;
+      url.password = password;
+      return url.toString();
+    };
+
+    const buildRuntime = (url: string) => {
+      const pool = createPool({ connectionString: url, max: 4 });
+      pools.push(pool);
+      const db = createDb(pool);
+      const rt = new Runtime(db, { manifests: TEST_MANIFESTS }).register({
+        commands: [...kernelCommands, ...financeCommands],
+        queries: [...kernelQueries({ inboundDomain: null }), ...financeQueries],
+      });
+      return { rt, db };
+    };
+
+    const appBuilt = buildRuntime(login('ludy_app', 'test-app-pw'));
+    const workerBuilt = buildRuntime(login('ludy_worker', 'test-worker-pw'));
+    app = appBuilt.rt;
+    worker = workerBuilt.rt;
+
+    ownerA = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-w48-fct-test',
+      subject: randomUUID(),
+      email: 'fct-owner-a@example.com',
+      name: 'Owner A',
+    });
+    ownerB = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-w48-fct-test',
+      subject: randomUUID(),
+      email: 'fct-owner-b@example.com',
+      name: 'Owner B',
+    });
+    ownerMany = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-w48-fct-test',
+      subject: randomUUID(),
+      email: 'fct-owner-many@example.com',
+      name: 'Owner Many',
+    });
+
+    orgA = (await createOrg(app, asUser(ownerA), 'FCT Flow Org A')).orgId;
+    orgB = (await createOrg(app, asUser(ownerB), 'FCT Flow Org B')).orgId;
+    orgMany = (await createOrg(app, asUser(ownerMany), 'FCT Flow Many Entities Org')).orgId;
+
+    await admin(async (c) => {
+      const vnNow = await c.query<{ today: string }>(
+        `SELECT pg_catalog.to_char(pg_catalog.now() AT TIME ZONE 'Asia/Ho_Chi_Minh', 'YYYY-MM-DD') AS today`,
+      );
+      todayIso = vnNow.rows[0]!.today;
+      periodYm = todayIso.slice(0, 7);
+
+      entityA1 = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [orgA],
+        )
+      ).rows[0]!.id;
+      entityA2 = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ($1, $2, 'FCT Org A Branch 2', 'branch', $3)`,
+        [orgA, entityA2, ownerA],
+      );
+      entityB1 = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [orgB],
+        )
+      ).rows[0]!.id;
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const p of pools) await p.end();
+    if (!adminUrl) return;
+    const root = new pg.Client({ connectionString: ADMIN });
+    await root.connect();
+    try {
+      await root.query(
+        `SELECT pg_catalog.pg_terminate_backend(pid)
+         FROM pg_catalog.pg_stat_activity
+         WHERE datname = $1 AND pid <> pg_catalog.pg_backend_pid()`,
+        [dbName],
+      );
+      await root.query(`DROP DATABASE IF EXISTS ${dbName}`);
+    } finally {
+      await root.end();
+    }
+  });
+
+  it('registers finance.fct.unassessed_due, enforces system access, rejects cross-org entities, and emits zero nested R0 audit writes', async () => {
+    expect(FLOW_SCHEDULE_TRIGGER_EVENTS).toContain('finance.fct.unassessed_due');
+
+    await expect(
+      worker.query(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: entityA1 },
+        { orgId: orgA, actor: asUser(ownerA) },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    await expect(
+      worker.query(
+        'finance.flow.fct_unassessed_candidates_eval',
+        { legalEntityId: entityB1 },
+        { orgId: orgA, actor: asSystem },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
+
+    const partyA = await seedParty({
+      orgId: orgA,
+      name: 'Secret Cloud Provider Pte. Ltd.',
+      taxCode: '9988776655',
+    });
+
+    // VND-only invoice, voided USD invoice, and voided assessment must NOT trigger.
+    await seedPurchaseDoc({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      partyId: partyA,
+      invoiceNumber: 'VND-001',
+      invoiceDate: todayIso,
+      currency: 'VND',
+      totalVnd: '10000000',
+      createdBy: ownerA,
+    });
+    const voidedUsd = await seedPurchaseDoc({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      partyId: partyA,
+      invoiceNumber: 'USD-VOID-001',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      voided: true,
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      period: periodYm,
+      purchaseDocumentId: voidedUsd.docId,
+      partyId: partyA,
+      status: 'voided',
+      createdBy: ownerA,
+    });
+
+    const emptyCheck = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: entityA2 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(emptyCheck).toEqual([]);
+
+    // Fully assessed + posted + fct_01_ntnn receipt stored must NOT trigger.
+    const settledUsd = await seedPurchaseDoc({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      partyId: partyA,
+      invoiceNumber: 'USD-FILED-001',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      period: periodYm,
+      purchaseDocumentId: settledUsd.docId,
+      partyId: partyA,
+      status: 'posted',
+      createdBy: ownerA,
+    });
+    await seedFctReceipt({
+      orgId: orgA,
+      legalEntityId: entityA2,
+      period: periodYm,
+      createdBy: ownerA,
+    });
+
+    const filedCheck = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: entityA2 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(filedCheck).toEqual([]);
+
+    // Seed entityA1 with: 1 unassessed USD invoice + 1 draft assessment + 1 posted assessment (no receipt).
+    const unassessedDoc = await seedPurchaseDoc({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      partyId: partyA,
+      invoiceNumber: 'SECRET-INV-9001',
+      invoiceSeries: 'SG-99',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '50000000',
+      foreignTotal: '2000',
+      createdBy: ownerA,
+    });
+    const assessedDraftDoc = await seedPurchaseDoc({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      partyId: partyA,
+      invoiceNumber: 'SECRET-INV-9002',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      period: periodYm,
+      purchaseDocumentId: assessedDraftDoc.docId,
+      partyId: partyA,
+      status: 'draft',
+      baseVnd: '25000000',
+      citAmountVnd: '1315789',
+      vatAmountVnd: '1385042',
+      createdBy: ownerA,
+    });
+    const assessedPostedDoc = await seedPurchaseDoc({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      partyId: partyA,
+      invoiceNumber: 'SECRET-INV-9003',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      period: periodYm,
+      purchaseDocumentId: assessedPostedDoc.docId,
+      partyId: partyA,
+      status: 'posted',
+      baseVnd: '25000000',
+      citAmountVnd: '1315789',
+      vatAmountVnd: '1385042',
+      createdBy: ownerA,
+    });
+
+    const auditCountBefore = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM ludy_kernel.audit_event
+             WHERE org_id = $1 AND command LIKE 'finance.flow.fct_unassessed_candidates%'`,
+            [orgA],
+          )
+        ).rows[0]!.cnt,
+      ),
+    );
+
+    const rows = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: entityA1 },
+      { orgId: orgA, actor: asSystem },
+    );
+
+    const auditCountAfter = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM ludy_kernel.audit_event
+             WHERE org_id = $1 AND command LIKE 'finance.flow.fct_unassessed_candidates%'`,
+            [orgA],
+          )
+        ).rows[0]!.cnt,
+      ),
+    );
+    expect(auditCountAfter).toBe(auditCountBefore);
+
+    expect(rows).toHaveLength(1);
+    const candidate = rows[0]!;
+    expect(candidate.hasData).toBe(true);
+    expect(candidate.period).toBe(periodYm);
+    expect(candidate.currency).toBe('VND');
+    expect(candidate.liabilityAccount).toBe('33382');
+    expect(candidate.bucket).toBe('unassessed');
+    expect(candidate.matchingBuckets).toEqual(['unassessed', 'draft_assessments', 'missing_receipt']);
+    expect(candidate.unassessedCount).toBe(1);
+    expect(candidate.unassessedTotalVnd).toBe('50000000');
+    expect(candidate.draftCount).toBe(1);
+    expect(candidate.postedCount).toBe(1);
+    expect(candidate.voidedCount).toBe(0);
+    expect(candidate.assessmentCount).toBe(2);
+    expect(candidate.assessedBaseVnd).toBe('50000000');
+    expect(candidate.citAmountVnd).toBe('2631578');
+    expect(candidate.vatAmountVnd).toBe('2770084');
+    expect(candidate.totalTaxVnd).toBe('5401662');
+    expect(candidate.filingLifecycle).toBe('not_filed');
+    expect(candidate.hasReceipt).toBe(false);
+    expect(candidate.truncated).toBe(false);
+    expect(candidate.runKey).toBe(compactFctUnassessedRunKey(entityA1, 'unassessed', periodYm));
+
+    const serialized = JSON.stringify(candidate);
+    for (const secret of [
+      'Secret Cloud Provider Pte. Ltd.',
+      '9988776655',
+      'SECRET-INV-9001',
+      'SECRET-INV-9002',
+      'SECRET-INV-9003',
+      'SG-99',
+      unassessedDoc.docId,
+      assessedDraftDoc.docId,
+      assessedPostedDoc.docId,
+      partyA,
+      'Confidential foreign cloud invoice',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    // Strict preferredBucket pinning returns null when that bucket is no longer active.
+    const stalePinned = await worker.query<FlowFctUnassessedDueCandidate[]>(
+      'finance.flow.fct_unassessed_candidates_eval',
+      { legalEntityId: entityA2, preferredBucket: 'draft_assessments' },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(stalePinned).toEqual([]);
+  });
+
+  it('installs template, runs AI-off fallback with zero auto-posting, enforces strict LLM allowlist, evaluates per-bucket conditions, and paginates past 50 entities', async () => {
+    // 1. Install zero-setup template and enable.
+    const installed = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fct_unassessed_due_review', enable: false, legalEntityId: entityA1 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: installed.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+
+    const jeCountBefore = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM ludy_finance.journal_entry WHERE org_id = $1`,
+            [orgA],
+          )
+        ).rows[0]!.cnt,
+      ),
+    );
+    const receiptCountBefore = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM ludy_finance.tax_filing_receipt WHERE org_id = $1`,
+            [orgA],
+          )
+        ).rows[0]!.cnt,
+      ),
+    );
+
+    // 2. Schedule sweep yields entityA1 unassessed bucket.
+    const sweep1 = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweep1.candidates).toHaveLength(1);
+    const cand = sweep1.candidates[0]!;
+    expect(cand.idempotencyKey).toContain(':unassessed:');
+    expect(cand.rawPayload).toEqual({
+      legalEntityId: entityA1,
+      asOfDate: todayIso,
+      bucket: 'unassessed',
+    });
+
+    // 3. Dispatch with AI deferred -> verify strict LLM allowlist + fallbackTainted parity in flowAiPreflight.
+    const waiting = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: cand.triggerEventId,
+        triggerEventType: 'finance.fct.unassessed_due',
+        idempotencyKey: cand.idempotencyKey,
+        rawPayload: cand.rawPayload,
+        deferAiSteps: true,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(waiting.status).toBe('waiting_ai');
+
+    const preflight = await worker.execute<FlowAiPreflightResult>(
+      'kernel.flow.ai_preflight',
+      { runId: waiting.runId, stepIndex: 0 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(preflight.decision).toBe('proceed');
+    if (preflight.decision === 'proceed') {
+      expect(preflight.fallbackTainted).toBe(false);
+      expect(preflight.request.kind).toBe('ai.summarize');
+      if (preflight.request.kind === 'ai.summarize') {
+        const facts = preflight.request.facts ?? {};
+        expect(Object.keys(facts)).not.toContain('fct.legalEntityId');
+        expect(Object.keys(facts)).not.toContain('fct.unassessedTotalVnd');
+        expect(Object.keys(facts)).not.toContain('fct.assessedBaseVnd');
+        expect(Object.keys(facts)).not.toContain('fct.citAmountVnd');
+        expect(Object.keys(facts)).not.toContain('fct.vatAmountVnd');
+        expect(Object.keys(facts)).not.toContain('fct.totalTaxVnd');
+        expect(facts['fct.liabilityAccount']).toBe('33382');
+        expect(facts['fct.unassessedCount']).toBe(1);
+        const promptSerialized = JSON.stringify(preflight.request);
+        expect(promptSerialized).not.toContain(entityA1);
+        expect(promptSerialized).not.toContain('50000000');
+        expect(promptSerialized).not.toContain('5401662');
+        expect(promptSerialized).not.toContain('Secret Cloud Provider');
+        expect(promptSerialized).not.toContain('SECRET-INV-9001');
+        expect(preflight.request.fallbackText).toContain('01/NTNN');
+        expect(preflight.request.fallbackText).toContain('33382');
+      }
+    }
+
+    // 4. Resume with AI off -> deterministic fallback creates R1 review task + zero journal/receipt mutations.
+    const resumed = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: cand.triggerEventId,
+        triggerEventType: 'finance.fct.unassessed_due',
+        idempotencyKey: cand.idempotencyKey,
+        rawPayload: cand.rawPayload,
+        resumeRunId: waiting.runId,
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(resumed.status).toBe('succeeded');
+
+    const tasks = await admin(async (c) =>
+      (
+        await c.query<{ title: string; description: string }>(
+          `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC LIMIT 5`,
+          [orgA],
+        )
+      ).rows,
+    );
+    expect(tasks.length).toBeGreaterThanOrEqual(1);
+    expect(tasks[0]!.title).toContain(periodYm);
+    expect(tasks[0]!.description).toContain('33382');
+    expect(tasks[0]!.description).toContain('không tự động hạch toán');
+
+    const jeCountAfter = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM ludy_finance.journal_entry WHERE org_id = $1`,
+            [orgA],
+          )
+        ).rows[0]!.cnt,
+      ),
+    );
+    const receiptCountAfter = await admin(async (c) =>
+      Number(
+        (
+          await c.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt FROM ludy_finance.tax_filing_receipt WHERE org_id = $1`,
+            [orgA],
+          )
+        ).rows[0]!.cnt,
+      ),
+    );
+    expect(jeCountAfter).toBe(jeCountBefore);
+    expect(receiptCountAfter).toBe(receiptCountBefore);
+
+    // 5. Dedup escalates to draft_assessments on the next sweep once unassessed is already run.
+    const sweep2 = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweep2.candidates).toHaveLength(1);
+    expect(sweep2.candidates[0]!.idempotencyKey).toContain(':draft_assessments:');
+
+    // 6. Per-bucket condition evaluation matches draft_assessments even behind unassessed (fresh org).
+    const bcOrg = (await createOrg(app, asUser(ownerA), 'FCT Bucket Condition Org')).orgId;
+    const bcEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [bcOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const bcParty = await seedParty({ orgId: bcOrg, name: 'Ads Pte Ltd', taxCode: '9111222333' });
+    await seedPurchaseDoc({
+      orgId: bcOrg,
+      legalEntityId: bcEntity,
+      partyId: bcParty,
+      invoiceNumber: 'BC-UNASSESSED',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    const bcDraftDoc = await seedPurchaseDoc({
+      orgId: bcOrg,
+      legalEntityId: bcEntity,
+      partyId: bcParty,
+      invoiceNumber: 'BC-DRAFT',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerA,
+    });
+    await seedFctAssessment({
+      orgId: bcOrg,
+      legalEntityId: bcEntity,
+      period: periodYm,
+      purchaseDocumentId: bcDraftDoc.docId,
+      partyId: bcParty,
+      status: 'draft',
+      createdBy: ownerA,
+    });
+    const bcInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fct_unassessed_due_review', enable: false, legalEntityId: bcEntity },
+      { orgId: bcOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: bcInstalled.id,
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'fct.bucket', op: 'eq', value: 'draft_assessments' }],
+        },
+      },
+      { orgId: bcOrg, actor: asUser(ownerA) },
+    );
+    const bcFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: bcInstalled.id },
+      { orgId: bcOrg, actor: asUser(ownerA) },
+    );
+    const bcSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: bcFlow.id, limit: 10 },
+      { orgId: bcOrg, actor: asSystem },
+    );
+    expect(bcSweep.candidates).toHaveLength(1);
+    expect(bcSweep.candidates[0]!.idempotencyKey).toContain(':draft_assessments:');
+    expect(bcSweep.candidates[0]!.rawPayload).toEqual({
+      legalEntityId: bcEntity,
+      asOfDate: todayIso,
+      bucket: 'draft_assessments',
+    });
+
+    // 7. Cross-org isolation on dispatch returns blocked.
+    const crossOrgDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: flow.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'finance.fct.unassessed_due',
+        idempotencyKey: `sched:${flow.id}:fct:cross-org-test`,
+        rawPayload: { legalEntityId: entityB1, asOfDate: todayIso, bucket: 'unassessed' },
+      },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(crossOrgDispatch.status).toBe('blocked');
+
+    // 8. Multi-entity SQL EXISTS pre-filter + keyset pagination past 50 empty entities (55 empty + #56 active).
+    const activeEntity = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        for (let i = 0; i < 55; i += 1) {
+          await c.query(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+             VALUES ($1, $2, $3, 'branch', $4)`,
+            [orgMany, randomUUID(), `Empty FCT Branch ${i}`, ownerMany],
+          );
+        }
+        await c.query(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+           VALUES ($1, $2, 'Active FCT Branch 56', 'branch', $3)`,
+          [orgMany, activeEntity, ownerMany],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    const partyMany = await seedParty({
+      orgId: orgMany,
+      name: 'Many Entities SaaS Vendor',
+      taxCode: '9222333444',
+    });
+    await seedPurchaseDoc({
+      orgId: orgMany,
+      legalEntityId: activeEntity,
+      partyId: partyMany,
+      invoiceNumber: 'MANY-56-USD',
+      invoiceDate: todayIso,
+      currency: 'USD',
+      totalVnd: '25000000',
+      foreignTotal: '1000',
+      createdBy: ownerMany,
+    });
+    const manyInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fct_unassessed_due_review', enable: false },
+      { orgId: orgMany, actor: asUser(ownerMany) },
+    );
+    const manyFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: manyInstalled.id },
+      { orgId: orgMany, actor: asUser(ownerMany) },
+    );
+    const manySweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: manyFlow.id, limit: 10 },
+      { orgId: orgMany, actor: asSystem },
+    );
+    expect(manySweep.candidates).toHaveLength(1);
+    expect(manySweep.candidates[0]?.rawPayload).toEqual({
+      legalEntityId: activeEntity,
+      asOfDate: todayIso,
+      bucket: 'unassessed',
+    });
+  });
+});
