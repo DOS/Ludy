@@ -1003,8 +1003,9 @@ export const zHrFlowComplianceDocExpiringInput = z.strictObject({
 export type HrFlowComplianceDocExpiringInput = z.input<typeof zHrFlowComplianceDocExpiringInput>;
 
 // Strictly non-PII aggregate projection for Ludy Flows hr.compliance_doc.expiring_soon trigger (#14274).
-// Contains per-legalEntityId aggregate counts and bucket ONLY
+// Contains per-legalEntityId aggregate counts, bucket, and opaque key-only stateDigest ONLY
 // (zero employee names, zero employee UUIDs, zero CCCDs, zero certificate numbers, and zero file names or IDs).
+// stateDigest is never exposed in FLOW_TRIGGER_SPECS, run payloads, LLM prompts, or UI.
 export const zHrFlowComplianceDocExpiring = z.strictObject({
   legalEntityId: zId,
   expiredCertCount: z.number().int().min(0),
@@ -1013,6 +1014,7 @@ export const zHrFlowComplianceDocExpiring = z.strictObject({
   expiringDocCount: z.number().int().min(0),
   missingMandatoryDocCount: z.number().int().min(0),
   bucket: z.enum(HR_COMPLIANCE_DOC_EXPIRY_BUCKETS),
+  stateDigest: z.string().regex(/^[0-9a-f]{24}$/),
 });
 export type HrFlowComplianceDocExpiring = z.infer<typeof zHrFlowComplianceDocExpiring>;
 

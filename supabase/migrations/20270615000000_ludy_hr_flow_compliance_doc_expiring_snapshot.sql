@@ -3,12 +3,16 @@
 -- Ludy Flows scheduled trigger hr.compliance_doc.expiring_soon.
 -- ludy_hr.employee_certificate and ludy_hr.employee_document enforce RESTRICTIVE RLS requiring
 -- ctx_actor_type() = 'user' (plus sealed-closed MCP/member-Vy policies on employee_document),
--- so SystemActor flow sweeps and dispatch read ONLY per-legal_entity_id aggregate counts and
--- urgency bucket: zero employee names, zero employee UUIDs, zero CCCDs, zero certificate numbers,
--- and zero file names or IDs.
--- Expiry semantics mirror computeCertificateExpiryState (modules/hr/src/certificates.ts) and
--- computeDocumentExpiryState / buildMandatoryChecklistForEmployee (modules/hr/src/employee-documents.ts),
--- excluding erased or inactive employees (erased_at IS NULL AND status = 'active') and erased documents.
+-- so SystemActor flow sweeps and dispatch read ONLY per-legal_entity_id aggregate counts,
+-- urgency bucket, and an opaque key-only state_digest (SHA-256 hex prefix for sweep dedup):
+-- zero employee names, zero employee UUIDs, zero CCCDs, zero certificate numbers,
+-- and zero file names or IDs leave HR or enter LLM prompts.
+-- Expiry semantics mirror computeCertificateExpiryState / certificateComplianceSource
+-- (modules/hr/src/certificates.ts) and computeDocumentExpiryState / buildMandatoryChecklistForEmployee
+-- (modules/hr/src/employee-documents.ts), excluding erased or inactive employees
+-- (erased_at IS NULL AND status = 'active'), erased documents (defense-in-depth),
+-- not-yet-effective certificates (issued_on <= p_as_of_date), and expired/expiring mandatory
+-- document rows superseded by a valid unexpired replacement of the same kind.
 SET LOCAL lock_timeout = '2s';
 
 CREATE OR REPLACE FUNCTION ludy_hr.flow_compliance_doc_expiring_snapshot(
@@ -23,7 +27,8 @@ RETURNS TABLE (
   expired_doc_count integer,
   expiring_doc_count integer,
   missing_mandatory_doc_count integer,
-  bucket text
+  bucket text,
+  state_digest text
 )
 LANGUAGE plpgsql
 STABLE
@@ -67,14 +72,15 @@ BEGIN
       AND e.status = 'active'
       AND (p_legal_entity_id IS NULL OR e.legal_entity_id = p_legal_entity_id)
   ),
-  cert_counts AS (
+  flagged_certs AS (
     SELECT
       c.legal_entity_id AS le_id,
-      COUNT(*) FILTER (WHERE c.expires_on < p_as_of_date)::integer AS expired_cert_cnt,
-      COUNT(*) FILTER (
-        WHERE c.expires_on >= p_as_of_date
-          AND c.expires_on <= v_horizon_end
-      )::integer AS expiring_cert_cnt
+      c.id AS record_id,
+      c.expires_on,
+      CASE
+        WHEN c.expires_on < p_as_of_date THEN 'expired'::text
+        ELSE 'expiring_soon'::text
+      END AS state
     FROM ludy_hr.employee_certificate c
     INNER JOIN active_employees e
       ON e.id = c.employee_id
@@ -82,24 +88,30 @@ BEGIN
     WHERE c.org_id = v_org
       AND c.status = 'valid'
       AND c.completion_status = 'completed'
+      AND c.issued_on <= p_as_of_date
       AND c.expires_on IS NOT NULL
       AND c.expires_on <= v_horizon_end
       AND (p_legal_entity_id IS NULL OR c.legal_entity_id = p_legal_entity_id)
-    GROUP BY c.legal_entity_id
   ),
-  doc_counts AS (
+  cert_counts AS (
+    SELECT
+      fc.le_id,
+      COUNT(*) FILTER (WHERE fc.state = 'expired')::integer AS expired_cert_cnt,
+      COUNT(*) FILTER (WHERE fc.state = 'expiring_soon')::integer AS expiring_cert_cnt
+    FROM flagged_certs fc
+    GROUP BY fc.le_id
+  ),
+  flagged_docs AS (
     SELECT
       d.legal_entity_id AS le_id,
-      COUNT(*) FILTER (
-        WHERE d.status = 'expired'
-           OR (d.status = 'valid' AND d.expires_on IS NOT NULL AND d.expires_on < p_as_of_date)
-      )::integer AS expired_doc_cnt,
-      COUNT(*) FILTER (
-        WHERE d.status = 'valid'
-          AND d.expires_on IS NOT NULL
-          AND d.expires_on >= p_as_of_date
-          AND d.expires_on <= v_horizon_end
-      )::integer AS expiring_doc_cnt
+      d.id AS record_id,
+      d.expires_on,
+      CASE
+        WHEN d.status = 'expired'
+          OR (d.status = 'valid' AND d.expires_on IS NOT NULL AND d.expires_on < p_as_of_date)
+          THEN 'expired'::text
+        ELSE 'expiring_soon'::text
+      END AS state
     FROM ludy_hr.employee_document d
     INNER JOIN active_employees e
       ON e.id = d.employee_id
@@ -107,13 +119,40 @@ BEGIN
     WHERE d.org_id = v_org
       AND d.erased_at IS NULL
       AND d.status IN ('valid', 'expired')
+      AND (
+        d.status = 'expired'
+        OR (d.status = 'valid' AND d.expires_on IS NOT NULL AND d.expires_on <= v_horizon_end)
+      )
       AND (p_legal_entity_id IS NULL OR d.legal_entity_id = p_legal_entity_id)
-    GROUP BY d.legal_entity_id
+      AND NOT (
+        d.document_kind IN ('cccd_id', 'degree_certificate', 'health_check', 'tax_commitment_08')
+        AND EXISTS (
+          SELECT 1
+            FROM ludy_hr.employee_document repl
+           WHERE repl.org_id = v_org
+             AND repl.legal_entity_id = d.legal_entity_id
+             AND repl.employee_id = d.employee_id
+             AND repl.document_kind = d.document_kind
+             AND repl.id <> d.id
+             AND repl.erased_at IS NULL
+             AND repl.status = 'valid'
+             AND (repl.expires_on IS NULL OR repl.expires_on > v_horizon_end)
+        )
+      )
   ),
-  missing_mandatory_counts AS (
+  doc_counts AS (
+    SELECT
+      fd.le_id,
+      COUNT(*) FILTER (WHERE fd.state = 'expired')::integer AS expired_doc_cnt,
+      COUNT(*) FILTER (WHERE fd.state = 'expiring_soon')::integer AS expiring_doc_cnt
+    FROM flagged_docs fd
+    GROUP BY fd.le_id
+  ),
+  missing_mandatory AS (
     SELECT
       e.le_id,
-      COUNT(*)::integer AS missing_mandatory_doc_cnt
+      e.id AS employee_id,
+      mk.document_kind
     FROM active_employees e
     CROSS JOIN (
       VALUES
@@ -132,14 +171,54 @@ BEGIN
          AND d.erased_at IS NULL
          AND d.status <> 'revoked'
     )
-    GROUP BY e.le_id
+  ),
+  missing_mandatory_counts AS (
+    SELECT
+      mm.le_id,
+      COUNT(*)::integer AS missing_mandatory_doc_cnt
+    FROM missing_mandatory mm
+    GROUP BY mm.le_id
+  ),
+  digest_tokens AS (
+    SELECT
+      fc.le_id,
+      'c:' || fc.record_id::text || ':' || fc.expires_on::text || ':' || fc.state AS token
+    FROM flagged_certs fc
+    UNION ALL
+    SELECT
+      fd.le_id,
+      'd:' || fd.record_id::text || ':' || COALESCE(fd.expires_on::text, '') || ':' || fd.state AS token
+    FROM flagged_docs fd
+    UNION ALL
+    SELECT
+      mm.le_id,
+      'm:' || mm.employee_id::text || ':' || mm.document_kind AS token
+    FROM missing_mandatory mm
+  ),
+  entity_digests AS (
+    SELECT
+      dt.le_id,
+      pg_catalog.left(
+        pg_catalog.encode(
+          pg_catalog.sha256(
+            pg_catalog.convert_to(
+              pg_catalog.string_agg(dt.token, '|' ORDER BY dt.token ASC),
+              'UTF8'
+            )
+          ),
+          'hex'
+        ),
+        24
+      ) AS state_digest
+    FROM digest_tokens dt
+    GROUP BY dt.le_id
   ),
   all_entities AS (
     SELECT cc.le_id FROM cert_counts cc
     UNION
     SELECT dc.le_id FROM doc_counts dc
     UNION
-    SELECT mm.le_id FROM missing_mandatory_counts mm
+    SELECT mmc.le_id FROM missing_mandatory_counts mmc
   ),
   combined AS (
     SELECT
@@ -148,11 +227,13 @@ BEGIN
       COALESCE(cc.expiring_cert_cnt, 0)::integer AS expiring_cert_cnt,
       COALESCE(dc.expired_doc_cnt, 0)::integer AS expired_doc_cnt,
       COALESCE(dc.expiring_doc_cnt, 0)::integer AS expiring_doc_cnt,
-      COALESCE(mm.missing_mandatory_doc_cnt, 0)::integer AS missing_mandatory_doc_cnt
+      COALESCE(mmc.missing_mandatory_doc_cnt, 0)::integer AS missing_mandatory_doc_cnt,
+      COALESCE(ed.state_digest, pg_catalog.repeat('0', 24)) AS state_digest
     FROM all_entities ae
     LEFT JOIN cert_counts cc ON cc.le_id = ae.le_id
     LEFT JOIN doc_counts dc ON dc.le_id = ae.le_id
-    LEFT JOIN missing_mandatory_counts mm ON mm.le_id = ae.le_id
+    LEFT JOIN missing_mandatory_counts mmc ON mmc.le_id = ae.le_id
+    LEFT JOIN entity_digests ed ON ed.le_id = ae.le_id
   )
   SELECT
     cb.le_id,
@@ -165,7 +246,8 @@ BEGIN
       WHEN (cb.expired_cert_cnt + cb.expired_doc_cnt) > 0 THEN 'expired'::text
       WHEN (cb.expiring_cert_cnt + cb.expiring_doc_cnt) > 0 THEN 'expiring_soon'::text
       ELSE 'missing_mandatory'::text
-    END
+    END,
+    cb.state_digest
   FROM combined cb
   WHERE (
     cb.expired_cert_cnt

@@ -1879,9 +1879,9 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     titleVi: 'Chứng chỉ & hồ sơ nhân sự sắp hết hạn / còn thiếu -> Tạo việc rà soát & nhắc nội bộ',
     titleEn: 'Compliance certificates & onboarding docs expiring/missing -> Review task & link-only notice',
     descriptionVi:
-      'Định kỳ kiểm tra chứng chỉ lao động, giấy phép hành nghề, giấy khám sức khỏe sắp hết hạn hoặc đã quá hạn, cùng các hồ sơ hội nhập bắt buộc còn thiếu của nhân viên đang làm việc. Chỉ dùng số đếm tổng hợp và mức cảnh báo không chứa dữ liệu cá nhân (không chứa tên nhân viên, mã nhân viên, số CCCD hay tên tệp); việc đánh giá dữ liệu chỉ dành cho chủ sở hữu và quản trị viên. Tạo đầu việc rà soát nội bộ (R1) không chứa nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự động thu hồi chứng chỉ hay chấm dứt hợp đồng, và không gửi tin nhắn ra ngoài.',
+      'Định kỳ kiểm tra chứng chỉ, giấy phép, khám sức khỏe sắp/quá hạn và hồ sơ hội nhập bắt buộc còn thiếu. Chỉ dùng số đếm tổng hợp không chứa PII (không tên, mã NV, CCCD, tên tệp); chỉ chủ sở hữu/quản trị viên đánh giá. Tạo việc rà soát nội bộ (R1) không nội dung cá nhân và gửi thông báo chỉ kèm liên kết. Không gọi AI, không tự thu hồi/chấm dứt hợp đồng, không gửi ra ngoài.',
     descriptionEn:
-      'Periodically checks active employee certificates, work permits, health checks approaching or past expiry, and missing mandatory onboarding documents. Uses strictly non-PII aggregate counts and urgency buckets (zero employee names, zero employee UUIDs, zero CCCDs, zero file names); alert evaluation is restricted to owners and admins. Creates a content-free R1 internal review task and dispatches a link-only notice to owners and admins. Zero AI calls, zero auto-revoke or termination, and zero outbound messages.',
+      'Checks active employee certificates, work permits, health checks near/past expiry, and missing mandatory onboarding docs. Uses non-PII aggregate counts and buckets only (no names, UUIDs, CCCDs, file names); owner/admin evaluation only. Creates a content-free R1 review task and link-only notice. Zero AI calls, zero auto-revoke or termination, zero outbound sends.',
     category: 'operations_hr',
     triggerType: 'schedule',
     triggerEvent: 'hr.compliance_doc.expiring_soon',

@@ -3,11 +3,13 @@
 // Uses worker-only SECURITY DEFINER ludy_hr.flow_compliance_doc_expiring_snapshot because
 // ludy_hr.employee_certificate and ludy_hr.employee_document enforce RESTRICTIVE RLS requiring
 // ctx_actor_type() = 'user' (plus sealed-closed MCP/member-Vy policies on employee_document).
-// Returns strictly non-PII per-legal_entity_id aggregate counts and urgency bucket ONLY
-// (zero employee names, zero employee UUIDs, zero CCCDs, zero certificate numbers, and zero file names or IDs).
+// Returns strictly non-PII per-legal_entity_id aggregate counts, urgency bucket, and opaque key-only
+// stateDigest (never exposed in FLOW_TRIGGER_SPECS, payloads, prompts, or UI):
+// zero employee names, zero employee UUIDs, zero CCCDs, zero certificate numbers, and zero file names or IDs.
 import { sql } from 'kysely';
 import {
-  vietnamToday,
+  localDateInTimeZone,
+  resolveOrgTimezone,
   zHrFlowComplianceDocExpiring,
   zHrFlowComplianceDocExpiringInput,
   type HrCertificateCompletionStatus,
@@ -30,6 +32,7 @@ interface ComplianceDocExpiringSnapshotRow {
   expiring_doc_count: number;
   missing_mandatory_doc_count: number;
   bucket: string;
+  state_digest: string;
 }
 
 const DEFAULT_HORIZON_DAYS = 30;
@@ -46,6 +49,21 @@ function parseStrictUtcDateMs(dateStr: string): number {
     );
   }
   return ms;
+}
+
+async function resolveComplianceOrgDate(ctx: Pick<QueryContext, 'trx' | 'orgId'>): Promise<string> {
+  const tenant = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack', 'country_code'])
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const localizationPack: 'vn' | 'global' =
+    tenant?.localization_pack === 'global' ? 'global' : 'vn';
+  const orgTimezone = resolveOrgTimezone({
+    localizationPack,
+    countryCode: tenant?.country_code ?? null,
+  });
+  return localDateInTimeZone(new Date(), orgTimezone);
 }
 
 export function complianceDocExpiryBucketOf(args: {
@@ -66,6 +84,7 @@ export function complianceDocExpiryBucketOf(args: {
 export function classifyComplianceCertificateExpiry(args: {
   status: HrCertificateStatus;
   completionStatus: HrCertificateCompletionStatus;
+  issuedOn?: string;
   expiresOn: string | null;
   asOfDate: string;
   horizonDays: number;
@@ -76,7 +95,11 @@ export function classifyComplianceCertificateExpiry(args: {
     args.asOfDate,
     args.horizonDays,
   );
-  if (args.status !== 'valid' || args.completionStatus !== 'completed') {
+  if (
+    args.status !== 'valid' ||
+    args.completionStatus !== 'completed' ||
+    (args.issuedOn !== undefined && args.issuedOn > args.asOfDate)
+  ) {
     return { expiryState: res.expiryState, bucketHit: null };
   }
   if (res.expiryState === 'expired') return { expiryState: res.expiryState, bucketHit: 'expired' };
@@ -121,7 +144,7 @@ async function findFlowComplianceDocExpiring(
     );
   }
   const parsed = zHrFlowComplianceDocExpiringInput.parse(input);
-  const asOfDate = parsed.asOfDate ?? vietnamToday();
+  const asOfDate = parsed.asOfDate ?? (await resolveComplianceOrgDate(ctx));
   parseStrictUtcDateMs(asOfDate);
   const horizonDays = parsed.horizonDays ?? DEFAULT_HORIZON_DAYS;
   if (horizonDays < 1 || horizonDays > MAX_HORIZON_DAYS) {
@@ -140,7 +163,8 @@ async function findFlowComplianceDocExpiring(
       expired_doc_count,
       expiring_doc_count,
       missing_mandatory_doc_count,
-      bucket
+      bucket,
+      state_digest
     FROM ludy_hr.flow_compliance_doc_expiring_snapshot(
       ${asOfDate}::date,
       ${horizonDays}::integer,
@@ -172,6 +196,7 @@ async function findFlowComplianceDocExpiring(
         expiringDocCount,
         missingMandatoryDocCount,
         bucket,
+        stateDigest: String(row.state_digest),
       }),
     );
   }

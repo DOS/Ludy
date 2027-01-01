@@ -5,12 +5,17 @@
 //   denies non-system context (42501)
 // - hr.flow.compliance_doc_expiring rejects non-system callers (403 FORBIDDEN)
 // - Read-only query hr.flow.compliance_doc_expiring_eval writes zero nested R0 audit_event rows (#14104)
-// - Mirrors expiry semantics of computeCertificateExpiryState and computeDocumentExpiryState /
-//   buildMandatoryChecklistForEmployee, excluding erased/inactive employees and erased documents
+// - Mirrors expiry semantics of computeCertificateExpiryState / certificateComplianceSource and
+//   computeDocumentExpiryState / buildMandatoryChecklistForEmployee: excludes erased/inactive employees,
+//   erased documents, future-issued certificates (issued_on > as_of_date), and expired/expiring mandatory
+//   document rows superseded by a valid replacement beyond the horizon
+// - Uses org timezone (resolveOrgTimezone + localDateInTimeZone) consistently for eval, sweep, hydrate, dryRun
+// - Uses opaque key-only state_digest for sweep dedup (prevents count-collision suppression, <= 160 chars,
+//   never exposed in rawPayload/UI/prompts) and rejects stale queued counts at dispatch
 // - Enforces strict org_id / legal_entity_id / active-tenant / hr-app-on isolation and horizon guards
 // - Emits strictly non-PII per-legal_entity_id aggregate counts and urgency bucket
 //   (zero employee names, zero UUIDs, zero CCCDs, zero certificate numbers, zero file names/IDs)
-// - Installs compliance_doc_expiring_review (hasAiStep=false, static content-free
+// - Installs compliance_doc_expiring_review (hasAiStep=false, descriptions <= 500 chars, static content-free
 //   R1 task + link-only notice, no public channel auto-binding, zero auto-revoke/termination mutations)
 // - Blocks custom AI steps with CONFIDENTIAL_AI_BLOCKED (zero LLM calls) and blocks task interpolation
 //   of confidential trigger fields with PRIVATE_SOURCE_VISIBILITY_LEAK
@@ -27,8 +32,11 @@ import {
   kernelQueries,
   upsertIdentity,
   type FlowDispatchResult,
+  type FlowScheduleCandidatesResult,
 } from '@ludy/kernel';
 import {
+  localDateInTimeZone,
+  resolveOrgTimezone,
   type FlowDryRunResult,
   type FlowTemplateView,
   type FlowView,
@@ -81,6 +89,11 @@ const FORBIDDEN_KEYS = new Set([
   'phone',
 ]);
 
+function addDaysIso(isoDate: string, days: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  return new Date(Date.UTC(y!, m! - 1, d! + days)).toISOString().slice(0, 10);
+}
+
 suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isolation (#14274)', () => {
   const dbName = `ludy_inv_hr_compdoc_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminPool: pg.Pool;
@@ -91,10 +104,12 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
   let ids: DbIdentifiers;
   let orgA = '';
   let orgB = '';
+  let orgUs = '';
   let entityA1 = '';
   let entityA2 = '';
   let entityA3 = '';
   let entityB1 = '';
+  let entityUs1 = '';
   let owner = '';
   let empA1Full = '';
   let empA1Docs = '';
@@ -150,6 +165,11 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     });
     ({ orgId: orgA } = await createOrg(appRt, asUser(owner), 'Inv Compliance Doc Org A'));
     ({ orgId: orgB } = await createOrg(appRt, asUser(owner), 'Inv Compliance Doc Org B'));
+    ({ orgId: orgUs } = await createOrg(appRt, asUser(owner), 'Inv Compliance Doc Org US'));
+    await adminPool.query(
+      `UPDATE ludy_kernel.tenant SET localization_pack = 'global', country_code = 'US' WHERE org_id = $1`,
+      [orgUs],
+    );
 
     const entA1 = await adminPool.query<{ id: string }>(
       `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
@@ -170,6 +190,11 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       [orgB],
     );
     entityB1 = entB1.rows[0]!.id;
+    const entUs1 = await adminPool.query<{ id: string }>(
+      `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+      [orgUs],
+    );
+    entityUs1 = entUs1.rows[0]!.id;
 
     const seedEmployee = async (
       orgId: string,
@@ -203,6 +228,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       status?: 'valid' | 'renewed' | 'revoked';
       completionStatus?: 'enrolled' | 'in_progress' | 'completed';
     }) => {
+      const id = randomUUID();
       const status = args.status ?? 'valid';
       await adminPool.query(
         `INSERT INTO ludy_hr.employee_certificate (
@@ -221,7 +247,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
          )`,
         [
           args.orgId,
-          randomUUID(),
+          id,
           args.leId,
           args.employeeId,
           args.completionStatus ?? 'completed',
@@ -233,6 +259,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
           owner,
         ],
       );
+      return id;
     };
 
     const seedDoc = async (args: {
@@ -270,8 +297,9 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
 
     // Entity A1 evaluation anchor: 2027-03-01, horizon 30d -> window [2027-03-01..2027-03-31].
     // empA1Full: all 4 mandatory docs present & valid (health_check expiring 2027-03-11 -> expiringDocCount +1).
+    // Includes a superseded expired tax_commitment_08 row alongside a valid replacement expiring 2027-06-01 (EXCLUDED).
     // Certs: 1 expired (2027-02-24 -> expiredCertCount +1), 1 expiring (2027-03-11 -> expiringCertCount +1),
-    // plus ignored in_progress / renewed / revoked certs.
+    // plus ignored future-issued (issued_on 2027-03-10), in_progress, renewed, and revoked certs.
     empA1Full = await seedEmployee(orgA, entityA1, 'Secret Nguyen Full Docs');
     await seedDoc({ orgId: orgA, leId: entityA1, employeeId: empA1Full, kind: 'cccd_id', title: 'Secret CCCD 079090001111' });
     await seedDoc({ orgId: orgA, leId: entityA1, employeeId: empA1Full, kind: 'degree_certificate', title: 'Secret Degree Scan' });
@@ -284,6 +312,16 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       issuedOn: '2026-03-11',
       expiresOn: '2027-03-11',
       status: 'valid',
+    });
+    await seedDoc({
+      orgId: orgA,
+      leId: entityA1,
+      employeeId: empA1Full,
+      kind: 'tax_commitment_08',
+      title: 'Secret Superseded Old Tax 08',
+      issuedOn: '2025-01-01',
+      expiresOn: '2026-01-01',
+      status: 'expired',
     });
     await seedDoc({
       orgId: orgA,
@@ -314,6 +352,16 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       certificateNo: 'PCCC-SOON-002',
       issuedOn: '2026-03-11',
       expiresOn: '2027-03-11',
+      status: 'valid',
+      completionStatus: 'completed',
+    });
+    await seedCert({
+      orgId: orgA,
+      leId: entityA1,
+      employeeId: empA1Full,
+      title: 'Secret Future Issued Cert',
+      issuedOn: '2027-03-10',
+      expiresOn: '2027-03-25',
       status: 'valid',
       completionStatus: 'completed',
     });
@@ -353,7 +401,6 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     // - degree_certificate status='expired' with NULL expires_on (expiredDocCount +1, NOT missing)
     // - health_check status='revoked' (NOT expired/expiring, IS missingMandatoryDocCount +1)
     // - tax_commitment_08 omitted (IS missingMandatoryDocCount +1)
-    // - prior_decision erased (EXCLUDED)
     empA1Docs = await seedEmployee(orgA, entityA1, 'Secret Tran Pending Docs');
     await seedDoc({
       orgId: orgA,
@@ -381,24 +428,10 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       expiresOn: '2026-01-01',
       status: 'revoked',
     });
-    erasedDocId = await seedDoc({
-      orgId: orgA,
-      leId: entityA1,
-      employeeId: empA1Docs,
-      kind: 'prior_decision',
-      title: 'Secret Erased Decision',
-      issuedOn: '2025-01-01',
-      expiresOn: '2026-01-01',
-      status: 'valid',
-    });
-    await adminPool.query(
-      `UPDATE ludy_hr.employee_document
-          SET erased_at = pg_catalog.now(), title = '[Đã xóa PDPL]', file_id = NULL, issuer = NULL, notes = NULL
-        WHERE org_id = $1 AND id = $2`,
-      [orgA, erasedDocId],
-    );
 
-    // empA1Erased: seeded active with expired cert + missing docs, then erased (satisfies 10-year retention guard) -> EXCLUDED.
+    // empA1Erased: seeded active with expired cert + doc, then erased (satisfies 10-year retention guard
+    // and HR_DOCUMENT_ERASE_REQUIRES_EMPLOYEE_ERASE / HR_DOCUMENT_ERASE_IMMUTABLE triggers) -> EXCLUDED.
+    // d.erased_at IS NULL remains defense-in-depth in the snapshot query alongside INNER JOIN active_employees.
     empA1Erased = await seedEmployee(orgA, entityA1, 'Secret Erased Staff', 'active');
     await seedCert({
       orgId: orgA,
@@ -409,11 +442,27 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       expiresOn: '2025-01-01',
       status: 'valid',
     });
+    erasedDocId = await seedDoc({
+      orgId: orgA,
+      leId: entityA1,
+      employeeId: empA1Erased,
+      kind: 'prior_decision',
+      title: 'Secret Erased Decision',
+      issuedOn: '2025-01-01',
+      expiresOn: '2026-01-01',
+      status: 'valid',
+    });
     await adminPool.query(
       `UPDATE ludy_hr.payroll_employee
           SET status = 'ended', ended_on = '2015-12-31'::date, erased_at = pg_catalog.now(), display_name = '[erased]'
         WHERE org_id = $1 AND id = $2`,
       [orgA, empA1Erased],
+    );
+    await adminPool.query(
+      `UPDATE ludy_hr.employee_document
+          SET erased_at = pg_catalog.now(), status = 'revoked', title = '[Đã xóa PDPL]', file_id = NULL, issuer = NULL, notes = NULL
+        WHERE org_id = $1 AND id = $2`,
+      [orgA, erasedDocId],
     );
 
     // empA1Ended: inactive employee with expired cert + missing docs -> EXCLUDED.
@@ -563,6 +612,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       expiringDocCount: 1,
       missingMandatoryDocCount: 2,
       bucket: 'expired',
+      stateDigest: expect.stringMatching(/^[0-9a-f]{24}$/),
     });
     expect(byEntity.get(entityA2)).toEqual({
       legalEntityId: entityA2,
@@ -572,6 +622,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       expiringDocCount: 1,
       missingMandatoryDocCount: 0,
       bucket: 'expiring_soon',
+      stateDigest: expect.stringMatching(/^[0-9a-f]{24}$/),
     });
     expect(byEntity.get(entityA3)).toEqual({
       legalEntityId: entityA3,
@@ -581,6 +632,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       expiringDocCount: 0,
       missingMandatoryDocCount: 4,
       bucket: 'missing_mandatory',
+      stateDigest: expect.stringMatching(/^[0-9a-f]{24}$/),
     });
 
     // Narrow horizon excludes items beyond horizonDays.
@@ -598,6 +650,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
         expiringDocCount: 0,
         missingMandatoryDocCount: 2,
         bucket: 'expired',
+        stateDigest: expect.stringMatching(/^[0-9a-f]{24}$/),
       },
     ]);
 
@@ -608,11 +661,49 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     );
     expect(a2Narrow).toEqual([]);
 
+    // Global US org default asOfDate uses America/New_York (matches resolveOrgTimezone).
+    const usToday = localDateInTimeZone(
+      new Date(),
+      resolveOrgTimezone({ localizationPack: 'global', countryCode: 'US' }),
+    );
+    const empUs = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES ($1, $2, $3, 'Secret US Employee', 'active', $4)`,
+      [orgUs, empUs, entityUs1, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate (
+         org_id, id, legal_entity_id, employee_id, category, record_kind,
+         completion_status, is_mandatory, title, issued_on, expires_on, renewal_reminder_days, status, created_by
+       )
+       VALUES ($1, $2, $3, $4, 'ehs_safety', 'certificate', 'completed', true, 'US Cert', $5::date, $6::date, 30, 'valid', $7)`,
+      [orgUs, randomUUID(), entityUs1, empUs, addDaysIso(usToday, -30), usToday, owner],
+    );
+    const usRows = await workerRt.query<HrFlowComplianceDocExpiring[]>(
+      'hr.flow.compliance_doc_expiring_eval',
+      { horizonDays: 30, legalEntityId: entityUs1 },
+      { actor: SYSTEM_ACTOR, orgId: orgUs },
+    );
+    expect(usRows).toEqual([
+      {
+        legalEntityId: entityUs1,
+        expiredCertCount: 0,
+        expiringCertCount: 1,
+        expiredDocCount: 0,
+        expiringDocCount: 0,
+        missingMandatoryDocCount: 4,
+        bucket: 'expiring_soon',
+        stateDigest: expect.stringMatching(/^[0-9a-f]{24}$/),
+      },
+    ]);
+
     // Helper parity checks against computeCertificateExpiryState / computeDocumentExpiryState wrappers.
     expect(
       classifyComplianceCertificateExpiry({
         status: 'valid',
         completionStatus: 'completed',
+        issuedOn: '2025-02-24',
         expiresOn: '2027-02-24',
         asOfDate: '2027-03-01',
         horizonDays: 30,
@@ -621,7 +712,18 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     expect(
       classifyComplianceCertificateExpiry({
         status: 'valid',
+        completionStatus: 'completed',
+        issuedOn: '2027-03-10',
+        expiresOn: '2027-03-25',
+        asOfDate: '2027-03-01',
+        horizonDays: 30,
+      }).bucketHit,
+    ).toBeNull();
+    expect(
+      classifyComplianceCertificateExpiry({
+        status: 'valid',
         completionStatus: 'in_progress',
+        issuedOn: '2025-02-24',
         expiresOn: '2027-02-24',
         asOfDate: '2027-03-01',
         horizonDays: 30,
@@ -706,7 +808,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     }
   });
 
-  it('installs compliance_doc_expiring_review with hasAiStep=false, blocks AI with CONFIDENTIAL_AI_BLOCKED, and blocks leaks with PRIVATE_SOURCE_VISIBILITY_LEAK', async () => {
+  it('sweeps, dispatches, deduplicates by opaque state_digest, rejects stale counts, enforces dryRun parity, and guards AI/leaks', async () => {
     const templates = await appRt.query<FlowTemplateView[]>(
       'kernel.flow.templates.list',
       {},
@@ -716,6 +818,8 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     expect(tpl).toBeDefined();
     expect(tpl!.hasAiStep).toBe(false);
     expect(tpl!.triggerEvent).toBe('hr.compliance_doc.expiring_soon');
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
 
     const installed = await appRt.execute<FlowView>(
       'kernel.flow.install_template',
@@ -731,18 +835,46 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     expect(String(installed.steps[0]?.config.description)).not.toContain('{{');
     expect(installed.steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
 
-    // Confirm dryRun runs directly under owner RLS and matches entityA1 without leaking PII.
+    // Confirm dryRun matches hr.flow.compliance_doc_expiring_eval exactly for the org's real today date.
+    const vnToday = localDateInTimeZone(new Date(), 'Asia/Ho_Chi_Minh');
+    const liveCert1 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate (
+         org_id, id, legal_entity_id, employee_id, category, record_kind,
+         completion_status, is_mandatory, title, issued_on, expires_on, renewal_reminder_days, status, created_by
+       )
+       VALUES ($1, $2, $3, $4, 'safety_atld', 'certificate', 'completed', true, 'Live Cert 1', $5::date, $6::date, 30, 'valid', $7)`,
+      [orgA, liveCert1, entityA1, empA1Full, addDaysIso(vnToday, -60), addDaysIso(vnToday, 5), owner],
+    );
+
+    const liveEval = await workerRt.query<HrFlowComplianceDocExpiring[]>(
+      'hr.flow.compliance_doc_expiring_eval',
+      { asOfDate: vnToday, horizonDays: 30, legalEntityId: entityA1 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(liveEval).toHaveLength(1);
+    expect(liveEval[0]!.expiringCertCount).toBeGreaterThanOrEqual(1);
+
     const dryRun = await appRt.query<FlowDryRunResult>(
       'kernel.flow.dry_run',
       { flowId: installed.id, limit: 10 },
       { actor: asUser(owner), orgId: orgA },
     );
-    expect(dryRun.checked).toBeGreaterThanOrEqual(1);
-    expect(dryRun.matched).toBeGreaterThanOrEqual(1);
+    expect(dryRun.checked).toBe(1);
+    expect(dryRun.matched).toBe(1);
+    expect(dryRun.samples[0]?.summary).toEqual({
+      bucket: liveEval[0]!.bucket,
+      expiredCertCount: liveEval[0]!.expiredCertCount,
+      expiringCertCount: liveEval[0]!.expiringCertCount,
+      expiredDocCount: liveEval[0]!.expiredDocCount,
+      expiringDocCount: liveEval[0]!.expiringDocCount,
+      missingMandatoryDocCount: liveEval[0]!.missingMandatoryDocCount,
+    });
     const dryRunJson = JSON.stringify(dryRun);
     for (const secret of [
       empA1Full,
       empA1Docs,
+      liveCert1,
       'Secret Nguyen Full Docs',
       'Secret Tran Pending Docs',
       '079090001111',
@@ -750,6 +882,90 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     ]) {
       expect(dryRunJson).not.toContain(secret);
     }
+
+    // 1. Scheduled sweep produces 1 candidate without exposing stateDigest in rawPayload.
+    const sweep1 = await workerRt.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: installed.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweep1.candidates).toHaveLength(1);
+    const cand1 = sweep1.candidates[0]!;
+    expect(cand1.idempotencyKey.length).toBeLessThanOrEqual(160);
+    expect(cand1.idempotencyKey).not.toContain(empA1Full);
+    expect(cand1.rawPayload).toEqual({
+      legalEntityId: entityA1,
+      expiredCertCount: liveEval[0]!.expiredCertCount,
+      expiringCertCount: liveEval[0]!.expiringCertCount,
+      expiredDocCount: liveEval[0]!.expiredDocCount,
+      expiringDocCount: liveEval[0]!.expiringDocCount,
+      missingMandatoryDocCount: liveEval[0]!.missingMandatoryDocCount,
+      bucket: liveEval[0]!.bucket,
+    });
+
+    const dispatched1 = await workerRt.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: installed.id,
+        triggerEventId: cand1.triggerEventId,
+        triggerEventType: 'hr.compliance_doc.expiring_soon',
+        idempotencyKey: cand1.idempotencyKey,
+        rawPayload: cand1.rawPayload,
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(dispatched1.status).toBe('succeeded');
+
+    // 2. Unchanged second sweep produces 0 candidates.
+    const sweepUnchanged = await workerRt.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: installed.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweepUnchanged.candidates).toEqual([]);
+
+    // 3. Renew liveCert1 and add a DIFFERENT expiring cert with identical counts:
+    //    opaque state_digest produces a brand-new candidate and idempotencyKey.
+    await adminPool.query(
+      `UPDATE ludy_hr.employee_certificate SET status = 'renewed' WHERE org_id = $1 AND id = $2`,
+      [orgA, liveCert1],
+    );
+    const liveCert2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.employee_certificate (
+         org_id, id, legal_entity_id, employee_id, category, record_kind,
+         completion_status, is_mandatory, title, issued_on, expires_on, renewal_reminder_days, status, created_by
+       )
+       VALUES ($1, $2, $3, $4, 'fire_pccc', 'certificate', 'completed', true, 'Live Cert 2', $5::date, $6::date, 30, 'valid', $7)`,
+      [orgA, liveCert2, entityA1, empA1Full, addDaysIso(vnToday, -60), addDaysIso(vnToday, 7), owner],
+    );
+    const sweepChanged = await workerRt.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: installed.id, limit: 10 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(sweepChanged.candidates).toHaveLength(1);
+    expect(sweepChanged.candidates[0]!.idempotencyKey).not.toBe(cand1.idempotencyKey);
+    expect(sweepChanged.candidates[0]!.rawPayload).toEqual(cand1.rawPayload);
+
+    // 4. Stale queued counts are rejected cleanly at dispatch with RECORD_UNREADABLE.
+    const staleRes = await workerRt.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: installed.id,
+        triggerEventId: randomUUID(),
+        triggerEventType: 'hr.compliance_doc.expiring_soon',
+        rawPayload: {
+          ...cand1.rawPayload,
+          expiringCertCount: 99,
+        },
+        deferAiSteps: false,
+      },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(staleRes.status).toBe('blocked');
+    expect(staleRes.reasonCode).toBe('RECORD_UNREADABLE');
 
     // Custom AI step MUST be blocked with CONFIDENTIAL_AI_BLOCKED (0 LLM calls).
     let aiCalls = 0;
@@ -858,6 +1074,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
     expect(leakRes.reasonCode).toBe('PRIVATE_SOURCE_VISIBILITY_LEAK');
 
     // Verify zero auto-revoke or employee termination mutations occurred.
+    // revokedDocs = 2 (1 revoked health_check on empA1Docs + 1 erased prior_decision on empA1Erased).
     const revokedCerts = await adminPool.query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_certificate WHERE org_id = $1 AND status = 'revoked'`,
       [orgA],
@@ -867,7 +1084,7 @@ suite('invariant: Wave 47-4 hr.compliance_doc.expiring_soon snapshot & PDPL isol
       `SELECT COUNT(*)::text AS cnt FROM ludy_hr.employee_document WHERE org_id = $1 AND status = 'revoked'`,
       [orgA],
     );
-    expect(revokedDocs.rows[0]!.cnt).toBe('1');
+    expect(revokedDocs.rows[0]!.cnt).toBe('2');
     const endedEmps = await adminPool.query<{ cnt: string }>(
       `SELECT COUNT(*)::text AS cnt FROM ludy_hr.payroll_employee WHERE org_id = $1 AND status = 'ended'`,
       [orgA],

@@ -2478,6 +2478,8 @@ describe('Wave 47-4 PDPL-safe hr.compliance_doc.expiring_soon trigger and templa
     expect(tpl!.hasAiStep).toBe(false);
 
     const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(tpl!.descriptionVi.length).toBeLessThanOrEqual(500);
+    expect(tpl!.descriptionEn.length).toBeLessThanOrEqual(500);
     expect(copy).not.toMatch(/[\u2013\u2014]/);
     expect(copy).not.toMatch(/\bHỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
     expect(copy).not.toMatch(/\bAsk\s+\w+/i);

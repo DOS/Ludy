@@ -35,7 +35,9 @@ import {
   daysInCalendarMonth,
   fxRevalKey,
   hasNamePlaceholder,
+  localDateInTimeZone,
   pgJsonbByteLength,
+  resolveOrgTimezone,
   validateFlowTriggerConfig,
   zAdsCampaignLaunchPayload,
   zCashVoucherRequest,
@@ -570,6 +572,26 @@ interface HrComplianceDocExpiringSnapshotRow {
   expiring_doc_count: number;
   missing_mandatory_doc_count: number;
   bucket: string;
+  state_digest?: string;
+}
+
+async function resolveComplianceDocOrgDate(
+  trx: Transaction<Database>,
+  orgId: string,
+  now: Date,
+): Promise<string> {
+  const tenant = await trx
+    .selectFrom('ludy_kernel.tenant')
+    .select(['localization_pack', 'country_code'])
+    .where('org_id', '=', orgId)
+    .executeTakeFirst();
+  const localizationPack: 'vn' | 'global' =
+    tenant?.localization_pack === 'global' ? 'global' : 'vn';
+  const orgTimezone = resolveOrgTimezone({
+    localizationPack,
+    countryCode: tenant?.country_code ?? null,
+  });
+  return localDateInTimeZone(now, orgTimezone);
 }
 
 function resolveComplianceDocHorizonDays(
@@ -6466,7 +6488,7 @@ async function hydrateTriggerSnapshot(
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
       const horizonDays = resolveComplianceDocHorizonDays(flowRunContext?.triggerConfig);
-      const asOfDate = vietnamDateIso(now);
+      const asOfDate = await resolveComplianceDocOrgDate(trx, orgId, now);
       const { rows } = await sql<HrComplianceDocExpiringSnapshotRow>`
         SELECT
           legal_entity_id,
@@ -6501,6 +6523,17 @@ async function hydrateTriggerSnapshot(
       });
       if (!bucket) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const scalarMatches = (key: string, expected: number): boolean =>
+        typeof ref.scalars[key] !== 'number' || ref.scalars[key] === expected;
+      if (
+        !scalarMatches('expiredCertCount', expiredCertCount) ||
+        !scalarMatches('expiringCertCount', expiringCertCount) ||
+        !scalarMatches('expiredDocCount', expiredDocCount) ||
+        !scalarMatches('expiringDocCount', expiringDocCount) ||
+        !scalarMatches('missingMandatoryDocCount', missingMandatoryDocCount)
+      ) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
       values['complianceDoc.legalEntityId'] = row.legal_entity_id;
@@ -10365,7 +10398,7 @@ async function loadDryRunSamples(
       const { rows: appRows } = await sql<{ enabled: boolean }>`
         SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
       if (appRows[0]?.enabled !== true) return [];
-      const asOfDate = vietnamDateIso(new Date());
+      const asOfDate = await resolveComplianceDocOrgDate(ctx.trx, ctx.orgId, new Date());
       const horizonDays = resolveComplianceDocHorizonDays(triggerConfig);
       const entityClause =
         effectiveEntityIds === null
@@ -10405,6 +10438,7 @@ async function loadDryRunSamples(
           WHERE c.org_id = ${ctx.orgId}::uuid
             AND c.status = 'valid'
             AND c.completion_status = 'completed'
+            AND c.issued_on <= ${asOfDate}::date
             AND c.expires_on IS NOT NULL
             AND c.expires_on <= (${asOfDate}::date + ${horizonDays}::integer)
             AND ${certEntityClause}
@@ -10430,7 +10464,33 @@ async function loadDryRunSamples(
           WHERE d.org_id = ${ctx.orgId}::uuid
             AND d.erased_at IS NULL
             AND d.status IN ('valid', 'expired')
+            AND (
+              d.status = 'expired'
+              OR (
+                d.status = 'valid'
+                AND d.expires_on IS NOT NULL
+                AND d.expires_on <= (${asOfDate}::date + ${horizonDays}::integer)
+              )
+            )
             AND ${docEntityClause}
+            AND NOT (
+              d.document_kind IN ('cccd_id', 'degree_certificate', 'health_check', 'tax_commitment_08')
+              AND EXISTS (
+                SELECT 1
+                  FROM ludy_hr.employee_document repl
+                 WHERE repl.org_id = ${ctx.orgId}::uuid
+                   AND repl.legal_entity_id = d.legal_entity_id
+                   AND repl.employee_id = d.employee_id
+                   AND repl.document_kind = d.document_kind
+                   AND repl.id <> d.id
+                   AND repl.erased_at IS NULL
+                   AND repl.status = 'valid'
+                   AND (
+                     repl.expires_on IS NULL
+                     OR repl.expires_on > (${asOfDate}::date + ${horizonDays}::integer)
+                   )
+              )
+            )
           GROUP BY d.legal_entity_id
         ),
         missing_mandatory_counts AS (
@@ -15904,10 +15964,11 @@ async function evaluateFlowScheduleCandidates(
           break;
         }
         const horizonDays = resolveComplianceDocHorizonDays(cfg);
+        const asOfDate = await resolveComplianceDocOrgDate(ctx.trx, ctx.orgId, now);
         const lookup = await ctx.query<HrFlowComplianceDocExpiring[]>(
           'hr.flow.compliance_doc_expiring_eval',
           {
-            asOfDate: clock.date,
+            asOfDate,
             horizonDays,
             legalEntityId: flow.legal_entity_id,
           },
@@ -15942,7 +16003,7 @@ async function evaluateFlowScheduleCandidates(
           })
           .map((row) => ({
             row,
-            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.bucket}:${row.expiredCertCount}:${row.expiringCertCount}:${row.expiredDocCount}:${row.expiringDocCount}:${row.missingMandatoryDocCount}`,
+            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.bucket}:${row.stateDigest}`,
           }));
         if (entries.length === 0) break;
 
