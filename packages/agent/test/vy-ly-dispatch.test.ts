@@ -3575,4 +3575,138 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'tf-pack-orch-0001',
     );
   });
+
+  it('Wave 49-2: routes close_intelligence_and_cap_guard_pack in VI/EN with lookback extraction, collision/future/ambiguous guards, and AI rationale validation (#14335)', async () => {
+    const baseFacts: VyLyDispatchPlanFacts = {
+      taskText: '',
+      language: 'vi',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      currency: 'VND',
+    };
+
+    const viRoute = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Giải trình chênh lệch đóng sổ và rà soát vốn hóa tháng 11/2026',
+    });
+    expect(viRoute.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(viRoute.month).toBe('2026-11');
+
+    const enRoute = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Prepare close intelligence variance memo and capitalization guard with 3 months trend for 2026-10',
+    });
+    expect(enRoute.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(enRoute.month).toBe('2026-10');
+
+    // No explicit month defaults to last ended month.
+    const defaultEnded = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Kiểm tra cảnh báo 1381 và rà soát vốn hóa',
+    });
+    expect(defaultEnded.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(defaultEnded.month).toBe('2026-12');
+
+    // Future unstarted month rejected cleanly.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Variance memo and capitalization guard for 2099-05',
+      }).kind,
+    ).toBeNull();
+
+    // Quarter-only or ambiguous multiple months rejected cleanly.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Variance memo for 2026-Q4',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Capitalization guard for 2026-10 and 2026-11',
+      }).kind,
+    ).toBeNull();
+
+    // Collision guard with month-end close returns null.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Chốt sổ cuối tháng và giải trình chênh lệch đóng sổ tháng 11/2026',
+      }).kind,
+    ).toBeNull();
+
+    // AI rationale validator permits 3-6, 7, 1381, 211/213/242 tokens for Pack #13.
+    const validated = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: '2026-11',
+        stage: null,
+        readTools: ['ly_month_close'],
+        rationale: 'Prepare review-only close intelligence for 2026-11 (3-6 month trends, 211/242 cap guard, 7 TB accounts, 1381 warning).',
+      },
+      {
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Close intelligence and capitalization guard for 2026-11',
+      },
+    );
+    expect(validated.kind).toBe('ok');
+    if (validated.kind === 'ok') {
+      expect(validated.plan.kind).toBe('close_intelligence_and_cap_guard_pack');
+      expect(validated.plan.month).toBe('2026-11');
+    }
+
+    // Orchestrator maps month and lookbackMonths cleanly with AI off.
+    const execute = vi.fn(async () => ({
+      kind: 'close_intelligence_and_cap_guard_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'ci-pack-orch-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 4,
+      totalAmount: '45000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true,
+    }));
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Prepare variance memo and capitalization guard with 3 months cashflow tax trend for 2026-11',
+        idempotencyKey: 'ci-pack-orch-0001',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: '2026-11',
+        lookbackMonths: 3,
+      }),
+      'ci-pack-orch-0001',
+    );
+  });
 });

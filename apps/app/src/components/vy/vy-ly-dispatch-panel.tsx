@@ -52,7 +52,8 @@ function packNeedsMonth(kind: VyLyDispatchKind): boolean {
     kind === 'month_end_close_pack' ||
     kind === 'tax_risk_audit_brief' ||
     kind === 'recurring_expense_draft_pack' ||
-    kind === 'books_health_and_unusual_entries_pack'
+    kind === 'books_health_and_unusual_entries_pack' ||
+    kind === 'close_intelligence_and_cap_guard_pack'
   );
 }
 
@@ -312,6 +313,18 @@ export function VyLyDispatchPanel({
       explicitRequest = {
         kind: 'tax_filing_and_purchase_reconcile_pack',
         period: normalizedPeriod,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'close_intelligence_and_cap_guard_pack') {
+      if (!MONTH_RE.test(month)) {
+        setValidationError(t('errors.invalidMonth'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month,
         lang,
         idempotencyKey: intentKey,
         ...entityField,
