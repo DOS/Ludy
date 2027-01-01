@@ -43911,7 +43911,7 @@ export const en = {
       sign_pipeline_pulse_brief: 'Summarizing weekly signing conversion pulse and deals viewed over 48h without signing with Vy',
       sign_installment_extract: 'Extracting multi-installment payment milestones from contract text with Vy',
       sign_installment_reminder_draft: 'Drafting a polite installment payment reminder message with Vy',
-      sign_vy_ops_dispatch: 'Classify and prepare 7 non-confidential aggregate eSign operations packs from anonymized counts only',
+      sign_vy_ops_dispatch: 'Classify and prepare 8 non-confidential aggregate eSign operations packs from anonymized counts only',
       kernel_unattributed: 'Not attributed to a feature (before the meter)',
       projects_portal_cash_csat_draft: 'Drafting milestone payment nudges, CSAT recovery replies, and testimonial requests with {gm}',
       projects_portal_notification_draft: 'Drafting client-safe portal approval reminders and updates for Email or manual Zalo with {gm}',
@@ -63627,7 +63627,7 @@ export const en = {
       SIGN_INVALID_SIGNER: 'This recipient setting is not valid for the chosen role.',
       SIGN_INVALID_SOURCE: 'The linked source record does not match the chosen envelope source type.',
       SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Confidential HR contract, meeting minutes, or private retained envelopes cannot be used in flow draft proposals.',
-      SIGN_VY_OPS_NO_MATCH: 'No match among 7 eSign packs: renewals, post-seal, stuck signers/installments, obligations, velocity/VietQR, audit/Playbook, or approvals/redlines/KYC.',
+      SIGN_VY_OPS_NO_MATCH: 'No match among 8 eSign packs: renewals, handoff, stuck/installments, obligations, VietQR, audit/Playbook, approvals/KYC, or CA/webhooks.',
       SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Multi-document source envelopes require a template for flow draft renewal so no documents are dropped.',
       SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Source envelope signers do not unambiguously match template roles; specify recipients explicitly.',
       SIGN_INVALID_SOURCE_FILE: 'This file was not uploaded for signing or is missing its storage generation.',
@@ -69995,7 +69995,7 @@ export const en = {
         post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',
       },
       vy_ops: {
-        dispatch: 'Dispatch one of 7 non-confidential aggregate eSign operations packs (no auto-send/sign)',
+        dispatch: 'Dispatch one of 8 non-confidential aggregate eSign operations packs (no auto-send/sign)',
         readiness: 'Check eSign operations dispatch readiness and AI budget status',
       },
       ai_analysis: {
@@ -83655,7 +83655,7 @@ export const en = {
     },
     signOpsDispatch: {
       heading: 'eSign Operations Dispatch (non-confidential)',
-      subtitle: 'Run 7 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
+      subtitle: 'Run 8 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
       nonConfidentialBadge: 'Non-confidential only',
       adminOnlyBadge: 'Whole-org owner / admin only',
       loadingReadiness: 'Loading readiness status...',
@@ -83701,6 +83701,10 @@ export const en = {
         approvals_redlines_and_kyc_pack: {
           title: 'Approvals, redlines & KYC',
           hint: 'Stalled internal approvals, open clause redlines & KYC checks',
+        },
+        ca_webhooks_and_turnaround_health_pack: {
+          title: 'CA, webhooks & turnaround',
+          hint: 'CA health, webhook HTTP status failures & 30d/90d signing speed',
         },
       },
       aiStates: {
@@ -83760,6 +83764,19 @@ export const en = {
         h48_72: '48-72h',
         d3_7: '3-7 days',
         d8_plus: '8+ days',
+      },
+      caWebhookHealthFlags: {
+        ca_live_gated: 'Live CA gated (#62)',
+        ca_test_failing: 'CA connection test failing',
+        ca_request_stalled_48h: 'CA request stalled >48h',
+        ca_request_failed: 'CA signing request failed',
+        webhook_endpoint_paused: 'Webhook endpoint paused',
+        webhook_failing_consecutive: 'Webhook consecutive failures',
+        webhook_http_429: 'Webhook HTTP 429',
+        webhook_http_5xx: 'Webhook HTTP 5xx',
+        webhook_http_4xx: 'Webhook HTTP 4xx',
+        webhook_network_error: 'Webhook network/other error',
+        turnaround_stuck_viewed_48h: 'Viewed >48h unsigned',
       },
     },
     routines: {

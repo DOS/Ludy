@@ -5,7 +5,7 @@
 // - No separate eSign chat drawer or "Hoi ..." buttons exist anywhere.
 // - Strictly whole-org owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed,
 //   and branch_scope_sealed_closed enforced).
-// - All 7 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
+// - All 8 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
 //   decimal totals, ephemeral aliases (S1..Sn), and day buckets. Excludes hr_contract, meeting_minutes,
 //   and retained_org_visible = false everywhere. Zero envelope IDs, titles, signer names, emails, or clauses.
 // - Zero auto-send, zero auto-sign, zero signing-token minting.
@@ -23,6 +23,7 @@ export const SIGN_VY_OPS_DISPATCH_KINDS = [
   'bulk_velocity_and_deposit_health_pack',
   'dossier_readiness_and_playbook_pack',
   'approvals_redlines_and_kyc_pack',
+  'ca_webhooks_and_turnaround_health_pack',
 ] as const;
 export type SignVyOpsDispatchKind = (typeof SIGN_VY_OPS_DISPATCH_KINDS)[number];
 export const zSignVyOpsDispatchKind = z.enum(SIGN_VY_OPS_DISPATCH_KINDS);
@@ -66,7 +67,7 @@ export const zSignVyOpsReadinessResult = z.strictObject({
   appEnabled: z.boolean(),
   aiStopped: z.boolean(),
   aiBudgetSpent: z.boolean(),
-  supportedPacks: z.array(zSignVyOpsDispatchKind).min(1).max(7),
+  supportedPacks: z.array(zSignVyOpsDispatchKind).min(1).max(8),
   actionHintVi: z.string().min(1).max(300),
   actionHintEn: z.string().min(1).max(300),
 });
@@ -353,6 +354,110 @@ export type SignVyOpsApprovalsRedlinesAndKycPack = z.infer<
   typeof zSignVyOpsApprovalsRedlinesAndKycPack
 >;
 
+export const SIGN_VY_OPS_CA_WEBHOOK_HEALTH_FLAGS = [
+  'ca_live_gated',
+  'ca_test_failing',
+  'ca_request_stalled_48h',
+  'ca_request_failed',
+  'webhook_endpoint_paused',
+  'webhook_failing_consecutive',
+  'webhook_http_429',
+  'webhook_http_5xx',
+  'webhook_http_4xx',
+  'webhook_network_error',
+  'turnaround_stuck_viewed_48h',
+] as const;
+export type SignVyOpsCaWebhookHealthFlag = (typeof SIGN_VY_OPS_CA_WEBHOOK_HEALTH_FLAGS)[number];
+
+export const zSignVyOpsTurnaroundWindow = z.strictObject({
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+  sentCount: z.number().int().nonnegative(),
+  completedCount: z.number().int().nonnegative(),
+  inProgressCount: z.number().int().nonnegative(),
+  declinedCount: z.number().int().nonnegative(),
+  expiredCount: z.number().int().nonnegative(),
+  completionRatePct: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+  medianTurnaroundHours: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+  avgTurnaroundHours: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+  truncated: z.boolean(),
+});
+export type SignVyOpsTurnaroundWindow = z.infer<typeof zSignVyOpsTurnaroundWindow>;
+
+export const zSignVyOpsCaWebhooksAndTurnaroundHealthPack = z.strictObject({
+  kind: z.literal('ca_webhooks_and_turnaround_health_pack'),
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+  ca: z.strictObject({
+    liveCaEnabled: z.boolean(),
+    connections: z.strictObject({
+      totalCount: z.number().int().nonnegative(),
+      activeCount: z.number().int().nonnegative(),
+      disabledCount: z.number().int().nonnegative(),
+      sandboxCount: z.number().int().nonnegative(),
+      liveProviderCount: z.number().int().nonnegative(),
+      liveCaGatedCount: z.number().int().nonnegative(),
+      testedWorksCount: z.number().int().nonnegative(),
+      failingTestCount: z.number().int().nonnegative(),
+      untestedCount: z.number().int().nonnegative(),
+      byProvider: z.strictObject({
+        sandbox: z.number().int().nonnegative(),
+        vnpt_smartca: z.number().int().nonnegative(),
+        viettel_mysign: z.number().int().nonnegative(),
+        misa_wesign: z.number().int().nonnegative(),
+      }),
+      testStateCounts: z.strictObject({
+        works: z.number().int().nonnegative(),
+        wrong_credentials: z.number().int().nonnegative(),
+        api_not_enabled: z.number().int().nonnegative(),
+        ip_not_allowed: z.number().int().nonnegative(),
+        unreachable: z.number().int().nonnegative(),
+        signing_needs_person: z.number().int().nonnegative(),
+        usb_token_unsupported: z.number().int().nonnegative(),
+      }),
+    }),
+    requests: z.strictObject({
+      pendingCount: z.number().int().nonnegative(),
+      stalledOver48hCount: z.number().int().nonnegative(),
+      signedCount: z.number().int().nonnegative(),
+      rejectedCount: z.number().int().nonnegative(),
+      expiredCount: z.number().int().nonnegative(),
+      failedCount: z.number().int().nonnegative(),
+      maxPendingHours: z.number().int().nonnegative().nullable(),
+      truncated: z.boolean(),
+    }),
+  }),
+  webhooks: z.strictObject({
+    totalEndpointsCount: z.number().int().nonnegative(),
+    enabledEndpointsCount: z.number().int().nonnegative(),
+    disabledEndpointsCount: z.number().int().nonnegative(),
+    pausedFailingEndpointsCount: z.number().int().nonnegative(),
+    endpointsWithFailuresCount: z.number().int().nonnegative(),
+    maxConsecutiveFailures: z.number().int().nonnegative(),
+    sampledDeliveriesCount: z.number().int().nonnegative(),
+    queuedCount: z.number().int().nonnegative(),
+    sentCount: z.number().int().nonnegative(),
+    failedCount: z.number().int().nonnegative(),
+    droppedCount: z.number().int().nonnegative(),
+    failureRatePct: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    httpStatusBuckets: z.strictObject({
+      s4xx: z.number().int().nonnegative(),
+      s429: z.number().int().nonnegative(),
+      s5xx: z.number().int().nonnegative(),
+      otherOrNetwork: z.number().int().nonnegative(),
+    }),
+    deliveriesTruncated: z.boolean(),
+  }),
+  turnaround: z.strictObject({
+    window30d: zSignVyOpsTurnaroundWindow,
+    window90d: zSignVyOpsTurnaroundWindow,
+    stuckViewed48hCount: z.number().int().nonnegative(),
+  }),
+  healthFlags: z.array(z.enum(SIGN_VY_OPS_CA_WEBHOOK_HEALTH_FLAGS)).max(11),
+  truncated: z.boolean(),
+});
+export type SignVyOpsCaWebhooksAndTurnaroundHealthPack = z.infer<
+  typeof zSignVyOpsCaWebhooksAndTurnaroundHealthPack
+>;
+
 export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsRenewalExpiryPack,
   zSignVyOpsPostSealHandoffPack,
@@ -361,6 +466,7 @@ export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsBulkVelocityAndDepositHealthPack,
   zSignVyOpsDossierReadinessAndPlaybookPack,
   zSignVyOpsApprovalsRedlinesAndKycPack,
+  zSignVyOpsCaWebhooksAndTurnaroundHealthPack,
 ]);
 export type SignVyOpsPackPayload = z.infer<typeof zSignVyOpsPackPayload>;
 

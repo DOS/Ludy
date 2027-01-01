@@ -133,7 +133,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
         | 'obligations_and_milestones_pack'
         | 'bulk_velocity_and_deposit_health_pack'
         | 'dossier_readiness_and_playbook_pack'
-        | 'approvals_redlines_and_kyc_pack',
+        | 'approvals_redlines_and_kyc_pack'
+        | 'ca_webhooks_and_turnaround_health_pack',
         number,
       ]
     > = [
@@ -144,6 +145,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       ['bulk_velocity_and_deposit_health_pack', 3],
       ['dossier_readiness_and_playbook_pack', 1],
       ['approvals_redlines_and_kyc_pack', 5],
+      ['ca_webhooks_and_turnaround_health_pack', 4],
     ];
 
     for (const [kind, expectedCount] of expectedQueriesByPack) {
@@ -1773,6 +1775,273 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
     expect(deniedRun.res.pack.kind).toBe('dossier_readiness_and_playbook_pack');
     if (deniedRun.res.pack.kind === 'dossier_readiness_and_playbook_pack') {
       expect(deniedRun.res.pack.dossier.issueCounts.coreEvidenceRestricted).toBe(1);
+    }
+  });
+
+  it('aggregates ca_webhooks_and_turnaround_health_pack without reading payload_json, URLs, or secrets (#14301)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T12:00:00.000Z'));
+    try {
+      const { trx, queries } = createFakeTrx((compiled) => {
+        const s = compiled.sql.toLowerCase();
+        if (s.includes('ctx_le_scope')) {
+          return { rows: [{ whole_org: true }] };
+        }
+        if (s.includes('ca_connection_list')) {
+          return {
+            rows: [
+              { provider: 'sandbox', status: 'active', last_test_state: 'works' },
+              { provider: 'vnpt_smartca', status: 'active', last_test_state: 'wrong_credentials' },
+              { provider: 'misa_wesign', status: 'disabled', last_test_state: null },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."ca_signing_request"')) {
+          return {
+            rows: [
+              {
+                status: 'pending',
+                created_at: new Date('2026-12-28T00:00:00.000Z'),
+                // Simulate lost_answer poll retry bumping updated_at to 5 minutes ago.
+                updated_at: new Date('2026-12-30T11:55:00.000Z'),
+                signed_at: null,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                status: 'failed',
+                created_at: new Date('2026-12-25T00:00:00.000Z'),
+                updated_at: new Date('2026-12-25T01:00:00.000Z'),
+                signed_at: null,
+                source_kind: 'crm_quote',
+                retained_org_visible: true,
+              },
+              // JS defense-in-depth must exclude confidential rows.
+              {
+                status: 'failed',
+                created_at: new Date('2026-12-25T00:00:00.000Z'),
+                updated_at: new Date('2026-12-25T01:00:00.000Z'),
+                signed_at: null,
+                source_kind: 'hr_contract',
+                retained_org_visible: true,
+              },
+              {
+                status: 'pending',
+                created_at: new Date('2026-12-20T00:00:00.000Z'),
+                updated_at: new Date('2026-12-20T00:00:00.000Z'),
+                signed_at: null,
+                source_kind: 'meeting_minutes',
+                retained_org_visible: false,
+              },
+              {
+                status: 'signed',
+                created_at: new Date('2026-12-20T00:00:00.000Z'),
+                updated_at: new Date('2026-12-20T02:00:00.000Z'),
+                signed_at: new Date('2026-12-20T02:00:00.000Z'),
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        if (s.includes('webhook_list')) {
+          return {
+            rows: [
+              { enabled: true, paused_reason: null, consecutive_failures: 0 },
+              { enabled: true, paused_reason: null, consecutive_failures: 3 },
+              { enabled: false, paused_reason: 'failing', consecutive_failures: 10 },
+            ],
+          };
+        }
+        if (s.includes('webhook_deliveries_list')) {
+          return {
+            rows: [
+              { status: 'queued', last_code: null, created_at: '2026-12-30T11:55:00.000Z' },
+              { status: 'sent', last_code: 200, created_at: '2026-12-29T10:00:00.000Z' },
+              { status: 'failed', last_code: 404, created_at: '2026-12-29T09:00:00.000Z' },
+              { status: 'failed', last_code: 429, created_at: '2026-12-29T08:00:00.000Z' },
+              { status: 'failed', last_code: 503, created_at: '2026-12-29T07:00:00.000Z' },
+              { status: 'failed', last_code: null, created_at: '2026-12-29T06:00:00.000Z' },
+              { status: 'dropped', last_code: null, created_at: '2026-12-29T05:00:00.000Z' },
+              // Outside 30d window: excluded from windowDays=30 counts.
+              { status: 'failed', last_code: 500, created_at: '2026-11-10T05:00:00.000Z' },
+            ],
+          };
+        }
+        if (s.includes('from "ludy_sign"."envelope"') && s.includes('count(*)')) {
+          return { rows: [{ cnt: '2' }] };
+        }
+        if (s.includes('from "ludy_sign"."envelope"')) {
+          return {
+            rows: [
+              {
+                id: '01900000-0000-7000-8000-000000000951',
+                status: 'completed',
+                created_by: OWNER_ID,
+                sent_at: new Date('2026-12-20T00:00:00.000Z'),
+                completed_at: new Date('2026-12-20T12:00:00.000Z'),
+                bulk_send_id: null,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+              {
+                id: '01900000-0000-7000-8000-000000000952',
+                status: 'sent',
+                created_by: OWNER_ID,
+                sent_at: new Date('2026-12-25T00:00:00.000Z'),
+                completed_at: null,
+                bulk_send_id: null,
+                source_kind: 'standalone',
+                retained_org_visible: true,
+              },
+            ],
+          };
+        }
+        return { rows: [] };
+      });
+
+      const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'ca_webhooks_and_turnaround_health_pack',
+        windowDays: 30,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'en',
+        taintedAiInput: false,
+      });
+
+      assertExplicitSourceKindAllowlist(queries, 4);
+
+      const whDelQuery = queries.find((q) => q.sql.toLowerCase().includes('webhook_deliveries_list'));
+      expect(whDelQuery).toBeDefined();
+      expect(whDelQuery!.sql.toLowerCase()).not.toContain('payload');
+      expect(whDelQuery!.sql.toLowerCase()).not.toContain('envelopeid');
+      expect(whDelQuery!.sql.toLowerCase()).not.toContain('webhookid');
+
+      const whListQuery = queries.find((q) => q.sql.toLowerCase().includes('webhook_list'));
+      expect(whListQuery).toBeDefined();
+      expect(whListQuery!.sql.toLowerCase()).not.toContain("'url'");
+      expect(whListQuery!.sql.toLowerCase()).not.toContain('secrethint');
+
+      const caListQuery = queries.find((q) => q.sql.toLowerCase().includes('ca_connection_list'));
+      expect(caListQuery).toBeDefined();
+      expect(caListQuery!.sql.toLowerCase()).not.toContain('certref');
+      expect(caListQuery!.sql.toLowerCase()).not.toContain("'label'");
+
+      expect(res.pack.kind).toBe('ca_webhooks_and_turnaround_health_pack');
+      if (res.pack.kind === 'ca_webhooks_and_turnaround_health_pack') {
+        expect(res.pack.ca.liveCaEnabled).toBe(false);
+        expect(res.pack.ca.connections).toMatchObject({
+          totalCount: 3,
+          activeCount: 2,
+          disabledCount: 1,
+          sandboxCount: 1,
+          liveProviderCount: 2,
+          liveCaGatedCount: 2,
+          testedWorksCount: 1,
+          failingTestCount: 1,
+          untestedCount: 1,
+        });
+        expect(res.pack.ca.requests).toEqual({
+          pendingCount: 1,
+          stalledOver48hCount: 1,
+          signedCount: 1,
+          rejectedCount: 0,
+          expiredCount: 0,
+          failedCount: 1,
+          maxPendingHours: 60,
+          truncated: false,
+        });
+        expect(res.pack.webhooks).toEqual({
+          totalEndpointsCount: 3,
+          enabledEndpointsCount: 2,
+          disabledEndpointsCount: 1,
+          pausedFailingEndpointsCount: 1,
+          endpointsWithFailuresCount: 2,
+          maxConsecutiveFailures: 10,
+          sampledDeliveriesCount: 7,
+          queuedCount: 1,
+          sentCount: 1,
+          failedCount: 4,
+          droppedCount: 1,
+          failureRatePct: '80.0',
+          httpStatusBuckets: { s4xx: 1, s429: 1, s5xx: 1, otherOrNetwork: 1 },
+          deliveriesTruncated: false,
+        });
+        expect(res.pack.turnaround.window30d).toMatchObject({
+          sentCount: 2,
+          completedCount: 1,
+          completionRatePct: '50.0',
+          medianTurnaroundHours: '12.0',
+          avgTurnaroundHours: '12.0',
+        });
+        expect(res.pack.turnaround.stuckViewed48hCount).toBe(2);
+        expect(res.pack.healthFlags).toEqual([
+          'ca_live_gated',
+          'ca_test_failing',
+          'ca_request_stalled_48h',
+          'ca_request_failed',
+          'webhook_endpoint_paused',
+          'webhook_failing_consecutive',
+          'webhook_http_429',
+          'webhook_http_5xx',
+          'webhook_http_4xx',
+          'webhook_network_error',
+          'turnaround_stuck_viewed_48h',
+        ]);
+      }
+
+      expect(res.draftTasks.map((t) => t.key)).toEqual([
+        'sign.ca_health_review',
+        'sign.webhook_failures_review',
+        'sign.turnaround_bottleneck_review',
+      ]);
+      expect(res.autoSent).toBe(0);
+      expect(res.autoSigned).toBe(0);
+      expect(res.tokensMinted).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not flag webhook deliveriesTruncated when 100 rows already span past the 30d window (#14301)', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T12:00:00.000Z'));
+    try {
+      const { trx } = createFakeTrx((compiled) => {
+        const s = compiled.sql.toLowerCase();
+        if (s.includes('ctx_le_scope')) return { rows: [{ whole_org: true }] };
+        if (s.includes('webhook_deliveries_list')) {
+          return {
+            rows: Array.from({ length: 100 }, (_, i) => ({
+              status: 'sent',
+              last_code: 200,
+              created_at: i === 99 ? '2026-11-01T00:00:00.000Z' : '2026-12-29T00:00:00.000Z',
+            })),
+          };
+        }
+        if (s.includes('webhook_list')) {
+          return { rows: [{ enabled: true, paused_reason: null, consecutive_failures: 1 }] };
+        }
+        if (s.includes('count(*)')) return { rows: [{ cnt: '0' }] };
+        return { rows: [] };
+      });
+      const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+        kind: 'ca_webhooks_and_turnaround_health_pack',
+        windowDays: 30,
+        horizonDays: 30,
+        stageTasks: false,
+        language: 'en',
+        taintedAiInput: false,
+      });
+      expect(res.pack.kind).toBe('ca_webhooks_and_turnaround_health_pack');
+      if (res.pack.kind === 'ca_webhooks_and_turnaround_health_pack') {
+        expect(res.pack.webhooks.deliveriesTruncated).toBe(false);
+        expect(res.pack.webhooks.sentCount).toBe(99);
+      }
+      const whTask = res.draftTasks.find((t) => t.key === 'sign.webhook_failures_review');
+      expect(whTask?.titleEn).toContain('1 endpoint(s) with consecutive failures');
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
