@@ -1657,6 +1657,25 @@ describe('@ludy/mail webmail connectors', () => {
     expect(kindsOf(folders)).toEqual({ 'INBOX\\Sent': 'sent' });
   });
 
+  it('excludes virtual IMAP folders flagged \\All, \\Flagged, or \\Important from custom sync (#13850)', async () => {
+    const { folders } = await listImapFolders({
+      capability: 'IMAP4rev1 SPECIAL-USE',
+      extended: [
+        '(\\HasNoChildren) "/" INBOX',
+        '(\\HasNoChildren \\Sent) "/" "[Gmail]/Sent Mail"',
+        '(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"',
+        '(\\HasNoChildren \\Flagged) "/" "[Gmail]/Starred"',
+        '(\\HasNoChildren \\Important) "/" "[Gmail]/Important"',
+        '(\\HasNoChildren) "/" "Projects/Alpha"',
+      ],
+    });
+    expect(folders.map((folder) => [folder.providerFolderId, folder.kind])).toEqual([
+      ['INBOX', 'inbox'],
+      ['[Gmail]/Sent Mail', 'sent'],
+      ['Projects/Alpha', 'custom'],
+    ]);
+  });
+
   it('maps unauthorized_client and invalid_grant to 401 while keeping invalid_client and AADSTS700016 at 503 on OAuth refresh (#14073)', async () => {
     const makeRefreshMock = (status: number, body: Record<string, unknown>) =>
       (async () => ({

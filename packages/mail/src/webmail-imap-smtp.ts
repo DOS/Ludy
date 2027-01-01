@@ -452,6 +452,10 @@ const IMAP_SPECIAL_USE_KINDS: ReadonlyMap<string, ImapSystemFolderKind> = new Ma
   ['\\trash', 'trash'],
 ]);
 
+// RFC 6154 virtual/aggregate folder flags (e.g. [Gmail]/All Mail, [Gmail]/Starred, [Gmail]/Important).
+// Syncing these as custom folders would duplicate messages across threads and trigger redundant triage (#13850).
+const IMAP_VIRTUAL_FOLDER_FLAGS: ReadonlySet<string> = new Set(['\\all', '\\flagged', '\\important']);
+
 // Names servers and mail programs give their system folders when they send no special-use attribute:
 // lowercase, NFC, English and Vietnamese (both spellings of "xóa").
 const IMAP_SYSTEM_FOLDER_NAMES: ReadonlyMap<string, ImapSystemFolderKind> = new Map(
@@ -559,7 +563,11 @@ function buildImapFolderSummaries(listLines: readonly string[]): WebmailFolderSu
     const parsed = parseImapListLine(line);
     if (!parsed || parsed.flags.has('\\noselect') || parsed.flags.has('\\nonexistent')) continue;
     const name = decodeImapFolderName(parsed.name);
-    found.push({ wireName: parsed.name, name, ...classifyImapFolder(parsed.flags, name, parsed.delimiter) });
+    const cls = classifyImapFolder(parsed.flags, name, parsed.delimiter);
+    if (cls.kind === 'custom' && [...parsed.flags].some((flag) => IMAP_VIRTUAL_FOLDER_FLAGS.has(flag))) {
+      continue;
+    }
+    found.push({ wireName: parsed.name, name, ...cls });
   }
 
   const firstOfKind = new Map<WebmailFolderKind, (typeof found)[number]>();

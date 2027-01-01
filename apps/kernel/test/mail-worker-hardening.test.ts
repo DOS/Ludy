@@ -16,6 +16,7 @@ import {
 import {
   CredentialVault,
   DomainError,
+  EgressError,
   generateVaultKey,
   parseVaultKey,
   type BlobStore,
@@ -3051,5 +3052,105 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(incompleteCalls.length).toBe(2);
     expect(incompleteCalls[1]?.pruneMissingCustomFolders).toBeUndefined();
     expect(incompleteCalls[1]?.presentProviderFolderIds).toEqual([]);
+  });
+
+  it('skips IMAP custom folders that fail UID SEARCH, overflow, or time out before the shared deadline without blocking later folders (#13850)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealed = broker.seal(
+      JSON.stringify({ kind: 'imap_smtp', username: 'inbox@example.com', password: 'secret' }),
+      mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+    );
+    let savedCursor: string | null = null;
+    const synced: string[] = [];
+
+    const runtime = {
+      async appOn() {
+        return true;
+      },
+      async query(name: string) {
+        if (name === 'mail.mailbox.worker_context') {
+          return {
+            mailboxId: MAILBOX_ID,
+            scope: 'private',
+            ownerUserId: null,
+            provider: 'imap_smtp',
+            emailAddress: 'inbox@example.com',
+            status: 'active',
+            syncCursor: savedCursor,
+            lastSyncedAt: null,
+            imapHost: 'imap.example.com',
+            imapPort: 993,
+            smtpHost: 'smtp.example.com',
+            smtpPort: 587,
+            credential: { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null },
+          } satisfies MailMailboxWorkerContextView;
+        }
+        if (name === 'mail.sync.imap_state') return { folders: [] };
+        throw new Error(`unexpected query ${name}`);
+      },
+      async execute(name: string, input: MailSyncApplyInput) {
+        expect(name).toBe('mail.sync.apply');
+        const parsed = zMailSyncApplyInput.parse(input);
+        if (parsed.nextCursor !== undefined) savedCursor = parsed.nextCursor;
+        return { mailboxId: MAILBOX_ID, upserted: parsed.messages.length, deleted: 0, flagUpdated: 0 };
+      },
+    } as unknown as Runtime;
+
+    const imapStub = {
+      provider: 'imap_smtp' as const,
+      async verifyAndListFolders() {
+        return [
+          { providerFolderId: 'INBOX', name: 'Inbox', kind: 'inbox' as const, sortOrder: 10 },
+          { providerFolderId: 'BadSearch', name: 'BadSearch', kind: 'custom' as const, sortOrder: 100 },
+          { providerFolderId: 'BadOverflow', name: 'BadOverflow', kind: 'custom' as const, sortOrder: 101 },
+          { providerFolderId: 'BadTimeout', name: 'BadTimeout', kind: 'custom' as const, sortOrder: 102 },
+          { providerFolderId: 'GoodAfter', name: 'GoodAfter', kind: 'custom' as const, sortOrder: 103 },
+        ];
+      },
+      async syncFolder(_cfg: unknown, _sec: unknown, folderName: string) {
+        synced.push(folderName);
+        if (folderName === 'BadSearch') {
+          throw new DomainError('MAILBOX_SYNC_FAILED', 503, 'IMAP UID SEARCH failed');
+        }
+        if (folderName === 'BadOverflow') {
+          throw new DomainError('MAILBOX_PROTOCOL_OVERFLOW', 503, 'IMAP SEARCH exceeded message limit');
+        }
+        if (folderName === 'BadTimeout') {
+          throw new EgressError('timeout', 'per-folder timeout before mailbox deadline');
+        }
+        return {
+          state: {
+            providerFolderId: folderName,
+            uidvalidity: 10,
+            uidnext: 2,
+            highestmodseq: null,
+            uidvalidityReset: false,
+          },
+          upserts: [],
+          deletedUids: [],
+          flagUpdates: [],
+          nextFlagSweepOffset: 0,
+          nextCondstoreAfterUid: 0,
+          nextCondstoreTargetModseq: null,
+          hasMore: false,
+        };
+      },
+    } as unknown as LudyMailImapSmtpConnector;
+
+    await runMailSyncJob(
+      {
+        workerDb: {} as Db,
+        runtime,
+        store: makeMemoryStore(),
+        extract: makeExtractStub(),
+        broker,
+        mailProviders: { imapSmtp: imapStub, sandbox: new LudyMailSandboxConnector() },
+        imapMailboxSyncBudgetMs: 30_000,
+        imapMinFolderSliceMs: 15,
+      },
+      { orgId: ORG_ID, mailboxId: MAILBOX_ID },
+    );
+
+    expect(synced).toEqual(['INBOX', 'BadSearch', 'BadOverflow', 'BadTimeout', 'GoodAfter']);
   });
 });

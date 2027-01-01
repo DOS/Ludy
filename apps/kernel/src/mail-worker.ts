@@ -876,6 +876,9 @@ async function applyParsedSyncBatch(args: {
               folders: pendingMessages.length > 0 && isFirstFlush ? initialFolders : [],
               messages: pendingMessages,
               deletedProviderMessageIds: [],
+              ...(deletedProviderMessageIds.length > 0
+                ? { pendingDeletedProviderMessageIds: deletedProviderMessageIds.slice(0, 500) }
+                : {}),
               deletedProviderUids: [],
               ...(deletedProviderUids.length > 0
                 ? { pendingDeletedProviderUids: deletedProviderUids.slice(0, 500) }
@@ -1280,24 +1283,16 @@ async function syncSingleMailbox(
         }
         if (
           allowSkipOnExamineFailure &&
-          error instanceof DomainError &&
-          error.code === 'MAILBOX_SYNC_FAILED' &&
-          error.details?.['examineFailed'] === true
+          (error instanceof EgressError ||
+            (error instanceof DomainError &&
+              (error.code === 'MAILBOX_SYNC_FAILED' ||
+                error.code === 'MAILBOX_PROTOCOL_OVERFLOW' ||
+                error.code === 'MAILBOX_PROTOCOL_INVALID')))
         ) {
           console.warn(
             `[mail-sync] skipping IMAP custom folder ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
           );
           return 'skipped';
-        }
-        if (
-          allowSkipOnExamineFailure &&
-          committedAnyFolder &&
-          (error instanceof EgressError || (error instanceof DomainError && error.code === 'MAILBOX_SYNC_FAILED'))
-        ) {
-          console.warn(
-            `[mail-sync] stopped at IMAP custom folder ${cutSafe(f.providerFolderId, 64)}: ${error.message}`,
-          );
-          return 'custom_error_stop';
         }
         throw error;
       }

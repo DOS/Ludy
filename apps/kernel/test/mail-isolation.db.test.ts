@@ -2527,11 +2527,21 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
          VALUES ($1, $2, $3, 'crm_deal', $4, $5)`,
         [orgId, box.id, m1.thread_id, dealId, owner.id],
       );
+      await c.query(
+        `UPDATE ludy_mail.thread
+         SET ai_summary = 'Summary before move',
+             ai_category = 'billing',
+             ai_action_items = '[{"title":"Follow up","dueDate":null,"ownerHint":null}]'::jsonb,
+             ai_tainted = true,
+             ai_updated_at = now()
+         WHERE org_id = $1 AND id = $2`,
+        [orgId, m1.thread_id],
+      );
       return { m1, m2 };
     });
 
     // 1) Cross-pass move: old folder delta deletes om-old-1 before destination folder is read.
-    // Thread leaves every folder list (thread_folder deleted, message_count=0) but keeps thread & thread_link.
+    // Thread leaves every folder list (thread_folder deleted, content/AI fields cleared) but keeps thread & thread_link.
     await worker.execute(
       'mail.sync.apply',
       {
@@ -2543,8 +2553,20 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
 
     const midState = await withAdmin(async (c) => {
       const t = (
-        await c.query<{ id: string; message_count: number }>(
-          `SELECT id, message_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+        await c.query<{
+          id: string;
+          message_count: number;
+          subject: string;
+          snippet: string;
+          participants: unknown;
+          ai_summary: string | null;
+          ai_category: string | null;
+          ai_action_items: unknown;
+          ai_tainted: boolean;
+          ai_updated_at: string | null;
+        }>(
+          `SELECT id, message_count, subject, snippet, participants, ai_summary, ai_category, ai_action_items, ai_tainted, ai_updated_at
+           FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
           [orgId, seeded.m1.thread_id],
         )
       ).rows;
@@ -2562,7 +2584,20 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
       ).rows;
       return { t, tf, links };
     });
-    expect(midState.t).toEqual([{ id: seeded.m1.thread_id, message_count: 0 }]);
+    expect(midState.t).toEqual([
+      {
+        id: seeded.m1.thread_id,
+        message_count: 0,
+        subject: '',
+        snippet: '',
+        participants: [],
+        ai_summary: null,
+        ai_category: null,
+        ai_action_items: null,
+        ai_tainted: false,
+        ai_updated_at: null,
+      },
+    ]);
     expect(midState.tf).toHaveLength(0);
     expect(midState.links).toEqual([{ target_id: dealId }]);
 
@@ -2709,5 +2744,119 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterPrune.folders).toEqual(['inbox-1', 'projects-1']);
     expect(afterPrune.goneMsg).toHaveLength(0);
     expect(afterPrune.goneThread).toHaveLength(0);
+  });
+
+  it('aliases IMAP sent copies filed in custom folders instead of bouncing between Sent and custom (#13850)', async () => {
+    const owner = await newUser('owner-imap-sent-custom-13850');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'IMAP Sent Custom Org');
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect_shared',
+      { provider: 'sandbox', emailAddress: 'me@example.com', displayName: 'IMAP Shared' },
+      { actor: asUser(owner.id), orgId },
+    );
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const sentAt = new Date(Date.UTC(2026, 11, 2, 9)).toISOString();
+
+    const makeOutbound = (folder: string, uid: number, rfcMessageId: string) => ({
+      providerMessageId: `imap:${folder}:7:${uid}`,
+      providerThreadId: `imap-msg:${rfcMessageId}`,
+      providerFolderIds: [folder],
+      providerUid: uid,
+      rfcMessageId,
+      direction: 'outbound' as const,
+      fromAddress: 'me@example.com',
+      fromName: 'Me',
+      toAddresses: [{ email: 'cust@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Quote',
+      bodyText: 'Sent quote',
+      isRead: true,
+      isFlagged: false,
+      labels: [],
+      sentAt,
+      attachments: [],
+    });
+
+    // Case A: Sent synced first (UID 11), custom folder copy arrives second (UID 21).
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [
+          { providerFolderId: 'Sent', name: 'Sent', kind: 'sent', sortOrder: 20, imapUidvalidity: 7 },
+          { providerFolderId: 'Projects', name: 'Projects', kind: 'custom', sortOrder: 100, imapUidvalidity: 7 },
+        ],
+        messages: [makeOutbound('Sent', 11, '<sent-first@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Projects', 21, '<sent-first@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Case B: Custom folder synced first (UID 31), Sent copy arrives second (UID 41).
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Projects', 31, '<custom-first@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeOutbound('Sent', 41, '<custom-first@example.com>')],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Both messages must live in Sent, with their custom folder UIDs recorded as duplicate aliases (zero bounce).
+    const state = await withAdmin(async (c) => {
+      const msgs = (
+        await c.query<{ rfc_message_id: string; provider_folder_id: string; provider_uid: string }>(
+          `SELECT m.rfc_message_id, f.provider_folder_id, m.provider_uid
+           FROM ludy_mail.message m
+           JOIN ludy_mail.folder f ON f.org_id = m.org_id AND f.id = m.folder_id
+           WHERE m.org_id = $1 AND m.mailbox_id = $2
+           ORDER BY m.rfc_message_id`,
+          [orgId, box.id],
+        )
+      ).rows;
+      const aliases = (
+        await c.query<{
+          dup_folder: string;
+          dup_uid: string;
+          kept_folder: string;
+          kept_uid: string;
+        }>(
+          `SELECT df.provider_folder_id AS dup_folder, d.duplicate_uid::text AS dup_uid,
+                  kf.provider_folder_id AS kept_folder, d.kept_uid::text AS kept_uid
+           FROM ludy_mail.imap_duplicate_uid d
+           JOIN ludy_mail.folder df ON df.org_id = d.org_id AND df.id = d.folder_id
+           JOIN ludy_mail.folder kf ON kf.org_id = d.org_id AND kf.id = d.kept_folder_id
+           WHERE d.org_id = $1 AND d.mailbox_id = $2
+           ORDER BY d.duplicate_uid`,
+          [orgId, box.id],
+        )
+      ).rows;
+      return { msgs, aliases };
+    });
+
+    expect(state.msgs).toEqual([
+      { rfc_message_id: '<custom-first@example.com>', provider_folder_id: 'Sent', provider_uid: '41' },
+      { rfc_message_id: '<sent-first@example.com>', provider_folder_id: 'Sent', provider_uid: '11' },
+    ]);
+    expect(state.aliases).toEqual([
+      { dup_folder: 'Projects', dup_uid: '21', kept_folder: 'Sent', kept_uid: '11' },
+      { dup_folder: 'Projects', dup_uid: '31', kept_folder: 'Sent', kept_uid: '41' },
+    ]);
   });
 });

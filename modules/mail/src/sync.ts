@@ -611,8 +611,11 @@ export const mailSyncApply = defineCommand({
       }
 
       // Keep the row pointed at its first synced copy when a server files a second copy with the same Message-ID
-      // in the same folder or across Sent folders (Sent, Sent Items, Sent Messages), so every sync does not
-      // download the copies in turn (#13943). Real moves (e.g. Drafts/Inbox -> Sent) still update normally.
+      // in the same folder, across Sent folders (Sent, Sent Items, Sent Messages), or in a custom folder after Sent
+      // (#13943, #13850), so every sync does not bounce and re-download the copies in turn. Real moves (e.g.
+      // Drafts/Inbox -> Sent, or custom -> Sent) still update normally.
+      const existingKind = existingMsg ? folderKindById.get(existingMsg.folder_id) : undefined;
+      const primaryKind = folderKindById.get(primaryFolderId);
       if (
         existingMsg &&
         matchedByRfcMessageId &&
@@ -620,8 +623,7 @@ export const mailSyncApply = defineCommand({
         existingMsg.provider_uid != null &&
         msg.providerUid != null &&
         (existingMsg.folder_id === primaryFolderId ||
-          (folderKindById.get(existingMsg.folder_id) === 'sent' &&
-            folderKindById.get(primaryFolderId) === 'sent')) &&
+          (existingKind === 'sent' && (primaryKind === 'sent' || primaryKind === 'custom'))) &&
         !(existingMsg.folder_id === primaryFolderId && existingMsg.provider_uid === String(msg.providerUid))
       ) {
         const keptUidStr = existingMsg.provider_uid;
@@ -816,6 +818,46 @@ export const mailSyncApply = defineCommand({
             .where('kept_folder_id', '=', existingMsg.folder_id)
             .where('kept_uid', '=', existingMsg.provider_uid)
             .execute();
+
+          // When a custom folder synced a sent copy before Sent did, keep the row in Sent and alias the old
+          // custom UID so the next pass never bounces the message back to the custom folder (#13850).
+          const oldProviderFolderId = folderProviderById.get(existingMsg.folder_id);
+          const oldWasDeleted =
+            oldProviderFolderId !== undefined &&
+            deletedUidByFolder.get(oldProviderFolderId)?.has(existingMsg.provider_uid) === true;
+          const oldUidNum = Number(existingMsg.provider_uid);
+          if (
+            matchedByRfcMessageId &&
+            existingMsg.status === 'sent' &&
+            existingKind === 'custom' &&
+            primaryKind === 'sent' &&
+            !oldWasDeleted &&
+            Number.isSafeInteger(oldUidNum) &&
+            oldUidNum > 0 &&
+            Number.isSafeInteger(msg.providerUid) &&
+            msg.providerUid > 0
+          ) {
+            await ctx.trx
+              .insertInto('ludy_mail.imap_duplicate_uid')
+              .values({
+                org_id: ctx.orgId,
+                mailbox_id: mailbox.id,
+                folder_id: existingMsg.folder_id,
+                duplicate_uid: existingMsg.provider_uid,
+                kept_folder_id: primaryFolderId,
+                kept_uid: nextUidStr,
+                created_at: ctx.now,
+                updated_at: ctx.now,
+              })
+              .onConflict((oc) =>
+                oc.columns(['org_id', 'mailbox_id', 'folder_id', 'duplicate_uid']).doUpdateSet({
+                  kept_folder_id: primaryFolderId,
+                  kept_uid: nextUidStr,
+                  updated_at: ctx.now,
+                }),
+              )
+              .execute();
+          }
         }
 
         if (reconciledPendingSend && existingMsg.external_call_key) {

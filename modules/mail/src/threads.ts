@@ -586,11 +586,19 @@ export async function recomputeThreadMetadata(
       await ctx.trx
         .updateTable('ludy_mail.thread')
         .set({
+          subject: '',
+          snippet: '',
+          participants: '[]',
           message_count: 0,
           unread_count: 0,
           is_flagged: false,
           has_attachments: false,
           has_invoice_candidate: false,
+          ai_summary: null,
+          ai_category: null,
+          ai_action_items: null,
+          ai_tainted: false,
+          ai_updated_at: null,
           updated_at: ctx.now,
         })
         .where('org_id', '=', ctx.orgId)
