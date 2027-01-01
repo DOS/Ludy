@@ -3633,13 +3633,92 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       }).kind,
     ).toBeNull();
 
-    // Collision guard with month-end close returns null.
+    // Collision guard with month-end close returns null, while own pack names still route cleanly.
     expect(
       deterministicVyLyDispatchPlanFallback({
         ...baseFacts,
         taskText: 'Chốt sổ cuối tháng và giải trình chênh lệch đóng sổ tháng 11/2026',
       }).kind,
     ).toBeNull();
+    const ownNameIntel = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Close intelligence for period 2026-11',
+    });
+    expect(ownNameIntel.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(ownNameIntel.month).toBe('2026-11');
+    const ownNameSummary = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Executive close summary for month 2026-11',
+    });
+    expect(ownNameSummary.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(ownNameSummary.month).toBe('2026-11');
+
+    // Relative / day-month dates must NOT be stripped or misread as lookbackMonths.
+    const threeMonthsAgo = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Variance memo for 3 months ago',
+    });
+    expect(threeMonthsAgo.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(threeMonthsAgo.month).toBe('2026-10');
+
+    const dayFiveNov = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Giải trình chênh lệch đến ngày 5 tháng 11',
+    });
+    expect(dayFiveNov.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(dayFiveNov.month).toBe('2026-11');
+
+    const dayFiveNovYear = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Giải trình chênh lệch ngày 5 tháng 11/2026',
+    });
+    expect(dayFiveNovYear.kind).toBe('close_intelligence_and_cap_guard_pack');
+    expect(dayFiveNovYear.month).toBe('2026-11');
+
+    // Ensure orchestrator does NOT pass a bogus lookbackMonths for day-month or "N months ago".
+    const noLookbackExec = vi.fn(async () => ({
+      kind: 'close_intelligence_and_cap_guard_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'ci-pack-nolb-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 1,
+      totalAmount: '0',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true,
+    }));
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          noLookbackExec,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Giải trình chênh lệch ngày 5 tháng 11/2026',
+        idempotencyKey: 'ci-pack-nolb-0001',
+        language: 'vi',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(noLookbackExec).toHaveBeenCalledTimes(1);
+    const passedInput = noLookbackExec.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(passedInput.month).toBe('2026-11');
+    expect(passedInput.lookbackMonths).toBeUndefined();
 
     // AI rationale validator permits 3-6, 7, 1381, 211/213/242 tokens for Pack #13.
     const validated = validateVyLyDispatchPlanOutput(

@@ -1062,11 +1062,15 @@ function formatTaxFilingRationale(targetPeriod: string, language: 'vi' | 'en'): 
     : `Lập báo cáo khai thuế và đối chiếu mua vào kỳ ${targetPeriod} (HĐ cổng thuế thiếu, TNDN so với TK 3334, FCT 01/NTNN, 7 trạng thái biên nhận); chỉ rà soát, chưa ghi sổ hay nộp.`;
 }
 
+const CLOSE_INTEL_LOOKBACK_TREND_RE =
+  /(?<!(?:ngay|ngày)\s)(?:(?<=\b(?:last|past|trailing|lookback)\s)([3-6])\s*(?:-\s*)?(?:thang|tháng|months?)\b(?!\s*(?:ago|truoc|trước|prior|earlier|\d{1,2}\b))|\b([3-6])\s*(?:-\s*)?(?:thang|tháng|months?)\b(?=\s+(?:gan\s+nhat|gần\s+nhất|cashflow|tax|dong\s+tien|dòng\s+tiền|trend|xu\s+huong|xu\s+hướng|lookback)\b))/giu;
+
 function extractCloseIntelLookback(rawText: string): 3 | 4 | 5 | 6 | undefined {
   const normalized = normalizeTextForMatch(rawText);
-  const m = normalized.match(/\b([3-6])\s*(?:-\s*)?(?:thang|months?)\b/);
+  const re = new RegExp(CLOSE_INTEL_LOOKBACK_TREND_RE.source, 'gi');
+  const m = re.exec(normalized);
   if (!m) return undefined;
-  const val = Number(m[1]);
+  const val = Number(m[1] ?? m[2]);
   if (val === 3 || val === 4 || val === 5 || val === 6) return val;
   return undefined;
 }
@@ -1081,7 +1085,7 @@ function extractCloseIntelMonthCandidates(
       /\b(?:nghi\s+dinh|nghị\s+định|thong\s+tu|thông\s+tư|luat|luật|quyet\s+dinh|quyết\s+định|cong\s+van|công\s+văn|nd|nđ|tt|qd|qđ|cv)\s*(?:so\s+|số\s+)?\d{1,4}\/\d{4}(?:\/[\p{L}0-9-]+)?\b/giu,
       ' ',
     )
-    .replace(/\b[3-6]\s*(?:-\s*)?(?:tháng|thang|months?)\b/giu, ' ')
+    .replace(CLOSE_INTEL_LOOKBACK_TREND_RE, ' ')
     .replace(/\b(?:tk\s*)?(?:1381|211|213|242|131|141|244|331|335|341|641|642|627|154|133|3331|511|3334|3335)\b/gi, ' ');
   const parsed = extractCitExpensePeriodCandidates(cleaned, todayIso, language, {
     allowCurrentQuarter: true,
@@ -1097,8 +1101,8 @@ function extractCloseIntelMonthCandidates(
 
 function formatCloseIntelRationale(targetMonth: string, language: 'vi' | 'en'): string {
   return language === 'en'
-    ? `Prepare a review-only close intelligence and capitalization guard pack for ${targetMonth} (variance memo, 3-6 month trends, close summary draft, capitalization guard, TB roll-forward, 1381 warning); nothing is posted or sent.`
-    : `Lập báo cáo giải trình đóng sổ và kiểm tra vốn hóa tháng ${targetMonth} (giải trình chênh lệch, xu hướng 3-6 tháng, tóm tắt đóng sổ, vốn hóa, chứng từ CDKT, cảnh báo 1381); chỉ rà soát, chưa ghi sổ hay gửi.`;
+    ? `Prepare review-only close intelligence for ${targetMonth} (variance memo, trends, close summary, cap guard, TB docs, 1381 warning); nothing posted or sent.`
+    : `Lập báo cáo giải trình đóng sổ và vốn hóa tháng ${targetMonth} (chênh lệch, xu hướng, tóm tắt, vốn hóa, chứng từ CĐKT, 1381); chỉ rà soát, chưa ghi sổ hay gửi.`;
 }
 
 function extractVatPeriodFromText(text: string, defaultMonth: string): string {
@@ -1332,9 +1336,18 @@ export function deterministicVyLyDispatchPlanFallback(
     };
   }
 
+  const textForCloseCollision = text
+    .replace(/\bclose[- ]?intelligence\b/g, ' ')
+    .replace(/\b(?:executive\s+)?close\s+summary\b/g, ' ')
+    .replace(/\btom\s+tat\s+dong\s+so\b/g, ' ');
+  const matchesCloseForCloseIntel =
+    /(?:khoa so|chot so(?!\s+(?:du phong|no|lieu|tien))|month[- ]?end clos(?:e|ing)|close[- ]?pack|autopilot|(?<!(?:hop|hoat|bien) )\bdong ky\b|\bclos(?:e|ing) (?:the )?(?:[a-z0-9-]+ ){0,2}(?:month(?:[- ]?end)?|books|period)\b)/.test(
+      textForCloseCollision,
+    );
+
   if (
     matchesCloseIntelStrong &&
-    matchesCloseExplicit &&
+    matchesCloseForCloseIntel &&
     !matchesBadDebtCash &&
     !matchesWcInventoryStrong &&
     !matchesTaxFilingStrong &&

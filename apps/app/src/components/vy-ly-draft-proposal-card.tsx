@@ -1400,6 +1400,44 @@ export function VyLyDraftProposalCard({
                 </dd>
               </div>
             </dl>
+            {draft.varianceMemo.flaggedItems.length > 0 && (
+              <Table className="[&_td]:whitespace-normal" data-testid="vy-ly-close-intel-flagged-items">
+                <TableHeader>
+                  <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto px-0 py-1 font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelCategoryCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelBaselineCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelCurrentCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-0 py-1 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelDeltaCol')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {draft.varianceMemo.flaggedItems.map((item, idx) => (
+                    <TableRow key={`${item.category}-${idx}`}>
+                      <TableCell className="px-0 py-1 font-medium text-foreground">
+                        {t(`vyLyDraftCloseIntelVarianceCategories.${item.category}`)}
+                      </TableCell>
+                      <TableCell className="px-2 py-1 text-right text-muted-foreground tabular-nums">
+                        {item.taxOrBaselineAmount !== null ? f.money(item.taxOrBaselineAmount, draft.currency) : '-'}
+                      </TableCell>
+                      <TableCell className="px-2 py-1 text-right text-muted-foreground tabular-nums">
+                        {item.glOrCurrentAmount !== null ? f.money(item.glOrCurrentAmount, draft.currency) : '-'}
+                      </TableCell>
+                      <TableCell className="px-0 py-1 text-right font-medium text-foreground tabular-nums">
+                        {item.deltaAmount !== null ? f.money(item.deltaAmount, draft.currency) : '-'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
           </div>
 
           <div className="space-y-2 rounded-md border border-border p-3 text-xs">
@@ -1439,6 +1477,15 @@ export function VyLyDraftProposalCard({
                 </dd>
               </div>
             </dl>
+            {draft.cashflowTaxTrends.alertCodes.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1" data-testid="vy-ly-close-intel-alert-codes">
+                {draft.cashflowTaxTrends.alertCodes.map((code) => (
+                  <Badge key={code} variant="outline">
+                    {t(`vyLyDraftCloseIntelAlertCodes.${code}`)}
+                  </Badge>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="space-y-2 rounded-md border border-border p-3 text-xs">

@@ -4339,9 +4339,11 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
   const lang = input.lang ?? 'vi';
 
   // Run sequentially on ctx.trx (single pg.Client inside command transaction).
+  // Resolve regime on bounds.last to match computeVarianceMemo, computeCashflowTaxTrends,
+  // computeCloseSummaryDraft, evaluateTbSupportingRollForwardPeriod, and stockCloseCheck.
   const locale = await orgLocale(ctx);
   const currency = locale.baseCurrency.trim().toUpperCase();
-  const effBooks = await effectiveBooksRegime(queryCtx, legalEntityId, effectiveAsOf);
+  const effBooks = await effectiveBooksRegime(queryCtx, legalEntityId, bounds.last);
   const regime = effBooks.regime;
 
   const varianceMemo = await computeVarianceMemo(queryCtx, {

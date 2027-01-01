@@ -43,6 +43,7 @@ import {
   SubjectVault,
   parseVaultKey,
 } from '@ludy/kernel-runtime';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -3325,6 +3326,13 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     const entityId = await getDefaultEntity(orgId);
     const otherEntityId = await getDefaultEntity(otherOrgId);
     const globalEntityId = await getDefaultEntity(globalOrgId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '2026-01-01')`,
+        [globalOrgId, globalEntityId],
+      ),
+    );
     const householdEntityId = await admin(
       async (c) =>
         (
@@ -3940,6 +3948,13 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     const entityId = await getDefaultEntity(orgId);
     const otherEntityId = await getDefaultEntity(otherOrgId);
     const globalEntityId = await getDefaultEntity(globalOrgId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '2026-01-01')`,
+        [globalOrgId, globalEntityId],
+      ),
+    );
     const tt99EntityId = await admin(
       async (c) =>
         (
@@ -4229,6 +4244,21 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(tt133Detail.vyLyDraft.cashflowTaxTrends.lookbackMonths).toBe(3);
       expect(tt133Detail.vyLyDraft.stockClose1381.balance1381).toBe('2500000');
       expect(tt133Detail.vyLyDraft.stockClose1381.applies).toBe(false);
+      // Verify decimal.js totalAmount matches capAtRisk + (1381 when applies) + material/zero_baseline tax/GL deltas.
+      const tt133ExpectedVar = tt133Detail.vyLyDraft.varianceMemo.flaggedItems
+        .filter(
+          (i) =>
+            i.deltaAmount !== null &&
+            !i.category.startsWith('flux_') &&
+            (i.materiality === 'material' || i.materiality === 'zero_baseline'),
+        )
+        .reduce((acc, i) => acc.plus(money(i.deltaAmount!).abs()), money('0'));
+      const tt133ExpectedTotal = money(tt133Detail.vyLyDraft.capitalizationGuard.totalAtRisk)
+        .plus(tt133ExpectedVar)
+        .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+        .toFixed();
+      expect(tt133Detail.vyLyDraft.totalAmount).toBe(tt133ExpectedTotal);
+      expect(tt133Res.totalAmount).toBe(tt133ExpectedTotal);
       // Zero PII leaked into draft payload or title.
       expect(JSON.stringify(tt133Detail.vyLyDraft)).not.toContain(privateVendor);
       expect(tt133Detail.title).not.toContain(privateVendor);
@@ -4260,6 +4290,21 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       expect(tt99Detail.vyLyDraft.regime).toBe('tt99');
       expect(tt99Detail.vyLyDraft.stockClose1381.balance1381).toBe('3500000');
       expect(tt99Detail.vyLyDraft.stockClose1381.applies).toBe(true);
+      const tt99ExpectedVar = tt99Detail.vyLyDraft.varianceMemo.flaggedItems
+        .filter(
+          (i) =>
+            i.deltaAmount !== null &&
+            !i.category.startsWith('flux_') &&
+            (i.materiality === 'material' || i.materiality === 'zero_baseline'),
+        )
+        .reduce((acc, i) => acc.plus(money(i.deltaAmount!).abs()), money('0'));
+      const tt99ExpectedTotal = money(tt99Detail.vyLyDraft.capitalizationGuard.totalAtRisk)
+        .plus(money('3500000'))
+        .plus(tt99ExpectedVar)
+        .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+        .toFixed();
+      expect(tt99Detail.vyLyDraft.totalAmount).toBe(tt99ExpectedTotal);
+      expect(tt99Res.totalAmount).toBe(tt99ExpectedTotal);
       expect(JSON.stringify(tt99Detail.vyLyDraft)).not.toContain('W49 TT99 Secret Corp');
     }
     await assertVyLyDraftRedacted(orgId, member, tt99Res.createdProposalIds[0]!, owner);
@@ -4285,6 +4330,7 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     );
     if (globalDetail.vyLyDraft?.draftType === 'close_intelligence_and_cap_guard_pack') {
       expect(globalDetail.vyLyDraft.localizationPack).toBe('global');
+      expect(globalDetail.vyLyDraft.regime).toBe('us_gaap');
       expect(globalDetail.vyLyDraft.currency).toBe('USD');
       expect(globalDetail.vyLyDraft.stockClose1381.applies).toBe(false);
     }

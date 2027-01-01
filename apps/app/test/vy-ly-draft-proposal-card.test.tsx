@@ -766,6 +766,10 @@ describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => 
     const viHtml = renderCard('vi', makeCloseIntelDraft());
     expect(viHtml).toContain('vy-ly-close-intel-section');
     expect(viHtml).toContain('vy-ly-close-intel-1381-warning');
+    expect(viHtml).toContain('vy-ly-close-intel-flagged-items');
+    expect(viHtml).toContain('vy-ly-close-intel-alert-codes');
+    expect(viHtml).toContain('GTGT đầu ra (3331)');
+    expect(viHtml).toContain('Số dư tiền cuối kỳ âm');
     expect(viHtml).toContain('2026-11');
     expect(viHtml).toContain('/$slug/accounting/month-end');
     expect(viHtml).toContain('/$slug/fixed-assets');
@@ -775,6 +779,8 @@ describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => 
 
     const enHtml = renderCard('en', makeCloseIntelDraft());
     expect(enHtml).toContain('Circular 99 account 1381 shortage warning');
+    expect(enHtml).toContain('Output VAT (3331)');
+    expect(enHtml).toContain('Negative ending cash');
     expect(enHtml).toContain('Cashflow &amp; tax trends (6m)');
     expect(enHtml).toContain('Executive close summary draft');
     expect(enHtml).not.toContain('\u2014');
