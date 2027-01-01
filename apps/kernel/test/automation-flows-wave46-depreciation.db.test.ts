@@ -675,6 +675,21 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
       expect((preflight.request.fallbackText ?? '').length).toBeLessThanOrEqual(600);
     }
 
+    // Deduplication: repeat sweep on entityA1 yields 0 candidates (deferred waiting_ai run holds the monthly key).
+    const sweepRepeat = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: flow.id, limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(sweepRepeat.candidates).toEqual([]);
+
+    // Archive entityA1's copy before installing the template again for entityA2 (one active copy per org).
+    await app.execute(
+      'kernel.flow.archive',
+      { flowId: flow.id },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+
     // Complete with deterministic fallback directly on a fresh entityA2 flow.
     const installedA2 = await app.execute<FlowView>(
       'kernel.flow.install_template',
@@ -729,14 +744,6 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
       ).rows[0]!.cnt;
       expect(journalCountAfter).toBe(journalCountBefore);
     });
-
-    // Deduplication: repeat sweep on entityA1 and entityA2 yields 0 candidates.
-    const sweepRepeat = await worker.execute<FlowScheduleCandidatesResult>(
-      'kernel.flow.schedule_candidates',
-      { flowId: flow.id, limit: 10 },
-      { orgId: orgA, actor: asSystem },
-    );
-    expect(sweepRepeat.candidates).toEqual([]);
   });
 
   it('evaluates flow.conditions before burning monthly dedup keys and paginates past >50 legal entities', async () => {
