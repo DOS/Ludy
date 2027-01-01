@@ -25457,7 +25457,7 @@ export const en = {
         confirmVerifiedDescription: '{name} has a human-verified address ({current}). Replace with tax-registered address ({next})?',
         confirmVerifiedAction: 'Overwrite address',
         askMessage: 'Draft update request with {sales}',
-        askMessageOf: 'Draft update request for {name} with {sales}',
+        askMessageOf: 'Draft update request with {sales} for {name}',
         editContact: 'Edit contact',
         openDealLink: 'View deal',
         badgeBounced: 'Bounced email',
