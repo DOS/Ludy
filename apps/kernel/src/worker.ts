@@ -50,6 +50,11 @@ import { DEAD_LETTER_WORK, pruneInboxItems, takeDeadLetter } from './dead-letter
 import { ChatAlertSender } from './chat-alerts.ts';
 import { archiveSource, expandArchive, recordArchiveFailure, type ArchiveSource } from './archive.ts';
 import { backfillImageSizes, IMAGE_SIZE_SWEEP_MS } from './image-size-backfill.ts';
+import {
+  MAIL_INLINE_RECLASSIFY_SWEEP_MS,
+  reclassifyUnusedMailInlineImages,
+  type MailInlineReclassifyState,
+} from './mail-inline-reclassify.ts';
 import { EVIDENCE_HOLD_SWEEP_MS, runEvidenceHolds } from './evidence-hold.ts';
 import { PROJECTS_RECURRING_SWEEP_MS, sweepProjectsRecurring } from './projects-recurring-worker.ts';
 import { PROJECTS_RETAINER_SWEEP_MS, sweepProjectsRetainerCycles } from './projects-retainer-worker.ts';
@@ -6915,6 +6920,37 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
   const sizeTimer = deps.runtime.installed('social') ? setInterval(() => void sizeSweep(), IMAGE_SIZE_SWEEP_MS) : null;
   if (sizeTimer) void sizeSweep();
 
+  // Reclassify pre-#13671 inline raster attachments whose Content-ID is unused in HTML (#14231): a batch every 10 minutes, a round a day.
+  const mailInlineReclassifyState: MailInlineReclassifyState = {
+    afterMessageId: null,
+    pausedUntil: 0,
+    failures: new Map(),
+  };
+  let mailInlineReclassifying = false;
+  const mailInlineReclassifySweep = async () => {
+    if (mailInlineReclassifying) return;
+    mailInlineReclassifying = true;
+    try {
+      const done = await reclassifyUnusedMailInlineImages(
+        { runtime: deps.runtime, workerDb: deps.workerDb, store: deps.store },
+        mailInlineReclassifyState,
+      );
+      if (done.reclassified > 0 || done.skipped > 0) {
+        console.log(
+          `[mail-inline-reclassify] reclassified ${done.reclassified} attachment(s) in ${done.messages} message(s), skipped ${done.skipped}`,
+        );
+      }
+    } catch (error) {
+      console.error('[mail-inline-reclassify] sweep', error instanceof Error ? error.name : 'unknown');
+    } finally {
+      mailInlineReclassifying = false;
+    }
+  };
+  const mailInlineReclassifyTimer = ludyMail
+    ? setInterval(() => void mailInlineReclassifySweep(), MAIL_INLINE_RECLASSIFY_SWEEP_MS)
+    : null;
+  if (mailInlineReclassifyTimer) void mailInlineReclassifySweep();
+
   // Backfill extracted PDF page text for Contract Vault FTS (#6023): a batch every 10 minutes.
   const vaultBackfillState: SignVaultBackfillState = {
     afterOrgId: null,
@@ -9569,6 +9605,7 @@ export async function startWorker(deps: WorkerDeps): Promise<() => Promise<void>
     if (meetingsTimer) clearInterval(meetingsTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     if (sizeTimer) clearInterval(sizeTimer);
+    if (mailInlineReclassifyTimer) clearInterval(mailInlineReclassifyTimer);
     if (vaultBackfillTimer) clearInterval(vaultBackfillTimer);
     if (holdTimer) clearInterval(holdTimer);
     if (accountTimer) clearInterval(accountTimer);

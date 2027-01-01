@@ -191,6 +191,10 @@ const KERNEL_MODULE_REFERENCES: Record<string, { modules: readonly string[]; why
     modules: ['mail'],
     why: 'Ludy Mail incremental sync, crash-safe outbound send, and member-removal credential revocation worker (#13487): queries worker-only definer ludy_mail.mailboxes_due_for_sync during the 5-minute sweep, worked and scheduled only when mail is installed (worker.ts)',
   },
+  'apps/kernel/src/mail-inline-reclassify.ts': {
+    modules: ['mail'],
+    why: 'background backfill reclassifying pre-#13671 inline raster attachments whose Content-ID is unused in sanitized HTML (#14231): queries worker-only definer ludy_mail.inline_images_reclassify_due during the 10-minute sweep, worked and scheduled only when mail is installed (worker.ts)',
+  },
   'packages/kernel/src/vy-channels.ts': {
     modules: ['projects'],
     why: "Vy Workspace v2 Slice 4 (#13588) checks ctx.installed('projects') and ctx.appEnabled('projects') (with offAppsOf fallback) before reading ludy_projects.project and ludy_projects.project_task under caller RLS to validate scopeProjectId and resolve channel-scoped project tasks/proposals, failing closed when projects is uninstalled, unentitled, or disabled",

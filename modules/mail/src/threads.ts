@@ -13,6 +13,8 @@ import {
   zMailAttachmentView,
   zMailFolderListInput,
   zMailFolderView,
+  zMailInlineImageReclassifyInput,
+  zMailInlineImageReclassifyResult,
   zMailMessagePreviewSourceInput,
   zMailMessagePreviewSourceView,
   zMailMessageView,
@@ -31,6 +33,7 @@ import {
   type MailAttachmentView,
   type MailFolderKind,
   type MailFolderView,
+  type MailInlineImageReclassifyResult,
   type MailMailboxScope,
   type MailMailboxStatus,
   type MailMemberRole,
@@ -1656,6 +1659,66 @@ export const mailAttachmentGet = defineQuery({
   },
 });
 
+/**
+ * Reclassifies inline raster attachment rows whose Content-ID is unused in the message's sanitized HTML
+ * back to normal listed files and recomputes thread.has_attachments (#14231, Refs #13355).
+ * Idempotent and restricted to system workers; never modifies draft or PDPL-erased messages.
+ */
+export const mailAttachmentReclassifyInline = defineCommand({
+  name: 'mail.attachment.reclassify_inline',
+  input: zMailInlineImageReclassifyInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailInlineImageReclassifyResult> => {
+    requireSystemMailActor(ctx);
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['id', 'thread_id'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.messageId)
+      .where('status', '<>', 'draft')
+      .where('pii_erased_at', 'is', null)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!msg) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const uniqueIds = [...new Set(input.attachmentIds)];
+    const updated = await ctx.trx
+      .updateTable('ludy_mail.message_attachment')
+      .set({ is_inline: false })
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('message_id', '=', input.messageId)
+      .where('id', 'in', uniqueIds)
+      .where('is_inline', '=', true)
+      .where('content_id', 'is not', null)
+      .where(sql<boolean>`pg_catalog.lower(content_type) IN (${sql.join([...MAIL_INLINE_PICTURE_TYPES])})`)
+      .returning('id')
+      .execute();
+
+    if (updated.length > 0) {
+      await recomputeThreadMetadata(ctx, input.mailboxId, msg.thread_id);
+      ctx.audit({
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+        threadId: msg.thread_id,
+        updatedCount: updated.length,
+      });
+    }
+
+    return zMailInlineImageReclassifyResult.parse({
+      updatedCount: updated.length,
+      threadId: msg.thread_id,
+    });
+  },
+});
+
 export const threadQueries = [
   mailFolderList,
   mailThreadList,
@@ -1664,4 +1727,10 @@ export const threadQueries = [
   mailAttachmentList,
   mailAttachmentGet,
 ] as const;
-export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadSetImportant, mailThreadMove] as const;
+export const threadCommands = [
+  mailThreadMarkRead,
+  mailThreadSetFlagged,
+  mailThreadSetImportant,
+  mailThreadMove,
+  mailAttachmentReclassifyInline,
+] as const;

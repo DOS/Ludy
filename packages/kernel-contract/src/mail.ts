@@ -570,6 +570,22 @@ export const MAIL_INLINE_PICTURE_TYPES = ['image/png', 'image/jpeg', 'image/jpg'
 /** How many parts of one message a preview looks at; the MIME parser keeps at most 50 per message. */
 export const MAIL_PREVIEW_PARTS_MAX = 50;
 
+/** Maximum attachment IDs reclassified per mail.attachment.reclassify_inline command call (#14231). */
+export const MAIL_INLINE_RECLASSIFY_MAX_IDS = 200;
+
+export const zMailInlineImageReclassifyInput = z.strictObject({
+  mailboxId: zId,
+  messageId: zId,
+  attachmentIds: z.array(zId).min(1).max(MAIL_INLINE_RECLASSIFY_MAX_IDS),
+});
+export type MailInlineImageReclassifyInput = z.infer<typeof zMailInlineImageReclassifyInput>;
+
+export const zMailInlineImageReclassifyResult = z.strictObject({
+  updatedCount: z.number().int().nonnegative(),
+  threadId: zId.nullable(),
+});
+export type MailInlineImageReclassifyResult = z.infer<typeof zMailInlineImageReclassifyResult>;
+
 /** A stored part of the message that its HTML may show by Content-ID (#13671). */
 export const zMailPreviewPart = z.strictObject({
   contentId: z.string(),
