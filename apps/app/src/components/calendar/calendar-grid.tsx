@@ -88,7 +88,7 @@ export interface CalendarGridProps {
 const HOUR_HEIGHT_PX = 48;
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
 const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
-const MOBILE_VIEWPORT_QUERY = '(max-width: 767.98px)';
+const MD_UP_QUERY = '(min-width: 48rem)';
 
 function formatShortTime(iso: string, locale: string, timeZone: string): string {
   const d = new Date(iso);
@@ -126,7 +126,9 @@ export function CalendarGrid({
 }: CalendarGridProps) {
   const t = useTranslations('calendarScreen');
   const locale = useLocale();
-  const isMobileViewport = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+  const hasMatchMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+  const isDesktopViewport = useMediaQuery(MD_UP_QUERY);
+  const isMobileViewport = hasMatchMedia && !isDesktopViewport;
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickyHeaderRef = useRef<HTMLDivElement>(null);
   const dayColumnsRef = useRef<HTMLDivElement>(null);
@@ -556,6 +558,11 @@ export function CalendarGrid({
     anchorMinute: number;
     currentMinute: number;
   } | null>(null);
+
+  useEffect(() => {
+    dragRef.current = null;
+    setDragState(null);
+  }, [canCreateEvent, days, view, isMobileViewport]);
 
   const offsetYForColumn = (colEl: HTMLDivElement, clientY: number): number => {
     const rect =

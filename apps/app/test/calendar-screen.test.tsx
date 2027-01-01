@@ -2543,7 +2543,7 @@ describe('CalendarPage mounted DOM (#13243)', () => {
       value: (query: string) => ({
         media: query,
         get matches() {
-          return query.includes('max-width') ? mobileMatches : !mobileMatches;
+          return query.includes('min-width') ? !mobileMatches : mobileMatches;
         },
         addEventListener: (_event: string, cb: () => void) => {
           listeners.add(cb);
