@@ -44,6 +44,7 @@ export const SIGN_VY_OPS_AGENT_DISPATCH_KINDS = [
   'renewal_and_expiry_pack',
   'post_seal_handoff_pack',
   'stuck_signers_and_installments_pack',
+  'obligations_and_milestones_pack',
 ] as const;
 export type SignVyOpsAgentDispatchKind = (typeof SIGN_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -63,11 +64,13 @@ const AUTONOMOUS_SIGN_CLAIM_RE =
   /(?<![\p{L}])(?:auto[-_ ]?(?:send(?:ing)?|sign(?:ed|ing)?|mint(?:ed|ing)?)|automatically\s+(?:sent|signed|sealed|minted|reminded|emailed|voided|send|sign|seal|mint|remind|email|void)|already\s+(?:automatically\s+)?(?:sent|signed|sealed|minted|reminded|emailed|voided)|will\s+(?:automatically\s+|auto[-_ ]?)?(?:send|sign|seal|mint|remind|email|void)|tu\s+dong\s+(?:gui|ky|niem\s+phong|tao\s+link|nhac|huy)|da\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link|nhac)|se\s+(?:tu\s+dong\s+)?(?:gui|ky|niem\s+phong|tao\s+link))(?![\p{L}])/iu;
 
 const RENEWAL_EXPIRY_RE =
-  /(?:gia han|het han|sap het han|renewal|expir(?:y|ing|ed)|ky bao truoc|notice window|obligation)/;
+  /(?:gia han|het han|sap het han|renewal|expir(?:y|ing|ed)|ky bao truoc|notice window)/;
 const POST_SEAL_RE =
   /(?:sau niem phong|niem phong|ban giao|post[- ]?seal|handoff|xuat hoa don hop dong|kickoff du an|dong bo crm|sealed)/;
 const STUCK_INSTALLMENTS_RE =
-  /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|installment|milestone|nhac thanh toan|qua han thanh toan)/;
+  /(?:nguoi ky ket|da xem chua ky|chua ky|qua 48|48\s*h|48\s*gio|stuck signer|conversion|ti le ky|ty le ky|dot thanh toan|installment|nhac thanh toan|qua han thanh toan)/;
+const OBLIGATIONS_MILESTONES_RE =
+  /(?:nghia vu|moc nghia vu|de xuat nghia vu|chua duyet nghia vu|pending proposal|obligation|milestone)/;
 
 export const zSignVyOpsPlanAiOut = z.strictObject({
   kind: z.enum(SIGN_VY_OPS_AGENT_DISPATCH_KINDS).nullable(),
@@ -186,6 +189,7 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (RENEWAL_EXPIRY_RE.test(text)) matchedTopics.push('renewal_and_expiry_pack');
   if (POST_SEAL_RE.test(text)) matchedTopics.push('post_seal_handoff_pack');
   if (STUCK_INSTALLMENTS_RE.test(text)) matchedTopics.push('stuck_signers_and_installments_pack');
+  if (OBLIGATIONS_MILESTONES_RE.test(text)) matchedTopics.push('obligations_and_milestones_pack');
 
   return {
     matchedTopics,
@@ -261,7 +265,7 @@ export function deterministicSignVyOpsPlanFallback(
       horizonDays: 30,
       rationale: isEn
         ? 'No supported non-confidential eSign operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 3 gói tổng hợp vận hành ký kết không mật.',
+        : 'Yêu cầu chưa khớp với 4 gói tổng hợp vận hành ký kết không mật.',
     };
   }
 
@@ -297,6 +301,18 @@ export function deterministicSignVyOpsPlanFallback(
       rationale: isEn
         ? 'Prepare aggregate pending post-seal handoff counts; confidential envelopes are excluded and nothing is sent or signed.'
         : 'Tổng hợp số hồ sơ chờ bàn giao sau niêm phong; loại trừ hồ sơ mật và không tự gửi hoặc ký.',
+    };
+  }
+
+  if (kind === 'obligations_and_milestones_pack') {
+    const horizonDays = signals.horizonDays ?? 30;
+    return {
+      kind,
+      windowDays: 30,
+      horizonDays,
+      rationale: isEn
+        ? `Prepare anonymized pending obligation proposal and milestone counts for the next ${horizonDays} days; confidential envelopes are excluded and nothing is sent.`
+        : `Tổng hợp số đề xuất nghĩa vụ chờ duyệt và mốc nghĩa vụ trong ${horizonDays} ngày tới; loại trừ hồ sơ mật và không tự gửi.`,
     };
   }
 
@@ -381,7 +397,9 @@ export function validateSignVyOpsDispatchPlanOutput(
       kind: output.kind,
       windowDays: output.kind === 'stuck_signers_and_installments_pack' ? (output.windowDays ?? 30) : 30,
       horizonDays:
-        output.kind === 'renewal_and_expiry_pack' || output.kind === 'stuck_signers_and_installments_pack'
+        output.kind === 'renewal_and_expiry_pack' ||
+        output.kind === 'stuck_signers_and_installments_pack' ||
+        output.kind === 'obligations_and_milestones_pack'
           ? (output.horizonDays ?? 30)
           : 30,
       rationale,
@@ -464,7 +482,9 @@ export async function planSignVyOpsDispatch(
       const expectedWindow: 30 | 90 =
         expectedKind === 'stuck_signers_and_installments_pack' ? (signals.windowDays ?? 30) : 30;
       const expectedHorizon =
-        expectedKind === 'renewal_and_expiry_pack' || expectedKind === 'stuck_signers_and_installments_pack'
+        expectedKind === 'renewal_and_expiry_pack' ||
+        expectedKind === 'stuck_signers_and_installments_pack' ||
+        expectedKind === 'obligations_and_milestones_pack'
           ? (signals.horizonDays ?? 30)
           : 30;
       if (

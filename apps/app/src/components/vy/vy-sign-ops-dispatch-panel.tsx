@@ -31,6 +31,7 @@ const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, '/$slug/sign/envelopes'
   renewal_and_expiry_pack: '/$slug/sign/envelopes',
   post_seal_handoff_pack: '/$slug/sign/envelopes',
   stuck_signers_and_installments_pack: '/$slug/sign/envelopes',
+  obligations_and_milestones_pack: '/$slug/sign/envelopes',
 };
 
 function makeIdempotencyNonce(): string {
@@ -155,7 +156,7 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
       ) : (
         <Card className="space-y-3 p-3.5">
           <form onSubmit={handleSubmit} className="space-y-3">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {SIGN_VY_OPS_DISPATCH_KINDS.map((kind) => {
                 const active = selectedKind === kind;
                 return (

@@ -83426,6 +83426,10 @@ export const en = {
           title: 'Stuck signers & installments',
           hint: 'Viewed >48h without signing & installment reminders',
         },
+        obligations_and_milestones_pack: {
+          title: 'Obligations & milestones',
+          hint: 'Pending AI proposals & due or overdue obligation milestones',
+        },
       },
       aiStates: {
         used: 'AI routed',

@@ -83432,6 +83432,10 @@ export const vi = {
           title: 'Người ký kẹt & đợt TT',
           hint: 'Đã xem chưa ký >48h & nhắc thanh toán đợt hợp đồng',
         },
+        obligations_and_milestones_pack: {
+          title: 'Nghĩa vụ & mốc hợp đồng',
+          hint: 'Đề xuất AI chờ duyệt & mốc nghĩa vụ sắp/quá hạn',
+        },
       },
       aiStates: {
         used: 'AI phân loại',

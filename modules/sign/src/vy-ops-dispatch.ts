@@ -29,9 +29,12 @@ import {
   type SignVyOpsAlertKind,
   type SignVyOpsCurrencyTotals,
   type SignVyOpsDayBucket,
+  type SignVyOpsDayBucketCounts,
   type SignVyOpsDispatchInput,
   type SignVyOpsDispatchResult,
   type SignVyOpsDraftTaskSpec,
+  type SignVyOpsObligationCurrencyTotals,
+  type SignVyOpsObligationsAndMilestonesPack,
   type SignVyOpsPackPayload,
   type SignVyOpsPostSealHandoffPack,
   type SignVyOpsReadinessInput,
@@ -49,7 +52,7 @@ import {
 } from '@ludy/kernel-runtime';
 import { trimDepositDecimalString } from './deposit.ts';
 import { assertAllowedFlowSourceKind } from './flow-draft.ts';
-import { addDaysIso, dayEpochDays } from './obligations.ts';
+import { addDaysIso, dayEpochDays, parseStoredObligationItems, parseStoredProposal } from './obligations.ts';
 import { inferDeterministicContractDirection } from './post-seal.ts';
 import {
   SIGN_STUCK_VIEWED_HOURS,
@@ -78,12 +81,13 @@ const POST_SEAL_SCAN_LIMIT = 500;
 const PULSE_METRICS_SCAN_LIMIT = 2000;
 const STUCK_SCAN_LIMIT = 500;
 const INSTALLMENT_SCAN_LIMIT = 500;
+const OBLIGATIONS_SCAN_LIMIT = 500;
 const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 3 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
+  'Vy sẵn sàng tổng hợp 4 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
 const SIGN_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 3 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
+  'Vy is ready to prepare 4 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
 const SIGN_READINESS_HINT_OFF_VI =
   'Ứng dụng Ký kết (eSign) hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const SIGN_READINESS_HINT_OFF_EN =
@@ -722,6 +726,209 @@ async function buildStuckSignersAndInstallmentsPack(
   };
 }
 
+function normalizeCurrencyCode(raw: string | null | undefined): string {
+  const normalized = (raw ?? '').trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(normalized) ? normalized : 'VND';
+}
+
+function safeNonNegativeDecimal(raw: string | null | undefined): DecimalInstance | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return null;
+  try {
+    const amt = money(trimmed);
+    if (!amt.isFinite() || amt.isNegative()) return null;
+    return amt;
+  } catch {
+    return null;
+  }
+}
+
+async function buildObligationsAndMilestonesPack(
+  ctx: CommandContext,
+  asOf: string,
+  horizonDays: number,
+): Promise<SignVyOpsObligationsAndMilestonesPack> {
+  const todayEpoch = dayEpochDays(asOf);
+
+  const [proposedRows, milestoneRows] = await Promise.all([
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_obligation as o')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+      )
+      .select([
+        'o.proposal_json',
+        'o.contract_value',
+        'o.currency',
+        'o.obligations_json',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('o.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
+      .where('o.status', '=', 'proposed')
+      .where('o.superseded_by_envelope_id', 'is', null)
+      .where('e.status', '=', 'completed')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('o.updated_at', 'desc')
+      .orderBy('e.id', 'asc')
+      .limit(OBLIGATIONS_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_obligation as o')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'o.org_id').onRef('e.id', '=', 'o.envelope_id'),
+      )
+      .select([
+        'o.obligations_json',
+        'o.contract_value',
+        'o.currency',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('o.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(o.org_id, 'sign')`)
+      .where('o.status', '=', 'confirmed')
+      .where('o.superseded_by_envelope_id', 'is', null)
+      .where('e.status', '=', 'completed')
+      .where(sql<boolean>`o.obligations_json @> '[{"status":"pending"}]'::jsonb`)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy(sql`o.next_pending_due_date ASC NULLS LAST`)
+      .orderBy('o.updated_at', 'desc')
+      .orderBy('e.id', 'asc')
+      .limit(OBLIGATIONS_SCAN_LIMIT + 1)
+      .execute(),
+  ]);
+
+  let truncated =
+    proposedRows.length > OBLIGATIONS_SCAN_LIMIT ||
+    milestoneRows.length > OBLIGATIONS_SCAN_LIMIT;
+
+  let pendingProposalsCount = 0;
+  let proposedMilestonesCount = 0;
+  let envelopesWithDueMilestonesCount = 0;
+  let overdueMilestonesCount = 0;
+  let dueSoon7dMilestonesCount = 0;
+  let dueInHorizonMilestonesCount = 0;
+  let undatedPendingMilestonesCount = 0;
+
+  const dayBuckets: SignVyOpsDayBucketCounts = {
+    overdue: 0,
+    d0_7: 0,
+    d8_14: 0,
+    d15_30: 0,
+    d31_90: 0,
+    d91_plus: 0,
+  };
+
+  const totalsMap = new Map<string, { proposed: DecimalInstance; dueMilestone: DecimalInstance }>();
+  const ensureBucket = (currency: string) => {
+    let bucket = totalsMap.get(currency);
+    if (!bucket) {
+      bucket = { proposed: new Decimal(0), dueMilestone: new Decimal(0) };
+      totalsMap.set(currency, bucket);
+    }
+    return bucket;
+  };
+
+  for (const row of proposedRows.slice(0, OBLIGATIONS_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    pendingProposalsCount += 1;
+
+    const proposal = parseStoredProposal(row.proposal_json);
+    const storedItems = parseStoredObligationItems(row.obligations_json);
+    proposedMilestonesCount +=
+      proposal && proposal.obligations.length > 0 ? proposal.obligations.length : storedItems.length;
+
+    const useProposalValue =
+      proposal?.contractValue !== null && proposal?.contractValue !== undefined;
+    const rawValue = useProposalValue ? proposal.contractValue : row.contract_value;
+    const rawCurrency = useProposalValue ? proposal.currency : row.currency;
+    const amt = safeNonNegativeDecimal(rawValue);
+    if (amt !== null) {
+      ensureBucket(normalizeCurrencyCode(rawCurrency)).proposed =
+        ensureBucket(normalizeCurrencyCode(rawCurrency)).proposed.plus(amt);
+    }
+  }
+
+  for (const row of milestoneRows.slice(0, OBLIGATIONS_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    const items = parseStoredObligationItems(row.obligations_json);
+    let hasDueOrOverdue = false;
+
+    for (const item of items) {
+      if (item.status !== 'pending') continue;
+      if (!item.dueDate) {
+        undatedPendingMilestonesCount += 1;
+        continue;
+      }
+      const dueEpoch = dayEpochDays(item.dueDate);
+      if (!Number.isFinite(dueEpoch)) {
+        undatedPendingMilestonesCount += 1;
+        continue;
+      }
+      const daysRemaining = dueEpoch - todayEpoch;
+      dayBuckets[dayBucketOf(daysRemaining)] += 1;
+
+      if (daysRemaining < 0) {
+        overdueMilestonesCount += 1;
+        hasDueOrOverdue = true;
+      } else {
+        if (daysRemaining <= 7) {
+          dueSoon7dMilestonesCount += 1;
+        }
+        if (daysRemaining <= horizonDays) {
+          dueInHorizonMilestonesCount += 1;
+          hasDueOrOverdue = true;
+        }
+      }
+    }
+
+    if (hasDueOrOverdue) {
+      envelopesWithDueMilestonesCount += 1;
+      const amt = safeNonNegativeDecimal(row.contract_value);
+      if (amt !== null) {
+        const currency = normalizeCurrencyCode(row.currency);
+        const bucket = ensureBucket(currency);
+        bucket.dueMilestone = bucket.dueMilestone.plus(amt);
+      }
+    }
+  }
+
+  if (totalsMap.size > CURRENCY_TOTALS_MAX) {
+    truncated = true;
+  }
+
+  const totalsByCurrency: SignVyOpsObligationCurrencyTotals[] = [...totalsMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(0, CURRENCY_TOTALS_MAX)
+    .map(([currency, sums]) => ({
+      currency,
+      proposedTotal: trimDepositDecimalString(sums.proposed.toFixed()),
+      dueMilestoneContractTotal: trimDepositDecimalString(sums.dueMilestone.toFixed()),
+    }));
+
+  return {
+    kind: 'obligations_and_milestones_pack',
+    horizonDays,
+    counts: {
+      pendingProposalsCount,
+      proposedMilestonesCount,
+      envelopesWithDueMilestonesCount,
+      overdueMilestonesCount,
+      dueSoon7dMilestonesCount,
+      dueInHorizonMilestonesCount,
+      undatedPendingMilestonesCount,
+    },
+    dayBuckets,
+    totalsByCurrency,
+    truncated,
+  };
+}
+
 function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
@@ -789,6 +996,29 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       }
       return tasks;
     }
+    case 'obligations_and_milestones_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      if (pack.counts.pendingProposalsCount > 0) {
+        tasks.push({
+          key: 'sign.obligation_proposals_review',
+          titleVi: `Duyệt ${pack.counts.pendingProposalsCount} đề xuất nghĩa vụ hợp đồng do AI gợi ý`,
+          titleEn: `Review ${pack.counts.pendingProposalsCount} pending AI obligation proposal(s)`,
+          priority: 'medium',
+          count: pack.counts.pendingProposalsCount,
+        });
+      }
+      const dueTotal = pack.counts.overdueMilestonesCount + pack.counts.dueInHorizonMilestonesCount;
+      if (dueTotal > 0) {
+        tasks.push({
+          key: 'sign.obligation_milestones_review',
+          titleVi: `Rà soát mốc nghĩa vụ hợp đồng (${pack.counts.overdueMilestonesCount} quá hạn, ${pack.counts.dueInHorizonMilestonesCount} trong ${pack.horizonDays} ngày)`,
+          titleEn: `Review contract obligation milestones (${pack.counts.overdueMilestonesCount} overdue, ${pack.counts.dueInHorizonMilestonesCount} due in ${pack.horizonDays}d)`,
+          priority: pack.counts.overdueMilestonesCount > 0 ? 'high' : 'medium',
+          count: dueTotal,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -814,6 +1044,16 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       return {
         summaryVi: `Người ký kẹt & đợt thanh toán (${pack.windowDays} ngày): ${pack.pulse.completedCount}/${pack.pulse.sentCount} hoàn tất (${convVi}), ${pack.pulse.stuckViewed48hCount} hồ sơ đã xem chưa ký quá 48h, ${pack.installments.overdueCount} đợt quá hạn và ${pack.installments.dueInHorizonCount} đợt sắp đến hạn (${pack.horizonDays} ngày${dueWindowSuffixVi}).`,
         summaryEn: `Stuck signers & installments (${pack.windowDays}d): ${pack.pulse.completedCount}/${pack.pulse.sentCount} completed (${convEn}), ${pack.pulse.stuckViewed48hCount} stuck viewed >48h, ${pack.installments.overdueCount} overdue installments and ${pack.installments.dueInHorizonCount} due in ${pack.horizonDays}d${dueWindowSuffixEn}.`,
+      };
+    }
+    case 'obligations_and_milestones_pack': {
+      const dueWindowSuffixVi =
+        pack.horizonDays === 7 ? '' : `; ${pack.counts.dueSoon7dMilestonesCount} trong 7 ngày`;
+      const dueWindowSuffixEn =
+        pack.horizonDays === 7 ? '' : ` (${pack.counts.dueSoon7dMilestonesCount} within 7d)`;
+      return {
+        summaryVi: `Nghĩa vụ & mốc hợp đồng (${pack.horizonDays} ngày): ${pack.counts.pendingProposalsCount} đề xuất AI chờ duyệt (${pack.counts.proposedMilestonesCount} mốc gợi ý), ${pack.counts.overdueMilestonesCount} mốc quá hạn và ${pack.counts.dueInHorizonMilestonesCount} mốc sắp đến hạn (${pack.horizonDays} ngày${dueWindowSuffixVi}) trên ${pack.counts.envelopesWithDueMilestonesCount} hồ sơ.`,
+        summaryEn: `Obligations & milestones (${pack.horizonDays}d): ${pack.counts.pendingProposalsCount} pending AI proposals (${pack.counts.proposedMilestonesCount} suggested milestones), ${pack.counts.overdueMilestonesCount} overdue and ${pack.counts.dueInHorizonMilestonesCount} due in ${pack.horizonDays}d${dueWindowSuffixEn} across ${pack.counts.envelopesWithDueMilestonesCount} envelopes.`,
       };
     }
   }
@@ -874,6 +1114,9 @@ export const signVyOpsDispatch = defineCommand({
         break;
       case 'stuck_signers_and_installments_pack':
         pack = await buildStuckSignersAndInstallmentsPack(ctx, asOf, input.windowDays, input.horizonDays, now);
+        break;
+      case 'obligations_and_milestones_pack':
+        pack = await buildObligationsAndMilestonesPack(ctx, asOf, input.horizonDays);
         break;
     }
 
