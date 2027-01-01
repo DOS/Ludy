@@ -6,6 +6,10 @@
 
 SET LOCAL lock_timeout = '2s';
 
+CREATE INDEX IF NOT EXISTS message_attachment_inline_cid_idx
+  ON ludy_mail.message_attachment (message_id)
+  WHERE is_inline = true AND content_id IS NOT NULL;
+
 -- migration-lint: cross-module #14231 inline_images_reclassify_due reads active orgs and mail app state across ludy_kernel.tenant and ludy_kernel.org_app_on
 CREATE OR REPLACE FUNCTION ludy_mail.inline_images_reclassify_due(
   p_after_message_id uuid DEFAULT NULL,
@@ -36,20 +40,15 @@ BEGIN
     m.sanitized_html_key,
     pg_catalog.jsonb_agg(
       pg_catalog.jsonb_build_object('id', a.id, 'contentId', a.content_id)
-      ORDER BY a.id ASC
+      ORDER BY a.created_at ASC, a.id ASC
     ) AS candidates
-  FROM ludy_mail.message m
+  FROM ludy_mail.message_attachment a
+  JOIN ludy_mail.message m
+    ON m.org_id = a.org_id
+   AND m.mailbox_id = a.mailbox_id
+   AND m.id = a.message_id
   JOIN ludy_kernel.tenant t ON t.org_id = m.org_id
-  JOIN ludy_mail.message_attachment a
-    ON a.org_id = m.org_id
-   AND a.mailbox_id = m.mailbox_id
-   AND a.message_id = m.id
-  WHERE t.status = 'active'
-    AND ludy_kernel.org_app_on(m.org_id, 'mail')
-    AND m.status <> 'draft'
-    AND m.pii_erased_at IS NULL
-    AND m.id > COALESCE(p_after_message_id, '00000000-0000-0000-0000-000000000000'::uuid)
-    AND a.is_inline = true
+  WHERE a.is_inline = true
     AND a.content_id IS NOT NULL
     AND pg_catalog.lower(a.content_type) IN (
       'image/png',
@@ -59,6 +58,11 @@ BEGIN
       'image/gif',
       'image/webp'
     )
+    AND a.message_id > COALESCE(p_after_message_id, '00000000-0000-0000-0000-000000000000'::uuid)
+    AND t.status = 'active'
+    AND ludy_kernel.org_app_on(m.org_id, 'mail')
+    AND m.status IN ('received', 'sent')
+    AND m.pii_erased_at IS NULL
   GROUP BY m.org_id, m.mailbox_id, m.id, m.sanitized_html_key
   ORDER BY m.id ASC
   LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200);

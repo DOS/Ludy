@@ -67,12 +67,16 @@ export function findUnusedInlineAttachmentIds(
     return candidates.map((candidate) => candidate.id);
   }
   const referenced = new Set(mailCidImageRefs(sanitizedHtml));
+  // Match mail-inline-images.ts: only the first part per Content-ID (ordered by created_at, id) is embedded.
+  const keptCids = new Set<string>();
   const unused: string[] = [];
   for (const candidate of candidates) {
     const cid = normalizeMailCid(candidate.contentId);
-    if (cid === null || !referenced.has(cid)) {
+    if (cid === null || !referenced.has(cid) || keptCids.has(cid)) {
       unused.push(candidate.id);
+      continue;
     }
+    keptCids.add(cid);
   }
   return unused;
 }
@@ -186,7 +190,12 @@ export async function reclassifyUnusedMailInlineImages(
       try {
         const res = await deps.runtime.execute<MailInlineImageReclassifyResult>(
           'mail.attachment.reclassify_inline',
-          { mailboxId: row.mailbox_id, messageId: row.message_id, attachmentIds: chunk },
+          {
+            mailboxId: row.mailbox_id,
+            messageId: row.message_id,
+            expectedSanitizedHtmlKey: row.sanitized_html_key,
+            attachmentIds: chunk,
+          },
           { actor: ACTOR, orgId: row.org_id },
         );
         messageUpdated += res.updatedCount;

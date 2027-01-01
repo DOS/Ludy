@@ -576,6 +576,7 @@ export const MAIL_INLINE_RECLASSIFY_MAX_IDS = 200;
 export const zMailInlineImageReclassifyInput = z.strictObject({
   mailboxId: zId,
   messageId: zId,
+  expectedSanitizedHtmlKey: z.string().regex(MAIL_STORAGE_KEY_RE).nullable(),
   attachmentIds: z.array(zId).min(1).max(MAIL_INLINE_RECLASSIFY_MAX_IDS),
 });
 export type MailInlineImageReclassifyInput = z.infer<typeof zMailInlineImageReclassifyInput>;

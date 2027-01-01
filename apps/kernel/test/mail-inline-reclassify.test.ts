@@ -42,7 +42,17 @@ function makeRow(over: {
 
 function makeFakeDb(rows: Array<ReturnType<typeof makeRow>>) {
   return {
-    executeQuery: vi.fn(async () => ({ rows })),
+    getExecutor: () => ({
+      transformQuery: (node: unknown) => node,
+      compileQuery: (node: unknown) => ({
+        query: node,
+        sql: JSON.stringify(node),
+        parameters: [],
+      }),
+      executeQuery: async (compiled: { sql: string }) => ({
+        rows: compiled.sql.includes('inline_images_reclassify_due') ? rows : [],
+      }),
+    }),
   } as unknown as Db;
 }
 
@@ -93,6 +103,17 @@ describe('findUnusedInlineAttachmentIds', () => {
     ).toEqual([a]);
   });
 
+  it('keeps only the first referenced attachment per CID and returns duplicate CIDs as unused', () => {
+    const html = '<img src="cid:dup@x.test" />';
+    expect(
+      findUnusedInlineAttachmentIds(html, [
+        { id: a, contentId: 'dup@x.test' },
+        { id: b, contentId: 'DUP@X.TEST' },
+        { id: c, contentId: 'other@x.test' },
+      ]),
+    ).toEqual([b, c]);
+  });
+
   it('returns all candidates when sanitizedHtml is null', () => {
     expect(
       findUnusedInlineAttachmentIds(null, [
@@ -128,7 +149,12 @@ describe('reclassifyUnusedMailInlineImages', () => {
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledWith(
       'mail.attachment.reclassify_inline',
-      { mailboxId: MAILBOX, messageId: row.message_id, attachmentIds: [unusedId] },
+      {
+        mailboxId: MAILBOX,
+        messageId: row.message_id,
+        expectedSanitizedHtmlKey: htmlKey,
+        attachmentIds: [unusedId],
+      },
       expect.objectContaining({ orgId: ORG }),
     );
     expect(state.afterMessageId).toBeNull();
@@ -191,7 +217,12 @@ describe('reclassifyUnusedMailInlineImages', () => {
     expect(store.get).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledWith(
       'mail.attachment.reclassify_inline',
-      { mailboxId: MAILBOX, messageId: row.message_id, attachmentIds: [id] },
+      {
+        mailboxId: MAILBOX,
+        messageId: row.message_id,
+        expectedSanitizedHtmlKey: null,
+        attachmentIds: [id],
+      },
       expect.objectContaining({ orgId: ORG }),
     );
   });

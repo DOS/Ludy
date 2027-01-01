@@ -61,11 +61,11 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
   async function putHtml(orgId: string, html: string): Promise<string> {
     const buf = Buffer.from(html, 'utf8');
     const key = mailKey(orgId, sha256Hex(buf));
-    await store.put(key, buf, 'text/html');
+    await store.put(key, buf);
     return key;
   }
 
-  async function seedMailbox(orgId: string): Promise<{ mailboxId: string; folderId: string }> {
+  async function seedMailbox(orgId: string, memberUserId?: string): Promise<{ mailboxId: string; folderId: string }> {
     const mailboxId = randomUUID();
     const folderId = randomUUID();
     await withAdmin(async (c) => {
@@ -75,6 +75,14 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
          ) VALUES ($1, $2, 'shared', 'sandbox', $3, 'Shared', 'active')`,
         [orgId, mailboxId, `shared-${mailboxId.slice(0, 8)}@mail-reclassify.test`],
       );
+      if (memberUserId) {
+        await c.query(
+          `INSERT INTO ludy_mail.mailbox_member (
+             org_id, mailbox_id, user_id, role, added_by
+           ) VALUES ($1, $2, $3, 'manager', $3)`,
+          [orgId, mailboxId, memberUserId],
+        );
+      }
       await c.query(
         `INSERT INTO ludy_mail.folder (org_id, id, mailbox_id, kind, name, provider_folder_id, sort_order)
          VALUES ($1, $2, $3, 'inbox', 'Inbox', $4, 1)`,
@@ -89,7 +97,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
     mailboxId: string;
     folderId: string;
     sanitizedHtmlKey: string | null;
-    status?: 'received' | 'draft';
+    status?: 'received' | 'sent' | 'draft' | 'queued';
     piiErased?: boolean;
     authorId?: string | null;
     attachments: Array<{
@@ -224,11 +232,11 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       name: 'Owner',
     });
     const { orgId } = await createOrg(api, asUser(owner), 'Mail Reclassify Org');
-    const { mailboxId, folderId } = await seedMailbox(orgId);
+    const { mailboxId, folderId } = await seedMailbox(orgId, owner);
 
     // Org with mail turned off must be ignored by inline_images_reclassify_due.
     const { orgId: offOrgId } = await createOrg(api, asUser(owner), 'Mail Off Org');
-    const offBox = await seedMailbox(offOrgId);
+    const offBox = await seedMailbox(offOrgId, owner);
     await api.execute('kernel.org.set_app', { module: 'mail', enabled: false }, { actor: asMfa(owner), orgId: offOrgId });
     const offMsg = await seedMessageWithInline({
       orgId: offOrgId,
@@ -238,15 +246,17 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       attachments: [{ filename: 'off.png', contentType: 'image/png', contentId: 'off@test', isInline: true }],
     });
 
-    // Mixed message: one genuinely embedded CID logo, one unused CID screenshot.
+    // Mixed message: one genuinely embedded CID logo, one unused CID screenshot, and one duplicate of logo@test.
+    const mixedHtmlKey = await putHtml(orgId, '<p>Hi</p><img src="cid:logo@test" alt="logo" />');
     const mixedMsg = await seedMessageWithInline({
       orgId,
       mailboxId,
       folderId,
-      sanitizedHtmlKey: await putHtml(orgId, '<p>Hi</p><img src="cid:logo@test" alt="logo" />'),
+      sanitizedHtmlKey: mixedHtmlKey,
       attachments: [
         { filename: 'logo.png', contentType: 'image/png', contentId: 'logo@test', isInline: true },
         { filename: 'shot.png', contentType: 'image/PNG', contentId: 'shot@test', isInline: true },
+        { filename: 'logo-dup.png', contentType: 'image/png', contentId: 'LOGO@TEST', isInline: true },
       ],
     });
 
@@ -278,7 +288,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       attachments: [{ filename: 'plain.png', contentType: 'image/png', contentId: 'plain@test', isInline: true }],
     });
 
-    // Draft and PDPL-erased messages: must be excluded from scan and untouched by command.
+    // Draft, queued, and PDPL-erased messages: must be excluded from scan and untouched by command.
     const draftMsg = await seedMessageWithInline({
       orgId,
       mailboxId,
@@ -287,6 +297,15 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
       status: 'draft',
       authorId: owner,
       attachments: [{ filename: 'draft.png', contentType: 'image/png', contentId: 'draft@test', isInline: true }],
+    });
+    const queuedMsg = await seedMessageWithInline({
+      orgId,
+      mailboxId,
+      folderId,
+      sanitizedHtmlKey: null,
+      status: 'queued',
+      authorId: owner,
+      attachments: [{ filename: 'queued.png', contentType: 'image/png', contentId: 'queued@test', isInline: true }],
     });
     const erasedMsg = await seedMessageWithInline({
       orgId,
@@ -304,7 +323,12 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
     await expect(
       api.execute(
         'mail.attachment.reclassify_inline',
-        { mailboxId, messageId: mixedMsg.messageId, attachmentIds: [mixedMsg.attachmentIds[1]!] },
+        {
+          mailboxId,
+          messageId: mixedMsg.messageId,
+          expectedSanitizedHtmlKey: mixedHtmlKey,
+          attachmentIds: [mixedMsg.attachmentIds[1]!],
+        },
         { actor: asUser(owner), orgId },
       ),
     ).rejects.toMatchObject({ status: 403 });
@@ -312,7 +336,7 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
     // Run backfill sweep.
     const state: MailInlineReclassifyState = { afterMessageId: null, pausedUntil: 0, failures: new Map() };
     const pass1 = await reclassifyUnusedMailInlineImages({ runtime: workerRt, workerDb, store }, state);
-    expect(pass1).toEqual({ reclassified: 2, messages: 2, skipped: 1 });
+    expect(pass1).toEqual({ reclassified: 3, messages: 2, skipped: 1 });
     expect(state.pausedUntil).toBeGreaterThan(Date.now());
 
     // Verify DB states.
@@ -325,18 +349,21 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
           ...missingMsg.attachmentIds,
           ...plainMsg.attachmentIds,
           ...draftMsg.attachmentIds,
+          ...queuedMsg.attachmentIds,
           ...erasedMsg.attachmentIds,
           ...offMsg.attachmentIds,
         ]],
       );
       return new Map(res.rows.map((r) => [r.id, r.is_inline]));
     });
-    expect(attRows.get(mixedMsg.attachmentIds[0]!)).toBe(true); // logo kept inline
+    expect(attRows.get(mixedMsg.attachmentIds[0]!)).toBe(true); // first logo kept inline
     expect(attRows.get(mixedMsg.attachmentIds[1]!)).toBe(false); // unused screenshot flipped to file
+    expect(attRows.get(mixedMsg.attachmentIds[2]!)).toBe(false); // duplicate logo CID flipped to file
     expect(attRows.get(usedOnlyMsg.attachmentIds[0]!)).toBe(true);
     expect(attRows.get(missingMsg.attachmentIds[0]!)).toBe(true); // unreadable HTML never blindly flipped
     expect(attRows.get(plainMsg.attachmentIds[0]!)).toBe(false); // plain-text-only flipped to file
     expect(attRows.get(draftMsg.attachmentIds[0]!)).toBe(true);
+    expect(attRows.get(queuedMsg.attachmentIds[0]!)).toBe(true);
     expect(attRows.get(erasedMsg.attachmentIds[0]!)).toBe(true);
     expect(attRows.get(offMsg.attachmentIds[0]!)).toBe(true);
 
@@ -360,24 +387,43 @@ suite('Ludy Mail unused-CID inline image reclassification on PostgreSQL (#14231)
     );
     expect(usedOnlyThread.thread.hasAttachments).toBe(false);
 
-    // Draft and PDPL-erased messages stay untouched even if the command is invoked directly.
-    const draftRes = await workerRt.execute<MailInlineImageReclassifyResult>(
+    // Draft, queued, and PDPL-erased messages stay untouched even if the command is invoked directly.
+    for (const untouched of [draftMsg, queuedMsg, erasedMsg]) {
+      const res = await workerRt.execute<MailInlineImageReclassifyResult>(
+        'mail.attachment.reclassify_inline',
+        {
+          mailboxId,
+          messageId: untouched.messageId,
+          expectedSanitizedHtmlKey: null,
+          attachmentIds: untouched.attachmentIds,
+        },
+        { actor: asSystem, orgId },
+      );
+      expect(res).toEqual({ updatedCount: 0, threadId: null });
+    }
+
+    // Stale expectedSanitizedHtmlKey does not flip even a still-inline row.
+    const staleRes = await workerRt.execute<MailInlineImageReclassifyResult>(
       'mail.attachment.reclassify_inline',
-      { mailboxId, messageId: draftMsg.messageId, attachmentIds: draftMsg.attachmentIds },
+      {
+        mailboxId,
+        messageId: mixedMsg.messageId,
+        expectedSanitizedHtmlKey: null,
+        attachmentIds: [mixedMsg.attachmentIds[0]!],
+      },
       { actor: asSystem, orgId },
     );
-    expect(draftRes).toEqual({ updatedCount: 0, threadId: null });
-    const erasedRes = await workerRt.execute<MailInlineImageReclassifyResult>(
-      'mail.attachment.reclassify_inline',
-      { mailboxId, messageId: erasedMsg.messageId, attachmentIds: erasedMsg.attachmentIds },
-      { actor: asSystem, orgId },
-    );
-    expect(erasedRes).toEqual({ updatedCount: 0, threadId: null });
+    expect(staleRes).toEqual({ updatedCount: 0, threadId: mixedMsg.threadId });
 
     // Idempotent direct re-run and second sweep pass.
     const rerun = await workerRt.execute<MailInlineImageReclassifyResult>(
       'mail.attachment.reclassify_inline',
-      { mailboxId, messageId: mixedMsg.messageId, attachmentIds: [mixedMsg.attachmentIds[1]!] },
+      {
+        mailboxId,
+        messageId: mixedMsg.messageId,
+        expectedSanitizedHtmlKey: mixedHtmlKey,
+        attachmentIds: [mixedMsg.attachmentIds[1]!],
+      },
       { actor: asSystem, orgId },
     );
     expect(rerun).toEqual({ updatedCount: 0, threadId: mixedMsg.threadId });

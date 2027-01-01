@@ -1675,17 +1675,20 @@ export const mailAttachmentReclassifyInline = defineCommand({
 
     const msg = await ctx.trx
       .selectFrom('ludy_mail.message')
-      .select(['id', 'thread_id'])
+      .select(['id', 'thread_id', 'sanitized_html_key'])
       .where('org_id', '=', ctx.orgId)
       .where('mailbox_id', '=', input.mailboxId)
       .where('id', '=', input.messageId)
-      .where('status', '<>', 'draft')
+      .where('status', 'in', ['received', 'sent'])
       .where('pii_erased_at', 'is', null)
       .forUpdate()
       .executeTakeFirst();
 
     if (!msg) {
       return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+    if ((msg.sanitized_html_key ?? null) !== input.expectedSanitizedHtmlKey) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: msg.thread_id });
     }
 
     const uniqueIds = [...new Set(input.attachmentIds)];
