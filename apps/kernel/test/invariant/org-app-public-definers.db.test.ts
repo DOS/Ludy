@@ -212,6 +212,11 @@ const PENDING_EXEMPT: ReadonlyArray<readonly [fn: string, exemption: string, pen
   ],
   // #13753 (Wave 37-3, graduated from Step 0b #13771): all 4 PDPL-safe read-only HR definers graduated to EXEMPT below.
   // #13812 (graduated from Step 0b #13859): all 3 ludy_kernel.conversation_outbound_* sealed-context definers graduated to EXEMPT below.
+  [
+    'ludy_mail.mailbox_credential_open_for_reconnect(uuid)',
+    'sealed-context definer returning only (key_id, envelope) for an existing non-disconnected imap_smtp mailbox so mailboxConnectImap can preserve the sealed username when omitted without exposing credentials; enforces ctx_org_id, human non-mcp/non-member_vy user context, active tenant, org_app_on(ctx_org_id, mail), and owner (private) or org owner/admin (shared) in SQL (#13946)',
+    { reason: '#13946 (Step 0 pre-register ludy_mail.mailbox_credential_open_for_reconnect before Step 1 migration)', expires: '2027-07-31' },
+  ],
 ];
 
 const CHECKED: ReadonlyArray<CheckedDefiner> = [
