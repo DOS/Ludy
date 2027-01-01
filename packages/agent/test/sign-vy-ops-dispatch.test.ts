@@ -465,6 +465,64 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(
       deterministicSignVyOpsPlanFallback({
         ...FACTS,
+        taskText: 'Rà soát duyệt nội bộ và KYC trong vòng 90 ngày',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Duyệt nội bộ kẹt quá 48 giờ',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check internal approvals stalled over 48h',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'approvals_redlines_and_kyc_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check internal approvals and stuck signers over 48h',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check audit dossier readiness and missing KYC',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check audit dossier readiness and internal approvals',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
         taskText: 'Check internal approvals and renewals together',
         language: 'en',
       }).kind,

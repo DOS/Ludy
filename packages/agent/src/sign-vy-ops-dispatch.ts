@@ -84,6 +84,8 @@ const APPROVALS_REDLINES_KYC_RE =
   /(?:duyet noi bo|phe duyet noi bo|duyet truoc khi gui|cho duyet noi bo|pre[- ]?send approvals?|internal approvals?|approval bottlenecks?|stalled approvals?|redlines?|sua dieu khoan|yeu cau sua dieu khoan|phan hoi dieu khoan|change requests?|clause (?:redlines?|changes?|requests?)|\bkyc\b|dkkd|xac minh nguoi ky|doi chieu ho so tuy than)/;
 const BULK_CONVERSION_PHRASE_RE =
   /(?:ti|ty)\s+le\s+ky(?=\s+(?:(?:khi|cua|cho|voi|tu|trong|theo)\s+){0,2}(?:(?:cac|nhung|moi)\s+)?(?:lo\s+)?(?:gui\s+hang\s+loat|bulk\s*(?:send|velocity))\b)/g;
+const BARE_48H_RE = /(?:\bqua\s*48(?:\s*(?:h|gio))?|\b48\s*h\b|\b48\s*gio\b)/g;
+const BARE_KYC_RE = /\bkyc\b/g;
 const TURNAROUND_ONLY_RE = /(?:thoi gian ky|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 
@@ -214,8 +216,13 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   const matchedTopics: SignVyOpsAgentDispatchKind[] = [];
   if (RENEWAL_EXPIRY_RE.test(text)) matchedTopics.push('renewal_and_expiry_pack');
   if (POST_SEAL_RE.test(text)) matchedTopics.push('post_seal_handoff_pack');
+  const matchedDossierPack = DOSSIER_PLAYBOOK_RE.test(text);
+  const matchedApprovalsPack = APPROVALS_REDLINES_KYC_RE.test(text);
   const textWithoutBulkConversion = text.replace(BULK_CONVERSION_PHRASE_RE, ' ');
-  if (STUCK_INSTALLMENTS_RE.test(textWithoutBulkConversion)) {
+  const textForStuck = matchedApprovalsPack
+    ? textWithoutBulkConversion.replace(BARE_48H_RE, ' ')
+    : textWithoutBulkConversion;
+  if (STUCK_INSTALLMENTS_RE.test(textForStuck)) {
     matchedTopics.push('stuck_signers_and_installments_pack');
   }
   const textWithoutPaymentMilestones = text.replace(PAYMENT_MILESTONE_PHRASE_RE, ' ');
@@ -229,16 +236,23 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (matchedVelocityDeposit || matchedTurnaroundOnly) {
     matchedTopics.push('bulk_velocity_and_deposit_health_pack');
   }
-  if (DOSSIER_PLAYBOOK_RE.test(text)) {
+  if (matchedDossierPack) {
     matchedTopics.push('dossier_readiness_and_playbook_pack');
   }
-  if (APPROVALS_REDLINES_KYC_RE.test(text)) {
+  // When dossier readiness is requested and bare "kyc" is the only Pack #7 term, keep the dossier pack
+  // since Pack #6 already reports kycMissing/kycPending/kycMismatch/kycNeedsReview.
+  const matchedApprovalsWithoutBareKyc = APPROVALS_REDLINES_KYC_RE.test(
+    text.replace(BARE_KYC_RE, ' '),
+  );
+  if (matchedApprovalsPack && (!matchedDossierPack || matchedApprovalsWithoutBareKyc)) {
     matchedTopics.push('approvals_redlines_and_kyc_pack');
   }
 
-  const hasOnlyDossierPack =
-    matchedTopics.length === 1 && matchedTopics[0] === 'dossier_readiness_and_playbook_pack';
-  const textForWindow = hasOnlyDossierPack ? text : text.replace(EXPLICIT_HORIZON_RE, ' ');
+  const hasWindowOnlyPack =
+    matchedTopics.length === 1 &&
+    (matchedTopics[0] === 'dossier_readiness_and_playbook_pack' ||
+      matchedTopics[0] === 'approvals_redlines_and_kyc_pack');
+  const textForWindow = hasWindowOnlyPack ? text : text.replace(EXPLICIT_HORIZON_RE, ' ');
   const windowDays = extractWindowDays(textForWindow);
   return {
     matchedTopics,
