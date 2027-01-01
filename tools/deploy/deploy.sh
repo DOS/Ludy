@@ -4270,7 +4270,11 @@ roll_api() {
       fi
       if [ "${ROLLING_RECOVERY:-0}" = 1 ] && [ "${ROLLING_STANDBY_SERVING:-0}" != 1 ]; then
         local fb_primary='' fb_rolling='' fb_standby_rc=0
-        fb_primary="$(primary_api_port)"
+        if [ -n "$target_cfg" ]; then
+          fb_primary="$(target_primary_api_port "$target_cfg")"
+        else
+          fb_primary="$(primary_api_port)"
+        fi
         fb_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
         rolling_standby_running || fb_standby_rc=$?
         if ((fb_standby_rc == 2)); then
@@ -4312,7 +4316,10 @@ roll_services() {
   load_services || return 1
   # Fail before starting auth, running auth-grants, removing sandboxes, or recreating Caddy if ports are unreserved (#14147).
   if [ "${ROLLING_RECOVERY:-0}" != 1 ]; then
-    target_cfg="$(dc_rolling config 2>/dev/null)" || return 1
+    if ! target_cfg="$(dc_rolling config 2>/dev/null)"; then
+      err 'cannot resolve compose configuration (rolling profile) before rolling services'
+      return 1
+    fi
     if zero_downtime_enabled "$target_cfg" || rolling_upstream_configured; then
       local pre_primary='' pre_rolling=''
       pre_primary="$(target_primary_api_port "$target_cfg")"
@@ -7270,7 +7277,7 @@ do_reload_api() {
   fi
   verify_rolling_parity "$reload_cfg" "$LUDY_IMAGE" "${reload_proj:-ludy}" || die "$EXIT_USAGE" 'api and api-rolling image/mount/env parity check failed (see above)'
   local reload_primary='' reload_rolling='' reload_upstream=''
-  reload_primary="$(primary_api_port)"
+  reload_primary="$(target_primary_api_port "$reload_cfg")"
   reload_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
   valid_port "$reload_primary" || die "$EXIT_USAGE" 'PORT must be a port between 1 and 65535'
   valid_port "$reload_rolling" || die "$EXIT_USAGE" 'API_ROLLING_PORT must be a port between 1 and 65535'
@@ -7288,7 +7295,7 @@ do_reload_api() {
     fi
     die "$EXIT_FAILED" 'zero-downtime api reload failed'
   fi
-  primary_port="$(primary_api_port)"
+  primary_port="$reload_primary"
   url="http://127.0.0.1:$((10#$primary_port))"
   if ! smoke "$url" '' "$ACTIVE_BUILD"; then
     record 'reload-api smoke failed'

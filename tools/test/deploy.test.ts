@@ -4888,6 +4888,31 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(pubPortRollback.out).not.toContain('cannot determine resolved image');
       expect(rawCalls().some((l) => l.includes('compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling'))).toBe(true);
 
+      // reload-api also validates, checks reservation, rolls, and smokes against target Compose config published port (9090), not stale `compose port` (18080).
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}API_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:18080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      const staleReload = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_API_PUBLISHED_PORT: '9090',
+        STUB_UNPRIV_PORT_START: '9091',
+      });
+      expect(staleReload.status, staleReload.out).toBe(2);
+      expect(staleReload.out).toContain('127.0.0.1:9090');
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up') || l.includes('compose up'))).toBe(false);
+
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}API_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:9090 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      const pubPortReload = run(['reload-api'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_API_PUBLISHED_PORT: '9090',
+        STUB_UNPRIV_PORT_START: '9091',
+      });
+      expect(pubPortReload.status, pubPortReload.out).toBe(0);
+      expect(rawCalls().some((l) => l.includes('compose --profile rolling up --detach --no-build --force-recreate --no-deps api-rolling'))).toBe(true);
+      expect(rawCalls().some((l) => l.includes('curl http://127.0.0.1:9090/readyz'))).toBe(true);
+
       // 2. Port reservation: fail closed BEFORE db/migrate/Caddy/worker when either PORT or API_ROLLING_PORT is unreserved.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
       writeFileSync(log, '');
