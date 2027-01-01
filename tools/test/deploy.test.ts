@@ -4888,7 +4888,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         ['v1.1.95', '4', ''],
         ['v1.1.96', '5', 'LUDY_UPSTREAM="127.0.0.1:8080"\n'],
         ['v1.1.97', '6', 'LUDY_UPSTREAM="http://127.0.0.1:8080"\n'],
-      ]) {
+      ] as const) {
         writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\n${upstreamLine}LUDY_CADDY_HEALTH_SETTLE=0\n`);
         writeFileSync(log, '');
         const singleOk = deploy(tag, hex, {
