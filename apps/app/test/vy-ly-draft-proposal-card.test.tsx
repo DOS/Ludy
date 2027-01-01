@@ -663,6 +663,7 @@ function makeCloseIntelDraft(overrides: Partial<CloseIntelDraft> = {}): CloseInt
       maxAbsDeltaAmount: '12000000',
       flaggedItems: [
         {
+          lineKey: 'vat_output',
           category: 'vat_output',
           materiality: 'material',
           sourceStatus: 'compared',
@@ -670,6 +671,26 @@ function makeCloseIntelDraft(overrides: Partial<CloseIntelDraft> = {}): CloseInt
           glOrCurrentAmount: '22000000',
           deltaAmount: '12000000',
           deltaPct: '120',
+        },
+        {
+          lineKey: 'mom_revenue',
+          category: 'flux_mom',
+          materiality: 'material',
+          sourceStatus: 'compared',
+          taxOrBaselineAmount: '80000000',
+          glOrCurrentAmount: '100000000',
+          deltaAmount: '20000000',
+          deltaPct: '25',
+        },
+        {
+          lineKey: 'mom_expense',
+          category: 'flux_mom',
+          materiality: 'moderate',
+          sourceStatus: 'compared',
+          taxOrBaselineAmount: '55000000',
+          glOrCurrentAmount: '60000000',
+          deltaAmount: '5000000',
+          deltaPct: '9.09',
         },
       ],
     },
@@ -771,6 +792,8 @@ describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => 
     expect(viHtml).toContain('vy-ly-close-intel-flagged-items');
     expect(viHtml).toContain('vy-ly-close-intel-alert-codes');
     expect(viHtml).toContain('GTGT đầu ra');
+    expect(viHtml).toContain('Doanh thu thuần (MoM)');
+    expect(viHtml).toContain('Giá vốn &amp; chi phí (MoM)');
     expect(viHtml).toContain('Số dư tiền cuối kỳ âm');
     expect(viHtml).toContain('2026-11');
     expect(viHtml).toContain('/$slug/accounting/month-end');
@@ -782,6 +805,8 @@ describe('VyLyDraftProposalCard close intelligence & cap guard (#14335)', () => 
     const enHtml = renderCard('en', makeCloseIntelDraft());
     expect(enHtml).toContain('Circular 99 account 1381 shortage warning');
     expect(enHtml).toContain('Output VAT');
+    expect(enHtml).toContain('Net revenue (MoM)');
+    expect(enHtml).toContain('COGS &amp; expenses (MoM)');
     expect(enHtml).toContain('Negative ending cash');
     expect(enHtml).toContain('Cashflow &amp; tax trends (6m)');
     expect(enHtml).toContain('Executive close summary draft');

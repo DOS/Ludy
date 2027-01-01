@@ -561,7 +561,22 @@ export const zVyLyTaxFilingReceiptStatusItem = z.strictObject({
 });
 export type VyLyTaxFilingReceiptStatusItem = z.infer<typeof zVyLyTaxFilingReceiptStatusItem>;
 
+export const VY_LY_VARIANCE_LINE_KEYS = [
+  'vat_input',
+  'vat_output',
+  'revenue',
+  'pit',
+  'cit',
+  'bank_cash',
+  'mom_revenue',
+  'mom_expense',
+  'yoy_revenue',
+  'yoy_expense',
+] as const;
+export const zVyLyVarianceLineKey = z.enum(VY_LY_VARIANCE_LINE_KEYS);
+
 export const zVyLyVarianceMemoFlaggedItem = z.strictObject({
+  lineKey: zVyLyVarianceLineKey,
   category: zVyLyVarianceCategory,
   materiality: zVyLyVarianceMateriality,
   sourceStatus: zVyLyVarianceSourceStatus,

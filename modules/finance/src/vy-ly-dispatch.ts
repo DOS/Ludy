@@ -4476,6 +4476,20 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     }
   }
 
+  const mapVarianceLineKey = (
+    id: string,
+    category: VyLyVarianceMemoFlaggedItem['category'],
+  ): VyLyVarianceMemoFlaggedItem['lineKey'] => {
+    if (id.includes('mom_revenue')) return 'mom_revenue';
+    if (id.includes('mom_expense')) return 'mom_expense';
+    if (id.includes('yoy_revenue')) return 'yoy_revenue';
+    if (id.includes('yoy_expense')) return 'yoy_expense';
+    if (category === 'vat_input' || category === 'vat_output' || category === 'revenue' || category === 'pit' || category === 'cit' || category === 'bank_cash') {
+      return category;
+    }
+    return id.includes('expense') ? (category === 'flux_yoy' ? 'yoy_expense' : 'mom_expense') : (category === 'flux_yoy' ? 'yoy_revenue' : 'mom_revenue');
+  };
+
   const flaggedItems: VyLyVarianceMemoFlaggedItem[] = (varianceMemo?.items ?? [])
     .filter(
       (i) =>
@@ -4492,6 +4506,7 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     })
     .slice(0, VY_LY_VARIANCE_FLAGGED_MAX)
     .map((i) => ({
+      lineKey: mapVarianceLineKey(i.id, i.category),
       category: i.category,
       materiality: i.materiality,
       sourceStatus: i.sourceStatus,
@@ -4718,11 +4733,17 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     trends_high_count: trends.counts.high,
     close_summary_completeness: csCompleteness,
     close_summary_skipped_reason: closeSummarySkippedReason,
-    cap_guard_candidates: capGuard.summary.totalCandidates,
+    cap_guard_candidates: capGuard.candidates.length,
     cap_guard_at_risk: canonical(capAtRiskDec),
-    tb_attention_count: tbRollForward.summary.attentionRequiredCount,
+    tb_attention_count: attentionAccounts.length,
     stock_1381_applies: stockClose.applies,
-    item_count: itemCount,
+    item_count:
+      varMaterialCount +
+      varZeroBaselineCount +
+      trends.counts.high +
+      capGuard.candidates.length +
+      attentionAccounts.length +
+      (stockClose.applies ? 1 : 0),
     total_amount: totalAmount,
     currency,
     posted_entries_created: 0,

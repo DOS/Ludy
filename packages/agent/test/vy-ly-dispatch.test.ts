@@ -20,6 +20,7 @@ import {
   validateVyLyDispatchPlanOutput,
   withAiScope,
   type AiMeter,
+  type VyLyDispatchPlanFacts,
   type VyLyDispatchRuntimePort,
 } from '../src/index.ts';
 
@@ -3677,7 +3678,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'Xu hướng dòng tiền và thuế 3 tháng qua cho 2026-11',
       'Xu hướng dòng tiền và thuế 3 tháng vừa qua cho 2026-11',
     ]) {
-      const execFn = vi.fn(async () => ({
+      const execFn = vi.fn(async (_cmd: string, _input: unknown, _key?: string) => ({
         kind: 'close_intelligence_and_cap_guard_pack' as const,
         status: 'prepared' as const,
         legalEntityId: '22222222-2222-4222-8222-222222222222',
@@ -3744,7 +3745,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(dayFiveNovYear.month).toBe('2026-11');
 
     // Ensure orchestrator does NOT pass a bogus lookbackMonths for day-month or "N months ago".
-    const noLookbackExec = vi.fn(async () => ({
+    const noLookbackExec = vi.fn(async (_cmd: string, _input: unknown, _key?: string) => ({
       kind: 'close_intelligence_and_cap_guard_pack' as const,
       status: 'prepared' as const,
       legalEntityId: '22222222-2222-4222-8222-222222222222',

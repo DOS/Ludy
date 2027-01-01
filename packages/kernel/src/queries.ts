@@ -1543,6 +1543,7 @@ export const inboxGet = defineQuery({
             totalCount: parsedVyLyDraft.varianceMemo.totalCount,
             maxAbsDeltaAmount: parsedVyLyDraft.varianceMemo.maxAbsDeltaAmount,
             flaggedItems: parsedVyLyDraft.varianceMemo.flaggedItems.map((item) => ({
+              lineKey: item.lineKey,
               category: item.category,
               materiality: item.materiality,
               sourceStatus: item.sourceStatus,

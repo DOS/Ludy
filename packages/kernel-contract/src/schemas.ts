@@ -2047,6 +2047,18 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
       flaggedItems: z
         .array(
           z.object({
+            lineKey: z.enum([
+              'vat_input',
+              'vat_output',
+              'revenue',
+              'pit',
+              'cit',
+              'bank_cash',
+              'mom_revenue',
+              'mom_expense',
+              'yoy_revenue',
+              'yoy_expense',
+            ]),
             category: z.enum([
               'vat_input',
               'vat_output',

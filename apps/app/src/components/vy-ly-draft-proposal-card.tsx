@@ -1424,9 +1424,9 @@ export function VyLyDraftProposalCard({
                 </TableHeader>
                 <TableBody>
                   {draft.varianceMemo.flaggedItems.map((item, idx) => (
-                    <TableRow key={`${item.category}-${idx}`}>
+                    <TableRow key={`${item.lineKey}-${idx}`}>
                       <TableCell className="px-0 py-1 font-medium text-foreground">
-                        {t(`vyLyDraftCloseIntelVarianceCategories.${item.category}`)}
+                        {t(`vyLyDraftCloseIntelVarianceCategories.${item.lineKey}`)}
                       </TableCell>
                       <TableCell className="px-2 py-1 text-right text-muted-foreground tabular-nums">
                         {item.taxOrBaselineAmount !== null ? f.money(item.taxOrBaselineAmount, draft.currency) : '-'}

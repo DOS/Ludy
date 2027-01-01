@@ -4207,6 +4207,18 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       await c.query('COMMIT');
     });
 
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
     const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
     const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
     const beforeMail = await countRows('ludy_kernel.mail_message', orgId);

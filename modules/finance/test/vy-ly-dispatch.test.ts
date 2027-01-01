@@ -1354,6 +1354,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         maxAbsDeltaAmount: '12000000',
         flaggedItems: [
           {
+            lineKey: 'vat_output' as const,
             category: 'vat_output' as const,
             materiality: 'material' as const,
             sourceStatus: 'compared' as const,
