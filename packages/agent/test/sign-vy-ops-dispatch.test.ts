@@ -673,6 +673,35 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
       }).kind,
     ).toBeNull();
     expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra CA',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'ca_webhooks_and_turnaround_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng ký bằng chữ ký số sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'renewal_and_expiry_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check CA health, webhooks and signing velocity',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'ca_webhooks_and_turnaround_health_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
       sanitizeSignVyOpsTaskText('Check webhook_secret and ca_secret for vnpt_smartca'),
     ).not.toContain('webhook_secret');
     expect(

@@ -84,8 +84,10 @@ const DOSSIER_PLAYBOOK_RE =
 const APPROVALS_REDLINES_KYC_RE =
   /(?:duyet noi bo|phe duyet noi bo|duyet truoc khi gui|cho duyet noi bo|pre[- ]?send approvals?|internal approvals?|approval bottlenecks?|stalled approvals?|redlines?|sua dieu khoan|yeu cau sua dieu khoan|phan hoi dieu khoan|change requests?|clause (?:redlines?|changes?|requests?)|\bkyc\b|dkkd|xac minh nguoi ky|doi chieu ho so tuy than)/;
 const CA_WEBHOOKS_TURNAROUND_RE =
-  /(?:\bwebhooks?\b|\bca\s+(?:connection|connections|health|status|provider|providers|signing|request|requests|cert|certs|reliability)\b|\b(?:vnpt_smartca|viettel_mysign|misa_wesign|smartca|mysign|wesign)\b|\bpades\b|chu ky so|(?:nha cung cap|ket noi|yeu cau ky|suc khoe)\s+ca\b|loi\s+webhook|giao\s+nhan\s+webhook|webhook\s+(?:deliver(?:y|ies)|fail(?:ure|ures|ing)?|status|health|reliability)|http\s*(?:4xx|5xx|429))/;
-const TOC_DO_KY_PHRASE_RE = /toc do ky(?![a-z])/g;
+  /(?:\bwebhooks?\b|\bca\s+(?:connection|connections|health|status|provider|providers|signing|request|requests|cert|certs|reliability)\b|\b(?:vnpt_smartca|viettel_mysign|misa_wesign|smartca|mysign|wesign)\b|\bpades\b|(?:nha cung cap|ket noi|yeu cau ky|suc khoe)\s+ca\b|loi\s+webhook|giao\s+nhan\s+webhook|webhook\s+(?:deliver(?:y|ies)|fail(?:ure|ures|ing)?|status|health|reliability)|http\s*(?:4xx|5xx|429))/;
+const CA_CHU_KY_SO_WEAK_RE = /chu ky so/;
+const BARE_UPPERCASE_CA_RE = /(?<![\p{L}\p{N}_])CA(?![\p{L}\p{N}_])/u;
+const CA_VELOCITY_OVERLAP_RE = /(?:toc do ky(?![a-z])|(?:signing|completion)\s*velocity)/g;
 const BULK_CONVERSION_PHRASE_RE =
   /(?:ti|ty)\s+le\s+ky(?=\s+(?:(?:khi|cua|cho|voi|tu|trong|theo)\s+){0,2}(?:(?:cac|nhung|moi)\s+)?(?:lo\s+)?(?:gui\s+hang\s+loat|bulk\s*(?:send|velocity))\b)/g;
 const BARE_48H_RE = /(?:\bqua\s*48(?:\s*(?:hours?|hrs?|h|gio))?\b|\b48\s*(?:hours?|hrs?|h|gio)\b)/g;
@@ -227,7 +229,10 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (POST_SEAL_RE.test(text)) matchedTopics.push('post_seal_handoff_pack');
   const matchedDossierPack = DOSSIER_PLAYBOOK_RE.test(text);
   const matchedApprovalsPack = APPROVALS_REDLINES_KYC_RE.test(text);
-  const matchedCaWebhooksPack = CA_WEBHOOKS_TURNAROUND_RE.test(normalizeTextForCaMatch(sanitized));
+  const isAllCaps = /\p{L}/u.test(sanitized) && sanitized === sanitized.toUpperCase();
+  const matchedBareCa = !isAllCaps && BARE_UPPERCASE_CA_RE.test(sanitized);
+  const matchedCaWebhooksPack =
+    matchedBareCa || CA_WEBHOOKS_TURNAROUND_RE.test(normalizeTextForCaMatch(sanitized));
   const textWithoutBulkConversion = text.replace(BULK_CONVERSION_PHRASE_RE, ' ');
   const textForStuck =
     matchedApprovalsPack || matchedCaWebhooksPack
@@ -242,7 +247,7 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   }
   const textWithoutDepositContracts = text.replace(DEPOSIT_CONTRACT_PHRASE_RE, ' ');
   const textForVelocity = matchedCaWebhooksPack
-    ? textWithoutDepositContracts.replace(TOC_DO_KY_PHRASE_RE, ' ')
+    ? textWithoutDepositContracts.replace(CA_VELOCITY_OVERLAP_RE, ' ')
     : textWithoutDepositContracts;
   const matchedVelocityDeposit = VELOCITY_DEPOSIT_RE.test(textForVelocity);
   const matchedTurnaroundOnly =
@@ -264,6 +269,9 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
     matchedTopics.push('approvals_redlines_and_kyc_pack');
   }
   if (matchedCaWebhooksPack) {
+    matchedTopics.push('ca_webhooks_and_turnaround_health_pack');
+  } else if (matchedTopics.length === 0 && CA_CHU_KY_SO_WEAK_RE.test(text)) {
+    // Treat generic "chu ky so" as a weak signal so it never makes existing renewal/other prompts ambiguous.
     matchedTopics.push('ca_webhooks_and_turnaround_health_pack');
   }
 
