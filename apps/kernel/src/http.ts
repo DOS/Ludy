@@ -2338,13 +2338,18 @@ export function createHttpApp(deps: HttpDeps) {
   // their preflights are answered here, before the rate limit and the session check (a preflight carries no token).
   app.use('*', corsMiddleware(config.CORS_ALLOWED_ORIGINS));
 
+  const HEALTHZ_PROBE_TIMEOUT_MS = 2_000;
   type ReadinessResult =
     | { ready: true }
     | { ready: false; reason: 'database' | 'schema' | 'jobs_schema' | 'auth_grants' | 'worker_build' };
 
-  const checkReadiness = async (): Promise<ReadinessResult> => {
+  const checkReadiness = async (signal?: { timedOut: boolean }): Promise<ReadinessResult> => {
     const client = await deps.pool.connect().catch(() => null);
     if (!client) return { ready: false, reason: 'database' };
+    if (signal?.timedOut) {
+      client.release(true);
+      return { ready: false, reason: 'database' };
+    }
     try {
       const missing = await schemaMissing(client, config.MIGRATIONS_DIR);
       if (missing.length > 0) return { ready: false, reason: 'schema' };
@@ -2369,7 +2374,7 @@ export function createHttpApp(deps: HttpDeps) {
     } catch {
       return { ready: false, reason: 'database' };
     } finally {
-      client.release();
+      client.release(Boolean(signal?.timedOut));
     }
   };
 
@@ -2377,14 +2382,24 @@ export function createHttpApp(deps: HttpDeps) {
   let initialReadyProbe: Promise<ReadinessResult> | null = null;
   const probeInitialReadiness = (): Promise<ReadinessResult> => {
     if (!initialReadyProbe) {
-      initialReadyProbe = checkReadiness()
-        .then((result) => {
-          if (result.ready) initialReady = true;
-          return result;
-        })
-        .finally(() => {
-          initialReadyProbe = null;
-        });
+      const signal = { timedOut: false };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const run = checkReadiness(signal).then((result) => {
+        if (!signal.timedOut && result.ready) initialReady = true;
+        return result;
+      });
+      const deadline = new Promise<ReadinessResult>((resolve) => {
+        timer = setTimeout(() => {
+          signal.timedOut = true;
+          resolve({ ready: false, reason: 'database' });
+        }, HEALTHZ_PROBE_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      const currentProbe = Promise.race([run, deadline]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+        if (initialReadyProbe === currentProbe) initialReadyProbe = null;
+      });
+      initialReadyProbe = currentProbe;
     }
     return initialReadyProbe;
   };

@@ -4820,6 +4820,17 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       expect(unreservedMultiOptOut.status, unreservedMultiOptOut.out).toBe(2);
       expect(unreservedMultiOptOut.out).toContain('not reserved against unprivileged host-local binds');
 
+      // rollback also refuses unreserved ports before touching auth, auth-grants, sandboxes, or Caddy.
+      writeFileSync(log, '');
+      const unreservedRollback = run(['rollback'], {
+        STUB_SERVICES: SPLIT,
+        STUB_ROLLING_SERVICES: 'api-rolling',
+        STUB_UNPRIV_PORT_START: '1024',
+      });
+      expect(unreservedRollback.status, unreservedRollback.out).toBe(2);
+      expect(unreservedRollback.out).toContain('not reserved against unprivileged host-local binds');
+      expect(rawCalls().some((l) => l.includes('compose up') || l.includes('compose run') || l.includes('compose rm'))).toBe(false);
+
       // Privileged standby port (< 1024) alone does NOT bypass primary PORT check when ip_unprivileged_port_start=1024.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=809\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:809"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
       writeFileSync(log, '');

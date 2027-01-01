@@ -146,4 +146,52 @@ describe('startup-latched /healthz readiness gate (#14147)', () => {
     expect(h.status).toBe(200);
     expect(connects).toBe(1);
   });
+
+  it('expires a stalled cold-start probe after the deadline, destroys the late client, and allows retry', async () => {
+    let calls = 0;
+    let releasedWithError: boolean | undefined;
+    let unblockFirst!: () => void;
+    const firstBlocked = new Promise<void>((resolve) => {
+      unblockFirst = resolve;
+    });
+    const pool = {
+      connect: async () => {
+        calls += 1;
+        if (calls === 1) {
+          await firstBlocked;
+          return {
+            query: async () => ({ rows: [] }),
+            release: (err?: boolean) => {
+              releasedWithError = err;
+            },
+          };
+        }
+        return {
+          query: async (sql: string) => {
+            if (sql.includes('schema_migrations')) return { rows: [] };
+            if (sql.includes('jobs_schema_version')) return { rows: [{ version: pgBossSchemaVersion() }] };
+            if (sql.includes('auth_grants_ready')) return { rows: [{ ok: true }] };
+            throw new Error(`unexpected query: ${sql}`);
+          },
+          release: () => {},
+        };
+      },
+    } as unknown as pg.Pool;
+
+    const app = makeApp({ healthzGateReady: true, pool });
+    const timedOut = await app.request('/healthz');
+    expect(timedOut.status).toBe(503);
+    expect(await timedOut.json()).toEqual({ ok: false });
+
+    // Next probe retries cleanly and latches 200 even before the first stalled client settles.
+    const recovered = await app.request('/healthz');
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toEqual({ ok: true });
+    expect(calls).toBe(2);
+
+    // Late stalled client is destroyed via release(true) instead of poisoning the pool.
+    unblockFirst();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(releasedWithError).toBe(true);
+  });
 });

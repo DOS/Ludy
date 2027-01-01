@@ -3805,6 +3805,7 @@ rolling_standby_running() {
     return $?
   fi
   proj="$(compose_project 2>/dev/null)" || return 2
+  [ -n "$proj" ] || return 2
   ps_out="$(docker ps \
     --filter status=running \
     --filter "label=com.docker.compose.project=$proj" \
@@ -4170,6 +4171,13 @@ roll_services() {
     other_all_in_one=ludy
   fi
   load_services || return 1
+  # Fail before starting auth, running auth-grants, removing sandboxes, or recreating Caddy if ports are unreserved (#14147).
+  if [ "${ROLLING_RECOVERY:-0}" != 1 ] && { zero_downtime_enabled || rolling_upstream_configured; }; then
+    local pre_primary='' pre_rolling=''
+    pre_primary="$(primary_api_port)"
+    pre_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    check_rolling_ports_reserved "$pre_primary" "$pre_rolling" || return 1
+  fi
   mapfile -t infra < <(infra_services)
   if has_service auth; then
     log 'starting Supabase Auth (it migrates its own schema before it is healthy)'
@@ -4185,13 +4193,6 @@ roll_services() {
   if has_service crove-extract && ! has_service ludy-extract; then remove_orphan_service ludy-extract || return 1; fi
   if has_service crove-media && ! has_service ludy-media; then remove_orphan_service ludy-media || return 1; fi
   for s in "${infra[@]}"; do if [ "$s" != auth ]; then rest+=("$s"); fi; done
-  # Fail before recreating Caddy with multi-upstream LUDY_UPSTREAM if loopback ports are unreserved (#14147).
-  if [ "${ROLLING_RECOVERY:-0}" != 1 ] && { zero_downtime_enabled || rolling_upstream_configured; }; then
-    local pre_primary='' pre_rolling=''
-    pre_primary="$(primary_api_port)"
-    pre_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
-    check_rolling_ports_reserved "$pre_primary" "$pre_rolling" || return 1
-  fi
   if ((${#rest[@]} > 0)); then
     log "starting ${rest[*]}"
     up "${rest[@]}" || return 1
@@ -6996,6 +6997,17 @@ do_rollback() {
   fi
   verify_rollback_storage "$rb_config" "${rb_proj:-ludy}" "$prev_img" "$previous" "$current" \
     "$cur_db_specs" "$cur_pgdata_sub" "$cur_files_specs" "$cur_keys_specs" "$cur_archive_specs"
+  # Fail before clearing pre-activate snapshot or touching auth/sandboxes/Caddy if loopback ports are unreserved (#14147).
+  if zero_downtime_enabled || rolling_upstream_configured; then
+    local rb_primary='' rb_rolling=''
+    rb_primary="$(primary_api_port)"
+    rb_rolling="$(setting_value_nonempty API_ROLLING_PORT 8081)"
+    if ! check_rolling_ports_reserved "$rb_primary" "$rb_rolling"; then
+      abort_rollback_pre_services "$previous" "$current" \
+        'loopback upstream ports not reserved' \
+        "cannot roll back to $previous with multi-upstream LUDY_UPSTREAM or LUDY_ZERO_DOWNTIME=1 until both PORT and API_ROLLING_PORT are reserved (see above); nothing running was changed"
+    fi
+  fi
   clear_pre_activate_snap
   if ! roll_services "$(direction_to "$previous" "$current")"; then
     RECOVER_FAILED_CONFIG="$rb_config"
