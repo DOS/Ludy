@@ -303,6 +303,19 @@ export function VyLyDispatchPanel({
         idempotencyKey: intentKey,
         ...entityField,
       };
+    } else if (selectedKind === 'tax_filing_and_purchase_reconcile_pack') {
+      const normalizedPeriod = vatPeriod.trim().toUpperCase();
+      if (!VAT_PERIOD_RE.test(normalizedPeriod)) {
+        setValidationError(t('errors.invalidTaxFilingPeriod'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: normalizedPeriod,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
     } else {
       if (!ISO_DATE_RE.test(asOfDate)) {
         setValidationError(t('errors.invalidDate'));
@@ -558,10 +571,13 @@ export function VyLyDispatchPanel({
                     </div>
                   ) : null}
 
-                  {selectedKind === 'vat_tie_audit_brief' ? (
+                  {selectedKind === 'vat_tie_audit_brief' ||
+                  selectedKind === 'tax_filing_and_purchase_reconcile_pack' ? (
                     <div className="min-w-0 space-y-1">
                       <label htmlFor={`${idBase}-vat-period`} className="block text-xs font-medium text-foreground">
-                        {t('fields.vatPeriod')}
+                        {selectedKind === 'tax_filing_and_purchase_reconcile_pack'
+                          ? t('fields.taxFilingPeriod')
+                          : t('fields.vatPeriod')}
                       </label>
                       <Input
                         id={`${idBase}-vat-period`}

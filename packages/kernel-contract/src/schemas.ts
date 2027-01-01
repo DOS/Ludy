@@ -1942,6 +1942,88 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     itemCount: z.number().int().nonnegative(),
     taintedAiInput: z.boolean(),
   }),
+  z.object({
+    draftType: z.literal('tax_filing_and_purchase_reconcile_pack'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    period: z.string().regex(/^(20\d{2}|2100)-(0[1-9]|1[0-2]|Q[1-4])$/),
+    citQuarter: z.string().regex(/^(20\d{2}|2100)-Q[1-4]$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    localizationPack: z.enum(['vn', 'global']),
+    regime: z.enum(['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme']),
+    vnTaxScanSkipped: z.boolean(),
+    missingInvoices: z.object({
+      skippedReason: z.enum(['non_vn_or_non_vnd']).nullable(),
+      periodsScanned: z.number().int().nonnegative(),
+      periodsSkippedTooLarge: z.number().int().nonnegative(),
+      listDoneCount: z.number().int().nonnegative(),
+      missingCount: z.number().int().nonnegative(),
+      missingTotal: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      missingTotalUnknownCount: z.number().int().nonnegative(),
+    }),
+    citEstimate: z.object({
+      skippedReason: z
+        .enum([
+          'non_vn_or_non_vnd',
+          'household',
+          'tt58_percentage_method',
+          'non_calendar_fiscal_year',
+          'year_unsupported',
+          'quarter_not_started',
+        ])
+        .nullable(),
+      quarterEnded: z.boolean().nullable(),
+      profitYtd: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+      profitQuarter: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+      ratePercent: z.string().max(16).nullable(),
+      estimateYtd: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+      estimateQuarter: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+      booked3334YearCredit: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+      booked3334Balance: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+      priorYearTrueUps: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+      toBook: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+    }),
+    fct: z.object({
+      skippedReason: z.enum(['non_vn_or_non_vnd']).nullable(),
+      draftCount: z.number().int().nonnegative(),
+      postedCount: z.number().int().nonnegative(),
+      voidedCount: z.number().int().nonnegative(),
+      assessedTaxTotal: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      assessedCitTotal: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      assessedVatTotal: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      unassessedCandidateCount: z.number().int().nonnegative(),
+      unassessedCandidateTotal: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      filingStatus: z.enum(['not_filed', 'filed', 'receipt_stored']),
+    }),
+    receipts: z.object({
+      storedKindCount: z.number().int().min(0).max(7),
+      totalKindCount: z.literal(7),
+      statuses: z
+        .array(
+          z.object({
+            returnKind: z.enum([
+              'vat_01_gtgt',
+              'vat_01_cnkd',
+              'pit_05_kk',
+              'pit_05_qtt',
+              'cit_03_tndn',
+              'fs_annual',
+              'fct_01_ntnn',
+            ]),
+            basisPeriod: z.string().regex(/^(20\d{2}|2100)(?:-(0[1-9]|1[0-2]|Q[1-4]))?$/),
+            status: z.enum(['not_filed', 'filed', 'receipt_stored']),
+            receiptCount: z.number().int().nonnegative(),
+            latestSubmittedOn: zLocalDate.nullable(),
+          }),
+        )
+        .length(7),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+  }),
 ]);
 export type InboxVyLyDraftPreview = z.infer<typeof zInboxVyLyDraftPreview>;
 

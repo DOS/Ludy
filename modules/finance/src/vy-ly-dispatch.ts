@@ -17,6 +17,7 @@
 //     9. bad_debt_and_cash_forecast_pack -> reads finance.bad_debt.provision (reuses provisionBalance) + finance.cash_forecast (zero post/send/transfer)
 //    10. cit_evidence_and_expense_variance_pack -> reads evaluateCitExpenseEvidencePeriod + financeExpenseVariance (zero post/send/transfer)
 //    11. working_capital_and_inventory_health_pack -> reads financeWorkingCapitalWorkbench + financeInventoryHealthWorkbench (zero post/send/transfer)
+//    12. tax_filing_and_purchase_reconcile_pack -> reads collectMissing/reconcilePeriod + financeCitEstimate + loadFctPeriodExposure + tax_filing_receipt (zero post/send/file)
 // - finance.vy_ly.draft_acknowledge (R3 proposal command, owner/admin, four-eyes, fresh step-up):
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
@@ -32,6 +33,7 @@ import {
   CIT_EVIDENCE_CATEGORY_VALUES,
   CLOSE_AUTOPILOT_PACK_VERSION,
   RECEIVABLE_REVIEW_BANDS,
+  TAX_FILING_RETURN_KIND_VALUES,
   VY_LY_BOOKS_HEALTH_CHECKS_MAX,
   VY_LY_CASH_SHORTFALL_WEEKS_MAX,
   VY_LY_DISPATCH_COMMAND,
@@ -66,6 +68,7 @@ import {
   type VyLyReadinessResult,
   type VyLyReadinessStatus,
   type VyLyRecurringExpenseDraftItem,
+  type VyLyTaxFilingReceiptStatusItem,
   type VyLyTaxRiskFindingBriefItem,
   type VyLyUnusualEntryBriefItem,
   type VyLyVatFlaggedInvoiceItem,
@@ -89,6 +92,7 @@ import { openBankLine } from './bank-open-line.ts';
 import { orgLocale } from './book-currency.ts';
 import { financeBooksHealthSummary } from './books-health.ts';
 import { financeCashForecast } from './cash-forecast.ts';
+import { financeCitEstimate } from './cit-estimate.ts';
 import { evaluateCitExpenseEvidencePeriod } from './cit-expense-evidence.ts';
 import { readCollectionSetting } from './collection-settings.ts';
 import { dailyDisbursementSpent, getOrgDisbursementPolicy, vietnamToday } from './disbursement.ts';
@@ -102,10 +106,18 @@ import { canonical } from './domain/money.ts';
 import { lockCovers, monthBounds } from './domain/month-close.ts';
 import { invoicesForStage, noticeLevel, totalOf, type NoticeLevel } from './domain/payment-reminder.ts';
 import { REFERENCE_PERCENT } from './domain/receivable-review.ts';
+import {
+  TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES,
+  TAX_FILING_RECEIPT_MAX_BYTES,
+  resolveTaxFilingLifecycle,
+} from './domain/tax-filing-receipt.ts';
+import { vatPeriod, vatPeriodOf } from './domain/vat-return.ts';
 import { financeExpenseVariance } from './expense-variance.ts';
+import { loadFctPeriodExposure } from './fct.ts';
 import { fiscalYearEndMonthForPeriod, readFiscalYearEndMonth } from './fiscal-year.ts';
 import { financeInventoryHealthWorkbench } from './inventory-health.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
+import { collectMissing } from './missing-invoices.ts';
 import {
   LY_FINANCE_TOOL_NAMES,
   executeLyFinanceTool,
@@ -116,6 +128,7 @@ import {
 } from './ly-ops-tools.ts';
 import { invoiceKey, loadCustomers, receivableAccountPrefix } from './payment-reminders.ts';
 import { databaseToday, monthOf, periodLockedThrough } from './period-lock.ts';
+import { reconcilePeriod } from './portal-list.ts';
 import { financeRecurringExpenseTemplatesListQuery } from './recurring-expenses.ts';
 import { effectiveBooksRegime } from './statements-regime.ts';
 import { financeTaxRiskAuditPeriod } from './tax-risk-audit.ts';
@@ -312,6 +325,13 @@ export function computeVyLyDispatchRequestHash(
                           asOfDate: input.asOfDate ?? null,
                           lang: input.lang ?? 'vi',
                         }
+                      : input.kind === 'tax_filing_and_purchase_reconcile_pack'
+                        ? {
+                            kind: input.kind,
+                            legalEntityId: legalEntityId.toLowerCase(),
+                            period: input.period,
+                            lang: input.lang ?? 'vi',
+                          }
                     : input.kind === 'ar_reminder_drafts'
             ? {
                 kind: input.kind,
@@ -410,7 +430,8 @@ type VyLyDraftProposalType =
   | 'books_health_and_unusual_entries_pack'
   | 'bad_debt_and_cash_forecast_pack'
   | 'cit_evidence_and_expense_variance_pack'
-  | 'working_capital_and_inventory_health_pack';
+  | 'working_capital_and_inventory_health_pack'
+  | 'tax_filing_and_purchase_reconcile_pack';
 
 async function findExistingDraftProposal(
   ctx: CommandContext,
@@ -3589,6 +3610,661 @@ async function handleWorkingCapitalAndInventoryHealthPackDispatch(
   });
 }
 
+function expandTaxFilingMissingPeriods(periodKey: string, dbToday: string): string[] {
+  const period = vatPeriod(periodKey);
+  if (period.kind === 'month') {
+    if (period.from > dbToday) return [];
+    return [period.period, vatPeriodOf(period.from, 'quarter')];
+  }
+  const year = period.period.slice(0, 4);
+  const q = Number(period.period.slice(6));
+  const startMonth = (q - 1) * 3 + 1;
+  const candidates = [
+    period.period,
+    `${year}-${String(startMonth).padStart(2, '0')}`,
+    `${year}-${String(startMonth + 1).padStart(2, '0')}`,
+    `${year}-${String(startMonth + 2).padStart(2, '0')}`,
+  ];
+  return candidates.filter((p) => vatPeriod(p).from <= dbToday);
+}
+
+function toIsoDateOnly(value: Date | string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  return (value instanceof Date ? value.toISOString() : String(value)).slice(0, 10);
+}
+
+async function handleTaxFilingAndPurchaseReconcilePackDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'tax_filing_and_purchase_reconcile_pack' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được gói rà soát khai thuế và đối chiếu mua vào',
+    );
+  }
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'tax_filing_and_purchase_reconcile_pack',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'tax_filing_and_purchase_reconcile_pack',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const queryCtx = ctx as unknown as QueryContext;
+  const dbToday = await databaseToday(ctx.trx);
+  const period = vatPeriod(input.period);
+  if (period.from > dbToday) {
+    throw new DomainError(
+      'INVALID_PERIOD',
+      422,
+      'Kỳ khai thuế chưa bắt đầu; vui lòng chọn kỳ hiện tại hoặc kỳ trước đó',
+    );
+  }
+  const effectiveAsOf = period.to < dbToday ? period.to : dbToday;
+  const citQuarter = period.kind === 'quarter' ? period.period : vatPeriodOf(period.from, 'quarter');
+  const lang = input.lang ?? 'vi';
+
+  // Run sequentially on ctx.trx (single pg.Client inside command transaction).
+  const locale = await orgLocale(ctx);
+  const currency = locale.baseCurrency.trim().toUpperCase();
+  const regime = (await effectiveBooksRegime(queryCtx, legalEntityId, effectiveAsOf)).regime;
+  const isVnVnd =
+    locale.localizationPack === 'vn' &&
+    currency === 'VND' &&
+    (regime === 'tt133' || regime === 'tt99');
+
+  if (!isVnVnd) {
+    ctx.audit({
+      dispatch_kind: 'tax_filing_and_purchase_reconcile_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      period: period.period,
+      cit_quarter: citQuarter,
+      as_of_date: effectiveAsOf,
+      status: 'empty',
+      vn_tax_scan_skipped: true,
+      no_data: true,
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'tax_filing_and_purchase_reconcile_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  // 1. Missing portal purchase invoices (deduplicated across quarter + month portal lists via collectMissing).
+  const scanPeriods = expandTaxFilingMissingPeriods(period.period, dbToday);
+  let listDoneCount = 0;
+  const { missing: missingByPeriod, skipped: skippedTooLarge } = await collectMissing(
+    scanPeriods,
+    async (scanPeriod) => {
+      const { lists, reconciliation } = await reconcilePeriod(
+        queryCtx,
+        scanPeriod,
+        legalEntityId,
+        'purchase',
+      );
+      listDoneCount += lists.filter((l) => l.status === 'done').length;
+      const filterToMonth = period.kind === 'month' && scanPeriod !== period.period;
+      return reconciliation.items.flatMap((item) => {
+        if (item.outcome !== 'missing' || !item.portal) return [];
+        if (
+          filterToMonth &&
+          (item.portal.issueDate < period.from || item.portal.issueDate > period.to)
+        ) {
+          return [];
+        }
+        return [
+          {
+            sellerName: item.portal.sellerName,
+            sellerTaxCode: item.portal.sellerTaxCode,
+            template: item.portal.template,
+            series: item.portal.series,
+            number: item.portal.number,
+            issueDate: item.portal.issueDate,
+            total: item.portal.total,
+            currency: item.portal.currency,
+          },
+        ];
+      });
+    },
+  );
+  let missingCount = 0;
+  let missingTotalDec = money('0');
+  let missingTotalUnknownCount = 0;
+  for (const group of missingByPeriod) {
+    for (const item of group.items) {
+      missingCount += 1;
+      if (item.total !== null && item.currency.trim().toUpperCase() === 'VND') {
+        const parsedTotal = money(item.total).toDecimalPlaces(4, Decimal.ROUND_HALF_UP);
+        missingTotalDec = missingTotalDec.plus(Decimal.max(parsedTotal, money('0')));
+      } else {
+        missingTotalUnknownCount += 1;
+      }
+    }
+  }
+  const missingTotal = canonical(missingTotalDec);
+
+  // 2. Quarterly CIT estimate vs booked TK 3334 (gracefully skip household, TT58 percent method, unsupported year, unstarted quarter).
+  let citSkippedReason:
+    | 'household'
+    | 'tt58_percentage_method'
+    | 'non_calendar_fiscal_year'
+    | 'year_unsupported'
+    | 'quarter_not_started'
+    | null = null;
+  let citQuarterEnded: boolean | null = null;
+  let citProfitYtd: string | null = null;
+  let citProfitQuarter: string | null = null;
+  let citRatePercent: string | null = null;
+  let citEstimateYtd: string | null = null;
+  let citEstimateQuarter: string | null = null;
+  let citBookedYearCredit: string | null = null;
+  let citBookedBalance: string | null = null;
+  let citPriorYearTrueUps: string | null = null;
+  let citToBook: string | null = null;
+  let citHasData = false;
+  try {
+    const cit = await financeCitEstimate(queryCtx, { quarter: citQuarter, legalEntityId }, dbToday);
+    if (!cit.calendarYear) {
+      citSkippedReason = 'non_calendar_fiscal_year';
+    } else {
+      citQuarterEnded = cit.quarterEnded;
+      citProfitYtd = roundMoney4(cit.profitYtd);
+      citProfitQuarter = roundMoney4(cit.profitQuarter);
+      citRatePercent = cit.rate.percent.slice(0, 16);
+      citEstimateYtd = nonNegativeMoney4(cit.estimateYtd);
+      citEstimateQuarter = roundMoney4(cit.estimateQuarter);
+      citBookedYearCredit = roundMoney4(cit.booked.credit);
+      citBookedBalance = roundMoney4(cit.booked.balance);
+      citPriorYearTrueUps = roundMoney4(cit.booked.priorYearTrueUps);
+      citToBook = roundMoney4(cit.toBook);
+      citHasData =
+        !cit.empty ||
+        !money(cit.booked.credit).isZero() ||
+        !money(cit.booked.balance).isZero() ||
+        !money(cit.booked.priorYearTrueUps).isZero();
+    }
+  } catch (err) {
+    if (err instanceof DomainError) {
+      if (err.code === 'CIT_NOT_FOR_COMPANY') citSkippedReason = 'household';
+      else if (err.code === 'CIT_TT58_PERCENTAGE_METHOD') citSkippedReason = 'tt58_percentage_method';
+      else if (err.code === 'CIT_YEAR_UNSUPPORTED') citSkippedReason = 'year_unsupported';
+      else if (err.code === 'CIT_QUARTER_NOT_STARTED') citSkippedReason = 'quarter_not_started';
+      else throw err;
+    } else {
+      throw err;
+    }
+  }
+
+  // 3. FCT Form 01/NTNN exposure & unassessed foreign purchase candidates (uncapped SQL aggregates, zero PII; includes monthly assessments inside a quarterly pack).
+  const fct = await loadFctPeriodExposure(queryCtx, period.period, legalEntityId);
+  const unassessedCandidateTotalDec = Decimal.max(
+    money(fct.unassessedCandidateTotalVnd).toDecimalPlaces(4, Decimal.ROUND_HALF_UP),
+    money('0'),
+  );
+  const fctAssessedTaxDec = Decimal.max(
+    money(fct.assessedTaxTotalVnd).toDecimalPlaces(4, Decimal.ROUND_HALF_UP),
+    money('0'),
+  );
+  const fctHasData =
+    fct.draftCount > 0 ||
+    fct.postedCount > 0 ||
+    fct.voidedCount > 0 ||
+    fct.unassessedCandidateCount > 0;
+
+  // 4. Archived filing receipt status across all 7 return_kind values (same file-integrity gates as taxFilingReceiptList).
+  // - Annual kinds follow Vietnamese tax law: pit_05_qtt = calendar year; cit_03_tndn & fs_annual = entity fiscal year (readFiscalYearEndMonth).
+  // - Sub-annual kinds accept the other filing frequency: a month accepts its containing quarter; a quarter accepts either the quarter key or all 3 monthly keys covered.
+  const calendarYear = period.period.slice(0, 4);
+  const fyEndMonth = await readFiscalYearEndMonth(queryCtx, legalEntityId);
+  const fiscalYear = String(fiscalYearOfDate(period.to, fyEndMonth));
+  const subAnnualKeys = (() => {
+    if (period.kind === 'month') {
+      return [period.period, vatPeriodOf(period.from, 'quarter')];
+    }
+    const year = period.period.slice(0, 4);
+    const q = Number(period.period.slice(6));
+    const startMonth = (q - 1) * 3 + 1;
+    return [
+      period.period,
+      `${year}-${String(startMonth).padStart(2, '0')}`,
+      `${year}-${String(startMonth + 1).padStart(2, '0')}`,
+      `${year}-${String(startMonth + 2).padStart(2, '0')}`,
+    ];
+  })();
+  const quarterMonthKeys = period.kind === 'quarter' ? subAnnualKeys.slice(1) : [];
+
+  const receiptAggRows = await ctx.trx
+    .selectFrom('ludy_finance.tax_filing_receipt as r')
+    .innerJoin('ludy_kernel.file as f', (join) =>
+      join.onRef('f.org_id', '=', 'r.org_id').onRef('f.id', '=', 'r.file_id'),
+    )
+    .select([
+      'r.return_kind',
+      'r.period',
+      sql<string>`count(*)::text`.as('receipt_count'),
+      sql<string | null>`max(r.submitted_on)::text`.as('latest_submitted_on'),
+    ])
+    .where('r.org_id', '=', ctx.orgId)
+    .where('r.legal_entity_id', '=', legalEntityId)
+    .where('f.source', 'in', [...TAX_FILING_RECEIPT_ALLOWED_FILE_SOURCES])
+    .where('f.created_by', 'is not', null)
+    .where((eb) => eb('f.created_by', '=', eb.ref('r.recorded_by')))
+    .where('f.original_deleted_at', 'is', null)
+    .where(sql<boolean>`lower(f.sha256) = lower(r.file_sha256)`)
+    .where(sql<boolean>`f.size_bytes > 0 AND f.size_bytes <= ${TAX_FILING_RECEIPT_MAX_BYTES}`)
+    .where((eb) =>
+      eb.or([
+        eb.and([
+          eb('r.content_type', '=', 'application/pdf'),
+          eb('f.content_type', '=', 'application/pdf'),
+        ]),
+        eb.and([
+          eb('r.content_type', 'in', ['application/xml', 'text/xml']),
+          eb('f.content_type', 'in', ['application/xml', 'text/xml']),
+        ]),
+      ]),
+    )
+    .where((eb) =>
+      eb.or([
+        eb('f.upload_entity_id', 'is', null),
+        eb('f.upload_entity_id', '=', eb.ref('r.legal_entity_id')),
+      ]),
+    )
+    .where((eb) =>
+      eb.or([
+        eb.and([eb('r.return_kind', '=', 'pit_05_qtt'), eb('r.period', '=', calendarYear)]),
+        eb.and([
+          eb('r.return_kind', 'in', ['cit_03_tndn', 'fs_annual']),
+          eb('r.period', '=', fiscalYear),
+        ]),
+        eb.and([
+          eb('r.return_kind', 'not in', ['pit_05_qtt', 'cit_03_tndn', 'fs_annual']),
+          eb('r.period', 'in', subAnnualKeys),
+        ]),
+      ]),
+    )
+    .groupBy(['r.return_kind', 'r.period'])
+    .execute();
+
+  const receiptByKindAndPeriod = new Map<
+    string,
+    Map<string, { count: number; latestSubmittedOn: string | null }>
+  >();
+  for (const row of receiptAggRows) {
+    let byPeriod = receiptByKindAndPeriod.get(row.return_kind);
+    if (!byPeriod) {
+      byPeriod = new Map();
+      receiptByKindAndPeriod.set(row.return_kind, byPeriod);
+    }
+    byPeriod.set(row.period, {
+      count: Number(row.receipt_count),
+      latestSubmittedOn: toIsoDateOnly(row.latest_submitted_on),
+    });
+  }
+
+  const vatMarksRes = await sql<{ period: string; status: string }>`
+    SELECT DISTINCT ON (v.period) v.period, v.status
+    FROM ludy_finance.vat_return_filed v
+    WHERE v.org_id = ${ctx.orgId}::uuid
+      AND v.legal_entity_id = ${legalEntityId}::uuid
+      AND v.period = ANY(${subAnnualKeys}::text[])
+    ORDER BY v.period, v.created_at DESC, v.id DESC
+  `.execute(ctx.trx);
+  const vatMarkByPeriod = new Map(vatMarksRes.rows.map((r) => [r.period, r.status === 'filed']));
+  const vatHasFiledMark =
+    period.kind === 'month'
+      ? subAnnualKeys.some((k) => vatMarkByPeriod.get(k) === true)
+      : vatMarkByPeriod.get(period.period) === true ||
+        (quarterMonthKeys.length === 3 &&
+          quarterMonthKeys.every((m) => vatMarkByPeriod.get(m) === true));
+
+  const maxDate = (a: string | null, b: string | null): string | null =>
+    a && b ? (a >= b ? a : b) : (a ?? b);
+
+  const receiptStatuses: VyLyTaxFilingReceiptStatusItem[] = TAX_FILING_RETURN_KIND_VALUES.map(
+    (returnKind) => {
+      const byPeriod = receiptByKindAndPeriod.get(returnKind);
+      if (returnKind === 'pit_05_qtt') {
+        const agg = byPeriod?.get(calendarYear);
+        const count = agg?.count ?? 0;
+        return {
+          returnKind,
+          basisPeriod: calendarYear,
+          status: resolveTaxFilingLifecycle({ hasFiledMark: false, hasReceipt: count > 0 }),
+          receiptCount: count,
+          latestSubmittedOn: agg?.latestSubmittedOn ?? null,
+        };
+      }
+      if (returnKind === 'cit_03_tndn' || returnKind === 'fs_annual') {
+        const agg = byPeriod?.get(fiscalYear);
+        const count = agg?.count ?? 0;
+        return {
+          returnKind,
+          basisPeriod: fiscalYear,
+          status: resolveTaxFilingLifecycle({ hasFiledMark: false, hasReceipt: count > 0 }),
+          receiptCount: count,
+          latestSubmittedOn: agg?.latestSubmittedOn ?? null,
+        };
+      }
+      // Sub-annual kinds (vat_01_gtgt, vat_01_cnkd, pit_05_kk, fct_01_ntnn).
+      if (period.kind === 'month') {
+        const exactAgg = byPeriod?.get(period.period);
+        const quarterKey = subAnnualKeys[1]!;
+        const qAgg = byPeriod?.get(quarterKey);
+        const matchedKey =
+          exactAgg && exactAgg.count > 0
+            ? period.period
+            : qAgg && qAgg.count > 0
+              ? quarterKey
+              : period.period;
+        const agg =
+          exactAgg && exactAgg.count > 0
+            ? exactAgg
+            : qAgg && qAgg.count > 0
+              ? qAgg
+              : undefined;
+        const count = agg?.count ?? 0;
+        const vatMatchedMark =
+          returnKind === 'vat_01_gtgt'
+            ? vatMarkByPeriod.get(period.period) === true
+              ? period.period
+              : vatMarkByPeriod.get(quarterKey) === true
+                ? quarterKey
+                : null
+            : null;
+        return {
+          returnKind,
+          basisPeriod: count > 0 ? matchedKey : (vatMatchedMark ?? period.period),
+          status: resolveTaxFilingLifecycle({
+            hasFiledMark: returnKind === 'vat_01_gtgt' ? vatHasFiledMark : false,
+            hasReceipt: count > 0,
+          }),
+          receiptCount: count,
+          latestSubmittedOn: agg?.latestSubmittedOn ?? null,
+        };
+      }
+      // Quarterly period: accept quarter key, or all 3 monthly keys covered.
+      const exactQ = byPeriod?.get(period.period);
+      if (exactQ && exactQ.count > 0) {
+        return {
+          returnKind,
+          basisPeriod: period.period,
+          status: 'receipt_stored',
+          receiptCount: exactQ.count,
+          latestSubmittedOn: exactQ.latestSubmittedOn,
+        };
+      }
+      let monthCount = 0;
+      let latestMonthDate: string | null = null;
+      let coveredMonths = 0;
+      for (const mKey of quarterMonthKeys) {
+        const mAgg = byPeriod?.get(mKey);
+        if (mAgg && mAgg.count > 0) {
+          coveredMonths += 1;
+          monthCount += mAgg.count;
+          latestMonthDate = maxDate(latestMonthDate, mAgg.latestSubmittedOn);
+        }
+      }
+      const allMonthsStored = quarterMonthKeys.length === 3 && coveredMonths === 3;
+      return {
+        returnKind,
+        basisPeriod: period.period,
+        status: resolveTaxFilingLifecycle({
+          hasFiledMark: returnKind === 'vat_01_gtgt' ? vatHasFiledMark : false,
+          hasReceipt: allMonthsStored,
+        }),
+        receiptCount: monthCount,
+        latestSubmittedOn: latestMonthDate,
+      };
+    },
+  );
+  const storedKindCount = receiptStatuses.filter((s) => s.status === 'receipt_stored').length;
+  const fctFilingStatus =
+    receiptStatuses.find((s) => s.returnKind === 'fct_01_ntnn')?.status ?? 'not_filed';
+
+  const hasAnyReceiptRow = receiptStatuses.some((s) => s.receiptCount > 0);
+  const hasAnyVatFiledMark = [...vatMarkByPeriod.values()].some(Boolean);
+  const hasAnyData =
+    listDoneCount > 0 ||
+    missingCount > 0 ||
+    skippedTooLarge.length > 0 ||
+    citHasData ||
+    fctHasData ||
+    hasAnyReceiptRow ||
+    hasAnyVatFiledMark;
+
+  if (!hasAnyData) {
+    ctx.audit({
+      dispatch_kind: 'tax_filing_and_purchase_reconcile_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      period: period.period,
+      cit_quarter: citQuarter,
+      as_of_date: effectiveAsOf,
+      status: 'empty',
+      no_data: true,
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'tax_filing_and_purchase_reconcile_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  const citToBookPositiveDec = Decimal.max(money(citToBook ?? '0'), money('0'));
+  const totalAmount = canonical(
+    missingTotalDec.plus(citToBookPositiveDec).plus(fctAssessedTaxDec).plus(unassessedCandidateTotalDec),
+  );
+  const citNeedsAction = citToBook !== null && !money(citToBook).isZero();
+  const itemCount =
+    missingCount + fct.unassessedCandidateCount + fct.draftCount + (citNeedsAction ? 1 : 0);
+
+  const missingSummaryEn =
+    listDoneCount === 0
+      ? 'no portal list reconciled'
+      : `${missingCount} missing portal invoices (${missingTotal} ${currency})`;
+  const missingSummaryVi =
+    listDoneCount === 0
+      ? 'chưa có bảng kê cổng thuế đối chiếu'
+      : `thiếu ${missingCount} hóa đơn cổng thuế (${missingTotal} ${currency})`;
+  const citSummaryEn = citSkippedReason
+    ? `CIT ${citQuarter}: skipped (${citSkippedReason})`
+    : `CIT ${citQuarter}: est ${citEstimateYtd} / 3334 ${citBookedYearCredit} (to book ${citToBook})`;
+  const citSummaryVi = citSkippedReason
+    ? `TNDN ${citQuarter}: bỏ qua (${citSkippedReason})`
+    : `TNDN ${citQuarter}: tạm tính ${citEstimateYtd} / TK 3334 ${citBookedYearCredit} (cần ghi ${citToBook})`;
+  const reviewBriefRaw =
+    lang === 'en'
+      ? `Period ${period.period}: ${missingSummaryEn}. ${citSummaryEn}. FCT 01/NTNN: ${fct.unassessedCandidateCount} unassessed (${canonical(unassessedCandidateTotalDec)} ${currency}), assessed ${canonical(fctAssessedTaxDec)} ${currency}. Receipts stored: ${storedKindCount}/7. Review only.`
+      : `Kỳ ${period.period}: ${missingSummaryVi}. ${citSummaryVi}. FCT 01/NTNN: ${fct.unassessedCandidateCount} chứng từ chưa tính (${canonical(unassessedCandidateTotalDec)} ${currency}), đã tính ${canonical(fctAssessedTaxDec)} ${currency}. Biên nhận lưu: ${storedKindCount}/7. Chỉ rà soát.`;
+  const reviewBrief = reviewBriefRaw.slice(0, 600);
+
+  // Strictly zero-PII aggregate projection: zero seller/vendor/contractor names, tax codes,
+  // invoice numbers, receipt numbers, filenames, UUIDs, or free text.
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'tax_filing_and_purchase_reconcile_pack',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    period: period.period,
+    citQuarter,
+    asOfDate: effectiveAsOf,
+    currency,
+    localizationPack: locale.localizationPack,
+    regime,
+    vnTaxScanSkipped: false,
+    missingInvoices: {
+      skippedReason: null,
+      periodsScanned: scanPeriods.length,
+      periodsSkippedTooLarge: skippedTooLarge.length,
+      listDoneCount,
+      missingCount,
+      missingTotal,
+      missingTotalUnknownCount,
+    },
+    citEstimate: {
+      skippedReason: citSkippedReason,
+      quarterEnded: citQuarterEnded,
+      profitYtd: citProfitYtd,
+      profitQuarter: citProfitQuarter,
+      ratePercent: citRatePercent,
+      estimateYtd: citEstimateYtd,
+      estimateQuarter: citEstimateQuarter,
+      booked3334YearCredit: citBookedYearCredit,
+      booked3334Balance: citBookedBalance,
+      priorYearTrueUps: citPriorYearTrueUps,
+      toBook: citToBook,
+    },
+    fct: {
+      skippedReason: null,
+      draftCount: fct.draftCount,
+      postedCount: fct.postedCount,
+      voidedCount: fct.voidedCount,
+      assessedTaxTotal: canonical(fctAssessedTaxDec),
+      assessedCitTotal: nonNegativeMoney4(fct.assessedCitTotalVnd),
+      assessedVatTotal: nonNegativeMoney4(fct.assessedVatTotalVnd),
+      unassessedCandidateCount: fct.unassessedCandidateCount,
+      unassessedCandidateTotal: canonical(unassessedCandidateTotalDec),
+      filingStatus: fctFilingStatus,
+    },
+    receipts: {
+      storedKindCount,
+      totalKindCount: 7,
+      statuses: receiptStatuses,
+    },
+    reviewBrief,
+    totalAmount,
+    itemCount,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    outboundSendAllowed: false,
+    ledgerPostAllowed: false,
+    bankTransferAllowed: false,
+    autoFilingAllowed: false,
+  });
+
+  const title = `Vy -> Ly: Khai thuế & đối chiếu mua vào kỳ ${period.period} (${missingCount} HĐ thiếu, ${fct.unassessedCandidateCount} FCT chưa tính, biên nhận ${storedKindCount}/7) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'tax_filing_and_purchase_reconcile_pack',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    period: period.period,
+    cit_quarter: citQuarter,
+    as_of_date: effectiveAsOf,
+    proposal_id: inserted.id,
+    missing_count: missingCount,
+    missing_total: missingTotal,
+    periods_skipped_too_large: skippedTooLarge.length,
+    cit_skipped_reason: citSkippedReason,
+    cit_to_book: citToBook,
+    fct_unassessed_count: fct.unassessedCandidateCount,
+    fct_assessed_tax: canonical(fctAssessedTaxDec),
+    stored_receipt_kinds: storedKindCount,
+    item_count: itemCount,
+    total_amount: totalAmount,
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', `Vy giao Ly lập báo cáo khai thuế và đối chiếu mua vào kỳ ${period.period} chờ rà soát (chưa ghi sổ)`);
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'tax_filing_and_purchase_reconcile_pack' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'tax_filing_and_purchase_reconcile_pack',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount,
+    totalAmount,
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: skippedTooLarge.length,
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
 export const vyLyReadinessQuery = defineQuery({
   name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
@@ -3676,6 +4352,9 @@ export const vyLyDispatchCommand = defineCommand({
     if (input.kind === 'working_capital_and_inventory_health_pack') {
       return handleWorkingCapitalAndInventoryHealthPackDispatch(ctx, legalEntityId, input, requestHash);
     }
+    if (input.kind === 'tax_filing_and_purchase_reconcile_pack') {
+      return handleTaxFilingAndPurchaseReconcilePackDispatch(ctx, legalEntityId, input, requestHash);
+    }
     return handleApPayoutBatchDraftDispatch(ctx, legalEntityId, input, requestHash);
   },
 });
@@ -3733,12 +4412,14 @@ export const vyLyDraftAcknowledgeCommand = defineCommand({
                 ? '/vat'
                 : payload.draftType === 'bank_unmatched_triage_pack'
                   ? '/bank'
-                  : payload.draftType === 'books_health_and_unusual_entries_pack' ||
-                      payload.draftType === 'bad_debt_and_cash_forecast_pack' ||
-                      payload.draftType === 'cit_evidence_and_expense_variance_pack' ||
-                      payload.draftType === 'working_capital_and_inventory_health_pack'
-                    ? '/accounting'
-                    : '/vendors',
+                  : payload.draftType === 'tax_filing_and_purchase_reconcile_pack'
+                    ? '/accounting/tax-calendar'
+                    : payload.draftType === 'books_health_and_unusual_entries_pack' ||
+                        payload.draftType === 'bad_debt_and_cash_forecast_pack' ||
+                        payload.draftType === 'cit_evidence_and_expense_variance_pack' ||
+                        payload.draftType === 'working_capital_and_inventory_health_pack'
+                      ? '/accounting'
+                      : '/vendors',
     };
   },
 });

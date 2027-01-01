@@ -3422,4 +3422,157 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'wc-inv-deadline-vi-01',
     );
   });
+
+  it('Wave 48-3: routes tax_filing_and_purchase_reconcile_pack deterministically with AI off (VI/EN), guards collisions, and validates period/rationale (#14299)', async () => {
+    const baseFacts = {
+      language: 'vi' as const,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      currency: 'VND',
+    };
+
+    const viQuarterly = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Rà soát sẵn sàng khai thuế quý 4/2026: hóa đơn mua vào thiếu, tạm tính TNDN TK 3334, thuế nhà thầu 01/NTNN và biên nhận nộp thuế theo TT103/2014/TT-BTC',
+    });
+    expect(viQuarterly.kind).toBe('tax_filing_and_purchase_reconcile_pack');
+    expect(viQuarterly.month).toBe('2026-Q4');
+    expect(viQuarterly.readTools).toEqual(['ly_vat_position']);
+
+    const viMonthly = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Đối chiếu hóa đơn mua vào thiếu trên cổng thuế tháng 11/2026',
+    });
+    expect(viMonthly.kind).toBe('tax_filing_and_purchase_reconcile_pack');
+    expect(viMonthly.month).toBe('2026-11');
+
+    const enRoute = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      language: 'en',
+      taskText: 'Prepare tax filing readiness brief, missing portal invoices, CIT estimate, FCT 01/NTNN, and filing receipts for 2026-10',
+    });
+    expect(enRoute.kind).toBe('tax_filing_and_purchase_reconcile_pack');
+    expect(enRoute.month).toBe('2026-10');
+
+    // No explicit period defaults to last ended month.
+    const defaultEnded = deterministicVyLyDispatchPlanFallback({
+      ...baseFacts,
+      taskText: 'Kiểm tra biên nhận nộp thuế và thuế nhà thầu 01/NTNN',
+    });
+    expect(defaultEnded.kind).toBe('tax_filing_and_purchase_reconcile_pack');
+    expect(defaultEnded.month).toBe('2026-12');
+
+    // Future unstarted period rejected cleanly.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Tax filing readiness brief for 2099-Q4',
+      }).kind,
+    ).toBeNull();
+
+    // Ambiguous multiple periods rejected cleanly.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Tax filing readiness brief for Q3 and Q4 2026',
+      }).kind,
+    ).toBeNull();
+
+    // Collision guard with month-end close returns null.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Chốt sổ cuối tháng và rà soát sẵn sàng khai thuế quý 4/2026',
+      }).kind,
+    ).toBeNull();
+
+    // Adjacent packs stay isolated.
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Dự báo dòng tiền gồm tạm tính thuế TNDN',
+      }).kind,
+    ).toBe('bad_debt_and_cash_forecast_pack');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Đối chiếu thuế GTGT 01/GTGT kỳ 2026-10',
+      }).kind,
+    ).toBe('vat_tie_audit_brief');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
+        taskText: 'Rà soát chứng từ chi phí được trừ TNDN và biến động chi phí quý 3/2026',
+      }).kind,
+    ).toBe('cit_evidence_and_expense_variance_pack');
+
+    // AI rationale validator permits 7, 01, 3334 tokens for Pack #12.
+    const validated = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        month: '2026-Q4',
+        stage: null,
+        readTools: ['ly_vat_position'],
+        rationale: 'Prepare review-only tax filing brief for 2026-Q4 (CIT vs TK 3334, FCT 01/NTNN, 7 receipt statuses).',
+      },
+      {
+        ...baseFacts,
+        language: 'en',
+        taskText: 'Tax filing readiness brief for 2026-Q4',
+      },
+    );
+    expect(validated.kind).toBe('ok');
+    if (validated.kind === 'ok') {
+      expect(validated.plan.kind).toBe('tax_filing_and_purchase_reconcile_pack');
+      expect(validated.plan.month).toBe('2026-Q4');
+    }
+
+    // Orchestrator maps period field cleanly with AI off.
+    const execute = vi.fn(async () => ({
+      kind: 'tax_filing_and_purchase_reconcile_pack' as const,
+      status: 'prepared' as const,
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'tf-pack-orch-0001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 3,
+      totalAmount: '15000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0 as const,
+      outboundSendsCreated: 0 as const,
+      bankTransfersCreated: 0 as const,
+      requiresHumanApproval: true as const,
+      tainted: true,
+    }));
+    await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        executeReadTool: vi.fn(async () => ({ ok: true })),
+        config: null,
+      },
+      {
+        taskText: 'Prepare tax filing readiness brief for 2026-Q4 per TT103/2014/TT-BTC',
+        idempotencyKey: 'tf-pack-orch-0001',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: '2026-Q4',
+      }),
+      'tf-pack-orch-0001',
+    );
+  });
 });

@@ -44,7 +44,7 @@ import {
 import { buildForm01NtnnXml, type Fct01NtnnRow } from './domain/fct-01ntnn-xml.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { HTKK_AMOUNT_LIMIT, HtkkAmountError, type Vat01Taxpayer } from './domain/vat-01gtgt-xml.ts';
-import { vatPeriod } from './domain/vat-return.ts';
+import { vatPeriod, vatPeriodOf } from './domain/vat-return.ts';
 import type { FctExportInput } from './fct-export.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -176,6 +176,104 @@ async function loadAssessmentViewById(ctx: Ctx, id: string): Promise<FctAssessme
     .where('a.id', '=', id)
     .executeTakeFirst();
   return row ? formatAssessmentRow(row) : null;
+}
+
+export interface FctPeriodExposureSummary {
+  draftCount: number;
+  postedCount: number;
+  voidedCount: number;
+  assessedBaseVnd: string;
+  assessedCitTotalVnd: string;
+  assessedVatTotalVnd: string;
+  assessedTaxTotalVnd: string;
+  unassessedCandidateCount: number;
+  unassessedCandidateTotalVnd: string;
+}
+
+/**
+ * Uncapped SQL aggregate exposure for FCT Form 01/NTNN (zero PII selected).
+ * For a quarter (YYYY-Qn), aggregates assessments filed under the quarter key or any of its 3 months,
+ * and counts unassessed foreign purchase candidates across the quarter's date range.
+ */
+export async function loadFctPeriodExposure(
+  ctx: Ctx,
+  periodRaw: string,
+  legalEntityId: string,
+): Promise<FctPeriodExposureSummary> {
+  const period = vatPeriod(periodRaw);
+  const periodKeys = (() => {
+    if (period.kind === 'month') return [period.period];
+    const year = period.period.slice(0, 4);
+    const q = Number(period.period.slice(6));
+    const startMonth = (q - 1) * 3 + 1;
+    return [
+      period.period,
+      `${year}-${String(startMonth).padStart(2, '0')}`,
+      `${year}-${String(startMonth + 1).padStart(2, '0')}`,
+      `${year}-${String(startMonth + 2).padStart(2, '0')}`,
+    ];
+  })();
+
+  const assessmentAgg = await ctx.trx
+    .selectFrom('ludy_finance.fct_assessment as a')
+    .leftJoin('ludy_finance.purchase_document as d', (join) =>
+      join.onRef('d.org_id', '=', 'a.org_id').onRef('d.id', '=', 'a.purchase_document_id'),
+    )
+    .select([
+      sql<string>`count(*) FILTER (WHERE a.status = 'draft')::text`.as('draft_count'),
+      sql<string>`count(*) FILTER (WHERE a.status = 'posted')::text`.as('posted_count'),
+      sql<string>`count(*) FILTER (WHERE a.status = 'voided')::text`.as('voided_count'),
+      sql<string>`coalesce(sum(a.base_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text`.as('base_vnd'),
+      sql<string>`coalesce(sum(a.cit_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text`.as('cit_amount_vnd'),
+      sql<string>`coalesce(sum(a.vat_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text`.as('vat_amount_vnd'),
+    ])
+    .where('a.org_id', '=', ctx.orgId)
+    .where('a.legal_entity_id', '=', legalEntityId)
+    .where((eb) => {
+      if (period.kind === 'quarter') {
+        return eb('a.period', 'in', periodKeys);
+      }
+      const containingQuarter = vatPeriodOf(period.from, 'quarter');
+      return eb.or([
+        eb('a.period', '=', period.period),
+        eb.and([
+          eb('a.period', '=', containingQuarter),
+          eb('d.invoice_date', '>=', period.from),
+          eb('d.invoice_date', '<=', period.to),
+        ]),
+      ]);
+    })
+    .executeTakeFirstOrThrow();
+
+  const candidateAgg = await ctx.trx
+    .selectFrom('ludy_finance.purchase_document as d')
+    .select([
+      sql<string>`count(*)::text`.as('candidate_count'),
+      sql<string>`coalesce(sum(greatest(d.total, 0)), 0)::text`.as('candidate_total'),
+    ])
+    .where('d.org_id', '=', ctx.orgId)
+    .where('d.legal_entity_id', '=', legalEntityId)
+    .where('d.direction', '=', 'purchase')
+    .where('d.currency', '<>', 'VND')
+    .where('d.invoice_date', '>=', period.from)
+    .where('d.invoice_date', '<=', period.to)
+    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.purchase_document_void v WHERE v.org_id = d.org_id AND v.document_id = d.id)`)
+    .where(sql<boolean>`NOT EXISTS (SELECT 1 FROM ludy_finance.fct_assessment fa WHERE fa.org_id = d.org_id AND fa.purchase_document_id = d.id AND fa.status <> 'voided')`)
+    .executeTakeFirstOrThrow();
+
+  const citTotal = money(assessmentAgg.cit_amount_vnd);
+  const vatTotal = money(assessmentAgg.vat_amount_vnd);
+  return {
+    draftCount: Number(assessmentAgg.draft_count),
+    postedCount: Number(assessmentAgg.posted_count),
+    voidedCount: Number(assessmentAgg.voided_count),
+    assessedBaseVnd: money(assessmentAgg.base_vnd).toFixed(0),
+    assessedCitTotalVnd: citTotal.toFixed(0),
+    assessedVatTotalVnd: vatTotal.toFixed(0),
+    assessedTaxTotalVnd: citTotal.plus(vatTotal).toFixed(0),
+    unassessedCandidateCount: Number(candidateAgg.candidate_count),
+    unassessedCandidateTotalVnd: money(candidateAgg.candidate_total).toFixed(0),
+  };
 }
 
 export async function loadFctPeriodReport(ctx: Ctx, periodRaw: string, legalEntityId: string): Promise<FctPeriodReportContract> {

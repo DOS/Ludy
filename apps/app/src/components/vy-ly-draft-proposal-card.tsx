@@ -63,6 +63,7 @@ export function VyLyDraftProposalCard({
   const isBadDebtCash = draft.draftType === 'bad_debt_and_cash_forecast_pack';
   const isCitExpense = draft.draftType === 'cit_evidence_and_expense_variance_pack';
   const isWcInventory = draft.draftType === 'working_capital_and_inventory_health_pack';
+  const isTaxFiling = draft.draftType === 'tax_filing_and_purchase_reconcile_pack';
 
   const sourceLabel = isAr
     ? t('vyLyDraftArCardSource')
@@ -82,7 +83,9 @@ export function VyLyDraftProposalCard({
                   ? t('vyLyDraftCitExpenseCardSource')
                   : isWcInventory
                     ? t('vyLyDraftWcInventoryCardSource')
-                    : t('vyLyDraftRecurringCardSource');
+                    : isTaxFiling
+                      ? t('vyLyDraftTaxFilingCardSource')
+                      : t('vyLyDraftRecurringCardSource');
   const noSideEffectsLabel = isAr
     ? t('vyLyDraftArNoSideEffects')
     : isAp
@@ -101,7 +104,9 @@ export function VyLyDraftProposalCard({
                   ? t('vyLyDraftCitExpenseNoSideEffects')
                   : isWcInventory
                     ? t('vyLyDraftWcInventoryNoSideEffects')
-                    : t('vyLyDraftRecurringNoSideEffects');
+                    : isTaxFiling
+                      ? t('vyLyDraftTaxFilingNoSideEffects')
+                      : t('vyLyDraftRecurringNoSideEffects');
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="vy-ly-draft-proposal-card">
@@ -155,7 +160,9 @@ export function VyLyDraftProposalCard({
                       ? t('vyLyDraftCitExpenseExposureLabel')
                       : isWcInventory
                         ? t('vyLyDraftWcInventoryExposureLabel')
-                        : t('vyLyDraftTotalAmount')}
+                        : isTaxFiling
+                          ? t('vyLyDraftTaxFilingExposureLabel')
+                          : t('vyLyDraftTotalAmount')}
           </dt>
           <dd className="mt-1 text-base font-semibold text-foreground tabular-nums">
             {isTaxRisk
@@ -183,7 +190,9 @@ export function VyLyDraftProposalCard({
                       ? t('vyLyDraftPeriodLabel')
                       : isWcInventory
                         ? t('vyLyDraftPeriodLabel')
-                        : isRecurring
+                        : isTaxFiling
+                          ? t('vyLyDraftPeriodLabel')
+                          : isRecurring
                     ? t('vyLyDraftMonthLabel')
                     : isVatTie
                       ? t('vyLyDraftPeriodLabel')
@@ -204,7 +213,9 @@ export function VyLyDraftProposalCard({
                       ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
                       : isWcInventory
                         ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
-                        : isRecurring
+                        : isTaxFiling
+                          ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
+                          : isRecurring
                     ? draft.month
                     : isVatTie
                       ? draft.period
@@ -1148,6 +1159,182 @@ export function VyLyDraftProposalCard({
         </div>
       )}
 
+      {isTaxFiling && (
+        <div className="space-y-3" data-testid="vy-ly-tax-filing-section">
+          {draft.reviewBrief && (
+            <p className="text-xs text-muted-foreground">{draft.reviewBrief}</p>
+          )}
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftTaxFilingMissingHeading', { period: draft.period })}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {draft.missingInvoices.periodsSkippedTooLarge > 0 && (
+                  <Badge variant="warning">
+                    {t('vyLyDraftTaxFilingPeriodsSkippedBadge', {
+                      count: String(draft.missingInvoices.periodsSkippedTooLarge),
+                    })}
+                  </Badge>
+                )}
+                {draft.missingInvoices.missingTotalUnknownCount > 0 && (
+                  <Badge variant="outline">
+                    {t('vyLyDraftTaxFilingUnknownTotalBadge', {
+                      count: String(draft.missingInvoices.missingTotalUnknownCount),
+                    })}
+                  </Badge>
+                )}
+              </div>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingListsDoneLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.missingInvoices.listDoneCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingMissingCountLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.missingInvoices.missingCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingMissingTotalLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.missingInvoices.missingTotal, draft.currency)}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftTaxFilingCitHeading', { quarter: draft.citQuarter })}
+              </span>
+              {draft.citEstimate.skippedReason !== null ? (
+                <Badge variant="outline">
+                  {t(`vyLyDraftTaxFilingCitSkip.${draft.citEstimate.skippedReason}`)}
+                </Badge>
+              ) : draft.citEstimate.quarterEnded === false ? (
+                <Badge variant="outline">{t('vyLyDraftTaxFilingQuarterInProgress')}</Badge>
+              ) : null}
+            </div>
+            {draft.citEstimate.skippedReason === null && (
+              <dl className="grid gap-3 sm:grid-cols-4">
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingCitEstYtdLabel')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {f.money(draft.citEstimate.estimateYtd ?? '0', draft.currency)}
+                    {draft.citEstimate.ratePercent ? ` (${draft.citEstimate.ratePercent}%)` : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingCitBooked3334Label')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {f.money(draft.citEstimate.booked3334YearCredit ?? '0', draft.currency)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingCitToBookLabel')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {f.money(draft.citEstimate.toBook ?? '0', draft.currency)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingCitProfitYtdLabel')}</dt>
+                  <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                    {f.money(draft.citEstimate.profitYtd ?? '0', draft.currency)}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftTaxFilingFctHeading')}
+              </span>
+              <Badge variant={draft.fct.filingStatus === 'receipt_stored' ? 'default' : 'outline'}>
+                {t(`vyLyDraftTaxFilingStatus.${draft.fct.filingStatus}`)}
+              </Badge>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingFctAssessedLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.fct.assessedTaxTotal, draft.currency)} ({draft.fct.draftCount}/{draft.fct.postedCount})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingFctUnassessedCountLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.fct.unassessedCandidateCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftTaxFilingFctUnassessedTotalLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.fct.unassessedCandidateTotal, draft.currency)}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftTaxFilingReceiptsHeading', {
+                  stored: String(draft.receipts.storedKindCount),
+                  total: String(draft.receipts.totalKindCount),
+                })}
+              </span>
+            </div>
+            <Table className="[&_td]:whitespace-normal">
+              <TableHeader>
+                <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                  <TableHead scope="col" className="h-auto px-0 py-1.5 font-medium text-subtle-foreground">
+                    {t('vyLyDraftTaxFilingReturnKindCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1.5 font-medium text-subtle-foreground">
+                    {t('vyLyDraftPeriodLabel')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-2 py-1.5 font-medium text-subtle-foreground">
+                    {t('vyLyDraftTaxFilingStatusCol')}
+                  </TableHead>
+                  <TableHead scope="col" className="h-auto px-0 py-1.5 text-right font-medium text-subtle-foreground">
+                    {t('vyLyDraftTaxFilingLatestDateCol')}
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {draft.receipts.statuses.map((row) => (
+                  <TableRow key={row.returnKind}>
+                    <TableCell className="px-0 py-1.5 font-medium text-foreground">
+                      {t(`vyLyDraftTaxFilingReturnKinds.${row.returnKind}`)}
+                    </TableCell>
+                    <TableCell className="px-2 py-1.5 text-muted-foreground tabular-nums">
+                      {row.basisPeriod}
+                    </TableCell>
+                    <TableCell className="px-2 py-1.5">
+                      <Badge variant={row.status === 'receipt_stored' ? 'default' : 'outline'}>
+                        {t(`vyLyDraftTaxFilingStatus.${row.status}`)}
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="px-0 py-1.5 text-right text-muted-foreground tabular-nums">
+                      {row.latestSubmittedOn ? f.date(row.latestSubmittedOn) : '-'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground font-mono">
           {t('vyLyDraftDispatchKey')}: {draft.dispatchKey}
@@ -1224,6 +1411,32 @@ export function VyLyDraftProposalCard({
           >
             {t('vyLyDraftOpenStockScreen')}
           </Link>
+        )}
+        {isTaxFiling && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/portal-invoices"
+              params={{ slug }}
+              search={{ period: draft.period, legalEntityId: draft.legalEntityId }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenPortalListScreen')}
+            </Link>
+            <Link
+              to="/$slug/accounting/fct"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenFctScreen')}
+            </Link>
+            <Link
+              to="/$slug/accounting/tax-calendar"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenTaxCalendarScreen')}
+            </Link>
+          </div>
         )}
       </div>
     </ProposalSurface>

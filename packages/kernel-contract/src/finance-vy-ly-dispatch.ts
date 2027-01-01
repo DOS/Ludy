@@ -2,7 +2,7 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 11 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 12 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
@@ -14,6 +14,7 @@
 //   9. bad_debt_and_cash_forecast_pack (reads finance.bad_debt.provision + finance.cash_forecast; zero post/send/transfer)
 //  10. cit_evidence_and_expense_variance_pack (reads evaluateCitExpenseEvidencePeriod + financeExpenseVariance; zero post/send/transfer)
 //  11. working_capital_and_inventory_health_pack (reads financeWorkingCapitalWorkbench + financeInventoryHealthWorkbench; zero post/send/transfer)
+//  12. tax_filing_and_purchase_reconcile_pack (reads collectMissing/reconcilePeriod + financeCitEstimate + loadFctPeriodReport + tax_filing_receipt; zero post/send/file)
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
 import { BAD_DEBT_KINDS } from './finance-bad-debt-provision.ts';
@@ -27,7 +28,12 @@ import {
   zInventoryProvisionExpenseAccount,
 } from './finance-inventory-health.ts';
 import { zCloseMonth } from './finance-month-close.ts';
-import { TAX_RISK_BAND_VALUES } from './finance-month-end.ts';
+import {
+  TAX_FILING_RETURN_KIND_VALUES,
+  TAX_RISK_BAND_VALUES,
+  zTaxFilingLifecycleState,
+  zTaxFilingReturnKind,
+} from './finance-month-end.ts';
 import { UNUSUAL_MAX_HITS, zUnusualControlGroup, zUnusualEntryRule } from './finance-unusual-entries.ts';
 import {
   zWorkingCapitalConcentrationFlagReason,
@@ -68,6 +74,7 @@ export const VY_LY_DISPATCH_KINDS = [
   'bad_debt_and_cash_forecast_pack',
   'cit_evidence_and_expense_variance_pack',
   'working_capital_and_inventory_health_pack',
+  'tax_filing_and_purchase_reconcile_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -92,7 +99,21 @@ export const VY_LY_BAD_DEBT_BANDS_MAX = RECEIVABLE_REVIEW_BANDS.length;
 export const VY_LY_CASH_SHORTFALL_WEEKS_MAX = 13;
 export const VY_LY_CIT_EVIDENCE_CATEGORIES_MAX = CIT_EVIDENCE_CATEGORY_VALUES.length;
 export const VY_LY_EXPENSE_VARIANCE_ITEMS_MAX = EXPENSE_VARIANCE_MAX_LINES;
+export const VY_LY_TAX_FILING_RETURN_KINDS_MAX = TAX_FILING_RETURN_KIND_VALUES.length;
 export const VY_LY_NOTE_MAX_CHARS = 240;
+
+export const VY_LY_TAX_SCAN_SKIP_REASONS = ['non_vn_or_non_vnd'] as const;
+export const zVyLyTaxScanSkipReason = z.enum(VY_LY_TAX_SCAN_SKIP_REASONS);
+
+export const VY_LY_CIT_ESTIMATE_SKIP_REASONS = [
+  'non_vn_or_non_vnd',
+  'household',
+  'tt58_percentage_method',
+  'non_calendar_fiscal_year',
+  'year_unsupported',
+  'quarter_not_started',
+] as const;
+export const zVyLyCitEstimateSkipReason = z.enum(VY_LY_CIT_ESTIMATE_SKIP_REASONS);
 
 export const zVyLyDispatchKey = z
   .string()
@@ -245,6 +266,15 @@ export const zVyLyWorkingCapitalAndInventoryHealthPackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+export const zVyLyTaxFilingAndPurchaseReconcilePackInput = z.strictObject({
+  kind: z.literal('tax_filing_and_purchase_reconcile_pack'),
+  period: zVatPeriod,
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
@@ -257,6 +287,7 @@ export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyBadDebtAndCashForecastPackInput,
   zVyLyCitEvidenceAndExpenseVariancePackInput,
   zVyLyWorkingCapitalAndInventoryHealthPackInput,
+  zVyLyTaxFilingAndPurchaseReconcilePackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -434,6 +465,15 @@ export const zVyLyExpenseVarianceBriefItem = z.strictObject({
   vouchers: z.number().int().nonnegative(),
 });
 export type VyLyExpenseVarianceBriefItem = z.infer<typeof zVyLyExpenseVarianceBriefItem>;
+
+export const zVyLyTaxFilingReceiptStatusItem = z.strictObject({
+  returnKind: zTaxFilingReturnKind,
+  basisPeriod: z.string().regex(/^(20\d{2}|2100)(?:-(0[1-9]|1[0-2]|Q[1-4]))?$/),
+  status: zTaxFilingLifecycleState,
+  receiptCount: z.number().int().nonnegative(),
+  latestSubmittedOn: zLocalDate.nullable(),
+});
+export type VyLyTaxFilingReceiptStatusItem = z.infer<typeof zVyLyTaxFilingReceiptStatusItem>;
 
 export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
   z.strictObject({
@@ -789,6 +829,68 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
     outboundSendAllowed: z.literal(false),
     ledgerPostAllowed: z.literal(false),
     bankTransferAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('tax_filing_and_purchase_reconcile_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    period: zVatPeriod,
+    citQuarter: z.string().regex(/^(20\d{2}|2100)-Q[1-4]$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    localizationPack: zLocalizationPack,
+    regime: zAccountingRegime,
+    vnTaxScanSkipped: z.boolean(),
+    missingInvoices: z.strictObject({
+      skippedReason: zVyLyTaxScanSkipReason.nullable(),
+      periodsScanned: z.number().int().nonnegative(),
+      periodsSkippedTooLarge: z.number().int().nonnegative(),
+      listDoneCount: z.number().int().nonnegative(),
+      missingCount: z.number().int().nonnegative(),
+      missingTotal: zVyLyDecimalAmount,
+      missingTotalUnknownCount: z.number().int().nonnegative(),
+    }),
+    citEstimate: z.strictObject({
+      skippedReason: zVyLyCitEstimateSkipReason.nullable(),
+      quarterEnded: z.boolean().nullable(),
+      profitYtd: zVyLySignedDecimalAmount.nullable(),
+      profitQuarter: zVyLySignedDecimalAmount.nullable(),
+      ratePercent: z.string().max(16).nullable(),
+      estimateYtd: zVyLyDecimalAmount.nullable(),
+      estimateQuarter: zVyLySignedDecimalAmount.nullable(),
+      booked3334YearCredit: zVyLySignedDecimalAmount.nullable(),
+      booked3334Balance: zVyLySignedDecimalAmount.nullable(),
+      priorYearTrueUps: zVyLySignedDecimalAmount.nullable(),
+      toBook: zVyLySignedDecimalAmount.nullable(),
+    }),
+    fct: z.strictObject({
+      skippedReason: zVyLyTaxScanSkipReason.nullable(),
+      draftCount: z.number().int().nonnegative(),
+      postedCount: z.number().int().nonnegative(),
+      voidedCount: z.number().int().nonnegative(),
+      assessedTaxTotal: zVyLyDecimalAmount,
+      assessedCitTotal: zVyLyDecimalAmount,
+      assessedVatTotal: zVyLyDecimalAmount,
+      unassessedCandidateCount: z.number().int().nonnegative(),
+      unassessedCandidateTotal: zVyLyDecimalAmount,
+      filingStatus: zTaxFilingLifecycleState,
+    }),
+    receipts: z.strictObject({
+      storedKindCount: z.number().int().min(0).max(VY_LY_TAX_FILING_RETURN_KINDS_MAX),
+      totalKindCount: z.literal(7),
+      statuses: z.array(zVyLyTaxFilingReceiptStatusItem).length(VY_LY_TAX_FILING_RETURN_KINDS_MAX),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+    bankTransferAllowed: z.literal(false),
+    autoFilingAllowed: z.literal(false),
   }),
 ]);
 export type VyLyDraftAckPayload = z.infer<typeof zVyLyDraftAckPayload>;
