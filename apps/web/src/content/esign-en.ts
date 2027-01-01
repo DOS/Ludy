@@ -58,7 +58,7 @@ export const esignEn: EsignCopy = {
         title: 'SME templates & clean contract numbering',
         lead: 'Pick from 10 ready-made templates, reuse sent contracts and number them automatically.',
         points: [
-          'Build multi-file bundles, acceptance notes and autofill tax IDs from Ludy CRM.',
+          'Build multi-file bundles and acceptance notes, autofill tax IDs from Ludy CRM.',
           'Suggest the next contract number, catch duplicates and export CSV for finance.',
         ],
       },
@@ -76,7 +76,7 @@ export const esignEn: EsignCopy = {
         title: 'Zalo signing, scheduling & counter QR',
         lead: 'Customers open a Zalo link or scan a QR code to sign on any phone with PIN protection.',
         points: [
-          'Schedule sends for business hours, reschedule or send follow-ups by group.',
+          'Schedule sends for business hours, reschedule or send batches right away.',
           'See when signers view a link, nudge via Zalo in one tap and extend expiry.',
         ],
       },
@@ -85,8 +85,8 @@ export const esignEn: EsignCopy = {
         title: 'Tamper-proof seal, QR verify & Vault',
         lead: 'Every signed contract is sealed with SHA-256 and verified via QR with zero login.',
         points: [
-          'Store paper-signed contracts in the Vault and organize them by Q1-Q4 folders.',
-          'Clean signature images, add red stamps, log CCCD IDs and print proof sheets.',
+          'Store paper-signed contracts in the Vault and organize them in Q1-Q4 folders.',
+          'Clean signature images, add red stamps, log CCCD details and print proof sheets.',
         ],
       },
       {
@@ -129,7 +129,7 @@ export const esignEn: EsignCopy = {
     lead: `${N.gm} flags risky clauses and drafts messages within your AI budget; you approve every send. Everything works with AI off.`,
     doesTitle: `${N.gm} does`,
     does: [
-      'Flags risky clauses, checks total mismatches and summarizes partner dossiers.',
+      'Flags risky clauses, spots mismatched totals and summarizes partner dossiers.',
       'Suggests send times and drafts invites, Zalo reminders and handoff messages.',
       'Suggests field placement and drafts follow-up tasks for post-sign obligations.',
     ],
