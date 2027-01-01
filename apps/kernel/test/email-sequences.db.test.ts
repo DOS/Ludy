@@ -1497,22 +1497,8 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     );
 
     const sweepActor = { type: 'system', component: 'email.sequence' } as const;
-    const otherActor = { type: 'system', component: 'other.component' } as const;
 
-    // 1. Untrusted system actor cannot pass fast-path deferral hints.
-    await expect(
-      worker.execute(
-        'email.sequence.dispatch_enrollment',
-        {
-          enrollmentId,
-          orgEmailDeferReason: 'guard_paused',
-          orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString(),
-        },
-        { actor: otherActor, orgId: org.orgId },
-      ),
-    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
-
-    // 2. Unpaired reason/until parameters are rejected.
+    // 1. Unpaired reason/until parameters are rejected.
     await expect(
       worker.execute(
         'email.sequence.dispatch_enrollment',
@@ -1528,7 +1514,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
 
-    // 3. Far-future orgEmailDeferUntil exceeding allowed window is rejected.
+    // 2. Far-future orgEmailDeferUntil exceeding allowed window is rejected.
     await expect(
       worker.execute(
         'email.sequence.dispatch_enrollment',
@@ -1552,7 +1538,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
       ),
     ).rejects.toMatchObject({ code: 'VALIDATION', status: 422 });
 
-    // 4. Valid-window hint when guard is NOT actually paused does not falsely defer; dispatch proceeds normally.
+    // 3. Valid-window hint when guard is NOT actually paused does not falsely defer; dispatch proceeds normally.
     const sentWhenUnpaused = await worker.execute<{ action: string; stepOrder?: number }>(
       'email.sequence.dispatch_enrollment',
       {
@@ -1565,7 +1551,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     expect(sentWhenUnpaused.action).toBe('sent');
     expect(sentWhenUnpaused.stepOrder).toBe(1);
 
-    // 5. Valid-window daily_cap hint when daily cap is NOT reached also falls through and sends Step 2.
+    // 4. Valid-window daily_cap hint when daily cap is NOT reached also falls through and sends Step 2.
     await admin((c) =>
       c.query(
         `UPDATE ludy_email.sequence_enrollment SET next_send_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
@@ -1584,7 +1570,7 @@ suite('Email multi-step drip automation sequences (#8770)', () => {
     expect(sentWhenUnderCap.action).toBe('sent');
     expect(sentWhenUnderCap.stepOrder).toBe(2);
 
-    // 6. Valid-window hint from trusted sweep actor when guard IS paused uses fast-path deferral.
+    // 5. Valid-window hint from trusted sweep actor when guard IS paused uses fast-path deferral.
     const contact2 = await org.exec<{ id: string }>('email.contact.create', {
       email: 'defer-fastpath@example.test',
       name: 'Fast Path Paused',

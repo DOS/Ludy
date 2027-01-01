@@ -1533,7 +1533,7 @@ export const emailSequenceDispatchEnrollment = defineCommand({
   target: (input) => ({ type: 'email.sequence_enrollment', id: input.enrollmentId }),
   handler: async (ctx, input): Promise<EmailSequenceDispatchResult> => {
     const hasDeferHint = input.orgEmailDeferReason !== undefined || input.orgEmailDeferUntil !== undefined;
-    let deferHint: { reason: EmailSequenceOrgCapDeferReason; untilMs: number } | null = null;
+    let deferHint: { deferReason: EmailSequenceOrgCapDeferReason; untilMs: number } | null = null;
     if (hasDeferHint) {
       if (ctx.actor.type !== 'system' || ctx.actor.component !== 'email.sequence') {
         throw new DomainError(
@@ -1559,7 +1559,7 @@ export const emailSequenceDispatchEnrollment = defineCommand({
         );
       }
       if (untilMs > ctx.now.getTime()) {
-        deferHint = { reason: input.orgEmailDeferReason, untilMs };
+        deferHint = { deferReason: input.orgEmailDeferReason, untilMs };
       }
     }
 
@@ -1798,8 +1798,8 @@ export const emailSequenceDispatchEnrollment = defineCommand({
     // an unlocked read so mid-tick guard resumes or cap increases take effect immediately instead
     // of falsely deferring remaining enrollments (avoids locking marketing_setting FOR UPDATE or
     // re-running full 7-day bounce/complaint guard metrics).
-    if (deferHint && (await isOrgEmailDeferActive(ctx, deferHint.reason, ctx.now))) {
-      const deferReason = deferHint.reason;
+    if (deferHint && (await isOrgEmailDeferActive(ctx, deferHint.deferReason, ctx.now))) {
+      const deferReason = deferHint.deferReason;
       const baseWakeAt = capDeferBaseWakeAt(ctx.now, deferReason);
       const wakeAt = computeCapDeferWakeAt(ctx.now, deferReason, enrollment.id);
       await ctx.trx

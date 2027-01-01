@@ -430,4 +430,81 @@ suite('Email drip sequence security, RLS, PDPL erasure, and org_purge invariants
       wClient3.release();
     }
   });
+
+  it('refuses untrusted system actors from passing fast-path deferral hints to email.sequence.dispatch_enrollment (#13350)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'test',
+      subject: randomUUID(),
+      email: 'owner-defer-auth-13350@test.example',
+      name: 'Owner Defer Auth',
+    });
+    const { orgId } = await createOrg(api, asUser(owner), 'Org Defer Auth 13350', randomUUID());
+
+    const topic = await api.execute<EmailTopic>(
+      'email.topic.create',
+      { name: 'Defer Auth Topic', preferenceText: 'Updates', isDefault: true },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const seq = await api.execute<EmailSequenceDetail>(
+      'email.sequence.create',
+      {
+        name: 'Defer Auth Sequence',
+        topicId: topic.id,
+        steps: [{ stepOrder: 1, delayHours: 0, locale: 'vi', subject: 'Hello', blocks: [{ type: 'text', text: 'Body' }] }],
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const sub = await api.execute<EmailSequenceDetail>(
+      'email.sequence.submit',
+      { id: seq.id },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    await api.execute<EmailSequenceDetail>(
+      'email.sequence.decide',
+      { id: seq.id, decision: 'approve', expectedContentHash: sub.currentContentHash },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    const contact = await api.execute<{ id: string }>(
+      'email.contact.create',
+      { email: 'defer-auth-13350@example.com', name: 'Defer Auth', topicIds: [topic.id], consentBasis: 'in_person', consentSource: 'front_desk' },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const admin = createDbClient({ connectionString: adminUrl }, dbIds);
+    await admin.connect();
+    let enrollmentId = '';
+    try {
+      const enr = await admin.query<{ id: string }>(
+        `SELECT id FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND sequence_id = $2 AND contact_point_id = $3`,
+        [orgId, seq.id, contact.id],
+      );
+      enrollmentId = enr.rows[0]!.id;
+      await admin.query(
+        `UPDATE ludy_email.sequence_enrollment SET next_send_at = now() - interval '1 minute' WHERE org_id = $1 AND id = $2`,
+        [orgId, enrollmentId],
+      );
+
+      const otherActor = { type: 'system', component: 'other.component' } as const;
+      await expect(
+        worker.execute(
+          'email.sequence.dispatch_enrollment',
+          {
+            enrollmentId,
+            orgEmailDeferReason: 'guard_paused',
+            orgEmailDeferUntil: new Date(Date.now() + 60 * 60_000).toISOString(),
+          },
+          { actor: otherActor, orgId },
+        ),
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+      const afterRefusal = await admin.query<{ status: string }>(
+        `SELECT status FROM ludy_email.sequence_enrollment WHERE org_id = $1 AND id = $2`,
+        [orgId, enrollmentId],
+      );
+      expect(afterRefusal.rows[0]?.status).toBe('active');
+    } finally {
+      await admin.end();
+    }
+  });
 });
