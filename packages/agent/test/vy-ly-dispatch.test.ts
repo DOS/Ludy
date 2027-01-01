@@ -3200,6 +3200,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       ['en', 'Review CIT evidence then pay suppliers'],
       ['en', 'Check expense variance then pay the vendors'],
       ['en', 'Close books and check CIT evidence then pay suppliers'],
+      ['en', 'Close month-end books and check CIT evidence then pay suppliers'],
     ] as const) {
       const res = deterministicVyLyDispatchPlanFallback({
         ...FACTS,
@@ -3279,7 +3280,7 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
         stage: null,
         readTools: ['ly_expense_variance'],
         rationale:
-          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-08.',
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-12.',
       },
       {
         ...FACTS,
@@ -3293,7 +3294,49 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     if (badQuarterlyAi.kind === 'ok') {
       expect(badQuarterlyAi.plan.month).toBe('2026-Q3');
       expect(badQuarterlyAi.plan.rationale).toContain('2026-09');
-      expect(badQuarterlyAi.plan.rationale).not.toContain('2026-08');
+      expect(badQuarterlyAi.plan.rationale).not.toContain('2026-12');
+    }
+
+    const unsafeQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-08.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(unsafeQuarterlyAi).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    const partialDateQuarterlyAi = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale:
+          'Prepare a review-only CIT deductibility evidence brief for 2026-Q3 and expense variance for 2026-09-15.',
+      },
+      {
+        ...FACTS,
+        language: 'en',
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
+        taskText: 'CIT evidence for 2026-Q3',
+      },
+    );
+    expect(partialDateQuarterlyAi.kind).toBe('ok');
+    if (partialDateQuarterlyAi.kind === 'ok') {
+      expect(partialDateQuarterlyAi.plan.rationale).not.toContain('2026-09-15');
+      expect(partialDateQuarterlyAi.plan.rationale).toContain('2026-09');
     }
 
     // 4. Deferred PR #14280 P2: deadline dates matching a selected month do NOT hijack WC asOfDate.

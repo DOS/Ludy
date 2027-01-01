@@ -1052,12 +1052,14 @@ export function deterministicVyLyDispatchPlanFallback(
   const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);
   const matchesRecurring = /(?:chi phi dinh ky|recurring expense|hoa don dinh ky|thieu hoa don dinh ky|bien dong chi phi dinh ky)/.test(text);
   const matchesCitExpense = /(?:chung tu (?:thue )?tndn|chung tu chi phi(?: duoc tru)?|chi phi duoc tru|ho so (?:chi phi )?tndn|rui ro loai chi phi|cit[- ]?(?:expense|evidence|deductib)|deductible expense|expense[- ]?(?:account )?variance|top expense(?: account)? variance|bien dong (?:tai khoan )?chi phi|so sanh chi phi)/.test(text);
-  const matchesAp = /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|\b331\b)/.test(text);
+  const matchesSequencedApAction = /\b(?:roi|sau do|then)\s+(?:thanh toan (?:cho )?nha cung cap|pay (?:the )?(?:suppliers?|vendors?))\b/.test(text);
+  const matchesAp =
+    matchesSequencedApAction ||
+    /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|\b331\b)/.test(text);
   const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|\b131\b)/.test(text);
   const matchesOverdueOnly = /(?:qua han|overdue)/.test(text);
 
   const matchesApAction = /(?:chi tra|thanh toan ncc|chi ho|lo chi|payout|supplier payment|ap batch)/.test(text);
-  const matchesSequencedApAction = /\b(?:roi|sau do|then)\s+(?:thanh toan (?:cho )?nha cung cap|pay (?:the )?(?:suppliers?|vendors?))\b/.test(text);
   const matchesArAction = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder)/.test(text);
 
   // Route review-only books-health requests before the generic AP/AR conflict check so mixed
@@ -1575,13 +1577,15 @@ export function validateVyLyDispatchPlanOutput(
       const varianceMonth = periodEndMonth(month);
       const rationaleCheckText =
         varianceMonth !== month
-          ? sanitizeTaskText(finalRationale).replace(
-              new RegExp(
-                `(?:\\b(?:and\\s+)?expense\\s+variance\\s+for\\s+|\\b(?:v[àa]\\s+)?bi[ếe]n\\s+[đd][ộo]ng\\s+chi\\s+ph[íi]\\s+th[áa]ng\\s+)${varianceMonth}\\b`,
-                'giu',
-              ),
-              ' ',
-            )
+          ? sanitizeTaskText(finalRationale)
+              .normalize('NFC')
+              .replace(
+                new RegExp(
+                  `(?:\\b(?:and\\s+)?expense\\s+variance\\s+for\\s+|\\b(?:v[àa]\\s+)?bi[ếe]n\\s+[đd][ộo]ng\\s+chi\\s+ph[íi]\\s+th[áa]ng\\s+)${varianceMonth}(?![-\\d])`,
+                  'giu',
+                ),
+                ' ',
+              )
           : finalRationale;
       const rationalePeriod = extractCitExpensePeriodCandidates(
         rationaleCheckText,
