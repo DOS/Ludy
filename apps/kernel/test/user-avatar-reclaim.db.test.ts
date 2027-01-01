@@ -437,8 +437,6 @@ suite('user avatar storage reclamation on PostgreSQL (#13919)', () => {
           actor: {
             type: 'user',
             userId: member.userId,
-            email: member.email,
-            name: null,
             sessionId: member.session,
             aal: 'aal1',
             mfaAt: null,
