@@ -5190,6 +5190,208 @@ suite('Ludy Mail Slice 1 isolation, shared RBAC, offboarding, and purge on Postg
     expect(afterGuarded.last_synced_at.toISOString()).toBe(baselineSyncAt.toISOString());
   });
 
+  it('merges true isRead/isFlagged flags from duplicate Sent UID aliases immediately without breaking PDPL tombstones (#14329)', async () => {
+    const owner = await newUser('owner-14329');
+    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Dup Sent Flags Org');
+    const sysActor = { type: 'system' as const, component: 'mail.sync' };
+    const box = await api.execute<MailMailboxView>(
+      'mail.mailbox.connect',
+      { provider: 'sandbox', emailAddress: 'sentflags14329@example.com', displayName: 'Sent Flags 14329 Box' },
+      { actor: asUser(owner.id), orgId },
+    );
+
+    const makeSent = (
+      uid: number,
+      rfcMessageId: string,
+      flags: { isRead: boolean; isFlagged: boolean },
+      subject = 'Duplicate Sent Copy',
+      bodyText = 'Original outbound body',
+    ) => ({
+      providerMessageId: `imap:Sent:7:${uid}`,
+      providerThreadId: `imap-msg:${rfcMessageId.replace(/^<|>$/g, '')}`,
+      providerFolderIds: ['Sent'],
+      providerUid: uid,
+      rfcMessageId,
+      direction: 'outbound' as const,
+      fromAddress: 'sentflags14329@example.com',
+      fromName: 'Sender',
+      toAddresses: [{ email: 'cust@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      replyToAddresses: [],
+      subject,
+      bodyText,
+      sanitizedHtmlKey: null,
+      hasRemoteImages: false,
+      isRead: flags.isRead,
+      isFlagged: flags.isFlagged,
+      labels: [],
+      sentAt: '2027-01-10T08:00:00.000Z',
+      attachments: [],
+    });
+
+    // Sync Sent UID 901 unread and unflagged first.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        folders: [{ providerFolderId: 'Sent', kind: 'sent', name: 'Sent', sortOrder: 20, imapUidvalidity: 7 }],
+        messages: [makeSent(901, '<sent-dup-flags@example.com>', { isRead: false, isFlagged: false })],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    // Sync duplicate Sent UID 902 with isRead=true, isFlagged=true -> aliases 902 -> 901 and merges true flags immediately.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeSent(902, '<sent-dup-flags@example.com>', { isRead: true, isFlagged: true })],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const afterTrueMerge = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{ id: string; thread_id: string; provider_uid: string; is_read: boolean }>(
+          `SELECT id, thread_id, provider_uid::text AS provider_uid, is_read
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = '<sent-dup-flags@example.com>'`,
+          [orgId, box.id],
+        )
+      ).rows;
+      const thread = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, msg[0]!.thread_id],
+        )
+      ).rows[0]!;
+      const alias = (
+        await c.query<{ duplicate_uid: string; kept_uid: string }>(
+          `SELECT duplicate_uid::text AS duplicate_uid, kept_uid::text AS kept_uid
+           FROM ludy_mail.imap_duplicate_uid
+           WHERE org_id = $1 AND mailbox_id = $2 AND duplicate_uid = 902`,
+          [orgId, box.id],
+        )
+      ).rows;
+      return { msg, thread, alias };
+    });
+    expect(afterTrueMerge.msg).toHaveLength(1);
+    expect(afterTrueMerge.msg[0]!.provider_uid).toBe('901');
+    expect(afterTrueMerge.msg[0]!.is_read).toBe(true);
+    expect(afterTrueMerge.thread).toEqual({ is_flagged: true, unread_count: 0 });
+    expect(afterTrueMerge.alias).toEqual([{ duplicate_uid: '902', kept_uid: '901' }]);
+
+    // Sync a third duplicate Sent UID 903 with false flags -> must NOT clear true flags on the kept row/thread.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeSent(903, '<sent-dup-flags@example.com>', { isRead: false, isFlagged: false })],
+      },
+      { actor: sysActor, orgId },
+    );
+    const afterFalseDup = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{ is_read: boolean; thread_id: string }>(
+          `SELECT is_read, thread_id FROM ludy_mail.message
+           WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = '<sent-dup-flags@example.com>'`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      const thread = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, msg.thread_id],
+        )
+      ).rows[0]!;
+      return { msg, thread };
+    });
+    expect(afterFalseDup.msg.is_read).toBe(true);
+    expect(afterFalseDup.thread).toEqual({ is_flagged: true, unread_count: 0 });
+
+    // PDPL erasure: erase Sent UID 911, then sync duplicate Sent UID 912 with unredacted PII and true flags.
+    // Flags merge without restoring PII or overwriting pii_erased_at.
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [makeSent(911, '<sent-erased-dup@example.com>', { isRead: false, isFlagged: false })],
+      },
+      { actor: sysActor, orgId },
+    );
+    const erasedBefore = await withAdmin(async (c) => {
+      const row = (
+        await c.query<{ id: string; thread_id: string; pii_erased_at: Date }>(
+          `UPDATE ludy_mail.message
+           SET pii_erased_at = now(),
+               from_address = 'redacted@erased.invalid',
+               from_name = NULL,
+               to_addresses = '[]'::jsonb,
+               subject = '',
+               body_text = '',
+               sanitized_html_key = NULL,
+               has_remote_images = false
+           WHERE org_id = $1 AND mailbox_id = $2 AND rfc_message_id = '<sent-erased-dup@example.com>'
+           RETURNING id, thread_id, pii_erased_at`,
+          [orgId, box.id],
+        )
+      ).rows[0]!;
+      return row;
+    });
+
+    await worker.execute(
+      'mail.sync.apply',
+      {
+        mailboxId: box.id,
+        messages: [
+          makeSent(
+            912,
+            '<sent-erased-dup@example.com>',
+            { isRead: true, isFlagged: true },
+            'SECRET UNREDACTED SUBJECT',
+            'SECRET UNREDACTED BODY',
+          ),
+        ],
+      },
+      { actor: sysActor, orgId },
+    );
+
+    const erasedAfter = await withAdmin(async (c) => {
+      const msg = (
+        await c.query<{
+          provider_uid: string;
+          is_read: boolean;
+          subject: string;
+          body_text: string;
+          from_address: string;
+          sanitized_html_key: string | null;
+          pii_erased_at: Date | null;
+        }>(
+          `SELECT provider_uid::text AS provider_uid, is_read, subject, body_text, from_address, sanitized_html_key, pii_erased_at
+           FROM ludy_mail.message
+           WHERE org_id = $1 AND id = $2`,
+          [orgId, erasedBefore.id],
+        )
+      ).rows[0]!;
+      const thread = (
+        await c.query<{ is_flagged: boolean; unread_count: number }>(
+          `SELECT is_flagged, unread_count FROM ludy_mail.thread WHERE org_id = $1 AND id = $2`,
+          [orgId, erasedBefore.thread_id],
+        )
+      ).rows[0]!;
+      return { msg, thread };
+    });
+    expect(erasedAfter.msg.provider_uid).toBe('911');
+    expect(erasedAfter.msg.is_read).toBe(true);
+    expect(erasedAfter.thread).toEqual({ is_flagged: true, unread_count: 0 });
+    expect(erasedAfter.msg.pii_erased_at?.toISOString()).toBe(erasedBefore.pii_erased_at.toISOString());
+    expect(erasedAfter.msg.subject).toBe('');
+    expect(erasedAfter.msg.body_text).toBe('');
+    expect(erasedAfter.msg.from_address).toBe('redacted@erased.invalid');
+    expect(erasedAfter.msg.sanitized_html_key).toBeNull();
+  });
+
   it('queues move, read, and star writebacks, protects them from stale syncs, retries safely, and keeps message.folder_id aligned (#13642)', async () => {
     const owner = await newUser('owner-writeback');
     const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Writeback Org');

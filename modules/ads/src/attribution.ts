@@ -253,6 +253,13 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
   }
 
   // Attribute won deals via CRM signal query (last-touch attributed conversation on or before wonOn, at most one ad per deal).
+  // Format wonAmount using the org's base_currency (matching crm.signals.won_deals) instead of hardcoding VND.
+  const tenantRow = await ctx.trx
+    .selectFrom('ludy_kernel.tenant')
+    .select('base_currency')
+    .where('org_id', '=', ctx.orgId)
+    .executeTakeFirst();
+  const baseCurrency = tenantRow?.base_currency?.trim().toUpperCase() || 'VND';
   const { crmAvailable, deals } = await readWonDeals(ctx);
   for (const deal of deals) {
     if (deal.wonOn < from || deal.wonOn > to) continue;
@@ -296,7 +303,7 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
         spend: spendText(b.spend, b.currency),
         conversations: b.conversations,
         wonDeals: b.wonDeals,
-        wonAmount: spendText(b.wonAmount, 'VND'),
+        wonAmount: spendText(b.wonAmount, baseCurrency),
         costPerConversation: costPerResult(b.spend, b.conversations > 0 ? b.conversations : null, b.currency),
         costPerWonDeal: costPerResult(b.spend, b.wonDeals > 0 ? b.wonDeals : null, b.currency),
       }),
@@ -309,7 +316,7 @@ export async function loadMetaAttribution(ctx: QueryContext, input: AdsAttributi
         referralAdId: u.referralAdId,
         conversations: u.conversations,
         wonDeals: u.wonDeals,
-        wonAmount: spendText(u.wonAmount, 'VND'),
+        wonAmount: spendText(u.wonAmount, baseCurrency),
       }),
     );
 

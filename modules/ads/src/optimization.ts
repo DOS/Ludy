@@ -828,30 +828,42 @@ export const adsOptimizationSource = defineQuery({
       );
     }
 
-    // Connect real CRM won-deal attributed revenue for Meta/Sandbox VND accounts so ROAS guardrails
-    // operate on real closed revenue even when ad-platform spend sync rows carry conversion counts only.
+    // Connect real CRM won-deal attributed revenue for Meta/Sandbox accounts only when the org's
+    // CRM base_currency matches the ad account currency (fail closed on missing or mismatched
+    // currencies so mixed-currency amounts are never divided into ROAS).
     const attributedRevenueByCampaign = new Map<string, string>();
+    const accountCurrency = account.currency?.trim().toUpperCase() || null;
     if (
       ctx.actor.type === 'user' &&
       (account.provider === 'meta_ads' || account.provider === 'sandbox_ads') &&
-      account.currency === 'VND' &&
+      accountCurrency !== null &&
       ctx.installed('crm')
     ) {
-      try {
-        const attrReport = await loadMetaAttribution(ctx, {
-          adAccountId: account.id,
-          from: windowFrom,
-          to: windowTo,
-          limit: ADS_ATTRIBUTION_CAMPAIGNS_MAX,
-        });
-        for (const c of attrReport.campaigns) {
-          if (c.wonDeals > 0 && new Decimal(c.wonAmount).gt(0)) {
-            attributedRevenueByCampaign.set(c.campaignExternalId, c.wonAmount);
+      const tenantRow = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select('base_currency')
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      const baseCurrency = tenantRow?.base_currency?.trim().toUpperCase() || null;
+      if (baseCurrency !== null && baseCurrency === accountCurrency) {
+        try {
+          const attrReport = await loadMetaAttribution(ctx, {
+            adAccountId: account.id,
+            from: windowFrom,
+            to: windowTo,
+            limit: ADS_ATTRIBUTION_CAMPAIGNS_MAX,
+          });
+          for (const c of attrReport.campaigns) {
+            const campaignCurrency = c.currency?.trim().toUpperCase() || null;
+            if (campaignCurrency !== accountCurrency) continue;
+            if (c.wonDeals > 0 && new Decimal(c.wonAmount).gt(0)) {
+              attributedRevenueByCampaign.set(c.campaignExternalId, c.wonAmount);
+            }
           }
-        }
-      } catch (error) {
-        if (!(error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED'))) {
-          throw error;
+        } catch (error) {
+          if (!(error instanceof DomainError && (error.code === 'MODULE_DISABLED' || error.code === 'APP_DISABLED'))) {
+            throw error;
+          }
         }
       }
     }

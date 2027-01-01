@@ -977,6 +977,33 @@ export const mailSyncApply = defineCommand({
               }),
             )
             .execute();
+          // Merge true flags from the duplicate Sent copy onto the kept message/thread immediately
+          // so CONDSTORE servers that do not bump highestmodseq never lose read/starred state (#14329).
+          // Keep PDPL erasure fields untouched and guard with NOT_DETACHED_TOMBSTONE (#14289).
+          if (msg.isRead === true) {
+            const readRes = await ctx.trx
+              .updateTable('ludy_mail.message')
+              .set({ is_read: true, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', mailbox.id)
+              .where('id', '=', existingMsg.id)
+              .where('is_read', '=', false)
+              .where(NOT_DETACHED_TOMBSTONE)
+              .executeTakeFirst();
+            if (readRes.numUpdatedRows > 0n) {
+              affectedThreads.add(keptThreadId);
+            }
+          }
+          if (msg.isFlagged === true) {
+            await ctx.trx
+              .updateTable('ludy_mail.thread')
+              .set({ is_flagged: true, updated_at: ctx.now })
+              .where('org_id', '=', ctx.orgId)
+              .where('mailbox_id', '=', mailbox.id)
+              .where('id', '=', keptThreadId)
+              .where('is_flagged', '=', false)
+              .execute();
+          }
           if (
             (existingKind === 'custom' || primaryKind === 'custom') &&
             !(await isThreadOnlyInSpamOrTrash(keptThreadId))
