@@ -58,7 +58,7 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
     expect(built.prompt).toContain('renewal_and_expiry_pack');
   });
 
-  it('routes all 5 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
+  it('routes all 6 non-confidential packs deterministically with AI off and rejects ambiguous prompts', () => {
     expect(deterministicSignVyOpsPlanFallback(FACTS)).toMatchObject({
       kind: 'renewal_and_expiry_pack',
       horizonDays: 30,
@@ -271,6 +271,47 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
         language: 'en',
       }).kind,
     ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check quarterly audit dossier readiness and Playbook risk findings',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát bộ chứng từ kiểm toán thuế quý và cảnh báo Playbook',
+        language: 'vi',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check dossier readiness for the last 30 days',
+        language: 'en',
+      }),
+    ).toMatchObject({
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 30,
+      horizonDays: 30,
+    });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check audit dossier readiness and renewals together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    expect(hasSingleSignVyOpsTopic('Check audit dossier readiness and Playbook risks')).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check signing velocity and deposit health')).toBe(true);
     expect(hasSingleSignVyOpsTopic(FACTS.taskText)).toBe(true);
     expect(hasSingleSignVyOpsTopic('Check renewals and post-seal handoffs together')).toBe(false);

@@ -33,6 +33,7 @@ const PACK_LINKS: Readonly<Record<SignVyOpsDispatchKind, '/$slug/sign/envelopes'
   stuck_signers_and_installments_pack: '/$slug/sign/envelopes',
   obligations_and_milestones_pack: '/$slug/sign/envelopes',
   bulk_velocity_and_deposit_health_pack: '/$slug/sign/envelopes',
+  dossier_readiness_and_playbook_pack: '/$slug/sign/envelopes',
 };
 
 function makeIdempotencyNonce(): string {
@@ -79,7 +80,8 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
     readiness.isError || (readiness.data !== undefined && !readiness.data.appEnabled);
 
   const handleRunSelected = () => {
-    const sig = `pack:${orgId}:${selectedKind}:${stageTasks ? '1' : '0'}:${language}`;
+    const windowDays = selectedKind === 'dossier_readiness_and_playbook_pack' ? 90 : 30;
+    const sig = `pack:${orgId}:${selectedKind}:${windowDays}:${stageTasks ? '1' : '0'}:${language}`;
     const idempotencyKey =
       pendingKeyRef.current?.sig === sig
         ? pendingKeyRef.current.key
@@ -90,7 +92,7 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
       stageTasks,
       language,
       horizonDays: 30,
-      windowDays: 30,
+      windowDays,
       idempotencyKey,
     });
   };
@@ -293,6 +295,30 @@ export function VySignOpsDispatchPanel({ orgId, slug, canManage }: VySignOpsDisp
                   {lastResult.pack.alerts.length > 12 ? (
                     <Badge variant="secondary" className="tabular-nums">
                       {t('moreAlerts', { count: String(lastResult.pack.alerts.length - 12) })}
+                    </Badge>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {lastResult.pack.kind === 'dossier_readiness_and_playbook_pack' &&
+              lastResult.pack.dossier.attentionAliases.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {lastResult.pack.dossier.attentionAliases.slice(0, 12).map((item, idx) => (
+                    <Badge key={`${item.alias}-${idx}`} variant="outline" className="tabular-nums">
+                      {item.alias}: {t(`dossierReadiness.${item.readinessStatus}`)}
+                      {item.missingPieces.length > 0
+                        ? ` (${item.missingPieces.map((p) => t(`taxPieces.${p}`)).join(', ')})`
+                        : ''}
+                      {item.highestPlaybookSeverity !== 'none'
+                        ? ` - ${t(`playbookSeverities.${item.highestPlaybookSeverity}`)}`
+                        : ''}
+                    </Badge>
+                  ))}
+                  {lastResult.pack.dossier.attentionAliases.length > 12 ? (
+                    <Badge variant="secondary" className="tabular-nums">
+                      {t('moreAlerts', {
+                        count: String(lastResult.pack.dossier.attentionAliases.length - 12),
+                      })}
                     </Badge>
                   ) : null}
                 </div>
