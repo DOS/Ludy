@@ -1450,6 +1450,68 @@ export const inboxGet = defineQuery({
           itemCount: parsedVyLyDraft.itemCount,
           taintedAiInput: parsedVyLyDraft.taintedAiInput,
         };
+      } else if (parsedVyLyDraft.draftType === 'tax_filing_and_purchase_reconcile_pack') {
+        vyLyDraftPreview = {
+          draftType: 'tax_filing_and_purchase_reconcile_pack',
+          legalEntityId: parsedVyLyDraft.legalEntityId.toLowerCase(),
+          dispatchKey: parsedVyLyDraft.dispatchKey,
+          period: parsedVyLyDraft.period,
+          citQuarter: parsedVyLyDraft.citQuarter,
+          asOfDate: parsedVyLyDraft.asOfDate,
+          currency: parsedVyLyDraft.currency,
+          localizationPack: parsedVyLyDraft.localizationPack,
+          regime: parsedVyLyDraft.regime,
+          vnTaxScanSkipped: parsedVyLyDraft.vnTaxScanSkipped,
+          missingInvoices: {
+            skippedReason: parsedVyLyDraft.missingInvoices.skippedReason,
+            periodsScanned: parsedVyLyDraft.missingInvoices.periodsScanned,
+            periodsSkippedTooLarge: parsedVyLyDraft.missingInvoices.periodsSkippedTooLarge,
+            listDoneCount: parsedVyLyDraft.missingInvoices.listDoneCount,
+            missingCount: parsedVyLyDraft.missingInvoices.missingCount,
+            missingTotal: parsedVyLyDraft.missingInvoices.missingTotal,
+            missingTotalUnknownCount: parsedVyLyDraft.missingInvoices.missingTotalUnknownCount,
+          },
+          citEstimate: {
+            skippedReason: parsedVyLyDraft.citEstimate.skippedReason,
+            quarterEnded: parsedVyLyDraft.citEstimate.quarterEnded,
+            profitYtd: parsedVyLyDraft.citEstimate.profitYtd,
+            profitQuarter: parsedVyLyDraft.citEstimate.profitQuarter,
+            ratePercent: parsedVyLyDraft.citEstimate.ratePercent,
+            estimateYtd: parsedVyLyDraft.citEstimate.estimateYtd,
+            estimateQuarter: parsedVyLyDraft.citEstimate.estimateQuarter,
+            booked3334YearCredit: parsedVyLyDraft.citEstimate.booked3334YearCredit,
+            booked3334Balance: parsedVyLyDraft.citEstimate.booked3334Balance,
+            priorYearTrueUps: parsedVyLyDraft.citEstimate.priorYearTrueUps,
+            toBook: parsedVyLyDraft.citEstimate.toBook,
+          },
+          fct: {
+            skippedReason: parsedVyLyDraft.fct.skippedReason,
+            draftCount: parsedVyLyDraft.fct.draftCount,
+            postedCount: parsedVyLyDraft.fct.postedCount,
+            voidedCount: parsedVyLyDraft.fct.voidedCount,
+            assessedTaxTotal: parsedVyLyDraft.fct.assessedTaxTotal,
+            assessedCitTotal: parsedVyLyDraft.fct.assessedCitTotal,
+            assessedVatTotal: parsedVyLyDraft.fct.assessedVatTotal,
+            unassessedCandidateCount: parsedVyLyDraft.fct.unassessedCandidateCount,
+            unassessedCandidateTotal: parsedVyLyDraft.fct.unassessedCandidateTotal,
+            filingStatus: parsedVyLyDraft.fct.filingStatus,
+          },
+          receipts: {
+            storedKindCount: parsedVyLyDraft.receipts.storedKindCount,
+            totalKindCount: 7,
+            statuses: parsedVyLyDraft.receipts.statuses.map((s) => ({
+              returnKind: s.returnKind,
+              basisPeriod: s.basisPeriod,
+              status: s.status,
+              receiptCount: s.receiptCount,
+              latestSubmittedOn: s.latestSubmittedOn,
+            })),
+          },
+          reviewBrief: parsedVyLyDraft.reviewBrief,
+          totalAmount: parsedVyLyDraft.totalAmount,
+          itemCount: parsedVyLyDraft.itemCount,
+          taintedAiInput: parsedVyLyDraft.taintedAiInput,
+        };
       }
     }
     const sourceFlow = row.source_flow_id

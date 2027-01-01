@@ -524,3 +524,116 @@ describe('VyLyDraftProposalCard working capital & inventory health (#14273)', ()
     expect(mismatchDioHtml).not.toContain('19d');
   });
 });
+
+type TaxFilingDraft = Extract<InboxVyLyDraftPreview, { draftType: 'tax_filing_and_purchase_reconcile_pack' }>;
+
+function makeTaxFilingDraft(overrides: Partial<TaxFilingDraft> = {}): TaxFilingDraft {
+  return {
+    draftType: 'tax_filing_and_purchase_reconcile_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'tax-filing-pack-01',
+    period: '2026-Q4',
+    citQuarter: '2026-Q4',
+    asOfDate: '2026-12-31',
+    currency: 'VND',
+    localizationPack: 'vn',
+    regime: 'tt133',
+    vnTaxScanSkipped: false,
+    missingInvoices: {
+      skippedReason: null,
+      periodsScanned: 4,
+      periodsSkippedTooLarge: 0,
+      listDoneCount: 2,
+      missingCount: 3,
+      missingTotal: '11000000',
+      missingTotalUnknownCount: 1,
+    },
+    citEstimate: {
+      skippedReason: null,
+      quarterEnded: true,
+      profitYtd: '50000000',
+      profitQuarter: '20000000',
+      ratePercent: '20',
+      estimateYtd: '10000000',
+      estimateQuarter: '4000000',
+      booked3334YearCredit: '2000000',
+      booked3334Balance: '2000000',
+      priorYearTrueUps: '0',
+      toBook: '8000000',
+    },
+    fct: {
+      skippedReason: null,
+      draftCount: 1,
+      postedCount: 1,
+      voidedCount: 0,
+      assessedTaxTotal: '1500000',
+      assessedCitTotal: '750000',
+      assessedVatTotal: '750000',
+      unassessedCandidateCount: 2,
+      unassessedCandidateTotal: '25000000',
+      filingStatus: 'not_filed',
+    },
+    receipts: {
+      storedKindCount: 2,
+      totalKindCount: 7,
+      statuses: [
+        { returnKind: 'vat_01_gtgt', basisPeriod: '2026-Q4', status: 'receipt_stored', receiptCount: 1, latestSubmittedOn: '2027-01-20' },
+        { returnKind: 'vat_01_cnkd', basisPeriod: '2026-Q4', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'pit_05_kk', basisPeriod: '2026-Q4', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'pit_05_qtt', basisPeriod: '2026', status: 'receipt_stored', receiptCount: 1, latestSubmittedOn: '2027-03-15' },
+        { returnKind: 'cit_03_tndn', basisPeriod: '2026', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'fs_annual', basisPeriod: '2026', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+        { returnKind: 'fct_01_ntnn', basisPeriod: '2026-Q4', status: 'not_filed', receiptCount: 0, latestSubmittedOn: null },
+      ],
+    },
+    reviewBrief: null,
+    totalAmount: '45500000',
+    itemCount: 7,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard tax filing & purchase reconcile (#14299)', () => {
+  it('renders missing portal invoices, CIT estimate vs TK 3334, FCT exposure, and all 7 return_kind receipt statuses in VI and EN', () => {
+    const viHtml = renderCard('vi', makeTaxFilingDraft());
+    expect(viHtml).toContain('vy-ly-tax-filing-section');
+    expect(viHtml).toContain('2026-Q4');
+    expect(viHtml).toContain('GTGT 01/GTGT');
+    expect(viHtml).toContain('Hộ kinh doanh 01/CNKD');
+    expect(viHtml).toContain('Thuế nhà thầu 01/NTNN');
+    expect(viHtml).toContain('Đã lưu biên nhận');
+    expect(viHtml).toContain('/$slug/portal-invoices');
+    expect(viHtml).toContain('/$slug/accounting/fct');
+    expect(viHtml).toContain('/$slug/accounting/tax-calendar');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeTaxFilingDraft());
+    expect(enHtml).toContain('Missing portal purchase invoices (2026-Q4)');
+    expect(enHtml).toContain('Receipt stored');
+    expect(enHtml).toContain('FCT 01/NTNN');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const householdHtml = renderCard(
+      'vi',
+      makeTaxFilingDraft({
+        citEstimate: {
+          skippedReason: 'household',
+          quarterEnded: null,
+          profitYtd: null,
+          profitQuarter: null,
+          ratePercent: null,
+          estimateYtd: null,
+          estimateQuarter: null,
+          booked3334YearCredit: null,
+          booked3334Balance: null,
+          priorYearTrueUps: null,
+          toBook: null,
+        },
+      }),
+    );
+    expect(householdHtml).toContain('Bỏ qua (hộ kinh doanh)');
+  });
+});
