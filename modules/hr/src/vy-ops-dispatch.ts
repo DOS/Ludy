@@ -3275,7 +3275,6 @@ async function buildPayrollBudgetDeptCostPack(
       if (res.currentMonthVariance.actualSource !== 'locked_run') return false;
       const locByEmp = new Map<string, string>();
       for (const row of budgetComputed.month0RunLineContributors) {
-        if (!isRowNonZeroForBurden(row, orgBurdenIncluded)) continue;
         const locKey = row.workLocationId && budgetActiveLocIds.has(row.workLocationId)
           ? row.workLocationId
           : BUDGET_COST_UNASSIGNED_KEY;
@@ -3361,12 +3360,16 @@ async function buildPayrollBudgetDeptCostPack(
       utilizationForecastPct: hideOffers ? null : cm.utilizationForecastPct,
     };
 
-    cashCliffCount60d = res.cashCliffs60d.length;
-    const cliffReasonSet = new Set<HrBudgetCliffReasonValue>();
-    for (const marker of res.cashCliffs60d) {
-      for (const reason of marker.reasons) cliffReasonSet.add(reason);
+    // Neutralize cash-cliff count and reasons whenever actuals or committed offers are suppressed
+    // to prevent 10% threshold binary-search oracles via plannedMonthlyGrossVnd mutations.
+    if (!hideOffers) {
+      cashCliffCount60d = res.cashCliffs60d.length;
+      const cliffReasonSet = new Set<HrBudgetCliffReasonValue>();
+      for (const marker of res.cashCliffs60d) {
+        for (const reason of marker.reasons) cliffReasonSet.add(reason);
+      }
+      cashCliffReasons = [...cliffReasonSet].sort((a, b) => compareKeys(a, b));
     }
-    cashCliffReasons = [...cliffReasonSet].sort((a, b) => compareKeys(a, b));
 
     // Exclude suppressed scopes (and suppressed org) from alert counts to avoid cap binary-search oracles.
     const alertStatuses: HrVyOpsPayrollBudgetDeptCostPack['budgetOrg']['status'][] = [];

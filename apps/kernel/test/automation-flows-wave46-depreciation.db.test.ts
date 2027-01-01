@@ -878,4 +878,68 @@ suite('Ludy Flows Wave 46-1 finance.depreciation.due (#14244)', () => {
       month: targetMonth,
     });
   });
+
+  it('retains a review candidate when >5,000 fixed assets exist and the oldest 5,000 are fully amortized (#14276)', async () => {
+    const truncOrg = (await createOrg(app, asUser(ownerB), 'Depr Truncated 5001 Org')).orgId;
+    const truncEntity = await admin(async (c) =>
+      (await c.query<{ id: string }>('SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default', [truncOrg])).rows[0]!.id,
+    );
+    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
+    const targetMonth = targetWindow.period;
+    const oldStartMonth = shiftMonthYm(targetMonth, -24);
+
+    // Seed 5,000 oldest rows already fully amortized (so evaluateDepreciationPreflight returns
+    // dueCount=0, anomalies=[], heldBackCount=0) plus 1 newer due asset at row #5001.
+    await admin(async (c) => {
+      await c.query(
+        `INSERT INTO ludy_finance.fixed_asset (
+           org_id, kind, name, cost, asset_account, accumulated_account, expense_account,
+           start_month, months, legal_entity_id, brought_forward_amount, brought_forward_months
+         )
+         SELECT
+           $1::uuid,
+           'fixed_asset',
+           'Fully Amortized Historical Asset ' || gs,
+           12000000::numeric,
+           '2111',
+           '2141',
+           '6422',
+           $2::date,
+           12,
+           $3::uuid,
+           12000000::numeric,
+           12
+         FROM pg_catalog.generate_series(1, 5000) AS gs`,
+        [truncOrg, `${oldStartMonth}-01`, truncEntity],
+      );
+    });
+    const newerAssetId = await seedAsset({
+      orgId: truncOrg,
+      legalEntityId: truncEntity,
+      kind: 'fixed_asset',
+      name: 'Secret Asset Beyond 5000 Cap',
+      cost: '12000000',
+      startMonth: targetMonth,
+      months: 12,
+    });
+
+    const evalRows = await worker.query<FlowDepreciationDueCandidate[]>(
+      'finance.flow.depreciation_due_candidates_eval',
+      { legalEntityId: truncEntity, month: targetMonth, limit: 10 },
+      { orgId: truncOrg, actor: asSystem },
+    );
+    expect(evalRows).toHaveLength(1);
+    expect(evalRows[0]).toMatchObject({
+      legalEntityId: truncEntity,
+      hasData: true,
+      status: 'active',
+      month: targetMonth,
+      dueCount: 0,
+      needsReview: true,
+      truncated: true,
+    });
+    const serialized = JSON.stringify(evalRows);
+    expect(serialized).not.toContain('Secret Asset Beyond 5000 Cap');
+    expect(serialized).not.toContain(newerAssetId);
+  });
 });
