@@ -3828,6 +3828,7 @@ zero_downtime_enabled() {
     0 | false | no | off) return 1 ;;
   esac
   upstream="$(setting_value LUDY_UPSTREAM '')"
+  [ -n "$upstream" ] || return 1
   rolling_port="$(setting_value_nonempty API_ROLLING_PORT 8081)"
   primary_port="$(primary_api_port)"
   zero_downtime_upstream_valid "$upstream" "$primary_port" "$rolling_port"

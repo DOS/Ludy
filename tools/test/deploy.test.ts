@@ -4756,6 +4756,7 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
     });
 
     it('rejects mismatched IPv6/localhost/extra LUDY_UPSTREAM entries, unreserved standby ports, and impostor standby listeners (#14147)', () => {
+      writeFileSync(`${dir}/compose.host.yml`, 'services: {}\n');
       writeFileSync(`${root}/compose.pilot.yml`, PILOT_WITH_ROLLING);
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
       expect(deploy('v1.0.0', 'a', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' }).status).toBe(0);
