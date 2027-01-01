@@ -774,30 +774,55 @@ describe('Wave 33D S2 SSR UI rendering: Weekly Matrix, Finance & HR dialogs, Tim
       },
     ];
     testState.queryClient.setQueryData(orpc.legalEntities.list.queryOptions().queryKey, entities);
-    const onVndHtml = renderToStaticMarkup(
-      wrap(
-        'vi',
-        <ProjectTimeFinanceInvoiceDialog
-          open
-          onOpenChange={() => undefined}
-          slug="demo-org"
-          projectId={PROJECT_ID}
-          projectCurrency="VND"
-          defaultClientPartyId={PARTY_ID}
-          entries={[approvedEntry]}
-          recoverableDraftEntries={[makeEntry({ id: '01900000-0000-7000-8000-000000004099', financeDraftId: DRAFT_ID })]}
-        />,
-      ),
-    );
-    expect(onVndHtml).toContain('data-testid="finance-dialog-form"');
-    expect(onVndHtml).toContain('data-testid="finance-draft-party-combobox"');
-    expect(onVndHtml).toContain('data-testid="finance-draft-vat-select"');
-    expect(onVndHtml).toContain('data-testid="finance-draft-entity-select"');
-    expect(onVndHtml).toContain('data-testid="finance-preview-subtotal"');
-    expect(onVndHtml).toContain('1.000.000 VND');
-    expect(onVndHtml).toContain('1.080.000 VND');
-    expect(onVndHtml).toContain('data-testid="finance-dialog-recovery-section"');
-    expect(onVndHtml).not.toContain('data-testid="finance-draft-exchange-rate-input"');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-31T10:00:00Z')); // 2026-12-31 VN -> 8% default
+      const onVndHtml = renderToStaticMarkup(
+        wrap(
+          'vi',
+          <ProjectTimeFinanceInvoiceDialog
+            open
+            onOpenChange={() => undefined}
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectCurrency="VND"
+            defaultClientPartyId={PARTY_ID}
+            entries={[approvedEntry]}
+            recoverableDraftEntries={[makeEntry({ id: '01900000-0000-7000-8000-000000004099', financeDraftId: DRAFT_ID })]}
+          />,
+        ),
+      );
+      expect(onVndHtml).toContain('data-testid="finance-dialog-form"');
+      expect(onVndHtml).toContain('data-testid="finance-draft-party-combobox"');
+      expect(onVndHtml).toContain('data-testid="finance-draft-vat-select"');
+      expect(onVndHtml).toContain('data-testid="finance-draft-entity-select"');
+      expect(onVndHtml).toContain('data-testid="finance-preview-subtotal"');
+      expect(onVndHtml).toContain('1.000.000 VND');
+      expect(onVndHtml).toContain('1.080.000 VND');
+      expect(onVndHtml).toContain('data-testid="finance-dialog-recovery-section"');
+      expect(onVndHtml).not.toContain('data-testid="finance-draft-exchange-rate-input"');
+
+      vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 VN -> 10% default
+      const onVnd2027Html = renderToStaticMarkup(
+        wrap(
+          'vi',
+          <ProjectTimeFinanceInvoiceDialog
+            open
+            onOpenChange={() => undefined}
+            slug="demo-org"
+            projectId={PROJECT_ID}
+            projectCurrency="VND"
+            defaultClientPartyId={PARTY_ID}
+            entries={[approvedEntry]}
+            recoverableDraftEntries={[makeEntry({ id: '01900000-0000-7000-8000-000000004099', financeDraftId: DRAFT_ID })]}
+          />,
+        ),
+      );
+      expect(onVnd2027Html).toContain('1.000.000 VND');
+      expect(onVnd2027Html).toContain('1.100.000 VND');
+    } finally {
+      vi.useRealTimers();
+    }
 
     // Finance ON (USD): renders FX input and exchange_rate_required preview error
     const onUsdHtml = renderToStaticMarkup(

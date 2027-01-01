@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from 'kysely';
 import {
+  QUOTE_DEFAULT_VAT,
   SERVICE_PACK_EXPIRING_SOON_DAYS,
   SERVICE_PACK_LEDGER_LIMIT,
   SERVICE_PACK_LIST_MAX,
@@ -1650,7 +1651,8 @@ export const servicePackSendRenewal = defineCommand({
           .select('default_vat')
           .where('org_id', '=', ctx.orgId)
           .executeTakeFirst();
-        const defaultVat = quoteSetting?.default_vat ?? (tenant.localization_pack === 'global' ? '0%' : '8%');
+        const defaultVat =
+          quoteSetting?.default_vat ?? (tenant.localization_pack === 'global' ? '0%' : QUOTE_DEFAULT_VAT);
         const quote = await ctx.run<{ id: string }>('crm.quote.save', {
           dealId: targetDealId,
           currency: pack.currency,

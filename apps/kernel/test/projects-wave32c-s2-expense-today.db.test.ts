@@ -288,7 +288,7 @@ suite('Wave 32C Slice 2: Overdue Project Expense Today Alerts (#10298)', () => {
     await execFull(orgId, lead.userId, 'projects.expense.create_passthrough_invoice_draft', {
       projectId,
       expenseIds: [exp1.expense.id],
-      vatRate: '8%',
+      vatRate: '10%',
     });
     const afterBilled = await queryFull<TodayItem[]>(orgId, lead.userId, 'projects.today', { now: FIXED_NOW_ISO });
     expect(afterBilled.find((i) => i.id === 'expenses-unbilled-passthrough')).toBeUndefined();

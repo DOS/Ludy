@@ -16,7 +16,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createDb, createPool, type Db } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import { buildKernelCommands, createOrg, kernelQueries, upsertIdentity } from '@ludy/kernel';
@@ -639,7 +639,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       }),
     ).rejects.toMatchObject({ code: 'TIME_ENTRY_UNEXPECTED_RATE', status: 422 });
 
-    // Create Finance e-invoice draft (grouped by task -> 1 line of 3,200,000 VND + 8% VAT = 3,456,000)
+    // Create Finance e-invoice draft (grouped by task -> 1 line of 3,200,000 VND + 10% VAT = 3,520,000)
     const draftRes = await execFull<ProjectTimeCreateFinanceInvoiceDraftResult>(
       env.orgId,
       env.owner.userId,
@@ -647,14 +647,14 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       {
         projectId: vndProj.projectId,
         entryIds: [e1.entry.id, e2.entry.id],
-        vatRate: '8%',
+        vatRate: '10%',
         groupBy: 'task',
       },
     );
     expect(() => zProjectTimeCreateFinanceInvoiceDraftResult.parse(draftRes)).not.toThrow();
     expect(draftRes).toMatchObject({
       financeDraftState: 'draft',
-      financeDraftTotal: '3456000',
+      financeDraftTotal: '3520000',
       entryCount: 2,
       totalMinutes: 240,
       totalHours: '4.00',
@@ -676,7 +676,7 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
     expect(monEntry.financeLiveStatus).toEqual({
       draftId: draftRes.financeDraftId,
       state: 'draft',
-      total: '3456000',
+      total: '3520000',
       invoiceNumber: null,
     });
 
@@ -1244,5 +1244,72 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
         projectId: privateProj.projectId,
       }),
     ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('defaults timesheet Finance invoice draft VAT to 8% on 2026-12-31 VN and 10% on 2027-01-01 VN when omitted (#14177)', async () => {
+    const env = await seedOrg('vat-2027');
+    const vndProj = await execFull<{ projectId: string }>(
+      env.orgId,
+      env.owner.userId,
+      'projects.project.create',
+      {
+        name: 'Dự án giờ công VAT 2027',
+        billingMode: 'time_and_materials',
+        budgetCurrency: 'VND',
+        budgetAmount: '10000000.00',
+      },
+    );
+    const eDec = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
+      projectId: vndProj.projectId,
+      startedAt: '2026-06-08T09:00:00+07:00',
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '1000000.00',
+    });
+    const eJan = await execFull<ProjectTimeMutateResult>(env.orgId, env.member.userId, 'projects.time.log', {
+      projectId: vndProj.projectId,
+      startedAt: '2026-06-09T09:00:00+07:00',
+      durationMinutes: 60,
+      billable: true,
+      hourlyRate: '1000000.00',
+    });
+    await execFull(env.orgId, env.member.userId, 'projects.time.batch_submit', {
+      entryIds: [eDec.entry.id, eJan.entry.id],
+    });
+    await execFull(env.orgId, env.owner.userId, 'projects.time.batch_approve', {
+      entryIds: [eDec.entry.id, eJan.entry.id],
+      decision: 'approve',
+    });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-31T16:59:59Z')); // 2026-12-31 23:59:59 VN
+      const decDraft = await execFull<ProjectTimeCreateFinanceInvoiceDraftResult>(
+        env.orgId,
+        env.owner.userId,
+        'projects.time.create_finance_invoice_draft',
+        { projectId: vndProj.projectId, entryIds: [eDec.entry.id] },
+      );
+      expect(decDraft.financeDraftTotal).toBe('1080000');
+
+      vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
+      await expect(
+        execFull(env.orgId, env.owner.userId, 'projects.time.create_finance_invoice_draft', {
+          projectId: vndProj.projectId,
+          entryIds: [eJan.entry.id],
+          vatRate: '8%',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_ENTRY_VAT_OUTSIDE_REDUCED_PERIOD', status: 422 });
+
+      const janDraft = await execFull<ProjectTimeCreateFinanceInvoiceDraftResult>(
+        env.orgId,
+        env.owner.userId,
+        'projects.time.create_finance_invoice_draft',
+        { projectId: vndProj.projectId, entryIds: [eJan.entry.id] },
+      );
+      expect(janDraft.financeDraftTotal).toBe('1100000');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
