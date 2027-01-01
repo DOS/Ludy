@@ -118,6 +118,7 @@ export function contactFields(opts?: { loyaltyConfig?: EffectiveLoyaltyConfig; u
               opts.loyaltyConfig.tiers,
               sql`COALESCE(loa.qualifying_spend, 0::numeric(28,4))`,
               sql`lmlt.code`,
+              opts.loyaltyConfig.currency,
             )
           : sql`COALESCE((SELECT pl.effective_tier_code FROM ludy_crm.party_loyalty pl WHERE pl.org_id = p.org_id AND pl.party_id = p.id), COALESCE((SELECT lt.code FROM ludy_crm.loyalty_tier lt WHERE lt.org_id = p.org_id ORDER BY lt.min_spend ASC, lt.position ASC LIMIT 1), 'member'))`;
       if (op === 'in') {
@@ -328,7 +329,7 @@ export const contactList = defineQuery({
           FROM ludy_kernel.party p
           LEFT JOIN loyalty_order_agg loa ON loa.party_id = p.id
           LEFT JOIN ludy_crm.party_loyalty lpl ON lpl.org_id = p.org_id AND lpl.party_id = p.id
-          LEFT JOIN ludy_crm.loyalty_tier lmlt ON lmlt.org_id = lpl.org_id AND lmlt.id = lpl.manual_tier_id
+          LEFT JOIN ludy_crm.loyalty_tier lmlt ON lmlt.org_id = lpl.org_id AND lmlt.id = lpl.manual_tier_id AND lmlt.currency = ${loyaltyConfig.currency}
           LEFT JOIN ludy_kernel.party c0 ON c0.org_id = p.org_id AND c0.id = p.company_id
           LEFT JOIN ludy_kernel.party c ON c.org_id = c0.org_id AND c.id = coalesce(c0.duplicate_of, c0.id)
           LEFT JOIN ludy_crm.party_profile pp ON pp.org_id = p.org_id AND pp.party_id = p.id

@@ -2638,7 +2638,12 @@ export const referralSuggestCampaignSource = defineQuery({
       loyaltyConfig.windowMode === 'rolling_12m'
         ? sql`COALESCE(oa.window_spend, 0::numeric(28,4))`
         : sql`COALESCE(oa.ltv_total, 0::numeric(28,4))`;
-    const effectiveTierExpr = buildEffectiveTierSql(loyaltyConfig.tiers, qualifyingExpr, sql`mlt.code`);
+    const effectiveTierExpr = buildEffectiveTierSql(
+      loyaltyConfig.tiers,
+      qualifyingExpr,
+      sql`mlt.code`,
+      loyaltyConfig.currency,
+    );
 
     const countRes = await sql<{ cnt: string }>`
       WITH order_agg AS (
@@ -2670,6 +2675,7 @@ export const referralSuggestCampaignSource = defineQuery({
       LEFT JOIN ludy_crm.loyalty_tier mlt
         ON mlt.org_id = pl.org_id
        AND mlt.id = pl.manual_tier_id
+       AND mlt.currency = ${loyaltyConfig.currency}
       WHERE p.org_id = ${ctx.orgId}::uuid
         AND p.duplicate_of IS NULL
         AND p.erased_at IS NULL
