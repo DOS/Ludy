@@ -79,6 +79,8 @@ const flowFxRevaluationCandidatesInput = z.strictObject({
   limit: z.number().int().min(1).max(50).default(25),
   excludeRunKeys: z.array(z.string().max(180)).max(2000).default([]),
   filterCurrency: z.string().regex(FX_CURRENCY_RE).nullable().optional(),
+  afterLegalEntityId: zId.nullable().optional(),
+  afterCurrency: z.string().regex(FX_CURRENCY_RE).nullable().optional(),
 });
 
 async function evaluateEntityFxRevaluation(
@@ -91,10 +93,12 @@ async function evaluateEntityFxRevaluation(
     bookCurrency: string;
     excludedRunKeys: ReadonlySet<string>;
     filterCurrency: string | null;
+    afterCurrency: string | null;
     remaining: number;
   },
 ): Promise<FlowFxRevaluationCandidate[]> {
-  const { asOf, reportingDate, period, bookCurrency, excludedRunKeys, filterCurrency, remaining } = params;
+  const { asOf, reportingDate, period, bookCurrency, excludedRunKeys, filterCurrency, afterCurrency, remaining } =
+    params;
   if (remaining <= 0) return [];
 
   // Standing-entry and pending-proposal tags use the target period's month-end reporting date,
@@ -162,6 +166,7 @@ async function evaluateEntityFxRevaluation(
 
   for (const currency of sortedCurrencies) {
     if (out.length >= remaining) break;
+    if (afterCurrency !== null && currency <= afterCurrency) continue;
     if (hasFilter && filterCurrency !== currency) continue;
     const agg = currencyAgg.get(currency);
     if (!agg) continue;
@@ -226,6 +231,9 @@ async function findFlowFxRevaluationCandidates(
   // Single-entity path: resolve via resolveLegalEntity so cross-org / disallowed entity throws LEGAL_ENTITY_NOT_ALLOWED.
   if (input.legalEntityId) {
     const entity = await resolveLegalEntity(ctx, input.legalEntityId);
+    if (input.afterLegalEntityId && (input.afterLegalEntityId !== entity || !input.afterCurrency)) {
+      return [];
+    }
     const { rows: entityFx } = await sql<{ has_fx: boolean }>`
       SELECT EXISTS (
         SELECT 1 FROM ludy_finance.purchase_document d
@@ -245,6 +253,7 @@ async function findFlowFxRevaluationCandidates(
       bookCurrency,
       excludedRunKeys,
       filterCurrency,
+      afterCurrency: input.afterCurrency ?? null,
       remaining: input.limit,
     });
   }
@@ -258,6 +267,18 @@ async function findFlowFxRevaluationCandidates(
   // >50 legal entities never starve entities past #50.
   const results: FlowFxRevaluationCandidate[] = [];
   let cursor: { isDefault: boolean; id: string } | null = null;
+  let inclusiveFirst = false;
+  if (input.afterLegalEntityId) {
+    const anchor = await ctx.trx
+      .selectFrom('ludy_kernel.legal_entity')
+      .select(['id', 'is_default'])
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.afterLegalEntityId)
+      .executeTakeFirst();
+    if (!anchor) return [];
+    cursor = { isDefault: anchor.is_default, id: anchor.id };
+    inclusiveFirst = Boolean(input.afterCurrency);
+  }
   const idListFilter = input.legalEntityIds
     ? sql`AND le.id = ANY(${sql.val([...input.legalEntityIds])}::uuid[])`
     : sql``;
@@ -267,8 +288,13 @@ async function findFlowFxRevaluationCandidates(
       cursor === null
         ? sql``
         : cursor.isDefault
-          ? sql`AND ((le.is_default AND le.id > ${cursor.id}::uuid) OR NOT le.is_default)`
-          : sql`AND NOT le.is_default AND le.id > ${cursor.id}::uuid`;
+          ? inclusiveFirst
+            ? sql`AND ((le.is_default AND le.id >= ${cursor.id}::uuid) OR NOT le.is_default)`
+            : sql`AND ((le.is_default AND le.id > ${cursor.id}::uuid) OR NOT le.is_default)`
+          : inclusiveFirst
+            ? sql`AND NOT le.is_default AND le.id >= ${cursor.id}::uuid`
+            : sql`AND NOT le.is_default AND le.id > ${cursor.id}::uuid`;
+    inclusiveFirst = false;
 
     const queryResult: { rows: Array<{ id: string; is_default: boolean }> } =
       await sql<{ id: string; is_default: boolean }>`
@@ -293,6 +319,8 @@ async function findFlowFxRevaluationCandidates(
 
     for (const row of entityRows) {
       if (results.length >= input.limit) break;
+      const entityAfterCurrency =
+        input.afterLegalEntityId === row.id && input.afterCurrency ? input.afterCurrency : null;
       const found = await evaluateEntityFxRevaluation(ctx, row.id, {
         asOf,
         reportingDate,
@@ -300,6 +328,7 @@ async function findFlowFxRevaluationCandidates(
         bookCurrency,
         excludedRunKeys,
         filterCurrency,
+        afterCurrency: entityAfterCurrency,
         remaining: input.limit - results.length,
       });
       for (const item of found) results.push(item);

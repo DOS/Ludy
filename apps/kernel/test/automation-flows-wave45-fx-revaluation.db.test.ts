@@ -823,4 +823,322 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       arForeignTotal: '100',
     });
   });
+
+  it('evaluates flow.conditions before burning monthly dedup keys and paginates past >50 skipped rows (#14219)', async () => {
+    const condOrg = (await createOrg(app, asUser(ownerA), 'FX Reval Conditions Org')).orgId;
+    const condEntity = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+            [condOrg],
+          )
+        ).rows[0]!.id,
+    );
+    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
+    const invDate = targetWindow.monthFrom;
+
+    const installed = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fx_revaluation_review', enable: false, legalEntityId: condEntity },
+      { orgId: condOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: installed.id,
+        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'fxReval.itemCount', op: 'gte', value: 2 }],
+        },
+      },
+      { orgId: condOrg, actor: asUser(ownerA) },
+    );
+    const condFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: installed.id },
+      { orgId: condOrg, actor: asUser(ownerA) },
+    );
+
+    const cust = await seedParty(condOrg, 'Condition Gate Foreign Customer');
+    await seedOpenInvoice({
+      orgId: condOrg,
+      legalEntityId: condEntity,
+      partyId: cust,
+      direction: 'sale',
+      series: 'C26CND',
+      number: 'INV-CND-1',
+      date: invDate,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '100',
+      bookTotal: '2500000',
+    });
+
+    // 1. Condition unmet (itemCount=1 < 2): returns [] and records ZERO automation_flow_run rows.
+    const unmetSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: condFlow.id, limit: 10 },
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(unmetSweep.candidates).toEqual([]);
+    const runsAfterUnmet = await admin(
+      async (c) =>
+        (
+          await c.query<{ cnt: number }>(
+            'SELECT count(*)::int AS cnt FROM ludy_kernel.automation_flow_run WHERE org_id = $1 AND flow_id = $2',
+            [condOrg, condFlow.id],
+          )
+        ).rows[0]!.cnt,
+    );
+    expect(runsAfterUnmet).toBe(0);
+
+    // 2. Add a second USD invoice in the same period (itemCount=2 >= 2): fires cleanly and then deduplicates.
+    await seedOpenInvoice({
+      orgId: condOrg,
+      legalEntityId: condEntity,
+      partyId: cust,
+      direction: 'sale',
+      series: 'C26CND',
+      number: 'INV-CND-2',
+      date: invDate,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '200',
+      bookTotal: '5000000',
+    });
+    const metSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: condFlow.id, limit: 10 },
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(metSweep.candidates).toHaveLength(1);
+    expect(metSweep.candidates[0]?.rawPayload).toEqual({
+      legalEntityId: condEntity,
+      currency: 'USD',
+      period: targetWindow.period,
+    });
+    const dispatchRes = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: condFlow.id,
+        triggerEventId: metSweep.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.fx.revaluation_due',
+        rawPayload: metSweep.candidates[0]!.rawPayload,
+        idempotencyKey: metSweep.candidates[0]!.idempotencyKey,
+      },
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(dispatchRes.status).toBe('succeeded');
+
+    const repeatSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: condFlow.id, limit: 10 },
+      { orgId: condOrg, actor: asSystem },
+    );
+    expect(repeatSweep.candidates).toEqual([]);
+
+    // 3. Multi-page skip: 55 entities with 1 EUR invoice each + 56th entity with 1 EUR and 2 USD invoices.
+    //    Org-wide flow with fxReval.itemCount >= 2 and limit=1 must page past all 56 skipped rows.
+    const pagedOrg = (await createOrg(app, asUser(ownerA), 'FX Reval Paged Skip Org')).orgId;
+    const lateEntityId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const firstSkippedEntityId = '00000000-0000-4000-8000-000000000001';
+    await admin(async (c) => {
+      const inserts: string[] = [];
+      for (let i = 0; i < 55; i += 1) {
+        const eid = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
+        inserts.push(`('${pagedOrg}'::uuid, '${eid}'::uuid, 'Skip Branch ${i + 1}', 'branch', '${ownerA}'::uuid)`);
+      }
+      inserts.push(`('${pagedOrg}'::uuid, '${lateEntityId}'::uuid, 'Match Branch 56', 'branch', '${ownerA}'::uuid)`);
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ${inserts.join(', ')}`,
+      );
+      const docValues: string[] = [];
+      const jeValues: string[] = [];
+      const jlValues: string[] = [];
+      const partyId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_kernel.party (org_id, id, kind, name)
+         VALUES ($1, $2, 'organization', 'Paged Skip Partner')`,
+        [pagedOrg, partyId],
+      );
+      for (let i = 0; i < 55; i += 1) {
+        const eid = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
+        const docId = randomUUID();
+        const jeId = randomUUID();
+        docValues.push(
+          `('${pagedOrg}'::uuid, '${docId}'::uuid, '${partyId}'::uuid, 'C26PG', 'SKP-${i + 1}', '${invDate}'::date, 'EUR', 27000::numeric, 'invoice', 100::numeric, 0::numeric, 100::numeric, 2700000::numeric, 0, 2700000::numeric, 'sale', '${eid}'::uuid)`,
+        );
+        jeValues.push(
+          `('${pagedOrg}'::uuid, '${jeId}'::uuid, '${invDate}'::date, 'FX skip seed ${i + 1}', 'finance.purchase_document', '${docId}'::uuid, '${eid}'::uuid)`,
+        );
+        jlValues.push(
+          `('${pagedOrg}'::uuid, '${jeId}'::uuid, 1, '131', 2700000::numeric, 0, '${partyId}'::uuid, '${eid}'::uuid)`,
+          `('${pagedOrg}'::uuid, '${jeId}'::uuid, 2, '5111', 0, 2700000::numeric, NULL, '${eid}'::uuid)`,
+        );
+      }
+      await c.query(
+        `INSERT INTO ludy_finance.purchase_document (
+           org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+           exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+           subtotal, vat_amount, total, direction, legal_entity_id
+         ) VALUES ${docValues.join(', ')}`,
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (
+           org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+         ) VALUES ${jeValues.join(', ')}`,
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (
+           org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+         ) VALUES ${jlValues.join(', ')}`,
+      );
+    });
+
+    const lateParty = await seedParty(pagedOrg, 'Match Branch 56 Partner');
+    await seedOpenInvoice({
+      orgId: pagedOrg,
+      legalEntityId: lateEntityId,
+      partyId: lateParty,
+      direction: 'sale',
+      series: 'C26MT',
+      number: 'INV-MT-EUR-1',
+      date: invDate,
+      currency: 'EUR',
+      exchangeRate: '27000',
+      foreignTotal: '50',
+      bookTotal: '1350000',
+    });
+    await seedOpenInvoice({
+      orgId: pagedOrg,
+      legalEntityId: lateEntityId,
+      partyId: lateParty,
+      direction: 'sale',
+      series: 'C26MT',
+      number: 'INV-MT-USD-1',
+      date: invDate,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '100',
+      bookTotal: '2500000',
+    });
+    await seedOpenInvoice({
+      orgId: pagedOrg,
+      legalEntityId: lateEntityId,
+      partyId: lateParty,
+      direction: 'purchase',
+      series: 'C26MT',
+      number: 'INV-MT-USD-2',
+      date: invDate,
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '200',
+      bookTotal: '5000000',
+    });
+
+    const pagedInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'fx_revaluation_review', enable: false },
+      { orgId: pagedOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.update',
+      {
+        flowId: pagedInstalled.id,
+        triggerConfig: { leadDays: 15, graceDaysAfter: 15 },
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'fxReval.itemCount', op: 'gte', value: 2 }],
+        },
+      },
+      { orgId: pagedOrg, actor: asUser(ownerA) },
+    );
+    const pagedFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: pagedInstalled.id },
+      { orgId: pagedOrg, actor: asUser(ownerA) },
+    );
+
+    const pagedSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: pagedFlow.id, limit: 1 },
+      { orgId: pagedOrg, actor: asSystem },
+    );
+    expect(pagedSweep.candidates).toHaveLength(1);
+    expect(pagedSweep.candidates[0]?.rawPayload).toEqual({
+      legalEntityId: lateEntityId,
+      currency: 'USD',
+      period: targetWindow.period,
+    });
+
+    const pagedRuns = await admin(
+      async (c) =>
+        (
+          await c.query<{ cnt: number }>(
+            'SELECT count(*)::int AS cnt FROM ludy_kernel.automation_flow_run WHERE org_id = $1 AND flow_id = $2',
+            [pagedOrg, pagedFlow.id],
+          )
+        ).rows[0]!.cnt,
+    );
+    expect(pagedRuns).toBe(0);
+
+    // 4. Direct cursor edge checks on finance.flow.fx_revaluation_candidates_eval.
+    const balanceAsOf = targetWindow.monthEndDate < todayIso ? targetWindow.monthEndDate : todayIso;
+    const afterEur = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      {
+        legalEntityId: lateEntityId,
+        period: targetWindow.period,
+        asOfDate: balanceAsOf,
+        limit: 1,
+        afterLegalEntityId: lateEntityId,
+        afterCurrency: 'EUR',
+      },
+      { orgId: pagedOrg, actor: asSystem },
+    );
+    expect(afterEur.map((r) => r.currency)).toEqual(['USD']);
+
+    const mismatchedCursor = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      {
+        legalEntityId: lateEntityId,
+        period: targetWindow.period,
+        asOfDate: balanceAsOf,
+        limit: 1,
+        afterLegalEntityId: firstSkippedEntityId,
+        afterCurrency: 'EUR',
+      },
+      { orgId: pagedOrg, actor: asSystem },
+    );
+    expect(mismatchedCursor).toEqual([]);
+
+    const noCurrencySingle = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      {
+        legalEntityId: lateEntityId,
+        period: targetWindow.period,
+        asOfDate: balanceAsOf,
+        limit: 1,
+        afterLegalEntityId: lateEntityId,
+      },
+      { orgId: pagedOrg, actor: asSystem },
+    );
+    expect(noCurrencySingle).toEqual([]);
+
+    const unknownAnchorMulti = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      {
+        period: targetWindow.period,
+        asOfDate: balanceAsOf,
+        limit: 1,
+        afterLegalEntityId: entityB1,
+        afterCurrency: 'EUR',
+      },
+      { orgId: pagedOrg, actor: asSystem },
+    );
+    expect(unknownAnchorMulti).toEqual([]);
+  });
 });

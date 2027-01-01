@@ -12596,41 +12596,105 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let lookupFailed = false;
         for (const win of windows) {
-          if (candidates.length >= effectiveLimit) break;
+          if (candidates.length >= effectiveLimit || lookupFailed) break;
           const balanceAsOf = win.monthEndDate < todayIso ? win.monthEndDate : todayIso;
-          const lookup = await ctx.query<FlowFxRevaluationCandidateShape[]>(
-            'finance.flow.fx_revaluation_candidates_eval',
-            {
-              ...(flow.legal_entity_id !== null
-                ? { legalEntityId: flow.legal_entity_id }
-                : targetEntityIds
-                  ? { legalEntityIds: targetEntityIds }
-                  : {}),
-              period: win.period,
-              asOfDate: balanceAsOf,
-              limit: Math.min(50, effectiveLimit * 5),
-              excludeRunKeys,
-            },
-          );
-          if (lookup.status !== 'ok') break;
-          for (const row of lookup.value) {
-            if (candidates.length >= effectiveLimit) break;
-            if (!row.hasData || !row.runKey) {
-              continue;
+          let afterLegalEntityId: string | null = null;
+          let afterCurrency: string | null = null;
+          for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+            const curEntityId: string | null = afterLegalEntityId;
+            const curCurrency: string | null = afterCurrency;
+            const lookup: Lookup<FlowFxRevaluationCandidateShape[]> =
+              await ctx.query<FlowFxRevaluationCandidateShape[]>(
+                'finance.flow.fx_revaluation_candidates_eval',
+                {
+                  ...(flow.legal_entity_id !== null
+                    ? { legalEntityId: flow.legal_entity_id }
+                    : targetEntityIds
+                      ? { legalEntityIds: targetEntityIds }
+                      : {}),
+                  period: win.period,
+                  asOfDate: balanceAsOf,
+                  limit: pageSize,
+                  excludeRunKeys,
+                  ...(curEntityId && curCurrency
+                    ? {
+                        afterLegalEntityId: curEntityId,
+                        afterCurrency: curCurrency,
+                      }
+                    : {}),
+                },
+              );
+            if (lookup.status !== 'ok') {
+              lookupFailed = true;
+              break;
             }
-            const idempotencyKey = `${keyPrefix}${row.runKey}`;
-            if (await alreadyHasRun(idempotencyKey)) continue;
-            candidates.push({
-              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-              triggerEventType: 'finance.fx.revaluation_due',
-              idempotencyKey,
-              rawPayload: {
-                legalEntityId: row.legalEntityId,
-                currency: row.currency,
-                period: row.period,
-              },
-            });
+            const fxRows: FlowFxRevaluationCandidateShape[] = lookup.value;
+            if (fxRows.length === 0) break;
+
+            for (const row of fxRows) {
+              if (candidates.length >= effectiveLimit) break;
+              if (!row.hasData || !row.runKey) {
+                continue;
+              }
+              // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+              // never consume the monthly (legalEntityId, currency, period) dedup key (#14219).
+              const triggerMap = new Map<string, unknown>([
+                ['fxReval.legalEntityId', row.legalEntityId],
+                ['fxReval.asOfDate', row.asOfDate],
+                ['fxReval.reportingDate', row.reportingDate],
+                ['fxReval.period', row.period],
+                ['fxReval.regime', row.regime],
+                ['fxReval.destination', row.destination],
+                ['fxReval.destinationLabel', formatFxRevaluationDestinationLabel(row.destination, 'vi')],
+                ['fxReval.currency', row.currency],
+                ['fxReval.bookCurrency', row.bookCurrency],
+                ['fxReval.itemCount', row.itemCount],
+                ['fxReval.arCount', row.arCount],
+                ['fxReval.apCount', row.apCount],
+                ['fxReval.arForeignTotal', row.arForeignTotal],
+                ['fxReval.apForeignTotal', row.apForeignTotal],
+                ['fxReval.arBookTotal', row.arBookTotal],
+                ['fxReval.apBookTotal', row.apBookTotal],
+                ['fxReval.exposureBookTotal', row.exposureBookTotal],
+                ['fxReval.hasPendingProposal', row.hasPendingProposal],
+                ['fxReval.truncated', row.truncated],
+                ['fxReval.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.fx.revaluation_due'].fields,
+                )
+              ) {
+                continue;
+              }
+              const idempotencyKey = `${keyPrefix}${row.runKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.fx.revaluation_due',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  currency: row.currency,
+                  period: row.period,
+                },
+              });
+            }
+
+            if (fxRows.length < pageSize) break;
+            const last: FlowFxRevaluationCandidateShape = fxRows[fxRows.length - 1]!;
+            afterLegalEntityId = last.legalEntityId;
+            afterCurrency = last.currency;
           }
         }
         break;
