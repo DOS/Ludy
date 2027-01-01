@@ -2244,35 +2244,44 @@ export class LudyMailImapSmtpConnector {
       }
       return null;
     };
-    const applyFlagStore = async (uid: number, flag: '\\Seen' | '\\Flagged', on: boolean): Promise<void> => {
-      reader.setOperationTimeout(this.timeoutMs);
+    const applyFlagStoreBatch = async (
+      uids: readonly number[],
+      flag: '\\Seen' | '\\Flagged',
+      on: boolean,
+    ): Promise<void> => {
+      if (uids.length === 0) return;
       const op = on ? '+FLAGS.SILENT' : '-FLAGS.SILENT';
-      const tag = nextTag();
-      socket.write(`${tag} UID STORE ${uid} ${op} (${flag})\r\n`);
-      const res = await readImapTagged(reader, tag);
-      if (res.status !== 'OK') {
-        const permanent = res.status === 'NO' && /READ-ONLY|NOPERM|permission/i.test(res.taggedLine);
-        throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `IMAP STORE ${flag} failed`, {
-          permanent,
-          movedMessages,
-        });
+      const CHUNK_SIZE = 100;
+      const uniqueUids = [...new Set(uids)];
+      for (let i = 0; i < uniqueUids.length; i += CHUNK_SIZE) {
+        const chunk = uniqueUids.slice(i, i + CHUNK_SIZE);
+        reader.setOperationTimeout(this.timeoutMs);
+        const tag = nextTag();
+        socket.write(`${tag} UID STORE ${chunk.join(',')} ${op} (${flag})\r\n`);
+        const res = await readImapTagged(reader, tag);
+        if (res.status !== 'OK') {
+          const permanent = res.status === 'NO' && /READ-ONLY|NOPERM|permission/i.test(res.taggedLine);
+          throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `IMAP STORE ${flag} failed`, {
+            permanent,
+            movedMessages,
+          });
+        }
       }
     };
 
-    // Pass 1: apply ALL read/flag updates (and mirror to duplicate UID aliases) BEFORE any move so a
-    // permanent move failure never discards or skips read/star changes (#13642).
+    // Pass 1: apply ALL read/flag updates in batched UID STORE chunks (and mirror to duplicate UID aliases)
+    // BEFORE any move so a permanent move failure never discards read/star changes (#13642).
     if (request.isRead != null || request.isFlagged != null) {
       for (const [folderName, msgs] of byFolder) {
         const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
         await selectFolderChecked(folderName, expectedUv);
-        for (const msg of msgs) {
-          const uid = msg.providerUid!;
-          if (request.isRead != null && msg.eligibleForRead !== false) {
-            await applyFlagStore(uid, '\\Seen', request.isRead);
-          }
-          if (request.isFlagged != null) {
-            await applyFlagStore(uid, '\\Flagged', request.isFlagged);
-          }
+        if (request.isRead != null) {
+          const readUids = msgs.filter((m) => m.eligibleForRead !== false).map((m) => m.providerUid!);
+          await applyFlagStoreBatch(readUids, '\\Seen', request.isRead);
+        }
+        if (request.isFlagged != null) {
+          const flagUids = msgs.map((m) => m.providerUid!);
+          await applyFlagStoreBatch(flagUids, '\\Flagged', request.isFlagged);
         }
       }
 
@@ -2292,16 +2301,20 @@ export class LudyMailImapSmtpConnector {
       }
       for (const [dupFolder, dups] of dupByFolder) {
         await selectFolderChecked(dupFolder, dups[0]?.expectedUidvalidity ?? null);
-        for (const dup of dups) {
-          if (dup.applyRead && request.isRead != null) await applyFlagStore(dup.uid, '\\Seen', request.isRead);
-          if (request.isFlagged != null) await applyFlagStore(dup.uid, '\\Flagged', request.isFlagged);
+        if (request.isRead != null) {
+          const readDupUids = dups.filter((d) => d.applyRead).map((d) => d.uid);
+          await applyFlagStoreBatch(readDupUids, '\\Seen', request.isRead);
+        }
+        if (request.isFlagged != null) {
+          const flagDupUids = dups.map((d) => d.uid);
+          await applyFlagStoreBatch(flagDupUids, '\\Flagged', request.isFlagged);
         }
       }
     }
 
     // Pass 2: execute moves after all flag updates have succeeded.
     if (moveTo) {
-      const flagsApplied = request.isRead != null || request.isFlagged != null;
+      const flagsApplied = !hasDeferredMessages && (request.isRead != null || request.isFlagged != null);
       try {
         for (const [folderName, msgs] of byFolder) {
         const moveMsgs = msgs.filter(

@@ -918,7 +918,7 @@ describe('@ludy/mail webmail connectors', () => {
       cfg,
       sec,
       'INBOX',
-      { uidvalidity: 77, uidnext: 1251, highestmodseq: '500', knownUids: seq1250 },
+      { uidvalidity: 77, uidnext: 1251, highestmodseq: '500', knownUids: seq1250, condstoreSynced: true },
       { maxMessages: 50 },
     );
 
@@ -931,6 +931,7 @@ describe('@ludy/mail webmail connectors', () => {
     expect(res1.flagUpdates[0]).toEqual({ providerUid: 1, providerFolderId: 'INBOX', isRead: true, isFlagged: false });
     expect(res1.flagUpdates[1_249]).toEqual({ providerUid: 1_250, providerFolderId: 'INBOX', isRead: true, isFlagged: true });
     expect(res1.state.highestmodseq).toBe('900');
+    expect(res1.condstoreSynced).toBe(true);
     expect(res1.hasMore).toBe(false);
 
     // 3) Identical HIGHESTMODSEQ (900 === 900) skips CHANGEDSINCE sweep completely.
@@ -959,11 +960,12 @@ describe('@ludy/mail webmail connectors', () => {
       cfg,
       sec,
       'INBOX',
-      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250 },
+      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250, condstoreSynced: true },
       { maxMessages: 50 },
     );
     expect(unchangedFetchCmds).toEqual([]);
     expect(res2.state.highestmodseq).toBe('900');
+    expect(res2.condstoreSynced).toBe(true);
     expect(res2.hasMore).toBe(false);
 
     // 4) Failed CONDSTORE chunk (NO) holds prior highestmodseq and sets hasMore: true.
@@ -996,7 +998,7 @@ describe('@ludy/mail webmail connectors', () => {
       cfg,
       sec,
       'INBOX',
-      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250 },
+      { uidvalidity: 77, uidnext: 1251, highestmodseq: '900', knownUids: seq1250, condstoreSynced: true },
       { maxMessages: 50 },
     );
     expect(res3.state.highestmodseq).toBe('900');
@@ -1005,6 +1007,7 @@ describe('@ludy/mail webmail connectors', () => {
     expect(res3.nextFlagSweepOffset).toBe(0);
     expect(res3.nextCondstoreAfterUid).toBe(500);
     expect(res3.nextCondstoreTargetModseq).toBe('950');
+    expect(res3.condstoreSynced).toBe(true);
 
     // 5) Resuming CONDSTORE from condstoreAfterUid: 500 when server HIGHESTMODSEQ rises to 960 mid-sweep
     // (e.g. UID 10 changed between passes) commits strictly pass-1 target 950 and sets hasMore: true
@@ -1042,6 +1045,7 @@ describe('@ludy/mail webmail connectors', () => {
         knownUids: seq1250,
         condstoreAfterUid: 500,
         condstoreTargetModseq: '950',
+        condstoreSynced: res3.condstoreSynced,
       },
       { maxMessages: 50 },
     );
@@ -1090,6 +1094,7 @@ describe('@ludy/mail webmail connectors', () => {
         knownUids: seq1250,
         condstoreAfterUid: res3b.nextCondstoreAfterUid,
         condstoreTargetModseq: res3b.nextCondstoreTargetModseq,
+        condstoreSynced: res3b.condstoreSynced,
       },
       { maxMessages: 50 },
     );
@@ -1337,7 +1342,7 @@ describe('@ludy/mail webmail connectors', () => {
       cfg,
       sec,
       'INBOX',
-      { uidvalidity: 10, uidnext: 801, highestmodseq: '100', knownUids: seq800 },
+      { uidvalidity: 10, uidnext: 801, highestmodseq: '100', knownUids: seq800, condstoreSynced: true },
       { maxMessages: 10 },
     );
     expect(res4.flagUpdates).toEqual([{ providerUid: 1, providerFolderId: 'INBOX', isRead: true, isFlagged: false }]);
@@ -2037,6 +2042,267 @@ describe('@ludy/mail webmail connectors', () => {
     expect(overflowConns).toBe(2);
   });
 
+  it('completes a full chunked flag sweep before trusting HIGHESTMODSEQ on post-login CONDSTORE transition (#14317)', async () => {
+    const cfg = {
+      imapHost: 'imap.example.com',
+      imapPort: 993 as const,
+      smtpHost: 'smtp.example.com',
+      smtpPort: 465 as const,
+    };
+    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'secret' };
+    const seq600 = Array.from({ length: 600 }, (_, i) => i + 1);
+    const expandSeq = (spec: string): number[] => {
+      const out: number[] = [];
+      for (const part of spec.split(',')) {
+        const [aStr, bStr] = part.split(':');
+        const a = Number(aStr);
+        const b = bStr === undefined ? a : Number(bStr);
+        for (let u = a; u <= b; u += 1) out.push(u);
+      }
+      return out;
+    };
+
+    const makeServer = (opts: {
+      condstorePostLoginOnly: boolean;
+      highestmodseq: string;
+      failSecondFetch?: boolean;
+      staleUid?: number;
+      unreadUid?: number;
+      noModseq?: boolean;
+    }) => {
+      const fetchCmds: string[] = [];
+      let loggedIn = false;
+      let fetchCalls = 0;
+      const connector = new LudyMailImapSmtpConnector({
+        connectFn: (async () => {
+          const { socket } = createMockImapSocket((line, emit) => {
+            const [tag = '', cmd = '', ...rest] = line.split(' ');
+            const upper = cmd.toUpperCase();
+            if (upper === 'CAPABILITY') {
+              const caps = !opts.condstorePostLoginOnly || loggedIn ? 'IMAP4rev1 CONDSTORE' : 'IMAP4rev1';
+              emit(`* CAPABILITY ${caps}\r\n${tag} OK CAPABILITY completed\r\n`);
+            } else if (upper === 'LOGIN') {
+              loggedIn = true;
+              emit(`${tag} OK LOGIN completed\r\n`);
+            } else if (upper === 'EXAMINE') {
+              const modseqLine = opts.noModseq ? '* OK [NOMODSEQ]' : `* OK [HIGHESTMODSEQ ${opts.highestmodseq}]`;
+              emit(`* 600 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 601]\r\n${modseqLine}\r\n${tag} OK EXAMINE completed\r\n`);
+            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
+              emit(`* SEARCH ${seq600.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
+            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
+              fetchCalls += 1;
+              fetchCmds.push(rest.slice(1).join(' '));
+              if (opts.failSecondFetch && fetchCalls === 2) {
+                emit(`${tag} NO temporary failure\r\n`);
+                return;
+              }
+              const uids = expandSeq(rest[1]!);
+              for (const u of uids) {
+                const flags =
+                  opts.staleUid !== undefined && u === opts.staleUid
+                    ? '\\Seen \\Flagged'
+                    : opts.unreadUid !== undefined && u === opts.unreadUid
+                      ? ''
+                      : '\\Seen';
+                emit(`* ${u} FETCH (UID ${u} FLAGS (${flags}))\r\n`);
+              }
+              emit(`${tag} OK FETCH completed\r\n`);
+            } else if (upper === 'LOGOUT') {
+              emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
+            }
+          });
+          return socket;
+        }) as never,
+      });
+      return { connector, fetchCmds };
+    };
+
+    // 1) Standalone syncFolder sees pre-login CAPABILITY without CONDSTORE while EXAMINE still returns HIGHESTMODSEQ 500.
+    // Rotating sweep covers only UIDs 1..200 and saves flagSweepOffset: 200 and condstoreSynced: false.
+    const preLogin = makeServer({ condstorePostLoginOnly: true, highestmodseq: '500', staleUid: 550 });
+    const rotatingRes = await preLogin.connector.syncFolder(
+      cfg,
+      sec,
+      'INBOX',
+      { uidvalidity: 77, uidnext: 601, highestmodseq: null, knownUids: seq600 },
+      { maxMessages: 50 },
+    );
+    expect(preLogin.fetchCmds).toHaveLength(1);
+    expect(preLogin.fetchCmds[0]).not.toContain('CHANGEDSINCE');
+    expect(rotatingRes.nextFlagSweepOffset).toBe(200);
+    expect(rotatingRes.state.highestmodseq).toBe('500');
+    expect(rotatingRes.condstoreSynced).toBe(false);
+
+    // 2) Transition to ImapSyncSession (post-login CAPABILITY advertises CONDSTORE) with unchanged HIGHESTMODSEQ 500.
+    // Must run a full chunked sweep WITHOUT CHANGEDSINCE to reconcile UID 550 before marking condstoreSynced: true.
+    // First attempt fails on chunk 2 -> keeps condstoreSynced: false and pins condstoreTargetModseq: '500'.
+    const runOnSession = async (
+      connector: LudyMailImapSmtpConnector,
+      prior: Parameters<ReturnType<LudyMailImapSmtpConnector['openSyncSession']>['syncFolder']>[1],
+    ) => {
+      const session = connector.openSyncSession(cfg, sec);
+      try {
+        return await session.syncFolder('INBOX', prior);
+      } finally {
+        await session.close();
+      }
+    };
+
+    const transitionFail = makeServer({
+      condstorePostLoginOnly: true,
+      highestmodseq: '500',
+      failSecondFetch: true,
+      staleUid: 550,
+    });
+    const partialRes = await runOnSession(transitionFail.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: rotatingRes.state.highestmodseq,
+      knownUids: seq600,
+      flagSweepOffset: rotatingRes.nextFlagSweepOffset,
+      condstoreSynced: rotatingRes.condstoreSynced,
+    });
+    expect(transitionFail.fetchCmds).toEqual([
+      '1:500 (UID FLAGS)',
+      '501:600 (UID FLAGS)',
+    ]);
+    expect(partialRes.condstoreSynced).toBe(false);
+    expect(partialRes.nextCondstoreFullSweep).toBe(true);
+    expect(partialRes.nextCondstoreAfterUid).toBe(500);
+    expect(partialRes.nextCondstoreTargetModseq).toBe('500');
+    expect(partialRes.hasMore).toBe(true);
+
+    // 3) Resuming the interrupted transition sweep continues WITHOUT CHANGEDSINCE for UIDs 501..600,
+    // catches stale UID 550 even as server HIGHESTMODSEQ rises to 520, commits pass-1 target 500, and marks condstoreSynced: true.
+    const transitionResume = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', staleUid: 550 });
+    const completedRes = await runOnSession(transitionResume.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: partialRes.state.highestmodseq,
+      knownUids: seq600,
+      condstoreAfterUid: partialRes.nextCondstoreAfterUid,
+      condstoreTargetModseq: partialRes.nextCondstoreTargetModseq,
+      condstoreSynced: partialRes.condstoreSynced,
+      condstoreFullSweep: partialRes.nextCondstoreFullSweep,
+    });
+    expect(transitionResume.fetchCmds).toEqual(['501:600 (UID FLAGS)']);
+    expect(completedRes.flagUpdates).toContainEqual({
+      providerUid: 550,
+      providerFolderId: 'INBOX',
+      isRead: true,
+      isFlagged: true,
+    });
+    expect(completedRes.condstoreSynced).toBe(true);
+    expect(completedRes.nextCondstoreFullSweep).toBe(false);
+    expect(completedRes.nextCondstoreAfterUid).toBe(0);
+    expect(completedRes.nextCondstoreTargetModseq).toBeNull();
+    expect(completedRes.state.highestmodseq).toBe('500');
+    expect(completedRes.hasMore).toBe(true);
+
+    // 4) Steady-state CONDSTORE with condstoreSynced: true uses delta CHANGEDSINCE when MODSEQ rises
+    // (still emitting explicit false flags for real server-side changes) and skips UID FETCH entirely when unchanged.
+    const steadyDelta = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', unreadUid: 10 });
+    const deltaRes = await runOnSession(steadyDelta.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: completedRes.state.highestmodseq,
+      knownUids: seq600,
+      condstoreSynced: completedRes.condstoreSynced,
+    });
+    expect(steadyDelta.fetchCmds).toEqual([
+      '1:500 (UID FLAGS) (CHANGEDSINCE 500)',
+      '501:600 (UID FLAGS) (CHANGEDSINCE 500)',
+    ]);
+    expect(deltaRes.flagUpdates).toContainEqual({
+      providerUid: 10,
+      providerFolderId: 'INBOX',
+      isRead: false,
+      isFlagged: false,
+    });
+    expect(deltaRes.state.highestmodseq).toBe('520');
+    expect(deltaRes.condstoreSynced).toBe(true);
+    expect(deltaRes.hasMore).toBe(false);
+
+    const steadyIdle = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520' });
+    const idleRes = await runOnSession(steadyIdle.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: deltaRes.state.highestmodseq,
+      knownUids: seq600,
+      condstoreSynced: deltaRes.condstoreSynced,
+    });
+    expect(steadyIdle.fetchCmds).toEqual([]);
+    expect(idleRes.condstoreSynced).toBe(true);
+
+    // 5) Pre-existing cursor with highestmodseq and NO condstoreSynced marker (even with flagSweepOffset: 0)
+    // safely runs one additive full chunked sweep without CHANGEDSINCE before trusting highestmodseq,
+    // omitting false flags so Ludy-local read/star state and thread-level stars survive.
+    const legacyCursor = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', staleUid: 550, unreadUid: 551 });
+    const legacyRes = await runOnSession(legacyCursor.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: '520',
+      knownUids: seq600,
+    });
+    expect(legacyCursor.fetchCmds).toEqual([
+      '1:500 (UID FLAGS)',
+      '501:600 (UID FLAGS)',
+    ]);
+    expect(legacyRes.flagUpdates).toContainEqual({
+      providerUid: 550,
+      providerFolderId: 'INBOX',
+      isRead: true,
+      isFlagged: true,
+    });
+    expect(legacyRes.flagUpdates).toContainEqual({
+      providerUid: 552,
+      providerFolderId: 'INBOX',
+      isRead: true,
+    });
+    expect(legacyRes.flagUpdates.some((u) => u.providerUid === 551)).toBe(false);
+    expect(legacyRes.flagUpdates.some((u) => u.isRead === false || u.isFlagged === false)).toBe(false);
+    expect(legacyRes.condstoreSynced).toBe(true);
+
+    // 5b) Legacy partial CHANGEDSINCE cursor (condstoreAfterUid: 500, target set, NO condstoreSynced / condstoreFullSweep)
+    // must ignore the untrusted partial offset, restart from UID 1 without CHANGEDSINCE, pin current HIGHESTMODSEQ 540,
+    // and reconcile stale UID <= 500 (UID 300).
+    const legacyPartial = makeServer({ condstorePostLoginOnly: true, highestmodseq: '540', staleUid: 300 });
+    const legacyPartialRes = await runOnSession(legacyPartial.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: '500',
+      knownUids: seq600,
+      condstoreAfterUid: 500,
+      condstoreTargetModseq: '500',
+    });
+    expect(legacyPartial.fetchCmds).toEqual([
+      '1:500 (UID FLAGS)',
+      '501:600 (UID FLAGS)',
+    ]);
+    expect(legacyPartialRes.flagUpdates).toContainEqual({
+      providerUid: 300,
+      providerFolderId: 'INBOX',
+      isRead: true,
+      isFlagged: true,
+    });
+    expect(legacyPartialRes.state.highestmodseq).toBe('540');
+    expect(legacyPartialRes.condstoreSynced).toBe(true);
+    expect(legacyPartialRes.nextCondstoreFullSweep).toBe(false);
+    expect(legacyPartialRes.hasMore).toBe(false);
+
+    // 6) Reverting to [NOMODSEQ] clears condstoreSynced to false so a later re-enable sweeps cleanly again.
+    const noModseq = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', noModseq: true });
+    const noModseqRes = await runOnSession(noModseq.connector, {
+      uidvalidity: 77,
+      uidnext: 601,
+      highestmodseq: '520',
+      knownUids: seq600,
+      condstoreSynced: true,
+    });
+    expect(noModseqRes.state.highestmodseq).toBeNull();
+    expect(noModseqRes.condstoreSynced).toBe(false);
+  });
+
   it('pushes move, read, and flag writebacks across Gmail, Outlook, IMAP, and Sandbox connectors (#13642)', async () => {
     type MockReqInit = { method?: string; headers?: Record<string, string>; body?: Buffer | Uint8Array };
     // 1. Gmail per-message modify on move with removeProviderFolderIds + 404 idempotency + 403 rateLimit retryable
@@ -2333,266 +2599,5 @@ describe('@ludy/mail webmail connectors', () => {
       isFlagged: true,
       providerFolderIds: ['ARCHIVE'],
     });
-  });
-
-  it('completes a full chunked flag sweep before trusting HIGHESTMODSEQ on post-login CONDSTORE transition (#14317)', async () => {
-    const cfg = {
-      imapHost: 'imap.example.com',
-      imapPort: 993 as const,
-      smtpHost: 'smtp.example.com',
-      smtpPort: 465 as const,
-    };
-    const sec = { kind: 'imap_smtp' as const, username: 'u@example.com', password: 'secret' };
-    const seq600 = Array.from({ length: 600 }, (_, i) => i + 1);
-    const expandSeq = (spec: string): number[] => {
-      const out: number[] = [];
-      for (const part of spec.split(',')) {
-        const [aStr, bStr] = part.split(':');
-        const a = Number(aStr);
-        const b = bStr === undefined ? a : Number(bStr);
-        for (let u = a; u <= b; u += 1) out.push(u);
-      }
-      return out;
-    };
-
-    const makeServer = (opts: {
-      condstorePostLoginOnly: boolean;
-      highestmodseq: string;
-      failSecondFetch?: boolean;
-      staleUid?: number;
-      unreadUid?: number;
-      noModseq?: boolean;
-    }) => {
-      const fetchCmds: string[] = [];
-      let loggedIn = false;
-      let fetchCalls = 0;
-      const connector = new LudyMailImapSmtpConnector({
-        connectFn: (async () => {
-          const { socket } = createMockImapSocket((line, emit) => {
-            const [tag = '', cmd = '', ...rest] = line.split(' ');
-            const upper = cmd.toUpperCase();
-            if (upper === 'CAPABILITY') {
-              const caps = !opts.condstorePostLoginOnly || loggedIn ? 'IMAP4rev1 CONDSTORE' : 'IMAP4rev1';
-              emit(`* CAPABILITY ${caps}\r\n${tag} OK CAPABILITY completed\r\n`);
-            } else if (upper === 'LOGIN') {
-              loggedIn = true;
-              emit(`${tag} OK LOGIN completed\r\n`);
-            } else if (upper === 'EXAMINE') {
-              const modseqLine = opts.noModseq ? '* OK [NOMODSEQ]' : `* OK [HIGHESTMODSEQ ${opts.highestmodseq}]`;
-              emit(`* 600 EXISTS\r\n* OK [UIDVALIDITY 77]\r\n* OK [UIDNEXT 601]\r\n${modseqLine}\r\n${tag} OK EXAMINE completed\r\n`);
-            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'SEARCH') {
-              emit(`* SEARCH ${seq600.join(' ')}\r\n${tag} OK SEARCH completed\r\n`);
-            } else if (upper === 'UID' && rest[0]?.toUpperCase() === 'FETCH') {
-              fetchCalls += 1;
-              fetchCmds.push(rest.slice(1).join(' '));
-              if (opts.failSecondFetch && fetchCalls === 2) {
-                emit(`${tag} NO temporary failure\r\n`);
-                return;
-              }
-              const uids = expandSeq(rest[1]!);
-              for (const u of uids) {
-                const flags =
-                  opts.staleUid !== undefined && u === opts.staleUid
-                    ? '\\Seen \\Flagged'
-                    : opts.unreadUid !== undefined && u === opts.unreadUid
-                      ? ''
-                      : '\\Seen';
-                emit(`* ${u} FETCH (UID ${u} FLAGS (${flags}))\r\n`);
-              }
-              emit(`${tag} OK FETCH completed\r\n`);
-            } else if (upper === 'LOGOUT') {
-              emit(`* BYE\r\n${tag} OK LOGOUT completed\r\n`);
-            }
-          });
-          return socket;
-        }) as never,
-      });
-      return { connector, fetchCmds };
-    };
-
-    // 1) Standalone syncFolder sees pre-login CAPABILITY without CONDSTORE while EXAMINE still returns HIGHESTMODSEQ 500.
-    // Rotating sweep covers only UIDs 1..200 and saves flagSweepOffset: 200 and condstoreSynced: false.
-    const preLogin = makeServer({ condstorePostLoginOnly: true, highestmodseq: '500', staleUid: 550 });
-    const rotatingRes = await preLogin.connector.syncFolder(
-      cfg,
-      sec,
-      'INBOX',
-      { uidvalidity: 77, uidnext: 601, highestmodseq: null, knownUids: seq600 },
-      { maxMessages: 50 },
-    );
-    expect(preLogin.fetchCmds).toHaveLength(1);
-    expect(preLogin.fetchCmds[0]).not.toContain('CHANGEDSINCE');
-    expect(rotatingRes.nextFlagSweepOffset).toBe(200);
-    expect(rotatingRes.state.highestmodseq).toBe('500');
-    expect(rotatingRes.condstoreSynced).toBe(false);
-
-    // 2) Transition to ImapSyncSession (post-login CAPABILITY advertises CONDSTORE) with unchanged HIGHESTMODSEQ 500.
-    // Must run a full chunked sweep WITHOUT CHANGEDSINCE to reconcile UID 550 before marking condstoreSynced: true.
-    // First attempt fails on chunk 2 -> keeps condstoreSynced: false and pins condstoreTargetModseq: '500'.
-    const runOnSession = async (
-      connector: LudyMailImapSmtpConnector,
-      prior: Parameters<ReturnType<LudyMailImapSmtpConnector['openSyncSession']>['syncFolder']>[1],
-    ) => {
-      const session = connector.openSyncSession(cfg, sec);
-      try {
-        return await session.syncFolder('INBOX', prior);
-      } finally {
-        await session.close();
-      }
-    };
-
-    const transitionFail = makeServer({
-      condstorePostLoginOnly: true,
-      highestmodseq: '500',
-      failSecondFetch: true,
-      staleUid: 550,
-    });
-    const partialRes = await runOnSession(transitionFail.connector, {
-      uidvalidity: 77,
-      uidnext: 601,
-      highestmodseq: rotatingRes.state.highestmodseq,
-      knownUids: seq600,
-      flagSweepOffset: rotatingRes.nextFlagSweepOffset,
-      condstoreSynced: rotatingRes.condstoreSynced,
-    });
-    expect(transitionFail.fetchCmds).toEqual([
-      '1:500 (UID FLAGS)',
-      '501:600 (UID FLAGS)',
-    ]);
-    expect(partialRes.condstoreSynced).toBe(false);
-    expect(partialRes.nextCondstoreFullSweep).toBe(true);
-    expect(partialRes.nextCondstoreAfterUid).toBe(500);
-    expect(partialRes.nextCondstoreTargetModseq).toBe('500');
-    expect(partialRes.hasMore).toBe(true);
-
-    // 3) Resuming the interrupted transition sweep continues WITHOUT CHANGEDSINCE for UIDs 501..600,
-    // catches stale UID 550 even as server HIGHESTMODSEQ rises to 520, commits pass-1 target 500, and marks condstoreSynced: true.
-    const transitionResume = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', staleUid: 550 });
-    const completedRes = await runOnSession(transitionResume.connector, {
-      uidvalidity: 77,
-      uidnext: 601,
-      highestmodseq: partialRes.state.highestmodseq,
-      knownUids: seq600,
-      condstoreAfterUid: partialRes.nextCondstoreAfterUid,
-      condstoreTargetModseq: partialRes.nextCondstoreTargetModseq,
-      condstoreSynced: partialRes.condstoreSynced,
-      condstoreFullSweep: partialRes.nextCondstoreFullSweep,
-    });
-    expect(transitionResume.fetchCmds).toEqual(['501:600 (UID FLAGS)']);
-    expect(completedRes.flagUpdates).toContainEqual({
-      providerUid: 550,
-      providerFolderId: 'INBOX',
-      isRead: true,
-      isFlagged: true,
-    });
-    expect(completedRes.condstoreSynced).toBe(true);
-    expect(completedRes.nextCondstoreFullSweep).toBe(false);
-    expect(completedRes.nextCondstoreAfterUid).toBe(0);
-    expect(completedRes.nextCondstoreTargetModseq).toBeNull();
-    expect(completedRes.state.highestmodseq).toBe('500');
-    expect(completedRes.hasMore).toBe(true);
-
-    // 4) Steady-state CONDSTORE with condstoreSynced: true uses delta CHANGEDSINCE when MODSEQ rises
-    // (still emitting explicit false flags for real server-side changes) and skips UID FETCH entirely when unchanged.
-    const steadyDelta = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', unreadUid: 10 });
-    const deltaRes = await runOnSession(steadyDelta.connector, {
-      uidvalidity: 77,
-      uidnext: 601,
-      highestmodseq: completedRes.state.highestmodseq,
-      knownUids: seq600,
-      condstoreSynced: completedRes.condstoreSynced,
-    });
-    expect(steadyDelta.fetchCmds).toEqual([
-      '1:500 (UID FLAGS) (CHANGEDSINCE 500)',
-      '501:600 (UID FLAGS) (CHANGEDSINCE 500)',
-    ]);
-    expect(deltaRes.flagUpdates).toContainEqual({
-      providerUid: 10,
-      providerFolderId: 'INBOX',
-      isRead: false,
-      isFlagged: false,
-    });
-    expect(deltaRes.state.highestmodseq).toBe('520');
-    expect(deltaRes.condstoreSynced).toBe(true);
-    expect(deltaRes.hasMore).toBe(false);
-
-    const steadyIdle = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520' });
-    const idleRes = await runOnSession(steadyIdle.connector, {
-      uidvalidity: 77,
-      uidnext: 601,
-      highestmodseq: deltaRes.state.highestmodseq,
-      knownUids: seq600,
-      condstoreSynced: deltaRes.condstoreSynced,
-    });
-    expect(steadyIdle.fetchCmds).toEqual([]);
-    expect(idleRes.condstoreSynced).toBe(true);
-
-    // 5) Pre-existing cursor with highestmodseq and NO condstoreSynced marker (even with flagSweepOffset: 0)
-    // safely runs one additive full chunked sweep without CHANGEDSINCE before trusting highestmodseq,
-    // omitting false flags so Ludy-local read/star state and thread-level stars survive.
-    const legacyCursor = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', staleUid: 550, unreadUid: 551 });
-    const legacyRes = await runOnSession(legacyCursor.connector, {
-      uidvalidity: 77,
-      uidnext: 601,
-      highestmodseq: '520',
-      knownUids: seq600,
-    });
-    expect(legacyCursor.fetchCmds).toEqual([
-      '1:500 (UID FLAGS)',
-      '501:600 (UID FLAGS)',
-    ]);
-    expect(legacyRes.flagUpdates).toContainEqual({
-      providerUid: 550,
-      providerFolderId: 'INBOX',
-      isRead: true,
-      isFlagged: true,
-    });
-    expect(legacyRes.flagUpdates).toContainEqual({
-      providerUid: 552,
-      providerFolderId: 'INBOX',
-      isRead: true,
-    });
-    expect(legacyRes.flagUpdates.some((u) => u.providerUid === 551)).toBe(false);
-    expect(legacyRes.flagUpdates.some((u) => u.isRead === false || u.isFlagged === false)).toBe(false);
-    expect(legacyRes.condstoreSynced).toBe(true);
-
-    // 5b) Legacy partial CHANGEDSINCE cursor (condstoreAfterUid: 500, target set, NO condstoreSynced / condstoreFullSweep)
-    // must ignore the untrusted partial offset, restart from UID 1 without CHANGEDSINCE, pin current HIGHESTMODSEQ 540,
-    // and reconcile stale UID <= 500 (UID 300).
-    const legacyPartial = makeServer({ condstorePostLoginOnly: true, highestmodseq: '540', staleUid: 300 });
-    const legacyPartialRes = await runOnSession(legacyPartial.connector, {
-      uidvalidity: 77,
-      uidnext: 601,
-      highestmodseq: '500',
-      knownUids: seq600,
-      condstoreAfterUid: 500,
-      condstoreTargetModseq: '500',
-    });
-    expect(legacyPartial.fetchCmds).toEqual([
-      '1:500 (UID FLAGS)',
-      '501:600 (UID FLAGS)',
-    ]);
-    expect(legacyPartialRes.flagUpdates).toContainEqual({
-      providerUid: 300,
-      providerFolderId: 'INBOX',
-      isRead: true,
-      isFlagged: true,
-    });
-    expect(legacyPartialRes.state.highestmodseq).toBe('540');
-    expect(legacyPartialRes.condstoreSynced).toBe(true);
-    expect(legacyPartialRes.nextCondstoreFullSweep).toBe(false);
-    expect(legacyPartialRes.hasMore).toBe(false);
-
-    // 6) Reverting to [NOMODSEQ] clears condstoreSynced to false so a later re-enable sweeps cleanly again.
-    const noModseq = makeServer({ condstorePostLoginOnly: true, highestmodseq: '520', noModseq: true });
-    const noModseqRes = await runOnSession(noModseq.connector, {
-      uidvalidity: 77,
-      uidnext: 601,
-      highestmodseq: '520',
-      knownUids: seq600,
-      condstoreSynced: true,
-    });
-    expect(noModseqRes.state.highestmodseq).toBeNull();
-    expect(noModseqRes.condstoreSynced).toBe(false);
   });
 });
