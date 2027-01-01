@@ -4782,22 +4782,25 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
       expect(deploy('v1.0.1', 'd', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' }).status).toBe(0);
 
-      // deploy and rollback reject invalid multi-upstream LUDY_UPSTREAM values before mutating running services (including with LUDY_ZERO_DOWNTIME=0).
-      for (const [i, badUpstream] of [
-        '127.0.0.1:8080 127.0.0.1:9081',
-        'http://[::1]:8080 http://[::1]:8081',
-        '127.0.0.1:8080 localhost:8081',
-        '127.0.0.1:8080 [::1]:8081',
-        '127.0.0.1:8080 127.0.0.1:8081\n[::1]:8081',
+      // deploy and rollback reject invalid multi-upstream LUDY_UPSTREAM values before mutating running services (including with LUDY_ZERO_DOWNTIME=0, quoted '#', and multiline overrides).
+      for (const [i, badEnv] of [
+        'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:9081"',
+        'LUDY_UPSTREAM="http://[::1]:8080 http://[::1]:8081"',
+        'LUDY_UPSTREAM="127.0.0.1:8080 localhost:8081"',
+        'LUDY_UPSTREAM="127.0.0.1:8080 [::1]:8081"',
+        'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081\n[::1]:8081"',
+        'LUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_UPSTREAM="127.0.0.1:8080\n[::1]:8081"',
+        'LUDY_UPSTREAM="127.0.0.1:8080 # [::1]:8081"',
+        'BAD_BACKENDS="127.0.0.1:8080 [::1]:8081"\nLUDY_UPSTREAM="${BAD_BACKENDS}"',
       ].entries()) {
-        writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="${badUpstream}"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+        writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\n${badEnv}\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
         writeFileSync(log, '');
         const badDeploy = deploy(`v1.1.${i}`, i === 0 ? 'b' : 'e', {
           STUB_SERVICES: SPLIT,
           STUB_ROLLING_SERVICES: 'api-rolling',
           ...(i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : {}),
         });
-        expect(badDeploy.status, `deploy ${badUpstream}: ${badDeploy.out}`).toBe(2);
+        expect(badDeploy.status, `deploy ${badEnv}: ${badDeploy.out}`).toBe(2);
         expect(badDeploy.out).toContain('IPv4 loopback');
         expect(
           rawCalls().some(
@@ -4815,8 +4818,9 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
         const badRollback = run(['rollback'], {
           STUB_SERVICES: SPLIT,
           STUB_ROLLING_SERVICES: 'api-rolling',
+          ...(i === 0 ? { LUDY_ZERO_DOWNTIME: '0' } : {}),
         });
-        expect(badRollback.status, `rollback ${badUpstream}: ${badRollback.out}`).toBe(2);
+        expect(badRollback.status, `rollback ${badEnv}: ${badRollback.out}`).toBe(2);
         expect(badRollback.out).toContain('IPv4 loopback');
         expect(
           rawCalls().some(
@@ -4828,6 +4832,15 @@ describe.skipIf(!runHere)('deploy.sh', { timeout: 300_000 }, () => {
           ),
         ).toBe(false);
       }
+
+      // Valid interpolated LUDY_UPSTREAM resolves against .env / shell variables and succeeds on deploy and rollback.
+      writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:\${PORT} 127.0.0.1:\${API_ROLLING_PORT}"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
+      writeFileSync(log, '');
+      const interpDeploy = deploy('v1.1.9', 'f', { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
+      expect(interpDeploy.status, interpDeploy.out).toBe(0);
+      writeFileSync(log, '');
+      const interpRollback = run(['rollback'], { STUB_SERVICES: SPLIT, STUB_ROLLING_SERVICES: 'api-rolling' });
+      expect(interpRollback.status, interpRollback.out).toBe(0);
 
       // 2. Port reservation: fail closed BEFORE db/migrate/Caddy/worker when either PORT or API_ROLLING_PORT is unreserved.
       writeFileSync(`${dir}/.env`, `${PILOT_ENV}PORT=8080\nAPI_ROLLING_PORT=8081\nLUDY_UPSTREAM="127.0.0.1:8080 127.0.0.1:8081"\nLUDY_CADDY_HEALTH_SETTLE=0\n`);
