@@ -1824,6 +1824,7 @@ describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#1418
     const res = normalizeTriggerEvent('finance.fx.revaluation_due', {
       legalEntityId: ENTITY_ID,
       currency: 'usd',
+      period: '2026-12',
       arForeignTotal: '999999',
       apBookTotal: '888888888',
       exposureBookTotal: '777777777',
@@ -1836,7 +1837,7 @@ describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#1418
     });
     expect(res.recordId).toBe(ENTITY_ID);
     expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
-    expect(res.scalars).toEqual({ currency: 'USD' });
+    expect(res.scalars).toEqual({ currency: 'USD', period: '2026-12' });
     const serialized = JSON.stringify(res);
     for (const secret of [
       '999999',
@@ -1855,8 +1856,9 @@ describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#1418
     const invalid = normalizeTriggerEvent('finance.fx.revaluation_due', {
       legalEntityId: ENTITY_ID,
       currency: 'US1',
+      period: '2026-13',
     });
-    expect(invalid.scalars).toEqual({ currency: null });
+    expect(invalid.scalars).toEqual({ currency: null, period: null });
 
     const spec = FLOW_TRIGGER_SPECS['finance.fx.revaluation_due'];
     expect(spec.module).toBe('finance');
@@ -1867,13 +1869,26 @@ describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#1418
     ).toBe(false);
   });
 
+  it('gates finance.fx.revaluation_due on period-end lead and grace windows (fixed dates)', () => {
+    expect(evaluateMonthEndWindow('2026-12-15', { leadDays: 5, graceDaysAfter: 5 })).toEqual([]);
+    const lead = evaluateMonthEndWindow('2026-12-28', { leadDays: 5, graceDaysAfter: 5 });
+    expect(lead).toHaveLength(1);
+    expect(lead[0]?.period).toBe('2026-12');
+    expect(lead[0]?.monthEndDate).toBe('2026-12-31');
+
+    const grace = evaluateMonthEndWindow('2027-01-02', { leadDays: 5, graceDaysAfter: 5 });
+    expect(grace).toHaveLength(1);
+    expect(grace[0]?.period).toBe('2026-12');
+    expect(grace[0]?.monthEndDate).toBe('2026-12-31');
+  });
+
   it('registers zero-setup fx_revaluation_review template with AI-off fallback and zero auto-posting', () => {
     const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('fx_revaluation_review');
     expect(tpl).toBeDefined();
     expect(tpl!.category).toBe('finance_ar');
     expect(tpl!.triggerType).toBe('schedule');
     expect(tpl!.triggerEvent).toBe('finance.fx.revaluation_due');
-    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.triggerConfig).toEqual({ leadDays: 5, graceDaysAfter: 5 });
     expect(tpl!.requiredModules).toEqual(['finance']);
     expect(tpl!.hasAiStep).toBe(true);
 

@@ -435,7 +435,10 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
       optional: true,
     },
   ],
-  'finance.fx.revaluation_due': [],
+  'finance.fx.revaluation_due': [
+    { kind: 'integer', key: 'leadDays', min: 0, max: 15, defaultValue: 5 },
+    { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
+  ],
   'hr.probation.ending_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 60 }],
   'hr.contract.expiring_soon': [{ kind: 'integer', key: 'horizonDays', min: 0, max: 180, defaultValue: 30 }],
   'hr.journey.overdue': [

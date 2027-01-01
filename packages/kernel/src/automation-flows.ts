@@ -1440,6 +1440,7 @@ interface FlowFxRevaluationCandidateShape {
   readonly hasData: boolean;
   readonly status: 'active' | 'no_data';
   readonly asOfDate: string;
+  readonly reportingDate: string;
   readonly period: string;
   readonly regime: string;
   readonly destination: FxRevaluationDestination;
@@ -1470,6 +1471,7 @@ function flowFxRevaluationFallbackSummary(
     : 'tt133_413_net';
   const destinationText = formatFxRevaluationDestinationLabel(destination, language);
   const asOfDate = String(triggerMap.get('fxReval.asOfDate') ?? '');
+  const reportingDate = String(triggerMap.get('fxReval.reportingDate') ?? asOfDate);
   const period = String(triggerMap.get('fxReval.period') ?? '');
   const currency = String(triggerMap.get('fxReval.currency') ?? '');
   const bookCurrency = String(triggerMap.get('fxReval.bookCurrency') ?? 'VND');
@@ -1483,13 +1485,14 @@ function flowFxRevaluationFallbackSummary(
   const hasPendingProposal = triggerMap.get('fxReval.hasPendingProposal') === true;
   const truncated = triggerMap.get('fxReval.truncated') === true;
   if (language === 'en') {
-    const pendingNote = hasPendingProposal ? ' An FX revaluation proposal is already waiting in the Inbox.' : '';
-    const truncNote = truncated ? ' Invoice scan limit reached; open Ludy Finance for the full list.' : '';
-    return `FX revaluation review for ${currency} (period ${period}, as of ${asOfDate}, ${destinationText}): ${itemCount} open items (AR: ${arCount} / ${arForeignTotal} ${currency}, book ${arBookTotal} ${bookCurrency}; AP: ${apCount} / ${apForeignTotal} ${currency}, book ${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} Zero party names or invoice details exposed; add FX cash/bank balances (1112/1122) and bank average transfer rates before manual voucher approval. Zero automatic FX voucher posting.`;
+    const pendingNote = hasPendingProposal ? ' Proposal pending in Inbox.' : '';
+    const truncNote = truncated ? ' Scan capped; open Ludy Finance.' : '';
+    return `FX reval ${currency} (${period}, as of ${asOfDate}, rep ${reportingDate}, ${destinationText}): ${itemCount} items (AR ${arCount}: ${arForeignTotal} ${currency} / ${arBookTotal} ${bookCurrency}; AP ${apCount}: ${apForeignTotal} ${currency} / ${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} No PII; add 1112/1122 and bank rates before approval. No auto-post.`;
   }
-  const pendingNote = hasPendingProposal ? ' Đã có đề xuất đánh giá lại tỷ giá đang chờ duyệt trong Hộp duyệt.' : '';
-  const truncNote = truncated ? ' Đã chạm giới hạn đọc hóa đơn; vui lòng mở Ludy Tài chính để xem đầy đủ.' : '';
-  return `Rà soát đánh giá lại tỷ giá ${currency} (kỳ ${period}, tính đến ${asOfDate}, ${destinationText}): ${itemCount} khoản mục mở (phải thu: ${arCount} / ${arForeignTotal} ${currency}, sổ sách ${arBookTotal} ${bookCurrency}; phải trả: ${apCount} / ${apForeignTotal} ${currency}, sổ sách ${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} Không nêu tên đối tác hay chi tiết từng hóa đơn; vui lòng bổ sung số dư tiền mặt/ngân hàng ngoại tệ (TK 1112/1122) và tỷ giá chuyển khoản trung bình của ngân hàng rồi tự duyệt bút toán. Không tự động ghi sổ bút toán chênh lệch tỷ giá.`;
+  // Kept compact so even 12-digit VND balances plus both notes stay well under SUMMARIZE_MAX_CHARS (600).
+  const pendingNote = hasPendingProposal ? ' Đang có đề xuất chờ duyệt.' : '';
+  const truncNote = truncated ? ' Đã chạm giới hạn đọc.' : '';
+  return `Tỷ giá ${currency} (kỳ ${period}, chốt ${reportingDate}, đọc ${asOfDate}, ${destinationText}): ${itemCount} mục (thu ${arCount}: ${arForeignTotal} ${currency}/${arBookTotal} ${bookCurrency}; trả ${apCount}: ${apForeignTotal} ${currency}/${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} Không PII; bổ sung TK 1112/1122 và tỷ giá NH rồi duyệt. Không tự động ghi sổ.`;
 }
 
 async function fetchFxRevaluationCandidateForDispatch(
@@ -1521,11 +1524,20 @@ async function fetchFxRevaluationCandidateForDispatch(
   }
   const rawCurrency = typeof ref.scalars.currency === 'string' ? ref.scalars.currency.trim().toUpperCase() : null;
   const currency = rawCurrency !== null && /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : null;
+  const todayIso = vietnamDateIso(ctx.now);
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : todayIso.slice(0, 7);
+  const bounds = monthEndPeriodBounds(period, todayIso);
+  const asOfDate = bounds && bounds.monthEndDate < todayIso ? bounds.monthEndDate : todayIso;
   const lookup = await ctx.query<FlowFxRevaluationCandidateShape[]>(
     'finance.flow.fx_revaluation_candidates_eval',
     {
       legalEntityId,
-      asOfDate: vietnamDateIso(ctx.now),
+      period,
+      asOfDate,
       limit: 50,
       ...(currency ? { filterCurrency: currency } : {}),
     },
@@ -5180,6 +5192,7 @@ async function hydrateTriggerSnapshot(
       // Strictly aggregate currency totals and counts (zero party names, party UUIDs, or individual invoice details).
       values['fxReval.legalEntityId'] = candidate.legalEntityId;
       values['fxReval.asOfDate'] = candidate.asOfDate;
+      values['fxReval.reportingDate'] = candidate.reportingDate;
       values['fxReval.period'] = candidate.period;
       values['fxReval.regime'] = candidate.regime;
       values['fxReval.destination'] = candidate.destination;
@@ -10598,20 +10611,29 @@ async function collectTriggerAiContext(
     }
     sourceText = `Low-stock reorder alert (asOfDate=${String(hydratedValues['stockLow.asOfDate'] ?? '')}, bucket=${String(hydratedValues['stockLow.bucket'] ?? '')}, coverDays=${String(hydratedValues['stockLow.coverDays'] ?? 0)}, leadDays=${String(hydratedValues['stockLow.leadDays'] ?? 14)}). Zero item names, SKU codes, supplier details, prices, or raw quantities provided. Human reviews reorder list in Ludy Finance; zero automatic purchase orders or outbound supplier messages.`;
   } else if (triggerEvent === 'finance.fx.revaluation_due') {
-    // Strictly sanitized currency, regime, destination, and aggregate counts only (zero party names, party UUIDs, invoice details, or monetary totals sent to LLM).
+    // Strict allowlist: keep only non-PII, non-amount summary metadata (excludes legalEntityId, any monetary totals, and any future fields).
+    const allowedFxKeys = new Set([
+      'fxReval.asOfDate',
+      'fxReval.reportingDate',
+      'fxReval.period',
+      'fxReval.regime',
+      'fxReval.destination',
+      'fxReval.destinationLabel',
+      'fxReval.currency',
+      'fxReval.bookCurrency',
+      'fxReval.itemCount',
+      'fxReval.arCount',
+      'fxReval.apCount',
+      'fxReval.hasPendingProposal',
+      'fxReval.truncated',
+      'fxReval.hasData',
+    ]);
     for (const k of Object.keys(facts)) {
-      if (
-        !k.startsWith('fxReval.') ||
-        k === 'fxReval.arForeignTotal' ||
-        k === 'fxReval.apForeignTotal' ||
-        k === 'fxReval.arBookTotal' ||
-        k === 'fxReval.apBookTotal' ||
-        k === 'fxReval.exposureBookTotal'
-      ) {
+      if (!allowedFxKeys.has(k)) {
         delete facts[k];
       }
     }
-    sourceText = `Period-end FX revaluation review (${String(hydratedValues['fxReval.currency'] ?? '')}, period=${String(hydratedValues['fxReval.period'] ?? '')}, asOfDate=${String(hydratedValues['fxReval.asOfDate'] ?? '')}, regime=${String(hydratedValues['fxReval.regime'] ?? '')}, destination=${String(hydratedValues['fxReval.destination'] ?? '')}): itemCount=${String(hydratedValues['fxReval.itemCount'] ?? 0)}, arCount=${String(hydratedValues['fxReval.arCount'] ?? 0)}, apCount=${String(hydratedValues['fxReval.apCount'] ?? 0)}, hasPendingProposal=${String(hydratedValues['fxReval.hasPendingProposal'] === true)}, truncated=${String(hydratedValues['fxReval.truncated'] === true)}. Zero party names, party UUIDs, invoice details, or monetary amounts provided. Human adds FX cash/bank balances and rates in Ludy Finance; zero automatic voucher posting.`;
+    sourceText = `Period-end FX revaluation review (${String(hydratedValues['fxReval.currency'] ?? '')}, period=${String(hydratedValues['fxReval.period'] ?? '')}, reportingDate=${String(hydratedValues['fxReval.reportingDate'] ?? '')}, asOfDate=${String(hydratedValues['fxReval.asOfDate'] ?? '')}, regime=${String(hydratedValues['fxReval.regime'] ?? '')}, destination=${String(hydratedValues['fxReval.destination'] ?? '')}): itemCount=${String(hydratedValues['fxReval.itemCount'] ?? 0)}, arCount=${String(hydratedValues['fxReval.arCount'] ?? 0)}, apCount=${String(hydratedValues['fxReval.apCount'] ?? 0)}, hasPendingProposal=${String(hydratedValues['fxReval.hasPendingProposal'] === true)}, truncated=${String(hydratedValues['fxReval.truncated'] === true)}. Zero party names, party UUIDs, invoice details, or monetary amounts provided. Human adds FX cash/bank balances and rates in Ludy Finance; zero automatic voucher posting.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -12423,6 +12445,14 @@ async function evaluateFlowScheduleCandidates(
           if (actorCtx.legalEntityIds.length === 0) break;
           targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
         }
+        const todayIso = vietnamDateIso(now);
+        const windows = evaluateMonthEndWindow(todayIso, {
+          leadDays: cfg.leadDays,
+          graceDaysAfter: cfg.graceDaysAfter,
+        });
+        if (windows.length === 0) {
+          break;
+        }
         const keyPrefix = `sched:${flow.id}:fx:`;
         const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
           SELECT r.idempotency_key
@@ -12439,36 +12469,42 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const lookup = await ctx.query<FlowFxRevaluationCandidateShape[]>(
-          'finance.flow.fx_revaluation_candidates_eval',
-          {
-            ...(flow.legal_entity_id !== null
-              ? { legalEntityId: flow.legal_entity_id }
-              : targetEntityIds
-                ? { legalEntityIds: targetEntityIds }
-                : {}),
-            asOfDate: vietnamDateIso(now),
-            limit: Math.min(50, effectiveLimit * 5),
-            excludeRunKeys,
-          },
-        );
-        if (lookup.status !== 'ok') break;
-        for (const row of lookup.value) {
+        for (const win of windows) {
           if (candidates.length >= effectiveLimit) break;
-          if (!row.hasData || !row.runKey) {
-            continue;
-          }
-          const idempotencyKey = `${keyPrefix}${row.runKey}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: 'finance.fx.revaluation_due',
-            idempotencyKey,
-            rawPayload: {
-              legalEntityId: row.legalEntityId,
-              currency: row.currency,
+          const balanceAsOf = win.monthEndDate < todayIso ? win.monthEndDate : todayIso;
+          const lookup = await ctx.query<FlowFxRevaluationCandidateShape[]>(
+            'finance.flow.fx_revaluation_candidates_eval',
+            {
+              ...(flow.legal_entity_id !== null
+                ? { legalEntityId: flow.legal_entity_id }
+                : targetEntityIds
+                  ? { legalEntityIds: targetEntityIds }
+                  : {}),
+              period: win.period,
+              asOfDate: balanceAsOf,
+              limit: Math.min(50, effectiveLimit * 5),
+              excludeRunKeys,
             },
-          });
+          );
+          if (lookup.status !== 'ok') break;
+          for (const row of lookup.value) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            const idempotencyKey = `${keyPrefix}${row.runKey}`;
+            if (await alreadyHasRun(idempotencyKey)) continue;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'finance.fx.revaluation_due',
+              idempotencyKey,
+              rawPayload: {
+                legalEntityId: row.legalEntityId,
+                currency: row.currency,
+                period: row.period,
+              },
+            });
+          }
         }
         break;
       }

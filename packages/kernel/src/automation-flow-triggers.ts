@@ -403,6 +403,7 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
     fields: {
       'fxReval.legalEntityId': { kind: 'string' },
       'fxReval.asOfDate': { kind: 'string' },
+      'fxReval.reportingDate': { kind: 'string' },
       'fxReval.period': { kind: 'string' },
       'fxReval.regime': { kind: 'string' },
       'fxReval.destination': { kind: 'string' },
@@ -1328,11 +1329,16 @@ export function normalizeTriggerEvent(
         normalizedCurrency !== null && /^[A-Z]{3}$/.test(normalizedCurrency)
           ? normalizedCurrency
           : null;
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
       return {
         eventType,
         recordId: legalEntityId,
         ids: { legalEntityId },
-        scalars: { currency },
+        scalars: { currency, period },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {

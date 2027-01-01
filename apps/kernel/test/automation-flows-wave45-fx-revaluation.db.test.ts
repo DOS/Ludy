@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // DB integration tests for Ludy Flows Wave 45-1 (#14188):
 //   - Scheduled trigger finance.fx.revaluation_due and starter template fx_revaluation_review
+//   - Period-end window gate (leadDays / graceDaysAfter) carrying target period in rawPayload
+//   - Standing-entry and pending-proposal checks use month-end reportingDate (separate from balance-read asOfDate)
 //   - Reuses financeFxRevaluation (modules/finance/src/fx-revaluation.ts) via read-only *_eval query
 //   - Strictly returns aggregate currency totals/counts (zero party names, party UUIDs, document IDs, or invoice numbers)
+//   - SQL pre-filter + keyset pagination finds FX-active legal entities past #50
 //   - Zero nested R0 audit_event writes from finance.flow.fx_revaluation_candidates_eval
 //   - Applies excludeRunKeys before limit, deduplicates once per (legalEntityId, currency, period)
-//   - Detects pending FX revaluation proposal (hasPendingProposal: true) and suppresses standing entry date
 //   - AI-off deterministic fallback creates R1 review task + link-only notice with ZERO auto-posted FX vouchers
-//   - Scrubs monetary totals and PII from flowAiPreflight LLM facts/sourceText
+//   - Strict LLM allowlist excludes legalEntityId, monetary totals, and PII from flowAiPreflight
 //   - Enforces tenant (LEGAL_ENTITY_NOT_ALLOWED) and legal-entity (blocked) isolation
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +19,7 @@ import { createDb, createPool } from '@ludy/db';
 import { migrate, setRolePasswords } from '@ludy/db/migrate';
 import {
   createOrg,
+  evaluateMonthEndWindow,
   kernelCommands,
   kernelQueries,
   upsertIdentity,
@@ -27,7 +30,6 @@ import {
 import {
   FLOW_SCHEDULE_TRIGGER_EVENTS,
   JOURNAL_VOUCHER_KIND,
-  addCalendarDays,
   fxRevalKey,
   type FlowView,
 } from '@ludy/kernel-contract';
@@ -52,8 +54,10 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
   let worker: Runtime;
   let orgA = '';
   let orgB = '';
+  let orgMany = '';
   let ownerA = '';
   let ownerB = '';
+  let ownerMany = '';
   let entityA1 = '';
   let entityA2 = '';
   let entityB1 = '';
@@ -169,7 +173,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
     return docId;
   }
 
-  async function seedStandingFxRevalEntry(orgId: string, legalEntityId: string, asOf: string): Promise<string> {
+  async function seedStandingFxRevalEntry(orgId: string, legalEntityId: string, reportingDate: string): Promise<string> {
     return admin(async (c) => {
       await c.query('BEGIN');
       try {
@@ -178,7 +182,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
              org_id, entry_date, description, source_type, source_id, legal_entity_id
            ) VALUES ($1, $2::date, $3, 'finance.journal_voucher', $4, $5)
            RETURNING id`,
-          [orgId, asOf, `${fxRevalKey(asOf)} Standing FX revaluation`, randomUUID(), legalEntityId],
+          [orgId, reportingDate, `${fxRevalKey(reportingDate)} Standing FX revaluation`, randomUUID(), legalEntityId],
         );
         const entryId = rows[0]!.id;
         await c.query(
@@ -249,9 +253,16 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       email: 'owner-b@flows-w45.test',
       name: 'Owner B',
     });
+    ownerMany = await upsertIdentity(appBuilt.db, {
+      issuer: 'flows-w45-fx-test',
+      subject: randomUUID(),
+      email: 'owner-many@flows-w45.test',
+      name: 'Owner Many',
+    });
 
     orgA = (await createOrg(app, asUser(ownerA), 'FX Reval Flow Org A')).orgId;
     orgB = (await createOrg(app, asUser(ownerB), 'FX Reval Flow Org B')).orgId;
+    orgMany = (await createOrg(app, asUser(ownerMany), 'FX Reval Many Entities Org')).orgId;
 
     await admin(async (c) => {
       const vnNow = await c.query<{ today: string }>(
@@ -288,17 +299,32 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
     await root.end();
   });
 
-  it('aggregates open FX balances without PII or nested audit writes, enforces isolation, runs AI-off fallback, scrubs LLM facts, and skips standing entries', async () => {
+  it('gates on period-end windows, detects prior month-end proposals/entries during grace days, scrubs PII/totals, enforces isolation, and paginates past 50 entities', async () => {
     expect(FLOW_SCHEDULE_TRIGGER_EVENTS).toContain('finance.fx.revaluation_due');
 
-    const flow = await app.execute<FlowView>(
+    const installed = await app.execute<FlowView>(
       'kernel.flow.install_template',
-      { templateKey: 'fx_revaluation_review', enable: true, legalEntityId: entityA1 },
+      { templateKey: 'fx_revaluation_review', enable: false, legalEntityId: entityA1 },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    expect(installed.triggerEvent).toBe('finance.fx.revaluation_due');
+    expect(installed.triggerConfig).toEqual({ leadDays: 5, graceDaysAfter: 5 });
+
+    // Widen window to 15/15 so the sweep matches deterministically on every calendar day.
+    await app.execute(
+      'kernel.flow.update',
+      { flowId: installed.id, triggerConfig: { leadDays: 15, graceDaysAfter: 15 } },
+      { orgId: orgA, actor: asUser(ownerA) },
+    );
+    const flow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: installed.id },
       { orgId: orgA, actor: asUser(ownerA) },
     );
     expect(flow.status).toBe('enabled');
-    expect(flow.triggerEvent).toBe('finance.fx.revaluation_due');
-    expect(flow.triggerConfig).toEqual({});
+
+    const targetWindow = evaluateMonthEndWindow(todayIso, { leadDays: 15, graceDaysAfter: 15 })[0]!;
+    const expectedBalanceAsOf = targetWindow.monthEndDate < todayIso ? targetWindow.monthEndDate : todayIso;
 
     // 1. Empty VND-only org/entity returns no candidates.
     const emptySweep = await worker.execute<FlowScheduleCandidatesResult>(
@@ -308,8 +334,9 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
     );
     expect(emptySweep.candidates).toEqual([]);
 
-    // 2. Seed open FX AR/AP invoices in entityA1, a VND invoice (ignored), and an entityA2 USD invoice (isolated).
-    const invDate = addCalendarDays(todayIso, -10);
+    // 2. Seed open FX AR/AP invoices in entityA1 dated inside targetWindow.period,
+    //    plus a VND invoice (ignored) and an entityA2 USD invoice (isolated).
+    const invDate = targetWindow.monthFrom;
     const usdCust = await seedParty(orgA, 'Secret Foreign Customer Alpha');
     const usdVend = await seedParty(orgA, 'Secret Foreign Vendor Beta');
     const eurVend = await seedParty(orgA, 'Secret European Supplier Gamma');
@@ -382,7 +409,8 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       bookTotal: '225000000',
     });
 
-    // Seed a pending FX revaluation proposal for todayIso to verify hasPendingProposal=true.
+    // Seed a pending FX revaluation proposal tagged with targetWindow.monthEndDate (NOT todayIso)
+    // to prove lead/grace-day sweeps still detect the month-end reporting-date tag.
     const pendingPropId = await admin(async (c) => {
       const { rows } = await c.query<{ id: string }>(
         `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors)
@@ -391,12 +419,32 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
         [
           orgA,
           JOURNAL_VOUCHER_KIND,
-          JSON.stringify({ legalEntityId: entityA1, description: `${fxRevalKey(todayIso)} Draft pending` }),
+          JSON.stringify({ legalEntityId: entityA1, description: `${fxRevalKey(targetWindow.monthEndDate)} Draft pending` }),
           ownerA,
         ],
       );
       return rows[0]!.id;
     });
+
+    // 3. Mid-month / non-window suppression check (when today is not month-end day).
+    if (todayIso !== targetWindow.monthEndDate) {
+      await app.execute(
+        'kernel.flow.update',
+        { flowId: flow.id, triggerConfig: { leadDays: 0, graceDaysAfter: 0 } },
+        { orgId: orgA, actor: asUser(ownerA) },
+      );
+      const midMonthSweep = await worker.execute<FlowScheduleCandidatesResult>(
+        'kernel.flow.schedule_candidates',
+        { flowId: flow.id, limit: 10 },
+        { orgId: orgA, actor: asSystem },
+      );
+      expect(midMonthSweep.candidates).toEqual([]);
+      await app.execute(
+        'kernel.flow.update',
+        { flowId: flow.id, triggerConfig: { leadDays: 15, graceDaysAfter: 15 } },
+        { orgId: orgA, actor: asUser(ownerA) },
+      );
+    }
 
     const auditCountBefore = await admin(async (c) =>
       (await c.query<{ cnt: number }>('SELECT count(*)::int AS cnt FROM ludy_kernel.audit_event WHERE org_id = $1', [orgA])).rows[0]!.cnt,
@@ -405,10 +453,10 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       (await c.query<{ cnt: number }>('SELECT count(*)::int AS cnt FROM ludy_finance.journal_entry WHERE org_id = $1', [orgA])).rows[0]!.cnt,
     );
 
-    // 3. Read-only *_eval query returns strictly aggregate currency rows sorted ['EUR', 'USD'] with ZERO nested audit writes.
+    // 4. Read-only *_eval query returns strictly aggregate currency rows sorted ['EUR', 'USD'] with ZERO nested audit writes.
     const evalRows = await worker.query<FlowFxRevaluationCandidate[]>(
       'finance.flow.fx_revaluation_candidates_eval',
-      { legalEntityId: entityA1, limit: 10 },
+      { legalEntityId: entityA1, period: targetWindow.period, asOfDate: expectedBalanceAsOf, limit: 10 },
       { orgId: orgA, actor: asSystem },
     );
     const auditCountAfterEval = await admin(async (c) =>
@@ -422,8 +470,9 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       legalEntityId: entityA1,
       hasData: true,
       status: 'active',
-      asOfDate: todayIso,
-      period: todayIso.slice(0, 7),
+      asOfDate: expectedBalanceAsOf,
+      reportingDate: targetWindow.monthEndDate,
+      period: targetWindow.period,
       currency: 'EUR',
       bookCurrency: 'VND',
       itemCount: 1,
@@ -474,19 +523,21 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       expect(evalSerialized).not.toContain(secret);
     }
 
-    // 4. excludeRunKeys applies before limit.
+    // 5. excludeRunKeys applies before limit.
     const excluded = await worker.query<FlowFxRevaluationCandidate[]>(
       'finance.flow.fx_revaluation_candidates_eval',
       {
         legalEntityId: entityA1,
+        period: targetWindow.period,
+        asOfDate: expectedBalanceAsOf,
         limit: 1,
-        excludeRunKeys: [compactFxRevaluationRunKey(entityA1, 'EUR', todayIso.slice(0, 7))],
+        excludeRunKeys: [compactFxRevaluationRunKey(entityA1, 'EUR', targetWindow.period)],
       },
       { orgId: orgA, actor: asSystem },
     );
     expect(excluded.map((r) => r.currency)).toEqual(['USD']);
 
-    // 5. Cross-org lookup rejected with LEGAL_ENTITY_NOT_ALLOWED.
+    // 6. Cross-org lookup rejected with LEGAL_ENTITY_NOT_ALLOWED.
     await expect(
       worker.query<FlowFxRevaluationCandidate[]>(
         'finance.flow.fx_revaluation_candidates_eval',
@@ -495,21 +546,21 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       ),
     ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED' });
 
-    // 6. Cross-entity dispatch against entityA1 flow is blocked.
+    // 7. Cross-entity dispatch against entityA1 flow is blocked.
     const crossEntityDispatch = await worker.execute<FlowDispatchResult>(
       'kernel.flow.dispatch',
       {
         flowId: flow.id,
         triggerEventId: randomUUID(),
         triggerEventType: 'finance.fx.revaluation_due',
-        rawPayload: { legalEntityId: entityA2, currency: 'USD' },
+        rawPayload: { legalEntityId: entityA2, currency: 'USD', period: targetWindow.period },
         idempotencyKey: `sched:${flow.id}:fx:cross-entity-test`,
       },
       { orgId: orgA, actor: asSystem },
     );
     expect(crossEntityDispatch.status).toBe('blocked');
 
-    // 7. Scheduled sweep + AI-off deterministic fallback dispatch creates R1 review tasks + link-only notices
+    // 8. Scheduled sweep + AI-off deterministic fallback dispatch creates R1 review tasks + link-only notices
     //    with zero party PII, zero invoice details, and zero journal entries created.
     const sweep1 = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
@@ -518,6 +569,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
     );
     expect(sweep1.candidates).toHaveLength(2);
     expect(sweep1.candidates.map((c) => c.rawPayload.currency)).toEqual(['EUR', 'USD']);
+    expect(sweep1.candidates.every((c) => c.rawPayload.period === targetWindow.period)).toBe(true);
 
     for (const cand of sweep1.candidates) {
       expect(cand.idempotencyKey.length).toBeLessThanOrEqual(160);
@@ -552,7 +604,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       expect(joined).toContain('USD');
       expect(joined).toContain('Không tự động ghi sổ');
       expect(joined).toContain('TK 1112/1122');
-      expect(joined).toContain('đang chờ duyệt');
+      expect(joined).toContain('Đang có đề xuất chờ duyệt');
       for (const secret of [
         'Secret Foreign',
         'Secret European',
@@ -576,7 +628,7 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
       expect(journalCountAfter).toBe(journalCountBefore);
     });
 
-    // 8. Deduplication: repeat sweep yields 0 candidates.
+    // 9. Deduplication: repeat sweep yields 0 candidates.
     const sweep2 = await worker.execute<FlowScheduleCandidatesResult>(
       'kernel.flow.schedule_candidates',
       { flowId: flow.id, limit: 10 },
@@ -584,7 +636,8 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
     );
     expect(sweep2.candidates).toEqual([]);
 
-    // 9. Seed a fresh JPY invoice and verify flowAiPreflight scrubs monetary totals and PII from LLM facts/sourceText.
+    // 10. Seed a fresh JPY invoice and verify flowAiPreflight uses strict allowlist
+    //     (excludes legalEntityId, monetary totals, party PII, invoice details) and compact fallback (<600 chars).
     const jpyVend = await seedParty(orgA, 'Secret Tokyo Vendor JPY');
     const docJpy = await seedOpenInvoice({
       orgId: orgA,
@@ -644,6 +697,8 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
         facts: preflight.request.facts,
       });
       for (const secret of [
+        entityA1,
+        'legalEntityId',
         'Secret Tokyo',
         'PREFLIGHT_SPOOF',
         jpyVend,
@@ -660,21 +715,112 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
         expect(reqSerialized).not.toContain(secret);
       }
       expect(preflight.request.facts?.['fxReval.currency']).toBe('JPY');
+      expect(preflight.request.facts?.['fxReval.period']).toBe(targetWindow.period);
+      expect(preflight.request.facts?.['fxReval.reportingDate']).toBe(targetWindow.monthEndDate);
       expect(preflight.request.facts?.['fxReval.apCount']).toBe(1);
       expect(preflight.request.facts?.['fxReval.hasPendingProposal']).toBe(true);
+      expect(preflight.request.fallbackText!.length).toBeLessThan(600);
       expect(preflight.request.fallbackText).toContain('Không tự động ghi sổ');
     }
 
-    // 10. Clear pending proposal and record a standing FX revaluation entry for todayIso -> candidates suppressed.
+    // 11. Reject pending proposal and record standing FX revaluation entry for fixed prior month-end
+    //     '2026-11-30'; verify grace-day query (asOfDate='2026-12-02', period='2026-11') sees the
+    //     month-end proposal AND standing entry (both fixed dates, independent of CI clock).
     await admin(async (c) => {
       await c.query(`UPDATE ludy_kernel.proposal SET status = 'rejected' WHERE org_id = $1 AND id = $2`, [orgA, pendingPropId]);
     });
-    await seedStandingFxRevalEntry(orgA, entityA1, todayIso);
-    const afterStanding = await worker.query<FlowFxRevaluationCandidate[]>(
+    const fixedParty = await seedParty(orgA, 'Fixed Historical Vendor');
+    await seedOpenInvoice({
+      orgId: orgA,
+      legalEntityId: entityA1,
+      partyId: fixedParty,
+      direction: 'purchase',
+      series: 'C26NOV',
+      number: 'INV-NOV-1',
+      date: '2026-11-15',
+      currency: 'USD',
+      exchangeRate: '25000',
+      foreignTotal: '200',
+      bookTotal: '5000000',
+    });
+    const novPropId = await admin(async (c) => {
+      const { rows } = await c.query<{ id: string }>(
+        `INSERT INTO ludy_kernel.proposal (org_id, kind, command, status, title, payload, eligible_approvers, authors)
+         VALUES ($1, $2, 'finance.journal_voucher.record', 'pending', 'Nov FX reval', $3::jsonb, ARRAY[$4::uuid], '[]')
+         RETURNING id`,
+        [
+          orgA,
+          JOURNAL_VOUCHER_KIND,
+          JSON.stringify({ legalEntityId: entityA1, description: `${fxRevalKey('2026-11-30')} Nov pending` }),
+          ownerA,
+        ],
+      );
+      return rows[0]!.id;
+    });
+    const novGrace = await worker.query<FlowFxRevaluationCandidate[]>(
       'finance.flow.fx_revaluation_candidates_eval',
-      { legalEntityId: entityA1, limit: 10 },
+      { legalEntityId: entityA1, period: '2026-11', asOfDate: '2026-12-02', limit: 10 },
       { orgId: orgA, actor: asSystem },
     );
-    expect(afterStanding).toEqual([]);
+    expect(novGrace).toHaveLength(1);
+    expect(novGrace[0]).toMatchObject({
+      period: '2026-11',
+      reportingDate: '2026-11-30',
+      asOfDate: '2026-11-30',
+      currency: 'USD',
+      hasPendingProposal: true,
+    });
+    await admin(async (c) => {
+      await c.query(`UPDATE ludy_kernel.proposal SET status = 'rejected' WHERE org_id = $1 AND id = $2`, [orgA, novPropId]);
+    });
+    await seedStandingFxRevalEntry(orgA, entityA1, '2026-11-30');
+    const afterNovStanding = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      { legalEntityId: entityA1, period: '2026-11', asOfDate: '2026-12-02', limit: 10 },
+      { orgId: orgA, actor: asSystem },
+    );
+    expect(afterNovStanding).toEqual([]);
+
+    // 12. >50 legal entities: SQL pre-filter + keyset pagination finds FX-active entity #56.
+    const lateEntityId = await admin(async (c) => {
+      const inserts: string[] = [];
+      for (let i = 0; i < 55; i += 1) {
+        const eid = `00000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`;
+        inserts.push(`('${orgMany}'::uuid, '${eid}'::uuid, 'Empty Branch ${i + 1}', 'branch', '${ownerMany}'::uuid)`);
+      }
+      const lateId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+      inserts.push(`('${orgMany}'::uuid, '${lateId}'::uuid, 'Late FX Branch 56', 'branch', '${ownerMany}'::uuid)`);
+      await c.query(
+        `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+         VALUES ${inserts.join(', ')}`,
+      );
+      return lateId;
+    });
+    const lateParty = await seedParty(orgMany, 'Late Entity Partner');
+    await seedOpenInvoice({
+      orgId: orgMany,
+      legalEntityId: lateEntityId,
+      partyId: lateParty,
+      direction: 'sale',
+      series: 'C26L56',
+      number: 'INV-LATE-56',
+      date: '2026-11-15',
+      currency: 'EUR',
+      exchangeRate: '27000',
+      foreignTotal: '100',
+      bookTotal: '2700000',
+    });
+    const manyFound = await worker.query<FlowFxRevaluationCandidate[]>(
+      'finance.flow.fx_revaluation_candidates_eval',
+      { period: '2026-11', asOfDate: '2026-11-30', limit: 10 },
+      { orgId: orgMany, actor: asSystem },
+    );
+    expect(manyFound).toHaveLength(1);
+    expect(manyFound[0]).toMatchObject({
+      legalEntityId: lateEntityId,
+      currency: 'EUR',
+      arCount: 1,
+      arForeignTotal: '100',
+    });
   });
 });

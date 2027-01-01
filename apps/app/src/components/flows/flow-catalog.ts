@@ -582,6 +582,7 @@ export const FLOW_TRIGGER_CATALOG: Readonly<Record<FlowTriggerEvent, FlowTrigger
     fields: [
       { key: 'fxReval.legalEntityId', kind: 'string' },
       { key: 'fxReval.asOfDate', kind: 'string' },
+      { key: 'fxReval.reportingDate', kind: 'string' },
       { key: 'fxReval.period', kind: 'string' },
       { key: 'fxReval.regime', kind: 'string' },
       { key: 'fxReval.destination', kind: 'string' },

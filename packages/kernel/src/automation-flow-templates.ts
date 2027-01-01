@@ -1761,7 +1761,7 @@ export const FLOW_STARTER_TEMPLATES: readonly FlowTemplateSpec[] = [
     category: 'finance_ar',
     triggerType: 'schedule',
     triggerEvent: 'finance.fx.revaluation_due',
-    triggerConfig: {},
+    triggerConfig: { leadDays: 5, graceDaysAfter: 5 },
     conditions: EMPTY_CONDITIONS,
     requiredModules: ['finance'],
     hasAiStep: true,
