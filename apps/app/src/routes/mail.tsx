@@ -139,7 +139,22 @@ import type {
 } from '../components/mail/types.ts';
 import { PageSkeleton, ScreenTitle } from '../components/ui.tsx';
 import { useAiAvailability } from '../lib/ai-availability.ts';
-import { client, clientForOrg, errorMessage, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { client, clientForOrg, errorMessage, getCurrentOrg, isTrustedMailPreviewUrl, orpc, queryClient } from '../lib/api.ts';
+import { getCacheEpoch } from '../lib/cache-epoch.ts';
+import {
+  createHoverPrefetchScheduler,
+  defaultMailThreadGetInput,
+  invalidateMailPrefetchMailbox,
+  invalidateMailPrefetchOrg,
+  mailThreadHoverKey,
+  normalizeMailUuid,
+  prefetchMailThread,
+  scheduleIdleMailWarm,
+  selectIdleWarmMailTargets,
+  shouldSkipMailPrefetchForConnection,
+  type HoverPrefetchScheduler,
+  type MailThreadWarmTarget,
+} from '../lib/mail-prefetch.ts';
 import { useAppRailHidden } from '../lib/app-rail-prefs.ts';
 import { uploadMailDraftAttachment } from '../lib/attachments.ts';
 import { useAppRailPinControl } from '../lib/app-rail-pins-context.tsx';
@@ -305,6 +320,25 @@ export function MailPage() {
   } | null>(null);
   const threadQueryKeyRef = useRef('');
   const activeThreadIdRef = useRef<string | null>(null);
+  const prefetchSchedulerRef = useRef<HoverPrefetchScheduler | null>(null);
+  const pendingPrefetchRef = useRef<{
+    key: string;
+    target: MailThreadWarmTarget;
+    orgSlug: string;
+    userId: string;
+    mailboxId: string;
+    epoch: number;
+  } | null>(null);
+  const visibleThreadsByIdRef = useRef<Map<string, ContractMailThreadSummaryView>>(new Map());
+  const prevPrefetchScopeRef = useRef<{
+    orgSlug: string;
+    userId: string | null;
+    mailboxId: string | null;
+    folderId: string | null;
+  } | null>(null);
+  const [pageVisible, setPageVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  );
   const composerConflictRef = useRef<MailDraftConflict | null>(null);
   const savePendingRef = useRef(false);
   const sendInFlightRef = useRef(false);
@@ -616,7 +650,7 @@ export function MailPage() {
 
   const threadDetailQuery = useQuery({
     ...orpc.mail.threadGet.queryOptions({
-      input: { threadId: activeThreadId ?? '00000000-0000-0000-0000-000000000000' },
+      input: defaultMailThreadGetInput(activeThreadId ?? '00000000-0000-0000-0000-000000000000'),
     }),
     enabled: Boolean(activeThreadId) && !attachmentsViewActive,
     staleTime: 5_000,
@@ -962,7 +996,237 @@ export function MailPage() {
     updateSearch(search.view ? { view: undefined } : { thread: undefined }, { replace: true });
   }, [openedOverList, router, search.view, updateSearch]);
 
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    const onVisibilityChange = () => {
+      setPageVisible(document.visibilityState === 'visible');
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
+  const cacheEpoch = getCacheEpoch(queryClient);
+
+  const visibleThreadsMap = useMemo(() => {
+    const map = new Map<string, ContractMailThreadSummaryView>();
+    for (const row of mergedContractThreads) {
+      const id = normalizeMailUuid(row.id);
+      if (id) map.set(id, row);
+    }
+    return map;
+  }, [mergedContractThreads]);
+  visibleThreadsByIdRef.current = visibleThreadsMap;
+
+  const toWarmTarget = useCallback((row: ContractMailThreadSummaryView): MailThreadWarmTarget | null => {
+    const threadId = normalizeMailUuid(row.id);
+    const mailboxId = normalizeMailUuid(row.mailboxId);
+    if (!threadId || !mailboxId) return null;
+    return {
+      threadId,
+      mailboxId,
+      unreadCount: row.unreadCount,
+      isFlagged: row.isFlagged,
+      isImportant: row.isImportant,
+      messageCount: row.messageCount,
+      lastMessageAt: row.lastMessageAt,
+      updatedAt: row.updatedAt,
+    };
+  }, []);
+
+  const triggerMailThreadPrefetch = useCallback(
+    (
+      target: MailThreadWarmTarget,
+      expectedOrg: string,
+      expectedUserId: string,
+      expectedMailboxId: string,
+      expectedEpoch: number,
+    ) => {
+      if (!expectedOrg || !expectedUserId || !expectedMailboxId) return Promise.resolve();
+      if (activeOrgSlugRef.current !== expectedOrg) return Promise.resolve();
+      if (currentUserIdRef.current !== expectedUserId) return Promise.resolve();
+      if (activeMailboxIdRef.current !== expectedMailboxId) return Promise.resolve();
+      if (getCacheEpoch(queryClient) !== expectedEpoch) return Promise.resolve();
+      if (searchViewRef.current === 'attachments') return Promise.resolve();
+
+      return prefetchMailThread(
+        {
+          queryClient,
+          orgSlug: expectedOrg,
+          userId: expectedUserId,
+          mailboxId: expectedMailboxId,
+          getCurrentOrg: () => getCurrentOrg(),
+          getQueryOptions: (threadId) =>
+            orpc.mail.threadGet.queryOptions({ input: defaultMailThreadGetInput(threadId) }),
+          isCancelled: () => {
+            if (activeOrgSlugRef.current !== expectedOrg) return true;
+            if (currentUserIdRef.current !== expectedUserId) return true;
+            if (activeMailboxIdRef.current !== expectedMailboxId) return true;
+            if (searchViewRef.current === 'attachments') return true;
+            if (getCacheEpoch(queryClient) !== expectedEpoch) return true;
+            return getCurrentOrg() !== expectedOrg;
+          },
+          getEpoch: () => getCacheEpoch(queryClient),
+        },
+        target,
+      );
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const scheduler = createHoverPrefetchScheduler((key) => {
+      const pending = pendingPrefetchRef.current;
+      pendingPrefetchRef.current = null;
+      if (!pending || pending.key !== key) return;
+      const latestRow = visibleThreadsByIdRef.current.get(pending.target.threadId);
+      const target = latestRow ? toWarmTarget(latestRow) : pending.target;
+      if (!target || target.mailboxId !== pending.mailboxId) return;
+      void triggerMailThreadPrefetch(
+        target,
+        pending.orgSlug,
+        pending.userId,
+        pending.mailboxId,
+        pending.epoch,
+      );
+    });
+    prefetchSchedulerRef.current = scheduler;
+    return () => {
+      pendingPrefetchRef.current = null;
+      scheduler.dispose();
+      if (prefetchSchedulerRef.current === scheduler) {
+        prefetchSchedulerRef.current = null;
+      }
+    };
+  }, [toWarmTarget, triggerMailThreadPrefetch]);
+
+  useEffect(() => {
+    const prev = prevPrefetchScopeRef.current;
+    prevPrefetchScopeRef.current = {
+      orgSlug: slug,
+      userId: currentUserId,
+      mailboxId: activeMailboxId,
+      folderId: activeFolderId,
+    };
+    pendingPrefetchRef.current = null;
+    prefetchSchedulerRef.current?.cancel();
+    if (!prev) return;
+    if (prev.orgSlug !== slug || prev.userId !== currentUserId) {
+      invalidateMailPrefetchOrg(queryClient, prev.orgSlug);
+    } else if (prev.mailboxId && prev.mailboxId !== activeMailboxId) {
+      invalidateMailPrefetchMailbox(queryClient, prev.orgSlug, prev.mailboxId);
+    }
+  }, [slug, currentUserId, activeMailboxId, activeFolderId, cacheEpoch]);
+
+  const handleThreadPrefetchStart = useCallback(
+    (threadId: string) => {
+      if (attachmentsViewActive) return;
+      const userId = currentUserIdRef.current;
+      const mailboxId = activeMailboxIdRef.current;
+      const orgSlug = activeOrgSlugRef.current;
+      if (!userId || !mailboxId || !orgSlug || getCurrentOrg() !== orgSlug) return;
+      const normThread = normalizeMailUuid(threadId);
+      if (!normThread || normThread === normalizeMailUuid(activeThreadIdRef.current)) return;
+      const row = visibleThreadsByIdRef.current.get(normThread);
+      if (!row) return;
+      const target = toWarmTarget(row);
+      if (!target || target.mailboxId !== normalizeMailUuid(mailboxId)) return;
+      const key = mailThreadHoverKey(mailboxId, normThread);
+      if (!key) return;
+      pendingPrefetchRef.current = {
+        key,
+        target,
+        orgSlug,
+        userId,
+        mailboxId: target.mailboxId,
+        epoch: getCacheEpoch(queryClient),
+      };
+      prefetchSchedulerRef.current?.schedule(key);
+    },
+    [attachmentsViewActive, toWarmTarget],
+  );
+
+  const handleThreadPrefetchCancel = useCallback((threadId?: string) => {
+    const mailboxId = activeMailboxIdRef.current;
+    const key =
+      threadId !== undefined ? mailThreadHoverKey(mailboxId, threadId) : undefined;
+    if (threadId !== undefined && !key) return;
+    if (key === undefined || pendingPrefetchRef.current?.key === key) {
+      pendingPrefetchRef.current = null;
+    }
+    prefetchSchedulerRef.current?.cancel(key ?? undefined);
+  }, []);
+
+  const listReadyForWarm =
+    Boolean(currentUserId) &&
+    Boolean(activeMailboxId) &&
+    !attachmentsViewActive &&
+    !threadsQuery.isPending &&
+    !threadsQuery.isFetching &&
+    !threadsQuery.isPlaceholderData &&
+    !threadsQuery.error &&
+    mergedContractThreads.length > 0;
+  const idleWarmTargets = useMemo(
+    () => selectIdleWarmMailTargets(mergedContractThreads, activeThreadId),
+    [activeThreadId, mergedContractThreads],
+  );
+  const idleWarmKey = idleWarmTargets
+    .map(
+      (target) =>
+        `${target.mailboxId}:${target.threadId}@${target.updatedAt ?? ''}:${target.unreadCount ?? ''}:${target.isFlagged ? 1 : 0}:${target.isImportant ? 1 : 0}:${target.messageCount ?? ''}`,
+    )
+    .join(',');
+  const idleWarmTargetsRef = useRef(idleWarmTargets);
+  idleWarmTargetsRef.current = idleWarmTargets;
+
+  // Idle-warm `mail.threadGet` for up to 2 visible unopened threads using the exact query options
+  // read by MailPage, skipping hidden tabs, Save-Data/slow connections, and stale/invalidated entries.
+  useEffect(() => {
+    if (!listReadyForWarm || !pageVisible) return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const originSlug = slug;
+    const originUserId = currentUserId;
+    const originMailboxId = normalizeMailUuid(activeMailboxId);
+    if (!originSlug || !originUserId || !originMailboxId) return;
+    if (getCurrentOrg() !== originSlug) return;
+    if (document.visibilityState !== 'visible' || shouldSkipMailPrefetchForConnection()) return;
+    const targets = idleWarmTargetsRef.current;
+    if (targets.length === 0) return;
+    const originEpoch = getCacheEpoch(queryClient);
+
+    const handle = scheduleIdleMailWarm({
+      targets,
+      isCancelled: () => {
+        if (activeOrgSlugRef.current !== originSlug) return true;
+        if (currentUserIdRef.current !== originUserId) return true;
+        if (normalizeMailUuid(activeMailboxIdRef.current) !== originMailboxId) return true;
+        if (searchViewRef.current === 'attachments') return true;
+        if (getCacheEpoch(queryClient) !== originEpoch) return true;
+        return getCurrentOrg() !== originSlug;
+      },
+      onWarm: (target) =>
+        triggerMailThreadPrefetch(target, originSlug, originUserId, originMailboxId, originEpoch),
+    });
+    return () => handle.cancel();
+  }, [
+    activeFolderId,
+    activeMailboxId,
+    cacheEpoch,
+    currentUserId,
+    idleWarmKey,
+    listReadyForWarm,
+    pageVisible,
+    slug,
+    triggerMailThreadPrefetch,
+  ]);
+
   const invalidateMailQueries = useCallback(() => {
+    invalidateMailPrefetchMailbox(
+      queryClient,
+      activeOrgSlugRef.current,
+      activeMailboxIdRef.current,
+    );
     void queryClient.invalidateQueries({ queryKey: orpc.mail.folderList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadList.key() });
     void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
@@ -1257,6 +1521,11 @@ export function MailPage() {
           ? t('financeAlreadySent', { filename: safeFilename })
           : t('financeSentSuccess', { filename: safeFilename }),
       });
+      invalidateMailPrefetchMailbox(
+        queryClient,
+        activeOrgSlugRef.current,
+        activeMailboxIdRef.current,
+      );
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadGet.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.mail.threadLinks.key() });
       void queryClient.invalidateQueries({ queryKey: orpc.mail.attachmentList.key() });
@@ -3840,16 +4109,22 @@ export function MailPage() {
             onTogglePin={railOrgKey ? handleToggleRailPin : undefined}
             onSelectMailbox={(mailboxId) => {
               // The composer closes when the mailbox changes (see the layout effect above).
+              handleThreadPrefetchCancel();
+              if (activeMailboxId && mailboxId !== activeMailboxId) {
+                invalidateMailPrefetchMailbox(queryClient, slug, activeMailboxId);
+              }
               setChosenSearchScope(null);
               updateSearch({ mailbox: mailboxId, folder: undefined, thread: undefined, view: undefined });
             }}
             onSelectFolder={(folderId) => {
               flushComposerDraftEdits();
+              handleThreadPrefetchCancel();
               if (searchInput.trim()) setChosenSearchScope('folder');
               updateSearch({ folder: folderId, thread: undefined, view: undefined });
             }}
             onSelectThread={(threadId) => {
               flushComposerDraftEdits();
+              handleThreadPrefetchCancel(threadId);
               releaseHeldUnread([threadId]);
               keepOpenedThread(mergedContractThreads.find((item) => item.id === threadId));
               // With all panes visible, the first thread is already open before it is in the address.
@@ -3858,6 +4133,8 @@ export function MailPage() {
                 { replace: threadId === activeThreadId && isWideMailLayout() },
               );
             }}
+            onThreadPrefetchStart={handleThreadPrefetchStart}
+            onThreadPrefetchCancel={handleThreadPrefetchCancel}
             onToggleStar={(threadId, nextFlagged) => {
               toggleStarMutation.mutate({ threadId, flagged: nextFlagged });
             }}

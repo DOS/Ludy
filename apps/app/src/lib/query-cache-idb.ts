@@ -8,6 +8,7 @@
 import { hashKey, type QueryClient, type QueryKey } from '@tanstack/react-query';
 import { AUTH_STORAGE_KEY } from './auth.ts';
 import { bumpCacheEpoch } from './cache-epoch.ts';
+import { invalidateAllMailPrefetch } from './mail-prefetch.ts';
 import {
   VY_CACHED_EVENT_THREADS_MAX_PER_ORG,
   clearLastActiveVyThreadIds,
@@ -1509,6 +1510,7 @@ function resetClientForSessionChange(
   hydratedTimestampsByClient.delete(queryClient);
   // Deactivate any in-flight optimistic transaction stores even when preserveQuery skips queryClient.clear() (#13315).
   bumpCacheEpoch(queryClient);
+  invalidateAllMailPrefetch(queryClient);
 
   if (options.preserveQuery) {
     // Cancel and evict every query belonging to the prior account while allowing a newly initiated
@@ -1618,6 +1620,7 @@ export function confirmOrgAccess(
  * re-applied after a 403/NOT_A_MEMBER refusal (#13315).
  */
 export function evictOrgScopedQueriesFromMemory(queryClient: QueryClient): void {
+  invalidateAllMailPrefetch(queryClient);
   const hydratedMap = hydratedTimestampsByClient.get(queryClient);
   for (const query of queryClient.getQueryCache().getAll()) {
     const classification = classifyPersistableQuery(query.queryKey);
@@ -2473,6 +2476,7 @@ export async function wipeQueryCache(options: {
         state.knownOrgIdsBySlug.clear();
       }
       hydratedTimestampsByClient.delete(options.queryClient);
+      invalidateAllMailPrefetch(options.queryClient);
       if (typeof options.queryClient.cancelQueries === 'function') {
         void options.queryClient.cancelQueries();
       }
@@ -2587,6 +2591,7 @@ export function startQueryCacheSync(options: {
         state.dataOwners = new WeakMap();
         clearClientConfirmations(state);
         hydratedTimestampsByClient.delete(options.queryClient);
+        invalidateAllMailPrefetch(options.queryClient);
         if (typeof options.queryClient.cancelQueries === 'function') {
           void options.queryClient.cancelQueries();
         }
@@ -2601,6 +2606,7 @@ export function startQueryCacheSync(options: {
       clearClientConfirmations(state);
       state.activeFingerprint = null;
       hydratedTimestampsByClient.delete(options.queryClient);
+      invalidateAllMailPrefetch(options.queryClient);
       if (typeof options.queryClient.cancelQueries === 'function') {
         void options.queryClient.cancelQueries();
       }
