@@ -1489,4 +1489,397 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(compRes.pack.departments.every((d) => d.suppressed && d.lateCount === null && d.disputedCount === null)).toBe(true);
     }
   });
+
+  it('enforces RBAC, PDPL single-person + complementary suppression, AI-off determinism, and zero PII for pit_annual_reconcile_pack (#14190)', async () => {
+    const db = createDb(appPool);
+    const owner = await upsertIdentity(db, {
+      issuer: 'hr-vy-pit',
+      subject: `owner-${randomUUID()}`,
+      email: `owner-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const admin = await upsertIdentity(db, {
+      issuer: 'hr-vy-pit',
+      subject: `admin-${randomUUID()}`,
+      email: `admin-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+    const member = await upsertIdentity(db, {
+      issuer: 'hr-vy-pit',
+      subject: `member-${randomUUID()}`,
+      email: `member-${randomUUID().slice(0, 8)}@hr-vy.test`,
+      name: null,
+    });
+
+    const { orgId } = await createOrg(rt, asUser(owner), 'Vy PIT Annual Test Org');
+    const { orgId: orgB } = await createOrg(rt, asUser(owner), 'Vy PIT Annual Other Org');
+    const entityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgId],
+      )
+    ).rows[0]!.id;
+    const entityB = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [orgB],
+      )
+    ).rows[0]!.id;
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+       VALUES ($1, $2, 'admin'), ($1, $3, 'member')`,
+      [orgId, admin, member],
+    );
+
+    const readiness = await rt.query<HrVyOpsReadinessResult>(
+      HR_VY_OPS_READINESS_QUERY,
+      {},
+      { actor: asUser(owner), orgId },
+    );
+    expect(readiness.supportedPacks).toContain('pit_annual_reconcile_pack');
+    expect(readiness.supportedPacks).toHaveLength(8);
+
+    const taxYear = 2026;
+    const month = `${taxYear}-12`;
+
+    // Helper: insert frozen payroll run with lines (respecting payroll_frozen_guard trigger).
+    const seedFrozenRun = async (
+      targetOrg: string,
+      targetEntity: string,
+      runMonth: string,
+      lines: Array<{ employeeId: string; pit: string }>,
+    ) => {
+      const runId = randomUUID();
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_run (org_id, id, legal_entity_id, month, status, working_days, created_by)
+         VALUES ($1, $2, $3, $4, 'draft', 22, $5)`,
+        [targetOrg, runId, targetEntity, runMonth, owner],
+      );
+      for (const line of lines) {
+        await adminPool.query(
+          `INSERT INTO ludy_hr.payroll_line
+             (org_id, id, legal_entity_id, run_id, employee_id, kind, status,
+              gross, employee_insurance, employer_insurance, union_fee,
+              taxable_income, pit, net, employer_cost, created_by)
+           VALUES
+             ($1, $2, $3, $4, $5, 'pay', 'calculated',
+              25000000.00, 0.00, 0.00, 0.00,
+              10000000.00, $6::numeric(20,2), 20000000.00, 25000000.00, $7)`,
+          [targetOrg, randomUUID(), targetEntity, runId, line.employeeId, line.pit, owner],
+        );
+      }
+      await adminPool.query(
+        `UPDATE ludy_hr.payroll_run
+         SET status = 'approved', approved_by = $3, approved_at = now(), approval = '{}'::jsonb
+         WHERE org_id = $1 AND id = $2`,
+        [targetOrg, runId, owner],
+      );
+    };
+
+    // Case 1: Single-taxpayer org (1 employee with PIT = 1234567.00, 1 employee with PIT = 0.00).
+    // Even though 2 employees exist, only 1 pays PIT -> MUST suppress employeePitTotal AND all annual totals.
+    const soloEmp = randomUUID();
+    const zeroEmp = randomUUID();
+    const soloName = 'PIT Solo Taxpayer Synthetic';
+    const zeroName = 'PIT Zero Taxpayer Synthetic';
+    const empNote = 'Private emp note 14190';
+    const hrNote = 'Private HR note 14190';
+    const certRef = 'CERT-REF-14190';
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, $4, 'active', $5),
+         ($1, $6, $3, $7, 'active', $5)`,
+      [orgId, soloEmp, entityId, soloName, owner, zeroEmp, zeroName],
+    );
+    await seedFrozenRun(orgId, entityId, '2026-03', [
+      { employeeId: soloEmp, pit: '1234567.00' },
+      { employeeId: zeroEmp, pit: '0.00' },
+    ]);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.pit_finalization_item
+         (org_id, id, legal_entity_id, tax_year, employee_id, eligibility_status,
+          authorization_status, certificate_03_issued, certificate_03_ref, employee_note, hr_note)
+       VALUES
+         ($1, $2, $3, $4, $5, 'eligible', 'pending_employee', false, NULL, $6, $7),
+         ($1, $8, $3, $4, $9, 'ineligible_mid_year', 'declined', false, $10, NULL, NULL)`,
+      [orgId, randomUUID(), entityId, taxYear, soloEmp, empNote, hrNote, randomUUID(), zeroEmp, certRef],
+    );
+
+    // Authorization checks: member 403, agent 403, mcp 403, cross-admin 403, null owner 409, cross-org 404.
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'pit_annual_reconcile_pack', month },
+        { actor: asUser(member), orgId, idempotencyKey: `hr-vy-pit-mem-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'pit_annual_reconcile_pack', month },
+        {
+          actor: { type: 'agent' as const, agentId: randomUUID(), kind: 'member_vy', userId: owner } as never,
+          orgId,
+          idempotencyKey: `hr-vy-pit-vy-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    const companyGrantId = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_kernel.agent_grant (org_id, id, user_id, client_id, client_name, client_host, scopes, oauth_grant_id, created_at, expires_at, created_by, kind)
+       VALUES ($1, $2, $3, $4, 'Vy MCP', 'client.example.com', ARRAY['ludy.read'], $5, now(), now() + interval '30 days', $3, 'company')`,
+      [orgId, companyGrantId, owner, `client-${companyGrantId}`, `oauth-${companyGrantId}`],
+    );
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'pit_annual_reconcile_pack', month },
+        {
+          actor: {
+            ...asUser(owner),
+            mcp: {
+              grantId: companyGrantId,
+              clientId: `client-${companyGrantId}`,
+              clientName: 'Vy MCP',
+              scopes: ['ludy.read'],
+              kind: 'company' as const,
+            },
+          },
+          orgId,
+          idempotencyKey: `hr-vy-pit-mcp-${randomUUID().slice(0, 8)}`,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'pit_annual_reconcile_pack', month, expectedOwnerUserId: admin },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-pit-xa-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'pit_annual_reconcile_pack', month, expectedOwnerUserId: null },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-pit-null-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 409, code: 'ROUTINE_OWNER_INELIGIBLE' });
+
+    await expect(
+      rt.execute(
+        HR_VY_OPS_DISPATCH_COMMAND,
+        { kind: 'pit_annual_reconcile_pack', month, legalEntityId: entityB },
+        { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-pit-xo-${randomUUID().slice(0, 8)}` },
+      ),
+    ).rejects.toMatchObject({ status: 404, code: 'HR_LEGAL_ENTITY_NOT_FOUND' });
+
+    const soloRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month, stageTasks: true },
+      { actor: asUser(owner), orgId, idempotencyKey: `hr-vy-pit-solo-${randomUUID().slice(0, 8)}` },
+    );
+
+    expect(soloRes.kind).toBe('pit_annual_reconcile_pack');
+    expect(soloRes.ai).toBe('off');
+    expect(soloRes.fallback).toBe(false);
+    expect(soloRes.autoApproved).toBe(0);
+    expect(soloRes.autoTerminated).toBe(0);
+    expect(soloRes.outboundSendsCreated).toBe(0);
+    expect(soloRes.requiresHumanApproval).toBe(true);
+    expect(soloRes.stagedTaskIds).toHaveLength(1);
+    expect(soloRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (soloRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(soloRes.pack.taxYear).toBe(taxYear);
+      expect(soloRes.pack.glAvailable).toBe(false);
+      expect(soloRes.pack.status).toBe('unposted');
+      expect(soloRes.pack.employeePitSuppressed).toBe(true);
+      expect(soloRes.pack.contractorPitSuppressed).toBe(false);
+      expect(soloRes.pack.totalsSuppressed).toBe(true);
+      expect(soloRes.pack.totals).toEqual({
+        employeePitTotal: null,
+        contractorPitTotal: null,
+        expectedTotalPit: null,
+        gl3335OpeningCredit: null,
+        gl3335OpeningDebit: null,
+        gl3335AnnualCredit: null,
+        gl3335AnnualDebit: null,
+        gl3335ClosingCredit: null,
+        gl3335ClosingDebit: null,
+        annualDelta: null,
+        unpaidRemaining: null,
+      });
+      expect(soloRes.pack.discrepancies).toMatchObject({
+        unpostedMonths: 1,
+        notDueMonths: 11,
+        frozenRunCount: 1,
+      });
+      expect(soloRes.pack.suppressedMonthCount).toBe(1);
+      const march = soloRes.pack.months.find((m) => m.month === '2026-03')!;
+      expect(march).toMatchObject({
+        suppressed: true,
+        status: 'unposted',
+        employeePit: null,
+        contractorPit: null,
+        expectedPit: null,
+        gl3335Credit: null,
+        gl3335Debit: null,
+        delta: null,
+      });
+      expect(soloRes.pack.checklist).toMatchObject({
+        total: 2,
+        eligible: 1,
+        pendingAuth: 1,
+        declined: 1,
+        missing03Tncn: 1,
+      });
+    }
+
+    const soloSerialized = JSON.stringify(soloRes);
+    for (const forbidden of [
+      soloEmp,
+      zeroEmp,
+      soloName,
+      zeroName,
+      empNote,
+      hrNote,
+      certRef,
+      '1234567',
+      'Vy PIT Annual Test Org',
+    ]) {
+      expect(soloSerialized, `leaked forbidden value: ${forbidden}`).not.toContain(forbidden);
+    }
+
+    // Staged task is generic, zero-count, zero-PII admin-only reminder.
+    const taskRow = (
+      await adminPool.query<{ title: string; description: string }>(
+        `SELECT title, description FROM ludy_kernel.task WHERE org_id = $1 AND id = $2`,
+        [orgId, soloRes.stagedTaskIds[0]!],
+      )
+    ).rows[0]!;
+    expect(taskRow.title).not.toMatch(/\d/);
+    expect(taskRow.description).not.toMatch(/\d/);
+    expect(taskRow.description).not.toContain('1234567');
+
+    // Case 2: Complementary suppression across months (2 employees in M02 & M03 + 1 solo contractor in M02).
+    const { orgId: compOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Comp Suppression Org');
+    const compEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [compOrgId],
+      )
+    ).rows[0]!.id;
+    const compE1 = randomUUID();
+    const compE2 = randomUUID();
+    const compCon = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, 'PIT Comp Emp A', 'active', $4),
+         ($1, $5, $3, 'PIT Comp Emp B', 'active', $4)`,
+      [compOrgId, compE1, compEntityId, owner, compE2],
+    );
+    await seedFrozenRun(compOrgId, compEntityId, '2026-02', [
+      { employeeId: compE1, pit: '1000000.00' },
+      { employeeId: compE2, pit: '2000000.00' },
+    ]);
+    await seedFrozenRun(compOrgId, compEntityId, '2026-03', [
+      { employeeId: compE1, pit: '1500000.00' },
+      { employeeId: compE2, pit: '2500000.00' },
+    ]);
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, display_name, residency_status, status, created_by)
+       VALUES ($1, $2, $3, 'PIT Comp Contractor Solo', 'resident', 'active', $4)`,
+      [compOrgId, compCon, compEntityId, owner],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description,
+          cost_function, gross_amount, pit_rate, pit_amount, net_amount, status, approved_by, approved_at, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-02', '2026-02-15'::date, 'Design work',
+          'admin', 5000000, 0.1, 500000, 4500000, 'approved', $5, now(), $5)`,
+      [compOrgId, randomUUID(), compEntityId, compCon, owner],
+    );
+
+    const compRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: compOrgId, idempotencyKey: `hr-vy-pit-comp-${randomUUID().slice(0, 8)}` },
+    );
+    expect(compRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (compRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(compRes.pack.contractorPitSuppressed).toBe(true);
+      expect(compRes.pack.employeePitSuppressed).toBe(false);
+      expect(compRes.pack.totalsSuppressed).toBe(true);
+      expect(compRes.pack.totals.contractorPitTotal).toBeNull();
+      expect(compRes.pack.totals.employeePitTotal).toBeNull();
+      expect(compRes.pack.totals.expectedTotalPit).toBeNull();
+      expect(compRes.pack.suppressedMonthCount).toBe(2);
+      const feb = compRes.pack.months.find((m) => m.month === '2026-02')!;
+      const mar = compRes.pack.months.find((m) => m.month === '2026-03')!;
+      expect(feb.suppressed).toBe(true);
+      expect(mar.suppressed).toBe(true);
+      expect(feb.expectedPit).toBeNull();
+      expect(mar.expectedPit).toBeNull();
+    }
+    expect(JSON.stringify(compRes)).not.toContain('500000');
+    expect(JSON.stringify(compRes)).not.toContain('PIT Comp Contractor Solo');
+    expect(JSON.stringify(compRes)).not.toContain(compCon);
+
+    // Case 3: Multi-person safe org (2 employees with PIT in M01 & M02, 0 contractors) exposes aggregates cleanly.
+    const { orgId: safeOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Safe Org');
+    const safeEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [safeOrgId],
+      )
+    ).rows[0]!.id;
+    const safeE1 = randomUUID();
+    const safeE2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, display_name, status, created_by)
+       VALUES
+         ($1, $2, $3, 'PIT Safe Emp A', 'active', $4),
+         ($1, $5, $3, 'PIT Safe Emp B', 'active', $4)`,
+      [safeOrgId, safeE1, safeEntityId, owner, safeE2],
+    );
+    await seedFrozenRun(safeOrgId, safeEntityId, '2026-01', [
+      { employeeId: safeE1, pit: '1000000.00' },
+      { employeeId: safeE2, pit: '2000000.00' },
+    ]);
+    await seedFrozenRun(safeOrgId, safeEntityId, '2026-02', [
+      { employeeId: safeE1, pit: '1200000.00' },
+      { employeeId: safeE2, pit: '1800000.00' },
+    ]);
+
+    const safeRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: safeOrgId, idempotencyKey: `hr-vy-pit-safe-${randomUUID().slice(0, 8)}` },
+    );
+    expect(safeRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (safeRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(safeRes.pack.totalsSuppressed).toBe(false);
+      expect(safeRes.pack.employeePitSuppressed).toBe(false);
+      expect(safeRes.pack.contractorPitSuppressed).toBe(false);
+      expect(safeRes.pack.suppressedMonthCount).toBe(0);
+      expect(safeRes.pack.totals.employeePitTotal).toBe('6000000');
+      expect(safeRes.pack.totals.contractorPitTotal).toBe('0');
+      expect(safeRes.pack.totals.expectedTotalPit).toBe('6000000');
+      expect(safeRes.pack.discrepancies).toMatchObject({
+        unpostedMonths: 2,
+        notDueMonths: 10,
+        frozenRunCount: 2,
+      });
+    }
+    expect(JSON.stringify(safeRes)).not.toContain(safeE1);
+    expect(JSON.stringify(safeRes)).not.toContain(safeE2);
+    expect(JSON.stringify(safeRes)).not.toContain('PIT Safe Emp A');
+  });
 });

@@ -12,6 +12,7 @@ import {
   type HrVyOpsDispatchKind,
   type HrVyOpsDispatchResult,
   type HrVyOpsPayrollVarianceReviewPack,
+  type HrVyOpsPitAnnualReconcilePack,
   type HrVyOpsTimesheetSignoffExceptionsPack,
 } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -38,6 +39,7 @@ const PACK_LINKS: Readonly<Record<HrVyOpsDispatchKind, string>> = {
   bhxh_gl_reconcile_pack: '/$slug/hr/payroll',
   payroll_variance_review_pack: '/$slug/hr/payroll',
   timesheet_signoff_and_exceptions_pack: '/$slug/hr/attendance',
+  pit_annual_reconcile_pack: '/$slug/hr/payroll',
 };
 
 function BhxhGlBadges({ pack }: { pack: HrVyOpsBhxhGlReconcilePack }) {
@@ -327,6 +329,65 @@ function TimesheetSignoffBadges({ pack }: { pack: HrVyOpsTimesheetSignoffExcepti
   );
 }
 
+function PitAnnualReconcileBadges({ pack }: { pack: HrVyOpsPitAnnualReconcilePack }) {
+  const t = useTranslations('vyWorkspace.hrOpsDispatch');
+  return (
+    <div
+      role="group"
+      aria-label={t('pitAnnual.badgesLabel')}
+      data-testid="vy-hr-ops-pit-annual-badges"
+      className="flex flex-wrap gap-1.5"
+    >
+      <Badge variant="outline" className="tabular-nums">
+        {t('pitAnnual.yearStatusBadge', {
+          year: String(pack.taxYear),
+          status: t(`pitAnnual.statuses.${pack.status}`),
+        })}
+      </Badge>
+      {!pack.glAvailable ? (
+        <Badge variant="warning">{t('pitAnnual.glUnavailable')}</Badge>
+      ) : null}
+      {pack.totalsSuppressed ? (
+        <Badge variant="warning">{t('pitAnnual.totalsSuppressed')}</Badge>
+      ) : pack.totals.expectedTotalPit !== null ? (
+        <Badge variant="outline" className="tabular-nums">
+          {t('pitAnnual.expectedTotalBadge', { amount: pack.totals.expectedTotalPit })}
+        </Badge>
+      ) : null}
+      <Badge
+        variant={
+          pack.discrepancies.mismatchMonths > 0
+            ? 'destructive'
+            : pack.discrepancies.unpostedMonths > 0
+              ? 'warning'
+              : 'outline'
+        }
+        className="tabular-nums"
+      >
+        {t('pitAnnual.monthsBadge', {
+          mismatch: String(pack.discrepancies.mismatchMonths),
+          unposted: String(pack.discrepancies.unpostedMonths),
+          partial: String(pack.discrepancies.partialPaymentMonths),
+        })}
+      </Badge>
+      <Badge
+        variant={pack.checklist.missing03Tncn > 0 ? 'warning' : 'outline'}
+        className="tabular-nums"
+      >
+        {t('pitAnnual.missing03Badge', { count: String(pack.checklist.missing03Tncn) })}
+      </Badge>
+      <Badge variant="outline" className="tabular-nums">
+        {t('pitAnnual.pendingAuthBadge', { count: String(pack.checklist.pendingAuth) })}
+      </Badge>
+      {pack.suppressedMonthCount > 0 ? (
+        <Badge variant="secondary" className="tabular-nums">
+          {t('pitAnnual.suppressedMonthsBadge', { count: String(pack.suppressedMonthCount) })}
+        </Badge>
+      ) : null}
+    </div>
+  );
+}
+
 export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatchPanelProps) {
   const t = useTranslations('vyWorkspace.hrOpsDispatch');
   const { locale } = useLocaleSetting();
@@ -570,6 +631,10 @@ export function VyHrOpsDispatchPanel({ orgId, slug, canManage }: VyHrOpsDispatch
 
               {lastResult.pack.kind === 'timesheet_signoff_and_exceptions_pack' ? (
                 <TimesheetSignoffBadges pack={lastResult.pack} />
+              ) : null}
+
+              {lastResult.pack.kind === 'pit_annual_reconcile_pack' ? (
+                <PitAnnualReconcileBadges pack={lastResult.pack} />
               ) : null}
 
               {lastResult.draftTasks.length > 0 ? (

@@ -112,19 +112,19 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         defaultMonth: '2026-12',
       }),
     ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-11' });
-    // Intentionally excludes 05/QTT-TNCN (#2535/#2536), even when mentioning an account code.
+    // 05/QTT-TNCN now routes to Pack #8 pit_annual_reconcile_pack (including when TK 3335 is mentioned).
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
         taskText: 'Kiểm tra tờ khai 05/QTT-TNCN năm nay',
-      }).kind,
-    ).toBeNull();
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
     expect(
       deterministicHrVyOpsPlanFallback({
         ...FACTS,
         taskText: 'Đối chiếu 05/QTT-TNCN với TK 3335',
-      }).kind,
-    ).toBeNull();
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-10' });
     // Bare insurance mentions without reconcile intent must not hijack payroll or journey packs.
     expect(
       deterministicHrVyOpsPlanFallback({
@@ -806,5 +806,69 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
     expect(built.prompt).not.toContain('35000000');
     expect(built.prompt).not.toContain('riêng tư');
     expect(built.prompt).toContain('timesheet_signoff_and_exceptions_pack');
+  });
+
+  it('routes pit_annual_reconcile_pack deterministically and keeps dual-intent ambiguous (#14190)', () => {
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN năm 2025 với TK 3335',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Quyết toán thuế TNCN năm ngoái',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Rà soát thiếu 03/TNCN và chờ 08/UQ-QTT',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-10' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check annual PIT reconciliation for 2026',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2026-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check Q1 PIT finalization last year',
+        language: 'en',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2025-12' });
+    // Monthly 05/KK-TNCN stays on bhxh_gl_reconcile_pack.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/KK-TNCN với TK 3335 tháng 2026-10',
+      }),
+    ).toMatchObject({ kind: 'bhxh_gl_reconcile_pack', month: '2026-10' });
+    // Dual intent with C12 or payroll close stays ambiguous.
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Đối chiếu 05/QTT-TNCN và C12 tháng 2026-10',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Check 05/QTT-TNCN and payroll close together',
+        language: 'en',
+      }).kind,
+    ).toBeNull();
+    // Outbound LLM prompt contains zero employee names, salaries, or individual tax rows.
+    const built = buildHrVyOpsDispatchPlanPrompt({
+      ...FACTS,
+      taskText: 'Quyết toán 05/QTT-TNCN năm 2026 cho Test Staff Private, thuế 12500000',
+    });
+    expect(built.prompt).not.toContain('Test Staff Private');
+    expect(built.prompt).not.toContain('12500000');
+    expect(built.prompt).toContain('pit_annual_reconcile_pack');
   });
 });

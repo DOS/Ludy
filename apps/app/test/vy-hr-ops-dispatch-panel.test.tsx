@@ -11,6 +11,7 @@ import {
   zHrVyOpsDispatchKey,
   type HrVyOpsDispatchResult,
   type HrVyOpsPayrollVarianceReviewPack,
+  type HrVyOpsPitAnnualReconcilePack,
   type HrVyOpsTimesheetSignoffExceptionsPack,
 } from '@ludy/kernel-contract';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
@@ -99,6 +100,7 @@ vi.mock('../src/lib/api.ts', async () => {
                       'bhxh_gl_reconcile_pack',
                       'payroll_variance_review_pack',
                       'timesheet_signoff_and_exceptions_pack',
+                      'pit_annual_reconcile_pack',
                     ],
                     actionHintVi: 'Sẵn sàng',
                     actionHintEn: 'Ready',
@@ -676,5 +678,144 @@ describe('VyHrOpsDispatchPanel idempotency (#14001)', () => {
     expect(badges!.textContent).toContain('D1: C1 / K1 / T1');
     expect(badges!.textContent).toContain('D2: ẩn (bảo vệ PDPL)');
     expect(container.textContent).not.toContain('Hỏi Ly');
+  });
+
+  it('selects and renders PDPL-safe badges for pit_annual_reconcile_pack with suppression and zero Hoi Uy buttons', async () => {
+    const pitSuppressedPack: HrVyOpsPitAnnualReconcilePack = {
+      kind: 'pit_annual_reconcile_pack',
+      taxYear: 2026,
+      glAvailable: false,
+      status: 'unposted',
+      totalsSuppressed: true,
+      employeePitSuppressed: true,
+      contractorPitSuppressed: false,
+      totals: {
+        employeePitTotal: null,
+        contractorPitTotal: null,
+        expectedTotalPit: null,
+        gl3335OpeningCredit: null,
+        gl3335OpeningDebit: null,
+        gl3335AnnualCredit: null,
+        gl3335AnnualDebit: null,
+        gl3335ClosingCredit: null,
+        gl3335ClosingDebit: null,
+        annualDelta: null,
+        unpaidRemaining: null,
+      },
+      discrepancies: {
+        mismatchMonths: 1,
+        unpostedMonths: 2,
+        partialPaymentMonths: 0,
+        matchedMonths: 0,
+        notDueMonths: 9,
+        frozenRunCount: 3,
+      },
+      suppressedMonthCount: 2,
+      checklist: {
+        total: 3,
+        eligible: 1,
+        authorized: 1,
+        pendingAuth: 1,
+        declined: 1,
+        missing03Tncn: 1,
+        erasedCount: 0,
+      },
+      months: [],
+    };
+    const pitSuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'pit_annual_reconcile_pack',
+      pack: pitSuppressedPack,
+      summaryVi: 'Quyết toán TNCN 2026 (05/QTT-TNCN, unposted)',
+      summaryEn: 'Annual PIT reconcile 2026 (05/QTT-TNCN, unposted)',
+    };
+    const pitUnsuppressedResult: HrVyOpsDispatchResult = {
+      ...okResult,
+      kind: 'pit_annual_reconcile_pack',
+      pack: {
+        ...pitSuppressedPack,
+        glAvailable: true,
+        status: 'matched',
+        totalsSuppressed: false,
+        employeePitSuppressed: false,
+        suppressedMonthCount: 0,
+        totals: {
+          employeePitTotal: '5000000',
+          contractorPitTotal: '0',
+          expectedTotalPit: '5000000',
+          gl3335OpeningCredit: '0',
+          gl3335OpeningDebit: '0',
+          gl3335AnnualCredit: '5000000',
+          gl3335AnnualDebit: '5000000',
+          gl3335ClosingCredit: '0',
+          gl3335ClosingDebit: '0',
+          annualDelta: '0',
+          unpaidRemaining: '0',
+        },
+        discrepancies: {
+          mismatchMonths: 0,
+          unpostedMonths: 0,
+          partialPaymentMonths: 0,
+          matchedMonths: 2,
+          notDueMonths: 10,
+          frozenRunCount: 2,
+        },
+      },
+      summaryVi: 'Quyết toán TNCN 2026 (05/QTT-TNCN, matched)',
+      summaryEn: 'Annual PIT reconcile 2026 (05/QTT-TNCN, matched)',
+    };
+    mockState.dispatchHandler
+      .mockResolvedValueOnce(pitSuppressedResult)
+      .mockResolvedValueOnce(pitUnsuppressedResult);
+
+    const container = document.createElement('div') as unknown as FakeDomNode;
+    document.body.appendChild(container as unknown as Node);
+    const root = createRoot(container as unknown as Element);
+    harness.setMountedRoot(root);
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={mockState.qc}>
+          <I18nProvider>
+            <VyHrOpsDispatchPanel orgId="org-1" slug="test-org" canManage />
+          </I18nProvider>
+        </QueryClientProvider>,
+      );
+    });
+    await flush();
+
+    const packBtn = container.querySelector('[data-testid="vy-hr-ops-pack-pit_annual_reconcile_pack"]')!;
+    const runBtn = container.querySelector('[data-testid="vy-hr-ops-run-selected"]')!;
+
+    await act(async () => {
+      clickNode(packBtn);
+    });
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+
+    expect(mockState.dispatchCalls).toHaveLength(1);
+    expect(mockState.dispatchCalls[0]!.kind).toBe('pit_annual_reconcile_pack');
+    const suppressedBadges = container.querySelector('[data-testid="vy-hr-ops-pit-annual-badges"]');
+    expect(suppressedBadges).not.toBeNull();
+    expect(suppressedBadges!.textContent).toContain('2026: Chưa hạch toán');
+    expect(suppressedBadges!.textContent).toContain('Chưa có sổ cái TK 3335');
+    expect(suppressedBadges!.textContent).toContain('Ẩn tổng năm (bảo vệ PDPL)');
+    expect(suppressedBadges!.textContent).toContain('Tháng: 1 lệch / 2 chưa HT / 0 nộp một phần');
+    expect(suppressedBadges!.textContent).toContain('Thiếu 03/TNCN: 1');
+    expect(suppressedBadges!.textContent).toContain('Chờ 08/UQ: 1');
+    expect(suppressedBadges!.textContent).toContain('Ẩn tháng (PDPL): 2');
+    expect(container.textContent).not.toContain('Hỏi Ly');
+    expect(container.textContent).not.toContain('Hỏi Uy');
+
+    await act(async () => {
+      clickNode(runBtn);
+    });
+    await flush();
+    const unsuppressedBadges = container.querySelector('[data-testid="vy-hr-ops-pit-annual-badges"]');
+    expect(unsuppressedBadges!.textContent).toContain('2026: Khớp');
+    expect(unsuppressedBadges!.textContent).toContain('Thuế TNCN dự kiến: 5000000');
+    expect(unsuppressedBadges!.textContent).not.toContain('Ẩn tổng năm');
   });
 });

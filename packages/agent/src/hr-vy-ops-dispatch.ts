@@ -46,6 +46,7 @@ export const HR_VY_OPS_AGENT_DISPATCH_KINDS = [
   'bhxh_gl_reconcile_pack',
   'payroll_variance_review_pack',
   'timesheet_signoff_and_exceptions_pack',
+  'pit_annual_reconcile_pack',
 ] as const;
 export type HrVyOpsAgentDispatchKind = (typeof HR_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -54,7 +55,8 @@ function usesMonthParam(kind: HrVyOpsAgentDispatchKind): boolean {
     kind === 'payroll_close_readiness_pack' ||
     kind === 'bhxh_gl_reconcile_pack' ||
     kind === 'payroll_variance_review_pack' ||
-    kind === 'timesheet_signoff_and_exceptions_pack'
+    kind === 'timesheet_signoff_and_exceptions_pack' ||
+    kind === 'pit_annual_reconcile_pack'
   );
 }
 
@@ -96,9 +98,12 @@ const ATTENDANCE_TRIAGE_EXPLICIT_RE =
   /(?:duyet don|don tu|duyet\s+(?:tang ca|ot\b)|approve\s+(?:overtime|ot\b)|triage|nghi phep|leave\s+requests?|doi ca|shift\s+swap|cong tac|business\s+trip|approval\s+triage|overtime\s+requests?|time\s*off|attendance\s+correction)/;
 const TIMESHEET_SIGNOFF_RE =
   /(?:(?:xac nhan|chot|khieu nai)\s+(?:bang\s+)?cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|(?<!dang\s)\bky\s+cong(?!\s+(?:tac|no|doan|van|viec|ty|chung)\b)\b|ngoai le\s+cham\s+cong|di muon\s+ve som|thieu\s+check[- ]?out|quen\s+check[- ]?out|dieu\s*107|art\.?\s*107|vuot\s+tran\s+(?:ot|tang ca)|timesheet\s+sign[- ]?off|timesheet\s+exceptions?|unconfirmed\s+timesheets?|disputed\s+timesheets?|missing\s+check[- ]?outs?|late\/early|ot\s+cap\s+warnings?)/;
-// Intentionally excludes 05/QTT-TNCN (annual PIT finalization, #2535/#2536) and requires account/reconcile context
-// for bare numeric codes (141/334/338/3335) or bare insurance acronyms so unrelated HR prompts never regress.
-const PIT_ANNUAL_EXCLUDE_RE = /05\/qtt[- ]?tncn/;
+// Matches annual/Q1 PIT reconciliation (05/QTT-TNCN, 08/UQ-QTT, 03/TNCN) without colliding
+// with monthly 05/KK-TNCN / C12 / BHXH reconciliation unless both are explicitly named.
+const PIT_ANNUAL_RECONCILE_RE =
+  /(?:05\/qtt[- ]?tncn|08\/uq[- ]?qtt|03\/tncn|quyet\s+toan\s+(?:thue\s+)?(?:tncn|pit)|doi\s+chieu\s+(?:thue\s+)?(?:tncn|pit)\s+(?:nam|hang\s+nam)|annual\s+pit\s+(?:reconcil|finaliz|settlement)|pit\s+finalization|year[- ]end\s+pit|q1\s+pit\s+(?:reconcil|finaliz))/;
+const BHXH_GL_EXPLICIT_RE =
+  /(?:\bc12\b|\btk1[- ]?ts\b|\bd02[- ]?lt\b|05\/kk[- ]?tncn|doi chieu\s+(?:bao hiem|bhxh|bhyt|bhtn|kpcd)|\b(?:bhxh|bhyt|bhtn|kpcd)\b)/;
 const BHXH_GL_ACCOUNT_CODE_RE =
   /(?:\b(?:tk|tai\s+khoan|so\s+cai|gl)\b[^.\n]{0,30}\b(?:334|338[2-6x]?|3335|141)\b|\b334\/338|\b338[2-6x]?\/3335)/;
 const BHXH_GL_RECONCILE_RE =
@@ -364,6 +369,23 @@ function extractHorizonDays(text: string): number | null {
   return null;
 }
 
+function extractTaxYearMonth(normalizedText: string, todayIso: string): string | null {
+  const curYear = Number(todayIso.slice(0, 4));
+  if (!Number.isInteger(curYear)) return null;
+  if (/(?:\bnam\s+ngoai\b|\blast\s+year\b|\bprevious\s+year\b)/.test(normalizedText)) {
+    const prev = curYear - 1;
+    if (prev >= 2020 && prev <= 2099) return `${prev}-12`;
+  }
+  if (/(?:\bnam\s+nay\b|\bthis\s+year\b)/.test(normalizedText)) {
+    if (curYear >= 2020 && curYear <= 2099) return `${curYear}-12`;
+  }
+  const yearMatch = normalizedText.match(/\b(20[2-9]\d)\b/);
+  if (yearMatch) {
+    return `${yearMatch[1]}-12`;
+  }
+  return null;
+}
+
 function extractSignals(
   rawTaskText: string,
   todayIso: string,
@@ -372,8 +394,9 @@ function extractSignals(
   const sanitized = sanitizeHrVyOpsTaskText(rawTaskText);
   const text = normalizeTextForMatch(sanitized);
   const matchedTopics: HrVyOpsAgentDispatchKind[] = [];
+  const matchedPitAnnual = PIT_ANNUAL_RECONCILE_RE.test(text);
   const matchedBhxhGl =
-    !PIT_ANNUAL_EXCLUDE_RE.test(text) &&
+    (!matchedPitAnnual || BHXH_GL_EXPLICIT_RE.test(text)) &&
     (BHXH_GL_RECONCILE_RE.test(text) || BHXH_GL_ACCOUNT_CODE_RE.test(text));
   const matchedVariance =
     PAYROLL_VARIANCE_RE.test(text) && (!matchedBhxhGl || VARIANCE_EXPLICIT_RE.test(text));
@@ -395,6 +418,7 @@ function extractSignals(
   if (matchedBhxhGl) matchedTopics.push('bhxh_gl_reconcile_pack');
   if (matchedVariance) matchedTopics.push('payroll_variance_review_pack');
   if (matchedTimesheet) matchedTopics.push('timesheet_signoff_and_exceptions_pack');
+  if (matchedPitAnnual) matchedTopics.push('pit_annual_reconcile_pack');
 
   const hasExit = /(?:offboarding|nghi viec|ban giao)/.test(text);
   const hasOnboarding = /(?:onboarding|nhan viec)/.test(text);
@@ -465,6 +489,13 @@ function extractSignals(
     }
   } else {
     extractedMonth = extractMonthFromText(monthNormText, monthOrigText, todayIso, language);
+    if (
+      extractedMonth === null &&
+      matchedTopics.length === 1 &&
+      matchedTopics[0] === 'pit_annual_reconcile_pack'
+    ) {
+      extractedMonth = extractTaxYearMonth(text, todayIso);
+    }
   }
 
   return {
@@ -525,7 +556,7 @@ function isUnsafeRationale(
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME HR operational prompts
- * into the 7 PDPL-safe aggregate packs.
+ * into the 8 PDPL-safe aggregate packs.
  */
 export function deterministicHrVyOpsPlanFallback(
   facts: HrVyOpsPlanFacts,
@@ -541,7 +572,7 @@ export function deterministicHrVyOpsPlanFallback(
       journeyFilter: 'all',
       rationale: isEn
         ? 'No supported PDPL-safe HR operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 7 gói tổng hợp vận hành nhân sự an toàn PDPL.',
+        : 'Yêu cầu chưa khớp với 8 gói tổng hợp vận hành nhân sự an toàn PDPL.',
     };
   }
 
@@ -632,6 +663,20 @@ export function deterministicHrVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare PDPL-safe timesheet signoff and exception counts for ${month}; no names, dispute notes, or salaries leave Ludy and nothing is locked.`
         : `Tổng hợp số liệu xác nhận công và ngoại lệ tháng ${month} an toàn PDPL; không gửi tên, lý do khiếu nại hay lương cho AI và không tự khóa công.`,
+    };
+  }
+
+  if (kind === 'pit_annual_reconcile_pack') {
+    const month = signals.month ?? facts.defaultMonth;
+    const taxYear = month.slice(0, 4);
+    return {
+      kind,
+      month,
+      horizonDays: 30,
+      journeyFilter: 'all',
+      rationale: isEn
+        ? `Prepare PDPL-safe annual PIT reconciliation (05/QTT-TNCN) for ${taxYear}; no names, IDs, or individual tax rows leave Ludy and nothing is filed.`
+        : `Tổng hợp đối chiếu quyết toán thuế TNCN năm ${taxYear} (05/QTT-TNCN) an toàn PDPL; không gửi tên, CCCD hay dòng thuế cá nhân cho AI và không tự nộp tờ khai.`,
     };
   }
 
