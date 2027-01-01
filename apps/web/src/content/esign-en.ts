@@ -82,7 +82,7 @@ export const esignEn: EsignCopy = {
       },
       {
         id: 'sealing-kyc-and-verify',
-        title: 'Tamper-proof seal, QR verify & Vault',
+        title: 'Tamper-evident seal, QR verify & Vault',
         lead: 'Every signed contract is sealed with SHA-256 and verified via QR with zero login.',
         points: [
           'Store paper-signed contracts in the Vault and organize them in Q1-Q4 folders.',
@@ -266,7 +266,7 @@ export const esignEn: EsignCopy = {
       gpsBadge: 'GPS cleared',
     },
     sealing: {
-      title: 'Tamper-proof seal, verification & Vault',
+      title: 'Tamper-evident seal, verification & Vault',
       sub: 'Seal every PDF with SHA-256 and public QR verification, file by quarter, and export ZIP packs.',
       badge: 'Hash Anchor',
       certCode: 'CS-7F3A-91C2',
