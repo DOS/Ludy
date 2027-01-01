@@ -397,6 +397,32 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'stockLow.hasData': { kind: 'boolean' },
     },
   },
+  'finance.fx.revaluation_due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'fxReval.legalEntityId': { kind: 'string' },
+      'fxReval.asOfDate': { kind: 'string' },
+      'fxReval.reportingDate': { kind: 'string' },
+      'fxReval.period': { kind: 'string' },
+      'fxReval.regime': { kind: 'string' },
+      'fxReval.destination': { kind: 'string' },
+      'fxReval.destinationLabel': { kind: 'string' },
+      'fxReval.currency': { kind: 'string' },
+      'fxReval.bookCurrency': { kind: 'string' },
+      'fxReval.itemCount': { kind: 'number' },
+      'fxReval.arCount': { kind: 'number' },
+      'fxReval.apCount': { kind: 'number' },
+      'fxReval.arForeignTotal': { kind: 'decimal' },
+      'fxReval.apForeignTotal': { kind: 'decimal' },
+      'fxReval.arBookTotal': { kind: 'decimal' },
+      'fxReval.apBookTotal': { kind: 'decimal' },
+      'fxReval.exposureBookTotal': { kind: 'decimal' },
+      'fxReval.hasPendingProposal': { kind: 'boolean' },
+      'fxReval.truncated': { kind: 'boolean' },
+      'fxReval.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -525,6 +551,19 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'overtime.overAnnualCount': { kind: 'number' },
       'overtime.overDaily12hCount': { kind: 'number' },
       'overtime.bucket': { kind: 'string' },
+    },
+  },
+  'hr.shift.staffing_gap': {
+    module: 'hr',
+    confidential: true,
+    fields: {
+      'staffingGap.legalEntityId': { kind: 'string' },
+      'staffingGap.dateFrom': { kind: 'string' },
+      'staffingGap.dateTo': { kind: 'string' },
+      'staffingGap.criticalCount': { kind: 'number' },
+      'staffingGap.warnCount': { kind: 'number' },
+      'staffingGap.totalGaps': { kind: 'number' },
+      'staffingGap.bucket': { kind: 'string' },
     },
   },
   'kernel.conversation.inbound_recorded': {
@@ -884,6 +923,37 @@ export function formatStockLowBucketLabel(
       return 'sắp hết (còn 4-7 ngày)';
     case 'warning':
       return 'cảnh báo (trong thời gian giao hàng)';
+  }
+}
+
+export const FX_REVALUATION_DESTINATIONS = [
+  'tt133_413_net',
+  'tt99_direct',
+  'intl_direct',
+] as const;
+export type FxRevaluationDestination = (typeof FX_REVALUATION_DESTINATIONS)[number];
+
+export function formatFxRevaluationDestinationLabel(
+  destination: FxRevaluationDestination,
+  language: 'vi' | 'en' = 'vi',
+): string {
+  if (language === 'en') {
+    switch (destination) {
+      case 'tt133_413_net':
+        return 'TT133 via 413 net then 515/635';
+      case 'tt99_direct':
+        return 'TT99 direct to 515/635';
+      case 'intl_direct':
+        return 'direct to 7050/7150';
+    }
+  }
+  switch (destination) {
+    case 'tt133_413_net':
+      return 'TT133 qua TK 413 bù trừ rồi 515/635';
+    case 'tt99_direct':
+      return 'TT99 trực tiếp vào 515/635';
+    case 'intl_direct':
+      return 'trực tiếp vào 7050/7150';
   }
 }
 
@@ -1262,6 +1332,28 @@ export function normalizeTriggerEvent(
         scalars: { asOfDate, bucket },
       };
     }
+    case 'finance.fx.revaluation_due': {
+      // Strictly exclude caller-supplied amounts, counts, rates, party names, party UUIDs, document IDs, or invoice details.
+      // Aggregate FX revaluation facts are always hydrated authoritatively via finance.flow.fx_revaluation_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawCurrency = readStr(rawPayload, 'currency');
+      const normalizedCurrency = rawCurrency !== null ? rawCurrency.trim().toUpperCase() : null;
+      const currency =
+        normalizedCurrency !== null && /^[A-Z]{3}$/.test(normalizedCurrency)
+          ? normalizedCurrency
+          : null;
+      const rawPeriod = readStr(rawPayload, 'period');
+      const period =
+        rawPeriod !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriod)
+          ? rawPeriod
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { currency, period },
+      };
+    }
     case 'finance.expense_budget.threshold_crossed': {
       const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
       const month = readStr(rawPayload, 'month', 'periodYm', 'period_ym');
@@ -1487,6 +1579,38 @@ export function normalizeTriggerEvent(
           nearAnnualCount,
           overAnnualCount,
           overDaily12hCount,
+          bucket,
+        },
+      };
+    }
+    case 'hr.shift.staffing_gap': {
+      // Strictly non-PII aggregate counts per (legalEntityId, week, bucket) only.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawDateFrom = readStr(rawPayload, 'dateFrom', 'date_from');
+      const rawDateTo = readStr(rawPayload, 'dateTo', 'date_to');
+      const readValidIsoDate = (raw: string | null): string | null => {
+        if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+        const [y, m, d] = raw.split('-').map(Number);
+        const ms = Date.UTC(y!, m! - 1, d!);
+        return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === raw ? raw : null;
+      };
+      const dateFrom = readValidIsoDate(rawDateFrom);
+      const dateTo = readValidIsoDate(rawDateTo);
+      const criticalCount = readNum(rawPayload, 'criticalCount', 'critical_count');
+      const warnCount = readNum(rawPayload, 'warnCount', 'warn_count');
+      const totalGaps = readNum(rawPayload, 'totalGaps', 'total_gaps');
+      const rawBucket = readStr(rawPayload, 'bucket');
+      const bucket = rawBucket === 'warn' || rawBucket === 'critical' ? rawBucket : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: {
+          dateFrom,
+          dateTo,
+          criticalCount,
+          warnCount,
+          totalGaps,
           bucket,
         },
       };

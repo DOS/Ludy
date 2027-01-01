@@ -10,6 +10,7 @@ import {
   ADVANCE_OVERDUE_BUCKET_KEYS,
   BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
+  FX_REVALUATION_DESTINATIONS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
   SIGN_ATTENTION_REASONS,
   SIGN_STUCK_VIEWED_HOURS,
@@ -22,6 +23,7 @@ import {
   formatAdvanceOverdueBucketLabel,
   formatBankBalanceDriftBucketLabel,
   formatBankBalanceLikelyCauseLabel,
+  formatFxRevaluationDestinationLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
   formatStockLowBucketLabel,
@@ -1791,5 +1793,214 @@ describe('Wave 44-1 finance.advance.overdue trigger & starter template (#14164)'
     expect(String(steps[1]?.config.description)).toContain('không tự động khấu trừ lương');
     expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
     expect(steps.some((s) => /^(finance|hr)\.(voucher|journal|reverse|payroll|advance)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 45-1 finance.fx.revaluation_due trigger & starter template (#14188)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000901';
+  const PARTY_ID = '00000000-0000-4000-8000-000000000902';
+  const DOC_ID = '00000000-0000-4000-8000-000000000903';
+
+  it('defines TT133/TT99/international FX revaluation destination labels in VI/EN without dashes', () => {
+    expect([...FX_REVALUATION_DESTINATIONS]).toEqual([
+      'tt133_413_net',
+      'tt99_direct',
+      'intl_direct',
+    ]);
+    for (const dest of FX_REVALUATION_DESTINATIONS) {
+      const vi = formatFxRevaluationDestinationLabel(dest, 'vi');
+      const en = formatFxRevaluationDestinationLabel(dest, 'en');
+      expect(vi.length).toBeGreaterThan(0);
+      expect(en.length).toBeGreaterThan(0);
+      expect(vi).not.toMatch(/[\u2013\u2014]/);
+      expect(en).not.toMatch(/[\u2013\u2014]/);
+    }
+    expect(formatFxRevaluationDestinationLabel('tt133_413_net', 'vi')).toContain('413');
+    expect(formatFxRevaluationDestinationLabel('tt99_direct', 'vi')).toContain('515/635');
+    expect(formatFxRevaluationDestinationLabel('intl_direct', 'en')).toContain('7050/7150');
+  });
+
+  it('normalizes finance.fx.revaluation_due without trusting caller amounts, rates, party names, or invoice details', () => {
+    const res = normalizeTriggerEvent('finance.fx.revaluation_due', {
+      legalEntityId: ENTITY_ID,
+      currency: 'usd',
+      period: '2026-12',
+      arForeignTotal: '999999',
+      apBookTotal: '888888888',
+      exposureBookTotal: '777777777',
+      rate: '25500',
+      partyId: PARTY_ID,
+      partyName: 'Secret Foreign Partner Ltd',
+      documentId: DOC_ID,
+      invoiceNumber: 'INV-FX-999',
+      itemCount: 42,
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ currency: 'USD', period: '2026-12' });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '999999',
+      '888888888',
+      '777777777',
+      '25500',
+      PARTY_ID,
+      'Secret Foreign Partner',
+      DOC_ID,
+      'INV-FX-999',
+      '42',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('finance.fx.revaluation_due', {
+      legalEntityId: ENTITY_ID,
+      currency: 'US1',
+      period: '2026-13',
+    });
+    expect(invalid.scalars).toEqual({ currency: null, period: null });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.fx.revaluation_due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('fxReval.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /party|document|invoice|bankAccount|iban/i.test(k)),
+    ).toBe(false);
+    expect(Object.keys(spec.fields)).not.toContain('fxReval.label');
+  });
+
+  it('gates finance.fx.revaluation_due on period-end lead and grace windows (fixed dates)', () => {
+    expect(evaluateMonthEndWindow('2026-12-15', { leadDays: 5, graceDaysAfter: 5 })).toEqual([]);
+    const lead = evaluateMonthEndWindow('2026-12-28', { leadDays: 5, graceDaysAfter: 5 });
+    expect(lead).toHaveLength(1);
+    expect(lead[0]?.period).toBe('2026-12');
+    expect(lead[0]?.monthEndDate).toBe('2026-12-31');
+
+    const grace = evaluateMonthEndWindow('2027-01-02', { leadDays: 5, graceDaysAfter: 5 });
+    expect(grace).toHaveLength(1);
+    expect(grace[0]?.period).toBe('2026-12');
+    expect(grace[0]?.monthEndDate).toBe('2026-12-31');
+  });
+
+  it('registers zero-setup fx_revaluation_review template with AI-off fallback and zero auto-posting', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('fx_revaluation_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.fx.revaluation_due');
+    expect(tpl!.triggerConfig).toEqual({ leadDays: 5, graceDaysAfter: 5 });
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('fxReval.currency');
+    expect(String(steps[1]?.config.title)).toContain('fxReval.period');
+    expect(String(steps[1]?.config.description)).toContain('không tự động ghi sổ');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(steps.some((s) => /^(finance)\.(voucher|journal|reverse|fx)/i.test(s.actionType))).toBe(false);
+  });
+});
+
+describe('Wave 45-4 PDPL-safe hr.shift.staffing_gap trigger and template (#14191)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000901';
+  const EMP_ID = '00000000-0000-4000-8000-000000000902';
+
+  it('marks hr.shift.staffing_gap confidential with strictly non-PII aggregate fields', () => {
+    const spec = FLOW_TRIGGER_SPECS['hr.shift.staffing_gap'];
+    expect(spec.module).toBe('hr');
+    expect(spec.confidential).toBe(true);
+    expect(Object.keys(spec.fields).sort()).toEqual([
+      'staffingGap.bucket',
+      'staffingGap.criticalCount',
+      'staffingGap.dateFrom',
+      'staffingGap.dateTo',
+      'staffingGap.legalEntityId',
+      'staffingGap.totalGaps',
+      'staffingGap.warnCount',
+    ]);
+  });
+
+  it('normalizes hr.shift.staffing_gap (snake_case) while stripping candidate names, employee IDs, and branch names', () => {
+    const res = normalizeTriggerEvent('hr.shift.staffing_gap', {
+      legal_entity_id: ENTITY_ID,
+      date_from: '2026-12-28',
+      date_to: '2027-01-03',
+      critical_count: 2,
+      warn_count: 3,
+      total_gaps: 5,
+      bucket: 'critical',
+      employeeId: EMP_ID,
+      displayName: 'Nguyen Van Secret',
+      workLocationName: 'Chi nhanh Quan 1',
+      departmentName: 'Bep nong',
+      candidates: [{ employeeId: EMP_ID, displayName: 'Hidden Candidate' }],
+    });
+    expect(res).toEqual({
+      eventType: 'hr.shift.staffing_gap',
+      recordId: ENTITY_ID,
+      ids: { legalEntityId: ENTITY_ID },
+      scalars: {
+        dateFrom: '2026-12-28',
+        dateTo: '2027-01-03',
+        criticalCount: 2,
+        warnCount: 3,
+        totalGaps: 5,
+        bucket: 'critical',
+      },
+    });
+    const serialized = JSON.stringify(res);
+    for (const secret of [EMP_ID, 'Nguyen Van Secret', 'Chi nhanh Quan 1', 'Bep nong', 'Hidden Candidate']) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('hr.shift.staffing_gap', {
+      legalEntityId: ENTITY_ID,
+      dateFrom: '2026-12-99',
+      dateTo: 'bad',
+      bucket: 'over',
+    });
+    expect(invalid.scalars.dateFrom).toBeNull();
+    expect(invalid.scalars.dateTo).toBeNull();
+    expect(invalid.scalars.bucket).toBeNull();
+  });
+
+  it('registers shift_staffing_gap_review with hasAiStep=false, static content-free task, link-only notice, and zero Ask coworker copy', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('shift_staffing_gap_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('operations_hr');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('hr.shift.staffing_gap');
+    expect(tpl!.triggerConfig).toEqual({});
+    expect(tpl!.requiredModules).toEqual(['hr']);
+    expect(tpl!.hasAiStep).toBe(false);
+
+    const copy = `${tpl!.titleVi} ${tpl!.titleEn} ${tpl!.descriptionVi} ${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/\bHỏi\s+\w+/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps.some((s) => s.kind === 'ai')).toBe(false);
+    expect(String(steps[0]?.config.title)).not.toContain('{{');
+    expect(String(steps[0]?.config.description)).not.toContain('{{');
+    expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
   });
 });

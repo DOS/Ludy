@@ -30,6 +30,7 @@ export interface DesktopNotificationOptions {
 }
 
 export interface LudyWorkspaceBridge {
+  readonly hasInsetTitleBar?: boolean;
   readonly oauthRedirectUri?: string;
   readonly setBadgeCount: (count: number) => void;
   readonly showNotification: (title: string, options?: DesktopNotificationOptions) => void;
@@ -212,6 +213,16 @@ export function getLudyWorkspaceBridge(): LudyWorkspaceBridge | null {
 
 export function isLudyDesktop(): boolean {
   return getLudyWorkspaceBridge() !== null;
+}
+
+/** Returns true only on macOS Ludy Desktop where the frameless hiddenInset title bar merges into GlobalTopBar. */
+export function hasDesktopInsetTitleBar(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.ludyWorkspace?.hasInsetTitleBar === true;
+  } catch {
+    return false;
+  }
 }
 
 export function hasDesktopNotetakerBridge(): boolean {

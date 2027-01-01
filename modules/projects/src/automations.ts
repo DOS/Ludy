@@ -91,6 +91,7 @@ import {
   type ProjectAutomationVyActionType,
   type ProjectCustomField,
   type ProjectMilestoneBillingStatus,
+  type ProjectMilestoneVatRate,
   type ProjectTaskIssueType,
   type ProjectTaskPriority,
 } from '@ludy/kernel-contract';
@@ -2779,10 +2780,11 @@ export const projectAutomationProposalApprove = defineCommand({
         let paymentIntentId: string | null = null;
         let billedAmount: string;
         let invoiceRef: string;
+        let effectiveVatRate: ProjectMilestoneVatRate | undefined;
 
         if (useFinance) {
           const draftDate = vietnamCalendarDay(ctx.now);
-          const effectiveVatRate = parsed.data.vatRate ?? defaultSalesVatRate(draftDate);
+          effectiveVatRate = parsed.data.vatRate ?? defaultSalesVatRate(draftDate);
           if (effectiveVatRate === '8%' && !reducedRateApplies(draftDate)) {
             const tenant = await ctx.trx
               .selectFrom('ludy_kernel.tenant')
@@ -2925,6 +2927,7 @@ export const projectAutomationProposalApprove = defineCommand({
 
         updatedPayloadOverride = {
           ...payload,
+          ...(effectiveVatRate !== undefined ? { vatRate: effectiveVatRate } : {}),
           financeMode: useFinance ? 'finance_draft' : 'manual_fallback',
           financeDraftId,
           paymentIntentId,

@@ -9,6 +9,7 @@ import { IntlProvider } from 'use-intl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlowUpdateInput, FlowView } from '@ludy/kernel-contract';
 import { catalog } from '../src/i18n/runtime.ts';
+import { client } from '../src/lib/api.ts';
 import { FakeDomNode, createScopedDomHarness } from './fake-dom.ts';
 
 vi.mock('../src/lib/api.ts', () => {
@@ -140,6 +141,7 @@ describe('FlowBuilderSheet schedule triggerConfig UI (#14102)', () => {
   let qc: QueryClient;
 
   beforeEach(() => {
+    vi.mocked(client.flows.dryRun).mockReset();
     dom.installScopedDom();
     (globalThis.document as unknown as Record<string, unknown>).oninput = null;
     (globalThis.document as unknown as Record<string, unknown>).onchange = null;
@@ -296,5 +298,49 @@ describe('FlowBuilderSheet schedule triggerConfig UI (#14102)', () => {
 
     expect(saved).toHaveLength(0);
     expect(container.textContent).toContain('Recurring schedule requires a valid run hour (0 to 23).');
+  });
+
+  it('passes unsaved draft triggerConfig in dryRun preview and blocks invalid cron drafts (#14178)', async () => {
+    vi.mocked(client.flows.dryRun).mockResolvedValue({
+      triggerEvent: 'finance.invoice.overdue',
+      checked: 0,
+      matched: 0,
+      samples: [],
+    });
+
+    await renderBuilder(makeInvoiceOverdueFlow(), vi.fn());
+
+    const input = container.querySelector('[data-testid="builder-trigger-config-minOverdueDays"]') as FakeDomNode | null;
+    expect(input).not.toBeNull();
+
+    await act(async () => {
+      setInput(input, '3');
+    });
+    await act(async () => {
+      click(container.querySelector('[data-testid="builder-dry-run-btn"]') as FakeDomNode | null);
+    });
+
+    expect(client.flows.dryRun).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(client.flows.dryRun).mock.calls[0]?.[0]).toMatchObject({
+      triggerType: 'schedule',
+      triggerEvent: 'finance.invoice.overdue',
+      triggerConfig: { minOverdueDays: 3 },
+      limit: 10,
+    });
+
+    vi.mocked(client.flows.dryRun).mockReset();
+    await renderBuilder(
+      makeInvoiceOverdueFlow({
+        triggerEvent: 'schedule.cron',
+        triggerConfig: {},
+        conditions: { combinator: 'and', rules: [] },
+      }),
+      vi.fn(),
+    );
+    await act(async () => {
+      click(container.querySelector('[data-testid="builder-dry-run-btn"]') as FakeDomNode | null);
+    });
+    expect(client.flows.dryRun).not.toHaveBeenCalled();
+    expect(container.textContent).toMatch(/giờ chạy hợp lệ/);
   });
 });

@@ -5,7 +5,7 @@
 // - No separate eSign chat drawer or "Hoi ..." buttons exist anywhere.
 // - Strictly whole-org owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed,
 //   and branch_scope_sealed_closed enforced).
-// - All 4 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
+// - All 5 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
 //   decimal totals, ephemeral aliases (S1..Sn), and day buckets. Excludes hr_contract, meeting_minutes,
 //   and retained_org_visible = false everywhere. Zero envelope IDs, titles, signer names, emails, or clauses.
 // - Zero auto-send, zero auto-sign, zero signing-token minting.
@@ -20,6 +20,7 @@ export const SIGN_VY_OPS_DISPATCH_KINDS = [
   'post_seal_handoff_pack',
   'stuck_signers_and_installments_pack',
   'obligations_and_milestones_pack',
+  'bulk_velocity_and_deposit_health_pack',
 ] as const;
 export type SignVyOpsDispatchKind = (typeof SIGN_VY_OPS_DISPATCH_KINDS)[number];
 export const zSignVyOpsDispatchKind = z.enum(SIGN_VY_OPS_DISPATCH_KINDS);
@@ -185,11 +186,59 @@ export const zSignVyOpsObligationsAndMilestonesPack = z.strictObject({
 });
 export type SignVyOpsObligationsAndMilestonesPack = z.infer<typeof zSignVyOpsObligationsAndMilestonesPack>;
 
+export const zSignVyOpsDepositCurrencyTotals = z.strictObject({
+  currency: z.string().regex(/^[A-Z]{3}$/),
+  frozenUnmatchedTotal: zDecimalStr,
+  overdueTotal: zDecimalStr,
+  dueSoon7dTotal: zDecimalStr,
+});
+export type SignVyOpsDepositCurrencyTotals = z.infer<typeof zSignVyOpsDepositCurrencyTotals>;
+
+export const zSignVyOpsBulkVelocityAndDepositHealthPack = z.strictObject({
+  kind: z.literal('bulk_velocity_and_deposit_health_pack'),
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+  horizonDays: z.number().int().min(1).max(SIGN_VY_OPS_HORIZON_MAX),
+  velocity: z.strictObject({
+    sentCount: z.number().int().nonnegative(),
+    completedCount: z.number().int().nonnegative(),
+    inProgressCount: z.number().int().nonnegative(),
+    declinedCount: z.number().int().nonnegative(),
+    expiredCount: z.number().int().nonnegative(),
+    completionRatePct: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    avgTurnaroundHours: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    medianTurnaroundHours: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    bulkSentCount: z.number().int().nonnegative(),
+    bulkCompletedCount: z.number().int().nonnegative(),
+    bulkInProgressCount: z.number().int().nonnegative(),
+    bulkConversionRatePct: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    bulkMedianTurnaroundHours: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    bulkAvgTurnaroundHours: z.string().regex(/^\d+(?:\.\d+)?$/).nullable(),
+    truncated: z.boolean(),
+  }),
+  deposits: z.strictObject({
+    frozenUnmatchedCount: z.number().int().nonnegative(),
+    overdueCount: z.number().int().nonnegative(),
+    dueSoon7dCount: z.number().int().nonnegative(),
+    dueInHorizonCount: z.number().int().nonnegative(),
+    undatedCount: z.number().int().nonnegative(),
+    signerNoticedCount: z.number().int().nonnegative(),
+    withProofCount: z.number().int().nonnegative(),
+    dayBuckets: zSignVyOpsDayBucketCounts,
+    totalsByCurrency: z.array(zSignVyOpsDepositCurrencyTotals).max(8),
+    truncated: z.boolean(),
+  }),
+  truncated: z.boolean(),
+});
+export type SignVyOpsBulkVelocityAndDepositHealthPack = z.infer<
+  typeof zSignVyOpsBulkVelocityAndDepositHealthPack
+>;
+
 export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsRenewalExpiryPack,
   zSignVyOpsPostSealHandoffPack,
   zSignVyOpsStuckAndInstallmentsPack,
   zSignVyOpsObligationsAndMilestonesPack,
+  zSignVyOpsBulkVelocityAndDepositHealthPack,
 ]);
 export type SignVyOpsPackPayload = z.infer<typeof zSignVyOpsPackPayload>;
 

@@ -28,7 +28,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 8 draft-only dispatch kinds', () => {
+  it('supports strictly the 9 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
@@ -38,6 +38,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       'vat_tie_audit_brief',
       'bank_unmatched_triage_pack',
       'books_health_and_unusual_entries_pack',
+      'bad_debt_and_cash_forecast_pack',
     ]);
   });
 
@@ -507,6 +508,121 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       autoReviewMarkAllowed: true,
     });
     expect(badBooksHealthAutoReview.success).toBe(false);
+
+    const validBadDebtCash = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'bad_debt_and_cash_forecast_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-bdc-01',
+      dispatchRequestHash: '1'.repeat(64),
+      asOfDate: '2026-11-30',
+      currency: 'USD',
+      regime: 'us_gaap',
+      badDebt: {
+        expenseAccount: '6200',
+        provisionAccount: '1110',
+        ruleSource: 'Ludy aging reference (US GAAP ASC 326)',
+        ruleExpired: false,
+        overdueTotal: '1000.50',
+        undatedReceivables: '0',
+        requiredProvision: '300.15',
+        bookedProvision: '500.25',
+        provisionDifference: '-200.10',
+        provisionKind: 'release',
+        truncated: false,
+        buckets: [
+          {
+            band: 'months_6_to_12',
+            invoiceCount: 2,
+            amountDue: '1000.50',
+            referencePercent: '30',
+            requiredProvision: '300.15',
+          },
+        ],
+      },
+      cashForecast: {
+        openingCash: '100.00',
+        day30Balance: '-250.50',
+        day60Balance: '-250.50',
+        day90Balance: '-250.50',
+        lowDate: '2026-12-10',
+        lowBalance: '-250.50',
+        shortfallAmount: '250.50',
+        overdueReceiptsNotCounted: '1000.50',
+        unlinkedReceivablesNotCounted: '0',
+        includeTaxEstimates: true,
+        hasDipAlert: true,
+        truncated: false,
+        shortfallWeeks: [
+          {
+            week: 2,
+            startDate: '2026-12-07',
+            endDate: '2026-12-13',
+            minBalance: '-250.50',
+            minDate: '2026-12-10',
+            shortfall: '250.50',
+          },
+        ],
+      },
+      reviewBrief: 'US GAAP (1110/6200) brief',
+      totalAmount: '450.60',
+      itemCount: 2,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: false,
+    });
+    expect(validBadDebtCash.success).toBe(true);
+
+    const badBadDebtCashTransfer = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'bad_debt_and_cash_forecast_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-bdc-01',
+      dispatchRequestHash: '1'.repeat(64),
+      asOfDate: '2026-11-30',
+      currency: 'VND',
+      regime: 'tt133',
+      badDebt: {
+        expenseAccount: '642',
+        provisionAccount: '2293',
+        ruleSource: 'TT48/2019/TT-BTC',
+        ruleExpired: false,
+        overdueTotal: '0',
+        undatedReceivables: '0',
+        requiredProvision: '0',
+        bookedProvision: '0',
+        provisionDifference: '0',
+        provisionKind: 'none',
+        truncated: false,
+        buckets: [],
+      },
+      cashForecast: {
+        openingCash: '0',
+        day30Balance: '0',
+        day60Balance: '0',
+        day90Balance: '0',
+        lowDate: '2026-11-30',
+        lowBalance: '0',
+        shortfallAmount: '0',
+        overdueReceiptsNotCounted: '0',
+        unlinkedReceivablesNotCounted: '0',
+        includeTaxEstimates: true,
+        hasDipAlert: false,
+        truncated: false,
+        shortfallWeeks: [],
+      },
+      reviewBrief: null,
+      totalAmount: '0',
+      itemCount: 0,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: true,
+    });
+    expect(badBadDebtCashTransfer.success).toBe(false);
   });
 
   it('computes deterministic order-independent request hashes and detects payload changes', () => {
@@ -633,6 +749,51 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
     expect(computeVyLyDispatchRequestHash(ENTITY_ID, bhlVi)).not.toBe(
       computeVyLyDispatchRequestHash(ENTITY_ID, bhlSep),
     );
+
+    const bdcA = zVyLyDispatchInput.parse({
+      kind: 'bad_debt_and_cash_forecast_pack',
+      asOfDate: '2026-11-30',
+      includeTaxEstimates: true,
+      lang: 'vi',
+      idempotencyKey: 'dispatch-bdc-hash-01',
+    });
+    const bdcB = zVyLyDispatchInput.parse({
+      kind: 'bad_debt_and_cash_forecast_pack',
+      asOfDate: '2026-11-30',
+      includeTaxEstimates: false,
+      lang: 'vi',
+      idempotencyKey: 'dispatch-bdc-hash-01',
+    });
+    const bdcC = zVyLyDispatchInput.parse({
+      kind: 'bad_debt_and_cash_forecast_pack',
+      asOfDate: '2026-12-15',
+      includeTaxEstimates: true,
+      lang: 'vi',
+      idempotencyKey: 'dispatch-bdc-hash-01',
+    });
+    const bdcEn = zVyLyDispatchInput.parse({
+      kind: 'bad_debt_and_cash_forecast_pack',
+      asOfDate: '2026-11-30',
+      includeTaxEstimates: true,
+      lang: 'en',
+      idempotencyKey: 'dispatch-bdc-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, bdcA)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, bdcB),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, bdcA)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, bdcC),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, bdcA)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, bdcEn),
+    );
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'bad_debt_and_cash_forecast_pack',
+        asOfDate: '1999-12-31',
+        idempotencyKey: 'dispatch-bdc-hash-02',
+      }).success,
+    ).toBe(false);
   });
 
   it('sanitizes draft notes by stripping HTML, stealth controls, and em dashes', () => {

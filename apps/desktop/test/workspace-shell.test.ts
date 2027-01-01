@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { describe, expect, it, vi, beforeEach, type Mock } from 'vitest';
 import {
+  buildWorkspaceTitleBarOptions,
   getWorkspaceWindow,
   setupWorkspaceHandlers,
   teardownWorkspaceHandlers,
@@ -250,6 +251,36 @@ describe('Workspace Shell', () => {
         }),
       }),
     );
+  });
+
+  it('applies hiddenInset title bar options only on macOS while preserving webPreferences (#14199)', async () => {
+    expect(buildWorkspaceTitleBarOptions('darwin')).toEqual({
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 14, y: 12 },
+    });
+    expect(buildWorkspaceTitleBarOptions('win32')).toEqual({});
+    expect(buildWorkspaceTitleBarOptions('linux')).toEqual({});
+
+    await ensureWorkspaceWindow(config);
+    const ctorOptions = vi.mocked(BrowserWindow).mock.calls.at(-1)?.[0] as
+      | Record<string, unknown>
+      | undefined;
+    expect(ctorOptions).toBeDefined();
+    expect(ctorOptions?.webPreferences).toEqual(
+      expect.objectContaining({
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webviewTag: false,
+      }),
+    );
+    if (process.platform === 'darwin') {
+      expect(ctorOptions?.titleBarStyle).toBe('hiddenInset');
+      expect(ctorOptions?.trafficLightPosition).toEqual({ x: 14, y: 12 });
+    } else {
+      expect('titleBarStyle' in (ctorOptions ?? {})).toBe(false);
+      expect('trafficLightPosition' in (ctorOptions ?? {})).toBe(false);
+    }
   });
 
   it('validates config.ludyUrl before constructing BrowserWindow and accepts loopback http', async () => {
@@ -607,6 +638,8 @@ describe('Workspace Shell', () => {
     expect(decodedHtml).toContain('lang="vi"');
     expect(decodedHtml).toContain('Không thể kết nối tới Ludy');
     expect(decodedHtml).toContain('Offline:');
+    expect(decodedHtml).toContain('class="titlebar-drag"');
+    expect(decodedHtml).toContain('-webkit-app-region:drag');
     // Window is shown even though ready-to-show never fired
     expect(win.show).toHaveBeenCalledTimes(1);
 

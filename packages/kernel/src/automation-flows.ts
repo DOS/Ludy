@@ -77,6 +77,7 @@ import {
   type HrFlowLifecycleCandidate,
   type HrFlowOverdueJourneyCandidate,
   type HrFlowOvertimeCapWarning,
+  type HrFlowShiftStaffingGap,
 } from '@ludy/kernel-contract';
 import {
   DomainError,
@@ -84,6 +85,7 @@ import {
   defineQuery,
   type CommandContext,
   type CommandDef,
+  type Lookup,
   type QueryContext,
   type QueryDef,
 } from '@ludy/kernel-runtime';
@@ -110,6 +112,7 @@ import {
   ADVANCE_OVERDUE_BUCKET_KEYS,
   BANK_BALANCE_DRIFT_BUCKET_KEYS,
   FLOW_TRIGGER_SPECS,
+  FX_REVALUATION_DESTINATIONS,
   MONTH_END_WINDOW_KEYS,
   PAYABLE_OVERDUE_BUCKET_KEYS,
   SIGN_ATTENTION_REASONS,
@@ -120,6 +123,7 @@ import {
   formatAdvanceOverdueBucketLabel,
   formatBankBalanceDriftBucketLabel,
   formatBankBalanceLikelyCauseLabel,
+  formatFxRevaluationDestinationLabel,
   formatMonthEndWindowLabel,
   formatPayableOverdueBucketLabel,
   formatStockLowBucketLabel,
@@ -130,6 +134,7 @@ import {
   STOCK_LOW_BUCKET_KEYS,
   type AdvanceOverdueBucketKey,
   type BankBalanceDriftBucketKey,
+  type FxRevaluationDestination,
   type MonthEndWindowKey,
   type NormalizedTriggerRef,
   type PayableOverdueBucketKey,
@@ -491,6 +496,43 @@ function overtimeCapBucketOfCounts(counts: {
     return 'near';
   }
   return null;
+}
+
+interface HrShiftStaffingGapSnapshotRow {
+  legal_entity_id: string;
+  critical_count: number;
+  warn_count: number;
+  total_gaps: number;
+  bucket: string;
+}
+
+function shiftStaffingGapBucketOfCounts(counts: {
+  criticalCount: number;
+  warnCount: number;
+}): 'warn' | 'critical' | null {
+  if (counts.criticalCount > 0) return 'critical';
+  if (counts.warnCount > 0) return 'warn';
+  return null;
+}
+
+function shiftStaffingGapWeekWindow(todayIso: string): { dateFrom: string; dateTo: string } {
+  const [y, m, d] = todayIso.split('-').map(Number);
+  const dow = new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay();
+  const dateFrom = addCalendarDays(todayIso, -((dow + 6) % 7));
+  return { dateFrom, dateTo: addCalendarDays(dateFrom, 6) };
+}
+
+function isValidIsoCalendarDate(dateStr: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const ms = Date.UTC(y!, m! - 1, d!);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === dateStr;
+}
+
+function isoDateDiffDays(fromIso: string, toIso: string): number {
+  const [fy, fm, fd] = fromIso.split('-').map(Number);
+  const [ty, tm, td] = toIso.split('-').map(Number);
+  return Math.round((Date.UTC(ty!, tm! - 1, td!) - Date.UTC(fy!, fm! - 1, fd!)) / 86_400_000);
 }
 
 function formatSignInstallmentAmount(raw: string): string {
@@ -1430,6 +1472,124 @@ async function fetchStockLowCandidateForDispatch(
         (!bucket || r.bucket === bucket),
     ) ?? null
   );
+}
+
+interface FlowFxRevaluationCandidateShape {
+  readonly legalEntityId: string;
+  readonly hasData: boolean;
+  readonly status: 'active' | 'no_data';
+  readonly asOfDate: string;
+  readonly reportingDate: string;
+  readonly period: string;
+  readonly regime: string;
+  readonly destination: FxRevaluationDestination;
+  readonly currency: string;
+  readonly bookCurrency: string;
+  readonly itemCount: number;
+  readonly arCount: number;
+  readonly apCount: number;
+  readonly arForeignTotal: string;
+  readonly apForeignTotal: string;
+  readonly arBookTotal: string;
+  readonly apBookTotal: string;
+  readonly exposureBookTotal: string;
+  readonly hasPendingProposal: boolean;
+  readonly truncated: boolean;
+  readonly runKey: string;
+}
+
+function flowFxRevaluationFallbackSummary(
+  triggerMap: ReadonlyMap<string, unknown>,
+  language: 'vi' | 'en',
+): string {
+  const rawDest = String(triggerMap.get('fxReval.destination') ?? 'tt133_413_net');
+  const destination: FxRevaluationDestination = (
+    FX_REVALUATION_DESTINATIONS as readonly string[]
+  ).includes(rawDest)
+    ? (rawDest as FxRevaluationDestination)
+    : 'tt133_413_net';
+  const destinationText = formatFxRevaluationDestinationLabel(destination, language);
+  const asOfDate = String(triggerMap.get('fxReval.asOfDate') ?? '');
+  const reportingDate = String(triggerMap.get('fxReval.reportingDate') ?? asOfDate);
+  const period = String(triggerMap.get('fxReval.period') ?? '');
+  const currency = String(triggerMap.get('fxReval.currency') ?? '');
+  const bookCurrency = String(triggerMap.get('fxReval.bookCurrency') ?? 'VND');
+  const itemCount = Number(triggerMap.get('fxReval.itemCount') ?? 0);
+  const arCount = Number(triggerMap.get('fxReval.arCount') ?? 0);
+  const apCount = Number(triggerMap.get('fxReval.apCount') ?? 0);
+  const arForeignTotal = String(triggerMap.get('fxReval.arForeignTotal') ?? '0');
+  const apForeignTotal = String(triggerMap.get('fxReval.apForeignTotal') ?? '0');
+  const arBookTotal = String(triggerMap.get('fxReval.arBookTotal') ?? '0');
+  const apBookTotal = String(triggerMap.get('fxReval.apBookTotal') ?? '0');
+  const hasPendingProposal = triggerMap.get('fxReval.hasPendingProposal') === true;
+  const truncated = triggerMap.get('fxReval.truncated') === true;
+  if (language === 'en') {
+    const pendingNote = hasPendingProposal ? ' Proposal pending in Inbox.' : '';
+    const truncNote = truncated ? ' Scan capped; open Ludy Finance.' : '';
+    return `FX reval ${currency} (${period}, as of ${asOfDate}, rep ${reportingDate}, ${destinationText}): ${itemCount} items (AR ${arCount}: ${arForeignTotal} ${currency} / ${arBookTotal} ${bookCurrency}; AP ${apCount}: ${apForeignTotal} ${currency} / ${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} No PII; add 1112/1122 and bank rates before approval. No auto-post.`;
+  }
+  // Kept compact so even 12-digit VND balances plus both notes stay well under SUMMARIZE_MAX_CHARS (600).
+  const pendingNote = hasPendingProposal ? ' Đang có đề xuất chờ duyệt.' : '';
+  const truncNote = truncated ? ' Đã chạm giới hạn đọc.' : '';
+  return `Tỷ giá ${currency} (kỳ ${period}, chốt ${reportingDate}, đọc ${asOfDate}, ${destinationText}): ${itemCount} mục (thu ${arCount}: ${arForeignTotal} ${currency}/${arBookTotal} ${bookCurrency}; trả ${apCount}: ${apForeignTotal} ${currency}/${apBookTotal} ${bookCurrency}).${pendingNote}${truncNote} Không PII; bổ sung TK 1112/1122 và tỷ giá NH rồi duyệt. Không tự động ghi sổ.`;
+}
+
+async function fetchFxRevaluationCandidateForDispatch(
+  ctx: Pick<CommandContext, 'trx' | 'orgId' | 'installed' | 'query' | 'now'>,
+  ref: NormalizedTriggerRef,
+  actorCtx: AutomationActorContext,
+  flowLegalEntityId: string | null,
+): Promise<FlowFxRevaluationCandidateShape | null | 'module_disabled'> {
+  const { rows: appRows } = await sql<{ enabled: boolean }>`
+    SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+  if (appRows[0]?.enabled !== true) {
+    return 'module_disabled';
+  }
+  if (!ctx.installed('finance')) {
+    return 'module_disabled';
+  }
+  const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+  if (!legalEntityId || !entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+    return null;
+  }
+  const entityRow = await ctx.trx
+    .selectFrom('ludy_kernel.legal_entity')
+    .select('id')
+    .where('org_id', '=', ctx.orgId)
+    .where('id', '=', legalEntityId)
+    .executeTakeFirst();
+  if (!entityRow) {
+    return null;
+  }
+  const rawCurrency = typeof ref.scalars.currency === 'string' ? ref.scalars.currency.trim().toUpperCase() : null;
+  const currency = rawCurrency !== null && /^[A-Z]{3}$/.test(rawCurrency) ? rawCurrency : null;
+  const todayIso = vietnamDateIso(ctx.now);
+  const rawPeriod = typeof ref.scalars.period === 'string' ? ref.scalars.period : null;
+  const period =
+    rawPeriod !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(rawPeriod)
+      ? rawPeriod
+      : todayIso.slice(0, 7);
+  const bounds = monthEndPeriodBounds(period, todayIso);
+  const asOfDate = bounds && bounds.monthEndDate < todayIso ? bounds.monthEndDate : todayIso;
+  const lookup = await ctx.query<FlowFxRevaluationCandidateShape[]>(
+    'finance.flow.fx_revaluation_candidates_eval',
+    {
+      legalEntityId,
+      period,
+      asOfDate,
+      limit: 50,
+      ...(currency ? { filterCurrency: currency } : {}),
+    },
+  );
+  if (lookup.status !== 'ok') {
+    return 'module_disabled';
+  }
+  const rows = lookup.value;
+  if (rows.length === 0) return null;
+  if (currency) {
+    return rows.find((r) => r.hasData && r.currency === currency) ?? null;
+  }
+  return rows[0] ?? null;
 }
 
 function flowMonthEndStatusLabel(status: string, language: 'vi' | 'en' = 'vi'): string {
@@ -3695,6 +3855,7 @@ async function hydrateTriggerSnapshot(
     readonly advanceOverdueCandidate?: FlowOverdueAdvanceCandidateShape | null | 'module_disabled';
     readonly bankBalanceMismatchCandidate?: FlowBankBalanceMismatchCandidateShape | null | 'module_disabled';
     readonly stockLowCandidate?: FlowStockLowCandidateShape | null | 'module_disabled';
+    readonly fxRevaluationCandidate?: FlowFxRevaluationCandidateShape | null | 'module_disabled';
     readonly triggerConfig?: Readonly<Record<string, unknown>>;
   },
 ): Promise<HydratedTriggerResult> {
@@ -5042,6 +5203,55 @@ async function hydrateTriggerSnapshot(
       return { ok: true, values, recordEntityId: entity.id, confidential: false };
     }
 
+    case 'finance.fx.revaluation_due': {
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${orgId}::uuid, 'finance') AS enabled`.execute(trx);
+      if (appRows[0]?.enabled !== true) {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      const entity = await trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id'])
+        .where('org_id', '=', orgId)
+        .where('id', '=', legalEntityId)
+        .executeTakeFirst();
+      if (!entity) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(entity.id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const candidate = flowRunContext?.fxRevaluationCandidate;
+      if (candidate === 'module_disabled') {
+        return { ok: false, reasonCode: 'MODULE_DISABLED' };
+      }
+      if (!candidate || !candidate.hasData) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      // Strictly aggregate currency totals and counts (zero party names, party UUIDs, or individual invoice details).
+      values['fxReval.legalEntityId'] = candidate.legalEntityId;
+      values['fxReval.asOfDate'] = candidate.asOfDate;
+      values['fxReval.reportingDate'] = candidate.reportingDate;
+      values['fxReval.period'] = candidate.period;
+      values['fxReval.regime'] = candidate.regime;
+      values['fxReval.destination'] = candidate.destination;
+      values['fxReval.destinationLabel'] = formatFxRevaluationDestinationLabel(candidate.destination, 'vi');
+      values['fxReval.currency'] = candidate.currency;
+      values['fxReval.bookCurrency'] = candidate.bookCurrency;
+      values['fxReval.itemCount'] = candidate.itemCount;
+      values['fxReval.arCount'] = candidate.arCount;
+      values['fxReval.apCount'] = candidate.apCount;
+      values['fxReval.arForeignTotal'] = candidate.arForeignTotal;
+      values['fxReval.apForeignTotal'] = candidate.apForeignTotal;
+      values['fxReval.arBookTotal'] = candidate.arBookTotal;
+      values['fxReval.apBookTotal'] = candidate.apBookTotal;
+      values['fxReval.exposureBookTotal'] = candidate.exposureBookTotal;
+      values['fxReval.hasPendingProposal'] = candidate.hasPendingProposal;
+      values['fxReval.truncated'] = candidate.truncated;
+      values['fxReval.hasData'] = candidate.hasData;
+      return { ok: true, values, recordEntityId: entity.id, confidential: false };
+    }
+
     case 'projects.task.created': {
       const taskId = ref.ids.taskId ?? ref.recordId;
       if (!taskId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
@@ -5549,6 +5759,70 @@ async function hydrateTriggerSnapshot(
       values['overtime.overAnnualCount'] = overAnnualCount;
       values['overtime.overDaily12hCount'] = overDaily12hCount;
       values['overtime.bucket'] = bucket;
+      return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
+    }
+
+    case 'hr.shift.staffing_gap': {
+      // Strictly owner/admin scoped, confidential, non-PII aggregate counts only.
+      if (actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const legalEntityId = ref.ids.legalEntityId ?? ref.recordId;
+      if (!legalEntityId) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(legalEntityId, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const defaultWin = shiftStaffingGapWeekWindow(vietnamDateIso(now));
+      const hasRefFrom = typeof ref.scalars.dateFrom === 'string';
+      const hasRefTo = typeof ref.scalars.dateTo === 'string';
+      if (hasRefFrom !== hasRefTo) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const dateFrom = hasRefFrom ? (ref.scalars.dateFrom as string) : defaultWin.dateFrom;
+      const dateTo = hasRefTo ? (ref.scalars.dateTo as string) : defaultWin.dateTo;
+      if (
+        !isValidIsoCalendarDate(dateFrom) ||
+        !isValidIsoCalendarDate(dateTo) ||
+        dateTo < dateFrom ||
+        isoDateDiffDays(dateFrom, dateTo) > 30 ||
+        dateFrom !== defaultWin.dateFrom ||
+        dateTo !== defaultWin.dateTo
+      ) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const { rows } = await sql<HrShiftStaffingGapSnapshotRow>`
+        SELECT
+          legal_entity_id,
+          critical_count,
+          warn_count,
+          total_gaps,
+          bucket
+        FROM ludy_hr.flow_shift_staffing_gap_snapshot(
+          ${dateFrom}::date,
+          ${dateTo}::date,
+          ${legalEntityId}::uuid
+        )
+      `.execute(trx);
+      const row = rows[0];
+      if (!row) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (!entityAllowed(row.legal_entity_id, flowLegalEntityId, actorCtx)) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      const criticalCount = Math.max(0, Number(row.critical_count));
+      const warnCount = Math.max(0, Number(row.warn_count));
+      const totalGaps = criticalCount + warnCount;
+      const bucket = shiftStaffingGapBucketOfCounts({ criticalCount, warnCount });
+      if (!bucket || totalGaps === 0) return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      if (typeof ref.scalars.bucket === 'string' && ref.scalars.bucket !== bucket) {
+        return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
+      }
+      values['staffingGap.legalEntityId'] = row.legal_entity_id;
+      values['staffingGap.dateFrom'] = dateFrom;
+      values['staffingGap.dateTo'] = dateTo;
+      values['staffingGap.criticalCount'] = criticalCount;
+      values['staffingGap.warnCount'] = warnCount;
+      values['staffingGap.totalGaps'] = totalGaps;
+      values['staffingGap.bucket'] = bucket;
       return { ok: true, values, recordEntityId: row.legal_entity_id, confidential: true };
     }
 
@@ -7039,6 +7313,15 @@ export const flowDispatch = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const fxRevaluationCandidate =
+      input.triggerEventType === 'finance.fx.revaluation_due'
+        ? await fetchFxRevaluationCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -7056,6 +7339,7 @@ export const flowDispatch = defineCommand({
         ...(advanceOverdueCandidate !== undefined ? { advanceOverdueCandidate } : {}),
         ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
         ...(stockLowCandidate !== undefined ? { stockLowCandidate } : {}),
+        ...(fxRevaluationCandidate !== undefined ? { fxRevaluationCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -7445,6 +7729,9 @@ export const flowDispatch = defineCommand({
           const isStockLowReview =
             input.triggerEventType === 'finance.stock.low' &&
             step.actionType === 'ai.summarize';
+          const isFxRevaluationReview =
+            input.triggerEventType === 'finance.fx.revaluation_due' &&
+            step.actionType === 'ai.summarize';
           const fallbackLang: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
           const customFallbackBodyRaw =
             step.actionType === 'ai.draft' &&
@@ -7485,9 +7772,11 @@ export const flowDispatch = defineCommand({
                         ? flowBankBalanceMismatchFallbackSummary(triggerMap, fallbackLang)
                         : isStockLowReview
                           ? flowStockLowFallbackSummary(triggerMap, fallbackLang)
-                          : signStuckFallback
-                            ? truncateUtf8Bytes(signStuckFallback.body, 1500)
-                            : 'Ludy Flow deterministic fallback';
+                          : isFxRevaluationReview
+                            ? flowFxRevaluationFallbackSummary(triggerMap, fallbackLang)
+                            : signStuckFallback
+                              ? truncateUtf8Bytes(signStuckFallback.body, 1500)
+                              : 'Ludy Flow deterministic fallback';
           const fallbackSubject = customFallbackSubject
             ? truncateUtf8Bytes(customFallbackSubject.value, 140)
             : signStuckFallback
@@ -7502,7 +7791,8 @@ export const flowDispatch = defineCommand({
             isOriginalFlagged ||
             isSignStuckViewedDraft ||
             isBankBalanceMismatchReview ||
-            isStockLowReview
+            isStockLowReview ||
+            isFxRevaluationReview
               ? Boolean(customFallback?.tainted || customFallbackSubject?.tainted)
               : true;
           const fallbackOutput: Record<string, unknown> =
@@ -8567,6 +8857,7 @@ async function loadDryRunSamples(
   triggerConfig?: Readonly<Record<string, unknown>>,
   flowId?: string,
   conditions?: FlowConditions,
+  explicitTriggerConfig = false,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -9018,6 +9309,166 @@ async function loadDryRunSamples(
             ...(nearAnnualCount > 0 ? { nearAnnualCount } : {}),
             ...(overDaily12hCount > 0 ? { overDaily12hCount } : {}),
             annualCapHours,
+          },
+        };
+      });
+    }
+
+    case 'hr.shift.staffing_gap': {
+      // Defense-in-depth with RLS on shift_staffing_target / shift_assignment: only human owner/admin may preview.
+      // Aggregates directly in PostgreSQL under the caller's RLS scope (no definer bypass) matching
+      // ludy_hr.flow_shift_staffing_gap_snapshot and loadBranchStaffingGaps(..., includeCandidates: false).
+      if (ctx.actor.type !== 'user' || (ctx.role !== 'owner' && ctx.role !== 'admin')) {
+        return [];
+      }
+      if (effectiveEntityIds !== null && effectiveEntityIds.length === 0) {
+        return [];
+      }
+      const { rows: appRows } = await sql<{ enabled: boolean }>`
+        SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+      if (appRows[0]?.enabled !== true) return [];
+      const { dateFrom, dateTo } = shiftStaffingGapWeekWindow(vietnamDateIso(new Date()));
+      const entityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`t.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const assignEntityClause =
+        effectiveEntityIds === null
+          ? sql`TRUE`
+          : sql`sa.legal_entity_id = ANY(${sql.val([...effectiveEntityIds])}::uuid[])`;
+      const { rows } = await sql<HrShiftStaffingGapSnapshotRow>`
+        WITH days AS (
+          SELECT
+            g.work_date::date AS work_date,
+            EXTRACT(DOW FROM g.work_date)::smallint AS dow
+          FROM pg_catalog.generate_series(${dateFrom}::timestamp, ${dateTo}::timestamp, INTERVAL '1 day') AS g(work_date)
+        ),
+        effective_targets AS (
+          SELECT DISTINCT ON (
+            d.work_date,
+            t.legal_entity_id,
+            t.work_location_id,
+            t.department_id,
+            t.shift_template_id
+          )
+            d.work_date,
+            t.legal_entity_id AS le_id,
+            t.work_location_id,
+            t.department_id,
+            t.shift_template_id,
+            t.min_headcount,
+            t.target_headcount
+          FROM days d
+          INNER JOIN ludy_hr.shift_staffing_target t
+            ON t.org_id = ${ctx.orgId}::uuid
+           AND t.archived_at IS NULL
+           AND (t.day_of_week = d.dow OR t.day_of_week IS NULL)
+           AND ${entityClause}
+          INNER JOIN ludy_hr.shift_template st
+            ON st.org_id = t.org_id
+           AND st.legal_entity_id = t.legal_entity_id
+           AND st.id = t.shift_template_id
+           AND st.archived_at IS NULL
+          ORDER BY
+            d.work_date ASC,
+            t.legal_entity_id ASC,
+            t.work_location_id ASC NULLS FIRST,
+            t.department_id ASC NULLS FIRST,
+            t.shift_template_id ASC,
+            (t.day_of_week IS NULL) ASC
+        ),
+        active_assign AS (
+          SELECT
+            sa.legal_entity_id AS le_id,
+            sa.work_date,
+            sa.shift_template_id,
+            sa.work_location_id,
+            sa.department_id
+          FROM ludy_hr.shift_assignment sa
+          INNER JOIN ludy_hr.payroll_employee e
+            ON e.org_id = sa.org_id
+           AND e.id = sa.employee_id
+           AND e.legal_entity_id = sa.legal_entity_id
+          WHERE sa.org_id = ${ctx.orgId}::uuid
+            AND e.org_id = ${ctx.orgId}::uuid
+            AND e.erased_at IS NULL
+            AND sa.work_date >= ${dateFrom}::date
+            AND sa.work_date <= ${dateTo}::date
+            AND ${assignEntityClause}
+        ),
+        gap_rows AS (
+          SELECT
+            et.le_id,
+            et.min_headcount,
+            et.target_headcount,
+            COUNT(aa.shift_template_id)::integer AS assigned_count
+          FROM effective_targets et
+          LEFT JOIN active_assign aa
+            ON aa.le_id = et.le_id
+           AND aa.work_date = et.work_date
+           AND aa.shift_template_id = et.shift_template_id
+           AND (et.work_location_id IS NULL OR aa.work_location_id = et.work_location_id)
+           AND (et.department_id IS NULL OR aa.department_id = et.department_id)
+          WHERE et.target_headcount > 0 OR et.min_headcount > 0
+          GROUP BY
+            et.work_date,
+            et.le_id,
+            et.work_location_id,
+            et.department_id,
+            et.shift_template_id,
+            et.min_headcount,
+            et.target_headcount
+        ),
+        entity_counts AS (
+          SELECT
+            gr.le_id,
+            COUNT(*) FILTER (WHERE gr.assigned_count < gr.min_headcount)::integer AS critical_cnt,
+            COUNT(*) FILTER (
+              WHERE gr.assigned_count >= gr.min_headcount
+                AND gr.assigned_count < gr.target_headcount
+            )::integer AS warn_cnt
+          FROM gap_rows gr
+          WHERE gr.assigned_count < gr.target_headcount
+          GROUP BY gr.le_id
+        )
+        SELECT
+          ec.le_id AS legal_entity_id,
+          ec.critical_cnt AS critical_count,
+          ec.warn_cnt AS warn_count,
+          (ec.critical_cnt + ec.warn_cnt)::integer AS total_gaps,
+          CASE
+            WHEN ec.critical_cnt > 0 THEN 'critical'::text
+            ELSE 'warn'::text
+          END AS bucket
+        FROM entity_counts ec
+        WHERE (ec.critical_cnt + ec.warn_cnt) > 0
+        ORDER BY ec.le_id ASC
+        LIMIT ${limit}
+      `.execute(ctx.trx);
+
+      return rows.map((row) => {
+        const criticalCount = Math.max(0, Number(row.critical_count));
+        const warnCount = Math.max(0, Number(row.warn_count));
+        const totalGaps = criticalCount + warnCount;
+        const bucket = shiftStaffingGapBucketOfCounts({ criticalCount, warnCount }) ?? 'warn';
+        return {
+          recordId: row.legal_entity_id,
+          values: {
+            'staffingGap.legalEntityId': row.legal_entity_id,
+            'staffingGap.dateFrom': dateFrom,
+            'staffingGap.dateTo': dateTo,
+            'staffingGap.criticalCount': criticalCount,
+            'staffingGap.warnCount': warnCount,
+            'staffingGap.totalGaps': totalGaps,
+            'staffingGap.bucket': bucket,
+          },
+          summary: {
+            dateFrom,
+            dateTo,
+            bucket,
+            criticalCount,
+            warnCount,
+            totalGaps,
           },
         };
       });
@@ -9783,7 +10234,13 @@ async function loadDryRunSamples(
       const activeWindows = evaluateMonthEndWindow(todayIso, triggerConfig);
       const currentBounds = monthEndPeriodBounds(todayIso.slice(0, 7), todayIso);
       const targetWindows =
-        activeWindows.length > 0 ? activeWindows : currentBounds ? [currentBounds] : [];
+        activeWindows.length > 0
+          ? activeWindows
+          : explicitTriggerConfig
+            ? []
+            : currentBounds
+              ? [currentBounds]
+              : [];
       const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
       for (const ent of entities) {
         for (const w of targetWindows) {
@@ -9963,15 +10420,23 @@ export const flowDryRun = defineQuery({
         .executeTakeFirst();
       if (!flow) throw new DomainError('NOT_FOUND', 404, 'Flow not found');
       triggerEvent = flow.trigger_event as FlowTriggerEvent;
-      triggerConfig = asRecord(flow.trigger_config);
+      triggerConfig = input.triggerConfig ?? asRecord(flow.trigger_config);
       const parsed = zFlowConditions.safeParse(flow.conditions);
       conditions = parsed.success ? parsed.data : { combinator: 'and', rules: [] };
       if (legalEntityId === null) legalEntityId = flow.legal_entity_id;
     } else if (input.triggerEvent) {
       triggerEvent = input.triggerEvent;
+      triggerConfig = input.triggerConfig;
       conditions = input.conditions ?? { combinator: 'and', rules: [] };
     } else {
       throw new DomainError('VALIDATION', 422, 'Either flowId or triggerEvent is required for dry run');
+    }
+
+    if (input.triggerConfig !== undefined) {
+      const triggerConfigError = validateFlowTriggerConfig(triggerEvent, input.triggerConfig);
+      if (triggerConfigError) {
+        throw new DomainError('VALIDATION', 422, triggerConfigError);
+      }
     }
 
     if (legalEntityId !== null) {
@@ -10007,6 +10472,7 @@ export const flowDryRun = defineQuery({
       triggerConfig,
       input.flowId,
       conditions,
+      input.triggerConfig !== undefined,
     );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
@@ -10423,6 +10889,30 @@ async function collectTriggerAiContext(
       }
     }
     sourceText = `Low-stock reorder alert (asOfDate=${String(hydratedValues['stockLow.asOfDate'] ?? '')}, bucket=${String(hydratedValues['stockLow.bucket'] ?? '')}, coverDays=${String(hydratedValues['stockLow.coverDays'] ?? 0)}, leadDays=${String(hydratedValues['stockLow.leadDays'] ?? 14)}). Zero item names, SKU codes, supplier details, prices, or raw quantities provided. Human reviews reorder list in Ludy Finance; zero automatic purchase orders or outbound supplier messages.`;
+  } else if (triggerEvent === 'finance.fx.revaluation_due') {
+    // Strict allowlist: keep only non-PII, non-amount summary metadata (excludes legalEntityId, any monetary totals, and any future fields).
+    const allowedFxKeys = new Set([
+      'fxReval.asOfDate',
+      'fxReval.reportingDate',
+      'fxReval.period',
+      'fxReval.regime',
+      'fxReval.destination',
+      'fxReval.destinationLabel',
+      'fxReval.currency',
+      'fxReval.bookCurrency',
+      'fxReval.itemCount',
+      'fxReval.arCount',
+      'fxReval.apCount',
+      'fxReval.hasPendingProposal',
+      'fxReval.truncated',
+      'fxReval.hasData',
+    ]);
+    for (const k of Object.keys(facts)) {
+      if (!allowedFxKeys.has(k)) {
+        delete facts[k];
+      }
+    }
+    sourceText = `Period-end FX revaluation review (${String(hydratedValues['fxReval.currency'] ?? '')}, period=${String(hydratedValues['fxReval.period'] ?? '')}, reportingDate=${String(hydratedValues['fxReval.reportingDate'] ?? '')}, asOfDate=${String(hydratedValues['fxReval.asOfDate'] ?? '')}, regime=${String(hydratedValues['fxReval.regime'] ?? '')}, destination=${String(hydratedValues['fxReval.destination'] ?? '')}): itemCount=${String(hydratedValues['fxReval.itemCount'] ?? 0)}, arCount=${String(hydratedValues['fxReval.arCount'] ?? 0)}, apCount=${String(hydratedValues['fxReval.apCount'] ?? 0)}, hasPendingProposal=${String(hydratedValues['fxReval.hasPendingProposal'] === true)}, truncated=${String(hydratedValues['fxReval.truncated'] === true)}. Zero party names, party UUIDs, invoice details, or monetary amounts provided. Human adds FX cash/bank balances and rates in Ludy Finance; zero automatic voucher posting.`;
   } else if (triggerEvent === 'finance.bank.imported') {
     // Strictly aggregate counts and flags only (zero raw bank account numbers, counterparty accounts, or descriptions).
     for (const k of Object.keys(facts)) {
@@ -10458,6 +10948,10 @@ async function collectTriggerAiContext(
     sourceText = '';
   } else if (triggerEvent === 'hr.overtime.cap_warning') {
     // Defense-in-depth: hr.overtime.cap_warning is confidential; never pass any field into an LLM prompt.
+    for (const k of Object.keys(facts)) delete facts[k];
+    sourceText = '';
+  } else if (triggerEvent === 'hr.shift.staffing_gap') {
+    // Defense-in-depth: hr.shift.staffing_gap is confidential; never pass any field into an LLM prompt.
     for (const k of Object.keys(facts)) delete facts[k];
     sourceText = '';
   } else if (
@@ -10794,6 +11288,15 @@ export const flowAiPreflight = defineCommand({
             asRecord(flow.trigger_config),
           )
         : undefined;
+    const fxRevaluationCandidate =
+      triggerEvent === 'finance.fx.revaluation_due'
+        ? await fetchFxRevaluationCandidateForDispatch(
+            ctx,
+            normalizedRef,
+            actorCtx,
+            flow.legal_entity_id,
+          )
+        : undefined;
     const hydrated = await hydrateTriggerSnapshot(
       ctx.trx,
       ctx.orgId,
@@ -10811,6 +11314,7 @@ export const flowAiPreflight = defineCommand({
         ...(advanceOverdueCandidate !== undefined ? { advanceOverdueCandidate } : {}),
         ...(bankBalanceMismatchCandidate !== undefined ? { bankBalanceMismatchCandidate } : {}),
         ...(stockLowCandidate !== undefined ? { stockLowCandidate } : {}),
+        ...(fxRevaluationCandidate !== undefined ? { fxRevaluationCandidate } : {}),
       },
     );
     if (!hydrated.ok) {
@@ -10855,15 +11359,20 @@ export const flowAiPreflight = defineCommand({
       hydrated.confidential,
       autoDraftBlocked,
     );
+    const aiSnapshot: FlowSnapshotContext = {
+      trigger: new Map<string, unknown>(Object.entries(aiCtx.facts)),
+      steps: stepOutputs,
+    };
     const configSourceText =
       !hydrated.confidential &&
       !autoDraftBlocked &&
       triggerEvent !== 'finance.bank.balance_mismatch' &&
       triggerEvent !== 'finance.stock.low' &&
       triggerEvent !== 'finance.advance.overdue' &&
+      triggerEvent !== 'finance.fx.revaluation_due' &&
       typeof step.config.sourceText === 'string' &&
       step.config.sourceText.trim().length > 0
-        ? resolveStepString(step.config.sourceText, snapshot, taintedStepIds, 4000).value
+        ? resolveStepString(step.config.sourceText, aiSnapshot, taintedStepIds, 4000).value
         : aiCtx.sourceText;
     const language: 'vi' | 'en' = step.config.language === 'en' ? 'en' : 'vi';
     const instruction =
@@ -10926,13 +11435,16 @@ export const flowAiPreflight = defineCommand({
                     ? flowBankBalanceMismatchFallbackSummary(snapshot.trigger, language)
                     : triggerEvent === 'finance.stock.low'
                       ? flowStockLowFallbackSummary(snapshot.trigger, language)
-                      : undefined;
+                      : triggerEvent === 'finance.fx.revaluation_due'
+                        ? flowFxRevaluationFallbackSummary(snapshot.trigger, language)
+                        : undefined;
         fallbackTainted =
           triggerEvent === 'finance.payable.overdue' ||
           triggerEvent === 'finance.advance.overdue' ||
           triggerEvent === 'kernel.proposal.original_flagged' ||
           triggerEvent === 'finance.bank.balance_mismatch' ||
-          triggerEvent === 'finance.stock.low'
+          triggerEvent === 'finance.stock.low' ||
+          triggerEvent === 'finance.fx.revaluation_due'
             ? Boolean(resolvedFallback?.tainted)
             : fallbackText
               ? resolvedFallback!.tainted
@@ -11700,27 +12212,9 @@ async function evaluateFlowScheduleCandidates(
         if (windows.length === 0) {
           break;
         }
-        let targetEntityIds: string[];
-        if (flow.legal_entity_id !== null) {
-          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
-            break;
-          }
-          targetEntityIds = [flow.legal_entity_id];
-        } else {
-          let entityQ = ctx.trx
-            .selectFrom('ludy_kernel.legal_entity')
-            .select(['id'])
-            .where('org_id', '=', ctx.orgId);
-          if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
-            if (actorCtx.legalEntityIds.length === 0) break;
-            entityQ = entityQ.where('id', 'in', [...actorCtx.legalEntityIds]);
-          }
-          const rows = await entityQ.orderBy('is_default', 'desc').orderBy('id', 'asc').limit(50).execute();
-          targetEntityIds = rows.map((r) => r.id);
-        }
         const compactUuid = (id: string) => id.replace(/-/g, '').toLowerCase();
         const keyPrefix = `sched:${flow.id}:me:`;
-        for (const entityId of targetEntityIds) {
+        const processEntity = async (entityId: string): Promise<void> => {
           for (const w of windows) {
             if (candidates.length >= effectiveLimit) break;
             const idempotencyKey = `${keyPrefix}${compactUuid(entityId)}:${w.period}:${w.window}`;
@@ -11750,7 +12244,62 @@ async function evaluateFlowScheduleCandidates(
               },
             });
           }
-          if (candidates.length >= effectiveLimit) break;
+        };
+
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          await processEntity(flow.legal_entity_id);
+        } else {
+          const restrictToActorEntities =
+            !actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin';
+          if (restrictToActorEntities && actorCtx.legalEntityIds.length === 0) {
+            break;
+          }
+          // Keyset-paginate legal entities on (is_default DESC, id ASC) so orgs with >50 entities
+          // never silently skip entities past index 50 (matching payable-overdue-flow.ts).
+          const entityPageSize = 50;
+          const maxEntityScan = 1000;
+          let cursor: { is_default: boolean; id: string } | null = null;
+          let scanned = 0;
+          while (candidates.length < effectiveLimit && scanned < maxEntityScan) {
+            let entityQ = ctx.trx
+              .selectFrom('ludy_kernel.legal_entity')
+              .select(['id', 'is_default'])
+              .where('org_id', '=', ctx.orgId);
+            if (restrictToActorEntities) {
+              entityQ = entityQ.where('id', 'in', [...actorCtx.legalEntityIds]);
+            }
+            if (cursor !== null) {
+              const c = cursor;
+              entityQ = entityQ.where((eb) =>
+                c.is_default
+                  ? eb.or([
+                      eb.and([eb('is_default', '=', true), eb('id', '>', c.id)]),
+                      eb('is_default', '=', false),
+                    ])
+                  : eb.and([eb('is_default', '=', false), eb('id', '>', c.id)]),
+              );
+            }
+            const pageLimit = Math.min(entityPageSize, maxEntityScan - scanned);
+            const rawPage = await entityQ
+              .orderBy('is_default', 'desc')
+              .orderBy('id', 'asc')
+              .limit(pageLimit + 1)
+              .execute();
+            const hasMore = rawPage.length > pageLimit;
+            const page = hasMore ? rawPage.slice(0, pageLimit) : rawPage;
+            if (page.length === 0) break;
+            scanned += page.length;
+            for (const row of page) {
+              if (candidates.length >= effectiveLimit) break;
+              await processEntity(row.id);
+            }
+            if (!hasMore) break;
+            const last = page[page.length - 1]!;
+            cursor = { is_default: last.is_default, id: last.id };
+          }
         }
         break;
       }
@@ -12065,39 +12614,108 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
-        const lookup = await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
-          'finance.flow.bank_balance_mismatch_candidates_eval',
-          {
-            ...(flow.legal_entity_id !== null
-              ? { legalEntityId: flow.legal_entity_id }
-              : targetEntityIds
-                ? { legalEntityIds: targetEntityIds }
-                : {}),
-            asOfDate: vietnamDateIso(now),
-            limit: Math.min(50, effectiveLimit * 5),
-            excludeRunKeys,
-          },
-        );
-        if (lookup.status !== 'ok') break;
-        const mismatches = lookup.value;
-        for (const row of mismatches) {
-          if (candidates.length >= effectiveLimit) break;
-          if (!row.hasData || !row.runKey) {
-            continue;
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        let afterDriftBucket: BankBalanceDriftBucketKey | null = null;
+        let afterAbsDifference: string | null = null;
+        let afterAccountCode: string | null = null;
+        const asOfDate = vietnamDateIso(now);
+
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const curEntityId: string | null = afterLegalEntityId;
+          const curBucket: BankBalanceDriftBucketKey | null = afterDriftBucket;
+          const curAbsDiff: string | null = afterAbsDifference;
+          const curAccountCode: string | null = afterAccountCode;
+          const lookup: Lookup<FlowBankBalanceMismatchCandidateShape[]> =
+            await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
+              'finance.flow.bank_balance_mismatch_candidates_eval',
+              {
+                ...(flow.legal_entity_id !== null
+                  ? { legalEntityId: flow.legal_entity_id }
+                  : targetEntityIds
+                    ? { legalEntityIds: targetEntityIds }
+                    : {}),
+                asOfDate,
+                limit: pageSize,
+                excludeRunKeys,
+                ...(curEntityId && curBucket && curAbsDiff !== null && curAccountCode
+                  ? {
+                      afterLegalEntityId: curEntityId,
+                      afterDriftBucket: curBucket,
+                      afterAbsDifference: curAbsDiff,
+                      afterAccountCode: curAccountCode,
+                    }
+                  : {}),
+              },
+            );
+          if (lookup.status !== 'ok') break;
+          const mismatches: FlowBankBalanceMismatchCandidateShape[] = lookup.value;
+          if (mismatches.length === 0) break;
+
+          for (const row of mismatches) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+            // never occupy the bucket idempotency key when drift grows within the same bucket (#14178).
+            const triggerMap = new Map<string, unknown>([
+              ['bankMismatch.legalEntityId', row.legalEntityId],
+              ['bankMismatch.asOfDate', row.asOfDate],
+              ['bankMismatch.accountCode', row.accountCode],
+              ['bankMismatch.statementDate', row.statementDate],
+              ['bankMismatch.driftBucket', row.driftBucket],
+              [
+                'bankMismatch.driftBucketLabel',
+                formatBankBalanceDriftBucketLabel(row.driftBucket, 'vi', row.currency),
+              ],
+              ['bankMismatch.currency', row.currency],
+              ['bankMismatch.statementBalance', row.statementBalance],
+              ['bankMismatch.ledgerBalance', row.ledgerBalance],
+              ['bankMismatch.difference', row.difference],
+              ['bankMismatch.absDifference', row.absDifference],
+              ['bankMismatch.likelyCause', row.likelyCause],
+              ['bankMismatch.likelyCauseLabel', formatBankBalanceLikelyCauseLabel(row.likelyCause, 'vi')],
+              ['bankMismatch.manualVoucherCount', row.manualVoucherCount],
+              ['bankMismatch.duplicateLineCount', row.duplicateLineCount],
+              ['bankMismatch.balanceBreakCount', row.balanceBreakCount],
+              ['bankMismatch.hasData', row.hasData],
+            ]);
+            if (
+              !evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['finance.bank.balance_mismatch'].fields,
+              )
+            ) {
+              continue;
+            }
+            const idempotencyKey = `${keyPrefix}${row.runKey}`;
+            if (await alreadyHasRun(idempotencyKey)) continue;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'finance.bank.balance_mismatch',
+              idempotencyKey,
+              rawPayload: {
+                legalEntityId: row.legalEntityId,
+                accountCode: row.accountCode,
+                statementDate: row.statementDate,
+                driftBucket: row.driftBucket,
+              },
+            });
           }
-          const idempotencyKey = `${keyPrefix}${row.runKey}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: 'finance.bank.balance_mismatch',
-            idempotencyKey,
-            rawPayload: {
-              legalEntityId: row.legalEntityId,
-              accountCode: row.accountCode,
-              statementDate: row.statementDate,
-              driftBucket: row.driftBucket,
-            },
-          });
+
+          if (mismatches.length < pageSize) break;
+          const last: FlowBankBalanceMismatchCandidateShape = mismatches[mismatches.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+          afterDriftBucket = last.driftBucket;
+          afterAbsDifference = last.absDifference;
+          afterAccountCode = last.accountCode;
         }
         break;
       }
@@ -12186,6 +12804,164 @@ async function evaluateFlowScheduleCandidates(
               bucket: row.bucket,
             },
           });
+        }
+        break;
+      }
+
+      case 'finance.fx.revaluation_due': {
+        if (!ctx.installed('finance')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) {
+          break;
+        }
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) {
+          break;
+        }
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin' && actorCtx.role !== 'member')
+        ) {
+          break;
+        }
+        let targetEntityIds: string[] | undefined;
+        if (flow.legal_entity_id !== null) {
+          if (!actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+            break;
+          }
+          targetEntityIds = [flow.legal_entity_id];
+        } else if (!actorCtx.wholeOrg && actorCtx.role !== 'owner' && actorCtx.role !== 'admin') {
+          if (actorCtx.legalEntityIds.length === 0) break;
+          targetEntityIds = actorCtx.legalEntityIds.slice(0, 500);
+        }
+        const todayIso = vietnamDateIso(now);
+        const windows = evaluateMonthEndWindow(todayIso, {
+          leadDays: cfg.leadDays,
+          graceDaysAfter: cfg.graceDaysAfter,
+        });
+        if (windows.length === 0) {
+          break;
+        }
+        const keyPrefix = `sched:${flow.id}:fx:`;
+        const { rows: existingRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key LIKE ${`${keyPrefix}%`}
+            AND r.started_at >= pg_catalog.now() - interval '90 days'
+          ORDER BY r.started_at DESC
+          LIMIT 2000`.execute(ctx.trx);
+        const excludeRunKeys: string[] = [];
+        for (const runRow of existingRuns) {
+          if (runRow.idempotency_key.startsWith(keyPrefix)) {
+            excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
+          }
+        }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let lookupFailed = false;
+        for (const win of windows) {
+          if (candidates.length >= effectiveLimit || lookupFailed) break;
+          const balanceAsOf = win.monthEndDate < todayIso ? win.monthEndDate : todayIso;
+          let afterLegalEntityId: string | null = null;
+          let afterCurrency: string | null = null;
+          for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+            const curEntityId: string | null = afterLegalEntityId;
+            const curCurrency: string | null = afterCurrency;
+            const lookup: Lookup<FlowFxRevaluationCandidateShape[]> =
+              await ctx.query<FlowFxRevaluationCandidateShape[]>(
+                'finance.flow.fx_revaluation_candidates_eval',
+                {
+                  ...(flow.legal_entity_id !== null
+                    ? { legalEntityId: flow.legal_entity_id }
+                    : targetEntityIds
+                      ? { legalEntityIds: targetEntityIds }
+                      : {}),
+                  period: win.period,
+                  asOfDate: balanceAsOf,
+                  limit: pageSize,
+                  excludeRunKeys,
+                  ...(curEntityId && curCurrency
+                    ? {
+                        afterLegalEntityId: curEntityId,
+                        afterCurrency: curCurrency,
+                      }
+                    : {}),
+                },
+              );
+            if (lookup.status !== 'ok') {
+              lookupFailed = true;
+              break;
+            }
+            const fxRows: FlowFxRevaluationCandidateShape[] = lookup.value;
+            if (fxRows.length === 0) break;
+
+            for (const row of fxRows) {
+              if (candidates.length >= effectiveLimit) break;
+              if (!row.hasData || !row.runKey) {
+                continue;
+              }
+              // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+              // never consume the monthly (legalEntityId, currency, period) dedup key (#14219).
+              const triggerMap = new Map<string, unknown>([
+                ['fxReval.legalEntityId', row.legalEntityId],
+                ['fxReval.asOfDate', row.asOfDate],
+                ['fxReval.reportingDate', row.reportingDate],
+                ['fxReval.period', row.period],
+                ['fxReval.regime', row.regime],
+                ['fxReval.destination', row.destination],
+                ['fxReval.destinationLabel', formatFxRevaluationDestinationLabel(row.destination, 'vi')],
+                ['fxReval.currency', row.currency],
+                ['fxReval.bookCurrency', row.bookCurrency],
+                ['fxReval.itemCount', row.itemCount],
+                ['fxReval.arCount', row.arCount],
+                ['fxReval.apCount', row.apCount],
+                ['fxReval.arForeignTotal', row.arForeignTotal],
+                ['fxReval.apForeignTotal', row.apForeignTotal],
+                ['fxReval.arBookTotal', row.arBookTotal],
+                ['fxReval.apBookTotal', row.apBookTotal],
+                ['fxReval.exposureBookTotal', row.exposureBookTotal],
+                ['fxReval.hasPendingProposal', row.hasPendingProposal],
+                ['fxReval.truncated', row.truncated],
+                ['fxReval.hasData', row.hasData],
+              ]);
+              if (
+                !evaluateFlowConditions(
+                  flowConditions,
+                  triggerMap,
+                  FLOW_TRIGGER_SPECS['finance.fx.revaluation_due'].fields,
+                )
+              ) {
+                continue;
+              }
+              const idempotencyKey = `${keyPrefix}${row.runKey}`;
+              if (await alreadyHasRun(idempotencyKey)) continue;
+              candidates.push({
+                triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+                triggerEventType: 'finance.fx.revaluation_due',
+                idempotencyKey,
+                rawPayload: {
+                  legalEntityId: row.legalEntityId,
+                  currency: row.currency,
+                  period: row.period,
+                },
+              });
+            }
+
+            if (fxRows.length < pageSize) break;
+            const last: FlowFxRevaluationCandidateShape = fxRows[fxRows.length - 1]!;
+            afterLegalEntityId = last.legalEntityId;
+            afterCurrency = last.currency;
+          }
         }
         break;
       }
@@ -12372,107 +13148,169 @@ async function evaluateFlowScheduleCandidates(
         // SIGN_STUCK_VIEWED_HOURS (48h) and key by MIN(viewed_at) UTC day bucket matching pulse.ts.
         // Strictly exclude HR contracts, meeting minutes, private retained envelopes, and all
         // untrusted counterparty comment/clause text.
-        const { rows: attentionRows } = await sql<{
+        // Keyset-paginate and evaluate flow.conditions BEFORE emitting candidates so sub-threshold
+        // rows (e.g. stuck_viewed at 48h when envelope.daysSinceEvent >= 3) never fill the query
+        // limit or record a CONDITIONS_NOT_MET dedup run key (#14178).
+        const pageSize = 100;
+        const maxPages = 20;
+        type SignAttentionRow = {
           id: string;
           reason: SignAttentionReason;
+          source_kind: string;
           open_cr_count: number;
           event_at: Date;
+          event_at_cursor: string;
           bucket: string;
-        }>`
-          WITH eligible AS (
-            SELECT
-              e.id,
-              'declined'::text AS reason,
-              0::int AS open_cr_count,
-              COALESCE(e.declined_at, e.updated_at) AS event_at,
-              pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
-            FROM ludy_sign.envelope e
-            WHERE e.org_id = ${ctx.orgId}::uuid
-              AND e.status = 'declined'
-              AND e.decline_acknowledged_at IS NULL
-              AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
-              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
-              AND e.retained_org_visible IS DISTINCT FROM false
-            UNION ALL
-            SELECT
-              e.id,
-              'change_request_open'::text AS reason,
-              cr.cnt AS open_cr_count,
-              cr.latest_created_at AS event_at,
-              pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
-            FROM (
+        };
+        let afterCursor: { eventAtCursor: string; id: string; reason: string } | null = null;
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const pageCursor: { eventAtCursor: string; id: string; reason: string } | null = afterCursor;
+          const attentionResult: { rows: SignAttentionRow[] } = await sql<SignAttentionRow>`
+            WITH eligible AS (
               SELECT
-                ecr.org_id,
-                ecr.envelope_id,
-                pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
-                pg_catalog.max(ecr.created_at) AS latest_created_at
-              FROM ludy_sign.envelope_change_request ecr
-              WHERE ecr.org_id = ${ctx.orgId}::uuid
-              GROUP BY ecr.org_id, ecr.envelope_id
-              HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
-            ) cr
-            JOIN ludy_sign.envelope e
-              ON e.org_id = cr.org_id AND e.id = cr.envelope_id
-            WHERE e.org_id = ${ctx.orgId}::uuid
-              AND e.status IN ('sent', 'in_progress')
-              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
-              AND e.retained_org_visible IS DISTINCT FROM false
-            UNION ALL
-            SELECT
-              e.id,
-              'stuck_viewed'::text AS reason,
-              0::int AS open_cr_count,
-              sv.oldest_viewed_at AS event_at,
-              pg_catalog.to_char(sv.oldest_viewed_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
-            FROM (
+                e.id,
+                'declined'::text AS reason,
+                e.source_kind,
+                0::int AS open_cr_count,
+                COALESCE(e.declined_at, e.updated_at) AS event_at,
+                pg_catalog.to_char(COALESCE(e.declined_at, e.updated_at) AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+              FROM ludy_sign.envelope e
+              WHERE e.org_id = ${ctx.orgId}::uuid
+                AND e.status = 'declined'
+                AND e.decline_acknowledged_at IS NULL
+                AND COALESCE(e.declined_at, e.updated_at) >= ${cutoff}::timestamptz
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND e.retained_org_visible IS DISTINCT FROM false
+              UNION ALL
               SELECT
-                st.org_id,
-                st.envelope_id,
-                pg_catalog.min(st.viewed_at) AS oldest_viewed_at
-              FROM ludy_sign.signer st
-              WHERE st.org_id = ${ctx.orgId}::uuid
-                AND st.signer_role != 'cc'
-                AND st.status = 'viewed'
-                AND st.viewed_at IS NOT NULL
-                AND st.viewed_at <= ${stuckCutoff}::timestamptz
-              GROUP BY st.org_id, st.envelope_id
-            ) sv
-            JOIN ludy_sign.envelope e
-              ON e.org_id = sv.org_id AND e.id = sv.envelope_id
-            WHERE e.org_id = ${ctx.orgId}::uuid
-              AND e.status IN ('sent', 'in_progress')
-              AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
-              AND e.retained_org_visible IS DISTINCT FROM false
-          )
-          SELECT el.id, el.reason, el.open_cr_count, el.event_at, el.bucket
-          FROM eligible el
-          WHERE el.reason = ANY(${sql.val(allowedReasons)}::text[])
-            AND NOT EXISTS (
-              SELECT 1 FROM ludy_kernel.automation_flow_run r
-              WHERE r.org_id = ${ctx.orgId}::uuid
-                AND r.flow_id = ${flow.id}::uuid
-                AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
+                e.id,
+                'change_request_open'::text AS reason,
+                e.source_kind,
+                cr.cnt AS open_cr_count,
+                cr.latest_created_at AS event_at,
+                pg_catalog.to_char(cr.latest_created_at AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISSMS') AS bucket
+              FROM (
+                SELECT
+                  ecr.org_id,
+                  ecr.envelope_id,
+                  pg_catalog.count(*) FILTER (WHERE ecr.status = 'open')::int AS cnt,
+                  pg_catalog.max(ecr.created_at) AS latest_created_at
+                FROM ludy_sign.envelope_change_request ecr
+                WHERE ecr.org_id = ${ctx.orgId}::uuid
+                GROUP BY ecr.org_id, ecr.envelope_id
+                HAVING pg_catalog.count(*) FILTER (WHERE ecr.status = 'open') > 0
+              ) cr
+              JOIN ludy_sign.envelope e
+                ON e.org_id = cr.org_id AND e.id = cr.envelope_id
+              WHERE e.org_id = ${ctx.orgId}::uuid
+                AND e.status IN ('sent', 'in_progress')
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND e.retained_org_visible IS DISTINCT FROM false
+              UNION ALL
+              SELECT
+                e.id,
+                'stuck_viewed'::text AS reason,
+                e.source_kind,
+                0::int AS open_cr_count,
+                sv.oldest_viewed_at AS event_at,
+                pg_catalog.to_char(sv.oldest_viewed_at AT TIME ZONE 'UTC', 'YYYYMMDD') AS bucket
+              FROM (
+                SELECT
+                  st.org_id,
+                  st.envelope_id,
+                  pg_catalog.min(st.viewed_at) AS oldest_viewed_at
+                FROM ludy_sign.signer st
+                WHERE st.org_id = ${ctx.orgId}::uuid
+                  AND st.signer_role != 'cc'
+                  AND st.status = 'viewed'
+                  AND st.viewed_at IS NOT NULL
+                  AND st.viewed_at <= ${stuckCutoff}::timestamptz
+                GROUP BY st.org_id, st.envelope_id
+              ) sv
+              JOIN ludy_sign.envelope e
+                ON e.org_id = sv.org_id AND e.id = sv.envelope_id
+              WHERE e.org_id = ${ctx.orgId}::uuid
+                AND e.status IN ('sent', 'in_progress')
+                AND e.source_kind NOT IN ('hr_contract', 'meeting_minutes')
+                AND e.retained_org_visible IS DISTINCT FROM false
             )
-          ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
-          LIMIT ${effectiveLimit}`.execute(ctx.trx);
-        for (const row of attentionRows) {
-          const daysSinceEvent = Math.max(
-            0,
-            Math.floor((now.getTime() - new Date(row.event_at).getTime()) / 86_400_000),
-          );
-          const idempotencyKey = `${keyPrefix}${row.id}:${row.reason}:${row.bucket}`;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: 'sign.envelope.attention_needed',
-            idempotencyKey,
-            rawPayload: {
-              envelopeId: row.id,
-              reason: row.reason,
-              openChangeRequestCount: Number(row.open_cr_count),
-              daysSinceEvent,
-              bucket: row.bucket,
-            },
-          });
+            SELECT
+              el.id,
+              el.reason,
+              el.source_kind,
+              el.open_cr_count,
+              el.event_at,
+              el.event_at::text AS event_at_cursor,
+              el.bucket
+            FROM eligible el
+            WHERE el.reason = ANY(${sql.val(allowedReasons)}::text[])
+              AND NOT EXISTS (
+                SELECT 1 FROM ludy_kernel.automation_flow_run r
+                WHERE r.org_id = ${ctx.orgId}::uuid
+                  AND r.flow_id = ${flow.id}::uuid
+                  AND r.idempotency_key = ${keyPrefix} || el.id::text || ':' || el.reason || ':' || el.bucket
+              )
+              ${
+                pageCursor !== null
+                  ? sql`AND (
+                      el.event_at < ${pageCursor.eventAtCursor}::timestamptz
+                      OR (el.event_at = ${pageCursor.eventAtCursor}::timestamptz AND el.id > ${pageCursor.id}::uuid)
+                      OR (el.event_at = ${pageCursor.eventAtCursor}::timestamptz AND el.id = ${pageCursor.id}::uuid AND el.reason > ${pageCursor.reason}::text)
+                    )`
+                  : sql``
+              }
+            ORDER BY el.event_at DESC, el.id ASC, el.reason ASC
+            LIMIT ${pageSize}`.execute(ctx.trx);
+          const attentionRows: SignAttentionRow[] = attentionResult.rows;
+          if (attentionRows.length === 0) break;
+
+          for (const row of attentionRows) {
+            if (candidates.length >= effectiveLimit) break;
+            const daysSinceEvent = Math.max(
+              0,
+              Math.floor((now.getTime() - new Date(row.event_at).getTime()) / 86_400_000),
+            );
+            const openChangeRequestCount = Number(row.open_cr_count);
+            const triggerMap = new Map<string, unknown>([
+              ['envelope.id', row.id],
+              ['envelope.reason', row.reason],
+              ['envelope.sourceKind', row.source_kind],
+              ['envelope.confidential', false],
+              ['envelope.openChangeRequestCount', openChangeRequestCount],
+              ['envelope.daysSinceEvent', daysSinceEvent],
+              ['envelope.bucket', row.bucket],
+            ]);
+            if (
+              !evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['sign.envelope.attention_needed'].fields,
+              )
+            ) {
+              continue;
+            }
+            const idempotencyKey = `${keyPrefix}${row.id}:${row.reason}:${row.bucket}`;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'sign.envelope.attention_needed',
+              idempotencyKey,
+              rawPayload: {
+                envelopeId: row.id,
+                reason: row.reason,
+                openChangeRequestCount,
+                daysSinceEvent,
+                bucket: row.bucket,
+              },
+            });
+          }
+
+          if (attentionRows.length < pageSize) break;
+          const last: SignAttentionRow = attentionRows[attentionRows.length - 1]!;
+          afterCursor = {
+            eventAtCursor: last.event_at_cursor,
+            id: last.id,
+            reason: last.reason,
+          };
         }
         break;
       }
@@ -12504,7 +13342,7 @@ async function evaluateFlowScheduleCandidates(
         const excludeSet = new Set(excludeRunKeys);
         // Keyset-paginate past any dispatched runs older than the newest 500 fast-path keys
         // so large backlogs of overdue employees can never starve newer eligible candidates.
-        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const pageSize = 100;
         const maxPages = 20;
         let afterDueDate: string | null = null;
         let afterEmployeeId: string | null = null;
@@ -12653,6 +13491,10 @@ async function evaluateFlowScheduleCandidates(
             excludeRunKeys.push(runRow.idempotency_key.slice(keyPrefix.length).toLowerCase());
           }
         }
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
         const excludeSet = new Set(excludeRunKeys);
         const pageSize = 100;
         const maxPages = 20;
@@ -12675,8 +13517,26 @@ async function evaluateFlowScheduleCandidates(
           const journeyRows: HrFlowOverdueJourneyCandidate[] = journeyLookup.value;
           if (journeyRows.length === 0) break;
 
+          // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+          // never suppress later qualifying alerts in the same bucket (matching hr.overtime.cap_warning, #14178).
           const pageEntries = journeyRows
             .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+            .filter((row) => {
+              const triggerMap = new Map<string, unknown>([
+                ['journey.journeyItemId', row.journeyItemId],
+                ['journey.legalEntityId', row.legalEntityId],
+                ['journey.journeyKind', row.journeyKind],
+                ['journey.milestone', row.milestone],
+                ['journey.ownerRole', row.ownerRole],
+                ['journey.daysOverdue', row.daysOverdue],
+                ['journey.bucket', row.bucket],
+              ]);
+              return evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['hr.journey.overdue'].fields,
+              );
+            })
             .map((row) => ({
               row,
               idempotencyKey: `${keyPrefix}${compactUuid(row.journeyItemId)}:${row.dueOn.replaceAll('-', '')}:${row.bucket}`,
@@ -12820,6 +13680,102 @@ async function evaluateFlowScheduleCandidates(
               nearAnnualCount: row.nearAnnualCount,
               overAnnualCount: row.overAnnualCount,
               overDaily12hCount: row.overDaily12hCount,
+              bucket: row.bucket,
+            },
+          });
+        }
+        break;
+      }
+
+      case 'hr.shift.staffing_gap': {
+        if (!ctx.installed('hr')) break;
+        const { rows: appRows } = await sql<{ enabled: boolean }>`
+          SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'hr') AS enabled`.execute(ctx.trx);
+        if (appRows[0]?.enabled !== true) break;
+        const actingUserId = flow.enabled_by ?? flow.created_by;
+        if (!actingUserId) break;
+        const actorCtx = await loadAutomationActorContext(ctx, actingUserId);
+        if (
+          !actorCtx ||
+          !actorCtx.activeMember ||
+          !actorCtx.accountActive ||
+          (actorCtx.role !== 'owner' && actorCtx.role !== 'admin')
+        ) {
+          break;
+        }
+        if (flow.legal_entity_id !== null && !actorHasEntityAccess(actorCtx, flow.legal_entity_id)) {
+          break;
+        }
+        if (flow.legal_entity_id === null && !actorCtx.wholeOrg && actorCtx.legalEntityIds.length === 0) {
+          break;
+        }
+        const { dateFrom, dateTo } = shiftStaffingGapWeekWindow(clock.date);
+        const gapLookup = await ctx.query<HrFlowShiftStaffingGap[]>(
+          'hr.flow.shift_staffing_gaps_eval',
+          {
+            dateFrom,
+            dateTo,
+            legalEntityId: flow.legal_entity_id,
+          },
+        );
+        if (gapLookup.status !== 'ok') break;
+        const gapRows: HrFlowShiftStaffingGap[] = gapLookup.value;
+        if (gapRows.length === 0) break;
+
+        const compactUuid = (id: string) => id.replaceAll('-', '').toLowerCase();
+        const keyPrefix = `sched:${flow.id}:shiftgap:`;
+        const parsedConditions = zFlowConditions.safeParse(flow.conditions);
+        const flowConditions: FlowConditions = parsedConditions.success
+          ? parsedConditions.data
+          : { combinator: 'and', rules: [] };
+        const entries = gapRows
+          .filter((row) => actorHasEntityAccess(actorCtx, row.legalEntityId))
+          .filter((row) => {
+            const triggerMap = new Map<string, unknown>([
+              ['staffingGap.legalEntityId', row.legalEntityId],
+              ['staffingGap.dateFrom', row.dateFrom],
+              ['staffingGap.dateTo', row.dateTo],
+              ['staffingGap.criticalCount', row.criticalCount],
+              ['staffingGap.warnCount', row.warnCount],
+              ['staffingGap.totalGaps', row.totalGaps],
+              ['staffingGap.bucket', row.bucket],
+            ]);
+            return evaluateFlowConditions(
+              flowConditions,
+              triggerMap,
+              FLOW_TRIGGER_SPECS['hr.shift.staffing_gap'].fields,
+            );
+          })
+          .map((row) => ({
+            row,
+            idempotencyKey: `${keyPrefix}${compactUuid(row.legalEntityId)}:${row.dateFrom.replaceAll('-', '')}:${row.bucket}`,
+          }));
+        if (entries.length === 0) break;
+
+        const checkKeys = entries.map((e) => e.idempotencyKey);
+        const { rows: foundRuns } = await sql<{ idempotency_key: string }>`
+          SELECT r.idempotency_key
+          FROM ludy_kernel.automation_flow_run r
+          WHERE r.org_id = ${ctx.orgId}::uuid
+            AND r.flow_id = ${flow.id}::uuid
+            AND r.idempotency_key = ANY(${sql.val(checkKeys)}::text[])`.execute(ctx.trx);
+        const existing = new Set(foundRuns.map((f) => f.idempotency_key));
+
+        for (const entry of entries) {
+          if (candidates.length >= effectiveLimit) break;
+          if (existing.has(entry.idempotencyKey)) continue;
+          const { row, idempotencyKey } = entry;
+          candidates.push({
+            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+            triggerEventType: 'hr.shift.staffing_gap',
+            idempotencyKey,
+            rawPayload: {
+              legalEntityId: row.legalEntityId,
+              dateFrom: row.dateFrom,
+              dateTo: row.dateTo,
+              criticalCount: row.criticalCount,
+              warnCount: row.warnCount,
+              totalGaps: row.totalGaps,
               bucket: row.bucket,
             },
           });
@@ -13226,6 +14182,7 @@ export const flowInstallTemplate = defineCommand({
       'hr_payslip_published_close_tasks',
       'hr_journey_overdue_followup',
       'hr_overtime_cap_warning_review',
+      'shift_staffing_gap_review',
     ]);
     let channelId: string | null = overrides.channelId ?? null;
     if (!channelId && !privateSourceTemplates.has(spec.templateKey)) {

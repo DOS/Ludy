@@ -251,4 +251,48 @@ describe('AppErrorPage (#13412)', () => {
     expect(container.textContent).not.toContain('Account not allowed');
     expect(state.wipeQueryCache).toHaveBeenCalledWith({ reason: 'manual', broadcast: false });
   });
+
+  it('silently reloads once without flashing error UI or wiping cache on committed chunk-load errors (#14198)', async () => {
+    const tryChunkReload = vi.fn(() => true);
+    const container = await mount('en', {
+      error: new TypeError('Failed to fetch dynamically imported module: https://app.ludy.vn/assets/h/page.js'),
+      canAttemptChunkReload: () => true,
+      tryChunkReload,
+    });
+    expect(tryChunkReload).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toBe('');
+    expect(state.wipeQueryCache).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the standard error screen when chunk reload is already on cooldown or blocked (#14198)', async () => {
+    const tryChunkReload = vi.fn(() => false);
+    const container = await mount('en', {
+      error: new TypeError('Failed to fetch dynamically imported module: https://app.ludy.vn/assets/h/page.js'),
+      canAttemptChunkReload: () => true,
+      tryChunkReload,
+    });
+    expect(tryChunkReload).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('Something went wrong');
+    expect(container.textContent).toContain('Reload');
+    expect(state.wipeQueryCache).toHaveBeenCalledWith({ reason: 'manual', broadcast: false });
+  });
+
+  it('reveals the recovery screen if a requested reload does not unload the page (e.g. beforeunload Stay) (#14198)', async () => {
+    const tryChunkReload = vi.fn(() => true);
+    const container = await mount('en', {
+      error: new Error('Unable to preload CSS for /assets/h/projects-abc123.css'),
+      canAttemptChunkReload: () => true,
+      tryChunkReload,
+      chunkReloadFallbackMs: 15,
+    });
+    expect(tryChunkReload).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toBe('');
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    });
+    expect(container.textContent).toContain('Something went wrong');
+    expect(container.textContent).toContain('Reload');
+    expect(state.wipeQueryCache).toHaveBeenCalledWith({ reason: 'manual', broadcast: false });
+  });
 });

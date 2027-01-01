@@ -808,184 +808,191 @@ export function CalendarPage() {
         {t('rangeAnnounce', { label: headingLabel, count: String(items.length) })}
       </div>
 
-      {/* Header bar */}
+      {/* Header bar: on <640px give the range heading its own full-width row and group pin with actions to avoid truncation or orphan rows */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2 md:px-4">
-        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            className="hidden md:inline-flex"
-            aria-label={t('toggleSidebar')}
-            aria-expanded={sidebarOpen}
-            onClick={() => setSidebarOpen((open) => !open)}
-            data-testid="calendar-sidebar-toggle"
-          >
-            <NavIcon name={sidebarOpen ? 'sidebarCollapse' : 'sidebarExpand'} />
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="min-h-11 md:hidden"
-            onClick={() => setMobileFiltersOpen(true)}
-            data-testid="calendar-mobile-filters-trigger"
-          >
-            <ProjectIcon name="filters" className="size-4" />
-            <span>{t('filtersButton')}</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="max-md:min-h-11"
-            aria-keyshortcuts="t"
-            onClick={() => {
-              setMiniSyncToken((n) => n + 1);
-              setRouteSearch({ date: todayYmd });
-            }}
-            data-testid="calendar-today-btn"
-          >
-            {t('today')}
-          </Button>
-
-          <div className="flex items-center gap-0.5">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 sm:w-auto sm:flex-nowrap sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
-              className="max-md:min-h-11 max-md:min-w-11"
-              aria-label={t('prevRange')}
-              onClick={() => {
-                setMiniSyncToken((n) => n + 1);
-                setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, -1) });
-              }}
-              data-testid="calendar-prev-btn"
+              className="hidden md:inline-flex"
+              aria-label={t('toggleSidebar')}
+              aria-expanded={sidebarOpen}
+              onClick={() => setSidebarOpen((open) => !open)}
+              data-testid="calendar-sidebar-toggle"
             >
-              <ProjectIcon name="chevronLeft" className="size-4" />
+              <NavIcon name={sidebarOpen ? 'sidebarCollapse' : 'sidebarExpand'} />
             </Button>
             <Button
               type="button"
-              variant="ghost"
-              size="icon-sm"
-              className="max-md:min-h-11 max-md:min-w-11"
-              aria-label={t('nextRange')}
+              variant="outline"
+              size="sm"
+              className="min-h-11 md:hidden"
+              onClick={() => setMobileFiltersOpen(true)}
+              data-testid="calendar-mobile-filters-trigger"
+            >
+              <ProjectIcon name="filters" className="size-4" />
+              <span>{t('filtersButton')}</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-11"
+              aria-keyshortcuts="t"
               onClick={() => {
                 setMiniSyncToken((n) => n + 1);
-                setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, 1) });
+                setRouteSearch({ date: todayYmd });
               }}
-              data-testid="calendar-next-btn"
+              data-testid="calendar-today-btn"
             >
-              <ProjectIcon name="chevronRight" className="size-4" />
+              {t('today')}
             </Button>
+
+            <div className="flex items-center gap-0.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="max-md:min-h-11 max-md:min-w-11"
+                aria-label={t('prevRange')}
+                onClick={() => {
+                  setMiniSyncToken((n) => n + 1);
+                  setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, -1) });
+                }}
+                data-testid="calendar-prev-btn"
+              >
+                <ProjectIcon name="chevronLeft" className="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                className="max-md:min-h-11 max-md:min-w-11"
+                aria-label={t('nextRange')}
+                onClick={() => {
+                  setMiniSyncToken((n) => n + 1);
+                  setRouteSearch({ date: shiftAnchorDate(view, anchorYmd, 1) });
+                }}
+                data-testid="calendar-next-btn"
+              >
+                <ProjectIcon name="chevronRight" className="size-4" />
+              </Button>
+            </div>
           </div>
 
           <h1
-            className="truncate text-sm font-semibold capitalize text-foreground sm:text-base"
+            className="w-full min-w-0 text-sm font-semibold capitalize text-foreground sm:w-auto sm:truncate sm:text-base"
             data-testid="calendar-range-heading"
           >
             {headingLabel}
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant={finderOpen ? 'secondary' : 'outline'}
-            size="sm"
-            aria-expanded={finderOpen}
-            className="max-md:min-h-11"
-            onClick={() => setFinderOpen((open) => !open)}
-            data-testid="calendar-open-slots-toggle"
-          >
-            <ProjectIcon name="clock" className="size-4" />
-            <span>{t('scheduler.openFinderButton')}</span>
-          </Button>
-
-          {canEditCalendar && (
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
             <Button
               type="button"
+              variant={finderOpen ? 'secondary' : 'outline'}
               size="sm"
+              aria-expanded={finderOpen}
               className="max-md:min-h-11"
-              aria-keyshortcuts="c"
-              onClick={() => openCreateEventModal()}
-              data-testid="calendar-new-event-btn"
+              onClick={() => setFinderOpen((open) => !open)}
+              data-testid="calendar-open-slots-toggle"
             >
-              <ProjectIcon name="plus" className="size-4" />
-              <span>{t('newEvent')}</span>
+              <ProjectIcon name="clock" className="size-4" />
+              <span>{t('scheduler.openFinderButton')}</span>
             </Button>
-          )}
 
-          <NativeSelect
-            size="sm"
-            value={effectiveSecondaryTz ?? ''}
-            onChange={(e) => handleSecondaryTzChange(e.target.value)}
-            aria-label={t('secondaryTz.label')}
-            className="w-36 sm:w-44"
-            data-testid="calendar-secondary-tz-select"
-          >
-            <NativeSelectOption value="">{t('secondaryTz.off')}</NativeSelectOption>
-            <NativeSelectOptGroup label={t('secondaryTz.curatedGroup')}>
-              {secondaryTzSelectItems.curated.map((opt) => (
-                <NativeSelectOption key={opt.value} value={opt.value}>
-                  {opt.label}
-                </NativeSelectOption>
-              ))}
-            </NativeSelectOptGroup>
-            {secondaryTzSelectItems.others.length > 0 && (
-              <NativeSelectOptGroup label={t('secondaryTz.allGroup')}>
-                {secondaryTzSelectItems.others.map((opt) => (
+            {canEditCalendar && (
+              <Button
+                type="button"
+                size="sm"
+                className="max-md:min-h-11"
+                aria-keyshortcuts="c"
+                onClick={() => openCreateEventModal()}
+                data-testid="calendar-new-event-btn"
+              >
+                <ProjectIcon name="plus" className="size-4" />
+                <span>{t('newEvent')}</span>
+              </Button>
+            )}
+
+            {railOrgKey && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant={isPinned ? 'secondary' : 'outline'}
+                      size="sm"
+                      aria-label={isPinned ? t('unpinFromRail') : t('pinToRail')}
+                      aria-pressed={isPinned}
+                      onClick={handleTogglePin}
+                      data-testid="calendar-pin-toggle"
+                      className="max-md:min-h-11 max-sm:ml-auto max-sm:min-w-11 max-sm:px-2"
+                    />
+                  }
+                >
+                  <ProjectIcon name={isPinned ? 'pinOff' : 'pin'} className="size-3.5" />
+                  <span className="hidden sm:inline">
+                    {isPinned ? t('unpinFromRail') : t('pinToRail')}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{t('pinHint')}</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+
+          <div className="flex w-full items-center gap-2 sm:w-auto">
+            <NativeSelect
+              size="sm"
+              value={effectiveSecondaryTz ?? ''}
+              onChange={(e) => handleSecondaryTzChange(e.target.value)}
+              aria-label={t('secondaryTz.label')}
+              className="w-auto min-w-0 flex-1 sm:w-44 sm:flex-none"
+              data-testid="calendar-secondary-tz-select"
+            >
+              <NativeSelectOption value="">{t('secondaryTz.off')}</NativeSelectOption>
+              <NativeSelectOptGroup label={t('secondaryTz.curatedGroup')}>
+                {secondaryTzSelectItems.curated.map((opt) => (
                   <NativeSelectOption key={opt.value} value={opt.value}>
                     {opt.label}
                   </NativeSelectOption>
                 ))}
               </NativeSelectOptGroup>
-            )}
-          </NativeSelect>
+              {secondaryTzSelectItems.others.length > 0 && (
+                <NativeSelectOptGroup label={t('secondaryTz.allGroup')}>
+                  {secondaryTzSelectItems.others.map((opt) => (
+                    <NativeSelectOption key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelectOptGroup>
+              )}
+            </NativeSelect>
 
-          <SegmentedControl<CalendarViewMode>
-            value={view}
-            onValueChange={(nextView) => setRouteSearch({ view: nextView })}
-            size="sm"
-            aria-label={t('title')}
-            data-testid="calendar-view-switcher"
-          >
-            <SegmentedControlItem value="day" aria-keyshortcuts="d" className="max-md:min-h-11" data-testid="calendar-view-day">
-              {t('views.day')}
-            </SegmentedControlItem>
-            <SegmentedControlItem value="week" aria-keyshortcuts="w" className="max-md:min-h-11" data-testid="calendar-view-week">
-              {t('views.week')}
-            </SegmentedControlItem>
-            <SegmentedControlItem value="month" aria-keyshortcuts="m" className="max-md:min-h-11" data-testid="calendar-view-month">
-              {t('views.month')}
-            </SegmentedControlItem>
-          </SegmentedControl>
-
-          {railOrgKey && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant={isPinned ? 'secondary' : 'outline'}
-                    size="sm"
-                    aria-label={isPinned ? t('unpinFromRail') : t('pinToRail')}
-                    aria-pressed={isPinned}
-                    onClick={handleTogglePin}
-                    data-testid="calendar-pin-toggle"
-                    className="max-md:min-h-11"
-                  />
-                }
-              >
-                <ProjectIcon name={isPinned ? 'pinOff' : 'pin'} className="size-3.5" />
-                <span className="hidden sm:inline">
-                  {isPinned ? t('unpinFromRail') : t('pinToRail')}
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>{t('pinHint')}</TooltipContent>
-            </Tooltip>
-          )}
+            <SegmentedControl<CalendarViewMode>
+              value={view}
+              onValueChange={(nextView) => setRouteSearch({ view: nextView })}
+              size="sm"
+              aria-label={t('title')}
+              className="shrink-0"
+              data-testid="calendar-view-switcher"
+            >
+              <SegmentedControlItem value="day" aria-keyshortcuts="d" className="max-md:min-h-11" data-testid="calendar-view-day">
+                {t('views.day')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="week" aria-keyshortcuts="w" className="max-md:min-h-11" data-testid="calendar-view-week">
+                {t('views.week')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="month" aria-keyshortcuts="m" className="max-md:min-h-11" data-testid="calendar-view-month">
+                {t('views.month')}
+              </SegmentedControlItem>
+            </SegmentedControl>
+          </div>
         </div>
       </header>
 

@@ -4,15 +4,18 @@
 // - Strictly human owner/admin callers (`member_vy_sealed_closed` and `mcp_sealed_closed` enforced).
 // - Mirrors `hr_operations_pulse` cross-admin (403) and NULL-owner (409 ROUTINE_OWNER_INELIGIBLE) checks.
 // - Zero migrations, zero shared-core edits, zero new tables.
-// - All 7 monthly SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
-//   account/fund aggregate totals, department variance deltas and timesheet/exception buckets (with headcount = 1 suppression),
+// - All 8 SME packs return strictly aggregate counts, closed enums, ephemeral aliases (E1..En),
+//   account/fund aggregate totals, department variance deltas, timesheet/exception buckets, and annual PIT (05/QTT-TNCN)
+//   reconciliation totals/statuses (with headcount = 1 and complementary suppression),
 //   and day buckets.
 //   Zero salaries (individual or single-person), zero CCCDs, zero employee names, zero raw employee UUIDs,
 //   zero insurance_number_sealed values, zero hr_contract text, zero dispute_reason/resolution_note free text,
+//   zero individual tax rows,
 //   zero sensitive journey items (`is_sensitive = true`),
 //   and zero undisclosed exit journey items (`journey_kind = 'exit' AND ended_on IS NULL`, #13735).
 // - Reads `computePayrollGuidedStateCore`, `computePayrollGlReconcile`, `computeBhxhFundReconcile`,
-//   `computePayrollVarianceCore`, `computeTimesheetPeriodAggregateCore`, and `computeAttendanceExceptionWorkbenchData`
+//   `computePayrollVarianceCore`, `computeTimesheetPeriodAggregateCore`, `computeAttendanceExceptionWorkbenchData`,
+//   and `computePitAnnualReconcile` / `classifyPitAnnualStatus`
 //   directly (never calls sensitive queries via ctx.query; zero cross-module SQL)
 //   and runs aggregate-only SQL for probation/contract (full 1..90 day range), journey gaps (GROUP BY in DB),
 //   and attendance approval triage (`erased_at IS NULL` across all 7 tables).
@@ -41,6 +44,7 @@ import {
   type HrPayrollBhxhReconcileResult,
   type HrPayrollGlReconcileResult,
   type HrPayrollGuidedStateResult,
+  type HrPayrollPitAnnualReconcileResult,
   type HrPayrollVarianceReason,
   type HrVyOpsAlertKind,
   type HrVyOpsAttendanceTriagePack,
@@ -54,6 +58,8 @@ import {
   type HrVyOpsPackPayload,
   type HrVyOpsPayrollClosePack,
   type HrVyOpsPayrollVarianceReviewPack,
+  type HrVyOpsPitAnnualMonthRow,
+  type HrVyOpsPitAnnualReconcilePack,
   type HrVyOpsProbationContractPack,
   type HrVyOpsReadinessInput,
   type HrVyOpsReadinessResult,
@@ -74,6 +80,7 @@ import {
   evaluateArt20OverdueConversion,
   money,
   parseIsoCalendarDate,
+  toMoney,
 } from '@ludy/l10n-vn';
 import {
   DomainError,
@@ -95,6 +102,7 @@ import { resolveScopedEntity } from './executive-dashboard.ts';
 import { computePayrollGlReconcile } from './payroll-gl-reconcile.ts';
 import { computePayrollGuidedStateCore } from './payroll-guided.ts';
 import { computePayrollVarianceCore, type PayrollVarianceCoreResult } from './payroll-variance.ts';
+import { classifyPitAnnualStatus, computePitAnnualReconcile } from './pit-annual-reconcile.ts';
 import { readHrSelfAiMeta } from './self-coworker.ts';
 import {
   computeTimesheetPeriodAggregateCore,
@@ -102,9 +110,9 @@ import {
 } from './timesheet-signoff.ts';
 
 const HR_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 7 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu 334/338x/3335/141, C12, biến động lương và xác nhận công/ngoại lệ); không gửi lương cá nhân, CCCD, mã số BHXH niêm phong, tên, ghi chú khiếu nại hay nội dung hợp đồng cho AI.';
+  'Vy sẵn sàng tổng hợp 8 gói vận hành nhân sự an toàn PDPL (gồm đối chiếu 334/338x/3335/141, C12, biến động lương, xác nhận công/ngoại lệ và quyết toán TNCN 05/QTT-TNCN); không gửi lương cá nhân, CCCD, mã số BHXH niêm phong, tên, ghi chú khiếu nại, dòng thuế cá nhân hay nội dung hợp đồng cho AI.';
 const HR_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 7 PDPL-safe HR operations packs (including 334/338x/3335/141, C12 reconcile, payroll variance, and timesheet signoff/exceptions); zero salaries, IDs, sealed insurance numbers, names, dispute notes, or contract text are sent to AI.';
+  'Vy is ready to prepare 8 PDPL-safe HR operations packs (including 334/338x/3335/141, C12 reconcile, payroll variance, timesheet signoff/exceptions, and annual PIT 05/QTT-TNCN); zero salaries, IDs, sealed insurance numbers, names, dispute notes, individual tax rows, or contract text are sent to AI.';
 const HR_READINESS_HINT_OFF_VI =
   'Ứng dụng Nhân sự hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const HR_READINESS_HINT_OFF_EN =
@@ -1803,6 +1811,552 @@ async function buildTimesheetSignoffExceptionsPack(
   };
 }
 
+interface PitSnapshotMonthRow {
+  month: string;
+  frozenRunCount: number;
+  empCount: number;
+  conCount: number;
+  empPit: string;
+  conPit: string;
+}
+
+interface PitSnapshotPriorMonthRow {
+  month: string;
+  empCount: number;
+  conCount: number;
+  empPit: string;
+  conPit: string;
+}
+
+interface PitSnapshotRow {
+  annual_emp_count: number;
+  annual_con_count: number;
+  annual_emp_pit: string;
+  annual_con_pit: string;
+  has_solo_prev_year_month: boolean;
+  prior_months: PitSnapshotPriorMonthRow[] | string;
+  months: PitSnapshotMonthRow[] | string;
+}
+
+async function buildPitAnnualReconcilePack(
+  ctx: CommandContext,
+  entityId: string,
+  taxYear: number,
+  core: HrPayrollPitAnnualReconcileResult,
+): Promise<HrVyOpsPitAnnualReconcilePack> {
+  const fromMonth = `${taxYear}-01`;
+  const toMonth = `${taxYear}-12`;
+  const prevFromMonth = `${taxYear - 1}-01`;
+
+  // Single SQL statement / MVCC snapshot for PIT sums, frozen run counts, distinct contributor
+  // counts (zero employee/contractor UUIDs leave PostgreSQL), and all-prior-year (< taxYear-01)
+  // PDPL safety aggregates. Prevents READ COMMITTED races between totals and contributor counts
+  // from ever bypassing solo-cohort suppression.
+  const snapshotRes = await sql<PitSnapshotRow>`
+    WITH emp_lines AS (
+      SELECT r.month, l.employee_id, l.pit
+      FROM ludy_hr.payroll_run r
+      INNER JOIN ludy_hr.payroll_line l
+        ON l.org_id = r.org_id
+        AND l.legal_entity_id = r.legal_entity_id
+        AND l.run_id = r.id
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.legal_entity_id = ${entityId}::uuid
+        AND r.status IN ('approved', 'paid', 'closed')
+        AND r.month <= ${toMonth}
+        AND l.status = 'calculated'
+        AND ${legalEntityScopeSql('r.legal_entity_id')}
+        AND ${legalEntityScopeSql('l.legal_entity_id')}
+    ),
+    frozen_runs AS (
+      SELECT r.month, pg_catalog.count(DISTINCT r.id)::int AS frozen_run_count
+      FROM ludy_hr.payroll_run r
+      WHERE r.org_id = ${ctx.orgId}::uuid
+        AND r.legal_entity_id = ${entityId}::uuid
+        AND r.status IN ('approved', 'paid', 'closed')
+        AND r.month >= ${fromMonth}
+        AND r.month <= ${toMonth}
+        AND ${legalEntityScopeSql('r.legal_entity_id')}
+      GROUP BY r.month
+    ),
+    con_payouts AS (
+      SELECT cp.payout_month AS month, cp.contractor_id, cp.pit_amount
+      FROM ludy_hr.contractor_payout cp
+      WHERE cp.org_id = ${ctx.orgId}::uuid
+        AND cp.legal_entity_id = ${entityId}::uuid
+        AND cp.status IN ('approved', 'paid')
+        AND cp.payout_month <= ${toMonth}
+        AND ${legalEntityScopeSql('cp.legal_entity_id')}
+    ),
+    emp_cur_month AS (
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT employee_id) FILTER (WHERE pit <> 0)::int AS emp_count,
+        COALESCE(pg_catalog.sum(pit), 0)::text AS emp_pit
+      FROM emp_lines
+      WHERE month >= ${fromMonth}
+      GROUP BY month
+    ),
+    con_cur_month AS (
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT contractor_id) FILTER (WHERE pit_amount <> 0)::int AS con_count,
+        COALESCE(pg_catalog.sum(pit_amount), 0)::text AS con_pit
+      FROM con_payouts
+      WHERE month >= ${fromMonth}
+      GROUP BY month
+    ),
+    cur_months AS (
+      SELECT month FROM frozen_runs
+      UNION
+      SELECT month FROM emp_cur_month
+      UNION
+      SELECT month FROM con_cur_month
+    ),
+    cur_month_rows AS (
+      SELECT
+        cm.month,
+        COALESCE(fr.frozen_run_count, 0)::int AS frozen_run_count,
+        COALESCE(em.emp_count, 0)::int AS emp_count,
+        COALESCE(cn.con_count, 0)::int AS con_count,
+        COALESCE(em.emp_pit, '0') AS emp_pit,
+        COALESCE(cn.con_pit, '0') AS con_pit
+      FROM cur_months cm
+      LEFT JOIN frozen_runs fr ON fr.month = cm.month
+      LEFT JOIN emp_cur_month em ON em.month = cm.month
+      LEFT JOIN con_cur_month cn ON cn.month = cm.month
+    ),
+    annual_counts AS (
+      SELECT
+        (SELECT pg_catalog.count(DISTINCT employee_id)::int FROM emp_lines WHERE month >= ${fromMonth} AND pit <> 0) AS annual_emp_count,
+        (SELECT pg_catalog.count(DISTINCT contractor_id)::int FROM con_payouts WHERE month >= ${fromMonth} AND pit_amount <> 0) AS annual_con_count,
+        (SELECT COALESCE(pg_catalog.sum(pit), 0)::text FROM emp_lines WHERE month >= ${fromMonth}) AS annual_emp_pit,
+        (SELECT COALESCE(pg_catalog.sum(pit_amount), 0)::text FROM con_payouts WHERE month >= ${fromMonth}) AS annual_con_pit
+    ),
+    prior_emp_month AS (
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT employee_id) FILTER (WHERE pit <> 0)::int AS emp_count,
+        COALESCE(pg_catalog.sum(pit), 0)::text AS emp_pit
+      FROM emp_lines
+      WHERE month < ${fromMonth}
+      GROUP BY month
+    ),
+    prior_con_month AS (
+      SELECT
+        month,
+        pg_catalog.count(DISTINCT contractor_id) FILTER (WHERE pit_amount <> 0)::int AS con_count,
+        COALESCE(pg_catalog.sum(pit_amount), 0)::text AS con_pit
+      FROM con_payouts
+      WHERE month < ${fromMonth}
+      GROUP BY month
+    ),
+    prior_months AS (
+      SELECT month FROM prior_emp_month
+      UNION
+      SELECT month FROM prior_con_month
+    ),
+    prior_month_rows AS (
+      SELECT
+        pm.month,
+        COALESCE(pe.emp_count, 0)::int AS emp_count,
+        COALESCE(pc.con_count, 0)::int AS con_count,
+        COALESCE(pe.emp_pit, '0') AS emp_pit,
+        COALESCE(pc.con_pit, '0') AS con_pit
+      FROM prior_months pm
+      LEFT JOIN prior_emp_month pe ON pe.month = pm.month
+      LEFT JOIN prior_con_month pc ON pc.month = pm.month
+    ),
+    prior_safety AS (
+      SELECT
+        COALESCE(
+          pg_catalog.bool_or(
+            pmr.month >= ${prevFromMonth}
+            AND (pmr.emp_count = 1 OR pmr.con_count = 1 OR pmr.emp_count + pmr.con_count = 1)
+          ),
+          false
+        ) AS has_solo_prev_year_month
+      FROM prior_month_rows pmr
+    )
+    SELECT
+      ac.annual_emp_count,
+      ac.annual_con_count,
+      ac.annual_emp_pit,
+      ac.annual_con_pit,
+      ps.has_solo_prev_year_month,
+      COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object(
+              'month', pmr.month,
+              'empCount', pmr.emp_count,
+              'conCount', pmr.con_count,
+              'empPit', pmr.emp_pit,
+              'conPit', pmr.con_pit
+            )
+            ORDER BY pmr.month DESC
+          )
+          FROM prior_month_rows pmr
+        ),
+        '[]'::jsonb
+      ) AS prior_months,
+      COALESCE(
+        (
+          SELECT pg_catalog.jsonb_agg(
+            pg_catalog.jsonb_build_object(
+              'month', cmr.month,
+              'frozenRunCount', cmr.frozen_run_count,
+              'empCount', cmr.emp_count,
+              'conCount', cmr.con_count,
+              'empPit', cmr.emp_pit,
+              'conPit', cmr.con_pit
+            )
+            ORDER BY cmr.month ASC
+          )
+          FROM cur_month_rows cmr
+        ),
+        '[]'::jsonb
+      ) AS months
+    FROM annual_counts ac
+    CROSS JOIN prior_safety ps
+  `.execute(ctx.trx);
+
+  const snapshot = snapshotRes.rows[0];
+  const rawMonths = snapshot?.months ?? [];
+  const parsedMonths: PitSnapshotMonthRow[] =
+    typeof rawMonths === 'string' ? (JSON.parse(rawMonths) as PitSnapshotMonthRow[]) : rawMonths;
+  const snapshotByMonth = new Map<string, PitSnapshotMonthRow>();
+  for (const m of parsedMonths) snapshotByMonth.set(m.month, m);
+
+  const rawPriorMonths = snapshot?.prior_months ?? [];
+  const parsedPriorMonths: PitSnapshotPriorMonthRow[] =
+    typeof rawPriorMonths === 'string'
+      ? (JSON.parse(rawPriorMonths) as PitSnapshotPriorMonthRow[])
+      : rawPriorMonths;
+
+  const annualEmpCount = Number(snapshot?.annual_emp_count ?? 0);
+  const annualConCount = Number(snapshot?.annual_con_count ?? 0);
+  const hasSoloPrevYearMonth = Boolean(snapshot?.has_solo_prev_year_month ?? false);
+
+  const employeePitTotalDec = money(snapshot?.annual_emp_pit ?? '0');
+  const contractorPitTotalDec = money(snapshot?.annual_con_pit ?? '0');
+  const expectedTotalPitDec = employeePitTotalDec.plus(contractorPitTotalDec);
+
+  // Guard opening/closing/annual GL and monthly GL figures whenever GL is available and either:
+  // - the immediately preceding year had a solo monthly cohort (covers late-posted Jan accruals
+  //   even with a zero opening balance), OR
+  // - opening GL 3335 is non-zero and cannot be proven to equal the sum of the most recent N
+  //   whole prior months with safe cohorts (prevents solo prior-year carryovers AND partial
+  //   pre-year settlements from leaking, while allowing routine year-end December carryover).
+  const openingCreditDec = money(core.gl3335OpeningCredit);
+  const openingDebitDec = money(core.gl3335OpeningDebit);
+  const hasOpeningBalance = !openingCreditDec.isZero() || !openingDebitDec.isZero();
+  let openingProvenBySafeTrailingMonths = false;
+  if (hasOpeningBalance && openingDebitDec.isZero() && openingCreditDec.isPositive()) {
+    let trailingSum = money(0);
+    for (const pm of parsedPriorMonths) {
+      const pe = Number(pm.empCount ?? 0);
+      const pc = Number(pm.conCount ?? 0);
+      const pmPit = money(pm.empPit ?? '0').plus(money(pm.conPit ?? '0'));
+      if (pe === 1 || pc === 1 || pe + pc === 1) {
+        break;
+      }
+      trailingSum = trailingSum.plus(pmPit);
+      if (trailingSum.equals(openingCreditDec)) {
+        openingProvenBySafeTrailingMonths = true;
+        break;
+      }
+    }
+  }
+  const prevYearUnsafe =
+    core.glAvailable &&
+    (hasSoloPrevYearMonth || (hasOpeningBalance && !openingProvenBySafeTrailingMonths));
+
+  const states = core.months.map((row) => {
+    const snap = snapshotByMonth.get(row.month);
+    const empCount = Number(snap?.empCount ?? 0);
+    const conCount = Number(snap?.conCount ?? 0);
+    const frozenRunCount = Number(snap?.frozenRunCount ?? 0);
+    const empPitDec = money(snap?.empPit ?? '0');
+    const conPitDec = money(snap?.conPit ?? '0');
+    const expectedPitDec = empPitDec.plus(conPitDec);
+    const glCreditDec = money(row.gl3335Credit);
+    const glDebitDec = money(row.gl3335Debit);
+    const deltaDec = expectedPitDec.minus(glCreditDec);
+    const monthStatus = expectedPitDec.equals(money(row.expectedPit))
+      ? row.status
+      : classifyPitAnnualStatus({
+          expectedPit: expectedPitDec,
+          glOpeningCredit: money(0),
+          glCredit: glCreditDec,
+          glDebit: glDebitDec,
+        });
+    const combinedCount = empCount + conCount;
+    const hasActivity =
+      empCount > 0 || conCount > 0 || !glCreditDec.isZero() || !glDebitDec.isZero();
+    const suppressed = empCount === 1 || conCount === 1 || combinedCount === 1;
+    return {
+      row: {
+        ...row,
+        frozenRunCount,
+        employeePit: toMoney(empPitDec),
+        contractorPit: toMoney(conPitDec),
+        expectedPit: toMoney(expectedPitDec),
+        delta: toMoney(deltaDec),
+        status: monthStatus,
+      },
+      empCount,
+      conCount,
+      combinedCount,
+      hasActivity,
+      suppressed,
+    };
+  });
+
+  const directSuppressed = states.filter((s) => s.suppressed);
+  let forceTotalsSuppressed = false;
+
+  // Complementary suppression across months:
+  // 1. If exactly 1 month is directly suppressed, also suppress the smallest active unsuppressed month
+  //    so (annual total - sum of visible months) cannot reconstruct that solo month's exact PIT.
+  if (directSuppressed.length === 1) {
+    const candidates = states
+      .filter((s) => !s.suppressed && s.hasActivity)
+      .sort((a, b) => a.combinedCount - b.combinedCount || (a.row.month < b.row.month ? -1 : 1));
+    if (candidates.length === 0) {
+      forceTotalsSuppressed = true;
+    } else {
+      candidates[0]!.suppressed = true;
+    }
+  }
+
+  // 2. Union guard: if any suppressed month has exactly 1 employee (or contractor) contributor and no
+  //    suppressed month has >= 2, also suppress the smallest unsuppressed month with >= 2 (or suppress
+  //    annual totals when none exists) so subtracting visible months never isolates one person across months.
+  const hasSuppressedSingleEmp = states.some((s) => s.suppressed && s.empCount === 1);
+  const hasSuppressedMultiEmp = states.some((s) => s.suppressed && s.empCount >= 2);
+  if (hasSuppressedSingleEmp && !hasSuppressedMultiEmp) {
+    const multiEmpCandidates = states
+      .filter((s) => !s.suppressed && s.empCount >= 2)
+      .sort((a, b) => a.empCount - b.empCount || (a.row.month < b.row.month ? -1 : 1));
+    if (multiEmpCandidates.length === 0) {
+      forceTotalsSuppressed = true;
+    } else {
+      multiEmpCandidates[0]!.suppressed = true;
+    }
+  }
+
+  const hasSuppressedSingleCon = states.some((s) => s.suppressed && s.conCount === 1);
+  const hasSuppressedMultiCon = states.some((s) => s.suppressed && s.conCount >= 2);
+  if (hasSuppressedSingleCon && !hasSuppressedMultiCon) {
+    const multiConCandidates = states
+      .filter((s) => !s.suppressed && s.conCount >= 2)
+      .sort((a, b) => a.conCount - b.conCount || (a.row.month < b.row.month ? -1 : 1));
+    if (multiConCandidates.length === 0) {
+      forceTotalsSuppressed = true;
+    } else {
+      multiConCandidates[0]!.suppressed = true;
+    }
+  }
+
+  const employeePitSuppressed = annualEmpCount === 1;
+  const contractorPitSuppressed = annualConCount === 1;
+  const totalsSuppressed =
+    forceTotalsSuppressed ||
+    employeePitSuppressed ||
+    contractorPitSuppressed ||
+    annualEmpCount + annualConCount === 1;
+  const glAnnualCreditDec = money(core.gl3335AnnualCredit);
+  const glAnnualDebitDec = money(core.gl3335AnnualDebit);
+  const expectedAnnualPostedPitDec = states.reduce((acc, s) => {
+    const glCreditDec = money(s.row.gl3335Credit);
+    return glCreditDec.isZero() ? acc : acc.plus(money(s.row.expectedPit));
+  }, money(0));
+  // Guard against partial posting subsets and cross-module GL-vs-HR snapshot races (including
+  // stale annual reads): if any month with non-zero GL credit differs from its expected PIT, OR
+  // annual GL 3335 credit differs from the sum of expected PIT across posted months, null GL
+  // figures/deltas while keeping status/discrepancy counts visible.
+  // Fully unposted months (glCredit = 0) reveal no posted subset and are skipped so a single
+  // unposted multi-payer month does not hide GL figures for already-matched months.
+  const hasGlCreditMismatch =
+    core.glAvailable &&
+    (states.some((s) => {
+      const glCreditDec = money(s.row.gl3335Credit);
+      return !glCreditDec.isZero() && !glCreditDec.equals(money(s.row.expectedPit));
+    }) ||
+      !glAnnualCreditDec.equals(expectedAnnualPostedPitDec));
+  // Guard against a debit posted against an unposted month (credit = 0, expectedPit > 0, debit != 0),
+  // e.g. A remitted before the accrual is posted, leaving annualDebit = A and unpaidRemaining = B.
+  const hasUnpostedDebit =
+    core.glAvailable &&
+    states.some((s) => {
+      const glCreditDec = money(s.row.gl3335Credit);
+      const glDebitDec = money(s.row.gl3335Debit);
+      return glCreditDec.isZero() && !glDebitDec.isZero() && !money(s.row.expectedPit).isZero();
+    });
+  // Whole-month cohort settlement boundaries: opening balance plus any chronological prefix of
+  // posted current-year months. Every non-zero cumulative debit (monthly running total AND annual
+  // total) must land on one of these boundaries; otherwise a split remittance (e.g. Jan debit = A,
+  // Feb debit = B) or partial arrears settlement suppresses all debit/closing/unpaid figures,
+  // while routine December-unpaid / next-month remittance stays visible.
+  const allowedDebitBoundaries = new Set<string>([toMoney(money(0)), toMoney(openingCreditDec)]);
+  let runningBoundaryDec = openingCreditDec;
+  for (const s of states) {
+    const glCreditDec = money(s.row.gl3335Credit);
+    if (!glCreditDec.isZero()) {
+      runningBoundaryDec = runningBoundaryDec.plus(money(s.row.expectedPit));
+      allowedDebitBoundaries.add(toMoney(runningBoundaryDec));
+    }
+  }
+  let hasSplitOrPartialDebit = false;
+  if (core.glAvailable) {
+    let cumDebitDec = money(0);
+    for (const s of states) {
+      const glDebitDec = money(s.row.gl3335Debit);
+      if (glDebitDec.isNegative()) {
+        hasSplitOrPartialDebit = true;
+        break;
+      }
+      if (glDebitDec.isPositive()) {
+        cumDebitDec = cumDebitDec.plus(glDebitDec);
+        if (!allowedDebitBoundaries.has(toMoney(cumDebitDec))) {
+          hasSplitOrPartialDebit = true;
+          break;
+        }
+      }
+    }
+  }
+  const hasAnnualPartialDebit =
+    core.glAvailable &&
+    (glAnnualDebitDec.isNegative() ||
+      (glAnnualDebitDec.isPositive() && !allowedDebitBoundaries.has(toMoney(glAnnualDebitDec))));
+  // Because PIT for month M is normally remitted via GL 3335 debit in M+1 (or posted late),
+  // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed,
+  // when a prior period had a solo/unproven cohort, or when GL credit differs from expected PIT.
+  const anyMonthSuppressed = states.some((s) => s.suppressed);
+  const suppressAllMonthGl =
+    !core.glAvailable || anyMonthSuppressed || totalsSuppressed || prevYearUnsafe || hasGlCreditMismatch;
+  // Also null all eight annual GL totals when GL is unavailable/partial, any tax-year month is
+  // suppressed, a prior period is unsafe, or GL credit differs from expected PIT so partial
+  // ledger sums, remittance timing, or a partial posting subset never reconstruct a solo taxpayer.
+  const suppressAnnualGl =
+    !core.glAvailable || anyMonthSuppressed || prevYearUnsafe || hasGlCreditMismatch;
+  const suppressAnnualDebit =
+    suppressAnnualGl || hasAnnualPartialDebit || hasSplitOrPartialDebit || hasUnpostedDebit;
+  const suppressMonthDebit =
+    suppressAllMonthGl || hasAnnualPartialDebit || hasSplitOrPartialDebit || hasUnpostedDebit;
+
+  let mismatchMonths = 0;
+  let unpostedMonths = 0;
+  let partialPaymentMonths = 0;
+  let matchedMonths = 0;
+  let notDueMonths = 0;
+  let frozenRunCount = 0;
+  let suppressedMonthCount = 0;
+
+  const months: HrVyOpsPitAnnualMonthRow[] = states.map(({ row, suppressed }) => {
+    frozenRunCount += row.frozenRunCount;
+    if (suppressed) suppressedMonthCount += 1;
+    switch (row.status) {
+      case 'mismatch':
+        mismatchMonths += 1;
+        break;
+      case 'unposted':
+        unpostedMonths += 1;
+        break;
+      case 'partial_payment':
+        partialPaymentMonths += 1;
+        break;
+      case 'matched':
+        matchedMonths += 1;
+        break;
+      case 'not_due':
+        notDueMonths += 1;
+        break;
+    }
+    return {
+      month: row.month,
+      frozenRunCount: row.frozenRunCount,
+      status: row.status,
+      suppressed,
+      employeePit: suppressed ? null : row.employeePit,
+      contractorPit: suppressed ? null : row.contractorPit,
+      expectedPit: suppressed ? null : row.expectedPit,
+      gl3335Credit: suppressAllMonthGl || suppressed ? null : row.gl3335Credit,
+      gl3335Debit:
+        suppressMonthDebit || row.status === 'partial_payment' || suppressed ? null : row.gl3335Debit,
+      delta: suppressAllMonthGl || suppressed ? null : row.delta,
+    };
+  });
+
+  const annualDeltaDec = expectedTotalPitDec.minus(glAnnualCreditDec);
+  const rawUnpaidDec = expectedTotalPitDec.minus(glAnnualDebitDec);
+  const unpaidRemainingDec = rawUnpaidDec.isPositive() ? rawUnpaidDec : money(0);
+  const status = classifyPitAnnualStatus({
+    expectedPit: expectedTotalPitDec,
+    glOpeningCredit: openingCreditDec,
+    glCredit: glAnnualCreditDec,
+    glDebit: glAnnualDebitDec,
+  });
+
+  // Intentionally omit core.legalEntityName and core.glWarning to keep the payload free of raw text.
+  return {
+    kind: 'pit_annual_reconcile_pack',
+    taxYear,
+    glAvailable: core.glAvailable,
+    status,
+    totalsSuppressed,
+    employeePitSuppressed,
+    contractorPitSuppressed,
+    totals: totalsSuppressed
+      ? {
+          employeePitTotal: null,
+          contractorPitTotal: null,
+          expectedTotalPit: null,
+          gl3335OpeningCredit: null,
+          gl3335OpeningDebit: null,
+          gl3335AnnualCredit: null,
+          gl3335AnnualDebit: null,
+          gl3335ClosingCredit: null,
+          gl3335ClosingDebit: null,
+          annualDelta: null,
+          unpaidRemaining: null,
+        }
+      : {
+          employeePitTotal: toMoney(employeePitTotalDec),
+          contractorPitTotal: toMoney(contractorPitTotalDec),
+          expectedTotalPit: toMoney(expectedTotalPitDec),
+          gl3335OpeningCredit: suppressAnnualGl ? null : core.gl3335OpeningCredit,
+          gl3335OpeningDebit: suppressAnnualGl ? null : core.gl3335OpeningDebit,
+          gl3335AnnualCredit: suppressAnnualGl ? null : core.gl3335AnnualCredit,
+          gl3335AnnualDebit: suppressAnnualDebit ? null : core.gl3335AnnualDebit,
+          gl3335ClosingCredit: suppressAnnualDebit ? null : core.gl3335ClosingCredit,
+          gl3335ClosingDebit: suppressAnnualDebit ? null : core.gl3335ClosingDebit,
+          annualDelta: suppressAnnualGl ? null : toMoney(annualDeltaDec),
+          unpaidRemaining: suppressAnnualDebit ? null : toMoney(unpaidRemainingDec),
+        },
+    discrepancies: {
+      mismatchMonths,
+      unpostedMonths,
+      partialPaymentMonths,
+      matchedMonths,
+      notDueMonths,
+      frozenRunCount,
+    },
+    suppressedMonthCount,
+    checklist: {
+      total: core.checklist.total,
+      eligible: core.checklist.eligible,
+      authorized: core.checklist.authorized,
+      pendingAuth: core.checklist.pendingAuth,
+      declined: core.checklist.declined,
+      missing03Tncn: core.checklist.missing03Tncn,
+      erasedCount: core.checklist.erasedCount,
+    },
+    months,
+  };
+}
+
 function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'payroll_close_readiness_pack': {
@@ -1977,6 +2531,45 @@ function draftTasksForPack(pack: HrVyOpsPackPayload): HrVyOpsDraftTaskSpec[] {
         },
       ];
     }
+    case 'pit_annual_reconcile_pack': {
+      const checklistIssues = pack.checklist.missing03Tncn + pack.checklist.pendingAuth;
+      if (!pack.glAvailable) {
+        const tasks: HrVyOpsDraftTaskSpec[] = [
+          {
+            key: 'pit_annual.gl_unavailable',
+            titleVi: `Kiểm tra dữ liệu sổ cái TK 3335 cho quyết toán TNCN năm ${pack.taxYear}`,
+            titleEn: `Check GL 3335 ledger availability for ${pack.taxYear} annual PIT reconciliation`,
+            priority: 'medium',
+            count: 1,
+          },
+        ];
+        if (checklistIssues > 0) {
+          tasks.push({
+            key: 'pit_annual.checklist_review',
+            titleVi: `Rà soát hồ sơ 08/UQ & 03/TNCN năm ${pack.taxYear} (${checklistIssues} mục ẩn danh)`,
+            titleEn: `Review 08/UQ & 03/TNCN readiness for ${pack.taxYear} (${checklistIssues} anonymized items)`,
+            priority: 'medium',
+            count: checklistIssues,
+          });
+        }
+        return tasks;
+      }
+      const monthIssues = pack.discrepancies.mismatchMonths + pack.discrepancies.unpostedMonths;
+      const statusNeedsReview = pack.status === 'mismatch' || pack.status === 'unposted';
+      const totalIssues = monthIssues + checklistIssues;
+      if (totalIssues === 0 && !statusNeedsReview) return [];
+      const displayCount = Math.max(totalIssues, statusNeedsReview ? 1 : 0);
+      const hasHigh = monthIssues > 0 || statusNeedsReview;
+      return [
+        {
+          key: 'pit_annual.reconcile_review',
+          titleVi: `Rà soát quyết toán TNCN năm ${pack.taxYear} (${displayCount} mục ẩn danh)`,
+          titleEn: `Review annual PIT reconciliation for ${pack.taxYear} (${displayCount} anonymized items)`,
+          priority: hasHigh ? 'high' : 'medium',
+          count: displayCount,
+        },
+      ];
+    }
   }
 }
 
@@ -2090,6 +2683,28 @@ function summarizePack(pack: HrVyOpsPackPayload): { summaryVi: string; summaryEn
       return {
         summaryVi: `Bảng công & ngoại lệ ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} chưa xác nhận, ${pack.signoff.disputed} khiếu nại, ${pack.exceptions.missingCheckoutCount} thiếu check-out${snapVi}, ${pack.exceptions.lateCount} trễ/${pack.exceptions.earlyLeaveCount} về sớm${otVi}, ${pack.suppressedDepartmentCount} phòng ban ẩn chi tiết (PDPL)${truncVi}.`,
         summaryEn: `Timesheet & exceptions ${pack.month} (${pack.periodStatus}): ${pack.signoff.pending} unconfirmed, ${pack.signoff.disputed} disputed, ${pack.exceptions.missingCheckoutCount} missing checkout${snapEn}, ${pack.exceptions.lateCount} late/${pack.exceptions.earlyLeaveCount} early${otEn}, ${pack.suppressedDepartmentCount} dept(s) suppressed (PDPL)${truncEn}.`,
+      };
+    }
+    case 'pit_annual_reconcile_pack': {
+      const supVi = pack.totalsSuppressed
+        ? `, ẩn tổng năm & ${pack.suppressedMonthCount} tháng (PDPL)`
+        : pack.suppressedMonthCount > 0
+          ? `, ẩn ${pack.suppressedMonthCount} tháng (PDPL)`
+          : '';
+      const supEn = pack.totalsSuppressed
+        ? `, annual & ${pack.suppressedMonthCount} month(s) suppressed (PDPL)`
+        : pack.suppressedMonthCount > 0
+          ? `, ${pack.suppressedMonthCount} month(s) suppressed (PDPL)`
+          : '';
+      if (!pack.glAvailable) {
+        return {
+          summaryVi: `Quyết toán TNCN ${pack.taxYear} (05/QTT-TNCN): chưa kiểm tra TK 3335 (không đủ dữ liệu sổ cái), ${pack.discrepancies.frozenRunCount} kỳ lương đã chốt, thiếu 03/TNCN: ${pack.checklist.missing03Tncn}, chờ 08/UQ: ${pack.checklist.pendingAuth}${supVi}.`,
+          summaryEn: `Annual PIT reconcile ${pack.taxYear} (05/QTT-TNCN): GL 3335 not checked (ledger unavailable), ${pack.discrepancies.frozenRunCount} frozen run(s), missing 03/TNCN: ${pack.checklist.missing03Tncn}, pending 08/UQ: ${pack.checklist.pendingAuth}${supEn}.`,
+        };
+      }
+      return {
+        summaryVi: `Quyết toán TNCN ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): đã đối chiếu TK 3335, ${pack.discrepancies.mismatchMonths} tháng lệch/${pack.discrepancies.unpostedMonths} chưa hạch toán/${pack.discrepancies.partialPaymentMonths} nộp một phần, thiếu 03/TNCN: ${pack.checklist.missing03Tncn}, chờ 08/UQ: ${pack.checklist.pendingAuth}${supVi}.`,
+        summaryEn: `Annual PIT reconcile ${pack.taxYear} (05/QTT-TNCN, ${pack.status}): GL 3335 reconciled, ${pack.discrepancies.mismatchMonths} mismatch/${pack.discrepancies.unpostedMonths} unposted/${pack.discrepancies.partialPaymentMonths} partial months, missing 03/TNCN: ${pack.checklist.missing03Tncn}, pending 08/UQ: ${pack.checklist.pendingAuth}${supEn}.`,
       };
     }
   }
@@ -2212,6 +2827,29 @@ export const hrVyOpsDispatch = defineCommand({
           new Date(),
         );
         pack = await buildTimesheetSignoffExceptionsPack(ctx, month, entity.id, tsCore, wb);
+        break;
+      }
+      case 'pit_annual_reconcile_pack': {
+        const yearNum = Number(asOf.slice(0, 4));
+        const monthNum = Number(asOf.slice(5, 7));
+        const defaultPitMonth =
+          monthNum <= 4 && yearNum - 1 >= 2020 ? `${yearNum - 1}-12` : `${yearNum}-12`;
+        const pitMonth = input.month ?? defaultPitMonth;
+        const taxYear = Number(pitMonth.slice(0, 4));
+        if (!Number.isInteger(taxYear) || taxYear < 2020 || taxYear > 2099) {
+          throw new DomainError(
+            'INVALID_INPUT',
+            400,
+            'Năm tính thuế quyết toán TNCN phải nằm trong khoảng 2020-2099',
+          );
+        }
+        // Call core helper directly on ctx (never ctx.query on sensitive queries).
+        const core = await computePitAnnualReconcile(ctx, {
+          taxYear,
+          ...(legalEntityId !== null ? { legalEntityId } : {}),
+        });
+        effectiveLegalEntityId = core.legalEntityId;
+        pack = await buildPitAnnualReconcilePack(ctx, core.legalEntityId, taxYear, core);
         break;
       }
     }

@@ -6,6 +6,7 @@ import {
   ipcMain,
   Notification,
   globalShortcut,
+  type BrowserWindowConstructorOptions,
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   type NotificationConstructorOptions,
@@ -222,7 +223,7 @@ const LONE_SURROGATE_GLOBAL_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800
 const ENCODED_TRAVERSAL_OR_SEP_RE = /%(?:2f|5c|2e)/i;
 
 const OFFLINE_FALLBACK_HTML =
-  '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><title>Mất kết nối - Ludy</title><style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box;color:#1f2937;background:#f9fafb;}main{max-width:440px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;box-shadow:0 1px 2px rgba(0,0,0,0.05);}h1{font-size:20px;margin:0 0 8px;}p{margin:0 0 8px;line-height:1.5;color:#374151;}.sub{font-size:13px;color:#4b5563;margin-top:12px;}</style></head><body><main><div role="alert"><h1>Không thể kết nối tới Ludy</h1><p>Vui lòng kiểm tra kết nối mạng rồi mở lại cửa sổ Ludy từ khay hệ thống.</p><p class="sub" lang="en">Offline: Unable to reach the Ludy server. Check your connection and reopen Ludy from the system tray.</p></div></main></body></html>';
+  '<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><title>Mất kết nối - Ludy</title><style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:56px 24px 24px;box-sizing:border-box;color:#1f2937;background:#f9fafb;}.titlebar-drag{position:fixed;top:0;left:0;right:0;height:40px;-webkit-app-region:drag;}main{max-width:440px;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:24px;box-shadow:0 1px 2px rgba(0,0,0,0.05);}h1{font-size:20px;margin:0 0 8px;}p{margin:0 0 8px;line-height:1.5;color:#374151;}.sub{font-size:13px;color:#4b5563;margin-top:12px;}</style></head><body><div class="titlebar-drag" aria-hidden="true"></div><main><div role="alert"><h1>Không thể kết nối tới Ludy</h1><p>Vui lòng kiểm tra kết nối mạng rồi mở lại cửa sổ Ludy từ khay hệ thống.</p><p class="sub" lang="en">Offline: Unable to reach the Ludy server. Check your connection and reopen Ludy from the system tray.</p></div></main></body></html>';
 const OFFLINE_FALLBACK_URL = `data:text/html;charset=utf-8,${encodeURIComponent(OFFLINE_FALLBACK_HTML)}`;
 
 interface ParsedWorkspaceUrl {
@@ -432,6 +433,16 @@ function isWindowAtOrigin(win: BrowserWindow, allowedOrigin: string): boolean {
   return hasExpectedWindowOrigin(win, allowedOrigin);
 }
 
+export function buildWorkspaceTitleBarOptions(
+  platform: NodeJS.Platform = process.platform,
+): Pick<BrowserWindowConstructorOptions, 'titleBarStyle' | 'trafficLightPosition'> {
+  if (platform !== 'darwin') return {};
+  return {
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 14, y: 12 },
+  };
+}
+
 export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
   let rawLudyUrl: string | null | undefined;
   try {
@@ -510,6 +521,7 @@ export function ensureWorkspaceWindow(config: DesktopConfig): Promise<void> {
       minWidth: 800,
       minHeight: 600,
       show: false,
+      ...buildWorkspaceTitleBarOptions(),
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true,
