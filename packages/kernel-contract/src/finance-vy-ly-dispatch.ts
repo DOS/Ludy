@@ -2,7 +2,7 @@
 // Shared contracts for Wave 31-3 Vy -> Ly autonomous action-proposal dispatch (#13376):
 // - Vy (gm) is the sole user-facing conversational Q&A and task-dispatch interface (DESIGN.md 1.1).
 // - Ly (finance) is a hired operational coworker, never a chatbot or chat endpoint.
-// - All 12 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
+// - All 13 dispatch handlers produce strictly unposted/unsent drafts requiring human approval:
 //   1. month_end_close_pack (delegates to Wave 31-1 finance.close.autopilot_prepare)
 //   2. ar_reminder_drafts (unposted/unsent AR reminder draft proposal; zero Email/Zalo/SMS send)
 //   3. ap_payout_batch_draft (unposted AP payout batch draft proposal; zero bank transfer/posting)
@@ -15,6 +15,7 @@
 //  10. cit_evidence_and_expense_variance_pack (reads evaluateCitExpenseEvidencePeriod + financeExpenseVariance; zero post/send/transfer)
 //  11. working_capital_and_inventory_health_pack (reads financeWorkingCapitalWorkbench + financeInventoryHealthWorkbench; zero post/send/transfer)
 //  12. tax_filing_and_purchase_reconcile_pack (reads collectMissing/reconcilePeriod + financeCitEstimate + loadFctPeriodReport + tax_filing_receipt; zero post/send/file)
+//  13. close_intelligence_and_cap_guard_pack (reads computeVarianceMemo + computeCashflowTaxTrends + computeCloseSummaryDraft + financeCapitalizationGuard + evaluateTbSupportingRollForwardPeriod + stockCloseCheck; zero post/send/file)
 import { z } from 'zod';
 import { zAccountingRegime } from './accounting-standards.ts';
 import { BAD_DEBT_KINDS } from './finance-bad-debt-provision.ts';
@@ -34,6 +35,12 @@ import {
   zTaxFilingLifecycleState,
   zTaxFilingReturnKind,
 } from './finance-month-end.ts';
+import {
+  TB_SUPPORTING_ACCOUNT_CODES,
+  zTbSupportingAccountCode,
+  zTbSupportingBalanceChange,
+  zTbSupportingFolderStatus,
+} from './finance-tax-audit-dossier.ts';
 import { UNUSUAL_MAX_HITS, zUnusualControlGroup, zUnusualEntryRule } from './finance-unusual-entries.ts';
 import {
   zWorkingCapitalConcentrationFlagReason,
@@ -88,6 +95,7 @@ export const VY_LY_DISPATCH_KINDS = [
   'cit_evidence_and_expense_variance_pack',
   'working_capital_and_inventory_health_pack',
   'tax_filing_and_purchase_reconcile_pack',
+  'close_intelligence_and_cap_guard_pack',
 ] as const;
 export type VyLyDispatchKind = (typeof VY_LY_DISPATCH_KINDS)[number];
 export const zVyLyDispatchKind = z.enum(VY_LY_DISPATCH_KINDS);
@@ -113,7 +121,61 @@ export const VY_LY_CASH_SHORTFALL_WEEKS_MAX = 13;
 export const VY_LY_CIT_EVIDENCE_CATEGORIES_MAX = CIT_EVIDENCE_CATEGORY_VALUES.length;
 export const VY_LY_EXPENSE_VARIANCE_ITEMS_MAX = EXPENSE_VARIANCE_MAX_LINES;
 export const VY_LY_TAX_FILING_RETURN_KINDS_MAX = TAX_FILING_RETURN_KIND_VALUES.length;
+export const VY_LY_VARIANCE_FLAGGED_MAX = 12;
+export const VY_LY_TB_ATTENTION_MAX = TB_SUPPORTING_ACCOUNT_CODES.length;
 export const VY_LY_NOTE_MAX_CHARS = 240;
+
+export const VY_LY_VARIANCE_CATEGORIES = [
+  'vat_input',
+  'vat_output',
+  'revenue',
+  'pit',
+  'cit',
+  'bank_cash',
+  'flux_mom',
+  'flux_yoy',
+] as const;
+export const zVyLyVarianceCategory = z.enum(VY_LY_VARIANCE_CATEGORIES);
+
+export const VY_LY_VARIANCE_MATERIALITIES = [
+  'material',
+  'moderate',
+  'aligned',
+  'missing_source',
+  'zero_baseline',
+] as const;
+export const zVyLyVarianceMateriality = z.enum(VY_LY_VARIANCE_MATERIALITIES);
+
+export const VY_LY_VARIANCE_SOURCE_STATUSES = [
+  'compared',
+  'missing_source',
+  'zero_baseline',
+] as const;
+export const zVyLyVarianceSourceStatus = z.enum(VY_LY_VARIANCE_SOURCE_STATUSES);
+
+export const VY_LY_TREND_ALERT_CODES = [
+  'NEGATIVE_CASHFLOW_STREAK',
+  'NEGATIVE_ENDING_CASH',
+  'VAT_PAYABLE_SPIKE',
+  'INVOICE_VAT_DIFF_SPIKE',
+  'INPUT_TO_OUTPUT_VAT_HIGH',
+  'INPUT_TO_OUTPUT_VAT_LOW',
+  'EFFECTIVE_VAT_RATE_SHIFT',
+  'DSO_SPIKE',
+  'DPO_SPIKE',
+  'MISSING_PERIOD_DATA',
+] as const;
+export const zVyLyTrendAlertCode = z.enum(VY_LY_TREND_ALERT_CODES);
+
+export const VY_LY_CLOSE_SUMMARY_COMPLETENESS = ['complete', 'partial', 'no_data'] as const;
+export const zVyLyCloseSummaryCompleteness = z.enum(VY_LY_CLOSE_SUMMARY_COMPLETENESS);
+
+export const zVyLyCloseIntelLookback = z.union([
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+  z.literal(6),
+]);
 
 export const VY_LY_TAX_SCAN_SKIP_REASONS = ['non_vn_or_non_vnd'] as const;
 export const zVyLyTaxScanSkipReason = z.enum(VY_LY_TAX_SCAN_SKIP_REASONS);
@@ -288,6 +350,16 @@ export const zVyLyTaxFilingAndPurchaseReconcilePackInput = z.strictObject({
   taintedAiInput: z.boolean().optional(),
 });
 
+export const zVyLyCloseIntelligenceAndCapGuardPackInput = z.strictObject({
+  kind: z.literal('close_intelligence_and_cap_guard_pack'),
+  month: zCloseMonth,
+  lookbackMonths: zVyLyCloseIntelLookback.optional(),
+  legalEntityId: zId.optional(),
+  lang: z.enum(['vi', 'en']).optional(),
+  idempotencyKey: zVyLyDispatchKey,
+  taintedAiInput: z.boolean().optional(),
+});
+
 export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyMonthEndCloseInput,
   zVyLyArReminderDraftsInput,
@@ -301,6 +373,7 @@ export const zVyLyDispatchInput = z.discriminatedUnion('kind', [
   zVyLyCitEvidenceAndExpenseVariancePackInput,
   zVyLyWorkingCapitalAndInventoryHealthPackInput,
   zVyLyTaxFilingAndPurchaseReconcilePackInput,
+  zVyLyCloseIntelligenceAndCapGuardPackInput,
 ]);
 export type VyLyDispatchInput = z.infer<typeof zVyLyDispatchInput>;
 
@@ -487,6 +560,42 @@ export const zVyLyTaxFilingReceiptStatusItem = z.strictObject({
   latestSubmittedOn: zLocalDate.nullable(),
 });
 export type VyLyTaxFilingReceiptStatusItem = z.infer<typeof zVyLyTaxFilingReceiptStatusItem>;
+
+export const VY_LY_VARIANCE_LINE_KEYS = [
+  'vat_input',
+  'vat_output',
+  'revenue',
+  'pit',
+  'cit',
+  'bank_cash',
+  'mom_revenue',
+  'mom_expense',
+  'yoy_revenue',
+  'yoy_expense',
+] as const;
+export const zVyLyVarianceLineKey = z.enum(VY_LY_VARIANCE_LINE_KEYS);
+
+export const zVyLyVarianceMemoFlaggedItem = z.strictObject({
+  lineKey: zVyLyVarianceLineKey,
+  category: zVyLyVarianceCategory,
+  materiality: zVyLyVarianceMateriality,
+  sourceStatus: zVyLyVarianceSourceStatus,
+  taxOrBaselineAmount: zVyLySignedDecimalAmount.nullable(),
+  glOrCurrentAmount: zVyLySignedDecimalAmount.nullable(),
+  deltaAmount: zVyLySignedDecimalAmount.nullable(),
+  deltaPct: z.string().max(24).nullable(),
+});
+export type VyLyVarianceMemoFlaggedItem = z.infer<typeof zVyLyVarianceMemoFlaggedItem>;
+
+export const zVyLyTbAttentionAccountItem = z.strictObject({
+  accountCode: zTbSupportingAccountCode,
+  displayAccountCode: z.string().min(1).max(32),
+  folderStatus: zTbSupportingFolderStatus,
+  balanceChange: zTbSupportingBalanceChange,
+  currentClosingNet: zVyLySignedDecimalAmount,
+  deltaNet: zVyLySignedDecimalAmount,
+});
+export type VyLyTbAttentionAccountItem = z.infer<typeof zVyLyTbAttentionAccountItem>;
 
 export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
   z.strictObject({
@@ -894,6 +1003,113 @@ export const zVyLyDraftAckPayload = z.discriminatedUnion('draftType', [
       storedKindCount: z.number().int().min(0).max(VY_LY_TAX_FILING_RETURN_KINDS_MAX),
       totalKindCount: z.literal(7),
       statuses: z.array(zVyLyTaxFilingReceiptStatusItem).length(VY_LY_TAX_FILING_RETURN_KINDS_MAX),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: zVyLyDecimalAmount,
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    requiresHumanApproval: z.literal(true),
+    outboundSendAllowed: z.literal(false),
+    ledgerPostAllowed: z.literal(false),
+    bankTransferAllowed: z.literal(false),
+    autoFilingAllowed: z.literal(false),
+  }),
+  z.strictObject({
+    source: z.literal('vy_to_ly'),
+    draftType: z.literal('close_intelligence_and_cap_guard_pack'),
+    legalEntityId: zId,
+    dispatchKey: zVyLyDispatchKey,
+    dispatchRequestHash: z.string().regex(/^[0-9a-f]{64}$/),
+    month: zCloseMonth,
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    localizationPack: zLocalizationPack,
+    regime: zAccountingRegime,
+    varianceMemo: z.strictObject({
+      status: z.enum(['ok', 'no_data']),
+      hasData: z.boolean(),
+      skippedReason: z.enum(['period_too_large']).nullable(),
+      materialCount: z.number().int().nonnegative(),
+      moderateCount: z.number().int().nonnegative(),
+      alignedCount: z.number().int().nonnegative(),
+      zeroBaselineCount: z.number().int().nonnegative(),
+      missingSourceCount: z.number().int().nonnegative(),
+      totalCount: z.number().int().nonnegative(),
+      maxAbsDeltaAmount: zVyLyDecimalAmount,
+      flaggedItems: z.array(zVyLyVarianceMemoFlaggedItem).max(VY_LY_VARIANCE_FLAGGED_MAX),
+    }),
+    cashflowTaxTrends: z.strictObject({
+      status: z.enum(['ok', 'no_data']),
+      hasData: z.boolean(),
+      lookbackMonths: zVyLyCloseIntelLookback,
+      windowStartPeriod: zCloseMonth,
+      windowEndPeriod: zCloseMonth,
+      periodsInWindow: z.number().int().min(3).max(6),
+      periodsWithData: z.number().int().nonnegative(),
+      highCount: z.number().int().nonnegative(),
+      mediumCount: z.number().int().nonnegative(),
+      lowCount: z.number().int().nonnegative(),
+      totalAlertCount: z.number().int().nonnegative(),
+      maxNegativeNetStreak: z.number().int().nonnegative(),
+      currentNegativeNetStreak: z.number().int().nonnegative(),
+      latestEndingCash: zVyLySignedDecimalAmount.nullable(),
+      totalNetCashflow: zVyLySignedDecimalAmount.nullable(),
+      totalVatPayable: zVyLyDecimalAmount.nullable(),
+      latestDsoDays: z.string().max(32).nullable(),
+      latestDpoDays: z.string().max(32).nullable(),
+      alertCodes: z.array(zVyLyTrendAlertCode).max(VY_LY_TREND_ALERT_CODES.length),
+    }),
+    closeSummary: z.strictObject({
+      dataCompleteness: zVyLyCloseSummaryCompleteness,
+      skippedReason: z.enum(['period_too_large']).nullable(),
+      revenueTotal: zVyLySignedDecimalAmount.nullable(),
+      otherIncomeTotal: zVyLySignedDecimalAmount.nullable(),
+      cogsOrExpenseTotal: zVyLySignedDecimalAmount.nullable(),
+      interimProfitLoss: zVyLySignedDecimalAmount.nullable(),
+      vatPayable: zVyLyDecimalAmount.nullable(),
+      vatCreditCarriedForward: zVyLyDecimalAmount.nullable(),
+      pitPayable: zVyLyDecimalAmount.nullable(),
+      citPayable: zVyLyDecimalAmount.nullable(),
+      fctPayable: zVyLyDecimalAmount.nullable(),
+      totalTaxPayable: zVyLyDecimalAmount.nullable(),
+      periodLocked: z.boolean(),
+      riskBand: z.enum(TAX_RISK_BAND_VALUES),
+      hardBlockers: z.number().int().nonnegative(),
+      highCount: z.number().int().nonnegative(),
+      mediumCount: z.number().int().nonnegative(),
+      filingStatus: zTaxFilingLifecycleState,
+      missingSourceCount: z.number().int().nonnegative(),
+      internalWarningCount: z.number().int().nonnegative(),
+      draftSha256: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+    }),
+    capitalizationGuard: z.strictObject({
+      totalCandidates: z.number().int().nonnegative(),
+      tscdCount: z.number().int().nonnegative(),
+      prepaidCount: z.number().int().nonnegative(),
+      totalAtRisk: zVyLyDecimalAmount,
+      tscdExposure: zVyLyDecimalAmount,
+      prepaidExposure: zVyLyDecimalAmount,
+      tscdThreshold: zVyLyDecimalAmount,
+      prepaidMinThreshold: zVyLyDecimalAmount,
+      truncated: z.boolean(),
+    }),
+    tbRollForward: z.strictObject({
+      trackedAccountCount: z.number().int().nonnegative(),
+      completeCount: z.number().int().nonnegative(),
+      carriedForwardCount: z.number().int().nonnegative(),
+      needsEvidenceCount: z.number().int().nonnegative(),
+      needsNewEvidenceCount: z.number().int().nonnegative(),
+      partialSettlementCheckCount: z.number().int().nonnegative(),
+      settledCount: z.number().int().nonnegative(),
+      noBalanceCount: z.number().int().nonnegative(),
+      attentionRequiredCount: z.number().int().nonnegative(),
+      totalEvidenceCount: z.number().int().nonnegative(),
+      anyTruncated: z.boolean(),
+      attentionAccounts: z.array(zVyLyTbAttentionAccountItem).max(VY_LY_TB_ATTENTION_MAX),
+    }),
+    stockClose1381: z.strictObject({
+      balance1381: zVyLySignedDecimalAmount,
+      applies: z.boolean(),
     }),
     reviewBrief: z.string().max(600).nullable(),
     totalAmount: zVyLyDecimalAmount,

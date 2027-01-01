@@ -43,6 +43,7 @@ import {
   SubjectVault,
   parseVaultKey,
 } from '@ludy/kernel-runtime';
+import { Decimal, money } from '@ludy/l10n-vn';
 import { financeCommands, financeQueries } from '@ludy/mod-finance';
 import { createSessionStatusSource } from '../src/sessions.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
@@ -3325,6 +3326,13 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     const entityId = await getDefaultEntity(orgId);
     const otherEntityId = await getDefaultEntity(otherOrgId);
     const globalEntityId = await getDefaultEntity(globalOrgId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '2026-01-01')`,
+        [globalOrgId, globalEntityId],
+      ),
+    );
     const householdEntityId = await admin(
       async (c) =>
         (
@@ -3902,6 +3910,501 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
     expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
     expect(await countRows('ludy_finance.tax_filing_receipt', orgId)).toBe(beforeReceipts);
+    expect(await countRows('ludy_kernel.mail_message', orgId)).toBe(beforeMail);
+  });
+
+  it('Wave 49-2: dispatches close_intelligence_and_cap_guard_pack across TT133/TT99/Global USD with decimal.js totals, zero PII, #14310 redaction, RBAC/cross-org/entity/kill-switch safety, and zero side effects (#14335)', async () => {
+    const owner = await person('w49-owner');
+    const member = await person('w49-member');
+    const viewer = await person('w49-viewer');
+    const accountant = await person('w49-acct');
+    const otherOwner = await person('w49-other-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `W49Org ${randomUUID().slice(0, 6)}`);
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), `W49Other ${randomUUID().slice(0, 6)}`);
+    const { orgId: globalOrgId } = await createOrg(rt, asUser(owner), `W49Global ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(
+        `UPDATE ludy_kernel.tenant SET localization_pack = 'global', base_currency = 'USD', country_code = 'US' WHERE org_id = $1`,
+        [globalOrgId],
+      ),
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'viewer'), ($1, $4, 'member')`,
+        [orgId, member, viewer, accountant],
+      ),
+    );
+    const getDefaultEntity = async (targetOrgId: string) =>
+      admin(
+        async (c) =>
+          (
+            await c.query<{ id: string }>(
+              `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+              [targetOrgId],
+            )
+          ).rows[0]!.id,
+      );
+    const entityId = await getDefaultEntity(orgId);
+    const otherEntityId = await getDefaultEntity(otherOrgId);
+    const globalEntityId = await getDefaultEntity(globalOrgId);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'us_gaap', '2026.1', '2026-01-01')`,
+        [globalOrgId, globalEntityId],
+      ),
+    );
+    const tt99EntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'W49 TT99 Secret Corp', 'branch', $2) RETURNING id`,
+            [orgId, owner],
+          )
+        ).rows[0]!.id,
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.legal_entity_books (org_id, legal_entity_id, regime, chart_version, effective_from)
+         VALUES ($1, $2, 'tt99', '2026.1', '2026-01-01')`,
+        [orgId, tt99EntityId],
+      ),
+    );
+    await rt.execute(
+      'kernel.member.role.assign',
+      {
+        userId: accountant,
+        roleKey: 'finance.entity_chief_accountant',
+        legalEntityId: tt99EntityId,
+      },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    const dbToday = await admin(
+      async (c) => (await c.query<{ d: string }>(`SELECT CURRENT_DATE::text AS d`)).rows[0]!.d,
+    );
+    const currentMonth = dbToday.slice(0, 7);
+    const [curYearStr, curMonthStr] = currentMonth.split('-');
+    const curYear = Number(curYearStr);
+    const curMonthNum = Number(curMonthStr);
+    const prevMonth =
+      curMonthNum === 1
+        ? `${curYear - 1}-12`
+        : `${curYear}-${String(curMonthNum - 1).padStart(2, '0')}`;
+    const prevDate = `${prevMonth}-15`;
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'close_intelligence_and_cap_guard_pack',
+          month: prevMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w49-ci-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+    await setLyEntitlement(globalOrgId, 'active', true);
+
+    // Ordinary member & viewer rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'close_intelligence_and_cap_guard_pack',
+          month: prevMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w49-ci-member-01',
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'close_intelligence_and_cap_guard_pack',
+          month: prevMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w49-ci-viewer-01',
+        },
+        { actor: asUser(viewer), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-entity accountant blocked.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'close_intelligence_and_cap_guard_pack',
+          month: prevMonth,
+          legalEntityId: entityId,
+          idempotencyKey: 'w49-ci-xent-0001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'close_intelligence_and_cap_guard_pack',
+          month: prevMonth,
+          legalEntityId: tt99EntityId,
+          idempotencyKey: 'w49-ci-acct-0001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-org entity blocked.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'close_intelligence_and_cap_guard_pack',
+          month: prevMonth,
+          legalEntityId: otherEntityId,
+          idempotencyKey: 'w49-ci-xorg-0001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    // Future unstarted month rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'close_intelligence_and_cap_guard_pack',
+          month: '2099-12',
+          legalEntityId: entityId,
+          idempotencyKey: 'w49-ci-future-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'INVALID_PERIOD', status: 422 });
+
+    // Empty org returns status: 'empty' with zero fake draft proposals.
+    const emptyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: prevMonth,
+        legalEntityId: entityId,
+        idempotencyKey: 'w49-empty-0001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyRes.status).toBe('empty');
+    expect(emptyRes.createdProposalIds).toEqual([]);
+    expect(emptyRes.itemCount).toBe(0);
+    expect(emptyRes.totalAmount).toBe('0');
+
+    // Seed TT133 default entity: revenue + cap guard candidate (45M on 642) + 1381 debit (2.5M, applies=false under TT133).
+    const privateVendor = 'W49PrivateVendorCorp';
+    const tt133Jv1 = randomUUID();
+    const tt133Je1 = randomUUID();
+    const tt133Jv2 = randomUUID();
+    const tt133Je2 = randomUUID();
+    const tt133Jv3 = randomUUID();
+    const tt133Je3 = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_voucher (org_id, id, legal_entity_id, number, voucher_date, description)
+         VALUES ($1, $2, $3, 1, $4::date, $5),
+                ($1, $6, $3, 2, $4::date, $7),
+                ($1, $8, $3, 3, $4::date, 'Shortage 1381 test')`,
+        [orgId, tt133Jv1, entityId, prevDate, `Revenue ${privateVendor}`, tt133Jv2, `Laptop ${privateVendor}`, tt133Jv3],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3::date, $4, 'finance.journal_voucher', $5, $6),
+                ($1, $7, $3::date, $8, 'finance.journal_voucher', $9, $6),
+                ($1, $10, $3::date, 'Shortage 1381 test', 'finance.journal_voucher', $11, $6)`,
+        [
+          orgId,
+          tt133Je1,
+          prevDate,
+          `Revenue ${privateVendor}`,
+          tt133Jv1,
+          entityId,
+          tt133Je2,
+          `Laptop ${privateVendor}`,
+          tt133Jv2,
+          tt133Je3,
+          tt133Jv3,
+        ],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '131', 100000000::numeric, 0, $3),
+                ($1, $2, 2, '511', 0, 100000000::numeric, $3),
+                ($1, $4, 1, '642', 45000000::numeric, 0, $3),
+                ($1, $4, 2, '1121', 0, 45000000::numeric, $3),
+                ($1, $5, 1, '1381', 2500000::numeric, 0, $3),
+                ($1, $5, 2, '156', 0, 2500000::numeric, $3)`,
+        [orgId, tt133Je1, entityId, tt133Je2, tt133Je3],
+      );
+      await c.query('COMMIT');
+    });
+
+    // Seed TT99 entity: debit 1381 (applies=true under TT99!).
+    const tt99Jv = randomUUID();
+    const tt99Je = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_voucher (org_id, id, legal_entity_id, number, voucher_date, description)
+         VALUES ($1, $2, $3, 1, $4::date, 'TT99 shortage 1381')`,
+        [orgId, tt99Jv, tt99EntityId, prevDate],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3::date, 'TT99 shortage 1381', 'finance.journal_voucher', $4, $5)`,
+        [orgId, tt99Je, prevDate, tt99Jv, tt99EntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '1381', 3500000::numeric, 0, $3),
+                ($1, $2, 2, '156', 0, 3500000::numeric, $3)`,
+        [orgId, tt99Je, tt99EntityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    // Seed Global USD org: revenue entry on 4000 / 1100.
+    const glJv = randomUUID();
+    const glJe = randomUUID();
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO ludy_finance.journal_voucher (org_id, id, legal_entity_id, number, voucher_date, description)
+         VALUES ($1, $2, $3, 1, $4::date, 'Global USD sale')`,
+        [globalOrgId, glJv, globalEntityId, prevDate],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, $3::date, 'Global USD sale', 'finance.journal_voucher', $4, $5)`,
+        [globalOrgId, glJe, prevDate, glJv, globalEntityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '1100', 5000::numeric, 0, $3),
+                ($1, $2, 2, '4000', 0, 5000::numeric, $3)`,
+        [globalOrgId, glJe, globalEntityId],
+      );
+      await c.query('COMMIT');
+    });
+
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
+    const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
+    const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
+    const beforeMail = await countRows('ludy_kernel.mail_message', orgId);
+
+    // 1. TT133 dispatch.
+    const tt133Res = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: prevMonth,
+        lookbackMonths: 3,
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w49-ci-tt133-001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(tt133Res.status).toBe('prepared');
+    expect(tt133Res.postedEntriesCreated).toBe(0);
+    expect(tt133Res.outboundSendsCreated).toBe(0);
+    expect(tt133Res.bankTransfersCreated).toBe(0);
+    expect(tt133Res.tainted).toBe(true);
+
+    const tt133Detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: tt133Res.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(tt133Detail.vyLyDraft).not.toBeNull();
+    expect(() => zInboxVyLyDraftPreview.parse(tt133Detail.vyLyDraft)).not.toThrow();
+    if (tt133Detail.vyLyDraft?.draftType === 'close_intelligence_and_cap_guard_pack') {
+      expect(tt133Detail.vyLyDraft.regime).toBe('tt133');
+      expect(tt133Detail.vyLyDraft.capitalizationGuard.totalCandidates).toBe(1);
+      expect(tt133Detail.vyLyDraft.capitalizationGuard.totalAtRisk).toBe('45000000');
+      expect(tt133Detail.vyLyDraft.cashflowTaxTrends.lookbackMonths).toBe(3);
+      expect(tt133Detail.vyLyDraft.stockClose1381.balance1381).toBe('2500000');
+      expect(tt133Detail.vyLyDraft.stockClose1381.applies).toBe(false);
+      // Verify decimal.js totalAmount matches capAtRisk + (1381 when applies) + material/zero_baseline tax/GL deltas.
+      const tt133ExpectedVar = tt133Detail.vyLyDraft.varianceMemo.flaggedItems
+        .filter(
+          (i) =>
+            i.deltaAmount !== null &&
+            !i.category.startsWith('flux_') &&
+            (i.materiality === 'material' || i.materiality === 'zero_baseline'),
+        )
+        .reduce((acc, i) => acc.plus(money(i.deltaAmount!).abs()), money('0'));
+      const tt133ExpectedTotal = money(tt133Detail.vyLyDraft.capitalizationGuard.totalAtRisk)
+        .plus(tt133ExpectedVar)
+        .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+        .toFixed();
+      expect(tt133Detail.vyLyDraft.totalAmount).toBe(tt133ExpectedTotal);
+      expect(tt133Res.totalAmount).toBe(tt133ExpectedTotal);
+      // Zero PII leaked into draft payload or title.
+      expect(JSON.stringify(tt133Detail.vyLyDraft)).not.toContain(privateVendor);
+      expect(tt133Detail.title).not.toContain(privateVendor);
+    }
+
+    // #14310 non-admin redaction verified for both member and viewer.
+    await assertVyLyDraftRedacted(orgId, member, tt133Res.createdProposalIds[0]!, owner);
+    await assertVyLyDraftRedacted(orgId, viewer, tt133Res.createdProposalIds[0]!, owner);
+
+    // 2. TT99 dispatch triggers Circular 99 account 1381 warning.
+    const tt99Res = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: prevMonth,
+        legalEntityId: tt99EntityId,
+        lang: 'en',
+        idempotencyKey: 'w49-ci-tt99-0001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(tt99Res.status).toBe('prepared');
+    const tt99Detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: tt99Res.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    if (tt99Detail.vyLyDraft?.draftType === 'close_intelligence_and_cap_guard_pack') {
+      expect(tt99Detail.vyLyDraft.regime).toBe('tt99');
+      expect(tt99Detail.vyLyDraft.stockClose1381.balance1381).toBe('3500000');
+      expect(tt99Detail.vyLyDraft.stockClose1381.applies).toBe(true);
+      const tt99ExpectedVar = tt99Detail.vyLyDraft.varianceMemo.flaggedItems
+        .filter(
+          (i) =>
+            i.deltaAmount !== null &&
+            !i.category.startsWith('flux_') &&
+            (i.materiality === 'material' || i.materiality === 'zero_baseline'),
+        )
+        .reduce((acc, i) => acc.plus(money(i.deltaAmount!).abs()), money('0'));
+      const tt99ExpectedTotal = money(tt99Detail.vyLyDraft.capitalizationGuard.totalAtRisk)
+        .plus(money('3500000'))
+        .plus(tt99ExpectedVar)
+        .toDecimalPlaces(4, Decimal.ROUND_HALF_UP)
+        .toFixed();
+      expect(tt99Detail.vyLyDraft.totalAmount).toBe(tt99ExpectedTotal);
+      expect(tt99Res.totalAmount).toBe(tt99ExpectedTotal);
+      expect(JSON.stringify(tt99Detail.vyLyDraft)).not.toContain('W49 TT99 Secret Corp');
+    }
+    await assertVyLyDraftRedacted(orgId, member, tt99Res.createdProposalIds[0]!, owner);
+
+    // 3. Global USD org runs cleanly without VN-only errors.
+    const globalRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: prevMonth,
+        legalEntityId: globalEntityId,
+        lang: 'en',
+        idempotencyKey: 'w49-ci-glob-0001',
+      },
+      { actor: asUser(owner), orgId: globalOrgId, idempotencyKey: randomUUID() },
+    );
+    expect(globalRes.status).toBe('prepared');
+    expect(globalRes.currency).toBe('USD');
+    const globalDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: globalRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId: globalOrgId },
+    );
+    if (globalDetail.vyLyDraft?.draftType === 'close_intelligence_and_cap_guard_pack') {
+      expect(globalDetail.vyLyDraft.localizationPack).toBe('global');
+      expect(globalDetail.vyLyDraft.regime).toBe('us_gaap');
+      expect(globalDetail.vyLyDraft.currency).toBe('USD');
+      expect(globalDetail.vyLyDraft.stockClose1381.applies).toBe(false);
+    }
+
+    // Idempotent replay reuses the existing proposal.
+    const replay = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'close_intelligence_and_cap_guard_pack',
+        month: prevMonth,
+        lookbackMonths: 3,
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w49-ci-tt133-001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(replay.status).toBe('reused');
+    expect(replay.reusedProposalIds).toEqual(tt133Res.createdProposalIds);
+
+    // Kill switch skips AI while routing deterministically.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'finance', 'wave49-test', $2)`,
+        [orgId, owner],
+      ),
+    );
+    const killOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: {
+          query: (name, qInput) => rt.query(name, qInput, { actor: asUser(owner), orgId }),
+          execute: (name, cInput, key) =>
+            rt.execute(name, cInput, { actor: asUser(owner), orgId, idempotencyKey: key ?? randomUUID() }),
+        },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => {
+          throw new Error('AI generator must not run when kill switch is engaged');
+        },
+      },
+      {
+        taskText: `Giải trình chênh lệch đóng sổ và kiểm tra vốn hóa tháng ${prevMonth}`,
+        idempotencyKey: 'w49-ci-killsw-01',
+        legalEntityId: entityId,
+        todayIso: dbToday,
+        defaultMonth: currentMonth,
+      },
+    );
+    expect(killOut.status).toBe('prepared');
+    expect(killOut.dispatched).toBe(true);
+    expect(killOut.ai).toBe('off');
+    if (killOut.dispatched) {
+      expect(killOut.killSwitched).toBe(true);
+      expect(killOut.result.kind).toBe('close_intelligence_and_cap_guard_pack');
+      expect(killOut.result.postedEntriesCreated).toBe(0);
+      expect(killOut.result.outboundSendsCreated).toBe(0);
+      expect(killOut.result.bankTransfersCreated).toBe(0);
+    }
+
+    // Zero side-effect writes.
+    expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
+    expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
     expect(await countRows('ludy_kernel.mail_message', orgId)).toBe(beforeMail);
   });
 });

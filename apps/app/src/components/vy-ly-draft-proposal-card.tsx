@@ -64,6 +64,7 @@ export function VyLyDraftProposalCard({
   const isCitExpense = draft.draftType === 'cit_evidence_and_expense_variance_pack';
   const isWcInventory = draft.draftType === 'working_capital_and_inventory_health_pack';
   const isTaxFiling = draft.draftType === 'tax_filing_and_purchase_reconcile_pack';
+  const isCloseIntel = draft.draftType === 'close_intelligence_and_cap_guard_pack';
 
   const sourceLabel = isAr
     ? t('vyLyDraftArCardSource')
@@ -85,7 +86,9 @@ export function VyLyDraftProposalCard({
                     ? t('vyLyDraftWcInventoryCardSource')
                     : isTaxFiling
                       ? t('vyLyDraftTaxFilingCardSource')
-                      : t('vyLyDraftRecurringCardSource');
+                      : isCloseIntel
+                        ? t('vyLyDraftCloseIntelCardSource')
+                        : t('vyLyDraftRecurringCardSource');
   const noSideEffectsLabel = isAr
     ? t('vyLyDraftArNoSideEffects')
     : isAp
@@ -106,7 +109,9 @@ export function VyLyDraftProposalCard({
                     ? t('vyLyDraftWcInventoryNoSideEffects')
                     : isTaxFiling
                       ? t('vyLyDraftTaxFilingNoSideEffects')
-                      : t('vyLyDraftRecurringNoSideEffects');
+                      : isCloseIntel
+                        ? t('vyLyDraftCloseIntelNoSideEffects')
+                        : t('vyLyDraftRecurringNoSideEffects');
 
   return (
     <ProposalSurface proposed={pending} className="space-y-4" data-testid="vy-ly-draft-proposal-card">
@@ -162,7 +167,9 @@ export function VyLyDraftProposalCard({
                         ? t('vyLyDraftWcInventoryExposureLabel')
                         : isTaxFiling
                           ? t('vyLyDraftTaxFilingExposureLabel')
-                          : t('vyLyDraftTotalAmount')}
+                          : isCloseIntel
+                            ? t('vyLyDraftCloseIntelExposureLabel')
+                            : t('vyLyDraftTotalAmount')}
           </dt>
           <dd className="mt-1 text-base font-semibold text-foreground tabular-nums">
             {isTaxRisk
@@ -192,7 +199,9 @@ export function VyLyDraftProposalCard({
                         ? t('vyLyDraftPeriodLabel')
                         : isTaxFiling
                           ? t('vyLyDraftPeriodLabel')
-                          : isRecurring
+                          : isCloseIntel
+                            ? t('vyLyDraftMonthLabel')
+                            : isRecurring
                     ? t('vyLyDraftMonthLabel')
                     : isVatTie
                       ? t('vyLyDraftPeriodLabel')
@@ -215,7 +224,9 @@ export function VyLyDraftProposalCard({
                         ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
                         : isTaxFiling
                           ? `${draft.period} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
-                          : isRecurring
+                          : isCloseIntel
+                            ? `${draft.month} · ${ACCOUNTING_STANDARD_META[draft.regime].shortLabel}`
+                            : isRecurring
                     ? draft.month
                     : isVatTie
                       ? draft.period
@@ -1335,6 +1346,244 @@ export function VyLyDraftProposalCard({
         </div>
       )}
 
+      {isCloseIntel && (
+        <div className="space-y-3" data-testid="vy-ly-close-intel-section">
+          {draft.reviewBrief && (
+            <p className="text-xs text-muted-foreground">{draft.reviewBrief}</p>
+          )}
+
+          {draft.stockClose1381.applies && (
+            <div
+              role="note"
+              data-testid="vy-ly-close-intel-1381-warning"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/40 p-3 text-xs"
+            >
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftCloseIntel1381WarningLabel')}
+              </span>
+              <Badge variant="warning" className="tabular-nums">
+                {f.money(draft.stockClose1381.balance1381, draft.currency)}
+              </Badge>
+            </div>
+          )}
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftCloseIntelVarianceHeading')}
+              </span>
+              {draft.varianceMemo.skippedReason !== null ? (
+                <Badge variant="warning">{t('vyLyDraftCloseIntelSkippedTooLarge')}</Badge>
+              ) : (
+                <Badge variant={draft.varianceMemo.materialCount > 0 ? 'warning' : 'outline'}>
+                  {t('vyLyDraftCloseIntelVarianceCounts', {
+                    material: String(draft.varianceMemo.materialCount),
+                    moderate: String(draft.varianceMemo.moderateCount),
+                    aligned: String(draft.varianceMemo.alignedCount),
+                  })}
+                </Badge>
+              )}
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelVarianceMaxDeltaLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.varianceMemo.maxAbsDeltaAmount, draft.currency)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelVarianceZeroBaseLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.varianceMemo.zeroBaselineCount}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelMissingSourcesLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.varianceMemo.missingSourceCount}
+                </dd>
+              </div>
+            </dl>
+            {draft.varianceMemo.flaggedItems.length > 0 && (
+              <Table className="[&_td]:whitespace-normal" data-testid="vy-ly-close-intel-flagged-items">
+                <TableHeader>
+                  <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
+                    <TableHead scope="col" className="h-auto px-0 py-1 font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelCategoryCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelBaselineCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-2 py-1 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelCurrentCol')}
+                    </TableHead>
+                    <TableHead scope="col" className="h-auto px-0 py-1 text-right font-medium text-subtle-foreground">
+                      {t('vyLyDraftCloseIntelDeltaCol')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {draft.varianceMemo.flaggedItems.map((item, idx) => (
+                    <TableRow key={`${item.lineKey}-${idx}`}>
+                      <TableCell className="px-0 py-1 font-medium text-foreground">
+                        {t(`vyLyDraftCloseIntelVarianceCategories.${item.lineKey}`)}
+                      </TableCell>
+                      <TableCell className="px-2 py-1 text-right text-muted-foreground tabular-nums">
+                        {item.taxOrBaselineAmount !== null ? f.money(item.taxOrBaselineAmount, draft.currency) : '-'}
+                      </TableCell>
+                      <TableCell className="px-2 py-1 text-right text-muted-foreground tabular-nums">
+                        {item.glOrCurrentAmount !== null ? f.money(item.glOrCurrentAmount, draft.currency) : '-'}
+                      </TableCell>
+                      <TableCell className="px-0 py-1 text-right font-medium text-foreground tabular-nums">
+                        {item.deltaAmount !== null ? f.money(item.deltaAmount, draft.currency) : '-'}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftCloseIntelTrendsHeading', {
+                  months: String(draft.cashflowTaxTrends.lookbackMonths),
+                })}
+              </span>
+              <Badge variant={draft.cashflowTaxTrends.highCount > 0 ? 'warning' : 'outline'}>
+                {t('vyLyDraftCloseIntelTrendsAlerts', {
+                  high: String(draft.cashflowTaxTrends.highCount),
+                  medium: String(draft.cashflowTaxTrends.mediumCount),
+                  low: String(draft.cashflowTaxTrends.lowCount),
+                })}
+              </Badge>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelNetCashflowLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.cashflowTaxTrends.totalNetCashflow !== null
+                    ? f.money(draft.cashflowTaxTrends.totalNetCashflow, draft.currency)
+                    : '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelNegStreakLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.cashflowTaxTrends.currentNegativeNetStreak} / {draft.cashflowTaxTrends.maxNegativeNetStreak}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelDsoDpoLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.cashflowTaxTrends.latestDsoDays ?? '-'} / {draft.cashflowTaxTrends.latestDpoDays ?? '-'}
+                </dd>
+              </div>
+            </dl>
+            {draft.cashflowTaxTrends.alertCodes.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1" data-testid="vy-ly-close-intel-alert-codes">
+                {draft.cashflowTaxTrends.alertCodes.map((code) => (
+                  <Badge key={code} variant="outline">
+                    {t(`vyLyDraftCloseIntelAlertCodes.${code}`)}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftCloseIntelSummaryHeading')}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {draft.closeSummary.skippedReason !== null ? (
+                  <Badge variant="warning">{t('vyLyDraftCloseIntelSkippedTooLarge')}</Badge>
+                ) : (
+                  <>
+                    <Badge variant="outline">
+                      {t(riskBandKey(draft.closeSummary.riskBand))}
+                    </Badge>
+                    <Badge variant={draft.closeSummary.periodLocked ? 'default' : 'outline'}>
+                      {draft.closeSummary.periodLocked
+                        ? t('vyLyDraftCloseIntelLocked')
+                        : t('vyLyDraftCloseIntelUnlocked')}
+                    </Badge>
+                  </>
+                )}
+              </div>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelRevenueLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.closeSummary.revenueTotal !== null
+                    ? f.money(draft.closeSummary.revenueTotal, draft.currency)
+                    : '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelProfitLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.closeSummary.interimProfitLoss !== null
+                    ? f.money(draft.closeSummary.interimProfitLoss, draft.currency)
+                    : '-'}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelTotalTaxLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.closeSummary.totalTaxPayable !== null
+                    ? f.money(draft.closeSummary.totalTaxPayable, draft.currency)
+                    : '-'}
+                </dd>
+              </div>
+            </dl>
+          </div>
+
+          <div className="space-y-2 rounded-md border border-border p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                {t('vyLyDraftCloseIntelCapGuardHeading')}
+              </span>
+              {draft.capitalizationGuard.truncated && (
+                <Badge variant="warning">{t('vyLyDraftCloseIntelTruncated')}</Badge>
+              )}
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelCapCandidatesLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.capitalizationGuard.totalCandidates} ({draft.capitalizationGuard.tscdCount}/{draft.capitalizationGuard.prepaidCount})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelCapAtRiskLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {f.money(draft.capitalizationGuard.totalAtRisk, draft.currency)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-subtle-foreground">{t('vyLyDraftCloseIntelTbAttentionLabel')}</dt>
+                <dd className="mt-0.5 font-medium text-foreground tabular-nums">
+                  {draft.tbRollForward.attentionRequiredCount}/{draft.tbRollForward.trackedAccountCount}
+                </dd>
+              </div>
+            </dl>
+            {draft.tbRollForward.attentionAccounts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {draft.tbRollForward.attentionAccounts.map((acc) => (
+                  <Badge key={acc.accountCode} variant="outline" className="font-mono tabular-nums">
+                    {acc.displayAccountCode}: {f.money(acc.currentClosingNet, draft.currency)}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
         <span className="text-xs text-subtle-foreground font-mono">
           {t('vyLyDraftDispatchKey')}: {draft.dispatchKey}
@@ -1448,6 +1697,31 @@ export function VyLyDraftProposalCard({
             </div>
           );
         })()}
+        {isCloseIntel && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/$slug/accounting/month-end"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenMonthEndScreen')}
+            </Link>
+            <Link
+              to="/$slug/fixed-assets"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenFixedAssetsScreen')}
+            </Link>
+            <Link
+              to="/$slug/stock"
+              params={{ slug }}
+              className="inline-flex min-h-11 items-center rounded-sm px-2 text-sm text-link hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('vyLyDraftOpenStockScreen')}
+            </Link>
+          </div>
+        )}
       </div>
     </ProposalSurface>
   );
