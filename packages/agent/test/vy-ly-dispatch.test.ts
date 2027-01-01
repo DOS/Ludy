@@ -2438,16 +2438,53 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'Kiểm tra chứng từ TNDN năm 2026',
       'Kiểm tra biến động chi phí quý 3 và 4 năm 2026',
       'Biến động chi phí tháng này',
+      'Rà soát chứng từ TNDN quý 4 năm nay',
+      'CIT evidence for Q4 this year',
+      'Kiểm tra biến động chi phí tháng 12 năm nay',
     ]) {
       expect(
         deterministicVyLyDispatchPlanFallback({
           ...FACTS,
-          todayIso: '2027-01-15',
-          defaultMonth: '2027-01',
+          language: taskText.startsWith('CIT') ? 'en' : 'vi',
+          todayIso: '2026-11-30',
+          defaultMonth: '2026-11',
           taskText,
         }).kind,
         taskText,
       ).toBeNull();
+    }
+
+    // Year-first, "of", comma, and parenthesised quarter wordings preserve explicit year 2025.
+    for (const taskText of [
+      'Rà soát chứng từ TNDN năm 2025 quý 3',
+      'CIT evidence for 2025 Q3',
+      'CIT evidence for Q3 of 2025',
+      'Rà soát chứng từ TNDN quý 3, 2025',
+      'Rà soát chứng từ TNDN quý 3 (2025)',
+    ]) {
+      const language = taskText.startsWith('CIT') ? 'en' : 'vi';
+      const fb = deterministicVyLyDispatchPlanFallback({
+        ...FACTS,
+        language,
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+        taskText,
+      });
+      expect(fb.month, taskText).toBe('2025-Q3');
+      const val = validateVyLyDispatchPlanOutput(
+        {
+          kind: 'cit_evidence_and_expense_variance_pack',
+          month: '2026-Q3',
+          stage: null,
+          readTools: ['ly_expense_variance'],
+          rationale: 'Prepare CIT evidence brief for 2026-Q3.',
+        },
+        { ...FACTS, language, todayIso: '2026-11-30', defaultMonth: '2026-11', taskText },
+      );
+      expect(val.kind, taskText).toBe('ok');
+      if (val.kind === 'ok') {
+        expect(val.plan.month, taskText).toBe('2025-Q3');
+      }
     }
 
     // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.

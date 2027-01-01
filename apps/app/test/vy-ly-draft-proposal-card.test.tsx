@@ -349,5 +349,33 @@ describe('VyLyDraftProposalCard CIT evidence & expense variance (#14245)', () =>
     );
     expect(truncHtml).toContain('No flagged invoices in the scanned slice');
     expect(truncHtml).not.toContain('No purchase invoices require additional CIT evidence');
+
+    // When both variance comparison bases are missing, never display a false all-clear message.
+    const noBasisHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        expenseVariance: {
+          ...base.expenseVariance,
+          missingPrevious: true,
+          missingAverage: true,
+          lines: [],
+        },
+      }),
+    );
+    expect(noBasisHtml).toContain('data-testid="vy-ly-expense-variance-no-basis"');
+    expect(noBasisHtml).not.toContain('No expense accounts exceeded the variance thresholds');
+
+    const partialBasisHtml = renderCard(
+      'en',
+      makeCitExpenseDraft({
+        expenseVariance: {
+          ...base.expenseVariance,
+          missingPrevious: false,
+          missingAverage: true,
+          lines: [],
+        },
+      }),
+    );
+    expect(partialBasisHtml).toContain('data-testid="vy-ly-expense-variance-partial-basis"');
   });
 });

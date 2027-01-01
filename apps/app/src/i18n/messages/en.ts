@@ -41530,6 +41530,8 @@ export const en = {
     vyLyDraftCitEvidenceTruncatedNoMatches: 'No flagged invoices in the scanned slice; completeness could not be verified.',
     vyLyDraftExpenseVarianceHeading: 'Top expense-account variance ({month})',
     vyLyDraftExpenseVarianceEmpty: 'No expense accounts exceeded the variance thresholds in this month.',
+    vyLyDraftExpenseVarianceNoBasis: 'Not enough prior-period data to compare expense variance for this month.',
+    vyLyDraftExpenseVariancePartialBasis: 'One comparison basis (prior month or 3-month average) is unavailable for this month.',
     vyLyDraftExpenseActualCol: 'Actual',
     vyLyDraftExpenseChangeCol: 'Change',
     vyLyDraftExpensePercentCol: 'Delta %',

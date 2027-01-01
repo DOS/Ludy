@@ -3081,14 +3081,23 @@ async function handleCitEvidenceAndExpenseVariancePackDispatch(
   const regimeLabel = ACCOUNTING_STANDARD_META[regime].shortLabel;
   const topCodes = varianceLines.slice(0, 3).map((l) => l.accountCode).join(', ');
 
+  const bothBasisMissing = variance.missing.previous && variance.missing.average;
+  const partialBasisMissing = !bothBasisMissing && (variance.missing.previous || variance.missing.average);
+  const varianceBriefEn = bothBasisMissing
+    ? `Expense variance for ${varianceMonth}: not enough prior-period data to compare.`
+    : `Expense variance for ${varianceMonth}: ${varianceLines.length} flagged accounts${topCodes ? ` (${topCodes})` : ''}${partialBasisMissing ? ' (partial comparison basis)' : ''}.`;
+  const varianceBriefVi = bothBasisMissing
+    ? `Biến động chi phí tháng ${varianceMonth}: chưa đủ dữ liệu kỳ trước để so sánh.`
+    : `Biến động chi phí tháng ${varianceMonth}: ${varianceLines.length} tài khoản${topCodes ? ` (${topCodes})` : ''}${partialBasisMissing ? ' (thiếu một phần kỳ so sánh)' : ''}.`;
+
   const reviewBriefRaw =
     lang === 'en'
       ? isVndBook
-        ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} invoices flagged (${incompleteInvoiceCount} incomplete, ${missingItemCount} missing items, CIT exposure ${totalCitExposure} ${currency}). Expense variance for ${varianceMonth}: ${varianceLines.length} flagged accounts${topCodes ? ` (${topCodes})` : ''}. Review only; nothing posted, sent, or transferred.`
-        : `${regimeLabel} (${input.period}): VN CIT evidence checks apply to VND books only (skipped for ${currency}). Expense variance for ${varianceMonth}: ${varianceLines.length} flagged accounts${topCodes ? ` (${topCodes})` : ''}. Review only; nothing posted, sent, or transferred.`
+        ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} invoices flagged (${incompleteInvoiceCount} incomplete, ${missingItemCount} missing items, CIT exposure ${totalCitExposure} ${currency}). ${varianceBriefEn} Review only; nothing posted, sent, or transferred.`
+        : `${regimeLabel} (${input.period}): VN CIT evidence checks apply to VND books only (skipped for ${currency}). ${varianceBriefEn} Review only; nothing posted, sent, or transferred.`
       : isVndBook
-        ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} hóa đơn cần kiểm tra chứng từ TNDN (${incompleteInvoiceCount} chưa đủ, ${missingItemCount} mục thiếu, rủi ro loại trừ ${totalCitExposure} ${currency}). Biến động chi phí tháng ${varianceMonth}: ${varianceLines.length} tài khoản${topCodes ? ` (${topCodes})` : ''}. Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`
-        : `${regimeLabel} (${input.period}): Kiểm tra chứng từ TNDN Việt Nam chỉ áp dụng cho sổ VND (bỏ qua với ${currency}). Biến động chi phí tháng ${varianceMonth}: ${varianceLines.length} tài khoản${topCodes ? ` (${topCodes})` : ''}. Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
+        ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} hóa đơn cần kiểm tra chứng từ TNDN (${incompleteInvoiceCount} chưa đủ, ${missingItemCount} mục thiếu, rủi ro loại trừ ${totalCitExposure} ${currency}). ${varianceBriefVi} Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`
+        : `${regimeLabel} (${input.period}): Kiểm tra chứng từ TNDN Việt Nam chỉ áp dụng cho sổ VND (bỏ qua với ${currency}). ${varianceBriefVi} Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
   const reviewBrief = reviewBriefRaw.slice(0, 600);
 
   const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({

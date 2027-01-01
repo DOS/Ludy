@@ -708,14 +708,15 @@ function extractCitExpensePeriodCandidates(
     );
   };
 
-  // 1. Explicit 4-digit year forms (2026-Q3, Q3/2026, quarter 3/2026, quý III năm 2026, Q3 2026).
+  // 1. Explicit 4-digit year forms (2026-Q3, Q3/2026, quarter 3/2026, quý III năm 2026, Q3 of 2025,
+  //    quý 3, 2025, quý 3 (2025), 2025 Q3, năm 2025 quý 3).
   stripBoth(/\b(\d{4})-q([1-4])\b/gi, (_m, y, q) => recordExplicitQuarter(y!, q!));
   stripBoth(
-    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s*(?:[/-]|nam)\s*(\d{4})\b/gi,
-    (_m, q, y) => recordExplicitQuarter(y!, q!),
+    /\b(?:nam\s+)?(\d{4})\s+(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)(?![a-z0-9])/gi,
+    (_m, y, q) => recordExplicitQuarter(y!, q!),
   );
   stripBoth(
-    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s+(\d{4})\b/gi,
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)(?:\s*(?:[/-]|nam|of|,)\s*|\s+\(?)(\d{4})\)?/gi,
     (_m, q, y) => recordExplicitQuarter(y!, q!),
   );
   // 2. Compact 2-digit year forms (quý 3/25, Q3/25).
@@ -723,10 +724,14 @@ function extractCitExpensePeriodCandidates(
     /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s*\/\s*(\d{2})\b/gi,
     (_m, q, yy) => recordExplicitQuarter(normalizeTwoDigitYear(yy!), q!),
   );
-  // 3. Explicit relative previous year (quý 3 năm ngoái, quý 3 năm trước, Q3 last year).
+  // 3. Explicit relative year on quarters (quý 3 năm ngoái, quý 3 năm trước, Q3 last year, quý 4 năm nay, Q4 this year).
   stripBoth(
     /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s+(?:nam\s+(?:ngoai|truoc)|last\s+year)\b/gi,
     (_m, q) => recordExplicitQuarter(String(Number(currentMonth.slice(0, 4)) - 1), q!),
+  );
+  stripBoth(
+    /\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)\s+(?:nam\s+nay|this\s+year)\b/gi,
+    (_m, q) => recordExplicitQuarter(currentMonth.slice(0, 4), q!),
   );
   // 4. Relative quarters ("quý trước"/"last quarter", "quý này"/"this quarter").
   stripBoth(/\b(?:quy\s+(?:truoc|vua\s+roi)|(?:last|previous)\s+quarter)\b/gi, () => {
@@ -739,7 +744,14 @@ function extractCitExpensePeriodCandidates(
     if (zCitExpensePeriodStr.safeParse(candidate).success) addQuarter(candidate);
     else outOfRangeYear = true;
   });
-  // 5. Yearless quarters (quý 4, Q4, quarter 2) -> most recent ENDED quarter with that number.
+  // 5. Explicit "tháng M năm nay" before yearless fallback so future months in this year are never shifted to last year.
+  const currentYearMonths: string[] = [];
+  stripBoth(/\bthang\s+(0?[1-9]|1[0-2])\s+nam\s+nay\b/gi, (_m, mStr) => {
+    const candidate = `${currentMonth.slice(0, 4)}-${mStr!.padStart(2, '0')}`;
+    if (zCitExpensePeriodStr.safeParse(candidate).success) currentYearMonths.push(candidate);
+    else outOfRangeYear = true;
+  });
+  // 6. Yearless quarters (quý 4, Q4, quarter 2) -> most recent ENDED quarter with that number.
   stripBoth(/\b(?:quarter|q|quy)\s*([1-4]|iv|iii|ii|i)(?![a-z0-9])/gi, (_m, qRaw) => {
     const q = parseQuarterNumber(qRaw!);
     if (q === null) {
@@ -761,17 +773,39 @@ function extractCitExpensePeriodCandidates(
     /\bquy\s+(?:[5-9]|0|x)\b/i.test(remainder);
 
   const resolvedMonths = resolveBooksHealthCandidates(remainder, todayIso, language);
-  const validMonths = resolvedMonths.months.filter((m) => zCitExpensePeriodStr.safeParse(m).success);
-  if (validMonths.length !== resolvedMonths.months.length) {
+  const allMonthCandidates = [...new Set([...currentYearMonths, ...resolvedMonths.months])];
+  const validMonths = allMonthCandidates.filter((m) => zCitExpensePeriodStr.safeParse(m).success);
+  if (validMonths.length !== allMonthCandidates.length) {
     outOfRangeYear = true;
   }
 
+  // Strip consumed explicit YYYY-MM / MM/YYYY / year tokens before checking for stray unconsumed years.
+  const withoutConsumedDates = remainder
+    .replace(/\b20\d{2}-(?:0[1-9]|1[0-2])\b/g, ' ')
+    .replace(/\b(?:0?[1-9]|1[0-2])\/20\d{2}\b/g, ' ')
+    .replace(/\bthang\s+(?:0?[1-9]|1[0-2])\s+nam\s+(?:ngoai|truoc)\b/gi, ' ')
+    .replace(/\bthang\s+(?:0?[1-9]|1[0-2])(?:\s*(?:nam|\/|-|\.|,)\s*|\s+\(?)20\d{2}\)?/gi, ' ')
+    .replace(
+      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(?:of\s+)?|\s*,\s*|\s*\()20\d{2}\)?/gi,
+      ' ',
+    )
+    .replace(
+      /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+last\s+year\b/gi,
+      ' ',
+    );
+  const strayYearToken =
+    /\b(?:20\d{2}|nam\s+(?:nay|ngoai|truoc)|this\s+year|last\s+year)\b/i.test(withoutConsumedDates);
+
   const total = quarters.length + validMonths.length;
   const bareYearMention = total === 0 && /\b(?:nam|year|fy)\s*20\d{2}\b/i.test(remainder);
+  const hasStrayYearWithYearless =
+    strayYearToken &&
+    (quarters.length > 0 || currentYearMonths.length < validMonths.length);
   if (
     coordinatedQuarters ||
     unparsedQuarterMention ||
     bareYearMention ||
+    hasStrayYearWithYearless ||
     outOfRangeYear ||
     resolvedMonths.ambiguousDate ||
     total > 1

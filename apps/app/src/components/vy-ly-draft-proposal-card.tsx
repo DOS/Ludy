@@ -934,11 +934,22 @@ export function VyLyDraftProposalCard({
             <p className="text-xs font-medium text-muted-foreground">
               {t('vyLyDraftExpenseVarianceHeading', { month: draft.expenseVariance.month })}
             </p>
-            {draft.expenseVariance.lines.length === 0 ? (
-              <p className="mt-2 text-sm text-muted-foreground">
-                {t('vyLyDraftExpenseVarianceEmpty')}
+            {draft.expenseVariance.missingPrevious && draft.expenseVariance.missingAverage ? (
+              <p className="mt-2 text-sm text-warning" data-testid="vy-ly-expense-variance-no-basis">
+                {t('vyLyDraftExpenseVarianceNoBasis')}
               </p>
             ) : (
+              <>
+                {(draft.expenseVariance.missingPrevious || draft.expenseVariance.missingAverage) && (
+                  <p className="mt-1 text-xs text-warning" data-testid="vy-ly-expense-variance-partial-basis">
+                    {t('vyLyDraftExpenseVariancePartialBasis')}
+                  </p>
+                )}
+                {draft.expenseVariance.lines.length === 0 ? (
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {t('vyLyDraftExpenseVarianceEmpty')}
+                  </p>
+                ) : (
               <Table container={{ className: 'mt-2' }} className="[&_td]:whitespace-normal">
                 <TableHeader>
                   <TableRow className="text-left text-xs text-subtle-foreground hover:bg-transparent">
@@ -980,6 +991,8 @@ export function VyLyDraftProposalCard({
                   ))}
                 </TableBody>
               </Table>
+            )}
+              </>
             )}
             {draft.expenseVariance.moreFlagged > 0 && (
               <p className="mt-2 text-xs text-subtle-foreground">

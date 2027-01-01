@@ -41557,6 +41557,8 @@ export const vi = {
     vyLyDraftCitEvidenceTruncatedNoMatches: 'Chưa thấy hóa đơn thiếu chứng từ trong phần đã quét; chưa thể kết luận đầy đủ cả kỳ.',
     vyLyDraftExpenseVarianceHeading: 'Top tài khoản chi phí biến động mạnh ({month})',
     vyLyDraftExpenseVarianceEmpty: 'Không có tài khoản chi phí nào vượt ngưỡng biến động trong tháng này.',
+    vyLyDraftExpenseVarianceNoBasis: 'Chưa đủ dữ liệu kỳ trước để so sánh biến động chi phí tháng này.',
+    vyLyDraftExpenseVariancePartialBasis: 'Thiếu một phần dữ liệu so sánh (tháng trước hoặc trung bình 3 tháng) cho tháng này.',
     vyLyDraftExpenseActualCol: 'Thực tế',
     vyLyDraftExpenseChangeCol: 'Chênh lệch',
     vyLyDraftExpensePercentCol: 'Biến động %',
