@@ -27,9 +27,11 @@ import {
   zSignVyOpsReadinessInput,
   zSignVyOpsReadinessResult,
   type SignVyOpsAlertKind,
+  type SignVyOpsBulkVelocityAndDepositHealthPack,
   type SignVyOpsCurrencyTotals,
   type SignVyOpsDayBucket,
   type SignVyOpsDayBucketCounts,
+  type SignVyOpsDepositCurrencyTotals,
   type SignVyOpsDispatchInput,
   type SignVyOpsDispatchResult,
   type SignVyOpsDraftTaskSpec,
@@ -50,6 +52,7 @@ import {
   type CommandContext,
   type QueryContext,
 } from '@ludy/kernel-runtime';
+import { computeSignAnalyticsSummary } from './analytics.ts';
 import { trimDepositDecimalString } from './deposit.ts';
 import { assertAllowedFlowSourceKind } from './flow-draft.ts';
 import { addDaysIso, dayEpochDays, parseStoredObligationItems, parseStoredProposal } from './obligations.ts';
@@ -82,12 +85,14 @@ const PULSE_METRICS_SCAN_LIMIT = 2000;
 const STUCK_SCAN_LIMIT = 500;
 const INSTALLMENT_SCAN_LIMIT = 500;
 const OBLIGATIONS_SCAN_LIMIT = 500;
+const BULK_VELOCITY_SCAN_LIMIT = 2000;
+const DEPOSIT_SCAN_LIMIT = 500;
 const CURRENCY_TOTALS_MAX = 8;
 
 const SIGN_READINESS_HINT_ACTIVE_VI =
-  'Vy sẵn sàng tổng hợp 4 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
+  'Vy sẵn sàng tổng hợp 5 gói vận hành eSign không mật; loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.';
 const SIGN_READINESS_HINT_ACTIVE_EN =
-  'Vy is ready to prepare 4 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
+  'Vy is ready to prepare 5 non-confidential eSign operations packs; HR contracts, meeting minutes, and private retained envelopes are excluded.';
 const SIGN_READINESS_HINT_OFF_VI =
   'Ứng dụng Ký kết (eSign) hiện đang tắt cho tổ chức này. Quản trị viên có thể bật lại trong Cài đặt -> Ứng dụng.';
 const SIGN_READINESS_HINT_OFF_EN =
@@ -929,6 +934,252 @@ async function buildObligationsAndMilestonesPack(
   };
 }
 
+async function buildBulkVelocityAndDepositHealthPack(
+  ctx: CommandContext,
+  asOf: string,
+  windowDays: 30 | 90,
+  horizonDays: number,
+  now: Date,
+): Promise<SignVyOpsBulkVelocityAndDepositHealthPack> {
+  const windowStart = new Date(now.getTime() - windowDays * 86_400_000);
+  const todayEpoch = dayEpochDays(asOf);
+
+  const [analytics, bulkRows, depositRows] = await Promise.all([
+    computeSignAnalyticsSummary(ctx, windowDays, now, {
+      excludeConfidential: true,
+      allowedSourceKinds: ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST,
+      skipBreakdowns: true,
+    }),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope as e')
+      .select(['e.status', 'e.sent_at', 'e.completed_at', 'e.source_kind', 'e.retained_org_visible'])
+      .where('e.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(e.org_id, 'sign')`)
+      .where('e.bulk_send_id', 'is not', null)
+      .where('e.sent_at', 'is not', null)
+      .where('e.sent_at', '>=', windowStart)
+      .where('e.status', '!=', 'draft')
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('e.sent_at', 'desc')
+      .orderBy('e.id', 'desc')
+      .limit(BULK_VELOCITY_SCAN_LIMIT + 1)
+      .execute(),
+    ctx.trx
+      .selectFrom('ludy_sign.envelope_deposit as ed')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ed.org_id').onRef('e.id', '=', 'ed.envelope_id'),
+      )
+      .select([
+        'ed.envelope_id',
+        'ed.amount',
+        'ed.currency',
+        'ed.memo_token',
+        'ed.due_days',
+        'ed.snapshot_frozen_at',
+        'ed.signer_notice_at',
+        'ed.signer_proof_file_id',
+        'e.completed_at',
+        'e.source_kind',
+        'e.retained_org_visible',
+      ])
+      .where('ed.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(ed.org_id, 'sign')`)
+      .where('ed.snapshot_frozen_at', 'is not', null)
+      .where('ed.amount', 'is not', null)
+      .where('e.status', '=', 'completed')
+      .where('e.completed_at', 'is not', null)
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .orderBy('e.completed_at', 'desc')
+      .orderBy('e.id', 'desc')
+      .limit(DEPOSIT_SCAN_LIMIT + 1)
+      .execute(),
+  ]);
+
+  const velocityTruncated = analytics.truncated || bulkRows.length > BULK_VELOCITY_SCAN_LIMIT;
+  let bulkSentCount = 0;
+  let bulkCompletedCount = 0;
+  let bulkInProgressCount = 0;
+  const bulkTurnaroundHours: DecimalInstance[] = [];
+
+  for (const row of bulkRows.slice(0, BULK_VELOCITY_SCAN_LIMIT)) {
+    if (isConfidentialEnvelopeRow(row)) continue;
+    bulkSentCount += 1;
+    if (row.status === 'completed') {
+      bulkCompletedCount += 1;
+      if (row.sent_at !== null && row.completed_at !== null) {
+        const diffMs = new Date(row.completed_at).getTime() - new Date(row.sent_at).getTime();
+        if (Number.isFinite(diffMs) && diffMs >= 0) {
+          bulkTurnaroundHours.push(new Decimal(diffMs).div(3_600_000));
+        }
+      }
+    } else if (row.status === 'sent' || row.status === 'in_progress') {
+      bulkInProgressCount += 1;
+    }
+  }
+
+  const bulkConversionRatePct = computeConversionRatePct(bulkSentCount, bulkCompletedCount);
+  const bulkTurnaround = computeTurnaroundMetrics(bulkTurnaroundHours);
+
+  let depositsTruncated = depositRows.length > DEPOSIT_SCAN_LIMIT;
+  const safeDepositRows = depositRows
+    .slice(0, DEPOSIT_SCAN_LIMIT)
+    .filter((row) => !isConfidentialEnvelopeRow(row));
+
+  const depositEnvelopeIds = Array.from(new Set(safeDepositRows.map((row) => row.envelope_id)));
+  const settledDepositKeys = new Set<string>();
+  if (depositEnvelopeIds.length > 0) {
+    const settledInstallments = await ctx.trx
+      .selectFrom('ludy_sign.envelope_installment as ei')
+      .innerJoin('ludy_sign.envelope as e', (join) =>
+        join.onRef('e.org_id', '=', 'ei.org_id').onRef('e.id', '=', 'ei.envelope_id'),
+      )
+      .select(['ei.envelope_id', 'ei.memo_token', 'e.source_kind', 'e.retained_org_visible'])
+      .where('ei.org_id', '=', ctx.orgId)
+      .where(sql<boolean>`ludy_kernel.org_app_on(ei.org_id, 'sign')`)
+      .where('ei.envelope_id', 'in', depositEnvelopeIds)
+      .where('ei.status', 'in', ['paid', 'waived'])
+      .where('e.source_kind', 'in', [...ALLOWED_NON_CONFIDENTIAL_SOURCE_KINDS_LIST])
+      .where(sql<boolean>`e.retained_org_visible IS DISTINCT FROM false`)
+      .execute();
+
+    for (const row of settledInstallments) {
+      if (isConfidentialEnvelopeRow(row)) continue;
+      const memo = typeof row.memo_token === 'string' ? row.memo_token.trim().toUpperCase() : '';
+      if (memo) {
+        settledDepositKeys.add(`${row.envelope_id}:${memo}`);
+      }
+    }
+  }
+
+  let frozenUnmatchedCount = 0;
+  let overdueCount = 0;
+  let dueSoon7dCount = 0;
+  let dueInHorizonCount = 0;
+  let undatedCount = 0;
+  let signerNoticedCount = 0;
+  let withProofCount = 0;
+
+  const dayBuckets: SignVyOpsDayBucketCounts = {
+    overdue: 0,
+    d0_7: 0,
+    d8_14: 0,
+    d15_30: 0,
+    d31_90: 0,
+    d91_plus: 0,
+  };
+
+  const totalsMap = new Map<
+    string,
+    { frozenUnmatched: DecimalInstance; overdue: DecimalInstance; dueSoon7d: DecimalInstance }
+  >();
+  const ensureBucket = (currency: string) => {
+    let bucket = totalsMap.get(currency);
+    if (!bucket) {
+      bucket = {
+        frozenUnmatched: new Decimal(0),
+        overdue: new Decimal(0),
+        dueSoon7d: new Decimal(0),
+      };
+      totalsMap.set(currency, bucket);
+    }
+    return bucket;
+  };
+
+  for (const row of safeDepositRows) {
+    const memo = typeof row.memo_token === 'string' ? row.memo_token.trim().toUpperCase() : '';
+    if (memo && settledDepositKeys.has(`${row.envelope_id}:${memo}`)) continue;
+
+    const amt = safeNonNegativeDecimal(row.amount);
+    if (amt === null) continue;
+
+    frozenUnmatchedCount += 1;
+    if (row.signer_notice_at !== null) signerNoticedCount += 1;
+    if (row.signer_proof_file_id !== null) withProofCount += 1;
+
+    const bucket = ensureBucket(normalizeCurrencyCode(row.currency));
+    bucket.frozenUnmatched = bucket.frozenUnmatched.plus(amt);
+
+    const baseYmd = dateYmdOf(row.completed_at ?? row.snapshot_frozen_at);
+    if (
+      baseYmd === null ||
+      row.due_days === null ||
+      !Number.isFinite(row.due_days)
+    ) {
+      undatedCount += 1;
+      continue;
+    }
+
+    const dueDate = addDaysIso(baseYmd, Math.max(0, Math.floor(row.due_days)));
+    const daysUntilDue = dayEpochDays(dueDate) - todayEpoch;
+    dayBuckets[dayBucketOf(daysUntilDue)] += 1;
+
+    if (daysUntilDue < 0) {
+      overdueCount += 1;
+      bucket.overdue = bucket.overdue.plus(amt);
+    } else {
+      if (daysUntilDue <= 7) {
+        dueSoon7dCount += 1;
+        bucket.dueSoon7d = bucket.dueSoon7d.plus(amt);
+      }
+      if (daysUntilDue <= horizonDays) {
+        dueInHorizonCount += 1;
+      }
+    }
+  }
+
+  if (totalsMap.size > CURRENCY_TOTALS_MAX) {
+    depositsTruncated = true;
+  }
+
+  const totalsByCurrency: SignVyOpsDepositCurrencyTotals[] = [...totalsMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(0, CURRENCY_TOTALS_MAX)
+    .map(([currency, sums]) => ({
+      currency,
+      frozenUnmatchedTotal: trimDepositDecimalString(sums.frozenUnmatched.toFixed()),
+      overdueTotal: trimDepositDecimalString(sums.overdue.toFixed()),
+      dueSoon7dTotal: trimDepositDecimalString(sums.dueSoon7d.toFixed()),
+    }));
+
+  return {
+    kind: 'bulk_velocity_and_deposit_health_pack',
+    windowDays,
+    horizonDays,
+    velocity: {
+      sentCount: analytics.overall.sentCount,
+      completedCount: analytics.overall.completedCount,
+      inProgressCount: analytics.overall.inProgressCount,
+      declinedCount: analytics.overall.declinedCount,
+      expiredCount: analytics.overall.expiredCount,
+      completionRatePct: analytics.overall.completionRatePct,
+      avgTurnaroundHours: analytics.overall.avgTurnaroundHours,
+      medianTurnaroundHours: analytics.overall.medianTurnaroundHours,
+      bulkSentCount,
+      bulkCompletedCount,
+      bulkInProgressCount,
+      bulkConversionRatePct,
+      bulkMedianTurnaroundHours: bulkTurnaround.medianTurnaroundHours,
+      bulkAvgTurnaroundHours: bulkTurnaround.avgTurnaroundHours,
+      truncated: velocityTruncated,
+    },
+    deposits: {
+      frozenUnmatchedCount,
+      overdueCount,
+      dueSoon7dCount,
+      dueInHorizonCount,
+      undatedCount,
+      signerNoticedCount,
+      withProofCount,
+      dayBuckets,
+      totalsByCurrency,
+      truncated: depositsTruncated,
+    },
+    truncated: velocityTruncated || depositsTruncated,
+  };
+}
+
 function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[] {
   switch (pack.kind) {
     case 'renewal_and_expiry_pack': {
@@ -1019,6 +1270,37 @@ function draftTasksForPack(pack: SignVyOpsPackPayload): SignVyOpsDraftTaskSpec[]
       }
       return tasks;
     }
+    case 'bulk_velocity_and_deposit_health_pack': {
+      const tasks: SignVyOpsDraftTaskSpec[] = [];
+      const depositDueTotal = pack.deposits.overdueCount + pack.deposits.dueInHorizonCount;
+      const depositTaskCount = depositDueTotal > 0 ? depositDueTotal : pack.deposits.frozenUnmatchedCount;
+      if (depositTaskCount > 0) {
+        tasks.push({
+          key: 'sign.deposit_health_review',
+          titleVi:
+            depositDueTotal > 0
+              ? `Đối soát tiền cọc VietQR (${pack.deposits.overdueCount} quá hạn, ${pack.deposits.dueInHorizonCount} trong ${pack.horizonDays} ngày)`
+              : `Đối soát ${pack.deposits.frozenUnmatchedCount} khoản cọc VietQR chưa khớp`,
+          titleEn:
+            depositDueTotal > 0
+              ? `Reconcile VietQR deposits (${pack.deposits.overdueCount} overdue, ${pack.deposits.dueInHorizonCount} due in ${pack.horizonDays}d)`
+              : `Reconcile ${pack.deposits.frozenUnmatchedCount} unmatched frozen VietQR deposit(s)`,
+          priority: pack.deposits.overdueCount > 0 ? 'high' : 'medium',
+          count: depositTaskCount,
+        });
+      }
+      const frictionCount = pack.velocity.declinedCount + pack.velocity.expiredCount;
+      if (frictionCount > 0) {
+        tasks.push({
+          key: 'sign.velocity_bottleneck_review',
+          titleVi: `Rà soát ${frictionCount} hồ sơ bị từ chối hoặc hết hạn trong ${pack.windowDays} ngày`,
+          titleEn: `Review ${frictionCount} declined or expired envelopes in ${pack.windowDays}d`,
+          priority: 'medium',
+          count: frictionCount,
+        });
+      }
+      return tasks;
+    }
   }
 }
 
@@ -1054,6 +1336,16 @@ function summarizePack(pack: SignVyOpsPackPayload): { summaryVi: string; summary
       return {
         summaryVi: `Nghĩa vụ & mốc hợp đồng (${pack.horizonDays} ngày): ${pack.counts.pendingProposalsCount} đề xuất chờ duyệt (${pack.counts.proposedMilestonesCount} mốc gợi ý), ${pack.counts.overdueMilestonesCount} mốc quá hạn và ${pack.counts.dueInHorizonMilestonesCount} mốc sắp đến hạn (${pack.horizonDays} ngày${dueWindowSuffixVi}) trên ${pack.counts.envelopesWithDueMilestonesCount} hồ sơ.`,
         summaryEn: `Obligations & milestones (${pack.horizonDays}d): ${pack.counts.pendingProposalsCount} pending proposals (${pack.counts.proposedMilestonesCount} suggested milestones), ${pack.counts.overdueMilestonesCount} overdue and ${pack.counts.dueInHorizonMilestonesCount} due in ${pack.horizonDays}d${dueWindowSuffixEn} across ${pack.counts.envelopesWithDueMilestonesCount} envelopes.`,
+      };
+    }
+    case 'bulk_velocity_and_deposit_health_pack': {
+      const rateVi = pack.velocity.completionRatePct !== null ? `${pack.velocity.completionRatePct}%` : 'chưa có';
+      const rateEn = pack.velocity.completionRatePct !== null ? `${pack.velocity.completionRatePct}%` : 'n/a';
+      const medVi = pack.velocity.medianTurnaroundHours !== null ? `${pack.velocity.medianTurnaroundHours}h` : 'chưa có';
+      const medEn = pack.velocity.medianTurnaroundHours !== null ? `${pack.velocity.medianTurnaroundHours}h` : 'n/a';
+      return {
+        summaryVi: `Tốc độ ký & cọc VietQR (${pack.windowDays} ngày): ${pack.velocity.completedCount}/${pack.velocity.sentCount} hoàn tất (${rateVi}, trung vị ${medVi}; lô hàng loạt ${pack.velocity.bulkCompletedCount}/${pack.velocity.bulkSentCount}); ${pack.deposits.frozenUnmatchedCount} khoản cọc chưa khớp (${pack.deposits.overdueCount} quá hạn, ${pack.deposits.dueSoon7dCount} trong 7 ngày, ${pack.deposits.withProofCount} có chứng từ).`,
+        summaryEn: `Signing velocity & VietQR deposits (${pack.windowDays}d): ${pack.velocity.completedCount}/${pack.velocity.sentCount} completed (${rateEn}, median ${medEn}; bulk ${pack.velocity.bulkCompletedCount}/${pack.velocity.bulkSentCount}); ${pack.deposits.frozenUnmatchedCount} unmatched frozen deposits (${pack.deposits.overdueCount} overdue, ${pack.deposits.dueSoon7dCount} due in 7d, ${pack.deposits.withProofCount} with proof).`,
       };
     }
   }
@@ -1117,6 +1409,9 @@ export const signVyOpsDispatch = defineCommand({
         break;
       case 'obligations_and_milestones_pack':
         pack = await buildObligationsAndMilestonesPack(ctx, asOf, input.horizonDays);
+        break;
+      case 'bulk_velocity_and_deposit_health_pack':
+        pack = await buildBulkVelocityAndDepositHealthPack(ctx, asOf, input.windowDays, input.horizonDays, now);
         break;
     }
 

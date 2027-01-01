@@ -43806,7 +43806,7 @@ export const en = {
       sign_pipeline_pulse_brief: 'Summarizing weekly signing conversion pulse and deals viewed over 48h without signing with Vy',
       sign_installment_extract: 'Extracting multi-installment payment milestones from contract text with Vy',
       sign_installment_reminder_draft: 'Drafting a polite installment payment reminder message with Vy',
-      sign_vy_ops_dispatch: 'Classify and prepare 4 non-confidential aggregate eSign operations packs from anonymized counts only',
+      sign_vy_ops_dispatch: 'Classify and prepare 5 non-confidential aggregate eSign operations packs from anonymized counts only',
       kernel_unattributed: 'Not attributed to a feature (before the meter)',
       projects_portal_cash_csat_draft: 'Drafting milestone payment nudges, CSAT recovery replies, and testimonial requests with {gm}',
       projects_portal_notification_draft: 'Drafting client-safe portal approval reminders and updates for Email or manual Zalo with {gm}',
@@ -63505,7 +63505,7 @@ export const en = {
       SIGN_INVALID_SIGNER: 'This recipient setting is not valid for the chosen role.',
       SIGN_INVALID_SOURCE: 'The linked source record does not match the chosen envelope source type.',
       SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Confidential HR contract, meeting minutes, or private retained envelopes cannot be used in flow draft proposals.',
-      SIGN_VY_OPS_NO_MATCH: 'Could not match the 4 eSign packs. Name renewals/expiry, post-seal handoffs, stuck signers (>48h)/installments, or obligations/milestones.',
+      SIGN_VY_OPS_NO_MATCH: 'No match among 5 eSign packs: renewals/expiry, post-seal, stuck signers/installments, obligations/milestones, or velocity/VietQR.',
       SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Multi-document source envelopes require a template for flow draft renewal so no documents are dropped.',
       SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Source envelope signers do not unambiguously match template roles; specify recipients explicitly.',
       SIGN_INVALID_SOURCE_FILE: 'This file was not uploaded for signing or is missing its storage generation.',
@@ -69856,7 +69856,7 @@ export const en = {
         post_seal_source: 'Read sealed contract total, counterparty, and deposit summary for Vy post-seal invoice drafting',
       },
       vy_ops: {
-        dispatch: 'Dispatch one of 4 non-confidential aggregate eSign operations packs (no auto-send/sign)',
+        dispatch: 'Dispatch one of 5 non-confidential aggregate eSign operations packs (no auto-send/sign)',
         readiness: 'Check eSign operations dispatch readiness and AI budget status',
       },
       ai_analysis: {
@@ -83453,7 +83453,7 @@ export const en = {
     },
     signOpsDispatch: {
       heading: 'eSign Operations Dispatch (non-confidential)',
-      subtitle: 'Run 4 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
+      subtitle: 'Run 5 anonymized aggregate eSign packs directly here. HR contracts, meeting minutes, and private retained envelopes are excluded.',
       nonConfidentialBadge: 'Non-confidential only',
       adminOnlyBadge: 'Whole-org owner / admin only',
       loadingReadiness: 'Loading readiness status...',
@@ -83487,6 +83487,10 @@ export const en = {
         obligations_and_milestones_pack: {
           title: 'Obligations & milestones',
           hint: 'Pending proposals & due or overdue obligation milestones',
+        },
+        bulk_velocity_and_deposit_health_pack: {
+          title: 'Velocity & VietQR deposits',
+          hint: 'Signing speed & overdue/unmatched frozen VietQR deposits',
         },
       },
       aiStates: {

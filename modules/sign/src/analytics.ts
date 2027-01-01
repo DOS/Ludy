@@ -2,9 +2,11 @@
 // eSign Wave 13 Package AV / Slice 62 (#8144): Completion rate & turnaround analytics by staff and template.
 // Bounded, read-only query enforcing org_id, HR contract, and meeting-minutes visibility isolation.
 // Uses decimal.js (via pulse.ts helpers) for exact percentage and turnaround hour arithmetic.
+import { sql } from 'kysely';
 import { Decimal } from '@ludy/l10n-vn';
 import type { MemberRole } from '@ludy/db';
 import {
+  SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
   zSignAnalyticsSummaryInput,
   type SignAnalyticsMetrics,
   type SignAnalyticsStaffRow,
@@ -23,6 +25,15 @@ import type { SignQueryList } from './shared.ts';
 const READERS: readonly MemberRole[] = ['owner', 'admin', 'member', 'viewer'];
 const ANALYTICS_SCAN_LIMIT = 2000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONFIDENTIAL_SOURCE_KIND_SET: ReadonlySet<string> = new Set(
+  SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS,
+);
+
+export interface SignAnalyticsComputeOptions {
+  readonly excludeConfidential?: boolean;
+  readonly allowedSourceKinds?: readonly string[];
+  readonly skipBreakdowns?: boolean;
+}
 
 type DecimalInstance = InstanceType<typeof Decimal>;
 
@@ -109,21 +120,50 @@ function extractTemplateIdFromEventPayload(raw: unknown): string | null {
 }
 
 export async function computeSignAnalyticsSummary(
-  ctx: QueryContext,
+  ctx: Pick<QueryContext, 'trx' | 'orgId' | 'actor' | 'role'>,
   windowDays: SignAnalyticsWindowDays,
   now: Date = new Date(),
+  options: SignAnalyticsComputeOptions = {},
 ): Promise<SignAnalyticsSummaryResult> {
   const windowStart = new Date(now.getTime() - windowDays * 86_400_000);
+  const excludeConfidential = options.excludeConfidential === true;
+  const skipBreakdowns = options.skipBreakdowns === true;
+  const allowedSourceKinds =
+    options.allowedSourceKinds && options.allowedSourceKinds.length > 0
+      ? [...options.allowedSourceKinds]
+      : null;
+  const allowedSourceKindSet = allowedSourceKinds ? new Set<string>(allowedSourceKinds) : null;
 
   let q = ctx.trx
     .selectFrom('ludy_sign.envelope')
-    .select(['id', 'status', 'created_by', 'sent_at', 'completed_at', 'bulk_send_id'])
+    .select([
+      'id',
+      'status',
+      'created_by',
+      'sent_at',
+      'completed_at',
+      'bulk_send_id',
+      'source_kind',
+      'retained_org_visible',
+    ])
     .where('org_id', '=', ctx.orgId)
     .where('sent_at', 'is not', null)
     .where('sent_at', '>=', windowStart)
     .where('status', '!=', 'draft');
-  q = applyEnvelopeVisibilityFilter(q, ctx);
-  q = applyMeetingMinutesVisibilityFilter(q, ctx);
+
+  if (excludeConfidential) {
+    q = q
+      .where(sql<boolean>`ludy_kernel.org_app_on(org_id, 'sign')`)
+      .where(sql<boolean>`retained_org_visible IS DISTINCT FROM false`);
+    if (allowedSourceKinds) {
+      q = q.where('source_kind', 'in', allowedSourceKinds);
+    } else {
+      q = q.where('source_kind', 'not in', [...SIGN_FLOW_CONFIDENTIAL_SOURCE_KINDS]);
+    }
+  } else {
+    q = applyEnvelopeVisibilityFilter(q, ctx);
+    q = applyMeetingMinutesVisibilityFilter(q, ctx);
+  }
 
   const rawRows = await q
     .orderBy('sent_at', 'desc')
@@ -132,14 +172,37 @@ export async function computeSignAnalyticsSummary(
     .execute();
 
   const truncated = rawRows.length > ANALYTICS_SCAN_LIMIT;
-  const rows = truncated ? rawRows.slice(0, ANALYTICS_SCAN_LIMIT) : rawRows;
+  const boundedRows = truncated ? rawRows.slice(0, ANALYTICS_SCAN_LIMIT) : rawRows;
+  const rows = excludeConfidential
+    ? boundedRows.filter((row) => {
+        if (CONFIDENTIAL_SOURCE_KIND_SET.has(row.source_kind)) return false;
+        if (row.retained_org_visible === false) return false;
+        if (allowedSourceKindSet && !allowedSourceKindSet.has(row.source_kind)) return false;
+        return true;
+      })
+    : boundedRows;
 
   if (rows.length === 0) {
     return {
       windowDays,
-      truncated: false,
+      truncated,
       scannedCount: 0,
       overall: finalizeMetrics(createAccumulator()),
+      byStaff: [],
+      byTemplate: [],
+    };
+  }
+
+  if (skipBreakdowns) {
+    const overallAcc = createAccumulator();
+    for (const row of rows) {
+      addEnvelopeToAccumulator(overallAcc, row.status, row.sent_at, row.completed_at);
+    }
+    return {
+      windowDays,
+      truncated,
+      scannedCount: rows.length,
+      overall: finalizeMetrics(overallAcc),
       byStaff: [],
       byTemplate: [],
     };
