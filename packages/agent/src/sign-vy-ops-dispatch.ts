@@ -46,6 +46,7 @@ export const SIGN_VY_OPS_AGENT_DISPATCH_KINDS = [
   'stuck_signers_and_installments_pack',
   'obligations_and_milestones_pack',
   'bulk_velocity_and_deposit_health_pack',
+  'dossier_readiness_and_playbook_pack',
 ] as const;
 export type SignVyOpsAgentDispatchKind = (typeof SIGN_VY_OPS_AGENT_DISPATCH_KINDS)[number];
 
@@ -76,6 +77,8 @@ const OBLIGATIONS_MILESTONES_RE =
   /(?:nghia vu|moc hop dong|de xuat cho duyet|pending proposal|obligation|milestone)/;
 const VELOCITY_DEPOSIT_RE =
   /(?:toc do ky|van toc|gui hang loat|bulk\s*send|bulk\s*velocity|(?:signing|completion)\s*velocity|vietqr|deposit\s*health|(?:frozen|unmatched|overdue)\s*deposits?|deposit\s*reconcil|doi soat coc(?![a-z])|tien coc(?![a-z])|dat coc(?![a-z])|coc chua khop)/;
+const DOSSIER_PLAYBOOK_RE =
+  /(?:ho so kiem toan|bo chung tu|audit dossier|tax audit|dossier readiness|4[- ]piece|playbook|bo quy tac|dieu khoan rui ro|risk findings?|kiem tra chung tu|doi chieu chung tu|san sang kiem toan)/;
 const TURNAROUND_ONLY_RE = /(?:thoi gian ky|turnaround)/;
 const DEPOSIT_CONTRACT_PHRASE_RE = /\bhop dong dat coc\b/g;
 
@@ -192,7 +195,7 @@ function extractHorizonDays(text: string, windowDays: 30 | 90 | null): number | 
 }
 
 function extractWindowDays(text: string): 30 | 90 | null {
-  const wants90 = /\b90\s*(?:ngay|day|days)\b|\b3\s*(?:thang|month|months)\b|\bquy\b|\bquarter\b/.test(text);
+  const wants90 = /\b90\s*(?:ngay|day|days)\b|\b3\s*(?:thang|month|months)\b|\bquy\b(?!\s+(?:tac|trinh|dinh|che)\b)|\bquarter(?:ly)?\b/.test(text);
   const wants30 = /\b30\s*(?:ngay|day|days)\b|\b(?:1|mot)\s*(?:thang|month)\b|\b(?:thang nay|this month|last month|thang truoc)\b/.test(text);
   if (wants90 && wants30) return null;
   if (wants90) return 90;
@@ -218,8 +221,13 @@ function extractSignals(rawTaskText: string): ExtractedSignSignals {
   if (matchedVelocityDeposit || matchedTurnaroundOnly) {
     matchedTopics.push('bulk_velocity_and_deposit_health_pack');
   }
+  if (DOSSIER_PLAYBOOK_RE.test(text)) {
+    matchedTopics.push('dossier_readiness_and_playbook_pack');
+  }
 
-  const textForWindow = text.replace(EXPLICIT_HORIZON_RE, ' ');
+  const hasOnlyDossierPack =
+    matchedTopics.length === 1 && matchedTopics[0] === 'dossier_readiness_and_playbook_pack';
+  const textForWindow = hasOnlyDossierPack ? text : text.replace(EXPLICIT_HORIZON_RE, ' ');
   const windowDays = extractWindowDays(textForWindow);
   return {
     matchedTopics,
@@ -233,7 +241,7 @@ function allowedRationaleFigures(
   windowDays?: 30 | 90 | null,
   horizonDays?: number | null,
 ): string[] {
-  const nums = new Set<string>(['48', '72', '7', '30', '90']);
+  const nums = new Set<string>(['4', '48', '72', '7', '30', '90']);
   for (const part of facts.todayIso.split('-')) {
     if (part && /^\d+$/.test(part)) {
       nums.add(part);
@@ -280,7 +288,7 @@ export function hasSingleSignVyOpsTopic(taskText: string): boolean {
 
 /**
  * 100% deterministic AI-off fallback planner mapping SME eSign operational prompts
- * into the 5 non-confidential aggregate packs.
+ * into the 6 non-confidential aggregate packs.
  */
 export function deterministicSignVyOpsPlanFallback(
   facts: SignVyOpsPlanFacts,
@@ -295,7 +303,7 @@ export function deterministicSignVyOpsPlanFallback(
       horizonDays: 30,
       rationale: isEn
         ? 'No supported non-confidential eSign operational pack matched this request.'
-        : 'Yêu cầu chưa khớp với 5 gói tổng hợp vận hành ký kết không mật.',
+        : 'Yêu cầu chưa khớp với 6 gói tổng hợp vận hành ký kết không mật.',
     };
   }
 
@@ -356,6 +364,18 @@ export function deterministicSignVyOpsPlanFallback(
       rationale: isEn
         ? `Prepare ${windowDays}-day signing velocity and ${horizonDays}-day unmatched VietQR deposit health totals; confidential envelopes are excluded and nothing is sent.`
         : `Tổng hợp tốc độ ký (${windowDays} ngày) và tình trạng cọc VietQR chưa khớp (${horizonDays} ngày); loại trừ hồ sơ mật và không tự gửi.`,
+    };
+  }
+
+  if (kind === 'dossier_readiness_and_playbook_pack') {
+    const windowDays = signals.windowDays ?? 90;
+    return {
+      kind,
+      windowDays,
+      horizonDays: 30,
+      rationale: isEn
+        ? `Prepare ${windowDays}-day 4-piece tax audit dossier readiness and fresh Playbook risk counts; confidential envelopes are excluded and nothing is sent.`
+        : `Tổng hợp sẵn sàng bộ chứng từ kiểm toán thuế 4 phần (${windowDays} ngày) và số cảnh báo Playbook mới nhất; loại trừ hồ sơ mật và không tự gửi.`,
     };
   }
 
@@ -442,7 +462,9 @@ export function validateSignVyOpsDispatchPlanOutput(
         output.kind === 'stuck_signers_and_installments_pack' ||
         output.kind === 'bulk_velocity_and_deposit_health_pack'
           ? (output.windowDays ?? 30)
-          : 30,
+          : output.kind === 'dossier_readiness_and_playbook_pack'
+            ? (output.windowDays ?? 90)
+            : 30,
       horizonDays:
         output.kind === 'renewal_and_expiry_pack' ||
         output.kind === 'stuck_signers_and_installments_pack' ||
@@ -531,7 +553,9 @@ export async function planSignVyOpsDispatch(
         expectedKind === 'stuck_signers_and_installments_pack' ||
         expectedKind === 'bulk_velocity_and_deposit_health_pack'
           ? (signals.windowDays ?? 30)
-          : 30;
+          : expectedKind === 'dossier_readiness_and_playbook_pack'
+            ? (signals.windowDays ?? 90)
+            : 30;
       const expectedHorizon =
         expectedKind === 'renewal_and_expiry_pack' ||
         expectedKind === 'stuck_signers_and_installments_pack' ||

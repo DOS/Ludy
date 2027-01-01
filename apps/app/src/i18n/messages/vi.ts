@@ -43883,7 +43883,7 @@ export const vi = {
       sign_pipeline_pulse_brief: 'Tóm tắt tỷ lệ ký kết và các hợp đồng đã xem quá 48 giờ chưa ký bằng Vy',
       sign_installment_extract: 'Trích xuất lịch thanh toán nhiều đợt từ nội dung hợp đồng bằng Vy',
       sign_installment_reminder_draft: 'Soạn lời nhắc thanh toán đợt lịch sự bằng Vy',
-      sign_vy_ops_dispatch: 'Phân loại và tổng hợp 5 gói vận hành ký kết không mật chỉ từ số liệu ẩn danh',
+      sign_vy_ops_dispatch: 'Phân loại và tổng hợp 6 gói vận hành ký kết không mật chỉ từ số liệu ẩn danh',
       kernel_unattributed: 'Chưa gán tính năng (trước khi có đồng hồ)',
       projects_portal_cash_csat_draft: 'Soạn bản nháp nhắc thanh toán cột mốc, phản hồi khắc phục CSAT và xin trích dẫn đánh giá bằng {gm}',
       projects_portal_notification_draft: 'Soạn bản nháp nhắc duyệt và cập nhật cổng khách hàng qua Email hoặc Zalo thủ công bằng {gm}',
@@ -63589,7 +63589,7 @@ export const vi = {
       SIGN_INVALID_SIGNER: 'Thiết lập người nhận không hợp lệ với vai trò đã chọn',
       SIGN_INVALID_SOURCE: 'Nguồn liên kết không khớp với loại nguồn của hồ sơ ký',
       SIGN_CONFIDENTIAL_FLOW_BLOCKED: 'Không được dùng hợp đồng lao động, biên bản họp hoặc hồ sơ riêng tư trong đề xuất tạo nháp từ luồng tự động',
-      SIGN_VY_OPS_NO_MATCH: 'Chưa khớp 5 gói eSign: gia hạn/hết hạn, sau niêm phong, người ký kẹt/đợt TT, nghĩa vụ/mốc HĐ, hoặc tốc độ ký/cọc VietQR.',
+      SIGN_VY_OPS_NO_MATCH: 'Chưa khớp 6 gói eSign: gia hạn, sau niêm phong, kẹt ký/đợt TT, nghĩa vụ/mốc, tốc độ/cọc VietQR, kiểm toán/Playbook.',
       SIGN_MULTIDOC_RENEWAL_REQUIRES_TEMPLATE: 'Hồ sơ gốc có nhiều tài liệu cần chọn mẫu hợp đồng để không bị thiếu tài liệu khi gia hạn',
       SIGN_RECIPIENT_MAPPING_AMBIGUOUS: 'Không thể tự ánh xạ người ký vào đúng vai trò trong mẫu hợp đồng, hãy chỉ định người nhận rõ ràng',
       SIGN_INVALID_SOURCE_FILE: 'Tệp này không được tải lên cho mục đích ký hoặc thiếu phiên bản lưu trữ',
@@ -69946,7 +69946,7 @@ export const vi = {
         post_seal_source: 'Đọc tổng giá trị hợp đồng đã niêm phong, đối tác và tiền cọc để Vy gợi ý nội dung hóa đơn',
       },
       vy_ops: {
-        dispatch: 'Điều phối một trong 5 gói vận hành ký kết không mật (không tự gửi/ký)',
+        dispatch: 'Điều phối một trong 6 gói vận hành ký kết không mật (không tự gửi/ký)',
         readiness: 'Kiểm tra trạng thái sẵn sàng và hạn mức AI cho điều phối vận hành ký kết',
       },
       ai_analysis: {
@@ -83541,7 +83541,7 @@ export const vi = {
     },
     signOpsDispatch: {
       heading: 'Điều phối vận hành Ký kết (không mật)',
-      subtitle: 'Tổng hợp 5 gói số liệu eSign ẩn danh ngay tại đây. Loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.',
+      subtitle: 'Tổng hợp 6 gói số liệu eSign ẩn danh ngay tại đây. Loại trừ hợp đồng lao động, biên bản họp và hồ sơ riêng tư.',
       nonConfidentialBadge: 'Chỉ hồ sơ không mật',
       adminOnlyBadge: 'Chỉ chủ sở hữu / quản trị viên (toàn công ty)',
       loadingReadiness: 'Đang tải trạng thái sẵn sàng...',
@@ -83580,6 +83580,10 @@ export const vi = {
           title: 'Tốc độ ký & cọc VietQR',
           hint: 'Tốc độ hoàn tất & tiền cọc VietQR quá hạn/chưa khớp',
         },
+        dossier_readiness_and_playbook_pack: {
+          title: 'Hồ sơ kiểm toán & Playbook',
+          hint: 'Độ sẵn sàng bộ chứng từ thuế 4 phần & cảnh báo Playbook mới nhất',
+        },
       },
       aiStates: {
         used: 'AI phân loại',
@@ -83606,6 +83610,23 @@ export const vi = {
         high: 'Ưu tiên cao',
         medium: 'Trung bình',
         low: 'Thấp',
+      },
+      dossierReadiness: {
+        ready: 'Sẵn sàng',
+        incomplete: 'Thiếu chứng từ',
+        attention: 'Cần kiểm tra',
+      },
+      taxPieces: {
+        contract: 'Hợp đồng',
+        acceptance: 'Nghiệm thu',
+        invoice: 'Hóa đơn',
+        bank_proof: 'UNC/CK',
+      },
+      playbookSeverities: {
+        none: 'Không rủi ro',
+        info: 'Thông tin',
+        warn: 'Cảnh báo',
+        critical: 'Nghiêm trọng',
       },
     },
     routines: {

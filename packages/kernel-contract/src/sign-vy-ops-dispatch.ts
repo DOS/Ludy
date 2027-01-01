@@ -5,7 +5,7 @@
 // - No separate eSign chat drawer or "Hoi ..." buttons exist anywhere.
 // - Strictly whole-org owner/admin human sessions (member_vy_sealed_closed, mcp_sealed_closed,
 //   and branch_scope_sealed_closed enforced).
-// - All 5 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
+// - All 6 operational packs expose ONLY non-confidential aggregate counts, closed enums, currency-grouped
 //   decimal totals, ephemeral aliases (S1..Sn), and day buckets. Excludes hr_contract, meeting_minutes,
 //   and retained_org_visible = false everywhere. Zero envelope IDs, titles, signer names, emails, or clauses.
 // - Zero auto-send, zero auto-sign, zero signing-token minting.
@@ -21,6 +21,7 @@ export const SIGN_VY_OPS_DISPATCH_KINDS = [
   'stuck_signers_and_installments_pack',
   'obligations_and_milestones_pack',
   'bulk_velocity_and_deposit_health_pack',
+  'dossier_readiness_and_playbook_pack',
 ] as const;
 export type SignVyOpsDispatchKind = (typeof SIGN_VY_OPS_DISPATCH_KINDS)[number];
 export const zSignVyOpsDispatchKind = z.enum(SIGN_VY_OPS_DISPATCH_KINDS);
@@ -233,18 +234,81 @@ export type SignVyOpsBulkVelocityAndDepositHealthPack = z.infer<
   typeof zSignVyOpsBulkVelocityAndDepositHealthPack
 >;
 
+export const SIGN_VY_OPS_DOSSIER_SEVERITIES = ['none', 'info', 'warn', 'critical'] as const;
+export type SignVyOpsDossierSeverity = (typeof SIGN_VY_OPS_DOSSIER_SEVERITIES)[number];
+
+export const zSignVyOpsDossierAlertItem = z.strictObject({
+  alias: z.string().regex(/^S\d{1,3}$/),
+  readinessStatus: z.enum(['ready', 'incomplete', 'attention']),
+  missingPieces: z.array(z.enum(['contract', 'acceptance', 'invoice', 'bank_proof'])).max(4),
+  highestPlaybookSeverity: z.enum(SIGN_VY_OPS_DOSSIER_SEVERITIES),
+});
+export type SignVyOpsDossierAlertItem = z.infer<typeof zSignVyOpsDossierAlertItem>;
+
+export const zSignVyOpsDossierReadinessAndPlaybookPack = z.strictObject({
+  kind: z.literal('dossier_readiness_and_playbook_pack'),
+  windowDays: z.union([z.literal(30), z.literal(90)]),
+  dossier: z.strictObject({
+    scannedCount: z.number().int().nonnegative(),
+    readyCount: z.number().int().nonnegative(),
+    incompleteCount: z.number().int().nonnegative(),
+    attentionCount: z.number().int().nonnegative(),
+    taxMatrixApplicableCount: z.number().int().nonnegative(),
+    taxMatrixCompleteCount: z.number().int().nonnegative(),
+    missingPieceCounts: z.strictObject({
+      contract: z.number().int().nonnegative(),
+      acceptance: z.number().int().nonnegative(),
+      invoice: z.number().int().nonnegative(),
+      bankProof: z.number().int().nonnegative(),
+    }),
+    issueCounts: z.strictObject({
+      notCompleted: z.number().int().nonnegative(),
+      notSealed: z.number().int().nonnegative(),
+      missingContractValue: z.number().int().nonnegative(),
+      formulaValueMismatch: z.number().int().nonnegative(),
+      kycMissing: z.number().int().nonnegative(),
+      kycPending: z.number().int().nonnegative(),
+      kycMismatch: z.number().int().nonnegative(),
+      kycNeedsReview: z.number().int().nonnegative(),
+      missingFollowupTermination: z.number().int().nonnegative(),
+      depositMissingProof: z.number().int().nonnegative(),
+      coreEvidenceRestricted: z.number().int().nonnegative(),
+    }),
+    attentionAliases: z.array(zSignVyOpsDossierAlertItem).max(SIGN_VY_OPS_ALERTS_MAX),
+    truncated: z.boolean(),
+  }),
+  playbook: z.strictObject({
+    checkedFreshEnvelopesCount: z.number().int().nonnegative(),
+    envelopesWithRiskFindingsCount: z.number().int().nonnegative(),
+    riskFindingCounts: z.strictObject({
+      critical: z.number().int().nonnegative(),
+      warn: z.number().int().nonnegative(),
+      info: z.number().int().nonnegative(),
+    }),
+    failFindingCount: z.number().int().nonnegative(),
+    warnFindingCount: z.number().int().nonnegative(),
+    unknownFindingCount: z.number().int().nonnegative(),
+    truncated: z.boolean(),
+  }),
+  truncated: z.boolean(),
+});
+export type SignVyOpsDossierReadinessAndPlaybookPack = z.infer<
+  typeof zSignVyOpsDossierReadinessAndPlaybookPack
+>;
+
 export const zSignVyOpsPackPayload = z.discriminatedUnion('kind', [
   zSignVyOpsRenewalExpiryPack,
   zSignVyOpsPostSealHandoffPack,
   zSignVyOpsStuckAndInstallmentsPack,
   zSignVyOpsObligationsAndMilestonesPack,
   zSignVyOpsBulkVelocityAndDepositHealthPack,
+  zSignVyOpsDossierReadinessAndPlaybookPack,
 ]);
 export type SignVyOpsPackPayload = z.infer<typeof zSignVyOpsPackPayload>;
 
 export const zSignVyOpsDispatchInput = z.strictObject({
   kind: zSignVyOpsDispatchKind,
-  windowDays: z.union([z.literal(30), z.literal(90)]).default(30),
+  windowDays: z.union([z.literal(30), z.literal(90)]).optional(),
   horizonDays: z.number().int().min(1).max(SIGN_VY_OPS_HORIZON_MAX).default(SIGN_VY_OPS_HORIZON_DEFAULT),
   stageTasks: z.boolean().default(false),
   language: z.enum(['vi', 'en']).default('vi'),

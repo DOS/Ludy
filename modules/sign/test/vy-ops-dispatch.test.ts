@@ -131,7 +131,8 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
         | 'post_seal_handoff_pack'
         | 'stuck_signers_and_installments_pack'
         | 'obligations_and_milestones_pack'
-        | 'bulk_velocity_and_deposit_health_pack',
+        | 'bulk_velocity_and_deposit_health_pack'
+        | 'dossier_readiness_and_playbook_pack',
         number,
       ]
     > = [
@@ -140,6 +141,7 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       ['stuck_signers_and_installments_pack', 4],
       ['obligations_and_milestones_pack', 2],
       ['bulk_velocity_and_deposit_health_pack', 3],
+      ['dossier_readiness_and_playbook_pack', 1],
     ];
 
     for (const [kind, expectedCount] of expectedQueriesByPack) {
@@ -948,6 +950,333 @@ describe('sign.vy_ops.dispatch review follow-ups (#14029)', () => {
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('aggregates dossier_readiness_and_playbook_pack with explicit allowlists, fresh Playbook findings, and zero leaks (#14247)', async () => {
+    const ruleId = '01900000-0000-7000-8000-000000000555';
+    const envOkId = '01900000-0000-7000-8000-000000000601';
+    const envStaleId = '01900000-0000-7000-8000-000000000604';
+    const envHrId = '01900000-0000-7000-8000-000000000602';
+    const envPrivId = '01900000-0000-7000-8000-000000000603';
+    const docFileId = '01900000-0000-7000-8000-000000000701';
+    const sealedFileId = '01900000-0000-7000-8000-000000000702';
+    const shaOk = 'a'.repeat(64);
+    const shaStale = 'b'.repeat(64);
+    const ruleTitle = 'SECRET-PLAYBOOK-RULE-TITLE';
+    const ruleGuidance = 'SECRET-PLAYBOOK-GUIDANCE';
+
+    const { trx, queries } = createFakeTrx((compiled) => {
+      const s = compiled.sql.toLowerCase();
+      if (s.includes('ctx_le_scope')) {
+        return { rows: [{ whole_org: true }] };
+      }
+      if (s.includes('can_read_sign_file')) {
+        return {
+          rows: [
+            { id: docFileId, allowed: true },
+            { id: sealedFileId, allowed: true },
+          ],
+        };
+      }
+      if (s.includes('from "ludy_kernel"."file"')) {
+        return { rows: [{ id: docFileId }, { id: sealedFileId }] };
+      }
+      if (s.includes('from "ludy_sign"."playbook_rule"')) {
+        return {
+          rows: [
+            {
+              id: ruleId,
+              title: ruleTitle,
+              guidance: ruleGuidance,
+              severity: 'critical',
+              match_keywords: ['liability'],
+              active: true,
+              created_by: OWNER_ID,
+              created_at: new Date('2026-12-01T00:00:00.000Z'),
+              updated_at: new Date('2026-12-01T00:00:00.000Z'),
+            },
+          ],
+        };
+      }
+      if (s.includes('from "ludy_sign"."playbook_check"')) {
+        return {
+          rows: [
+            {
+              envelope_id: envOkId,
+              source_sha256: shaOk,
+              findings_json: [
+                {
+                  ruleId,
+                  ruleTitle,
+                  severity: 'critical',
+                  verdict: 'fail',
+                  rationale: 'SECRET-RATIONALE',
+                  pageNumber: 2,
+                  quoteExcerpt: 'SECRET-QUOTE',
+                  suggestedRedline: 'SECRET-REDLINE',
+                  proposedByAi: false,
+                  manualNote: null,
+                  overriddenBy: null,
+                  overriddenAt: null,
+                },
+              ],
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+            // Stale check (source_sha256 !== current doc SHA) must be ignored.
+            {
+              envelope_id: envStaleId,
+              source_sha256: shaStale,
+              findings_json: [
+                {
+                  ruleId,
+                  ruleTitle,
+                  severity: 'critical',
+                  verdict: 'fail',
+                  rationale: 'STALE-RATIONALE',
+                  pageNumber: 1,
+                  quoteExcerpt: 'STALE-QUOTE',
+                  suggestedRedline: null,
+                  proposedByAi: false,
+                  manualNote: null,
+                  overriddenBy: null,
+                  overriddenAt: null,
+                },
+              ],
+              source_kind: 'standalone',
+              retained_org_visible: true,
+            },
+            // Confidential row injected defensively to verify JS exclusion.
+            {
+              envelope_id: envHrId,
+              source_sha256: shaStale,
+              findings_json: [],
+              source_kind: 'hr_contract',
+              retained_org_visible: true,
+            },
+          ],
+        };
+      }
+      if (s.includes('from "ludy_sign"."envelope_document"')) {
+        return {
+          rows: [
+            {
+              envelope_id: envOkId,
+              doc_index: 1,
+              file_id: docFileId,
+              source_sha256: shaOk,
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+            {
+              envelope_id: envStaleId,
+              doc_index: 1,
+              file_id: docFileId,
+              source_sha256: shaOk,
+              source_kind: 'standalone',
+              retained_org_visible: true,
+            },
+          ],
+        };
+      }
+      if (s.includes('from "ludy_sign"."envelope_obligation"')) {
+        return {
+          rows: [
+            {
+              envelope_id: envOkId,
+              status: 'confirmed',
+              counterparty_tax_code: '0101234567',
+              contract_value: '25000000.00',
+              currency: 'VND',
+              effective_date: '2026-12-01',
+              expiry_date: '2027-12-01',
+              source_kind: 'crm_quote',
+              retained_org_visible: true,
+            },
+            {
+              envelope_id: envStaleId,
+              status: 'confirmed',
+              counterparty_tax_code: '0109998887',
+              contract_value: '5000000.00',
+              currency: 'VND',
+              effective_date: '2026-12-01',
+              expiry_date: '2027-12-01',
+              source_kind: 'standalone',
+              retained_org_visible: true,
+            },
+          ],
+        };
+      }
+      if (s.includes('from "ludy_sign"."envelope" as "e"') && s.includes('parent_envelope_id" in')) {
+        // Defense-in-depth: standalone child acceptance with retained_org_visible = false must be excluded in JS.
+        return {
+          rows: [
+            {
+              id: '01900000-0000-7000-8000-000000000699',
+              parent_envelope_id: envOkId,
+              relationship_kind: 'addendum',
+              status: 'completed',
+              seal_status: 'sealed',
+              title: 'Bien ban nghiem thu - SECRET-CHILD-PRIV',
+              source_kind: 'standalone',
+              retained_org_visible: false,
+              source_file_id: docFileId,
+              sealed_file_id: sealedFileId,
+              certificate_file_id: null,
+            },
+          ],
+        };
+      }
+      if (s.includes('from "ludy_sign"."envelope" as "e"') && !s.includes('parent_envelope_id" in')) {
+        return {
+          rows: [
+            {
+              id: envOkId,
+              title: 'SECRET-TITLE-COMMERCIAL',
+              status: 'completed',
+              seal_status: 'sealed',
+              source_kind: 'crm_quote',
+              source_file_id: docFileId,
+              sealed_file_id: sealedFileId,
+              certificate_file_id: null,
+              source_sha256: shaOk,
+              parent_envelope_id: null,
+              relationship_kind: null,
+              sent_at: new Date('2026-12-10T02:00:00.000Z'),
+              completed_at: new Date('2026-12-11T02:00:00.000Z'),
+              retained_org_visible: true,
+            },
+            {
+              id: envStaleId,
+              title: 'SECRET-TITLE-STALE',
+              status: 'completed',
+              seal_status: 'sealed',
+              source_kind: 'standalone',
+              source_file_id: docFileId,
+              sealed_file_id: sealedFileId,
+              certificate_file_id: null,
+              source_sha256: shaOk,
+              parent_envelope_id: null,
+              relationship_kind: null,
+              sent_at: new Date('2026-12-10T02:00:00.000Z'),
+              completed_at: new Date('2026-12-11T02:00:00.000Z'),
+              retained_org_visible: true,
+            },
+            {
+              id: envHrId,
+              title: 'SECRET-TITLE-HR',
+              status: 'completed',
+              seal_status: 'sealed',
+              source_kind: 'hr_contract',
+              source_file_id: docFileId,
+              sealed_file_id: sealedFileId,
+              certificate_file_id: null,
+              source_sha256: shaStale,
+              parent_envelope_id: null,
+              relationship_kind: null,
+              sent_at: new Date('2026-12-10T02:00:00.000Z'),
+              completed_at: new Date('2026-12-11T02:00:00.000Z'),
+              retained_org_visible: true,
+            },
+            {
+              id: envPrivId,
+              title: 'SECRET-TITLE-PRIVATE',
+              status: 'completed',
+              seal_status: 'sealed',
+              source_kind: 'standalone',
+              source_file_id: docFileId,
+              sealed_file_id: sealedFileId,
+              certificate_file_id: null,
+              source_sha256: shaStale,
+              parent_envelope_id: null,
+              relationship_kind: null,
+              sent_at: new Date('2026-12-10T02:00:00.000Z'),
+              completed_at: new Date('2026-12-11T02:00:00.000Z'),
+              retained_org_visible: false,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    });
+
+    const res = await signVyOpsDispatch.handler(makeOwnerCommandCtx(trx), {
+      kind: 'dossier_readiness_and_playbook_pack',
+      windowDays: 90,
+      horizonDays: 30,
+      stageTasks: false,
+      language: 'en',
+      taintedAiInput: false,
+    });
+
+    // Base + obligation + field + kyc + childFollowup + deposit + postSeal + paidInstallment + docs + playbookCheck = 10 queries with source_kind.
+    assertExplicitSourceKindAllowlist(queries, 10);
+
+    expect(res.pack.kind).toBe('dossier_readiness_and_playbook_pack');
+    if (res.pack.kind === 'dossier_readiness_and_playbook_pack') {
+      expect(res.pack.windowDays).toBe(90);
+      expect(res.pack.dossier.scannedCount).toBe(2);
+      expect(res.pack.dossier.taxMatrixApplicableCount).toBe(2);
+      expect(res.pack.dossier.taxMatrixCompleteCount).toBe(0);
+      expect(res.pack.dossier.missingPieceCounts).toEqual({
+        contract: 0,
+        acceptance: 2,
+        invoice: 2,
+        bankProof: 2,
+      });
+      expect(res.pack.dossier.attentionAliases).toEqual([
+        {
+          alias: 'S1',
+          readinessStatus: 'incomplete',
+          missingPieces: ['acceptance', 'invoice', 'bank_proof'],
+          highestPlaybookSeverity: 'critical',
+        },
+        {
+          alias: 'S2',
+          readinessStatus: 'incomplete',
+          missingPieces: ['acceptance', 'invoice', 'bank_proof'],
+          highestPlaybookSeverity: 'none',
+        },
+      ]);
+      expect(res.pack.playbook).toEqual({
+        checkedFreshEnvelopesCount: 1,
+        envelopesWithRiskFindingsCount: 1,
+        riskFindingCounts: { critical: 1, warn: 0, info: 0 },
+        failFindingCount: 1,
+        warnFindingCount: 0,
+        unknownFindingCount: 0,
+        truncated: false,
+      });
+      expect(res.pack.truncated).toBe(false);
+    }
+
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      envOkId,
+      envStaleId,
+      envHrId,
+      envPrivId,
+      docFileId,
+      sealedFileId,
+      ruleId,
+      ruleTitle,
+      ruleGuidance,
+      'SECRET-TITLE-COMMERCIAL',
+      'SECRET-TITLE-STALE',
+      'SECRET-TITLE-HR',
+      'SECRET-TITLE-PRIVATE',
+      'SECRET-RATIONALE',
+      'STALE-RATIONALE',
+      'SECRET-QUOTE',
+      'STALE-QUOTE',
+      'SECRET-REDLINE',
+      '0101234567',
+      '0109998887',
+      '25000000',
+      '5000000',
+    ]) {
+      expect(serialized).not.toContain(secret);
     }
   });
 });
