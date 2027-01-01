@@ -275,6 +275,50 @@ suite('Ludy Mail reconnect credential definer security invariants (#13946)', () 
       await workerDirect.end();
     }
 
+    // Any non-null ctx_verified()->>'kind' token is refused even when actor = 'user' and user = active owner.
+    const openWithSealedKind = async (kind: string | null) => {
+      const c = createDbClient(adminUrl);
+      await c.connect();
+      try {
+        await c.query('BEGIN');
+        await c.query(`SELECT ${ids.schema('kernel')}.ctx_write($1::jsonb)`, [
+          JSON.stringify({
+            v: 1,
+            org: orgId,
+            actor: 'user',
+            user: owner.id,
+            role: 'owner',
+            agent: null,
+            run: null,
+            position: null,
+            module: 'kernel',
+            max_risk: 'R0',
+            tainted: false,
+            le_scope: ['*'],
+            flags: [],
+            ...(kind === null ? {} : { kind }),
+          }),
+        ]);
+        await c.query(`SET LOCAL ROLE ${ids.role('app')}`);
+        const res = await c.query<{ key_id: string; envelope: Buffer }>(
+          `SELECT key_id, envelope FROM ${ids.schema('mail')}.mailbox_credential_open_for_reconnect($1::uuid)`,
+          [sharedId],
+        );
+        await c.query('ROLLBACK');
+        return res.rows;
+      } catch (err) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        throw err;
+      } finally {
+        await c.end();
+      }
+    };
+    expect(await openWithSealedKind(null)).toHaveLength(1);
+    await expect(openWithSealedKind('member_briefing')).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
+    await expect(openWithSealedKind('member_vy')).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
+    await expect(openWithSealedKind('mcp_company')).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
+    await expect(openWithSealedKind('synthetic_token')).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
+
     // Disconnecting and disconnected mailboxes are refused.
     await withAdmin(async (c) => {
       await c.query(`UPDATE ${ids.schema('mail')}.mailbox_account SET status = 'disconnecting' WHERE id = $1`, [sharedId]);
