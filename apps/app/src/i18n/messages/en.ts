@@ -41595,6 +41595,7 @@ export const en = {
       non_vn_or_non_vnd: 'Skipped (non-VND / Global)',
       household: 'Skipped (household business)',
       tt58_percentage_method: 'Skipped (TT58 % revenue method)',
+      non_calendar_fiscal_year: 'Skipped (non-calendar fiscal year)',
       year_unsupported: 'Skipped (rate year unsupported)',
       quarter_not_started: 'Skipped (quarter not started)',
     },

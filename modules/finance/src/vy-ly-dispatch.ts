@@ -3613,7 +3613,8 @@ async function handleWorkingCapitalAndInventoryHealthPackDispatch(
 function expandTaxFilingMissingPeriods(periodKey: string, dbToday: string): string[] {
   const period = vatPeriod(periodKey);
   if (period.kind === 'month') {
-    return period.from <= dbToday ? [period.period] : [];
+    if (period.from > dbToday) return [];
+    return [period.period, vatPeriodOf(period.from, 'quarter')];
   }
   const year = period.period.slice(0, 4);
   const q = Number(period.period.slice(6));
@@ -3734,22 +3735,28 @@ async function handleTaxFilingAndPurchaseReconcilePackDispatch(
         'purchase',
       );
       listDoneCount += lists.filter((l) => l.status === 'done').length;
-      return reconciliation.items.flatMap((item) =>
-        item.outcome === 'missing' && item.portal
-          ? [
-              {
-                sellerName: item.portal.sellerName,
-                sellerTaxCode: item.portal.sellerTaxCode,
-                template: item.portal.template,
-                series: item.portal.series,
-                number: item.portal.number,
-                issueDate: item.portal.issueDate,
-                total: item.portal.total,
-                currency: item.portal.currency,
-              },
-            ]
-          : [],
-      );
+      const filterToMonth = period.kind === 'month' && scanPeriod !== period.period;
+      return reconciliation.items.flatMap((item) => {
+        if (item.outcome !== 'missing' || !item.portal) return [];
+        if (
+          filterToMonth &&
+          (item.portal.issueDate < period.from || item.portal.issueDate > period.to)
+        ) {
+          return [];
+        }
+        return [
+          {
+            sellerName: item.portal.sellerName,
+            sellerTaxCode: item.portal.sellerTaxCode,
+            template: item.portal.template,
+            series: item.portal.series,
+            number: item.portal.number,
+            issueDate: item.portal.issueDate,
+            total: item.portal.total,
+            currency: item.portal.currency,
+          },
+        ];
+      });
     },
   );
   let missingCount = 0;
@@ -3772,6 +3779,7 @@ async function handleTaxFilingAndPurchaseReconcilePackDispatch(
   let citSkippedReason:
     | 'household'
     | 'tt58_percentage_method'
+    | 'non_calendar_fiscal_year'
     | 'year_unsupported'
     | 'quarter_not_started'
     | null = null;
@@ -3788,21 +3796,25 @@ async function handleTaxFilingAndPurchaseReconcilePackDispatch(
   let citHasData = false;
   try {
     const cit = await financeCitEstimate(queryCtx, { quarter: citQuarter, legalEntityId }, dbToday);
-    citQuarterEnded = cit.quarterEnded;
-    citProfitYtd = roundMoney4(cit.profitYtd);
-    citProfitQuarter = roundMoney4(cit.profitQuarter);
-    citRatePercent = cit.rate.percent.slice(0, 16);
-    citEstimateYtd = nonNegativeMoney4(cit.estimateYtd);
-    citEstimateQuarter = roundMoney4(cit.estimateQuarter);
-    citBookedYearCredit = roundMoney4(cit.booked.credit);
-    citBookedBalance = roundMoney4(cit.booked.balance);
-    citPriorYearTrueUps = roundMoney4(cit.booked.priorYearTrueUps);
-    citToBook = roundMoney4(cit.toBook);
-    citHasData =
-      !cit.empty ||
-      !money(cit.booked.credit).isZero() ||
-      !money(cit.booked.balance).isZero() ||
-      !money(cit.booked.priorYearTrueUps).isZero();
+    if (!cit.calendarYear) {
+      citSkippedReason = 'non_calendar_fiscal_year';
+    } else {
+      citQuarterEnded = cit.quarterEnded;
+      citProfitYtd = roundMoney4(cit.profitYtd);
+      citProfitQuarter = roundMoney4(cit.profitQuarter);
+      citRatePercent = cit.rate.percent.slice(0, 16);
+      citEstimateYtd = nonNegativeMoney4(cit.estimateYtd);
+      citEstimateQuarter = roundMoney4(cit.estimateQuarter);
+      citBookedYearCredit = roundMoney4(cit.booked.credit);
+      citBookedBalance = roundMoney4(cit.booked.balance);
+      citPriorYearTrueUps = roundMoney4(cit.booked.priorYearTrueUps);
+      citToBook = roundMoney4(cit.toBook);
+      citHasData =
+        !cit.empty ||
+        !money(cit.booked.credit).isZero() ||
+        !money(cit.booked.balance).isZero() ||
+        !money(cit.booked.priorYearTrueUps).isZero();
+    }
   } catch (err) {
     if (err instanceof DomainError) {
       if (err.code === 'CIT_NOT_FOR_COMPANY') citSkippedReason = 'household';
@@ -4042,14 +4054,16 @@ async function handleTaxFilingAndPurchaseReconcilePackDispatch(
   const fctFilingStatus =
     receiptStatuses.find((s) => s.returnKind === 'fct_01_ntnn')?.status ?? 'not_filed';
 
+  const hasAnyReceiptRow = receiptStatuses.some((s) => s.receiptCount > 0);
+  const hasAnyVatFiledMark = [...vatMarkByPeriod.values()].some(Boolean);
   const hasAnyData =
     listDoneCount > 0 ||
     missingCount > 0 ||
     skippedTooLarge.length > 0 ||
     citHasData ||
     fctHasData ||
-    storedKindCount > 0 ||
-    vatHasFiledMark;
+    hasAnyReceiptRow ||
+    hasAnyVatFiledMark;
 
   if (!hasAnyData) {
     ctx.audit({
@@ -4095,6 +4109,14 @@ async function handleTaxFilingAndPurchaseReconcilePackDispatch(
   const itemCount =
     missingCount + fct.unassessedCandidateCount + fct.draftCount + (citNeedsAction ? 1 : 0);
 
+  const missingSummaryEn =
+    listDoneCount === 0
+      ? 'no portal list reconciled'
+      : `${missingCount} missing portal invoices (${missingTotal} ${currency})`;
+  const missingSummaryVi =
+    listDoneCount === 0
+      ? 'chưa có bảng kê cổng thuế đối chiếu'
+      : `thiếu ${missingCount} hóa đơn cổng thuế (${missingTotal} ${currency})`;
   const citSummaryEn = citSkippedReason
     ? `CIT ${citQuarter}: skipped (${citSkippedReason})`
     : `CIT ${citQuarter}: est ${citEstimateYtd} / 3334 ${citBookedYearCredit} (to book ${citToBook})`;
@@ -4103,8 +4125,8 @@ async function handleTaxFilingAndPurchaseReconcilePackDispatch(
     : `TNDN ${citQuarter}: tạm tính ${citEstimateYtd} / TK 3334 ${citBookedYearCredit} (cần ghi ${citToBook})`;
   const reviewBriefRaw =
     lang === 'en'
-      ? `Period ${period.period}: ${missingCount} missing portal invoices (${missingTotal} ${currency}). ${citSummaryEn}. FCT 01/NTNN: ${fct.unassessedCandidateCount} unassessed (${canonical(unassessedCandidateTotalDec)} ${currency}), assessed ${canonical(fctAssessedTaxDec)} ${currency}. Receipts stored: ${storedKindCount}/7. Review only.`
-      : `Kỳ ${period.period}: thiếu ${missingCount} hóa đơn cổng thuế (${missingTotal} ${currency}). ${citSummaryVi}. FCT 01/NTNN: ${fct.unassessedCandidateCount} chứng từ chưa tính (${canonical(unassessedCandidateTotalDec)} ${currency}), đã tính ${canonical(fctAssessedTaxDec)} ${currency}. Biên nhận lưu: ${storedKindCount}/7. Chỉ rà soát.`;
+      ? `Period ${period.period}: ${missingSummaryEn}. ${citSummaryEn}. FCT 01/NTNN: ${fct.unassessedCandidateCount} unassessed (${canonical(unassessedCandidateTotalDec)} ${currency}), assessed ${canonical(fctAssessedTaxDec)} ${currency}. Receipts stored: ${storedKindCount}/7. Review only.`
+      : `Kỳ ${period.period}: ${missingSummaryVi}. ${citSummaryVi}. FCT 01/NTNN: ${fct.unassessedCandidateCount} chứng từ chưa tính (${canonical(unassessedCandidateTotalDec)} ${currency}), đã tính ${canonical(fctAssessedTaxDec)} ${currency}. Biên nhận lưu: ${storedKindCount}/7. Chỉ rà soát.`;
   const reviewBrief = reviewBriefRaw.slice(0, 600);
 
   // Strictly zero-PII aggregate projection: zero seller/vendor/contractor names, tax codes,

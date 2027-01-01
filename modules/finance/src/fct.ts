@@ -44,7 +44,7 @@ import {
 import { buildForm01NtnnXml, type Fct01NtnnRow } from './domain/fct-01ntnn-xml.ts';
 import { JOURNAL_VOUCHER_SOURCE, journalVoucherTotal } from './domain/journal-voucher.ts';
 import { HTKK_AMOUNT_LIMIT, HtkkAmountError, type Vat01Taxpayer } from './domain/vat-01gtgt-xml.ts';
-import { vatPeriod } from './domain/vat-return.ts';
+import { vatPeriod, vatPeriodOf } from './domain/vat-return.ts';
 import type { FctExportInput } from './fct-export.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 
@@ -216,6 +216,9 @@ export async function loadFctPeriodExposure(
 
   const assessmentAgg = await ctx.trx
     .selectFrom('ludy_finance.fct_assessment as a')
+    .leftJoin('ludy_finance.purchase_document as d', (join) =>
+      join.onRef('d.org_id', '=', 'a.org_id').onRef('d.id', '=', 'a.purchase_document_id'),
+    )
     .select([
       sql<string>`count(*) FILTER (WHERE a.status = 'draft')::text`.as('draft_count'),
       sql<string>`count(*) FILTER (WHERE a.status = 'posted')::text`.as('posted_count'),
@@ -226,7 +229,20 @@ export async function loadFctPeriodExposure(
     ])
     .where('a.org_id', '=', ctx.orgId)
     .where('a.legal_entity_id', '=', legalEntityId)
-    .where('a.period', 'in', periodKeys)
+    .where((eb) => {
+      if (period.kind === 'quarter') {
+        return eb('a.period', 'in', periodKeys);
+      }
+      const containingQuarter = vatPeriodOf(period.from, 'quarter');
+      return eb.or([
+        eb('a.period', '=', period.period),
+        eb.and([
+          eb('a.period', '=', containingQuarter),
+          eb('d.invoice_date', '>=', period.from),
+          eb('d.invoice_date', '<=', period.to),
+        ]),
+      ]);
+    })
     .executeTakeFirstOrThrow();
 
   const candidateAgg = await ctx.trx

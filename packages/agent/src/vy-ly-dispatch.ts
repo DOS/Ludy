@@ -1211,7 +1211,7 @@ export function deterministicVyLyDispatchPlanFallback(
   if (
     matchesTaxFilingStrong &&
     matchesCloseExplicit &&
-    !matchesBadDebtStrong &&
+    !matchesBadDebtCash &&
     !matchesWcInventoryStrong &&
     !matchesCitExpense &&
     !matchesApAction &&
@@ -1231,7 +1231,7 @@ export function deterministicVyLyDispatchPlanFallback(
 
   if (
     matchesTaxFilingStrong &&
-    !matchesBadDebtStrong &&
+    !matchesBadDebtCash &&
     !matchesWcInventoryStrong &&
     !matchesCitExpense &&
     !matchesVatTie &&

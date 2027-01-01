@@ -109,6 +109,7 @@ export const VY_LY_CIT_ESTIMATE_SKIP_REASONS = [
   'non_vn_or_non_vnd',
   'household',
   'tt58_percentage_method',
+  'non_calendar_fiscal_year',
   'year_unsupported',
   'quarter_not_started',
 ] as const;

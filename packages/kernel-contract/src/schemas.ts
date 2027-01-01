@@ -1964,7 +1964,14 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     }),
     citEstimate: z.object({
       skippedReason: z
-        .enum(['non_vn_or_non_vnd', 'household', 'tt58_percentage_method', 'year_unsupported', 'quarter_not_started'])
+        .enum([
+          'non_vn_or_non_vnd',
+          'household',
+          'tt58_percentage_method',
+          'non_calendar_fiscal_year',
+          'year_unsupported',
+          'quarter_not_started',
+        ])
         .nullable(),
       quarterEnded: z.boolean().nullable(),
       profitYtd: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),

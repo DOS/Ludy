@@ -3492,6 +3492,12 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(
       deterministicVyLyDispatchPlanFallback({
         ...baseFacts,
+        taskText: 'Dự báo dòng tiền gồm tạm tính thuế TNDN',
+      }).kind,
+    ).toBe('bad_debt_and_cash_forecast_pack');
+    expect(
+      deterministicVyLyDispatchPlanFallback({
+        ...baseFacts,
         taskText: 'Đối chiếu thuế GTGT 01/GTGT kỳ 2026-10',
       }).kind,
     ).toBe('vat_tie_audit_brief');

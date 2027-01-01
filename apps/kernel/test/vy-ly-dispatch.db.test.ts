@@ -3513,9 +3513,33 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       { actor: asUser(owner), orgId },
     );
     if (monthlyDetail.vyLyDraft?.draftType === 'tax_filing_and_purchase_reconcile_pack') {
+      expect(monthlyDetail.vyLyDraft.missingInvoices.missingCount).toBe(1);
       const mVat = monthlyDetail.vyLyDraft.receipts.statuses.find((s) => s.returnKind === 'vat_01_gtgt');
       expect(mVat?.status).toBe('receipt_stored');
       expect(mVat?.basisPeriod).toBe(prevQuarter);
+    }
+
+    // Quarter-only portal list is still scanned (filtered to month's issueDate range) by a monthly pack.
+    const qOnlyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'tax_filing_and_purchase_reconcile_pack',
+        period: pqFirstMonth,
+        legalEntityId: householdEntityId,
+        lang: 'vi',
+        idempotencyKey: 'tax-filing-q-00001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(qOnlyRes.status).toBe('prepared');
+    const qOnlyDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: qOnlyRes.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    if (qOnlyDetail.vyLyDraft?.draftType === 'tax_filing_and_purchase_reconcile_pack') {
+      expect(qOnlyDetail.vyLyDraft.missingInvoices.listDoneCount).toBe(1);
+      expect(qOnlyDetail.vyLyDraft.missingInvoices.missingCount).toBe(1);
     }
 
     // Non-December (March) fiscal year-end resolves annual cit_03_tndn/fs_annual receipts to the correct FY.
@@ -3568,6 +3592,9 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
       { actor: asUser(marchOwner), orgId: marchOrgId },
     );
     if (marchDetail.vyLyDraft?.draftType === 'tax_filing_and_purchase_reconcile_pack') {
+      expect(marchDetail.vyLyDraft.citEstimate.skippedReason).toBe('non_calendar_fiscal_year');
+      expect(marchDetail.vyLyDraft.citEstimate.estimateYtd).toBeNull();
+      expect(marchDetail.vyLyDraft.citEstimate.toBook).toBeNull();
       const mCit = marchDetail.vyLyDraft.receipts.statuses.find((s) => s.returnKind === 'cit_03_tndn');
       expect(mCit?.basisPeriod).toBe(marchExpectedFy);
       expect(mCit?.status).toBe('receipt_stored');

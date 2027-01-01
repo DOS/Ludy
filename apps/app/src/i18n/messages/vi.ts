@@ -41622,6 +41622,7 @@ export const vi = {
       non_vn_or_non_vnd: 'Bỏ qua (sổ không phải VN/VND)',
       household: 'Bỏ qua (hộ kinh doanh)',
       tt58_percentage_method: 'Bỏ qua (TT58 tỷ lệ % doanh thu)',
+      non_calendar_fiscal_year: 'Bỏ qua (năm tài chính khác năm dương lịch)',
       year_unsupported: 'Bỏ qua (năm chưa có bảng thuế suất)',
       quarter_not_started: 'Bỏ qua (quý chưa bắt đầu)',
     },
