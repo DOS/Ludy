@@ -1783,4 +1783,337 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
     expect(await countRows('ludy_finance.entry_review_mark', orgId)).toBe(beforeMarks);
   });
+
+  it('Wave 45-2: dispatches bad_debt_and_cash_forecast_pack with TK 2293 vs booked provision, 13-week shortfall weeks, decimal math, auth/cross-org/cross-entity/kill-switch safety, and zero side effects (#14189)', async () => {
+    const owner = await person('w45-owner');
+    const member = await person('w45-member');
+    const accountant = await person('w45-acct');
+    const otherOwner = await person('w45-other-owner');
+    const { orgId } = await createOrg(rt, asUser(owner), `W45Org ${randomUUID().slice(0, 6)}`);
+    const { orgId: otherOrgId } = await createOrg(rt, asUser(otherOwner), `W45Other ${randomUUID().slice(0, 6)}`);
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.tenant_member (org_id, user_id, role)
+         VALUES ($1, $2, 'member'), ($1, $3, 'member')`,
+        [orgId, member, accountant],
+      ),
+    );
+    const entityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [orgId],
+          )
+        ).rows[0]!.id,
+    );
+    const branchEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `INSERT INTO ludy_kernel.legal_entity (org_id, name, kind, created_by)
+             VALUES ($1, 'Branch W45', 'branch', $2) RETURNING id`,
+            [orgId, owner],
+          )
+        ).rows[0]!.id,
+    );
+    const otherEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [otherOrgId],
+          )
+        ).rows[0]!.id,
+    );
+
+    await rt.execute(
+      'kernel.member.role.assign',
+      {
+        userId: accountant,
+        roleKey: 'finance.entity_chief_accountant',
+        legalEntityId: branchEntityId,
+      },
+      { actor: asMfa(owner), orgId, idempotencyKey: randomUUID() },
+    );
+
+    // Fail-closed while Ly is unhired.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'bad_debt_and_cash_forecast_pack',
+          asOfDate: '2026-11-30',
+          legalEntityId: entityId,
+          idempotencyKey: 'w45-bdc-unhired-01',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LY_NOT_HIRED', status: 403 });
+
+    await setLyEntitlement(orgId, 'active', true);
+
+    // Ordinary member rejected.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'bad_debt_and_cash_forecast_pack',
+          asOfDate: '2026-11-30',
+          legalEntityId: entityId,
+          idempotencyKey: 'w45-bdc-member-01',
+        },
+        { actor: asUser(member), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Entity-scoped chief accountant blocked on unassigned entity (403 LEGAL_ENTITY_NOT_ALLOWED)
+    // and blocked on assigned entity (403 FORBIDDEN, owner/admin only).
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'bad_debt_and_cash_forecast_pack',
+          asOfDate: '2026-11-30',
+          legalEntityId: entityId,
+          idempotencyKey: 'bdc-xent-00001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'bad_debt_and_cash_forecast_pack',
+          asOfDate: '2026-11-30',
+          legalEntityId: branchEntityId,
+          idempotencyKey: 'w45-bdc-acct-001',
+        },
+        { actor: asUser(accountant), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+
+    // Cross-org legalEntityId fails closed.
+    await expect(
+      rt.execute(
+        VY_LY_DISPATCH_COMMAND,
+        {
+          kind: 'bad_debt_and_cash_forecast_pack',
+          asOfDate: '2026-11-30',
+          legalEntityId: otherEntityId,
+          idempotencyKey: 'w45-bdc-xorg-001',
+        },
+        { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+      ),
+    ).rejects.toMatchObject({ code: 'LEGAL_ENTITY_NOT_ALLOWED', status: 403 });
+
+    // Empty org returns 'empty' (no_data) with zero proposals.
+    const emptyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        asOfDate: '2026-11-30',
+        legalEntityId: entityId,
+        idempotencyKey: 'bdc-empty-0001',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(emptyRes.status).toBe('empty');
+    expect(emptyRes.createdProposalIds).toEqual([]);
+    expect(emptyRes.totalAmount).toBe('0');
+
+    // Seed overdue AR invoice (2026-03-15 -> months_6_to_12 on 2026-11-30 -> 30% = 3,000,000 VND),
+    // booked TK 2293 provision = 1,000,000 VND (top_up = 2,000,000 VND),
+    // opening cash = 500,000 VND, and a one-off rent outflow of 2,000,000 VND on 2026-12-10 (week 2 -> -1,500,000 VND shortfall).
+    const secretPartyName = 'Confidential Customer Le Thi D 0909888777';
+    const secretRentLabel = 'Secret Penthouse Rent Nguyen Van E';
+    await seedOverdueCustomer(orgId, entityId, secretPartyName, '10000000', '2026-03-15');
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      const provEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-31'::date, 'Booked allowance seed', 'finance.journal_voucher', $3, $4)`,
+        [orgId, provEntryId, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '642', 1000000::numeric, 0, $3),
+                ($1, $2, 2, '2293', 0, 1000000::numeric, $3)`,
+        [orgId, provEntryId, entityId],
+      );
+      const cashEntryId = randomUUID();
+      await c.query(
+        `INSERT INTO ludy_finance.journal_entry (org_id, id, entry_date, description, source_type, source_id, legal_entity_id)
+         VALUES ($1, $2, '2026-10-31'::date, 'Opening cash seed', 'finance.journal_voucher', $3, $4)`,
+        [orgId, cashEntryId, randomUUID(), entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.journal_line (org_id, entry_id, line_no, account_code, debit, credit, legal_entity_id)
+         VALUES ($1, $2, 1, '1111', 500000::numeric, 0, $3),
+                ($1, $2, 2, '4111', 0, 500000::numeric, $3)`,
+        [orgId, cashEntryId, entityId],
+      );
+      await c.query(
+        `INSERT INTO ludy_finance.cash_forecast_item (org_id, legal_entity_id, label, category, direction, amount, first_date, recurrence, created_by)
+         VALUES ($1, $2, $3, 'rent', 'out', 2000000::numeric, '2026-12-10'::date, 'once', $4)`,
+        [orgId, entityId, secretRentLabel, owner],
+      );
+      await c.query('COMMIT');
+    });
+
+    const countRows = async (table: string, targetOrgId: string) =>
+      admin(
+        async (c) =>
+          Number(
+            (
+              await c.query<{ n: string }>(
+                `SELECT count(*)::text AS n FROM ${table} WHERE org_id = $1`,
+                [targetOrgId],
+              )
+            ).rows[0]!.n,
+          ),
+      );
+    const beforeJournal = await countRows('ludy_finance.journal_entry', orgId);
+    const beforeVouchers = await countRows('ludy_finance.cash_voucher', orgId);
+
+    const res = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        asOfDate: '2026-11-30',
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w45-bdc-active-1',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(res.status).toBe('prepared');
+    expect(res.createdProposalIds).toHaveLength(1);
+    // Exposure = |2,000,000 top-up| + 1,500,000 cash shortfall = 3,500,000 VND.
+    expect(res.totalAmount).toBe('3500000');
+    expect(res.postedEntriesCreated).toBe(0);
+    expect(res.outboundSendsCreated).toBe(0);
+    expect(res.bankTransfersCreated).toBe(0);
+
+    const detail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(owner), orgId },
+    );
+    expect(detail.vyLyDraft?.draftType).toBe('bad_debt_and_cash_forecast_pack');
+    const serialized = JSON.stringify(detail.vyLyDraft);
+    expect(serialized).not.toContain(secretPartyName);
+    expect(serialized).not.toContain(secretRentLabel);
+    if (detail.vyLyDraft?.draftType === 'bad_debt_and_cash_forecast_pack') {
+      expect(detail.vyLyDraft.badDebt.provisionAccount).toBe('2293');
+      expect(detail.vyLyDraft.badDebt.expenseAccount).toBe('642');
+      expect(detail.vyLyDraft.badDebt.requiredProvision).toBe('3000000');
+      expect(detail.vyLyDraft.badDebt.bookedProvision).toBe('1000000');
+      expect(detail.vyLyDraft.badDebt.provisionDifference).toBe('2000000');
+      expect(detail.vyLyDraft.badDebt.provisionKind).toBe('top_up');
+      expect(detail.vyLyDraft.badDebt.buckets).toEqual([
+        {
+          band: 'months_6_to_12',
+          invoiceCount: 1,
+          amountDue: '10000000',
+          referencePercent: '30',
+          requiredProvision: '3000000',
+        },
+      ]);
+      expect(detail.vyLyDraft.cashForecast.openingCash).toBe('500000');
+      expect(detail.vyLyDraft.cashForecast.lowDate).toBe('2026-12-10');
+      expect(detail.vyLyDraft.cashForecast.lowBalance).toBe('-1500000');
+      expect(detail.vyLyDraft.cashForecast.shortfallAmount).toBe('1500000');
+      expect(detail.vyLyDraft.cashForecast.shortfallWeeks[0]).toMatchObject({
+        week: 2,
+        minDate: '2026-12-10',
+        minBalance: '-1500000',
+        shortfall: '1500000',
+      });
+    }
+
+    // Stored proposal explicitly forbids posting, sending, and bank transfers.
+    const storedPayload = await admin(
+      async (c) =>
+        (
+          await c.query<{ payload: Record<string, unknown> }>(
+            `SELECT payload FROM ludy_kernel.proposal WHERE org_id = $1 AND id = $2`,
+            [orgId, res.createdProposalIds[0]!],
+          )
+        ).rows[0]!.payload,
+    );
+    expect(storedPayload.ledgerPostAllowed).toBe(false);
+    expect(storedPayload.outboundSendAllowed).toBe(false);
+    expect(storedPayload.bankTransferAllowed).toBe(false);
+    expect(storedPayload.requiresHumanApproval).toBe(true);
+
+    // Member cannot inspect vyLyDraft preview.
+    const memberDetail = await rt.query<InboxDetail>(
+      'kernel.inbox.get',
+      { id: res.createdProposalIds[0]! },
+      { actor: asUser(member), orgId },
+    );
+    expect(memberDetail.vyLyDraft).toBeNull();
+
+    // Idempotent replay reuses the existing proposal.
+    const replay = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        asOfDate: '2026-11-30',
+        legalEntityId: entityId,
+        lang: 'vi',
+        idempotencyKey: 'w45-bdc-active-1',
+      },
+      { actor: asUser(owner), orgId, idempotencyKey: randomUUID() },
+    );
+    expect(replay.status).toBe('reused');
+    expect(replay.reusedProposalIds).toEqual(res.createdProposalIds);
+
+    // Engage finance module kill switch and verify orchestrator skips AI while still working deterministically.
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_kernel.kill_switch (org_id, scope, target, reason, engaged_by)
+         VALUES ($1, 'module', 'finance', 'wave45-test', $2)`,
+        [orgId, owner],
+      ),
+    );
+    const killOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: {
+          query: (name, qInput) => rt.query(name, qInput, { actor: asUser(owner), orgId }),
+          execute: (name, cInput, key) =>
+            rt.execute(name, cInput, { actor: asUser(owner), orgId, idempotencyKey: key ?? randomUUID() }),
+        },
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        generator: async () => {
+          throw new Error('AI generator must not run when kill switch is engaged');
+        },
+      },
+      {
+        taskText: 'Tổng hợp dự phòng nợ xấu TK 2293 và cảnh báo thiếu hụt tiền 13 tuần',
+        idempotencyKey: 'w45-bdc-killsw-1',
+        legalEntityId: entityId,
+        todayIso: '2026-11-30',
+        defaultMonth: '2026-11',
+      },
+    );
+    expect(killOut.status).toBe('prepared');
+    expect(killOut.dispatched).toBe(true);
+    expect(killOut.ai).toBe('off');
+    if (killOut.dispatched) {
+      expect(killOut.killSwitched).toBe(true);
+      expect(killOut.result.kind).toBe('bad_debt_and_cash_forecast_pack');
+      expect(killOut.result.postedEntriesCreated).toBe(0);
+      expect(killOut.result.outboundSendsCreated).toBe(0);
+      expect(killOut.result.bankTransfersCreated).toBe(0);
+    }
+
+    // Zero writes to journal_entry or cash_voucher.
+    expect(await countRows('ludy_finance.journal_entry', orgId)).toBe(beforeJournal);
+    expect(await countRows('ludy_finance.cash_voucher', orgId)).toBe(beforeVouchers);
+  });
 });

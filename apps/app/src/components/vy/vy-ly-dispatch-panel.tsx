@@ -67,7 +67,8 @@ function packNeedsDate(kind: VyLyDispatchKind): boolean {
   return (
     kind === 'ar_reminder_drafts' ||
     kind === 'ap_payout_batch_draft' ||
-    kind === 'bank_unmatched_triage_pack'
+    kind === 'bank_unmatched_triage_pack' ||
+    kind === 'bad_debt_and_cash_forecast_pack'
   );
 }
 
@@ -255,6 +256,19 @@ export function VyLyDispatchPanel({
       explicitRequest = {
         kind: 'books_health_and_unusual_entries_pack',
         month,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'bad_debt_and_cash_forecast_pack') {
+      if (!ISO_DATE_RE.test(asOfDate)) {
+        setValidationError(t('errors.invalidDate'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        asOfDate,
+        includeTaxEstimates: true,
         lang,
         idempotencyKey: intentKey,
         ...entityField,

@@ -899,4 +899,142 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
       'books-health-key-01',
     );
   });
+
+  it('Wave 45-2: routes bad_debt_and_cash_forecast_pack deterministically with AI off, allows 13-week rationale figure, and gates optional AI note (#14189)', async () => {
+    const viRoute = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Nhờ Ly tổng hợp dự phòng nợ xấu TK 2293 và cảnh báo thiếu hụt tiền 13 tuần',
+    });
+    expect(viRoute.kind).toBe('bad_debt_and_cash_forecast_pack');
+    expect(viRoute.month).toBeNull();
+    expect(viRoute.readTools).toEqual(['ly_cash_forecast', 'ly_receivables_aging']);
+
+    const enRoute = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Check bad debt provision and 13-week cash shortfall risk',
+    });
+    expect(enRoute.kind).toBe('bad_debt_and_cash_forecast_pack');
+
+    // AP/AR action verbs still win cleanly over bad-debt/cash keywords.
+    const arActionWins = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      taskText: 'Nhắc nợ khách hàng có nguy cơ nợ xấu',
+    });
+    expect(arActionWins.kind).toBe('ar_reminder_drafts');
+
+    // Figure "13" is accepted in AI rationale only for bad_debt_and_cash_forecast_pack.
+    const valid13 = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        month: null,
+        stage: null,
+        readTools: ['ly_cash_forecast', 'ly_receivables_aging'],
+        rationale: 'Prepare bad-debt allowance and 13-week cash shortfall brief.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-01', defaultMonth: '2027-01' },
+    );
+    expect(valid13.kind).toBe('ok');
+
+    const refused13OtherKind = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'month_end_close_pack',
+        month: '2026-12',
+        stage: null,
+        readTools: ['ly_month_close'],
+        rationale: 'Prepare 13-week close pack.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-01', defaultMonth: '2027-01' },
+    );
+    expect(refused13OtherKind).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    const explainCashForecast = vi.fn(async () => 'Watch liquidity cushion next week.');
+    const execute = vi.fn(async () => ({
+      kind: 'bad_debt_and_cash_forecast_pack',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'bdc-pack-key-001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 3,
+      totalAmount: '3500000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    }));
+
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        explainCashForecast,
+        generator: async () => ({
+          output: {
+            kind: 'bad_debt_and_cash_forecast_pack',
+            month: null,
+            stage: null,
+            readTools: ['ly_cash_forecast'],
+            rationale: 'Prepare bad-debt and 13-week cash forecast brief.',
+          },
+          usage: { inputTokens: 80, outputTokens: 30 },
+        }),
+      },
+      {
+        taskText: 'Check bad debt and 13-week cash shortfall',
+        idempotencyKey: 'bdc-pack-key-001',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.dispatched).toBe(true);
+    expect(explainCashForecast).toHaveBeenCalledTimes(1);
+    if (out.dispatched) {
+      expect(out.cashRiskNote).toBe('Watch liquidity cushion next week.');
+      expect(out.tainted).toBe(true);
+    }
+
+    // Kill switch skips both planner and explainCashForecast.
+    explainCashForecast.mockClear();
+    const killOut = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) =>
+            name === VY_LY_AGENT_READINESS_QUERY
+              ? { ...ACTIVE_READINESS, killSwitched: true }
+              : null,
+          execute,
+        ),
+        config: { baseURL: 'https://ai.example.com', apiKey: 'test-key', model: 'test-model' },
+        explainCashForecast,
+        generator: async () => {
+          throw new Error('must not run while kill switched');
+        },
+      },
+      {
+        taskText: 'Check bad debt and 13-week cash shortfall',
+        idempotencyKey: 'bdc-pack-key-002',
+        language: 'en',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(killOut.status).toBe('prepared');
+    expect(killOut.ai).toBe('off');
+    expect(explainCashForecast).not.toHaveBeenCalled();
+  });
 });
