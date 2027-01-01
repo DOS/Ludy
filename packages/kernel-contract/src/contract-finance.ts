@@ -1882,7 +1882,7 @@ export const financeContractParts = {
       .input(zFinanceCloseAutopilotPreviewInput.extend({ lang: z.enum(['vi', 'en']).optional() }))
       .output(zCloseAutopilotBriefOut),
   },
-  // Wave 40-1 (Refs #13966): Live oRPC wiring for Vy -> Ly draft-only action-proposal dispatch (all 7 packs).
+  // Wave 40-1 (Refs #13966) + Wave 44-2 (Refs #14165): Live oRPC wiring for Vy -> Ly draft-only action-proposal dispatch (all 8 packs).
   financeVyLy: {
     readiness: oc.input(z.strictObject({})).output(zVyLyReadinessResult),
     dispatch: oc.input(zVyLyDispatchRpcInput).output(zVyLyDispatchRpcOutcome),

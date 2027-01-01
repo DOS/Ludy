@@ -28,7 +28,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 7 draft-only dispatch kinds', () => {
+  it('supports strictly the 8 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
@@ -37,6 +37,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       'recurring_expense_draft_pack',
       'vat_tie_audit_brief',
       'bank_unmatched_triage_pack',
+      'books_health_and_unusual_entries_pack',
     ]);
   });
 
@@ -415,6 +416,97 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       ledgerPostAllowed: false,
     });
     expect(badBankTriage.success).toBe(false);
+
+    const validBooksHealth = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'books_health_and_unusual_entries_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-bhl-01',
+      dispatchRequestHash: 'f'.repeat(64),
+      month: '2026-10',
+      asOfDate: '2026-11-05',
+      currency: 'VND',
+      localizationPack: 'vn',
+      hasData: true,
+      score: 92,
+      band: 'healthy',
+      priorityHintCode: 'negative_cash_days',
+      priorityHintText: 'Cần kiểm tra các ngày quỹ tiền mặt âm.',
+      receivedPendingReview: 0,
+      overdueCount: 0,
+      checks: [
+        {
+          key: 'negative_cash_days',
+          count: 1,
+          severity: 'warning',
+          weightDeducted: 2,
+          maxWeight: 8,
+          recoverablePoints: 2,
+        },
+      ],
+      unusualMoreHits: 0,
+      unusualReviewedCount: 0,
+      totalAmount: '6500000',
+      itemCount: 1,
+      items: [
+        {
+          rule: 'off_day',
+          entryId: PARTY_A,
+          entryDate: '2026-10-17',
+          sourceKind: 'cash_bank',
+          amount: '6500000',
+          accountCode: null,
+          accountName: null,
+          groupAmount: null,
+          usual: null,
+          historyCount: null,
+          ratio: null,
+          direction: null,
+          basis: null,
+          day: 'weekend',
+          control: null,
+          otherEntryId: null,
+          otherEntryDate: null,
+        },
+      ],
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      autoReviewMarkAllowed: false,
+    });
+    expect(validBooksHealth.success).toBe(true);
+
+    const badBooksHealthAutoReview = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'books_health_and_unusual_entries_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-bhl-01',
+      dispatchRequestHash: 'f'.repeat(64),
+      month: '2026-10',
+      asOfDate: '2026-11-05',
+      currency: 'VND',
+      localizationPack: 'vn',
+      hasData: true,
+      score: 92,
+      band: 'healthy',
+      priorityHintCode: 'healthy',
+      priorityHintText: 'Mọi chỉ số đều tốt.',
+      receivedPendingReview: 0,
+      overdueCount: 0,
+      checks: [],
+      unusualMoreHits: 0,
+      unusualReviewedCount: 0,
+      totalAmount: '0',
+      itemCount: 0,
+      items: [],
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      autoReviewMarkAllowed: true,
+    });
+    expect(badBooksHealthAutoReview.success).toBe(false);
   });
 
   it('computes deterministic order-independent request hashes and detects payload changes', () => {
@@ -515,6 +607,31 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
     });
     expect(computeVyLyDispatchRequestHash(ENTITY_ID, bnk10)).not.toBe(
       computeVyLyDispatchRequestHash(ENTITY_ID, bnk25),
+    );
+
+    const bhlVi = zVyLyDispatchInput.parse({
+      kind: 'books_health_and_unusual_entries_pack',
+      month: '2026-10',
+      lang: 'vi',
+      idempotencyKey: 'dispatch-bhl-hash-01',
+    });
+    const bhlEn = zVyLyDispatchInput.parse({
+      kind: 'books_health_and_unusual_entries_pack',
+      month: '2026-10',
+      lang: 'en',
+      idempotencyKey: 'dispatch-bhl-hash-01',
+    });
+    const bhlSep = zVyLyDispatchInput.parse({
+      kind: 'books_health_and_unusual_entries_pack',
+      month: '2026-09',
+      lang: 'vi',
+      idempotencyKey: 'dispatch-bhl-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, bhlVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, bhlEn),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, bhlVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, bhlSep),
     );
   });
 

@@ -1550,6 +1550,44 @@ export const zInboxVyLyDraftBankTriageItem = z.object({
   confidenceScore: zConfidenceScore.nullable(),
 });
 
+export const zInboxVyLyDraftBooksHealthCheckItem = z.object({
+  key: z.enum([
+    'unmatched_bank_lines',
+    'missing_purchase_invoices',
+    'pending_proposals',
+    'tax_risk_blockers',
+    'month_close_readiness',
+    'bank_balance_breaks',
+    'negative_cash_days',
+    'overdue_doc_requests',
+  ]),
+  count: z.number().int().nonnegative(),
+  severity: z.enum(['ok', 'warning', 'critical']),
+  weightDeducted: z.number().int().nonnegative().max(100),
+  maxWeight: z.number().int().nonnegative().max(100),
+  recoverablePoints: z.number().int().nonnegative().max(100),
+});
+
+export const zInboxVyLyDraftUnusualEntryItem = z.object({
+  rule: z.enum(['duplicate_invoice', 'control_manual', 'amount_outlier', 'new_account', 'off_day']),
+  entryId: zId,
+  entryDate: zLocalDate,
+  sourceKind: z.enum(['invoice', 'cash_bank', 'payroll', 'manual', 'other']),
+  amount: zMoney,
+  accountCode: z.string().max(20).nullable(),
+  accountName: z.string().max(160).nullable(),
+  groupAmount: zMoney.nullable(),
+  usual: zMoney.nullable(),
+  historyCount: z.number().int().nonnegative().nullable(),
+  ratio: z.string().max(24).nullable(),
+  direction: z.enum(['high', 'low']).nullable(),
+  basis: z.enum(['party', 'kind']).nullable(),
+  day: z.enum(['weekend', 'holiday']).nullable(),
+  control: z.enum(['receivable', 'payable', 'input_vat', 'tax', 'employee']).nullable(),
+  otherEntryId: zId.nullable(),
+  otherEntryDate: zLocalDate.nullable(),
+});
+
 export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
   z.object({
     draftType: z.literal('ar_reminder_drafts'),
@@ -1644,6 +1682,40 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
     ambiguousCount: z.number().int().nonnegative(),
     taintedAiInput: z.boolean(),
     items: z.array(zInboxVyLyDraftBankTriageItem).min(1).max(50),
+  }),
+  z.object({
+    draftType: z.literal('books_health_and_unusual_entries_pack'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    month: z.string().regex(/^(20\d\d|2100)-(0[1-9]|1[0-2])$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    localizationPack: zLocalizationPack,
+    hasData: z.boolean(),
+    score: z.number().int().min(0).max(100),
+    band: z.enum(['healthy', 'attention', 'critical', 'no_data']),
+    priorityHintCode: z.enum([
+      'healthy',
+      'no_data',
+      'unmatched_bank_lines',
+      'missing_purchase_invoices',
+      'pending_proposals',
+      'tax_risk_blockers',
+      'month_close_readiness',
+      'bank_balance_breaks',
+      'negative_cash_days',
+      'overdue_doc_requests',
+    ]),
+    priorityHintText: z.string().max(300),
+    receivedPendingReview: z.number().int().nonnegative(),
+    overdueCount: z.number().int().nonnegative(),
+    checks: z.array(zInboxVyLyDraftBooksHealthCheckItem).max(10),
+    unusualMoreHits: z.number().int().nonnegative(),
+    unusualReviewedCount: z.number().int().nonnegative(),
+    totalAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+    items: z.array(zInboxVyLyDraftUnusualEntryItem).max(30),
   }),
 ]);
 export type InboxVyLyDraftPreview = z.infer<typeof zInboxVyLyDraftPreview>;

@@ -49,8 +49,18 @@ function packNeedsMonth(kind: VyLyDispatchKind): boolean {
   return (
     kind === 'month_end_close_pack' ||
     kind === 'tax_risk_audit_brief' ||
-    kind === 'recurring_expense_draft_pack'
+    kind === 'recurring_expense_draft_pack' ||
+    kind === 'books_health_and_unusual_entries_pack'
   );
+}
+
+function previousMonthOf(month: string): string {
+  const match = month.match(/^(\d{4})-(0[1-9]|1[0-2])$/);
+  if (!match) return month;
+  const year = Number(match[1]);
+  const m = Number(match[2]);
+  if (m === 1) return `${year - 1}-12`;
+  return `${year}-${String(m - 1).padStart(2, '0')}`;
 }
 
 function packNeedsDate(kind: VyLyDispatchKind): boolean {
@@ -84,6 +94,7 @@ export function VyLyDispatchPanel({
   const [taskText, setTaskText] = useState('');
   const [selectedKind, setSelectedKind] = useState<VyLyDispatchKind>('month_end_close_pack');
   const [month, setMonth] = useState(initialMonth);
+  const [monthTouched, setMonthTouched] = useState(false);
   const [vatPeriod, setVatPeriod] = useState(initialMonth);
   const [asOfDate, setAsOfDate] = useState(initialToday);
   const [stage, setStage] = useState<ReminderStage>('overdue');
@@ -233,6 +244,18 @@ export function VyLyDispatchPanel({
         kind: 'ap_payout_batch_draft',
         asOfDate,
         maxItems: 20,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'books_health_and_unusual_entries_pack') {
+      if (!MONTH_RE.test(month)) {
+        setValidationError(t('errors.invalidMonth'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'books_health_and_unusual_entries_pack',
+        month,
+        lang,
         idempotencyKey: intentKey,
         ...entityField,
       };
@@ -447,7 +470,15 @@ export function VyLyDispatchPanel({
                       id={`${idBase}-kind`}
                       value={selectedKind}
                       onChange={(event) => {
-                        setSelectedKind(event.target.value as VyLyDispatchKind);
+                        const nextKind = event.target.value as VyLyDispatchKind;
+                        setSelectedKind(nextKind);
+                        if (!monthTouched) {
+                          setMonth(
+                            nextKind === 'books_health_and_unusual_entries_pack'
+                              ? previousMonthOf(initialMonth)
+                              : initialMonth,
+                          );
+                        }
                         resetIntent();
                       }}
                       disabled={dispatchMutation.isPending}
@@ -473,6 +504,7 @@ export function VyLyDispatchPanel({
                         value={month}
                         onChange={(event) => {
                           setMonth(event.target.value);
+                          setMonthTouched(true);
                           resetIntent();
                         }}
                         disabled={dispatchMutation.isPending}
