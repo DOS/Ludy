@@ -11,7 +11,13 @@ import { useTranslations } from 'use-intl';
 import { LocaleSwitcher } from '../i18n/provider.tsx';
 import { errorMessage, queryClient } from '../lib/api.ts';
 import { accessToken, getConfig, type PublicConfig } from '../lib/auth.ts';
-import { canTryChunkReload, isChunkLoadError, isChunkReloadPending, tryChunkReloadOnce } from '../lib/chunk-reload.ts';
+import {
+  CHUNK_RELOAD_FALLBACK_MS,
+  canTryChunkReload,
+  isChunkLoadError,
+  isChunkReloadPending,
+  tryChunkReloadOnce,
+} from '../lib/chunk-reload.ts';
 import { isAccountNotAllowed } from '../lib/errors.ts';
 import {
   emailFromAccessToken,
@@ -33,6 +39,7 @@ export interface AppErrorPageProps {
   navigateToLogin?: () => void;
   canAttemptChunkReload?: (() => boolean) | undefined;
   tryChunkReload?: (() => boolean) | undefined;
+  chunkReloadFallbackMs?: number | undefined;
 }
 
 function safeReadConfig(
@@ -55,6 +62,7 @@ export function AppErrorPage({
   navigateToLogin,
   canAttemptChunkReload,
   tryChunkReload,
+  chunkReloadFallbackMs,
 }: AppErrorPageProps) {
   const root = useTranslations();
   const t = useTranslations('common');
@@ -71,16 +79,27 @@ export function AppErrorPage({
   const [signingOut, setSigningOut] = useState(false);
 
   useEffect(() => {
-    if (!chunkError || isChunkReloadPending()) return;
-    // Reload silently once per 30s on committed navigation or lazy render chunk failures (#14198).
-    // Background intent preloads are not routed here, so hovering a link never wipes unsaved form work.
-    const attempt = tryChunkReload ?? tryChunkReloadOnce;
-    if (attempt()) {
-      setChunkReloadSuppressed(true);
-      return;
+    if (!chunkError) return;
+    let shouldWaitForUnload = isChunkReloadPending();
+    if (!shouldWaitForUnload) {
+      // Reload silently once per 30s on committed navigation or lazy render chunk failures (#14198).
+      // Background intent preloads are not routed here, so hovering a link never wipes unsaved form work.
+      const attempt = tryChunkReload ?? tryChunkReloadOnce;
+      shouldWaitForUnload = attempt();
+      setChunkReloadSuppressed(shouldWaitForUnload);
     }
-    setChunkReloadSuppressed(false);
-  }, [chunkError, tryChunkReload]);
+    if (!shouldWaitForUnload) return;
+    // If reload is cancelled (for example the user chose "Stay" on a beforeunload prompt during a recording),
+    // reveal the recovery screen after a short settle delay instead of leaving the app blank forever.
+    const fallbackMs = chunkReloadFallbackMs ?? CHUNK_RELOAD_FALLBACK_MS;
+    if (fallbackMs <= 0) return;
+    const timer = setTimeout(() => {
+      setChunkReloadSuppressed(false);
+    }, fallbackMs);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [chunkError, tryChunkReload, chunkReloadFallbackMs]);
 
   useEffect(() => {
     if (suppressForChunkReload) return;
@@ -118,11 +137,7 @@ export function AppErrorPage({
   const handleSignOut = () => {
     if (signingOut) return;
     setSigningOut(true);
-    if (suppressForChunkReload) {
-    return null;
-  }
-
-  if (accountNotAllowed) {
+    if (accountNotAllowed) {
       markOauthAccountNotAllowed();
     }
     const runSignOut = performSignOut ?? (() => signOut());

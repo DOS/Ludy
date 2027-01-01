@@ -104,8 +104,9 @@ describe('unified chunk reload helper (#14198)', () => {
     expect(isChunkReloadPending()).toBe(false);
   });
 
-  it('matches Vite dynamic import chunk load errors without matching generic TypeErrors', () => {
+  it('matches Vite dynamic import and CSS preload errors without matching generic TypeErrors', () => {
     expect(isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: /assets/h/route.js'))).toBe(true);
+    expect(isChunkLoadError(new Error('Unable to preload CSS for /assets/h/projects-abc123.css'))).toBe(true);
     expect(isChunkLoadError(new TypeError("Cannot read properties of undefined (reading 'router')"))).toBe(false);
   });
 });

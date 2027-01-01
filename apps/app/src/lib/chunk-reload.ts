@@ -4,16 +4,29 @@
 // so a single key prevents double reloads, while speculative intent preloads never wipe unsaved forms.
 export const CHUNK_RELOAD_STORAGE_KEY = 'ludy-boot-chunk-reload';
 export const CHUNK_RELOAD_COOLDOWN_MS = 30_000;
+// If the browser stays on the page (for example the user chose "Stay" on a beforeunload prompt),
+// release reloadPending after this delay so AppErrorPage can reveal recovery controls (#14198).
+export const CHUNK_RELOAD_FALLBACK_MS = 2_000;
 
 const CHUNK_LOAD_ERROR_PATTERNS = [
   'failed to fetch dynamically imported module',
   'importing a module script failed',
   'error loading dynamically imported module',
+  'unable to preload css',
   'chunkloaderror',
   'loading chunk',
 ] as const;
 
 let reloadPending = false;
+let reloadPendingTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearReloadPending(): void {
+  if (reloadPendingTimer !== null) {
+    clearTimeout(reloadPendingTimer);
+    reloadPendingTimer = null;
+  }
+  reloadPending = false;
+}
 
 export function isChunkReloadPending(): boolean {
   return reloadPending;
@@ -97,12 +110,21 @@ export function tryChunkReloadOnce(deps: TryChunkReloadOnceDeps = {}): boolean {
       if (typeof window !== 'undefined') window.location.reload();
     });
   // Only flip module-level reloadPending for a real window reload so injected test stubs do not leak state.
-  if (isDefaultReload) reloadPending = true;
+  if (isDefaultReload) {
+    clearReloadPending();
+    reloadPending = true;
+  }
   try {
     reload();
   } catch {
-    if (isDefaultReload) reloadPending = false;
+    if (isDefaultReload) clearReloadPending();
     return false;
+  }
+  if (isDefaultReload && CHUNK_RELOAD_FALLBACK_MS > 0) {
+    reloadPendingTimer = setTimeout(() => {
+      reloadPendingTimer = null;
+      reloadPending = false;
+    }, CHUNK_RELOAD_FALLBACK_MS);
   }
   return true;
 }
