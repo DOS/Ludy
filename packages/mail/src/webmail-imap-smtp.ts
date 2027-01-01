@@ -737,19 +737,22 @@ export class LudyMailImapSmtpConnector {
   async verifyAndListFolders(
     config: WebmailImapSmtpConfig,
     secret: WebmailImapSmtpSecret,
+    options?: { deadlineMs?: number },
   ): Promise<WebmailFolderSummary[]> {
     this.assertConfig(config);
     assertNoControlChars(secret.username, 'IMAP username');
     assertNoControlChars(secret.password, 'IMAP password');
 
+    const overallDeadline = options?.deadlineMs ?? Date.now() + this.syncCeilingMs;
+    const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const socket = await this.connectFn({
       host: config.imapHost,
       port: config.imapPort,
       mode: 'implicit',
-      timeoutMs: this.timeoutMs,
+      timeoutMs: connectTimeoutMs,
       ...this.tlsTestOverrides,
     });
-    const reader = new LineSocketReader(socket, this.timeoutMs);
+    const reader = new LineSocketReader(socket, this.timeoutMs, overallDeadline);
     try {
       const folders = await this.loginAndListFolders(socket, reader, secret);
       socket.write('A005 LOGOUT\r\n');
@@ -761,14 +764,18 @@ export class LudyMailImapSmtpConnector {
   }
 
   /** Verifies SMTP credentials over DNS-pinned SMTPS 465 or STARTTLS 587. */
-  async verifySmtp(config: WebmailImapSmtpConfig, secret: WebmailImapSmtpSecret): Promise<void> {
+  async verifySmtp(
+    config: WebmailImapSmtpConfig,
+    secret: WebmailImapSmtpSecret,
+    options?: { deadlineMs?: number },
+  ): Promise<void> {
     this.assertConfig(config);
     const user = secret.smtpUsername ?? secret.username;
     const pass = secret.smtpPassword ?? secret.password;
     assertNoControlChars(user, 'SMTP username');
     assertNoControlChars(pass, 'SMTP password');
 
-    const overallDeadline = Date.now() + this.syncCeilingMs;
+    const overallDeadline = options?.deadlineMs ?? Date.now() + this.syncCeilingMs;
     const connectTimeoutMs = Math.max(1, Math.min(this.timeoutMs, overallDeadline - Date.now()));
     const mode = config.smtpPort === 465 ? 'implicit' : 'starttls';
     const socket = await this.connectFn({

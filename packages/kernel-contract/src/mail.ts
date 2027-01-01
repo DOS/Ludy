@@ -1205,16 +1205,28 @@ export const zMailConnectImapInput = z.strictObject({
   imapPort: z.literal(993).default(993),
   smtpHost: z.string().trim().min(1).max(255),
   smtpPort: z.union([z.literal(465), z.literal(587)]).default(587),
-  username: z.string().trim().min(1).max(254),
+  username: z.string().trim().min(1).max(254).optional(),
   password: z.string().min(1).max(1024),
   signatureMarkdown: z.string().max(4000).optional(),
   autoAiTriageEnabled: z.boolean().optional(),
 });
 export type MailConnectImapInput = z.infer<typeof zMailConnectImapInput>;
 
+export const zMailMailboxReconnectCredentialContextInput = z.strictObject({
+  mailboxId: zId,
+});
+export type MailMailboxReconnectCredentialContextInput = z.infer<typeof zMailMailboxReconnectCredentialContextInput>;
+
+export const zMailMailboxReconnectCredentialContextView = z.strictObject({
+  keyId: z.string().regex(KEY_ID_RE),
+  envelope: z.string().min(1).max(90_000).regex(BASE64_RE),
+});
+export type MailMailboxReconnectCredentialContextView = z.infer<typeof zMailMailboxReconnectCredentialContextView>;
+
 export const zMailStartOAuthInput = z.strictObject({
   provider: zMailOAuthProvider,
   scope: zMailMailboxScope.default('private'),
+  mailboxId: zId.optional(),
 });
 export type MailStartOAuthInput = z.infer<typeof zMailStartOAuthInput>;
 

@@ -84,7 +84,7 @@ describe('reconnecting a mailbox (#13945)', () => {
     }
   });
 
-  it('sends the saved servers, scope and sender name, and leaves the signature and triage setting alone', () => {
+  it('sends the saved servers, scope and sender name, omits a blank username to keep the sealed one, and leaves signature and triage alone', () => {
     const input = imapReconnectInput(MAILBOX, { username: ' ', password: ' secret ' });
     expect(input).toEqual({
       scope: 'shared',
@@ -94,7 +94,6 @@ describe('reconnecting a mailbox (#13945)', () => {
       imapPort: 993,
       smtpHost: 'smtp.example.com',
       smtpPort: 465,
-      username: 'sales@example.com',
       password: ' secret ',
     });
     expect(zMailConnectImapInput.safeParse(input).success).toBe(true);
@@ -129,6 +128,7 @@ describe('reconnecting a mailbox (#13945)', () => {
     const imap = renderForm({});
     expect(imap).toContain('type="password"');
     expect(imap).toContain('imap.example.com');
+    expect(imap).toContain(m.reconnectUsernamePlaceholder);
     const gmail = renderForm({ provider: 'gmail' });
     expect(gmail).not.toContain('type="password"');
     expect(gmail).toContain('sales@example.com');

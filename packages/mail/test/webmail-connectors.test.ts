@@ -92,12 +92,34 @@ describe('@ludy/mail webmail connectors', () => {
     expect(gUrl.searchParams.get('scope')).toContain('gmail.modify');
     expect(gUrl.searchParams.get('scope')).toContain('gmail.send');
     expect(gUrl.searchParams.get('code_challenge_method')).toBe('S256');
+    expect(gUrl.searchParams.get('login_hint')).toBeNull();
+
+    const gHintUrl = new URL(
+      gmail.authorizeUrl({
+        state: 'st1',
+        redirectUri: 'https://app.ludy.vn/cb',
+        codeChallenge: 'ch1',
+        loginHint: ' sales@example.com ',
+      }),
+    );
+    expect(gHintUrl.searchParams.get('login_hint')).toBe('sales@example.com');
 
     const outlook = new LudyMailOutlookConnector({ clientId: 'oid', clientSecret: 'osec', tenant: 'common' });
     const oUrl = new URL(outlook.authorizeUrl({ state: 'st2', redirectUri: 'https://app.ludy.vn/cb', codeChallenge: 'ch2' }));
     expect(oUrl.origin).toBe('https://login.microsoftonline.com');
     expect(oUrl.searchParams.get('scope')).toContain('Mail.ReadWrite');
     expect(oUrl.searchParams.get('scope')).toContain('Mail.Send');
+    expect(oUrl.searchParams.get('login_hint')).toBeNull();
+
+    const oHintUrl = new URL(
+      outlook.authorizeUrl({
+        state: 'st2',
+        redirectUri: 'https://app.ludy.vn/cb',
+        codeChallenge: 'ch2',
+        loginHint: ' team@example.com ',
+      }),
+    );
+    expect(oHintUrl.searchParams.get('login_hint')).toBe('team@example.com');
   });
 
   it('refuses IMAP/SMTP connections to private IPs and cleartext ports (143, 25)', async () => {
