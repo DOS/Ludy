@@ -82,7 +82,7 @@ async function findFlowShiftStaffingGaps(
     if (toMs < fromMs) {
       throw new DomainError('VALIDATION', 422, 'dateTo must be on or after dateFrom');
     }
-    if (Math.round((toMs - fromMs) / DAY_MS) > MAX_FLOW_STAFFING_GAP_SPAN_DAYS) {
+    if (Math.round((toMs - fromMs) / DAY_MS) + 1 > MAX_FLOW_STAFFING_GAP_SPAN_DAYS) {
       throw new DomainError(
         'VALIDATION',
         422,

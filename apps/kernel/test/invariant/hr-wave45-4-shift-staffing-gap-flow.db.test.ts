@@ -328,14 +328,37 @@ suite('invariant: Wave 45-4 hr.shift.staffing_gap snapshot & PDPL isolation (#14
     expect(allOrgA.map((r) => r.legalEntityId)).not.toContain(entityB1);
     expect(allOrgA.find((r) => r.legalEntityId === entityA2)?.bucket).toBe('warn');
 
-    // Invalid date spans return validation errors via runtime and empty via SQL snapshot.
+    // Inclusive 31-day boundary (+30) succeeds; 32 inclusive days (+31) is refused by runtime and SQL snapshot.
+    const maxInclusiveEnd = addCalendarDaysIso(dateFrom, 30)!;
+    const inclusive31Rows = await workerRt.query<HrFlowShiftStaffingGap[]>(
+      'hr.flow.shift_staffing_gaps_eval',
+      { dateFrom, dateTo: maxInclusiveEnd, legalEntityId: entityA1 },
+      { actor: SYSTEM_ACTOR, orgId: orgA },
+    );
+    expect(inclusive31Rows).toHaveLength(1);
+
+    const overInclusiveEnd = addCalendarDaysIso(dateFrom, 31)!;
     await expect(
       workerRt.query(
         'hr.flow.shift_staffing_gaps_eval',
-        { dateFrom, dateTo: addCalendarDaysIso(dateFrom, 32)! },
+        { dateFrom, dateTo: overInclusiveEnd },
         { actor: SYSTEM_ACTOR, orgId: orgA },
       ),
     ).rejects.toMatchObject({ status: 422, code: 'VALIDATION' });
+
+    const wcSpan = await workerPool.connect();
+    try {
+      await wcSpan.query('BEGIN');
+      await wcSpan.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgA]);
+      const spanSqlRows = await wcSpan.query(
+        `SELECT legal_entity_id FROM ludy_hr.flow_shift_staffing_gap_snapshot($1::date, $2::date, NULL)`,
+        [dateFrom, overInclusiveEnd],
+      );
+      expect(spanSqlRows.rows).toEqual([]);
+      await wcSpan.query('ROLLBACK');
+    } finally {
+      wcSpan.release();
+    }
 
     const json = JSON.stringify(allOrgA);
     for (const secret of [
@@ -356,21 +379,56 @@ suite('invariant: Wave 45-4 hr.shift.staffing_gap snapshot & PDPL isolation (#14
     }
   });
 
-  it('returns empty rows when org is offboarding or hr app is turned off', async () => {
+  it('refuses MODULE_OFF / returns empty rows when hr app is turned off or org is offboarding', async () => {
     await adminPool.query(
       `UPDATE ludy_kernel.tenant SET apps_off = ARRAY['hr']::text[] WHERE org_id = $1`,
       [orgB],
     );
-    const hrOffRows = await workerRt.query<HrFlowShiftStaffingGap[]>(
-      'hr.flow.shift_staffing_gaps_eval',
-      { dateFrom, dateTo },
-      { actor: SYSTEM_ACTOR, orgId: orgB },
-    );
-    expect(hrOffRows).toEqual([]);
+    // Runtime refuses hr.* queries with MODULE_OFF (404) before reaching the handler.
+    await expect(
+      workerRt.query(
+        'hr.flow.shift_staffing_gaps_eval',
+        { dateFrom, dateTo },
+        { actor: SYSTEM_ACTOR, orgId: orgB },
+      ),
+    ).rejects.toMatchObject({ status: 404, code: 'MODULE_OFF' });
+
+    // SQL snapshot guard independently returns zero rows when hr is in apps_off.
+    const wcOff = await workerPool.connect();
+    try {
+      await wcOff.query('BEGIN');
+      await wcOff.query(`SELECT ludy_kernel.enter_system_context($1::uuid)`, [orgB]);
+      const sqlOffRows = await wcOff.query(
+        `SELECT legal_entity_id FROM ludy_hr.flow_shift_staffing_gap_snapshot($1::date, $2::date, NULL)`,
+        [dateFrom, dateTo],
+      );
+      expect(sqlOffRows.rows).toEqual([]);
+      await wcOff.query('ROLLBACK');
+    } finally {
+      wcOff.release();
+    }
 
     await adminPool.query(
-      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[], status = 'offboarding' WHERE org_id = $1`,
+      `UPDATE ludy_kernel.tenant SET apps_off = ARRAY[]::text[] WHERE org_id = $1`,
       [orgB],
+    );
+    const slugRow = await adminPool.query<{ slug: string }>(
+      `SELECT slug FROM ludy_kernel.tenant WHERE org_id = $1`,
+      [orgB],
+    );
+    await appRt.execute(
+      'kernel.org.offboard',
+      { confirmSlug: slugRow.rows[0]!.slug },
+      {
+        actor: {
+          type: 'user',
+          userId: owner,
+          aal: 'aal2',
+          sessionId: randomUUID(),
+          mfaAt: Math.floor(Date.now() / 1000),
+        },
+        orgId: orgB,
+      },
     );
     const offboardingRows = await workerRt.query<HrFlowShiftStaffingGap[]>(
       'hr.flow.shift_staffing_gaps_eval',
@@ -378,10 +436,5 @@ suite('invariant: Wave 45-4 hr.shift.staffing_gap snapshot & PDPL isolation (#14
       { actor: SYSTEM_ACTOR, orgId: orgB },
     );
     expect(offboardingRows).toEqual([]);
-
-    await adminPool.query(
-      `UPDATE ludy_kernel.tenant SET status = 'active' WHERE org_id = $1`,
-      [orgB],
-    );
   });
 });

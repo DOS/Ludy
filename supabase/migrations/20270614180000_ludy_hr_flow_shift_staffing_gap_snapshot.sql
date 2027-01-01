@@ -34,7 +34,7 @@ BEGIN
   IF p_date_from IS NULL
      OR p_date_to IS NULL
      OR p_date_to < p_date_from
-     OR (p_date_to - p_date_from) > 31 THEN
+     OR (p_date_to - p_date_from) > 30 THEN
     RETURN;
   END IF;
 
@@ -54,7 +54,7 @@ BEGIN
     SELECT
       g.work_date::date AS work_date,
       EXTRACT(DOW FROM g.work_date)::smallint AS dow
-    FROM pg_catalog.generate_series(p_date_from, p_date_to, INTERVAL '1 day') AS g(work_date)
+    FROM pg_catalog.generate_series(p_date_from::timestamp, p_date_to::timestamp, INTERVAL '1 day') AS g(work_date)
   ),
   effective_targets AS (
     SELECT DISTINCT ON (

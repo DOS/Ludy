@@ -5784,7 +5784,9 @@ async function hydrateTriggerSnapshot(
         !isValidIsoCalendarDate(dateFrom) ||
         !isValidIsoCalendarDate(dateTo) ||
         dateTo < dateFrom ||
-        isoDateDiffDays(dateFrom, dateTo) > 31
+        isoDateDiffDays(dateFrom, dateTo) > 30 ||
+        dateFrom !== defaultWin.dateFrom ||
+        dateTo !== defaultWin.dateTo
       ) {
         return { ok: false, reasonCode: 'RECORD_UNREADABLE' };
       }
@@ -9339,7 +9341,7 @@ async function loadDryRunSamples(
           SELECT
             g.work_date::date AS work_date,
             EXTRACT(DOW FROM g.work_date)::smallint AS dow
-          FROM pg_catalog.generate_series(${dateFrom}::date, ${dateTo}::date, INTERVAL '1 day') AS g(work_date)
+          FROM pg_catalog.generate_series(${dateFrom}::timestamp, ${dateTo}::timestamp, INTERVAL '1 day') AS g(work_date)
         ),
         effective_targets AS (
           SELECT DISTINCT ON (
