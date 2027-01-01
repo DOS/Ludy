@@ -979,23 +979,30 @@ suite('Ludy Flows Wave 45-1 finance.fx.revaluation_due (#14188)', () => {
           `('${pagedOrg}'::uuid, '${jeId}'::uuid, 2, '5111', 0, 2700000::numeric, NULL, '${eid}'::uuid)`,
         );
       }
-      await c.query(
-        `INSERT INTO ludy_finance.purchase_document (
-           org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
-           exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
-           subtotal, vat_amount, total, direction, legal_entity_id
-         ) VALUES ${docValues.join(', ')}`,
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_entry (
-           org_id, id, entry_date, description, source_type, source_id, legal_entity_id
-         ) VALUES ${jeValues.join(', ')}`,
-      );
-      await c.query(
-        `INSERT INTO ludy_finance.journal_line (
-           org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
-         ) VALUES ${jlValues.join(', ')}`,
-      );
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, id, party_id, invoice_series, invoice_number, invoice_date, currency,
+             exchange_rate, exchange_rate_source, foreign_subtotal, foreign_vat_amount, foreign_total,
+             subtotal, vat_amount, total, direction, legal_entity_id
+           ) VALUES ${docValues.join(', ')}`,
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_entry (
+             org_id, id, entry_date, description, source_type, source_id, legal_entity_id
+           ) VALUES ${jeValues.join(', ')}`,
+        );
+        await c.query(
+          `INSERT INTO ludy_finance.journal_line (
+             org_id, entry_id, line_no, account_code, debit, credit, party_id, legal_entity_id
+           ) VALUES ${jlValues.join(', ')}`,
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
     });
 
     const lateParty = await seedParty(pagedOrg, 'Match Branch 56 Partner');
