@@ -3456,4 +3456,155 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     expect(synced).toEqual(['INBOX', 'Projects/A']);
     expect(statuses).not.toContain('needs_reauth');
   });
+
+  it('binds deferred IMAP Sent copy jobs to the original mailbox identity while allowing password rotation (#13943)', async () => {
+    const broker = new CredentialVault([parseVaultKey(generateVaultKey())]);
+    const sealCred = (username: string, password: string) => {
+      const sealed = broker.seal(
+        JSON.stringify({ kind: 'imap_smtp', username, password }),
+        mailCredentialBinding(ORG_ID, MAILBOX_ID, 'imap_smtp'),
+      );
+      return { keyId: sealed.keyId, envelope: sealed.envelope.toString('base64'), tokenExpiresAt: null };
+    };
+    const baseCtx: MailMailboxWorkerContextView = {
+      mailboxId: MAILBOX_ID,
+      scope: 'private',
+      ownerUserId: '00000000-0000-4000-8000-000000000099',
+      provider: 'imap_smtp',
+      status: 'active',
+      emailAddress: 'alice@example.com',
+      imapHost: 'imap.shared.test',
+      imapPort: 993,
+      smtpHost: 'smtp.shared.test',
+      smtpPort: 587,
+      syncCursor: null,
+      lastSyncedAt: null,
+      credential: sealCred('alice@example.com', 'old-secret'),
+    };
+    const beginSendPlan: MailMessageBeginSendResult = {
+      action: 'send',
+      messageId: MESSAGE_ID,
+      mailboxId: MAILBOX_ID,
+      threadId: THREAD_ID,
+      externalCallKey: 'ext-key-13943-id',
+      sendAttempt: 1,
+      rfcMessageId: '<m-13943-id@example.com>',
+      providerThreadId: null,
+      fromAddress: 'alice@example.com',
+      fromName: 'Alice',
+      toAddresses: [{ email: 'to@example.com', name: null }],
+      ccAddresses: [],
+      bccAddresses: [],
+      subject: 'Identity check',
+      bodyText: 'Body',
+      sanitizedHtmlKey: null,
+      inReplyTo: null,
+      referencesIds: [],
+      attachments: [],
+    };
+
+    const runScenario = async (mutatedCtx: MailMailboxWorkerContextView) => {
+      let currentCtx: MailMailboxWorkerContextView = baseCtx;
+      const savedSecrets: Array<{ username: string; password: string }> = [];
+      const scheduled: Array<() => Promise<void>> = [];
+      const warnings: string[] = [];
+      const origWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '));
+      };
+      try {
+        await runMailSendJob(
+          {
+            runtime: {
+              async appOn() {
+                return true;
+              },
+              async query() {
+                return currentCtx;
+              },
+              async execute(name: string) {
+                if (name === 'mail.message.begin_send') return beginSendPlan;
+                if (name === 'mail.message.record_send') return { messageId: MESSAGE_ID, status: 'sent' };
+                throw new Error(`unexpected execute ${name}`);
+              },
+            } as unknown as Runtime,
+            store: makeMemoryStore(),
+            broker,
+            mailProviders: {
+              imapSmtp: {
+                provider: 'imap_smtp' as const,
+                async sendRaw() {
+                  return { providerMessageId: 'smtp-13943-id', providerThreadId: null };
+                },
+                async saveSentCopy(_cfg: unknown, sec: { username: string; password: string }) {
+                  savedSecrets.push({ username: sec.username, password: sec.password });
+                },
+              } as unknown as LudyMailImapSmtpConnector,
+              sandbox: new LudyMailSandboxConnector(),
+            },
+            scheduleSentCopy(req) {
+              scheduled.push(req.save);
+              return true;
+            },
+          },
+          { orgId: ORG_ID, messageId: MESSAGE_ID },
+        );
+        expect(scheduled).toHaveLength(1);
+        currentCtx = mutatedCtx;
+        await scheduled[0]!();
+      } finally {
+        console.warn = origWarn;
+      }
+      return { savedSecrets, warnings };
+    };
+
+    // Valid password rotation: same username, emailAddress, ownerUserId, scope -> uses fresh password.
+    const rotated = await runScenario({
+      ...baseCtx,
+      credential: sealCred('alice@example.com', 'rotated-secret'),
+    });
+    expect(rotated.savedSecrets).toEqual([{ username: 'alice@example.com', password: 'rotated-secret' }]);
+    expect(rotated.warnings).toHaveLength(0);
+
+    // Different IMAP username on the same mailboxId/host/port/emailAddress -> skipped without logging secrets.
+    const changedUsername = await runScenario({
+      ...baseCtx,
+      credential: sealCred('bob@example.com', 'bob-secret'),
+    });
+    expect(changedUsername.savedSecrets).toHaveLength(0);
+    expect(changedUsername.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+    expect(changedUsername.warnings.every((line) => !line.includes('bob') && !line.includes('secret'))).toBe(true);
+
+    // Case-only username change -> skipped because exact IMAP username comparison is required.
+    const caseChangedUsername = await runScenario({
+      ...baseCtx,
+      credential: sealCred('Alice@example.com', 'old-secret'),
+    });
+    expect(caseChangedUsername.savedSecrets).toHaveLength(0);
+    expect(caseChangedUsername.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+
+    // Changed emailAddress on the same mailboxId/host/port/username -> skipped without logging secrets.
+    const changedEmail = await runScenario({
+      ...baseCtx,
+      emailAddress: 'bob@example.com',
+    });
+    expect(changedEmail.savedSecrets).toHaveLength(0);
+    expect(changedEmail.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+    expect(changedEmail.warnings.every((line) => !line.includes('bob') && !line.includes('alice'))).toBe(true);
+
+    // Changed ownerUserId or scope on the same mailboxId -> skipped.
+    const changedOwner = await runScenario({
+      ...baseCtx,
+      ownerUserId: '00000000-0000-4000-8000-000000000088',
+    });
+    expect(changedOwner.savedSecrets).toHaveLength(0);
+    expect(changedOwner.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+
+    const changedScope = await runScenario({
+      ...baseCtx,
+      scope: 'shared',
+    });
+    expect(changedScope.savedSecrets).toHaveLength(0);
+    expect(changedScope.warnings.some((line) => line.includes('mailbox identity changed'))).toBe(true);
+  });
 });
