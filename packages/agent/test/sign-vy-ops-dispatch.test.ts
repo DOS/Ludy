@@ -702,6 +702,34 @@ describe('sign.vy_ops_dispatch planner & confidentiality invariants (#14017)', (
       horizonDays: 30,
     });
     expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hợp đồng với nhà cung cấp cá nhân sắp hết hạn',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'renewal_and_expiry_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiểm tra yêu cầu ký cá nhân',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Hop dong voi nha cung cap ca nhan sap het han',
+        language: 'vi',
+      }),
+    ).toMatchObject({ kind: 'renewal_and_expiry_pack' });
+    expect(
+      deterministicSignVyOpsPlanFallback({
+        ...FACTS,
+        taskText: 'Kiem tra yeu cau ky ca hai ben',
+        language: 'vi',
+      }).kind,
+    ).toBeNull();
+    expect(
       sanitizeSignVyOpsTaskText('Check webhook_secret and ca_secret for vnpt_smartca'),
     ).not.toContain('webhook_secret');
     expect(

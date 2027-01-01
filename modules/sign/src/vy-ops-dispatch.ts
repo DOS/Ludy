@@ -2733,6 +2733,8 @@ async function buildCaWebhooksAndTurnaroundHealthPack(
           eb(sql<Date>`COALESCE(cr.signed_at, cr.updated_at, cr.created_at)`, '>=', windowStart),
         ]),
       )
+      .orderBy(sql`(cr.status = 'pending')`, 'desc')
+      .orderBy(sql`CASE WHEN cr.status = 'pending' THEN cr.created_at END`, 'asc')
       .orderBy('cr.created_at', 'desc')
       .orderBy('cr.id', 'desc')
       .limit(CA_REQUEST_SCAN_LIMIT + 1)

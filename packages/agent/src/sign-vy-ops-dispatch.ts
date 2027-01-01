@@ -84,7 +84,7 @@ const DOSSIER_PLAYBOOK_RE =
 const APPROVALS_REDLINES_KYC_RE =
   /(?:duyet noi bo|phe duyet noi bo|duyet truoc khi gui|cho duyet noi bo|pre[- ]?send approvals?|internal approvals?|approval bottlenecks?|stalled approvals?|redlines?|sua dieu khoan|yeu cau sua dieu khoan|phan hoi dieu khoan|change requests?|clause (?:redlines?|changes?|requests?)|\bkyc\b|dkkd|xac minh nguoi ky|doi chieu ho so tuy than)/;
 const CA_WEBHOOKS_TURNAROUND_RE =
-  /(?:\bwebhooks?\b|\bca\s+(?:connection|connections|health|status|provider|providers|signing|request|requests|cert|certs|reliability)\b|\b(?:vnpt_smartca|viettel_mysign|misa_wesign|smartca|mysign|wesign)\b|\bpades\b|(?:nha cung cap|ket noi|yeu cau ky|suc khoe)\s+ca\b|loi\s+webhook|giao\s+nhan\s+webhook|webhook\s+(?:deliver(?:y|ies)|fail(?:ure|ures|ing)?|status|health|reliability)|http\s*(?:4xx|5xx|429))/;
+  /(?:\bwebhooks?\b|\bca\s+(?:connection|connections|health|status|provider|providers|signing|request|requests|cert|certs|reliability)\b|\b(?:vnpt_smartca|viettel_mysign|misa_wesign|smartca|mysign|wesign)\b|\bpades\b|(?:nha cung cap|ket noi|yeu cau ky|suc khoe)\s+ca\b(?!\s+(?:nhan|hai)\b)|loi\s+webhook|giao\s+nhan\s+webhook|webhook\s+(?:deliver(?:y|ies)|fail(?:ure|ures|ing)?|status|health|reliability)|http\s*(?:4xx|5xx|429))/;
 const CA_CHU_KY_SO_WEAK_RE = /chu ky so/;
 const BARE_UPPERCASE_CA_RE = /(?<![\p{L}\p{N}_])CA(?![\p{L}\p{N}_])/u;
 const CA_VELOCITY_OVERLAP_RE = /(?:toc do ky(?![a-z])|(?:signing|completion)\s*velocity)/g;
@@ -163,8 +163,10 @@ function normalizeTextForMatch(raw: string): string {
 }
 
 function normalizeTextForCaMatch(raw: string): string {
-  // Preserve Vietnamese "cả" (meaning "all/both") before stripping diacritics so it never collides with "CA".
-  return normalizeTextForMatch(raw.replace(/(?<![\p{L}])cả(?![\p{L}])/giu, 'ca_all'));
+  // Mask every accented Vietnamese "ca*" word (e.g. "cá", "cả", "cà", "cã", "cạ", "că*", "câ*")
+  // before stripping diacritics so common words like "cá nhân" or "cả hai" never collide with "CA".
+  const masked = raw.normalize('NFC').replace(/(?<!\p{L})c[àáảãạăằắẳẵặâầấẩẫậ](?!\p{L})/giu, 'ca_word');
+  return normalizeTextForMatch(masked);
 }
 
 /**
