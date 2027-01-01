@@ -67,9 +67,9 @@ export interface ImapFolderPriorState {
   condstoreAfterUid?: number;
   condstoreTargetModseq?: string | null;
   /** True only when the folder's saved highestmodseq was established in CONDSTORE mode (or after a full sweep). */
-  condstoreSynced?: boolean;
+  condstoreSynced?: boolean | undefined;
   /** True only when an interrupted multi-pass sweep was a full (non-CHANGEDSINCE) CONDSTORE baseline sweep. */
-  condstoreFullSweep?: boolean;
+  condstoreFullSweep?: boolean | undefined;
 }
 
 export interface ImapFolderSyncOptions {
@@ -1584,8 +1584,8 @@ export class LudyMailImapSmtpConnector {
           const isFlagged = flagsText.includes('\\flagged');
           if (additiveOnly) {
             // One-time baseline sweeps run against folders whose steady-state CONDSTORE delta previously left
-            // untouched messages alone; emit only true flags so Ludy-local read/star state and thread-level
-            // stars are never erased (no IMAP write-back exists yet, #14317).
+            // untouched messages alone; emit only true flags so Ludy-local read/starred (true) state and
+            // thread-level stars are preserved (no IMAP write-back exists yet, #14317).
             if (!isRead && !isFlagged) continue;
             flagUpdates.push({
               providerUid: Number(uidMatch[1]),

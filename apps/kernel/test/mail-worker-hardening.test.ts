@@ -4613,7 +4613,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
     let returnNextCondstoreAfterUid = 0;
     let returnNextCondstoreTargetModseq: string | null = null;
     let returnNextCondstoreFullSweep = false;
-    const seenPrior: Array<{ condstoreSynced?: boolean; condstoreFullSweep?: boolean }> = [];
+    const seenPrior: Array<{ condstoreSynced?: boolean | undefined; condstoreFullSweep?: boolean | undefined }> = [];
 
     const runtime = {
       async appOn() {
@@ -4675,7 +4675,7 @@ describe('mail-worker & mail module Batch 106 hardening (#13583)', () => {
           async listFoldersDetailed() {
             return { folders, foldersComplete: true };
           },
-          async syncFolder(_folderName: string, prior: { condstoreSynced?: boolean; condstoreFullSweep?: boolean }) {
+          async syncFolder(_folderName: string, prior: { condstoreSynced?: boolean | undefined; condstoreFullSweep?: boolean | undefined }) {
             seenPrior.push({
               condstoreSynced: prior.condstoreSynced,
               condstoreFullSweep: prior.condstoreFullSweep,
