@@ -66,6 +66,10 @@ export interface ImapFolderPriorState {
   flagSweepOffset?: number;
   condstoreAfterUid?: number;
   condstoreTargetModseq?: string | null;
+  /** True only when the folder's saved highestmodseq was established in CONDSTORE mode (or after a full sweep). */
+  condstoreSynced?: boolean;
+  /** True only when an interrupted multi-pass sweep was a full (non-CHANGEDSINCE) CONDSTORE baseline sweep. */
+  condstoreFullSweep?: boolean;
 }
 
 export interface ImapFolderSyncOptions {
@@ -84,6 +88,10 @@ export interface ImapFolderSyncResult {
   nextFlagSweepOffset: number;
   nextCondstoreAfterUid: number;
   nextCondstoreTargetModseq: string | null;
+  /** Present when returned by the connector: true once CONDSTORE baseline is complete for this folder. */
+  condstoreSynced?: boolean;
+  /** Present when returned by the connector: true while a full (non-CHANGEDSINCE) CONDSTORE baseline sweep is partial. */
+  nextCondstoreFullSweep?: boolean;
   hasMore: boolean;
 }
 
@@ -1562,26 +1570,61 @@ export class LudyMailImapSmtpConnector {
       let completedCondstoreTargetModseq: string | null = null;
       let condstoreHasNewerModseq = false;
       let flagSweepIncomplete = false;
+      let enteredCondstoreMode = false;
+      let needsFullCondstoreSweep = false;
       let abortedEarly = false;
       let stoppedForTimeBudget = false;
-      const parseFlagLines = (lines: readonly string[]) => {
+      const parseFlagLines = (lines: readonly string[], additiveOnly = false) => {
         for (const line of lines) {
           const uidMatch = /\bUID\s+(\d+)\b/i.exec(line);
           const flagsMatch = /\bFLAGS\s+\(([^)]*)\)/i.exec(line);
           if (!uidMatch?.[1] || !flagsMatch) continue;
           const flagsText = flagsMatch[1]!.toLowerCase();
+          const isRead = flagsText.includes('\\seen');
+          const isFlagged = flagsText.includes('\\flagged');
+          if (additiveOnly) {
+            // One-time baseline sweeps run against folders whose steady-state CONDSTORE delta previously left
+            // untouched messages alone; emit only true flags so Ludy-local read/star state and thread-level
+            // stars are never erased (no IMAP write-back exists yet, #14317).
+            if (!isRead && !isFlagged) continue;
+            flagUpdates.push({
+              providerUid: Number(uidMatch[1]),
+              providerFolderId: folderName,
+              ...(isRead ? { isRead: true } : {}),
+              ...(isFlagged ? { isFlagged: true } : {}),
+            });
+            continue;
+          }
           flagUpdates.push({
             providerUid: Number(uidMatch[1]),
             providerFolderId: folderName,
-            isRead: flagsText.includes('\\seen'),
-            isFlagged: flagsText.includes('\\flagged'),
+            isRead,
+            isFlagged,
           });
         }
       };
 
+      const priorFlagSweepOffset =
+        !uidvalidityReset &&
+        priorState.flagSweepOffset !== undefined &&
+        Number.isInteger(priorState.flagSweepOffset) &&
+        priorState.flagSweepOffset > 0
+          ? priorState.flagSweepOffset
+          : 0;
+      const priorCondstoreReady =
+        !uidvalidityReset &&
+        !sawNoModseq &&
+        priorState.condstoreSynced === true &&
+        priorFlagSweepOffset === 0;
+      // Only resume a partial CONDSTORE sweep when it is either steady-state delta (condstoreSynced: true)
+      // or an explicitly marked full baseline sweep (condstoreFullSweep: true); never resume a legacy
+      // pre-marker CHANGEDSINCE partial cursor as if UIDs <= condstoreAfterUid were fully reconciled (#14317).
+      const canResumePartialCondstoreSweep = priorCondstoreReady || priorState.condstoreFullSweep === true;
+
       const priorCondstoreAfterUid =
         !uidvalidityReset &&
         !sawNoModseq &&
+        canResumePartialCondstoreSweep &&
         priorState.condstoreAfterUid !== undefined &&
         Number.isInteger(priorState.condstoreAfterUid) &&
         priorState.condstoreAfterUid > 0
@@ -1590,6 +1633,7 @@ export class LudyMailImapSmtpConnector {
       const priorCondstoreTargetModseq =
         !uidvalidityReset &&
         !sawNoModseq &&
+        canResumePartialCondstoreSweep &&
         priorCondstoreAfterUid > 0 &&
         priorState.condstoreTargetModseq &&
         /^[1-9]\d*$/.test(priorState.condstoreTargetModseq)
@@ -1603,6 +1647,10 @@ export class LudyMailImapSmtpConnector {
           priorState.highestmodseq &&
           /^[1-9]\d*$/.test(priorState.highestmodseq)
         ) {
+          enteredCondstoreMode = true;
+          // Run one full chunked flag sweep (without CHANGEDSINCE) before trusting prior highestmodseq when
+          // transitioning from non-CONDSTORE rotating sweep or reading a cursor without a CONDSTORE mode marker (#14317).
+          needsFullCondstoreSweep = !priorCondstoreReady;
           // RFC 7162: if EXAMINE reports the exact same positive HIGHESTMODSEQ and no partial sweep is pending,
           // no message flags changed since prior sync.
           const resumeAfterUid = priorCondstoreAfterUid;
@@ -1611,7 +1659,12 @@ export class LudyMailImapSmtpConnector {
           const sweepTargetModseq =
             priorCondstoreTargetModseq ??
             (highestmodseq !== null && /^[1-9]\d*$/.test(highestmodseq) ? highestmodseq : null);
-          if (resumeAfterUid > 0 || highestmodseq === null || highestmodseq !== priorState.highestmodseq) {
+          if (
+            needsFullCondstoreSweep ||
+            resumeAfterUid > 0 ||
+            highestmodseq === null ||
+            highestmodseq !== priorState.highestmodseq
+          ) {
             const targetUids =
               resumeAfterUid > 0 ? presentKnownUids.filter((u) => u > resumeAfterUid) : presentKnownUids;
             const condstoreChunks = buildUidSequenceChunkMeta(
@@ -1622,6 +1675,9 @@ export class LudyMailImapSmtpConnector {
             // Reserve half of the sync ceiling for new-message downloads so huge folders never starve new mail.
             const condstoreBudgetDeadline =
               Date.now() + Math.max(this.timeoutMs, Math.floor(effectiveSyncCeilingMs / 2));
+            const changedSinceClause = needsFullCondstoreSweep
+              ? ''
+              : ` (CHANGEDSINCE ${priorState.highestmodseq})`;
             let lastSweptUid = resumeAfterUid;
             for (let idx = 0; idx < condstoreChunks.length; idx += 1) {
               const chunk = condstoreChunks[idx]!;
@@ -1638,7 +1694,7 @@ export class LudyMailImapSmtpConnector {
               reader.setOperationTimeout(this.timeoutMs);
               const flagTag = nextTag();
               socket.write(
-                `${flagTag} UID FETCH ${chunk.seqSet} (UID FLAGS) (CHANGEDSINCE ${priorState.highestmodseq})\r\n`,
+                `${flagTag} UID FETCH ${chunk.seqSet} (UID FLAGS)${changedSinceClause}\r\n`,
               );
               let flagRes: { status: string; untagged: string[] };
               try {
@@ -1660,7 +1716,7 @@ export class LudyMailImapSmtpConnector {
                 nextCondstoreTargetModseq = sweepTargetModseq;
                 break;
               }
-              parseFlagLines(flagRes.untagged);
+              parseFlagLines(flagRes.untagged, needsFullCondstoreSweep);
               lastSweptUid = chunk.maxUid;
             }
             if (!flagSweepIncomplete && priorCondstoreTargetModseq !== null) {
@@ -1699,6 +1755,16 @@ export class LudyMailImapSmtpConnector {
         : flagSweepIncomplete
           ? priorState.highestmodseq
           : (completedCondstoreTargetModseq ?? highestmodseq);
+      const condstoreSynced =
+        supportsCondstore &&
+        !sawNoModseq &&
+        effectiveHighestModseq !== null &&
+        /^[1-9]\d*$/.test(effectiveHighestModseq) &&
+        (enteredCondstoreMode
+          ? !needsFullCondstoreSweep || !flagSweepIncomplete
+          : presentKnownUids.length === 0);
+      const nextCondstoreFullSweep =
+        enteredCondstoreMode && needsFullCondstoreSweep && flagSweepIncomplete && nextCondstoreAfterUid > 0;
 
       if (abortedEarly || (flagSweepIncomplete && (reader.remainingOverallMs() ?? 1) <= 0)) {
         const madeCondstoreProgress =
@@ -1724,6 +1790,8 @@ export class LudyMailImapSmtpConnector {
             nextFlagSweepOffset,
             nextCondstoreAfterUid,
             nextCondstoreTargetModseq,
+            condstoreSynced,
+            nextCondstoreFullSweep,
             hasMore: true,
           },
           connectionReusable: false,
@@ -1891,6 +1959,8 @@ export class LudyMailImapSmtpConnector {
           nextFlagSweepOffset,
           nextCondstoreAfterUid,
           nextCondstoreTargetModseq,
+          condstoreSynced,
+          nextCondstoreFullSweep,
           hasMore:
             hasMore ||
             abortedEarly ||
