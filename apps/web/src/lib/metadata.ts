@@ -48,3 +48,14 @@ export function legalPageMetadata(meta: { title: string; description: string }, 
     openGraph: { title: meta.title, description: meta.description, type: 'website', url: path, locale: lang === 'vi' ? 'vi_VN' : 'en_US' },
   };
 }
+
+// Metadata for not-found pages: localized title and description, Ludy icons, and no canonical URL.
+// Next.js injects <meta name="robots" content="noindex"> automatically on notFound(), so omitting robots here avoids duplicate tags.
+export function notFoundMetadata(meta: { title: string; description: string }, edition: Edition = 'vn'): Metadata {
+  return {
+    metadataBase: new URL(siteUrlForEdition(edition)),
+    title: meta.title,
+    description: meta.description,
+    icons: ICONS,
+  };
+}
