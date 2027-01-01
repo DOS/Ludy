@@ -26,6 +26,7 @@ import {
   SIGN_FLOW_DRAFT_COMMAND,
   SIGN_FLOW_DRAFT_PROPOSAL_KIND,
   SIGN_FLOW_PROPOSE_DRAFT_COMMAND,
+  STOCK_EXPIRY_WARN_DAYS_MAX,
   STOCK_LEAD_DAYS_MAX,
   SUPPLIER_PAYMENT_SETTLE_COMMAND,
   VOUCHER_COMMAND,
@@ -1900,7 +1901,7 @@ function flowStockLotExpiringBucketLabel(bucket: string, language: 'vi' | 'en' =
 
 function parseOptionalStockLotWarnDays(raw: unknown): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
-  return Math.max(1, Math.min(365, Math.trunc(raw)));
+  return Math.max(1, Math.min(STOCK_EXPIRY_WARN_DAYS_MAX, Math.trunc(raw)));
 }
 
 function flowStockLotExpiringFallbackSummary(
@@ -14531,8 +14532,12 @@ async function evaluateFlowScheduleCandidates(
         }
         const warnDays = parseOptionalStockLotWarnDays(cfg.warnDays);
         const keyPrefix = `sched:${flow.id}:lot:`;
-        const { rows: existingRuns } = await sql<{ idempotency_key: string; started_at: Date | string }>`
-          SELECT r.idempotency_key, r.started_at
+        const { rows: existingRuns } = await sql<{
+          idempotency_key: string;
+          started_at: Date;
+          status: string;
+        }>`
+          SELECT r.idempotency_key, r.started_at, r.status
           FROM ludy_kernel.automation_flow_run r
           WHERE r.org_id = ${ctx.orgId}::uuid
             AND r.flow_id = ${flow.id}::uuid
@@ -14548,32 +14553,39 @@ async function evaluateFlowScheduleCandidates(
           warnDays?: number | null;
         }> = [];
         const seenEntityBuckets = new Set<string>();
+        const alertedStatuses = new Set([
+          'succeeded',
+          'partial',
+          'running',
+          'waiting_ai',
+          'waiting_approval',
+        ]);
         const lotKeyRe = /^([0-9a-f]{32}):(expired|expiring):\d{4}-\d{2}(?::w(\d{1,3}))?(?::[0-9a-f]{16})?$/;
         for (const runRow of existingRuns) {
           if (!runRow.idempotency_key.startsWith(keyPrefix)) continue;
           const runKey = runRow.idempotency_key.slice(keyPrefix.length).toLowerCase();
           excludeRunKeys.push(runKey);
+          if (!alertedStatuses.has(runRow.status)) continue;
           const match = lotKeyRe.exec(runKey);
           if (match && lastRunByEntityBucket.length < 500) {
             const hex = match[1]!;
             const b = match[2] as 'expired' | 'expiring';
             const parsedWarn = match[3] ? Number(match[3]) : null;
             const validWarn =
-              parsedWarn !== null && Number.isInteger(parsedWarn) && parsedWarn >= 1 && parsedWarn <= 365
+              parsedWarn !== null &&
+              Number.isInteger(parsedWarn) &&
+              parsedWarn >= 1 &&
+              parsedWarn <= STOCK_EXPIRY_WARN_DAYS_MAX
                 ? parsedWarn
                 : null;
             const entityKey = `${hex}:${b}`;
             if (!seenEntityBuckets.has(entityKey)) {
               seenEntityBuckets.add(entityKey);
               const entityUuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-              const startedAtIso =
-                runRow.started_at instanceof Date
-                  ? runRow.started_at.toISOString()
-                  : new Date(runRow.started_at).toISOString();
               lastRunByEntityBucket.push({
                 legalEntityId: entityUuid,
                 bucket: b,
-                startedAt: startedAtIso,
+                startedAt: runRow.started_at.toISOString(),
                 warnDays: validWarn,
               });
             }

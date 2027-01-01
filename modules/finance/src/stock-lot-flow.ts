@@ -129,9 +129,9 @@ const flowStockLotExpiringCandidatesInput = z.strictObject({
 // the previous run for (entity, bucket): new month reminder, newly created lot, edited expiry/active
 // metadata, reactivated item, non-transfer positive stock receipt after lastRunAt, or calendar/warnDays
 // roll-in. Pure removals (sold-out lots), internal warehouse transfers, transfer reversals, and standalone
-// note-only/item-name edits (same fingerprint) never re-trigger. Keeping this zero-migration trades off
-// the rare compound case of a note/name edit immediately after a different lot sells out in the same
-// month to ensure expiry corrections and lot/item reactivations are never suppressed.
+// note-only/item-name edits (same fingerprint) never re-trigger. Returning to an already-alerted
+// fingerprint in the same month is intentionally deduplicated by excludedRunKeys. Keeping this
+// zero-migration avoids a new schema column while catching forward edits and reactivations.
 function hasNewFlaggedLotSince(
   bucket: StockLotExpiringBucketKey,
   lots: readonly UncappedFlaggedLotRow[],
@@ -173,7 +173,7 @@ async function fetchUncappedFlaggedLots(
   const { rows } = await sql<UncappedFlaggedLotRow>`
     SELECT
       l.id::text AS lot_id,
-      l.expiry_date::text AS expiry_date,
+      l.expiry_date AS expiry_date,
       l.created_at,
       l.updated_at,
       i.updated_at AS item_updated_at,
@@ -187,6 +187,7 @@ async function fetchUncappedFlaggedLots(
     JOIN ludy_finance.stock_move m
       ON m.org_id = l.org_id
      AND m.legal_entity_id = l.legal_entity_id
+     AND m.item_id = l.item_id
      AND m.lot_id = l.id
     LEFT JOIN ludy_finance.stock_move rev_orig
       ON m.source_type = 'reversal'
