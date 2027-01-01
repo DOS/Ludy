@@ -446,6 +446,35 @@ export const projectDrawingList = defineQuery({
     if (input.portalVisible !== undefined) {
       q = q.where('portal_visible', '=', input.portalVisible);
     }
+    if (input.ifcFilter === 'has_ifc') {
+      q = q.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('ludy_projects.project_drawing_revisions as r')
+            .select(sql<number>`1`.as('one'))
+            .whereRef('r.org_id', '=', 'ludy_projects.project_drawings.org_id')
+            .whereRef('r.project_id', '=', 'ludy_projects.project_drawings.project_id')
+            .whereRef('r.drawing_id', '=', 'ludy_projects.project_drawings.id')
+            .where('r.status', '=', 'approved_ifc')
+            .where('r.is_current', '=', true),
+        ),
+      );
+    } else if (input.ifcFilter === 'missing_ifc') {
+      q = q.where('status', '=', 'active').where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('ludy_projects.project_drawing_revisions as r')
+              .select(sql<number>`1`.as('one'))
+              .whereRef('r.org_id', '=', 'ludy_projects.project_drawings.org_id')
+              .whereRef('r.project_id', '=', 'ludy_projects.project_drawings.project_id')
+              .whereRef('r.drawing_id', '=', 'ludy_projects.project_drawings.id')
+              .where('r.status', '=', 'approved_ifc')
+              .where('r.is_current', '=', true),
+          ),
+        ),
+      );
+    }
     if (input.search && input.search.length > 0) {
       const pattern = `%${escapeIlike(input.search)}%`;
       q = q.where((eb) =>

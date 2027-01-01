@@ -13,6 +13,13 @@ import {
   zProjectTaskReorder,
   zProjectTasksFromNoteConfirmInput,
 } from '../src/projects.ts';
+import {
+  PROJECT_DRAWING_CODE_PATTERN,
+  zProjectDrawingCreateInput,
+  zProjectDrawingListInput,
+  zProjectDrawingRevisionCreateInput,
+  zProjectDrawingUpdateInput,
+} from '../src/projects-drawings.ts';
 
 const taskId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
@@ -133,5 +140,96 @@ describe('zProjectTaskReorder & zProjectBoardInput (#2610)', () => {
         name: 'ORPC Kickoff',
       }),
     ).toMatchObject({ value: { noteId: taskId(1), name: 'ORPC Kickoff', linkSourceNote: true } });
+  });
+});
+
+describe('projects-drawings code validation and server-side ifcFilter (#13099)', () => {
+  const validSha256 = 'a'.repeat(64);
+  const validStorageKey = `projects/${taskId(1)}/${taskId(2)}`;
+
+  it('enforces ASCII no-whitespace code pattern on drawing and revision inputs', () => {
+    expect(PROJECT_DRAWING_CODE_PATTERN.test('A-101')).toBe(true);
+
+    for (const valid of ['A-101', '  arc-101  ', 'S-201.1/A+01', '+MEP_01:2,3=4']) {
+      expect(
+        zProjectDrawingCreateInput.safeParse({
+          projectId: taskId(1),
+          drawingNumber: valid,
+          title: 'Plan',
+        }).success,
+      ).toBe(true);
+      expect(
+        zProjectDrawingUpdateInput.safeParse({
+          projectId: taskId(1),
+          drawingId: taskId(2),
+          drawingNumber: valid,
+        }).success,
+      ).toBe(true);
+      expect(
+        zProjectDrawingRevisionCreateInput.safeParse({
+          projectId: taskId(1),
+          drawingId: taskId(2),
+          revisionId: taskId(3),
+          revisionCode: valid,
+          storageKey: validStorageKey,
+          filename: 'sheet.pdf',
+          mimeType: 'application/pdf',
+          byteSize: 1024,
+          sha256: validSha256,
+        }).success,
+      ).toBe(true);
+    }
+
+    for (const invalid of ['A 101', 'Rev A', 'Bản-vẽ-1', '_A-101', 'A@101']) {
+      expect(
+        zProjectDrawingCreateInput.safeParse({
+          projectId: taskId(1),
+          drawingNumber: invalid,
+          title: 'Plan',
+        }).success,
+      ).toBe(false);
+      expect(
+        zProjectDrawingUpdateInput.safeParse({
+          projectId: taskId(1),
+          drawingId: taskId(2),
+          drawingNumber: invalid,
+        }).success,
+      ).toBe(false);
+      expect(
+        zProjectDrawingRevisionCreateInput.safeParse({
+          projectId: taskId(1),
+          drawingId: taskId(2),
+          revisionId: taskId(3),
+          revisionCode: invalid,
+          storageKey: validStorageKey,
+          filename: 'sheet.pdf',
+          mimeType: 'application/pdf',
+          byteSize: 1024,
+          sha256: validSha256,
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  it('accepts optional ifcFilter values on projects.drawings.list input', async () => {
+    for (const ifcFilter of [undefined, 'all', 'has_ifc', 'missing_ifc'] as const) {
+      const parsed = zProjectDrawingListInput.safeParse({
+        projectId: taskId(1),
+        ...(ifcFilter === undefined ? {} : { ifcFilter }),
+      });
+      expect(parsed.success).toBe(true);
+    }
+    expect(
+      zProjectDrawingListInput.safeParse({
+        projectId: taskId(1),
+        ifcFilter: 'invalid_filter',
+      }).success,
+    ).toBe(false);
+    expect(
+      await contract.projects.drawings.list['~orpc'].inputSchema?.['~standard'].validate({
+        projectId: taskId(1),
+        ifcFilter: 'has_ifc',
+      }),
+    ).toMatchObject({ value: { projectId: taskId(1), ifcFilter: 'has_ifc', limit: 100 } });
   });
 });
