@@ -1293,6 +1293,14 @@ suite('Wave 33D Slice 1: Weekly Timesheet Matrix, Approval, Finance Draft & HR C
       expect(decDraft.financeDraftTotal).toBe('1080000');
 
       vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
+      await expect(
+        execFull(env.orgId, env.owner.userId, 'projects.time.create_finance_invoice_draft', {
+          projectId: vndProj.projectId,
+          entryIds: [eJan.entry.id],
+          vatRate: '8%',
+        }),
+      ).rejects.toMatchObject({ code: 'TIME_ENTRY_VAT_OUTSIDE_REDUCED_PERIOD', status: 422 });
+
       const janDraft = await execFull<ProjectTimeCreateFinanceInvoiceDraftResult>(
         env.orgId,
         env.owner.userId,

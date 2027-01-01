@@ -1213,6 +1213,14 @@ suite('Wave 32C Slice 1: Project Expense & Pass-through Cost to Finance Handoff 
       expect(decDraft.financeDraftTotal).toBe('1080000');
 
       vi.setSystemTime(new Date('2026-12-31T17:00:00Z')); // 2027-01-01 00:00:00 VN
+      await expect(
+        execFull(env.orgId, env.owner.userId, 'projects.expense.create_passthrough_invoice_draft', {
+          projectId: projId,
+          expenseIds: [expJan.expense.id],
+          vatRate: '8%',
+        }),
+      ).rejects.toMatchObject({ code: 'PROJECT_EXPENSE_VAT_OUTSIDE_REDUCED_PERIOD', status: 422 });
+
       const janDraft = await execFull<ProjectExpenseCreatePassthroughInvoiceDraftResult>(
         env.orgId,
         env.owner.userId,

@@ -39,7 +39,7 @@ import {
   type ProjectTimeWeeklyGridResult,
   type ProjectTimeWeeklyGridRow,
 } from '@ludy/kernel-contract';
-import { Decimal, defaultSalesVatRate, money } from '@ludy/l10n-vn';
+import { Decimal, defaultSalesVatRate, money, reducedRateApplies } from '@ludy/l10n-vn';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { projectsManifest } from './manifest.ts';
 import {
@@ -1633,6 +1633,20 @@ export const projectTimeCreateFinanceInvoiceDraft = defineCommand({
 
     const draftDate = input.invoiceDate ?? vietnamToday(ctx.now);
     const resolvedVatRate = input.vatRate ?? defaultSalesVatRate(draftDate);
+    if (resolvedVatRate === '8%' && !reducedRateApplies(draftDate)) {
+      const tenant = await ctx.trx
+        .selectFrom('ludy_kernel.tenant')
+        .select('localization_pack')
+        .where('org_id', '=', ctx.orgId)
+        .executeTakeFirst();
+      if (tenant?.localization_pack !== 'global') {
+        throw new DomainError(
+          'TIME_ENTRY_VAT_OUTSIDE_REDUCED_PERIOD',
+          422,
+          `Thuế suất GTGT 8% không còn hiệu lực vào ngày ${draftDate}. Vui lòng chọn thuế suất phù hợp (ví dụ 10%).`,
+        );
+      }
+    }
 
     const draftLines = buckets.map((bucket) => {
       const calc = computeTimesheetInvoiceLineVnd(
