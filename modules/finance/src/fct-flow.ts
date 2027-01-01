@@ -264,25 +264,79 @@ async function evaluateEntityFctUnassessed(
 
   for (const spec of targetPeriods) {
     const report = await loadFctPeriodReport(ctx, spec.period, entity);
-    const unassessedCount = spec.isQuarter ? 0 : report.candidates.length;
+    let unassessedCount = spec.isQuarter ? 0 : report.candidates.length;
+    let unassessedTotal = money(0);
     let draftCount = report.totals.draftCount;
     let postedCount = report.totals.postedCount;
     let voidedCount = report.totals.voidedCount;
     let assessmentCount = report.totals.count;
+    let assessedBase = money(report.totals.baseVnd);
+    let citAmount = money(report.totals.citAmountVnd);
+    let vatAmount = money(report.totals.vatAmountVnd);
+    let totalTax = money(report.totals.totalTaxVnd);
     const filingLifecycle = report.filingLifecycle;
 
-    // When a period exceeds FCT_ASSESSMENT_LIMIT (500), compute exact status counts directly in SQL
-    // so older drafts or posted rows beyond the report cap never get dropped before bucket classification.
+    // When a period exceeds FCT_CANDIDATE_LIMIT (200), compute exact unassessed candidate count
+    // and VND total directly in SQL so conditions like fct.unassessedCount > 200 and monetary
+    // totals never truncate.
+    if (!spec.isQuarter) {
+      if (report.candidates.length >= FCT_CANDIDATE_LIMIT) {
+        const bounds = vatPeriod(spec.period);
+        const { rows: candRows } = await sql<{
+          candidate_count: string;
+          candidate_total_vnd: string;
+        }>`
+          SELECT
+            pg_catalog.count(*)::text AS candidate_count,
+            pg_catalog.coalesce(pg_catalog.sum(d.total), 0)::text AS candidate_total_vnd
+          FROM ludy_finance.purchase_document d
+          WHERE d.org_id = ${ctx.orgId}::uuid
+            AND d.legal_entity_id = ${entity}::uuid
+            AND d.direction = 'purchase'
+            AND pg_catalog.upper(pg_catalog.btrim(d.currency)) <> 'VND'
+            AND d.invoice_date >= ${bounds.from}::date
+            AND d.invoice_date <= ${bounds.to}::date
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.purchase_document_void v
+              WHERE v.org_id = d.org_id AND v.document_id = d.id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM ludy_finance.fct_assessment fa
+              WHERE fa.org_id = d.org_id
+                AND fa.purchase_document_id = d.id
+                AND fa.status <> 'voided'
+            )`.execute(ctx.trx);
+        const cand = candRows[0];
+        if (cand) {
+          unassessedCount = Number(cand.candidate_count);
+          unassessedTotal = money(cand.candidate_total_vnd);
+        }
+      } else {
+        for (const doc of report.candidates) {
+          unassessedTotal = unassessedTotal.plus(money(doc.totalVnd));
+        }
+      }
+    }
+
+    // When a period exceeds FCT_ASSESSMENT_LIMIT (500), compute exact status counts and monetary
+    // totals directly in SQL (as decimal strings via decimal.js) so older rows beyond the report
+    // cap never get dropped from bucket classification or totals.
     if (report.assessments.length >= FCT_ASSESSMENT_LIMIT) {
       const { rows: countRows } = await sql<{
         draft_count: string;
         posted_count: string;
         voided_count: string;
+        base_vnd: string;
+        cit_amount_vnd: string;
+        vat_amount_vnd: string;
       }>`
         SELECT
           pg_catalog.count(*) FILTER (WHERE a.status = 'draft')::text AS draft_count,
           pg_catalog.count(*) FILTER (WHERE a.status = 'posted')::text AS posted_count,
-          pg_catalog.count(*) FILTER (WHERE a.status = 'voided')::text AS voided_count
+          pg_catalog.count(*) FILTER (WHERE a.status = 'voided')::text AS voided_count,
+          pg_catalog.coalesce(pg_catalog.sum(a.base_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS base_vnd,
+          pg_catalog.coalesce(pg_catalog.sum(a.cit_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS cit_amount_vnd,
+          pg_catalog.coalesce(pg_catalog.sum(a.vat_amount_vnd) FILTER (WHERE a.status <> 'voided'), 0)::text AS vat_amount_vnd
         FROM ludy_finance.fct_assessment a
         WHERE a.org_id = ${ctx.orgId}::uuid
           AND a.legal_entity_id = ${entity}::uuid
@@ -293,6 +347,10 @@ async function evaluateEntityFctUnassessed(
         postedCount = Number(counts.posted_count);
         voidedCount = Number(counts.voided_count);
         assessmentCount = draftCount + postedCount;
+        assessedBase = money(counts.base_vnd);
+        citAmount = money(counts.cit_amount_vnd);
+        vatAmount = money(counts.vat_amount_vnd);
+        totalTax = citAmount.plus(vatAmount);
       }
     }
 
@@ -308,12 +366,6 @@ async function evaluateEntityFctUnassessed(
       continue;
     }
 
-    let unassessedTotal = money(0);
-    if (!spec.isQuarter) {
-      for (const doc of report.candidates) {
-        unassessedTotal = unassessedTotal.plus(money(doc.totalVnd));
-      }
-    }
     const truncated =
       report.assessments.length >= FCT_ASSESSMENT_LIMIT ||
       (!spec.isQuarter && report.candidates.length >= FCT_CANDIDATE_LIMIT);
@@ -339,10 +391,10 @@ async function evaluateEntityFctUnassessed(
         postedCount,
         voidedCount,
         assessmentCount,
-        assessedBaseVnd: money(report.totals.baseVnd).toFixed(0),
-        citAmountVnd: money(report.totals.citAmountVnd).toFixed(0),
-        vatAmountVnd: money(report.totals.vatAmountVnd).toFixed(0),
-        totalTaxVnd: money(report.totals.totalTaxVnd).toFixed(0),
+        assessedBaseVnd: assessedBase.toFixed(0),
+        citAmountVnd: citAmount.toFixed(0),
+        vatAmountVnd: vatAmount.toFixed(0),
+        totalTaxVnd: totalTax.toFixed(0),
         filingLifecycle,
         hasReceipt: filingLifecycle === 'receipt_stored',
         truncated,
@@ -401,10 +453,10 @@ async function evaluateEntityFctUnassessed(
         postedCount,
         voidedCount,
         assessmentCount,
-        assessedBaseVnd: money(report.totals.baseVnd).toFixed(0),
-        citAmountVnd: money(report.totals.citAmountVnd).toFixed(0),
-        vatAmountVnd: money(report.totals.vatAmountVnd).toFixed(0),
-        totalTaxVnd: money(report.totals.totalTaxVnd).toFixed(0),
+        assessedBaseVnd: assessedBase.toFixed(0),
+        citAmountVnd: citAmount.toFixed(0),
+        vatAmountVnd: vatAmount.toFixed(0),
+        totalTaxVnd: totalTax.toFixed(0),
         filingLifecycle,
         hasReceipt: filingLifecycle === 'receipt_stored',
         truncated,

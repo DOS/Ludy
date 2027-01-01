@@ -26,6 +26,7 @@ const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 export const MISSING_INVOICES_BUCKET_KEYS = [
   'missing',
   'amount_mismatch',
+  'period_too_large',
 ] as const;
 export type MissingInvoicesBucketKey = (typeof MISSING_INVOICES_BUCKET_KEYS)[number];
 
@@ -158,6 +159,44 @@ export function compactMissingInvoicesRunKey(
 ): string {
   const compactEntity = legalEntityId.replace(/-/g, '').toLowerCase();
   return `${compactEntity}:${bucket}:${periodKey}:${phase}`;
+}
+
+function buildMissingInvoicesCandidate(
+  legalEntityId: string,
+  asOfDate: string,
+  matchingBuckets: MissingInvoicesBucketKey[],
+  matchingEntries: FlowMissingInvoicesEntry[],
+): FlowMissingInvoicesCandidate {
+  const primary = matchingEntries[0]!;
+  // Strictly emit non-PII aggregate counts and canonical decimal.js VND totals.
+  // Zero seller names, tax codes, invoice numbers/series, invoice IDs, filenames, or free text.
+  return {
+    legalEntityId,
+    hasData: true,
+    status: 'active',
+    asOfDate,
+    period: primary.period,
+    currency: 'VND',
+    bucket: primary.bucket,
+    matchingBuckets,
+    matchingEntries,
+    missingCount: primary.missingCount,
+    missingTotalVnd: primary.missingTotalVnd,
+    missingForeignCount: primary.missingForeignCount,
+    missingUnvaluedCount: primary.missingUnvaluedCount,
+    amountMismatchCount: primary.amountMismatchCount,
+    amountMismatchTotalVnd: primary.amountMismatchTotalVnd,
+    amountMismatchForeignCount: primary.amountMismatchForeignCount,
+    inInboxCount: primary.inInboxCount,
+    voidInLudyCount: primary.voidInLudyCount,
+    portalInvoiceCount: primary.portalInvoiceCount,
+    matchedCount: primary.matchedCount,
+    totalFlaggedCount: primary.totalFlaggedCount,
+    hasSkippedRows: primary.hasSkippedRows,
+    needsReview: true,
+    truncated: primary.truncated,
+    runKey: primary.runKey,
+  };
 }
 
 function invoiceDedupeKey(item: {
@@ -329,7 +368,41 @@ async function evaluateEntityMissingInvoices(
 
   for (const period of activePeriods) {
     if (pinnedPeriod !== null && period !== pinnedPeriod) continue;
-    if (skippedSet.has(period)) continue;
+    if (skippedSet.has(period)) {
+      const spec = specByPeriod.get(period);
+      if (!spec) continue;
+      const phase: 'open' | 'closed' = spec.isClosed ? 'closed' : 'open';
+      const skippedEntry: FlowMissingInvoicesEntry = {
+        period,
+        bucket: 'period_too_large',
+        missingCount: 0,
+        missingTotalVnd: '0',
+        missingForeignCount: 0,
+        missingUnvaluedCount: 0,
+        amountMismatchCount: 0,
+        amountMismatchTotalVnd: '0',
+        amountMismatchForeignCount: 0,
+        inInboxCount: 0,
+        voidInLudyCount: 0,
+        portalInvoiceCount: 0,
+        matchedCount: 0,
+        totalFlaggedCount: 0,
+        hasSkippedRows: false,
+        truncated: true,
+        runKey: compactMissingInvoicesRunKey(entity, 'period_too_large', period, phase),
+      };
+      if (preferredBucket !== null) {
+        if (preferredBucket !== 'period_too_large') continue;
+        if (excludedRunKeys.has(skippedEntry.runKey.toLowerCase())) continue;
+        return buildMissingInvoicesCandidate(entity, asOfDate, [skippedEntry.bucket], [skippedEntry]);
+      }
+      if (excludedRunKeys.has(skippedEntry.runKey.toLowerCase())) continue;
+      if (primaryBuckets === null) {
+        primaryBuckets = [skippedEntry.bucket];
+      }
+      matchingEntries.push(skippedEntry);
+      continue;
+    }
     const stats = periodStats.get(period);
     if (!stats) continue;
 
@@ -377,33 +450,7 @@ async function evaluateEntityMissingInvoices(
       if (excludedRunKeys.has(preferredEntry.runKey.toLowerCase())) {
         continue;
       }
-      return {
-        legalEntityId: entity,
-        hasData: true,
-        status: 'active',
-        asOfDate,
-        period: preferredEntry.period,
-        currency: 'VND',
-        bucket: preferredEntry.bucket,
-        matchingBuckets: [preferredEntry.bucket],
-        matchingEntries: [preferredEntry],
-        missingCount: preferredEntry.missingCount,
-        missingTotalVnd: preferredEntry.missingTotalVnd,
-        missingForeignCount: preferredEntry.missingForeignCount,
-        missingUnvaluedCount: preferredEntry.missingUnvaluedCount,
-        amountMismatchCount: preferredEntry.amountMismatchCount,
-        amountMismatchTotalVnd: preferredEntry.amountMismatchTotalVnd,
-        amountMismatchForeignCount: preferredEntry.amountMismatchForeignCount,
-        inInboxCount: preferredEntry.inInboxCount,
-        voidInLudyCount: preferredEntry.voidInLudyCount,
-        portalInvoiceCount: preferredEntry.portalInvoiceCount,
-        matchedCount: preferredEntry.matchedCount,
-        totalFlaggedCount: preferredEntry.totalFlaggedCount,
-        hasSkippedRows: preferredEntry.hasSkippedRows,
-        needsReview: true,
-        truncated: preferredEntry.truncated,
-        runKey: preferredEntry.runKey,
-      };
+      return buildMissingInvoicesCandidate(entity, asOfDate, [preferredEntry.bucket], [preferredEntry]);
     }
 
     const activeBuckets = buckets.filter(
@@ -429,36 +476,7 @@ async function evaluateEntityMissingInvoices(
     return null;
   }
 
-  const primary = matchingEntries[0]!;
-  // Strictly emit non-PII aggregate counts and canonical decimal.js VND totals.
-  // Zero seller names, tax codes, invoice numbers/series, invoice IDs, filenames, or free text.
-  return {
-    legalEntityId: entity,
-    hasData: true,
-    status: 'active',
-    asOfDate,
-    period: primary.period,
-    currency: 'VND',
-    bucket: primary.bucket,
-    matchingBuckets: primaryBuckets,
-    matchingEntries,
-    missingCount: primary.missingCount,
-    missingTotalVnd: primary.missingTotalVnd,
-    missingForeignCount: primary.missingForeignCount,
-    missingUnvaluedCount: primary.missingUnvaluedCount,
-    amountMismatchCount: primary.amountMismatchCount,
-    amountMismatchTotalVnd: primary.amountMismatchTotalVnd,
-    amountMismatchForeignCount: primary.amountMismatchForeignCount,
-    inInboxCount: primary.inInboxCount,
-    voidInLudyCount: primary.voidInLudyCount,
-    portalInvoiceCount: primary.portalInvoiceCount,
-    matchedCount: primary.matchedCount,
-    totalFlaggedCount: primary.totalFlaggedCount,
-    hasSkippedRows: primary.hasSkippedRows,
-    needsReview: true,
-    truncated: primary.truncated,
-    runKey: primary.runKey,
-  };
+  return buildMissingInvoicesCandidate(entity, asOfDate, primaryBuckets, matchingEntries);
 }
 
 async function findFlowMissingInvoicesCandidates(

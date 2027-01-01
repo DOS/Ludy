@@ -2173,7 +2173,7 @@ async function fetchFctUnassessedCandidateForDispatch(
 
 interface FlowMissingInvoicesEntryShape {
   readonly period: string;
-  readonly bucket: 'missing' | 'amount_mismatch';
+  readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
   readonly missingCount: number;
   readonly missingTotalVnd: string;
   readonly missingForeignCount: number;
@@ -2198,8 +2198,8 @@ interface FlowMissingInvoicesCandidateShape {
   readonly asOfDate: string;
   readonly period: string;
   readonly currency: string;
-  readonly bucket: 'missing' | 'amount_mismatch';
-  readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch')[];
+  readonly bucket: 'missing' | 'amount_mismatch' | 'period_too_large';
+  readonly matchingBuckets?: readonly ('missing' | 'amount_mismatch' | 'period_too_large')[];
   readonly matchingEntries?: readonly FlowMissingInvoicesEntryShape[];
   readonly missingCount: number;
   readonly missingTotalVnd: string;
@@ -2221,10 +2221,12 @@ interface FlowMissingInvoicesCandidateShape {
 
 function flowMissingInvoicesBucketLabel(bucket: string, language: 'vi' | 'en' = 'vi'): string {
   if (language === 'en') {
+    if (bucket === 'period_too_large') return 'period too large to scan automatically';
     return bucket === 'amount_mismatch'
       ? 'purchase invoices with amount mismatch'
       : 'missing purchase invoices';
   }
+  if (bucket === 'period_too_large') return 'kỳ quá lớn, cần rà soát thủ công';
   return bucket === 'amount_mismatch'
     ? 'hóa đơn mua vào chênh lệch số tiền'
     : 'hóa đơn mua vào còn thiếu';
@@ -2245,6 +2247,12 @@ function flowMissingInvoicesFallbackSummary(
   const portalInvoiceCount = Number(triggerMap.get('missingInvoices.portalInvoiceCount') ?? 0);
   const hasSkippedRows = triggerMap.get('missingInvoices.hasSkippedRows') === true;
   const truncated = triggerMap.get('missingInvoices.truncated') === true;
+  if (bucket === 'period_too_large') {
+    if (language === 'en') {
+      return `Missing/mismatched purchase invoices ${period} (${bucketLabel}, as of ${asOfDate}): period exceeded the automatic reconciliation limit and was skipped. Zero PII or totals; review in Tax Portal Reconciliation before manually approving any email request.`;
+    }
+    return `Hóa đơn mua vào thiếu/chênh lệch ${period} (${bucketLabel}, chốt ${asOfDate}): kỳ vượt giới hạn đối chiếu tự động nên đã tạm bỏ qua. Không PII hay số tiền; mở Đối chiếu cổng thuế để rà soát thủ công và duyệt trước khi gửi email.`;
+  }
   if (language === 'en') {
     const skippedNote = hasSkippedRows ? ' Portal list has skipped rows.' : '';
     const truncNote = truncated ? ' Period scan capped.' : '';
@@ -2294,7 +2302,7 @@ async function fetchMissingInvoicesCandidateForDispatch(
       : null;
   const rawBucket = typeof ref.scalars.bucket === 'string' ? ref.scalars.bucket : null;
   const preferredBucket =
-    rawBucket === 'missing' || rawBucket === 'amount_mismatch'
+    rawBucket === 'missing' || rawBucket === 'amount_mismatch' || rawBucket === 'period_too_large'
       ? rawBucket
       : null;
   const lookup = await ctx.query<FlowMissingInvoicesCandidateShape[]>(

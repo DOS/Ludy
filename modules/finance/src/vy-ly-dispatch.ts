@@ -4737,13 +4737,7 @@ async function handleCloseIntelligenceAndCapGuardPackDispatch(
     cap_guard_at_risk: canonical(capAtRiskDec),
     tb_attention_count: attentionAccounts.length,
     stock_1381_applies: stockClose.applies,
-    item_count:
-      varMaterialCount +
-      varZeroBaselineCount +
-      trends.counts.high +
-      capGuard.candidates.length +
-      attentionAccounts.length +
-      (stockClose.applies ? 1 : 0),
+    item_count: itemCount,
     total_amount: totalAmount,
     currency,
     posted_entries_created: 0,

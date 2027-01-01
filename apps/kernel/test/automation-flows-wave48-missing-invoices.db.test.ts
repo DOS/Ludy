@@ -1123,4 +1123,140 @@ suite('Ludy Flows Wave 48-2 finance.missing_invoices.detected (#14298)', () => {
       bucket: 'missing',
     });
   });
+
+  it('emits a truncated period_too_large review entry when the only active period hits PERIOD_TOO_LARGE', async () => {
+    const ovrOrg = (await createOrg(app, asUser(ownerA), 'Missing Inv Oversized Org')).orgId;
+    const ovrEntity = await admin(async (c) =>
+      (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [ovrOrg],
+        )
+      ).rows[0]!.id,
+    );
+    const ovrParty = await seedParty({
+      orgId: ovrOrg,
+      name: 'Oversized Domestic Supplier Co.',
+      taxCode: '0104445556',
+    });
+    // Exceed PORTAL_RECONCILE_LIMIT (20,000) in the single active period so reconcilePeriod throws PERIOD_TOO_LARGE.
+    await admin(async (c) => {
+      await c.query('BEGIN');
+      try {
+        await c.query(
+          `INSERT INTO ludy_finance.purchase_document (
+             org_id, legal_entity_id, party_id, invoice_series, invoice_number,
+             invoice_date, currency, subtotal, vat_amount, total, direction, created_by
+           )
+           SELECT
+             $1::uuid, $2::uuid, $3::uuid, 'C26OVR', 'OVR-' || g::text,
+             $4::date, 'VND', 1000, 0, 1000, 'purchase', $5::uuid
+           FROM pg_catalog.generate_series(1, 20001) AS g`,
+          [ovrOrg, ovrEntity, ovrParty, prevPeriodDate, ownerA],
+        );
+        await c.query('COMMIT');
+      } catch (err) {
+        await c.query('ROLLBACK');
+        throw err;
+      }
+    });
+    await seedPortalList({
+      orgId: ovrOrg,
+      legalEntityId: ovrEntity,
+      period: prevPeriodYm,
+      createdBy: ownerA,
+      rows: [
+        {
+          sellerTaxCode: '0104445556',
+          sellerName: 'Oversized Domestic Supplier Co.',
+          number: 'OVR-999999',
+          issueDate: prevPeriodDate,
+          total: '1000000',
+          status: 'original',
+        },
+      ],
+    });
+
+    const evalRows = await worker.query<FlowMissingInvoicesCandidate[]>(
+      'finance.flow.missing_invoices_candidates_eval',
+      { legalEntityId: ovrEntity, asOfDate: todayIso },
+      { orgId: ovrOrg, actor: asSystem },
+    );
+    expect(evalRows).toHaveLength(1);
+    const candidate = evalRows[0]!;
+    expect(candidate.hasData).toBe(true);
+    expect(candidate.needsReview).toBe(true);
+    expect(candidate.truncated).toBe(true);
+    expect(candidate.period).toBe(prevPeriodYm);
+    expect(candidate.bucket).toBe('period_too_large');
+    expect(candidate.matchingBuckets).toEqual(['period_too_large']);
+    expect(candidate.runKey).toBe(
+      compactMissingInvoicesRunKey(ovrEntity, 'period_too_large', prevPeriodYm, 'closed'),
+    );
+    expect(candidate.missingCount).toBe(0);
+    expect(candidate.amountMismatchCount).toBe(0);
+    expect(candidate.hasSkippedRows).toBe(false);
+    // Zero PII in serialized candidate.
+    const serialized = JSON.stringify(candidate);
+    expect(serialized).not.toContain('Oversized Domestic Supplier Co.');
+    expect(serialized).not.toContain('0104445556');
+    expect(serialized).not.toContain('OVR-999999');
+
+    // Excluding period_too_large suppresses it cleanly without blocking other buckets.
+    const afterExclude = await worker.query<FlowMissingInvoicesCandidate[]>(
+      'finance.flow.missing_invoices_candidates_eval',
+      { legalEntityId: ovrEntity, asOfDate: todayIso, excludeRunKeys: [candidate.runKey] },
+      { orgId: ovrOrg, actor: asSystem },
+    );
+    expect(afterExclude).toEqual([]);
+
+    // Pinned preferredBucket dispatch hydration succeeds and AI-off fallback mentions skipped/too large.
+    const ovrInstalled = await app.execute<FlowView>(
+      'kernel.flow.install_template',
+      { templateKey: 'missing_invoices_review', enable: false, legalEntityId: ovrEntity },
+      { orgId: ovrOrg, actor: asUser(ownerA) },
+    );
+    const ovrFlow = await app.execute<FlowView>(
+      'kernel.flow.enable',
+      { flowId: ovrInstalled.id },
+      { orgId: ovrOrg, actor: asUser(ownerA) },
+    );
+    const ovrSweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: ovrFlow.id, limit: 10 },
+      { orgId: ovrOrg, actor: asSystem },
+    );
+    expect(ovrSweep.candidates).toHaveLength(1);
+    expect(ovrSweep.candidates[0]!.rawPayload).toEqual({
+      legalEntityId: ovrEntity,
+      asOfDate: todayIso,
+      period: prevPeriodYm,
+      bucket: 'period_too_large',
+    });
+
+    const ovrDispatch = await worker.execute<FlowDispatchResult>(
+      'kernel.flow.dispatch',
+      {
+        flowId: ovrFlow.id,
+        triggerEventId: ovrSweep.candidates[0]!.triggerEventId,
+        triggerEventType: 'finance.missing_invoices.detected',
+        idempotencyKey: ovrSweep.candidates[0]!.idempotencyKey,
+        rawPayload: ovrSweep.candidates[0]!.rawPayload,
+      },
+      { orgId: ovrOrg, actor: asSystem },
+    );
+    expect(ovrDispatch.status).toBe('succeeded');
+
+    const taskDesc = await admin(async (c) =>
+      (
+        await c.query<{ description: string }>(
+          `SELECT description FROM ludy_kernel.task WHERE org_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [ovrOrg],
+        )
+      ).rows[0]?.description ?? '',
+    );
+    expect(taskDesc).toContain('vượt giới hạn đối chiếu tự động');
+    expect(taskDesc).not.toContain('0 còn thiếu, 0 chênh lệch tiền');
+    expect(taskDesc).not.toContain('Oversized Domestic Supplier Co.');
+  }, 60_000);
 });

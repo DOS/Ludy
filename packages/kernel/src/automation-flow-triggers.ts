@@ -1651,7 +1651,7 @@ export function normalizeTriggerEvent(
           : null;
       const rawBucket = readStr(rawPayload, 'bucket');
       const bucket =
-        rawBucket === 'missing' || rawBucket === 'amount_mismatch'
+        rawBucket === 'missing' || rawBucket === 'amount_mismatch' || rawBucket === 'period_too_large'
           ? rawBucket
           : null;
       return {
