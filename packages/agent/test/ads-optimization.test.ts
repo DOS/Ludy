@@ -867,6 +867,36 @@ describe('Uy Ads Optimization Loop deterministic engine (#13467)', () => {
         submitBlockedReason: 'cap_exceeded',
       });
     }
+
+    // 5. Explicit daily cap is still enforced even if maxDailyBudgetAllowed is larger.
+    const explicitDailyClampRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        orgDailyCaps: ['105000'],
+        orgMonthlyCaps: ['1000000'],
+        campaigns: [winnerCampaign('camp_daily_cap_clamp', '142857')],
+      }),
+    );
+    expect(explicitDailyClampRes.proposals[0]).toMatchObject({
+      actionKind: 'scale_winner',
+      currentDailyBudget: '100000',
+      proposedDailyBudget: '105000',
+      projectedDailyImpact: '5000',
+      canSubmitApproval: true,
+      submitBlockedReason: null,
+    });
+
+    const explicitDailyBlockRes = evaluateAdsOptimizationMetrics(
+      makeEvalInput({
+        orgDailyCaps: ['100000'],
+        orgMonthlyCaps: ['1000000'],
+        campaigns: [winnerCampaign('camp_daily_cap_block', '142857')],
+      }),
+    );
+    expect(explicitDailyBlockRes.proposals[0]).toMatchObject({
+      actionKind: 'scale_winner',
+      canSubmitApproval: false,
+      submitBlockedReason: 'cap_exceeded',
+    });
   });
 });
 
