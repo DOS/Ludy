@@ -1924,6 +1924,38 @@ suite('Wave 31-3 Vy -> Ly dispatch (#13376)', () => {
     expect(emptyRes.createdProposalIds).toEqual([]);
     expect(emptyRes.totalAmount).toBe('0');
 
+    // Manual cash_forecast_item alone (zero journal entries) still produces a shortfall proposal.
+    const manualOnlyOrg = await createOrg(rt, asUser(owner), `W45Manual ${randomUUID().slice(0, 6)}`);
+    await setLyEntitlement(manualOnlyOrg.orgId, 'active', true);
+    const manualEntityId = await admin(
+      async (c) =>
+        (
+          await c.query<{ id: string }>(
+            `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default LIMIT 1`,
+            [manualOnlyOrg.orgId],
+          )
+        ).rows[0]!.id,
+    );
+    await admin((c) =>
+      c.query(
+        `INSERT INTO ludy_finance.cash_forecast_item (org_id, legal_entity_id, label, category, direction, amount, first_date, recurrence, created_by)
+         VALUES ($1, $2, 'Planned office rent', 'rent', 'out', 1200000::numeric, '2026-12-08'::date, 'once', $3)`,
+        [manualOnlyOrg.orgId, manualEntityId, owner],
+      ),
+    );
+    const manualOnlyRes = await rt.execute<VyLyDispatchResult>(
+      VY_LY_DISPATCH_COMMAND,
+      {
+        kind: 'bad_debt_and_cash_forecast_pack',
+        asOfDate: '2026-11-30',
+        legalEntityId: manualEntityId,
+        idempotencyKey: 'bdc-manual-0001',
+      },
+      { actor: asUser(owner), orgId: manualOnlyOrg.orgId, idempotencyKey: randomUUID() },
+    );
+    expect(manualOnlyRes.status).toBe('prepared');
+    expect(manualOnlyRes.totalAmount).toBe('1200000');
+
     // Seed overdue AR invoice (2026-03-15 -> months_6_to_12 on 2026-11-30 -> 30% = 3,000,000 VND),
     // booked TK 2293 provision = 1,000,000 VND (top_up = 2,000,000 VND),
     // opening cash = 500,000 VND, and a one-off rent outflow of 2,000,000 VND on 2026-12-10 (week 2 -> -1,500,000 VND shortfall).

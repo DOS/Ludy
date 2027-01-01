@@ -4,7 +4,7 @@
 // and ZERO bank transfers. Zero coworker chat buttons or switchers (DESIGN.md 1.1).
 import { Link } from '@tanstack/react-router';
 import { useTranslations } from 'use-intl';
-import type { InboxVyLyDraftPreview } from '@ludy/kernel-contract';
+import { ACCOUNTING_STANDARD_META, type InboxVyLyDraftPreview } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@ludy/ui/components/table';
 import { useFormat } from '../i18n/provider.tsx';
@@ -179,7 +179,7 @@ export function VyLyDraftProposalCard({
                 : isBooksHealth
                   ? tBooksHealth(`bands.${draft.band}`)
                   : isBadDebtCash
-                    ? `${draft.regime.toUpperCase().replace(/_/g, ' ')} · ${draft.badDebt.provisionAccount}/${draft.badDebt.expenseAccount}`
+                    ? `${ACCOUNTING_STANDARD_META[draft.regime].shortLabel} · ${draft.badDebt.provisionAccount}/${draft.badDebt.expenseAccount}`
                     : isRecurring
                     ? draft.month
                     : isVatTie
@@ -694,7 +694,7 @@ export function VyLyDraftProposalCard({
             </dl>
             <p className="text-subtle-foreground">{draft.badDebt.ruleSource}</p>
             {draft.badDebt.truncated && (
-              <p className="text-warning-foreground">{t('vyLyDraftBadDebtTruncated')}</p>
+              <p className="text-warning">{t('vyLyDraftBadDebtTruncated')}</p>
             )}
           </div>
           <div>
@@ -780,7 +780,7 @@ export function VyLyDraftProposalCard({
               </div>
             </dl>
             {draft.cashForecast.truncated && (
-              <p className="text-warning-foreground">{t('vyLyDraftCashTruncated')}</p>
+              <p className="text-warning">{t('vyLyDraftCashTruncated')}</p>
             )}
           </div>
           <div>

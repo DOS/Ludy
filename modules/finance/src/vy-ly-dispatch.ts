@@ -26,6 +26,7 @@ import { createPiiShield, deterministicTaxRiskExplanationFallback, type PiiShiel
 import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
+  ACCOUNTING_STANDARD_META,
   CLOSE_AUTOPILOT_PACK_VERSION,
   RECEIVABLE_REVIEW_BANDS,
   VY_LY_BOOKS_HEALTH_CHECKS_MAX,
@@ -2575,7 +2576,7 @@ async function handleBadDebtAndCashForecastPackDispatch(
   // badDebtProvision internally calls provisionBalance(ctx, legalEntityId, asOf, accounts.provision),
   // reusing both without issuing a duplicate aggregate scan on ludy_finance.journal_line.
   const [provision, forecast, locale] = await Promise.all([
-    badDebtProvision(queryCtx, { asOf: effectiveAsOf, legalEntityId }),
+    badDebtProvision(queryCtx, { asOf: effectiveAsOf, legalEntityId, overrides: [] }),
     financeCashForecast(queryCtx, {
       asOf: effectiveAsOf,
       legalEntityId,
@@ -2585,8 +2586,12 @@ async function handleBadDebtAndCashForecastPackDispatch(
   ]);
 
   const currency = (provision.bookCurrency ?? locale.baseCurrency).trim().toUpperCase();
+  const hasForecastMovement =
+    forecast.topItems.length > 0 ||
+    forecast.checkpoints.some((c) => !money(c.receipts).isZero() || !money(c.payments).isZero());
   const hasData =
     !forecast.empty ||
+    hasForecastMovement ||
     provision.rows.length > 0 ||
     !money(provision.existing).isZero() ||
     !money(provision.undated).isZero();
@@ -2655,7 +2660,7 @@ async function handleBadDebtAndCashForecastPackDispatch(
   const totalAmount = canonical(totalExposureDec);
   const itemCount = buckets.length + shortfallWeeks.length;
 
-  const regimeLabel = regime.toUpperCase().replace(/_/g, ' ');
+  const regimeLabel = ACCOUNTING_STANDARD_META[regime].shortLabel;
   const reviewBriefRaw =
     lang === 'en'
       ? `${regimeLabel} (${accounts.provision}/${accounts.expense}): required allowance ${requiredProvision} vs booked ${bookedProvision} ${currency} (${provision.kind}: ${provisionDifference}). 13-week low ${canonical(lowDec)} ${currency} on ${forecast.low.date} (${shortfallWeeks.length} shortfall weeks). Review only; nothing posted, sent, or transferred.`

@@ -366,7 +366,9 @@ export function deterministicVyLyDispatchPlanFallback(
   const matchesBooksHealthStrong = /(?:suc khoe so sach|books[- ]?health|unusual entr(?:y|ies)|but toan bat thuong)/.test(text);
   const matchesBooksHealthWeak = /(?:kiem tra so sach|ra soat but toan)/.test(text);
   const matchesBooksHealth = matchesBooksHealthStrong || (matchesBooksHealthWeak && !matchesClose);
-  const matchesBadDebtCash = /(?:no xau|kho doi|du phong no|du phong phai thu|\b2293\b|bad[- ]?debt|doubtful[- ]?debt|allowance for (?:credit|doubtful)|credit loss|thieu hut tien|hut tien mat|du bao dong tien|cash[- ]?shortfall|13[- ]?week|13 tuan)/.test(text);
+  const matchesBadDebtStrong = /(?:no xau|kho doi|du phong no|du phong phai thu|\b2293\b|bad[- ]?debt|doubtful[- ]?debt|allowance for (?:credit|doubtful)|credit loss|thieu hut tien|hut tien mat|cash[- ]?shortfall|13[- ]?week|13 tuan)/.test(text);
+  const matchesBadDebtWeak = /(?:du bao dong tien)/.test(text);
+  const matchesBadDebtCash = matchesBadDebtStrong || (matchesBadDebtWeak && !matchesClose);
   const matchesVatTie = /(?:doi chieu (?:thue )?gtgt|doi chieu vat|so khop (?:thue )?gtgt|vat[- ]?tie|vat ledger|reconcile vat|vat reconcile|01\/gtgt|\b133\b.*\b3331\b|\b3331\b.*\b133\b|kiem tra thue gtgt)/.test(text);
   const matchesBankTriage = /(?:sao ke chua khop|dong sao ke chua khop|giao dich ngan hang chua khop|phan loai sao ke|goi y hach toan sao ke|unmatched bank|bank[- ]?triage|bank unmatched|triage bank|triage unmatched)/.test(text);
   const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);

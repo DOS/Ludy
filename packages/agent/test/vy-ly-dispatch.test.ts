@@ -927,6 +927,16 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     });
     expect(arActionWins.kind).toBe('ar_reminder_drafts');
 
+    // Weak cash-forecast phrasing must not hijack a month-end close request.
+    const closeWinsOverWeakForecast = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Chốt sổ tháng 12 và dự báo dòng tiền',
+    });
+    expect(closeWinsOverWeakForecast.kind).toBe('month_end_close_pack');
+    expect(closeWinsOverWeakForecast.month).toBe('2027-01');
+
     // Figure "13" is accepted in AI rationale only for bad_debt_and_cash_forecast_pack.
     const valid13 = validateVyLyDispatchPlanOutput(
       {
