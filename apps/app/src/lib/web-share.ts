@@ -29,6 +29,7 @@ export interface ShareDeps {
   navigator?: ShareNavigator | undefined;
   isSecureContext?: boolean | undefined;
   copyText?: ((text: string) => Promise<boolean>) | undefined;
+  isStale?: (() => boolean) | undefined;
 }
 
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -67,6 +68,15 @@ function isAllowedShareUrl(rawUrl: string): boolean {
 
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'name' in error && error.name === 'AbortError';
+}
+
+function checkIsStale(isStale: ShareDeps['isStale']): boolean {
+  if (!isStale) return false;
+  try {
+    return Boolean(isStale());
+  } catch {
+    return true;
+  }
 }
 
 async function runCopyFallback(
@@ -149,6 +159,10 @@ export async function shareOrCopy(input: SharePayloadInput, deps: ShareDeps = {}
   const isSecureContext =
     deps.isSecureContext ?? (typeof window !== 'undefined' && Boolean(window.isSecureContext));
 
+  if (checkIsStale(deps.isStale)) {
+    return { ok: false, outcome: 'cancelled' };
+  }
+
   if (nav && canNativeShare(payload, nav, isSecureContext) && typeof nav.share === 'function') {
     try {
       await nav.share(payload);
@@ -164,6 +178,10 @@ export async function shareOrCopy(input: SharePayloadInput, deps: ShareDeps = {}
   const fallbackText = payload.url ?? payload.text ?? '';
   if (!fallbackText) {
     return { ok: false, outcome: 'invalid' };
+  }
+
+  if (checkIsStale(deps.isStale)) {
+    return { ok: false, outcome: 'cancelled' };
   }
 
   const copied = await runCopyFallback(fallbackText, nav, deps.copyText);

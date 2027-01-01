@@ -632,6 +632,122 @@ describe('Native Web Share on invite, HR, and bulk sign links (#14320)', () => {
       await flushReact();
       expect(toastMock).not.toHaveBeenCalled();
     });
+
+    it('skips clipboard write, callbacks, and toasts when non-AbortError share rejects after becoming stale (#14339)', async () => {
+      let rejectShare: ((err: unknown) => void) | undefined;
+      let isStale = false;
+      const writeText = vi.fn(async () => undefined);
+      const onCopied = vi.fn();
+      const onFailed = vi.fn();
+      const slowRejectShare = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectShare = reject;
+          }),
+      );
+      configureBrowserEnv({
+        isSecureContext: true,
+        share: slowRejectShare,
+        canShare: () => true,
+        writeText,
+      });
+
+      const container = await mount(
+        wrap(
+          'en',
+          <NativeShareButton
+            url={`${ORIGIN}/invite#old-signer`}
+            title="Ludy invitation"
+            label="Share"
+            ariaLabel="Share invitation link"
+            sharedToast="Shared."
+            copiedToast="Copied."
+            failedToast="Failed."
+            testId="shared-btn"
+            onCopied={onCopied}
+            onFailed={onFailed}
+            createStaleCheck={() => () => isStale}
+          />,
+        ),
+      );
+      const btn = container.querySelector('[data-testid="shared-btn"]')!;
+      await act(async () => {
+        clickNode(btn);
+      });
+      expect(slowRejectShare).toHaveBeenCalledTimes(1);
+      expect(btn.getAttribute('aria-busy')).toBe('true');
+
+      // Switch signer/invite/org mid-flight before navigator.share rejects with non-AbortError.
+      isStale = true;
+      await act(async () => {
+        rejectShare?.(new Error('NotAllowedError'));
+      });
+      await flushReact();
+      expect(writeText).not.toHaveBeenCalled();
+      expect(onCopied).not.toHaveBeenCalled();
+      expect(onFailed).not.toHaveBeenCalled();
+      expect(toastMock).not.toHaveBeenCalled();
+      expect(btn.getAttribute('aria-busy')).toBe('false');
+    });
+
+    it('skips clipboard write when url changes mid-flight before non-AbortError rejection (#14339)', async () => {
+      let rejectShare: ((err: unknown) => void) | undefined;
+      const writeText = vi.fn(async () => undefined);
+      const onCopied = vi.fn();
+      const onFailed = vi.fn();
+      const slowRejectShare = vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectShare = reject;
+          }),
+      );
+      configureBrowserEnv({
+        isSecureContext: true,
+        share: slowRejectShare,
+        canShare: () => true,
+        writeText,
+      });
+
+      const body = domHarness.installScopedDom();
+      const container = new FakeDomNode(1, 'div');
+      body.appendChild(container);
+      const root = createRoot(container as unknown as Element);
+      domHarness.setMountedRoot(root);
+      const renderForUrl = (url: string) =>
+        wrap(
+          'en',
+          <NativeShareButton
+            url={url}
+            title="Ludy invitation"
+            label="Share"
+            ariaLabel="Share invitation link"
+            sharedToast="Shared."
+            copiedToast="Copied."
+            failedToast="Failed."
+            testId="shared-btn"
+            onCopied={onCopied}
+            onFailed={onFailed}
+          />,
+        );
+
+      await act(async () => {
+        root.render(renderForUrl(`${ORIGIN}/invite#first`));
+      });
+      await act(async () => {
+        clickNode(container.querySelector('[data-testid="shared-btn"]')!);
+      });
+      await act(async () => {
+        root.render(renderForUrl(`${ORIGIN}/invite#second`));
+      });
+      await act(async () => {
+        rejectShare?.(new Error('NotAllowedError'));
+      });
+      await flushReact();
+      expect(writeText).not.toHaveBeenCalled();
+      expect(onCopied).not.toHaveBeenCalled();
+      expect(onFailed).not.toHaveBeenCalled();
+      expect(toastMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('Org invite link (CreatedInvite)', () => {
