@@ -1833,14 +1833,30 @@ export class LudyMailImapSmtpConnector {
               parseFlagLines(flagRes.untagged, needsFullCondstoreSweep);
               lastSweptUid = chunk.maxUid;
             }
-            if (!flagSweepIncomplete && priorCondstoreTargetModseq !== null) {
-              // Multi-pass sweep finished: advance watermark strictly to the pass-1 target snapshot
-              // (never past concurrent edits on earlier UIDs); if server HIGHESTMODSEQ rose, mark hasMore.
-              if (highestmodseq !== null && BigInt(highestmodseq) < BigInt(priorCondstoreTargetModseq)) {
-                completedCondstoreTargetModseq = highestmodseq;
-              } else {
-                completedCondstoreTargetModseq = priorCondstoreTargetModseq;
-                if (highestmodseq !== null && BigInt(highestmodseq) > BigInt(priorCondstoreTargetModseq)) {
+            if (!flagSweepIncomplete) {
+              if (priorCondstoreTargetModseq !== null) {
+                // Multi-pass sweep finished: advance watermark strictly to the pass-1 target snapshot
+                // (never past concurrent edits on earlier UIDs); if server HIGHESTMODSEQ rose, mark hasMore.
+                if (highestmodseq !== null && BigInt(highestmodseq) < BigInt(priorCondstoreTargetModseq)) {
+                  completedCondstoreTargetModseq = highestmodseq;
+                } else {
+                  completedCondstoreTargetModseq = priorCondstoreTargetModseq;
+                  if (highestmodseq !== null && BigInt(highestmodseq) > BigInt(priorCondstoreTargetModseq)) {
+                    condstoreHasNewerModseq = true;
+                  }
+                }
+              }
+              // When an additive-only full baseline sweep finishes against a higher server HIGHESTMODSEQ,
+              // hold the watermark at priorState.highestmodseq and schedule one steady-state CHANGEDSINCE
+              // delta pass so remote flag-clears made above priorState.highestmodseq are never dropped (#14339).
+              if (
+                needsFullCondstoreSweep &&
+                priorState.highestmodseq &&
+                /^[1-9]\d*$/.test(priorState.highestmodseq)
+              ) {
+                const candidateModseq = completedCondstoreTargetModseq ?? highestmodseq;
+                if (candidateModseq !== null && BigInt(candidateModseq) > BigInt(priorState.highestmodseq)) {
+                  completedCondstoreTargetModseq = priorState.highestmodseq;
                   condstoreHasNewerModseq = true;
                 }
               }
@@ -2169,11 +2185,16 @@ export class LudyMailImapSmtpConnector {
     const selectFolderChecked = async (
       folderName: string,
       expectedUidvalidity: number | null | undefined,
+      movePass?: { flagsApplied: boolean },
     ): Promise<number> => {
+      const baseDetails = {
+        movedMessages,
+        ...(movePass ? { failedMoveOnly: true, flagsApplied: movePass.flagsApplied } : {}),
+      };
       if (expectedUidvalidity == null || !Number.isSafeInteger(expectedUidvalidity) || expectedUidvalidity <= 0) {
         throw new DomainError('MAILBOX_UIDVALIDITY_MISMATCH', 503, `Missing stored UIDVALIDITY for ${folderName}`, {
           permanent: false,
-          movedMessages,
+          ...baseDetails,
         });
       }
       reader.setOperationTimeout(this.timeoutMs);
@@ -2184,14 +2205,14 @@ export class LudyMailImapSmtpConnector {
         const permanent = /NONEXISTENT|TRYCREATE|doesn't exist/i.test(selectRes.taggedLine);
         throw new DomainError('MAILBOX_WRITEBACK_FAILED', 503, `IMAP SELECT failed for ${folderName}`, {
           permanent,
-          movedMessages,
+          ...baseDetails,
         });
       }
       const serverUidvalidity = parseSelectUidvalidity([...selectRes.untagged, selectRes.taggedLine]);
       if (serverUidvalidity === null || serverUidvalidity !== expectedUidvalidity) {
         throw new DomainError('MAILBOX_UIDVALIDITY_MISMATCH', 503, `IMAP UIDVALIDITY changed for ${folderName}`, {
           permanent: false,
-          movedMessages,
+          ...baseDetails,
         });
       }
       return serverUidvalidity;
@@ -2324,7 +2345,7 @@ export class LudyMailImapSmtpConnector {
         );
         if (moveMsgs.length === 0) continue;
         const expectedUv = msgs[0]?.expectedUidvalidity ?? null;
-        await selectFolderChecked(folderName, expectedUv);
+        await selectFolderChecked(folderName, expectedUv, { flagsApplied });
 
         for (const msg of moveMsgs) {
           const uid = msg.providerUid!;
@@ -2354,14 +2375,14 @@ export class LudyMailImapSmtpConnector {
               });
             }
             let copyUid = parseImapCopyUid([...moveRes.untagged, moveRes.taggedLine], uid);
-            if (!copyUid) {
+            if (!copyUid && msg.rfcMessageId && sourceMeta) {
               copyUid = await findUidInTargetByMessageId(
                 moveTo.providerFolderId,
                 msg.rfcMessageId,
                 sourceMeta,
               );
               if (moveMsgs[moveMsgs.length - 1] !== msg) {
-                await selectFolderChecked(folderName, expectedUv);
+                await selectFolderChecked(folderName, expectedUv, { flagsApplied });
               }
             }
             if (copyUid) {
@@ -2370,6 +2391,10 @@ export class LudyMailImapSmtpConnector {
                 providerUid: copyUid.dstUid,
                 destinationUidvalidity: copyUid.uidvalidity,
               });
+            } else {
+              // Without COPYUID or Message-ID fallback confirmation, defer ack so the DB keeps
+              // the move retryable instead of dropping it with a stale source folder/UID (#14339).
+              hasDeferredMessages = true;
             }
           } else {
             // Never issue bare EXPUNGE without UIDPLUS: it would permanently delete unrelated \Deleted mail.
@@ -2393,7 +2418,9 @@ export class LudyMailImapSmtpConnector {
               const applyTargetRead = request.isRead != null && msg.eligibleForRead !== false;
               if (applyTargetRead || request.isFlagged != null) {
                 const targetUv = Number(copyUid.uidvalidity);
-                await selectFolderChecked(moveTo.providerFolderId, targetUv);
+                // Keep flagsApplied false here so a failure before updating the reused copy does not ack
+                // and skip re-applying read/star flags on the target copy during retry.
+                await selectFolderChecked(moveTo.providerFolderId, targetUv, { flagsApplied: false });
                 if (applyTargetRead && request.isRead != null) {
                   await applyFlagStoreBatch([copyUid.dstUid], '\\Seen', request.isRead);
                 }
@@ -2401,9 +2428,9 @@ export class LudyMailImapSmtpConnector {
                   await applyFlagStoreBatch([copyUid.dstUid], '\\Flagged', request.isFlagged);
                 }
               }
-              await selectFolderChecked(folderName, expectedUv);
+              await selectFolderChecked(folderName, expectedUv, { flagsApplied });
             } else {
-              await selectFolderChecked(folderName, expectedUv);
+              await selectFolderChecked(folderName, expectedUv, { flagsApplied });
               reader.setOperationTimeout(this.timeoutMs);
               const copyTag = nextTag();
               socket.write(`${copyTag} UID COPY ${uid} ${escapeImapQuoted(moveTo.providerFolderId)}\r\n`);
@@ -2418,13 +2445,13 @@ export class LudyMailImapSmtpConnector {
                 });
               }
               copyUid = parseImapCopyUid([...copyRes.untagged, copyRes.taggedLine], uid);
-              if (!copyUid) {
+              if (!copyUid && msg.rfcMessageId && sourceMeta) {
                 copyUid = await findUidInTargetByMessageId(
                   moveTo.providerFolderId,
                   msg.rfcMessageId,
                   sourceMeta,
                 );
-                await selectFolderChecked(folderName, expectedUv);
+                await selectFolderChecked(folderName, expectedUv, { flagsApplied });
               }
             }
 
@@ -2460,6 +2487,8 @@ export class LudyMailImapSmtpConnector {
                 providerUid: copyUid.dstUid,
                 destinationUidvalidity: copyUid.uidvalidity,
               });
+            } else {
+              hasDeferredMessages = true;
             }
           }
         }
