@@ -1605,6 +1605,31 @@ const zInboxVyLyDraftCashShortfallWeekItem = z.object({
   shortfall: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
 });
 
+const zInboxVyLyDraftCitEvidenceCategoryItem = z.object({
+  category: z.enum([
+    'non_cash_over_threshold',
+    'fixed_asset_or_tool',
+    'services_consulting_marketing',
+    'office_rent_individual_landlord',
+    'import_goods',
+    'cross_period_accrual',
+  ]),
+  invoiceCount: z.number().int().nonnegative(),
+});
+
+const zInboxVyLyDraftExpenseVarianceItem = z.object({
+  accountCode: z.string().min(1).max(20),
+  accountName: z.string().max(160).nullable(),
+  amount: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+  basisAmount: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+  changeAmount: z.string().regex(/^-?(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/).nullable(),
+  percent: z.string().regex(/^\d{1,24}(?:\.\d{1,4})?$/).nullable(),
+  direction: z.enum(['up', 'down']),
+  against: z.enum(['previous', 'average']),
+  isNew: z.boolean(),
+  vouchers: z.number().int().nonnegative(),
+});
+
 export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
   z.object({
     draftType: z.literal('ar_reminder_drafts'),
@@ -1769,6 +1794,47 @@ export const zInboxVyLyDraftPreview = z.discriminatedUnion('draftType', [
       hasDipAlert: z.boolean(),
       truncated: z.boolean(),
       shortfallWeeks: z.array(zInboxVyLyDraftCashShortfallWeekItem).max(13),
+    }),
+    reviewBrief: z.string().max(600).nullable(),
+    totalAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+    itemCount: z.number().int().nonnegative(),
+    taintedAiInput: z.boolean(),
+  }),
+  z.object({
+    draftType: z.literal('cit_evidence_and_expense_variance_pack'),
+    legalEntityId: zId,
+    dispatchKey: z.string().min(1).max(128),
+    period: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2]|Q[1-4])$/),
+    asOfDate: zLocalDate,
+    currency: z.string().regex(/^[A-Z]{3}$/),
+    regime: z.enum(['tt133', 'tt99', 'us_gaap', 'uk_gaap', 'ifrs_sme']),
+    citEvidence: z.object({
+      monthsCovered: z.array(z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/)).min(1).max(3),
+      scannedDocumentCount: z.number().int().nonnegative(),
+      flaggedInvoiceCount: z.number().int().nonnegative(),
+      completeInvoiceCount: z.number().int().nonnegative(),
+      pendingReviewInvoiceCount: z.number().int().nonnegative(),
+      waitingClientInvoiceCount: z.number().int().nonnegative(),
+      incompleteInvoiceCount: z.number().int().nonnegative(),
+      totalRequiredItems: z.number().int().nonnegative(),
+      uploadedItemCount: z.number().int().nonnegative(),
+      receivedPendingReviewItemCount: z.number().int().nonnegative(),
+      waitingClientItemCount: z.number().int().nonnegative(),
+      missingItemCount: z.number().int().nonnegative(),
+      totalCitExposure: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      citRate: z.string().regex(/^(?:0(?:\.\d{1,6})?|1(?:\.0{1,6})?)$/),
+      sourceTruncated: z.boolean(),
+      categories: z.array(zInboxVyLyDraftCitEvidenceCategoryItem).max(6),
+    }),
+    expenseVariance: z.object({
+      month: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/),
+      previousMonth: z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2])$/),
+      thresholdAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),
+      thresholdPercent: z.string().regex(/^\d{1,3}(?:\.\d{1,2})?$/),
+      missingPrevious: z.boolean(),
+      missingAverage: z.boolean(),
+      moreFlagged: z.number().int().nonnegative(),
+      lines: z.array(zInboxVyLyDraftExpenseVarianceItem).max(10),
     }),
     reviewBrief: z.string().max(600).nullable(),
     totalAmount: z.string().regex(/^(?:0|[1-9]\d{0,17})(?:\.\d{1,4})?$/),

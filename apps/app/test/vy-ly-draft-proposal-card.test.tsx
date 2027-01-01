@@ -248,3 +248,83 @@ describe('VyLyDraftProposalCard bad-debt & cash excluded balances (#14214)', () 
     expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
   });
 });
+
+type CitExpenseDraft = Extract<InboxVyLyDraftPreview, { draftType: 'cit_evidence_and_expense_variance_pack' }>;
+
+function makeCitExpenseDraft(overrides: Partial<CitExpenseDraft> = {}): CitExpenseDraft {
+  return {
+    draftType: 'cit_evidence_and_expense_variance_pack',
+    legalEntityId: '22222222-2222-4222-8222-222222222222',
+    dispatchKey: 'cit-exp-pack-01',
+    period: '2026-Q3',
+    asOfDate: '2026-11-30',
+    currency: 'VND',
+    regime: 'tt133',
+    citEvidence: {
+      monthsCovered: ['2026-07', '2026-08', '2026-09'],
+      scannedDocumentCount: 10,
+      flaggedInvoiceCount: 2,
+      completeInvoiceCount: 1,
+      pendingReviewInvoiceCount: 0,
+      waitingClientInvoiceCount: 0,
+      incompleteInvoiceCount: 1,
+      totalRequiredItems: 3,
+      uploadedItemCount: 2,
+      receivedPendingReviewItemCount: 0,
+      waitingClientItemCount: 0,
+      missingItemCount: 1,
+      totalCitExposure: '5000000',
+      citRate: '0.2',
+      sourceTruncated: false,
+      categories: [{ category: 'non_cash_over_threshold', invoiceCount: 1 }],
+    },
+    expenseVariance: {
+      month: '2026-09',
+      previousMonth: '2026-08',
+      thresholdAmount: '5000000',
+      thresholdPercent: '30',
+      missingPrevious: false,
+      missingAverage: true,
+      moreFlagged: 0,
+      lines: [
+        {
+          accountCode: '6422',
+          accountName: 'Chi phí quản lý doanh nghiệp',
+          amount: '30000000',
+          basisAmount: '10000000',
+          changeAmount: '20000000',
+          percent: '200.0',
+          direction: 'up',
+          against: 'previous',
+          isNew: false,
+          vouchers: 2,
+        },
+      ],
+    },
+    reviewBrief: null,
+    totalAmount: '25000000',
+    itemCount: 3,
+    taintedAiInput: false,
+    ...overrides,
+  };
+}
+
+describe('VyLyDraftProposalCard CIT evidence & expense variance (#14245)', () => {
+  it('renders aggregate CIT categories and expense variance lines with mono GL codes only in VI and EN', () => {
+    const viHtml = renderCard('vi', makeCitExpenseDraft());
+    expect(viHtml).toContain('Hồ sơ chứng từ chi phí được trừ TNDN (2026-Q3)');
+    expect(viHtml).toContain('Không dùng tiền mặt ≥ ngưỡng: 1');
+    expect(viHtml).toContain('<span class="font-mono">6422</span> - Chi phí quản lý doanh nghiệp');
+    expect(viHtml).toContain('+200.0%');
+    expect(viHtml).not.toContain('\u2014');
+    expect(viHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+
+    const enHtml = renderCard('en', makeCitExpenseDraft());
+    expect(enHtml).toContain('CIT deductible expense evidence (2026-Q3)');
+    expect(enHtml).toContain('Non-cash &gt;= threshold: 1');
+    expect(enHtml).toContain('<span class="font-mono">6422</span> - Chi phí quản lý doanh nghiệp');
+    expect(enHtml).toContain('+200.0%');
+    expect(enHtml).not.toContain('\u2014');
+    expect(enHtml).not.toMatch(/Hỏi Ly|Ask Ly/i);
+  });
+});

@@ -28,7 +28,7 @@ const USER_ACTOR: UserActor = {
 };
 
 describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
-  it('supports strictly the 9 draft-only dispatch kinds', () => {
+  it('supports strictly the 10 draft-only dispatch kinds', () => {
     expect(VY_LY_DISPATCH_KINDS).toEqual([
       'month_end_close_pack',
       'ar_reminder_drafts',
@@ -39,6 +39,7 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       'bank_unmatched_triage_pack',
       'books_health_and_unusual_entries_pack',
       'bad_debt_and_cash_forecast_pack',
+      'cit_evidence_and_expense_variance_pack',
     ]);
   });
 
@@ -623,6 +624,117 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
       bankTransferAllowed: true,
     });
     expect(badBadDebtCashTransfer.success).toBe(false);
+
+    const validCitExpense = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'cit_evidence_and_expense_variance_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-cit-01',
+      dispatchRequestHash: '2'.repeat(64),
+      period: '2026-Q3',
+      asOfDate: '2026-11-30',
+      currency: 'VND',
+      regime: 'tt133',
+      citEvidence: {
+        monthsCovered: ['2026-07', '2026-08', '2026-09'],
+        scannedDocumentCount: 12,
+        flaggedInvoiceCount: 3,
+        completeInvoiceCount: 1,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 0,
+        incompleteInvoiceCount: 2,
+        totalRequiredItems: 5,
+        uploadedItemCount: 2,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 0,
+        missingItemCount: 3,
+        totalCitExposure: '5000000',
+        citRate: '0.2',
+        sourceTruncated: false,
+        categories: [{ category: 'non_cash_over_threshold', invoiceCount: 2 }],
+      },
+      expenseVariance: {
+        month: '2026-09',
+        previousMonth: '2026-08',
+        thresholdAmount: '5000000',
+        thresholdPercent: '30',
+        missingPrevious: false,
+        missingAverage: true,
+        moreFlagged: 0,
+        lines: [
+          {
+            accountCode: '6422',
+            accountName: 'Chi phí quản lý doanh nghiệp',
+            amount: '30000000',
+            basisAmount: '10000000',
+            changeAmount: '20000000',
+            percent: '200.0',
+            direction: 'up',
+            against: 'previous',
+            isNew: false,
+            vouchers: 2,
+          },
+        ],
+      },
+      reviewBrief: 'TT133 (2026-Q3): aggregate CIT evidence and variance brief',
+      totalAmount: '25000000',
+      itemCount: 4,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: false,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: false,
+    });
+    expect(validCitExpense.success).toBe(true);
+
+    const badCitExpense = zVyLyDraftAckPayload.safeParse({
+      source: 'vy_to_ly',
+      draftType: 'cit_evidence_and_expense_variance_pack',
+      legalEntityId: ENTITY_ID,
+      dispatchKey: 'dispatch-key-cit-01',
+      dispatchRequestHash: '2'.repeat(64),
+      period: '2026-10',
+      asOfDate: '2026-11-30',
+      currency: 'VND',
+      regime: 'tt133',
+      citEvidence: {
+        monthsCovered: ['2026-10'],
+        scannedDocumentCount: 0,
+        flaggedInvoiceCount: 0,
+        completeInvoiceCount: 0,
+        pendingReviewInvoiceCount: 0,
+        waitingClientInvoiceCount: 0,
+        incompleteInvoiceCount: 0,
+        totalRequiredItems: 0,
+        uploadedItemCount: 0,
+        receivedPendingReviewItemCount: 0,
+        waitingClientItemCount: 0,
+        missingItemCount: 0,
+        totalCitExposure: '0',
+        citRate: '0.2',
+        sourceTruncated: false,
+        categories: [],
+      },
+      expenseVariance: {
+        month: '2026-10',
+        previousMonth: '2026-09',
+        thresholdAmount: '5000000',
+        thresholdPercent: '30',
+        missingPrevious: true,
+        missingAverage: true,
+        moreFlagged: 0,
+        lines: [],
+      },
+      reviewBrief: null,
+      totalAmount: '0',
+      itemCount: 0,
+      taintedAiInput: false,
+      requiresHumanApproval: true,
+      outboundSendAllowed: true,
+      ledgerPostAllowed: false,
+      bankTransferAllowed: false,
+    });
+    expect(badCitExpense.success).toBe(false);
   });
 
   it('computes deterministic order-independent request hashes and detects payload changes', () => {
@@ -792,6 +904,38 @@ describe('Wave 31-3 Vy -> Ly dispatch contract & helpers (#13376)', () => {
         kind: 'bad_debt_and_cash_forecast_pack',
         asOfDate: '1999-12-31',
         idempotencyKey: 'dispatch-bdc-hash-02',
+      }).success,
+    ).toBe(false);
+
+    const citVi = zVyLyDispatchInput.parse({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      period: '2026-10',
+      lang: 'vi',
+      idempotencyKey: 'dispatch-cit-hash-01',
+    });
+    const citEn = zVyLyDispatchInput.parse({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      period: '2026-10',
+      lang: 'en',
+      idempotencyKey: 'dispatch-cit-hash-01',
+    });
+    const citQ3 = zVyLyDispatchInput.parse({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      period: '2026-Q3',
+      lang: 'vi',
+      idempotencyKey: 'dispatch-cit-hash-01',
+    });
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, citVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, citEn),
+    );
+    expect(computeVyLyDispatchRequestHash(ENTITY_ID, citVi)).not.toBe(
+      computeVyLyDispatchRequestHash(ENTITY_ID, citQ3),
+    );
+    expect(
+      zVyLyDispatchInput.safeParse({
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: '2100-01',
+        idempotencyKey: 'dispatch-cit-hash-02',
       }).success,
     ).toBe(false);
   });

@@ -42,6 +42,7 @@ type DispatchMode = 'auto' | 'pack';
 
 const MONTH_RE = /^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/;
 const VAT_PERIOD_RE = /^(?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4])$/;
+const CIT_EXPENSE_PERIOD_RE = /^20\d{2}-(?:0[1-9]|1[0-2]|Q[1-4])$/;
 const ISO_DATE_RE = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/;
 const AR_STAGES: readonly ReminderStage[] = ['overdue', 'due', 'pre_due_3d'];
 
@@ -97,6 +98,7 @@ export function VyLyDispatchPanel({
   const [month, setMonth] = useState(initialMonth);
   const [monthTouched, setMonthTouched] = useState(false);
   const [vatPeriod, setVatPeriod] = useState(initialMonth);
+  const [citExpensePeriod, setCitExpensePeriod] = useState(() => previousMonthOf(initialMonth));
   const [asOfDate, setAsOfDate] = useState(initialToday);
   const [stage, setStage] = useState<ReminderStage>('overdue');
   const [bankAccount, setBankAccount] = useState('');
@@ -269,6 +271,19 @@ export function VyLyDispatchPanel({
         kind: 'bad_debt_and_cash_forecast_pack',
         asOfDate,
         includeTaxEstimates: true,
+        lang,
+        idempotencyKey: intentKey,
+        ...entityField,
+      };
+    } else if (selectedKind === 'cit_evidence_and_expense_variance_pack') {
+      const normalizedPeriod = citExpensePeriod.trim().toUpperCase();
+      if (!CIT_EXPENSE_PERIOD_RE.test(normalizedPeriod)) {
+        setValidationError(t('errors.invalidVatPeriod'));
+        return;
+      }
+      explicitRequest = {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: normalizedPeriod,
         lang,
         idempotencyKey: intentKey,
         ...entityField,
@@ -543,6 +558,26 @@ export function VyLyDispatchPanel({
                         placeholder="2026-12 / 2026-Q4"
                         disabled={dispatchMutation.isPending}
                         data-testid="vy-ly-dispatch-vat-period"
+                        className={cn('w-full min-w-0 text-xs tabular-nums max-md:text-base', PHONE_TARGET)}
+                      />
+                    </div>
+                  ) : null}
+
+                  {selectedKind === 'cit_evidence_and_expense_variance_pack' ? (
+                    <div className="min-w-0 space-y-1">
+                      <label htmlFor={`${idBase}-cit-expense-period`} className="block text-xs font-medium text-foreground">
+                        {t('fields.citExpensePeriod')}
+                      </label>
+                      <Input
+                        id={`${idBase}-cit-expense-period`}
+                        value={citExpensePeriod}
+                        onChange={(event) => {
+                          setCitExpensePeriod(event.target.value);
+                          resetIntent();
+                        }}
+                        placeholder="2026-11 / 2026-Q4"
+                        disabled={dispatchMutation.isPending}
+                        data-testid="vy-ly-dispatch-cit-expense-period"
                         className={cn('w-full min-w-0 text-xs tabular-nums max-md:text-base', PHONE_TARGET)}
                       />
                     </div>

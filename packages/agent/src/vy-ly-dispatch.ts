@@ -26,6 +26,7 @@ export const VY_LY_AGENT_DISPATCH_KINDS = [
   'bank_unmatched_triage_pack',
   'books_health_and_unusual_entries_pack',
   'bad_debt_and_cash_forecast_pack',
+  'cit_evidence_and_expense_variance_pack',
 ] as const;
 export const VY_LY_AGENT_READ_TOOL_NAMES = [
   'ly_finance_overview',
@@ -115,6 +116,14 @@ export type VyLyAgentDispatchInput =
       readonly lang?: 'vi' | 'en' | undefined;
       readonly idempotencyKey: string;
       readonly taintedAiInput?: boolean | undefined;
+    }
+  | {
+      readonly kind: 'cit_evidence_and_expense_variance_pack';
+      readonly period: string;
+      readonly legalEntityId?: string | undefined;
+      readonly lang?: 'vi' | 'en' | undefined;
+      readonly idempotencyKey: string;
+      readonly taintedAiInput?: boolean | undefined;
     };
 export interface VyLyAgentDispatchResult {
   readonly kind: VyLyAgentDispatchKind;
@@ -177,6 +186,7 @@ export const VY_LY_PLAN_READ_TOOLS_MAX = 3;
 
 const zCloseMonthStr = z.string().regex(/^(?:19|20)\d{2}-(?:0[1-9]|1[0-2])$/);
 const zVatPeriodStr = z.string().regex(/^(?:20\d{2}|2100)-(?:0[1-9]|1[0-2]|Q[1-4])$/);
+const zCitExpensePeriodStr = z.string().regex(/^20\d{2}-(?:0[1-9]|1[0-2]|Q[1-4])$/);
 const zIsoDateStr = z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])$/);
 const zSafeIdemKey = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/);
 
@@ -624,7 +634,7 @@ function extractVatPeriodFromText(text: string, defaultMonth: string): string {
 
 /**
  * 100% deterministic fallback planner working with AI OFF.
- * Classifies Vy -> Ly operational dispatch requests strictly into the 9 draft-only kinds.
+ * Classifies Vy -> Ly operational dispatch requests strictly into the 10 draft-only kinds.
  */
 export function deterministicVyLyDispatchPlanFallback(
   facts: VyLyDispatchPlanFacts,
@@ -644,6 +654,7 @@ export function deterministicVyLyDispatchPlanFallback(
   const matchesBankTriage = /(?:sao ke chua khop|dong sao ke chua khop|giao dich ngan hang chua khop|phan loai sao ke|goi y hach toan sao ke|unmatched bank|bank[- ]?triage|bank unmatched|triage bank|triage unmatched)/.test(text);
   const matchesTaxRisk = /(?:rui ro thue|kiem toan cheo|tax risk|cross[- ]?audit|phat hien thue)/.test(text);
   const matchesRecurring = /(?:chi phi dinh ky|recurring expense|hoa don dinh ky|thieu hoa don dinh ky|bien dong chi phi dinh ky)/.test(text);
+  const matchesCitExpense = /(?:chung tu (?:thue )?tndn|chung tu chi phi(?: duoc tru)?|chi phi duoc tru|ho so (?:chi phi )?tndn|rui ro loai chi phi|cit[- ]?(?:expense|evidence|deductib)|deductible expense|expense[- ]?(?:account )?variance|top expense(?: account)? variance|bien dong (?:tai khoan )?chi phi|so sanh chi phi)/.test(text);
   const matchesAp = /(?:chi tra|thanh toan ncc|chi ho|nha cung cap|lo chi|payout|payables|supplier payment|ap batch|\b331\b)/.test(text);
   const matchesArStrong = /(?:nhac no|nhac thu|thu hoi cong no|payment reminder|ar reminder|khach hang|\b131\b)/.test(text);
   const matchesOverdueOnly = /(?:qua han|overdue)/.test(text);
@@ -774,6 +785,44 @@ export function deterministicVyLyDispatchPlanFallback(
     };
   }
 
+  if (
+    matchesCitExpense &&
+    !matchesRecurring &&
+    !matchesBadDebtStrong &&
+    !matchesApAction &&
+    !matchesArAction
+  ) {
+    const defaultEndedMonth = previousMonthOf(facts.todayIso.slice(0, 7));
+    const hasQuarter = /(?:\b(?:q|quy)\s*[1-4]\b|\b20\d{2}-q[1-4]\b)/i.test(text);
+    const period = hasQuarter
+      ? extractVatPeriodFromText(text, defaultEndedMonth)
+      : (() => {
+          const resolved = resolveBooksHealthCandidates(text, facts.todayIso, facts.language);
+          if (resolved.ambiguousDate || resolved.months.length > 1) return null;
+          return resolved.months[0] ?? defaultEndedMonth;
+        })();
+    if (period === null) {
+      return {
+        kind: null,
+        month: null,
+        stage: null,
+        readTools: [],
+        rationale: isEn
+          ? 'Request mentions multiple or ambiguous dates/months; please specify one ended month or quarter for CIT evidence and expense variance review.'
+          : 'Yêu cầu nhắc đến nhiều kỳ hoặc ngày chưa rõ; vui lòng chọn rõ một tháng hoặc quý đã kết thúc để rà soát chứng từ TNDN và biến động chi phí.',
+      };
+    }
+    return {
+      kind: 'cit_evidence_and_expense_variance_pack',
+      month: period,
+      stage: null,
+      readTools: ['ly_expense_variance'],
+      rationale: isEn
+        ? `Prepare a review-only CIT deductibility evidence and expense variance brief for ${period}; nothing is posted, sent, or transferred.`
+        : `Lập báo cáo chứng từ chi phí được trừ TNDN và biến động chi phí kỳ ${period} để rà soát; chưa ghi sổ, gửi hay chuyển khoản.`,
+    };
+  }
+
   if (matchesClose && !matchesAp && !matchesArStrong) {
     const month = extractMonthFromText(text, facts.defaultMonth);
     return {
@@ -824,7 +873,7 @@ export function deterministicVyLyDispatchPlanFallback(
     readTools: [],
     rationale: isEn
       ? 'No supported draft-only Ly dispatch action matched this request.'
-      : 'Yêu cầu chưa khớp với 9 tác vụ nháp hỗ trợ giữa Vy và Ly.',
+      : 'Yêu cầu chưa khớp với 10 tác vụ nháp hỗ trợ giữa Vy và Ly.',
   };
 }
 
@@ -901,7 +950,9 @@ export function validateVyLyDispatchPlanOutput(
     const monthValid =
       output.kind === 'vat_tie_audit_brief'
         ? zVatPeriodStr.safeParse(output.month).success
-        : zCloseMonthStr.safeParse(output.month).success;
+        : output.kind === 'cit_evidence_and_expense_variance_pack'
+          ? zCitExpensePeriodStr.safeParse(output.month).success
+          : zCloseMonthStr.safeParse(output.month).success;
     if (!monthValid) {
       return { kind: 'refused', code: 'AI_OUTPUT_UNSAFE' };
     }
@@ -946,6 +997,8 @@ export function validateVyLyDispatchPlanOutput(
     output.kind === 'recurring_expense_draft_pack' ||
     output.kind === 'vat_tie_audit_brief'
       ? (output.month ?? facts.defaultMonth)
+      : output.kind === 'cit_evidence_and_expense_variance_pack'
+        ? (output.month ?? lastEndedMonth)
       : output.kind === 'books_health_and_unusual_entries_pack'
         ? (output.month ??
           (!booksHealthResolved.ambiguousDate && booksHealthCandidates.length === 1
@@ -1412,6 +1465,15 @@ export async function orchestrateVyToLyDispatch(
         idempotencyKey: input.idempotencyKey,
         taintedAiInput: planRes.tainted,
       };
+    } else if (planRes.plan.kind === 'cit_evidence_and_expense_variance_pack') {
+      dispatchInput = {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: planRes.plan.month ?? previousMonthOf(input.todayIso.slice(0, 7)),
+        ...(input.legalEntityId ? { legalEntityId: input.legalEntityId } : {}),
+        lang: language,
+        idempotencyKey: input.idempotencyKey,
+        taintedAiInput: planRes.tainted,
+      };
     } else if (planRes.plan.kind === 'ar_reminder_drafts') {
       dispatchInput = {
         kind: 'ar_reminder_drafts',
@@ -1443,11 +1505,16 @@ export async function orchestrateVyToLyDispatch(
       dispatchInput.kind === 'recurring_expense_draft_pack' ||
       dispatchInput.kind === 'books_health_and_unusual_entries_pack'
         ? dispatchInput.month
-        : dispatchInput.kind === 'vat_tie_audit_brief'
+        : dispatchInput.kind === 'vat_tie_audit_brief' ||
+            dispatchInput.kind === 'cit_evidence_and_expense_variance_pack'
           ? dispatchInput.period
           : input.defaultMonth;
     // Quarter periods (YYYY-Qn) are valid for ly_vat_position, but month-scoped precheck tools require YYYY-MM.
-    const targetMonth = zCloseMonthStr.safeParse(targetPeriod).success ? targetPeriod : input.defaultMonth;
+    const targetMonth = zCloseMonthStr.safeParse(targetPeriod).success
+      ? targetPeriod
+      : dispatchInput.kind === 'cit_evidence_and_expense_variance_pack'
+        ? previousMonthOf(input.todayIso.slice(0, 7))
+        : input.defaultMonth;
     const entityField = input.legalEntityId ? { legalEntityId: input.legalEntityId } : {};
     for (const tool of readToolsToRun) {
       if (!allowedReadTools.has(tool)) continue;

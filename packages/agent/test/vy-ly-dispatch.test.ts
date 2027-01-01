@@ -2239,4 +2239,134 @@ describe('Wave 31-3 Vy -> Ly dispatch planner & orchestrator (#13376)', () => {
     expect(killOut.ai).toBe('off');
     expect(explainCashForecast).not.toHaveBeenCalled();
   });
+
+  it('Wave 46-2: routes cit_evidence_and_expense_variance_pack deterministically with AI off (monthly & quarterly), guards collisions, and validates period (#14245)', async () => {
+    const viMonthly = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra chứng từ TNDN và biến động chi phí tháng 10/2026',
+    });
+    expect(viMonthly.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viMonthly.month).toBe('2026-10');
+    expect(viMonthly.readTools).toEqual(['ly_expense_variance']);
+
+    const viQuarterly = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Rà soát hồ sơ chi phí được trừ TNDN quý 3/2026',
+    });
+    expect(viQuarterly.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viQuarterly.month).toBe('2026-Q3');
+
+    const viNoPeriod = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra chứng từ TNDN',
+    });
+    expect(viNoPeriod.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(viNoPeriod.month).toBe('2026-12');
+
+    const enRoute = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      language: 'en',
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Prepare CIT evidence and top expense variance for 2026-Q4',
+    });
+    expect(enRoute.kind).toBe('cit_evidence_and_expense_variance_pack');
+    expect(enRoute.month).toBe('2026-Q4');
+
+    // Recurring expense variance phrase must keep routing to Pack #5.
+    const recurringWins = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Biến động chi phí định kỳ tháng 10/2026',
+    });
+    expect(recurringWins.kind).toBe('recurring_expense_draft_pack');
+
+    // Ambiguous multiple months ask for clarification (null).
+    const multiMonth = deterministicVyLyDispatchPlanFallback({
+      ...FACTS,
+      todayIso: '2027-01-01',
+      defaultMonth: '2027-01',
+      taskText: 'Kiểm tra biến động chi phí tháng 9 và tháng 10 năm 2026',
+    });
+    expect(multiMonth.kind).toBeNull();
+
+    // Validator accepts YYYY-Qn for cit_evidence_and_expense_variance_pack and rejects out-of-range 2100-01.
+    const okQuarter = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2026-Q3',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence and expense variance brief for 2026-Q3.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-01', defaultMonth: '2027-01' },
+    );
+    expect(okQuarter.kind).toBe('ok');
+
+    const refused2100 = validateVyLyDispatchPlanOutput(
+      {
+        kind: 'cit_evidence_and_expense_variance_pack',
+        month: '2100-01',
+        stage: null,
+        readTools: ['ly_expense_variance'],
+        rationale: 'Prepare CIT evidence brief.',
+      },
+      { ...FACTS, language: 'en', todayIso: '2027-01-01', defaultMonth: '2027-01' },
+    );
+    expect(refused2100).toEqual({ kind: 'refused', code: 'AI_OUTPUT_UNSAFE' });
+
+    // Orchestrator dispatches cleanly with AI off (kill-switched or no config).
+    const execute = vi.fn(async () => ({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      status: 'prepared',
+      legalEntityId: '22222222-2222-4222-8222-222222222222',
+      idempotencyKey: 'cit-pack-key-001',
+      packKey: null,
+      currency: 'VND',
+      itemCount: 2,
+      totalAmount: '25000000',
+      createdProposalIds: ['33333333-3333-4333-8333-333333333333'],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    }));
+    const out = await orchestrateVyToLyDispatch(
+      {
+        runtime: makeRuntimePort(
+          async (name) => (name === VY_LY_AGENT_READINESS_QUERY ? ACTIVE_READINESS : null),
+          execute,
+        ),
+        config: null,
+      },
+      {
+        taskText: 'Kiểm tra chứng từ TNDN quý 3/2026',
+        idempotencyKey: 'cit-pack-key-001',
+        language: 'vi',
+        todayIso: '2027-01-01',
+        defaultMonth: '2027-01',
+      },
+    );
+    expect(out.status).toBe('prepared');
+    expect(out.ai).toBe('off');
+    expect(execute).toHaveBeenCalledWith(
+      'finance.vy_ly.dispatch',
+      expect.objectContaining({
+        kind: 'cit_evidence_and_expense_variance_pack',
+        period: '2026-Q3',
+      }),
+      'cit-pack-key-001',
+    );
+  });
 });

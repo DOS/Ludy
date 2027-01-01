@@ -15,6 +15,7 @@
 //     7. bank_unmatched_triage_pack -> unmatched open bank lines + TT133/TT99 suggestions (zero ledger post/transfer)
 //     8. books_health_and_unusual_entries_pack -> reads finance.books_health.summary + finance.unusual_entries.list (zero post/send/auto-review-mark)
 //     9. bad_debt_and_cash_forecast_pack -> reads finance.bad_debt.provision (reuses provisionBalance) + finance.cash_forecast (zero post/send/transfer)
+//    10. cit_evidence_and_expense_variance_pack -> reads evaluateCitExpenseEvidencePeriod + financeExpenseVariance (zero post/send/transfer)
 // - finance.vy_ly.draft_acknowledge (R3 proposal command, owner/admin, four-eyes, fresh step-up):
 //   records human review/acknowledgment only. ZERO ledger posting, ZERO outbound send, ZERO bank transfer.
 // - executeVyLyReadTool: strictly read-only LY_FINANCE_TOOLS wrapper gated on Ly hired/enabled readiness
@@ -27,6 +28,7 @@ import type { MemberRole } from '@ludy/db';
 import { eligibleApprovers } from '@ludy/kernel';
 import {
   ACCOUNTING_STANDARD_META,
+  CIT_EVIDENCE_CATEGORY_VALUES,
   CLOSE_AUTOPILOT_PACK_VERSION,
   RECEIVABLE_REVIEW_BANDS,
   VY_LY_BOOKS_HEALTH_CHECKS_MAX,
@@ -34,6 +36,7 @@ import {
   VY_LY_DISPATCH_COMMAND,
   VY_LY_DRAFT_ACK_COMMAND,
   VY_LY_DRAFT_PROPOSAL_KIND,
+  VY_LY_EXPENSE_VARIANCE_ITEMS_MAX,
   VY_LY_NOTE_MAX_CHARS,
   VY_LY_READINESS_QUERY,
   VY_LY_TAX_RISK_ITEMS_MAX,
@@ -54,9 +57,11 @@ import {
   type VyLyBankUnmatchedTriageItem,
   type VyLyBooksHealthCheckItem,
   type VyLyCashShortfallWeekItem,
+  type VyLyCitEvidenceCategoryCountItem,
   type VyLyDispatchInput,
   type VyLyDispatchResult,
   type VyLyDraftAckPayload,
+  type VyLyExpenseVarianceBriefItem,
   type VyLyReadinessResult,
   type VyLyReadinessStatus,
   type VyLyRecurringExpenseDraftItem,
@@ -83,6 +88,7 @@ import { openBankLine } from './bank-open-line.ts';
 import { orgLocale } from './book-currency.ts';
 import { financeBooksHealthSummary } from './books-health.ts';
 import { financeCashForecast } from './cash-forecast.ts';
+import { evaluateCitExpenseEvidencePeriod } from './cit-expense-evidence.ts';
 import { readCollectionSetting } from './collection-settings.ts';
 import { dailyDisbursementSpent, getOrgDisbursementPolicy, vietnamToday } from './disbursement.ts';
 import { badDebtAccountsFor } from './domain/bad-debt-provision.ts';
@@ -94,6 +100,7 @@ import { canonical } from './domain/money.ts';
 import { lockCovers, monthBounds } from './domain/month-close.ts';
 import { invoicesForStage, noticeLevel, totalOf, type NoticeLevel } from './domain/payment-reminder.ts';
 import { REFERENCE_PERCENT } from './domain/receivable-review.ts';
+import { financeExpenseVariance } from './expense-variance.ts';
 import { readFiscalYearEndMonth } from './fiscal-year.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import {
@@ -286,7 +293,14 @@ export function computeVyLyDispatchRequestHash(
                       includeTaxEstimates: input.includeTaxEstimates ?? true,
                       lang: input.lang ?? 'vi',
                     }
-                  : input.kind === 'ar_reminder_drafts'
+                  : input.kind === 'cit_evidence_and_expense_variance_pack'
+                    ? {
+                        kind: input.kind,
+                        legalEntityId: legalEntityId.toLowerCase(),
+                        period: input.period,
+                        lang: input.lang ?? 'vi',
+                      }
+                    : input.kind === 'ar_reminder_drafts'
             ? {
                 kind: input.kind,
                 legalEntityId: legalEntityId.toLowerCase(),
@@ -382,7 +396,8 @@ type VyLyDraftProposalType =
   | 'vat_tie_audit_brief'
   | 'bank_unmatched_triage_pack'
   | 'books_health_and_unusual_entries_pack'
-  | 'bad_debt_and_cash_forecast_pack';
+  | 'bad_debt_and_cash_forecast_pack'
+  | 'cit_evidence_and_expense_variance_pack';
 
 async function findExistingDraftProposal(
   ctx: CommandContext,
@@ -2780,6 +2795,305 @@ async function handleBadDebtAndCashForecastPackDispatch(
   });
 }
 
+function expandCitExpensePeriodMonths(period: string): { months: string[]; varianceMonth: string } {
+  const qMatch = period.match(/^(\d{4})-Q([1-4])$/);
+  if (!qMatch) {
+    return { months: [period], varianceMonth: period };
+  }
+  const year = qMatch[1]!;
+  const q = Number(qMatch[2]);
+  const start = (q - 1) * 3 + 1;
+  const months = [
+    `${year}-${String(start).padStart(2, '0')}`,
+    `${year}-${String(start + 1).padStart(2, '0')}`,
+    `${year}-${String(start + 2).padStart(2, '0')}`,
+  ];
+  return { months, varianceMonth: months[2]! };
+}
+
+async function handleCitEvidenceAndExpenseVariancePackDispatch(
+  ctx: CommandContext,
+  legalEntityId: string,
+  input: Extract<VyLyDispatchInput, { kind: 'cit_evidence_and_expense_variance_pack' }>,
+  requestHash: string,
+): Promise<VyLyDispatchResult> {
+  if (ctx.role !== 'owner' && ctx.role !== 'admin') {
+    throw new DomainError(
+      'FORBIDDEN',
+      403,
+      'Chỉ chủ sở hữu hoặc quản trị viên mới điều phối được báo cáo chứng từ TNDN và biến động chi phí',
+    );
+  }
+  const existing = await findExistingDraftProposal(
+    ctx,
+    legalEntityId,
+    'cit_evidence_and_expense_variance_pack',
+    input.idempotencyKey,
+  );
+  if (existing) {
+    return reuseResultFromProposal(
+      'cit_evidence_and_expense_variance_pack',
+      legalEntityId,
+      input.idempotencyKey,
+      requestHash,
+      existing,
+    );
+  }
+
+  const queryCtx = ctx as unknown as QueryContext;
+  const lang = input.lang ?? 'vi';
+  const { months, varianceMonth } = expandCitExpensePeriodMonths(input.period);
+
+  // Run financeExpenseVariance first so unended periods fail fast with MONTH_NOT_ENDED (422)
+  // before running up to 3 CIT evidence scans.
+  const variance = await financeExpenseVariance(queryCtx, {
+    month: varianceMonth,
+    legalEntityId,
+  });
+  const [locale, dbToday] = await Promise.all([orgLocale(ctx), databaseToday(ctx.trx)]);
+  const currency = locale.baseCurrency.trim().toUpperCase();
+
+  // Sequential evaluation on ctx.trx (single pg.Client must never queue concurrent queries).
+  let scannedDocumentCount = 0;
+  let flaggedInvoiceCount = 0;
+  let completeInvoiceCount = 0;
+  let pendingReviewInvoiceCount = 0;
+  let waitingClientInvoiceCount = 0;
+  let incompleteInvoiceCount = 0;
+  let totalRequiredItems = 0;
+  let uploadedItemCount = 0;
+  let receivedPendingReviewItemCount = 0;
+  let waitingClientItemCount = 0;
+  let missingItemCount = 0;
+  let totalCitExposureDec = money('0');
+  let citRate = '0';
+  let sourceTruncated = false;
+  const categoryCounts = new Map<VyLyCitEvidenceCategoryCountItem['category'], number>();
+
+  for (const month of months) {
+    const cit = await evaluateCitExpenseEvidencePeriod(queryCtx, {
+      month,
+      legalEntityId,
+    });
+    const s = cit.summary;
+    scannedDocumentCount += s.scannedDocumentCount;
+    flaggedInvoiceCount += s.flaggedInvoiceCount;
+    completeInvoiceCount += s.completeInvoiceCount;
+    pendingReviewInvoiceCount += s.pendingReviewInvoiceCount;
+    waitingClientInvoiceCount += s.waitingClientInvoiceCount;
+    incompleteInvoiceCount += s.incompleteInvoiceCount;
+    totalRequiredItems += s.totalRequiredItems;
+    uploadedItemCount += s.uploadedItemCount;
+    receivedPendingReviewItemCount += s.receivedPendingReviewItemCount;
+    waitingClientItemCount += s.waitingClientItemCount;
+    missingItemCount += s.missingItemCount;
+    totalCitExposureDec = totalCitExposureDec.plus(money(s.totalCitExposureVnd));
+    citRate = s.citRate;
+    sourceTruncated = sourceTruncated || cit.sourceTruncated || s.sourceTruncated;
+    for (const cat of CIT_EVIDENCE_CATEGORY_VALUES) {
+      const count = s.byCategory[cat];
+      if (count > 0) {
+        categoryCounts.set(cat, (categoryCounts.get(cat) ?? 0) + count);
+      }
+    }
+  }
+
+  const hasData = scannedDocumentCount > 0 || !variance.empty || variance.lines.length > 0;
+  if (!hasData) {
+    ctx.audit({
+      dispatch_kind: 'cit_evidence_and_expense_variance_pack',
+      legal_entity_id: legalEntityId,
+      dispatch_key: input.idempotencyKey,
+      period: input.period,
+      status: 'empty',
+      no_data: true,
+      item_count: 0,
+      posted_entries_created: 0,
+      outbound_sends_created: 0,
+      bank_transfers_created: 0,
+    });
+    return zVyLyDispatchResult.parse({
+      kind: 'cit_evidence_and_expense_variance_pack',
+      status: 'empty',
+      legalEntityId,
+      idempotencyKey: input.idempotencyKey,
+      packKey: null,
+      currency,
+      itemCount: 0,
+      totalAmount: '0',
+      createdProposalIds: [],
+      reusedProposalIds: [],
+      skippedCount: 0,
+      failedCount: 0,
+      postedEntriesCreated: 0,
+      outboundSendsCreated: 0,
+      bankTransfersCreated: 0,
+      requiresHumanApproval: true,
+      tainted: true,
+    });
+  }
+
+  const categories: VyLyCitEvidenceCategoryCountItem[] = [];
+  for (const cat of CIT_EVIDENCE_CATEGORY_VALUES) {
+    const count = categoryCounts.get(cat) ?? 0;
+    if (count > 0) {
+      categories.push({ category: cat, invoiceCount: count });
+    }
+  }
+
+  // Strictly zero-PII aggregate projection: drop variance contributor rows (party names/IDs/entry memos)
+  // and omit CIT invoice/reminder rows (seller names, MST, invoice numbers).
+  const varianceLines: VyLyExpenseVarianceBriefItem[] = variance.lines
+    .slice(0, VY_LY_EXPENSE_VARIANCE_ITEMS_MAX)
+    .map((line) => {
+      const chosen = line.against === 'average' ? line.average : line.previous;
+      return {
+        accountCode: line.code.slice(0, 20),
+        accountName: line.name ? line.name.slice(0, 160) : null,
+        amount: canonical(money(line.amount)),
+        basisAmount: chosen.basis !== null ? canonical(money(chosen.basis)) : null,
+        changeAmount: chosen.change !== null ? canonical(money(chosen.change)) : null,
+        percent: chosen.percent,
+        direction: line.direction,
+        against: line.against,
+        isNew: line.isNew,
+        vouchers: Math.max(0, Math.trunc(line.vouchers)),
+      };
+    });
+
+  let varianceAbsSum = money('0');
+  for (const line of varianceLines) {
+    if (line.changeAmount !== null) {
+      varianceAbsSum = varianceAbsSum.plus(money(line.changeAmount).abs());
+    }
+  }
+  const totalCitExposure = canonical(totalCitExposureDec);
+  const totalAmount = canonical(totalCitExposureDec.plus(varianceAbsSum));
+  const itemCount = flaggedInvoiceCount + varianceLines.length;
+  const regime = variance.regime;
+  const regimeLabel = ACCOUNTING_STANDARD_META[regime].shortLabel;
+  const topCodes = varianceLines.slice(0, 3).map((l) => l.accountCode).join(', ');
+
+  const reviewBriefRaw =
+    lang === 'en'
+      ? `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} invoices flagged (${incompleteInvoiceCount} incomplete, ${missingItemCount} missing items, CIT exposure ${totalCitExposure} ${currency}). Expense variance for ${varianceMonth}: ${varianceLines.length} flagged accounts${topCodes ? ` (${topCodes})` : ''}. Review only; nothing posted, sent, or transferred.`
+      : `${regimeLabel} (${input.period}): ${flaggedInvoiceCount} hóa đơn cần kiểm tra chứng từ TNDN (${incompleteInvoiceCount} chưa đủ, ${missingItemCount} mục thiếu, rủi ro loại trừ ${totalCitExposure} ${currency}). Biến động chi phí tháng ${varianceMonth}: ${varianceLines.length} tài khoản${topCodes ? ` (${topCodes})` : ''}. Chỉ rà soát; chưa ghi sổ, gửi hay chuyển khoản.`;
+  const reviewBrief = reviewBriefRaw.slice(0, 600);
+
+  const payload: VyLyDraftAckPayload = zVyLyDraftAckPayload.parse({
+    source: 'vy_to_ly',
+    draftType: 'cit_evidence_and_expense_variance_pack',
+    legalEntityId,
+    dispatchKey: input.idempotencyKey,
+    dispatchRequestHash: requestHash,
+    period: input.period,
+    asOfDate: dbToday,
+    currency,
+    regime,
+    citEvidence: {
+      monthsCovered: months,
+      scannedDocumentCount,
+      flaggedInvoiceCount,
+      completeInvoiceCount,
+      pendingReviewInvoiceCount,
+      waitingClientInvoiceCount,
+      incompleteInvoiceCount,
+      totalRequiredItems,
+      uploadedItemCount,
+      receivedPendingReviewItemCount,
+      waitingClientItemCount,
+      missingItemCount,
+      totalCitExposure,
+      citRate,
+      sourceTruncated,
+      categories,
+    },
+    expenseVariance: {
+      month: variance.month,
+      previousMonth: variance.previousMonth,
+      thresholdAmount: canonical(money(variance.thresholds.amount)),
+      thresholdPercent: variance.thresholds.percent,
+      missingPrevious: variance.missing.previous,
+      missingAverage: variance.missing.average,
+      moreFlagged: Math.max(0, Math.trunc(variance.moreFlagged)),
+      lines: varianceLines,
+    },
+    reviewBrief,
+    totalAmount,
+    itemCount,
+    taintedAiInput: Boolean(input.taintedAiInput),
+    requiresHumanApproval: true,
+    outboundSendAllowed: false,
+    ledgerPostAllowed: false,
+    bankTransferAllowed: false,
+  });
+
+  const title = `Vy -> Ly: Chứng từ TNDN (${flaggedInvoiceCount} HĐ, ${totalCitExposure} ${currency}) & biến động chi phí kỳ ${input.period} (${varianceLines.length} TK) - Chỉ rà soát, chưa ghi sổ`.slice(0, 300);
+  const approvers = await eligibleApprovers(ctx.trx, ctx.orgId, VY_LY_DRAFT_ACK_COMMAND);
+  const actorUserId = ctx.actor.type === 'user' ? ctx.actor.userId : null;
+  if (!actorUserId) {
+    throw new DomainError('FORBIDDEN', 403, 'Chỉ người dùng mới điều phối được tác vụ Vy -> Ly');
+  }
+
+  const inserted = await ctx.trx
+    .insertInto('ludy_kernel.proposal')
+    .values({
+      org_id: ctx.orgId,
+      kind: VY_LY_DRAFT_PROPOSAL_KIND,
+      command: VY_LY_DRAFT_ACK_COMMAND,
+      title,
+      payload: JSON.stringify(payload),
+      eligible_approvers: approvers,
+      authors: JSON.stringify([{ type: 'user', id: actorUserId }]),
+      tainted: true,
+      legal_entity_id: legalEntityId,
+    })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+
+  ctx.audit({
+    dispatch_kind: 'cit_evidence_and_expense_variance_pack',
+    legal_entity_id: legalEntityId,
+    dispatch_key: input.idempotencyKey,
+    period: input.period,
+    variance_month: varianceMonth,
+    proposal_id: inserted.id,
+    flagged_invoices: flaggedInvoiceCount,
+    missing_items: missingItemCount,
+    cit_exposure: totalCitExposure,
+    variance_lines: varianceLines.length,
+    item_count: itemCount,
+    total_amount: totalAmount,
+    currency,
+    posted_entries_created: 0,
+    outbound_sends_created: 0,
+    bank_transfers_created: 0,
+    tainted: true,
+  });
+  await ctx.activity('kernel.proposal', inserted.id, 'proposal.created', `Vy giao Ly lập báo cáo chứng từ TNDN và biến động chi phí kỳ ${input.period} chờ rà soát (chưa ghi sổ)`);
+  await ctx.emit('finance.vy_ly.draft_created', { proposalId: inserted.id, kind: VY_LY_DRAFT_PROPOSAL_KIND, draftType: 'cit_evidence_and_expense_variance_pack' });
+
+  return zVyLyDispatchResult.parse({
+    kind: 'cit_evidence_and_expense_variance_pack',
+    status: 'prepared',
+    legalEntityId,
+    idempotencyKey: input.idempotencyKey,
+    packKey: null,
+    currency,
+    itemCount,
+    totalAmount,
+    createdProposalIds: [inserted.id],
+    reusedProposalIds: [],
+    skippedCount: Math.max(0, Math.trunc(variance.moreFlagged)),
+    failedCount: 0,
+    postedEntriesCreated: 0,
+    outboundSendsCreated: 0,
+    bankTransfersCreated: 0,
+    requiresHumanApproval: true,
+    tainted: true,
+  });
+}
+
 export const vyLyReadinessQuery = defineQuery({
   name: 'finance.vy_ly.readiness',
   input: z.strictObject({}),
@@ -2861,6 +3175,9 @@ export const vyLyDispatchCommand = defineCommand({
     if (input.kind === 'bad_debt_and_cash_forecast_pack') {
       return handleBadDebtAndCashForecastPackDispatch(ctx, legalEntityId, input, requestHash);
     }
+    if (input.kind === 'cit_evidence_and_expense_variance_pack') {
+      return handleCitEvidenceAndExpenseVariancePackDispatch(ctx, legalEntityId, input, requestHash);
+    }
     return handleApPayoutBatchDraftDispatch(ctx, legalEntityId, input, requestHash);
   },
 });
@@ -2919,7 +3236,8 @@ export const vyLyDraftAcknowledgeCommand = defineCommand({
                 : payload.draftType === 'bank_unmatched_triage_pack'
                   ? '/bank'
                   : payload.draftType === 'books_health_and_unusual_entries_pack' ||
-                      payload.draftType === 'bad_debt_and_cash_forecast_pack'
+                      payload.draftType === 'bad_debt_and_cash_forecast_pack' ||
+                      payload.draftType === 'cit_evidence_and_expense_variance_pack'
                     ? '/accounting'
                     : '/vendors',
     };
