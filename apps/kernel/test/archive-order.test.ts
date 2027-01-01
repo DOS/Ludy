@@ -3,7 +3,7 @@
 // is the one filed.
 import { describe, expect, it } from 'vitest';
 import { archiveIngestOrder, type ArchiveEntryInput } from '@ludy/kernel';
-import { entryName, truncateText } from '../src/archive.ts';
+import { entryName, portalZipScope, truncateText } from '../src/archive.ts';
 
 const stored = (name: string, sha: string): ArchiveEntryInput => ({
   outcome: 'stored',
@@ -39,5 +39,19 @@ describe('archive entry names', () => {
     // A lone surrogate in the middle of a name, as an untrusted sandbox answer could carry.
     expect(entryName('hd-\ud800-1.xml')).toBe('hd-\ufffd-1.xml');
     expect(entryName('hd-\ud800-1.xml').isWellFormed()).toBe(true);
+  });
+});
+
+describe('portalZipScope', () => {
+  it('scopes entries inside nested ZIPs and standalone portal invoice ZIPs, leaving ordinary bulk ZIPs null (#14157)', () => {
+    expect(portalZipScope('thang-10.zip', 'hd-0101234564-C26TAB-9101.zip/invoice.xml')).toBe('hd-0101234564-c26tab-9101.zip');
+    expect(portalZipScope('thang-10.zip', 'thang-10/HD-1.ZIP/img/logo.png')).toBe('thang-10/hd-1.zip');
+    expect(portalZipScope('thang-10.zip', 'photos.zip\\receipt-1.jpg')).toBe('photos.zip');
+    expect(portalZipScope('hd-0101234564-C26TAB-9101.zip', 'invoice.xml')).toBe('');
+    expect(portalZipScope('hd-0101234564-001-C26TAB-9101.zip', 'img/logo.png')).toBe('');
+    expect(portalZipScope('hd-001099012345-K26TBB-78.zip', 'invoice.html')).toBe('');
+    expect(portalZipScope('thang-10.zip', 'thang-10/hd-001.xml')).toBeNull();
+    expect(portalZipScope('anh-hoa-don.zip', 'receipt-1.jpg')).toBeNull();
+    expect(portalZipScope('hd-not-a-portal-zip.zip', 'receipt-1.png')).toBeNull();
   });
 });

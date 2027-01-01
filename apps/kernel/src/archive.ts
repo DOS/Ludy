@@ -89,10 +89,27 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, fn: (item: T
   return results;
 }
 
+type DecodedEntry = { content: Uint8Array; contentType: string } | { reason: ArchiveEntryReason };
+
+const SIDE_IMAGE_TYPES: ReadonlySet<string> = new Set(['image/jpeg', 'image/png', 'image/webp']);
+// Matches the filename portal-sync.ts assigns to downloaded tax-portal invoice ZIPs:
+// hd-<sellerTaxCode>-<series>-<number>.zip (no migration needed).
+const PORTAL_INVOICE_ZIP_NAME = /^hd-(?:\d{10}(?:-\d{3})?|\d{12})-[A-Za-z0-9]{1,20}-\d{1,20}\.zip$/i;
+
+// The inner ZIP path (lowercased, without trailing "/"), or "" when the archive itself is a tax-portal invoice ZIP.
+// Returns null for ordinary flat bulk archives so legitimate photo batches and mixed folders keep every image (#14157).
+export function portalZipScope(archiveFilename: string, entryPath: string): string | null {
+  const normalized = entryPath.replace(/\\/g, '/');
+  const match = /^(.+?\.zip)\//i.exec(normalized);
+  if (match?.[1]) return match[1].toLowerCase();
+  if (PORTAL_INVOICE_ZIP_NAME.test(archiveFilename.trim())) return '';
+  return null;
+}
+
 // An entry's bytes and type when it is a document Ludy files, or why it is not. The sandbox's answer is untrusted, so
 // the size is checked again and the content, not the name, decides the type, as for an upload; an archive inside the
 // archive is never opened.
-function entryDocument(entry: ArchiveEntry): { content: Uint8Array; contentType: string } | { reason: ArchiveEntryReason } {
+function entryDocument(entry: ArchiveEntry): DecodedEntry {
   if (entry.rejected !== null || entry.content === null) return { reason: entry.rejected ?? 'corrupt' };
   // A copy of its own: a small Buffer is a view of Node's shared pool, whose other bytes must not travel with it.
   const content = Uint8Array.from(Buffer.from(entry.content, 'base64'));
@@ -130,23 +147,63 @@ export async function expandArchive(deps: ArchiveDeps, orgId: string, source: Ar
     return { fileIds: [] };
   }
 
+  // Group entries belonging to a tax-portal invoice ZIP or nested inner ZIP so side images (logos, QR codes)
+  // accompanying an e-invoice XML are skipped without counting toward the email cap (#14157). Ordinary flat bulk
+  // archives keep lazy per-entry decoding and file every photo as before.
+  const scopeByIndex = listed.map((entry) => portalZipScope(source.filename, entry.name));
+  const scopeCounts = new Map<string, number>();
+  for (const scope of scopeByIndex) {
+    if (scope !== null) scopeCounts.set(scope, (scopeCounts.get(scope) ?? 0) + 1);
+  }
+  const predecoded = new Map<number, DecodedEntry>();
+  const xmlScopes = new Set<string>();
+  const decodeOnce = (entry: ArchiveEntry, index: number): DecodedEntry => {
+    const existing = predecoded.get(index);
+    if (existing) return existing;
+    const result = entryDocument(entry);
+    predecoded.set(index, result);
+    return result;
+  };
+  if ([...scopeCounts.values()].some((count) => count > 1)) {
+    listed.forEach((entry, index) => {
+      const scope = scopeByIndex[index] ?? null;
+      if (scope === null || (scopeCounts.get(scope) ?? 0) <= 1 || xmlScopes.has(scope)) return;
+      const document = decodeOnce(entry, index);
+      if (!('reason' in document) && document.contentType === 'application/xml') xmlScopes.add(scope);
+    });
+  }
+  const isSkippedSideImage = (index: number, document: DecodedEntry): boolean => {
+    if ('reason' in document) return false;
+    const scope = scopeByIndex[index] ?? null;
+    return scope !== null && xmlScopes.has(scope) && SIDE_IMAGE_TYPES.has(document.contentType);
+  };
+
   // An emailed archive (#432) files its first MAX_EMAIL_ARCHIVE_DOCUMENTS documents in archive order; the others are
   // listed as rejected and never stored. kernel.file.archive.record holds the same limit. Its entries are decoded once,
   // here, and the loop below reuses them; any other archive decodes each entry as it stores it.
-  const decoded = source.source === 'email' ? listed.map(entryDocument) : null;
   const overLimit = new Set<number>();
-  let documents = 0;
-  decoded?.forEach((document, index) => {
-    if (!('reason' in document) && ++documents > MAX_EMAIL_ARCHIVE_DOCUMENTS) overLimit.add(index);
-  });
+  if (source.source === 'email') {
+    let documents = 0;
+    listed.forEach((entry, index) => {
+      const document = decodeOnce(entry, index);
+      if (!('reason' in document) && !isSkippedSideImage(index, document) && ++documents > MAX_EMAIL_ARCHIVE_DOCUMENTS) {
+        overLimit.add(index);
+      }
+    });
+  }
 
   const indexed = listed.map((entry, index) => ({ entry, index }));
   const entries = await mapLimited(indexed, STORE_CONCURRENCY, async ({ entry, index }): Promise<ArchiveEntryInput> => {
     const name = entryName(entry.name);
     const reject = (reason: ArchiveEntryReason): ArchiveEntryInput => ({ outcome: 'rejected', name, reason });
-    if (overLimit.has(index)) return reject('email_limit');
-    const document = decoded?.[index] ?? entryDocument(entry);
+    if (overLimit.has(index)) {
+      predecoded.delete(index);
+      return reject('email_limit');
+    }
+    const document = predecoded.get(index) ?? entryDocument(entry);
+    predecoded.delete(index);
     if ('reason' in document) return reject(document.reason);
+    if (isSkippedSideImage(index, document)) return reject('unsupported_type');
     const { content, contentType } = document;
     const sha256 = sha256Hex(content);
     const storageKey = fileKey(orgId, sha256);
