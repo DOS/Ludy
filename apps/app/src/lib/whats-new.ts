@@ -21,17 +21,40 @@ export type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    id: 'v0.3.115',
+    version: 'v0.3.115',
+    date: '2027-01-01',
+    title: {
+      vi: 'Thanh trên liền mạch, gửi tin phát hành tự động và gói Vy mới',
+      en: 'Unified top bar, automatic release updates, and new Vy packs',
+    },
+    highlights: [
+      {
+        vi: 'Hợp nhất thanh tiêu đề không viền kéo thả được trên Ludy Desktop macOS; cố định nút tạo nhanh (+), tách rõ số thông báo chưa đọc, thêm mục Có gì mới & Trợ giúp và bỏ thanh cập nhật màu tím để tải lại tức thì.',
+        en: 'Added a unified draggable frameless macOS title bar in Ludy Desktop, locked the quick-create (+) button, clarified the unread bell badge, added What\'s New & Help, and removed the purple update banner with instant refresh.',
+      },
+      {
+        vi: 'Tự động gửi bản tin cập nhật tiếng Việt chi tiết tới Telegram và Zalo Bot sau khi triển khai Production.',
+        en: 'Added automatic Vietnamese release changelog broadcasts to Telegram and Zalo Bot after Production deploys.',
+      },
+      {
+        vi: 'Mở xem trước Đơn bán hàng nhanh hơn; thêm gói điều phối Vy cho nợ xấu, dự báo dòng tiền, quyết toán thuế TNCN năm, tốc độ ký lô và sức khỏe đặt cọc eSign; bổ sung cảnh báo đánh giá lại tỷ giá trong Flows và sửa hiển thị Lịch di động cùng thuế Dự án.',
+        en: 'Faster Sales Orders previews, new Vy dispatch packs for bad debt and cash forecast, annual PIT reconciliation, eSign bulk velocity and deposit health, an FX revaluation Flows alert, plus mobile Calendar and Projects fixes.',
+      },
+    ],
+  },
+  {
     id: 'v0.3.114',
     version: 'v0.3.114',
     date: '2027-01-01',
     title: {
-      vi: 'Thanh trên gọn hơn và thêm gói điều phối Vy',
-      en: 'Cleaner top bar and new Vy dispatch packs',
+      vi: 'Cập nhật thuế GTGT mặc định, gói điều phối Vy và cảnh báo Flows mới',
+      en: 'Default VAT update, new Vy dispatch packs, and Flows alerts',
     },
     highlights: [
       {
-        vi: 'Cố định nút tạo nhanh (+) ở góc phải, tách rõ số thông báo chưa đọc và thêm mục Có gì mới & Trợ giúp.',
-        en: 'Locked the quick-create (+) button on the right, made unread notification counts clear, and added What\'s New & Help.',
+        vi: 'Tự động chuyển thuế GTGT mặc định tại Việt Nam từ 8% sang 10% sau ngày 2026-12-31 và cải thiện độ tương phản @mention ở chế độ tối.',
+        en: 'Switched Vietnam default VAT rate from 8% to 10% after 2026-12-31 and improved dark-mode @mention contrast.',
       },
       {
         vi: 'Vy hỗ trợ thêm gói rà soát sức khỏe sổ sách, chấm công ngoại lệ và nghĩa vụ hợp đồng eSign.',

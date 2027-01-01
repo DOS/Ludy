@@ -137,10 +137,11 @@ function render(locale: 'vi' | 'en', node: ReactNode): string {
 }
 
 describe('whats-new helpers', () => {
-  it('defines bilingual release entries starting with v0.3.114 and v0.3.113 without em dashes', () => {
-    expect(WHATS_NEW_ENTRIES.length).toBeGreaterThanOrEqual(2);
-    expect(WHATS_NEW_ENTRIES[0]?.version).toBe('v0.3.114');
-    expect(WHATS_NEW_ENTRIES[1]?.version).toBe('v0.3.113');
+  it('defines bilingual release entries starting with v0.3.115, v0.3.114, and v0.3.113 without em dashes', () => {
+    expect(WHATS_NEW_ENTRIES.length).toBeGreaterThanOrEqual(3);
+    expect(WHATS_NEW_ENTRIES[0]?.version).toBe('v0.3.115');
+    expect(WHATS_NEW_ENTRIES[1]?.version).toBe('v0.3.114');
+    expect(WHATS_NEW_ENTRIES[2]?.version).toBe('v0.3.113');
 
     const ids = new Set<string>();
     for (const entry of WHATS_NEW_ENTRIES) {
@@ -151,24 +152,36 @@ describe('whats-new helpers', () => {
       expect(entry.highlights.length).toBeGreaterThan(0);
       expect(entry.title.vi).not.toContain('\u2014');
       expect(entry.title.en).not.toContain('\u2014');
+      const enHighlights = new Set<string>();
       for (const item of entry.highlights) {
         expect(item.vi.trim().length).toBeGreaterThan(0);
         expect(item.en.trim().length).toBeGreaterThan(0);
         expect(item.vi).not.toContain('\u2014');
         expect(item.en).not.toContain('\u2014');
+        expect(enHighlights.has(item.en)).toBe(false);
+        enHighlights.add(item.en);
       }
     }
+
+    const v115 = WHATS_NEW_ENTRIES[0];
+    expect(v115?.highlights.some((h) => h.en.includes('Ludy Desktop') && h.en.includes("What's New & Help"))).toBe(true);
+    expect(v115?.highlights.some((h) => h.en.includes('Telegram') && h.en.includes('Zalo Bot'))).toBe(true);
+    expect(v115?.highlights.some((h) => h.en.includes('Sales Orders') && h.en.includes('FX revaluation'))).toBe(true);
+
+    const v114 = WHATS_NEW_ENTRIES[1];
+    expect(v114?.highlights.some((h) => h.en.includes('8% to 10%') && h.en.includes('2026-12-31'))).toBe(true);
+    expect(v114?.highlights.some((h) => h.en.includes("What's New & Help"))).toBe(false);
   });
 
   it('tracks seen state under ludy:whats-new-seen and clears unseen when latest matches', () => {
     const memory = createMemoryStorage();
     const latestId = getLatestWhatsNewId();
-    expect(latestId).toBe('v0.3.114');
+    expect(latestId).toBe('v0.3.115');
     expect(WHATS_NEW_SEEN_KEY).toBe('ludy:whats-new-seen');
 
     expect(readSeenWhatsNewId(memory)).toBeNull();
     expect(hasUnseenWhatsNew(readSeenWhatsNewId(memory))).toBe(true);
-    expect(hasUnseenWhatsNew('v0.3.113')).toBe(true);
+    expect(hasUnseenWhatsNew('v0.3.114')).toBe(true);
 
     expect(markWhatsNewSeen(latestId, memory)).toBe(true);
     expect(memory.store.get(WHATS_NEW_SEEN_KEY)).toBe(latestId);
@@ -178,9 +191,9 @@ describe('whats-new helpers', () => {
   it('fails safely when localStorage throws or is unavailable', () => {
     const throwing = createThrowingStorage();
     expect(readSeenWhatsNewId(throwing)).toBeNull();
-    expect(markWhatsNewSeen('v0.3.114', throwing)).toBe(false);
+    expect(markWhatsNewSeen('v0.3.115', throwing)).toBe(false);
     expect(readSeenWhatsNewId(null)).toBeNull();
-    expect(markWhatsNewSeen('v0.3.114', null)).toBe(false);
+    expect(markWhatsNewSeen('v0.3.115', null)).toBe(false);
     expect(markWhatsNewSeen('', createMemoryStorage())).toBe(false);
     expect(hasUnseenWhatsNew(null, [])).toBe(false);
   });
@@ -206,6 +219,7 @@ describe('WhatsNewPopover SSR', () => {
       createElement(WhatsNewPopoverContent, { slug: 'acme', onOpenShortcuts: () => undefined }),
     );
     expect(viHtml).toContain('data-testid="whats-new-popover-content"');
+    expect(viHtml).toContain('data-testid="whats-new-entry-v0.3.115"');
     expect(viHtml).toContain('data-testid="whats-new-entry-v0.3.114"');
     expect(viHtml).toContain('data-testid="whats-new-entry-v0.3.113"');
     expect(viHtml).toContain('Có gì mới');
@@ -275,7 +289,7 @@ describe('WhatsNewPopover interactive behavior', () => {
 
   it('shows unread dot on mount when unseen, writes ludy:whats-new-seen on open, clears dot, and closes before opening shortcuts', async () => {
     const memory = createMemoryStorage();
-    memory.setItem(WHATS_NEW_SEEN_KEY, 'v0.3.113');
+    memory.setItem(WHATS_NEW_SEEN_KEY, 'v0.3.114');
     const onOpenShortcuts = vi.fn();
 
     const { container } = await mountWithStorage(
@@ -291,7 +305,7 @@ describe('WhatsNewPopover interactive behavior', () => {
     await act(async () => {
       state.lastPopoverOnOpenChange?.(true);
     });
-    expect(memory.store.get(WHATS_NEW_SEEN_KEY)).toBe('v0.3.114');
+    expect(memory.store.get(WHATS_NEW_SEEN_KEY)).toBe('v0.3.115');
     expect(trigger?.getAttribute('data-unseen')).toBe('false');
     expect(container.querySelector('[data-testid="whats-new-unread-dot"]')).toBeNull();
     expect(container.querySelector('[data-slot="popover"]')?.getAttribute('data-open')).toBe('true');
