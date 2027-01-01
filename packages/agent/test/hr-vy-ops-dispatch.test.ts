@@ -992,6 +992,14 @@ describe('hr.vy_ops_dispatch planner & PDPL invariants (#13968)', () => {
         ...FACTS,
         todayIso: '2027-01-15',
         defaultMonth: '2027-01',
+        taskText: 'Quyết toán TNCN tháng 12 năm 2024 với năm trước',
+      }),
+    ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });
+    expect(
+      deterministicHrVyOpsPlanFallback({
+        ...FACTS,
+        todayIso: '2027-01-15',
+        defaultMonth: '2027-01',
         taskText: 'Quyết toán TNCN 2024, nộp bổ sung quý 1 năm 2027',
       }),
     ).toMatchObject({ kind: 'pit_annual_reconcile_pack', month: '2024-12' });

@@ -392,15 +392,16 @@ function extractTaxYearMonth(normalizedText: string, todayIso: string): string |
   const q1Year = normalizedText.match(Q1_FILING_SEASON_RE);
   const filingYear = q1Year ? Number(q1Year[1]) : null;
   const withoutQ1 = normalizedText.replace(new RegExp(Q1_FILING_SEASON_RE.source, 'g'), ' ');
-  // Exclude "thang N nam YYYY" from labelledYear so "nam ngoai, nộp tháng 3 năm 2027" lets the
-  // relative year win over the filing month (standalone "thang 12 nam 2024" still matches monthYear).
-  const withoutMonthNamYear = withoutQ1.replace(
-    /\bthang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d\b/g,
+  // Exclude filing-month phrases like "nop thang 3 nam 2027" from labelledYear so
+  // "nam ngoai, nop thang 3 nam 2027" lets the relative year win, while explicit tax periods
+  // like "thang 12 nam 2024 voi nam truoc" still preserve 2024-12.
+  const withoutFilingMonthNamYear = withoutQ1.replace(
+    /\bnop\s+(?:bo\s+sung\s+)?(?:(?:trong|vao)\s+)?thang\s+(?:1[0-2]|0?[1-9])\s+nam\s+20[2-9]\d\b/g,
     ' ',
   );
   // Pick the first candidate by priority: explicit label, relative year, ISO month, month-year, bare year.
   let candidateYear: number | null = null;
-  const labelledYear = withoutMonthNamYear.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
+  const labelledYear = withoutFilingMonthNamYear.match(/\b(?:nam|year|for|ky|fy)\s*(20[2-9]\d)\b/);
   if (labelledYear) {
     candidateYear = Number(labelledYear[1]);
   } else if (/(?:\bnam\s+ngoai\b|\bnam\s+truoc\b|\blast\s+year\b|\bprevious\s+year\b)/.test(withoutQ1)) {

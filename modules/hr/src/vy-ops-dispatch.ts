@@ -2111,15 +2111,24 @@ async function buildPitAnnualReconcilePack(
     employeePitSuppressed ||
     contractorPitSuppressed ||
     annualEmpCount + annualConCount === 1;
+  // Guard against partial posting subsets and cross-module GL-vs-HR snapshot races: if any month's
+  // GL 3335 credit differs from the snapshot's expected PIT (e.g. 2 approved contractors A+B where
+  // only A is posted to GL 3335, leaving gl3335Credit = A and delta = B), null all monthly and
+  // annual GL figures/deltas while keeping status/discrepancy counts visible.
+  const hasGlCreditMismatch =
+    core.glAvailable &&
+    states.some((s) => !money(s.row.gl3335Credit).equals(money(s.row.expectedPit)));
   // Because PIT for month M is normally remitted via GL 3335 debit in M+1 (or posted late),
-  // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed
-  // or when the previous December had a single-taxpayer cohort.
+  // null GL 3335 credit/debit/delta on every month row whenever any month or total is suppressed,
+  // when a prior period had a solo/unproven cohort, or when GL credit differs from expected PIT.
   const anyMonthSuppressed = states.some((s) => s.suppressed);
-  const suppressAllMonthGl = !core.glAvailable || anyMonthSuppressed || totalsSuppressed || prevYearUnsafe;
-  // Also null all eight annual GL totals when GL is unavailable/partial or any tax-year month is
-  // suppressed so partial ledger sums, remittance timing, or a single unposted solo month never
-  // reconstruct a solo taxpayer or misreport unchecked balances as zero.
-  const suppressAnnualGl = !core.glAvailable || anyMonthSuppressed || prevYearUnsafe;
+  const suppressAllMonthGl =
+    !core.glAvailable || anyMonthSuppressed || totalsSuppressed || prevYearUnsafe || hasGlCreditMismatch;
+  // Also null all eight annual GL totals when GL is unavailable/partial, any tax-year month is
+  // suppressed, a prior period is unsafe, or GL credit differs from expected PIT so partial
+  // ledger sums, remittance timing, or a partial posting subset never reconstruct a solo taxpayer.
+  const suppressAnnualGl =
+    !core.glAvailable || anyMonthSuppressed || prevYearUnsafe || hasGlCreditMismatch;
 
   let mismatchMonths = 0;
   let unpostedMonths = 0;

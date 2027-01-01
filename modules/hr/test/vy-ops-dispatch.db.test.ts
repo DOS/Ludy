@@ -2275,6 +2275,141 @@ suite('HR Vy ops bounded probation/contract pack (#14001)', () => {
       expect(apr.status).toBe('matched');
     }
 
+    // Case 7b (#14220): Partial posting subset leak guard (2 approved contractors A=500k & B=900k,
+    // only A posted to GL 3335 = 500k). Must null GL/delta fields while keeping mismatch status visible.
+    const partialPostRt = makeGlRuntime({
+      '2026': { openingCredit: '0', credit: '500000', debit: '500000', closingCredit: '0' },
+      '2026-04': { openingCredit: '0', credit: '500000', debit: '500000', closingCredit: '0' },
+    });
+    const partialPostRes = await partialPostRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: snapOrgId, idempotencyKey: `hr-vy-pit-ppost-${randomUUID().slice(0, 8)}` },
+    );
+    expect(partialPostRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (partialPostRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(partialPostRes.pack.status).toBe('mismatch');
+      expect(partialPostRes.pack.discrepancies.mismatchMonths).toBe(1);
+      expect(partialPostRes.pack.totalsSuppressed).toBe(false);
+      expect(partialPostRes.pack.totals.expectedTotalPit).toBe('1400000');
+      expect(partialPostRes.pack.totals.gl3335AnnualCredit).toBeNull();
+      expect(partialPostRes.pack.totals.gl3335AnnualDebit).toBeNull();
+      expect(partialPostRes.pack.totals.annualDelta).toBeNull();
+      expect(partialPostRes.pack.totals.unpaidRemaining).toBeNull();
+      const apr = partialPostRes.pack.months.find((m) => m.month === '2026-04')!;
+      expect(apr.status).toBe('mismatch');
+      expect(apr.gl3335Credit).toBeNull();
+      expect(apr.gl3335Debit).toBeNull();
+      expect(apr.delta).toBeNull();
+    }
+    expect(JSON.stringify(partialPostRes)).not.toContain('500000');
+    expect(JSON.stringify(partialPostRes)).not.toContain('900000');
+
+    // Case 7c (#14220): Race with stale GL credit (A=500k already posted, B=900k commits between
+    // computePitAnnualReconcile's read and buildPitAnnualReconcilePack's single-CTE snapshot).
+    const { orgId: staleGlOrgId } = await createOrg(rt, asUser(owner), 'Vy PIT Stale GL Race Org');
+    const staleGlEntityId = (
+      await adminPool.query<{ id: string }>(
+        `SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default = true LIMIT 1`,
+        [staleGlOrgId],
+      )
+    ).rows[0]!.id;
+    const sgCon1 = randomUUID();
+    const sgCon2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor (org_id, id, legal_entity_id, display_name, residency_status, status, created_by)
+       VALUES
+         ($1, $2, $3, 'PIT SG Con A', 'resident', 'active', $4),
+         ($1, $5, $3, 'PIT SG Con B', 'resident', 'active', $4)`,
+      [staleGlOrgId, sgCon1, staleGlEntityId, owner, sgCon2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.contractor_payout
+         (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description,
+          cost_function, gross_amount, pit_rate, pit_amount, net_amount, status, approved_by, approved_at, created_by)
+       VALUES
+         ($1, $2, $3, $4, '2026-04', '2026-04-10'::date, 'Consulting A',
+          'admin', 5000000, 0.1, 500000, 4500000, 'approved', $5, now(), $5)`,
+      [staleGlOrgId, randomUUID(), staleGlEntityId, sgCon1, owner],
+    );
+    let injectedStaleRace = false;
+    const staleGlRt = (() => {
+      const shippedWithFinance = ['kernel', 'hr', 'finance'] as const;
+      const staleRaceStub = defineQuery({
+        name: 'finance.ledger.period',
+        input: zHouseholdS1aGet,
+        access: ['owner', 'admin'],
+        handler: async (_ctx, inp) => {
+          if (!injectedStaleRace && inp.period === '2026') {
+            injectedStaleRace = true;
+            await adminPool.query(
+              `INSERT INTO ludy_hr.contractor_payout
+                 (org_id, id, legal_entity_id, contractor_id, payout_month, payout_date, description,
+                  cost_function, gross_amount, pit_rate, pit_amount, net_amount, status, approved_by, approved_at, created_by)
+               VALUES
+                 ($1, $2, $3, $4, '2026-04', '2026-04-20'::date, 'Consulting B',
+                  'admin', 9000000, 0.1, 900000, 8100000, 'approved', $5, now(), $5)`,
+              [staleGlOrgId, randomUUID(), staleGlEntityId, sgCon2, owner],
+            );
+          }
+          const isApr = inp.period === '2026-04' || inp.period === '2026';
+          return {
+            trialBalance: {
+              rows: [
+                {
+                  accountCode: '3335',
+                  accountName: 'PIT payable',
+                  parentCode: '333',
+                  level: 2,
+                  openingDebit: '0',
+                  openingCredit: '0',
+                  debit: isApr ? '500000' : '0',
+                  credit: isApr ? '500000' : '0',
+                  closingDebit: '0',
+                  closingCredit: '0',
+                },
+              ],
+            },
+          };
+        },
+      });
+      return new Runtime(createDb(appPool), {
+        manifests: [kernelManifest.tables, hrManifest.tables],
+        subjectVault: new SubjectVault(
+          new CredentialVault([parseVaultKey(randomBytes(32).toString('base64'))]).deriveKeys(SUBJECT_WRAP_INFO),
+        ),
+        readAuditKey: randomBytes(32),
+      }).register({
+        commands: [...buildKernelCommands({ shippedModules: shippedWithFinance }), ...hrCommands],
+        queries: [
+          ...kernelQueries({
+            inboundDomain: null,
+            apps: { shipped: shippedWithFinance, deployment: shippedWithFinance, entitlements: async () => ['full'] },
+          }),
+          ...hrQueries,
+          staleRaceStub,
+        ],
+      });
+    })();
+    const staleGlRes = await staleGlRt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'pit_annual_reconcile_pack', month },
+      { actor: asUser(owner), orgId: staleGlOrgId, idempotencyKey: `hr-vy-pit-sgrace-${randomUUID().slice(0, 8)}` },
+    );
+    expect(injectedStaleRace).toBe(true);
+    expect(staleGlRes.pack.kind).toBe('pit_annual_reconcile_pack');
+    if (staleGlRes.pack.kind === 'pit_annual_reconcile_pack') {
+      expect(staleGlRes.pack.status).toBe('mismatch');
+      expect(staleGlRes.pack.totals.expectedTotalPit).toBe('1400000');
+      expect(staleGlRes.pack.totals.gl3335AnnualCredit).toBeNull();
+      expect(staleGlRes.pack.totals.annualDelta).toBeNull();
+      const apr = staleGlRes.pack.months.find((m) => m.month === '2026-04')!;
+      expect(apr.gl3335Credit).toBeNull();
+      expect(apr.delta).toBeNull();
+    }
+    expect(JSON.stringify(staleGlRes)).not.toContain('500000');
+    expect(JSON.stringify(staleGlRes)).not.toContain('900000');
+
     // Case 8 (#14220): All-prior-year opening GL 3335 guard.
     // A solo unpaid cohort in year - 2 (2024-06) with empty year - 1 (2025) must still suppress
     // all 8 GL-derived totals and monthly GL columns in 2026.
