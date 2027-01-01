@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Unit tests for Messenger hover-intent channel prefetch and idle top-channel warming (#14116).
-import { QueryClient } from '@tanstack/react-query';
+import { QueryClient, QueryObserver, onlineManager } from '@tanstack/react-query';
 import type { MessengerMessageListResult } from '@ludy/kernel-contract';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -173,6 +173,7 @@ describe('isUnreadCacheStale (#14116)', () => {
 
 describe('prefetchMessengerChannel (#14116)', () => {
   afterEach(() => {
+    onlineManager.setOnline(true);
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -422,5 +423,137 @@ describe('prefetchMessengerChannel (#14116)', () => {
         'ch-2',
       ),
     ).resolves.toBeUndefined();
+  });
+
+  it('tracks mid-flight invalidation and restores prior invalidation when an invalidated query starts paused offline (#14339)', async () => {
+    stubBrowserEnv({ hasWindow: true, saveData: false });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.mount();
+    try {
+      const key = messengerMessageListQueryKey('ch-offline-1');
+      qc.setQueryData(key, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(false);
+      let fetchCalls = 0;
+      const pending = prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          currentOrg: 'acme',
+          fetchPage: async () => {
+            fetchCalls += 1;
+            return EMPTY_PAGE;
+          },
+        },
+        'ch-offline-1',
+      );
+
+      expect(qc.getQueryState(key)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(false);
+
+      await qc.invalidateQueries({ queryKey: key, exact: true });
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      onlineManager.setOnline(true);
+      await pending;
+      expect(fetchCalls).toBe(1);
+      expect(qc.getQueryState(key)?.isInvalidated).toBe(true);
+
+      const keyCancel = messengerMessageListQueryKey('ch-offline-cancel');
+      qc.setQueryData(keyCancel, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: keyCancel, exact: true });
+      onlineManager.setOnline(false);
+      const cancelledPending = prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          currentOrg: 'acme',
+          fetchPage: async () => EMPTY_PAGE,
+        },
+        'ch-offline-cancel',
+      );
+      expect(qc.getQueryState(keyCancel)?.fetchStatus).toBe('paused');
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(false);
+      await qc.cancelQueries({ queryKey: keyCancel, exact: true }, { revert: false });
+      await cancelledPending;
+      expect(qc.getQueryState(keyCancel)?.isInvalidated).toBe(true);
+
+      // Directly exercise the dataUpdateCount > dataUpdateCountBefore guard and restore branch
+      // when prefetchInfiniteQuery settles with status 'success', isInvalidated false, and unchanged dataUpdateCount.
+      onlineManager.setOnline(true);
+      const keyNoOp = messengerMessageListQueryKey('ch-offline-noop');
+      qc.setQueryData(keyNoOp, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: keyNoOp, exact: true });
+      const dataUpdateCountBefore = qc.getQueryState(keyNoOp)?.dataUpdateCount ?? 0;
+      const prefetchSpy = vi.spyOn(qc, 'prefetchInfiniteQuery').mockImplementationOnce(async () => {
+        qc.getQueryCache().find({ queryKey: keyNoOp, exact: true })?.setState({ isInvalidated: false });
+      });
+      try {
+        await prefetchMessengerChannel(
+          {
+            queryClient: qc,
+            orgSlug: 'acme',
+            currentOrg: 'acme',
+            fetchPage: async () => EMPTY_PAGE,
+          },
+          'ch-offline-noop',
+        );
+      } finally {
+        prefetchSpy.mockRestore();
+      }
+      expect(qc.getQueryState(keyNoOp)?.status).toBe('success');
+      expect(qc.getQueryState(keyNoOp)?.dataUpdateCount).toBe(dataUpdateCountBefore);
+      expect(qc.getQueryState(keyNoOp)?.isInvalidated).toBe(true);
+
+      // Default revert cancel (revert: true) with an active observer must preserve isInvalidated
+      // without triggering an extra active refetch that could race an optimistic send.
+      onlineManager.setOnline(true);
+      const keyRevert = messengerMessageListQueryKey('ch-offline-revert');
+      qc.setQueryData(keyRevert, { pages: [EMPTY_PAGE], pageParams: [undefined] });
+      await qc.invalidateQueries({ queryKey: keyRevert, exact: true });
+      let revertFetchCalls = 0;
+      let resolveRevert: ((value: MessengerMessageListResult) => void) | undefined;
+      const revertPending = prefetchMessengerChannel(
+        {
+          queryClient: qc,
+          orgSlug: 'acme',
+          currentOrg: 'acme',
+          fetchPage: () => {
+            revertFetchCalls += 1;
+            return new Promise<MessengerMessageListResult>((resolve) => {
+              resolveRevert = resolve;
+            });
+          },
+        },
+        'ch-offline-revert',
+      );
+      expect(qc.getQueryState(keyRevert)?.fetchStatus).toBe('fetching');
+      const observerQueryFn = vi.fn(async () => ({
+        pages: [EMPTY_PAGE],
+        pageParams: [undefined],
+      }));
+      const observer = new QueryObserver(qc, {
+        queryKey: keyRevert,
+        queryFn: observerQueryFn,
+        staleTime: Infinity,
+        refetchOnMount: false,
+      });
+      const unsubObserver = observer.subscribe(() => undefined);
+      try {
+        await qc.cancelQueries({ queryKey: keyRevert, exact: true });
+        await revertPending;
+        expect(qc.getQueryState(keyRevert)?.isInvalidated).toBe(true);
+        expect(revertFetchCalls).toBe(1);
+        expect(observerQueryFn).not.toHaveBeenCalled();
+      } finally {
+        resolveRevert?.(EMPTY_PAGE);
+        unsubObserver();
+      }
+    } finally {
+      onlineManager.setOnline(true);
+      qc.unmount();
+    }
   });
 });
