@@ -54,6 +54,7 @@ import { ConfirmDialog } from './confirm-dialog.tsx';
 import { notesInstalled } from './notes-panel.tsx';
 import { AiActionButton } from './ai-action-button.tsx';
 import { ProjectIntakeFormsDialog } from './project-intake-forms-dialog.tsx';
+import { ProjectNativeShareButton } from './projects/project-native-share-button.tsx';
 import { PortalFeedbackVyReplyBar } from './projects/portal-feedback-vy-reply-bar.tsx';
 import { PortalNotificationVyBar } from './projects/portal-notification-vy-bar.tsx';
 import { ProjectPortalCsatPanel } from './projects/project-portal-csat-panel.tsx';
@@ -2744,23 +2745,41 @@ export function ProjectPortalPanelView({
           </DialogHeader>
           <div className="space-y-3">
             <p className="text-xs font-medium text-muted-foreground">{tokenDialog.label}</p>
-            <div className="flex flex-col gap-2 sm:flex-row">
+            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
               <Input
                 ref={tokenFieldRef}
                 readOnly
                 value={tokenDialog.url}
                 data-testid="portal-one-time-url"
-                className="min-h-11 font-mono text-xs"
+                className="min-h-11 min-w-0 flex-1 font-mono text-xs sm:min-w-48"
               />
-              <Button
-                type="button"
-                className="min-h-11 shrink-0"
-                data-testid="portal-copy-url-btn"
-                onClick={() => void handleCopyToken()}
-              >
-                <ProjectIcon name={copied ? 'check' : 'template'} className="mr-1.5 size-4" />
-                {copied ? t('copiedBtn') : t('copyBtn')}
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  className="min-h-11 shrink-0"
+                  data-testid="portal-copy-url-btn"
+                  onClick={() => void handleCopyToken()}
+                >
+                  <ProjectIcon name={copied ? 'check' : 'template'} className="mr-1.5 size-4" />
+                  {copied ? t('copiedBtn') : t('copyBtn')}
+                </Button>
+                <ProjectNativeShareButton
+                  url={tokenDialog.url}
+                  title={tokenDialog.label}
+                  label={t('shareBtn')}
+                  ariaLabel={t('shareAriaLabel', { label: tokenDialog.label })}
+                  sharedToast={t('sharedToast')}
+                  copiedToast={t('copiedToast')}
+                  failedToast={t('shareFailedToast')}
+                  testId="portal-share-url-btn"
+                  onShared={() => setCopied(false)}
+                  onCopied={() => setCopied(true)}
+                  createStaleCheck={() => {
+                    const ctx = capturePortalOrgEpochContext(queryClient);
+                    return () => !isSamePortalOrgEpochContext(queryClient, ctx);
+                  }}
+                />
+              </div>
             </div>
           </div>
           <DialogFooter>

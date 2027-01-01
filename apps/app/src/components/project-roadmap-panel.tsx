@@ -33,6 +33,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Textarea } from '@ludy/ui/components/textarea';
 import { SafeRoadmapMarkdown } from './roadmap-markdown.tsx';
+import { ProjectNativeShareButton } from './projects/project-native-share-button.tsx';
 import { SendToTriageDialog } from './send-to-triage-dialog.tsx';
 import { Empty, ErrorText, ListSkeleton } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
@@ -660,6 +661,16 @@ export function ProjectRoadmapPanel({ orgSlug }: { orgSlug: string }) {
                   >
                     {t('copyLinkBtn')}
                   </Button>
+                  <ProjectNativeShareButton
+                    url={publicBoardShareUrl(boardsQuery.data?.orgSlug ?? orgSlug, activeBoard.slug)}
+                    title={activeBoard.title}
+                    label={t('shareBtn')}
+                    ariaLabel={t('shareAriaLabel', { title: activeBoard.title })}
+                    sharedToast={t('sharedShareLink')}
+                    copiedToast={t('copiedShareLink')}
+                    failedToast={t('shareFailedToast')}
+                    testId="roadmap-admin-share-link-btn"
+                  />
                   <Button
                     type="button"
                     variant="outline"
