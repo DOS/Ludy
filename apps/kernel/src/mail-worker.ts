@@ -1207,15 +1207,19 @@ async function syncSingleMailbox(
     let nextFolderIndex = 0;
     let nextCustomFolderOffset =
       customFoldersToSync.length > 0 ? priorCustomFolderOffset % customFoldersToSync.length : 0;
-    const serializeImapCursor = () => {
+    const initialCustomFolderOffset = nextCustomFolderOffset;
+    const serializeImapCursor = (
+      folderIndexValue = nextFolderIndex,
+      customFolderOffsetValue = nextCustomFolderOffset,
+    ) => {
       const build = (flagOffsets: Record<string, number>) =>
         JSON.stringify({
           v: 1,
           flagOffsets,
           ...(Object.keys(nextCondstoreAfterUids).length > 0 ? { condstoreAfterUids: nextCondstoreAfterUids } : {}),
           ...(Object.keys(nextCondstoreTargets).length > 0 ? { condstoreTargets: nextCondstoreTargets } : {}),
-          ...(nextFolderIndex > 0 ? { nextFolderIndex } : {}),
-          ...(nextCustomFolderOffset > 0 ? { customFolderOffset: nextCustomFolderOffset } : {}),
+          ...(folderIndexValue > 0 ? { nextFolderIndex: folderIndexValue } : {}),
+          ...(customFolderOffsetValue > 0 ? { customFolderOffset: customFolderOffsetValue } : {}),
         });
       const full = build(nextFlagOffsets);
       if (full.length <= MAIL_MAX_CURSOR_CHARS) return full;
@@ -1431,7 +1435,10 @@ async function syncSingleMailbox(
         providerFolderId: f.providerFolderId,
         uid,
       }));
-      const cursorToSave = serializeImapCursor();
+      // Persist the pass-start rotation offsets on per-folder flushes so a single changed folder does not
+      // trigger an extra empty cursor-reset apply at pass end when the remaining folders finish idle (#14295).
+      // Mid-pass budget stops and custom-folder batch rotations still commit via the single post-loop flush.
+      const cursorToSave = serializeImapCursor(startFolderIdx, initialCustomFolderOffset);
 
       await applyParsedSyncBatch({
         deps,
