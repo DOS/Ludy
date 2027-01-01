@@ -454,6 +454,32 @@ export const FLOW_TRIGGER_SPECS: Readonly<Record<FlowTriggerEvent, TriggerSpec>>
       'depreciation.hasData': { kind: 'boolean' },
     },
   },
+  'finance.recurring_sales.due': {
+    module: 'finance',
+    confidential: false,
+    fields: {
+      'recurringSales.legalEntityId': { kind: 'string' },
+      'recurringSales.asOfDate': { kind: 'string' },
+      'recurringSales.period': { kind: 'string' },
+      'recurringSales.horizonDays': { kind: 'number' },
+      'recurringSales.currency': { kind: 'string' },
+      'recurringSales.bucket': { kind: 'string' },
+      'recurringSales.bucketLabel': { kind: 'string' },
+      'recurringSales.activeScheduleCount': { kind: 'number' },
+      'recurringSales.pausedScheduleCount': { kind: 'number' },
+      'recurringSales.endedScheduleCount': { kind: 'number' },
+      'recurringSales.dueTodayCount': { kind: 'number' },
+      'recurringSales.dueWithinHorizonCount': { kind: 'number' },
+      'recurringSales.dueWithinHorizonTotal': { kind: 'decimal' },
+      'recurringSales.unissuedCount': { kind: 'number' },
+      'recurringSales.unissuedTotal': { kind: 'decimal' },
+      'recurringSales.overdueCount': { kind: 'number' },
+      'recurringSales.failedRunCount': { kind: 'number' },
+      'recurringSales.needsReview': { kind: 'boolean' },
+      'recurringSales.truncated': { kind: 'boolean' },
+      'recurringSales.hasData': { kind: 'boolean' },
+    },
+  },
   'projects.task.created': {
     module: 'projects',
     confidential: false,
@@ -1410,6 +1436,22 @@ export function normalizeTriggerEvent(
         recordId: legalEntityId,
         ids: { legalEntityId },
         scalars: { month },
+      };
+    }
+    case 'finance.recurring_sales.due': {
+      // Strictly exclude caller-supplied amounts, counts, horizon overrides, customer names, invoice IDs, or line descriptions.
+      // Aggregate recurring sales facts are always hydrated authoritatively via finance.flow.recurring_sales_due_candidates_eval.
+      const legalEntityId = readUuid(rawPayload, 'legalEntityId', 'legal_entity_id');
+      const rawAsOfDate = readStr(rawPayload, 'asOfDate', 'as_of_date');
+      const asOfDate =
+        rawAsOfDate !== null && /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(rawAsOfDate)
+          ? rawAsOfDate
+          : null;
+      return {
+        eventType,
+        recordId: legalEntityId,
+        ids: { legalEntityId },
+        scalars: { asOfDate },
       };
     }
     case 'finance.expense_budget.threshold_crossed': {

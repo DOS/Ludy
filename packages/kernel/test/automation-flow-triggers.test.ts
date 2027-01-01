@@ -2190,3 +2190,97 @@ describe('Wave 46-5 PDPL-safe hr.leave.carryover_expiring trigger and template (
     expect(copy).not.toMatch(/admin-only review task|chỉ cho quản trị viên/i);
   });
 });
+
+describe('Wave 47-1 finance.recurring_sales.due trigger & starter template (#14271)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000971';
+  const SCHEDULE_ID = '00000000-0000-4000-8000-000000000972';
+  const INVOICE_ID = '00000000-0000-4000-8000-000000000973';
+
+  it('normalizes finance.recurring_sales.due without trusting caller amounts, counts, horizon overrides, customer names, invoice IDs, or line descriptions', () => {
+    const res = normalizeTriggerEvent('finance.recurring_sales.due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-01-15',
+      horizonDays: 90,
+      dueTodayCount: 99,
+      dueWithinHorizonCount: 88,
+      dueWithinHorizonTotal: '777777777',
+      unissuedCount: 66,
+      overdueCount: 55,
+      scheduleId: SCHEDULE_ID,
+      einvoiceDraftId: INVOICE_ID,
+      buyerName: 'Secret VIP Customer Co',
+      buyerTaxCode: '0319998887',
+      buyerEmail: 'vip@secret.vn',
+      lineDescription: 'Confidential Retainer Package',
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ asOfDate: '2027-01-15' });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '90',
+      '99',
+      '88',
+      '777777777',
+      '66',
+      '55',
+      SCHEDULE_ID,
+      INVOICE_ID,
+      'Secret VIP Customer Co',
+      '0319998887',
+      'vip@secret.vn',
+      'Confidential Retainer Package',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('finance.recurring_sales.due', {
+      legalEntityId: ENTITY_ID,
+      asOfDate: '2027-13-45',
+    });
+    expect(invalid.scalars).toEqual({ asOfDate: null });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.recurring_sales.due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('recurringSales.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) =>
+        /buyer|customer|party|invoiceId|scheduleId|line|description|taxCode|email|address/i.test(k),
+      ),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup recurring_sales_due_review template with AI-off fallback, Vy-only rule, and zero auto-issue', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('recurring_sales_due_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.recurring_sales.due');
+    expect(tpl!.triggerConfig).toEqual({ horizonDays: 14 });
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(() => zFlowSteps.parse(steps)).not.toThrow();
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('recurringSales.period');
+    expect(String(steps[1]?.config.description)).toContain('không tự động phát hành');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(
+      steps.some((s) => /^(finance)\.(einvoice|recurring_sales|voucher|journal)/i.test(s.actionType)),
+    ).toBe(false);
+  });
+});
