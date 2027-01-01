@@ -1605,9 +1605,7 @@ export const mailThreadMove = defineCommand({
         AND f.mailbox_id = tf.mailbox_id
         AND f.id = tf.folder_id
         AND f.kind NOT IN ('sent', 'drafts')
-      RETURNING CASE WHEN f.kind = 'custom' AND f.id <> ${targetFolder.id}::uuid THEN f.provider_folder_id ELSE NULL END AS provider_folder_id`.execute(
-      ctx.trx,
-    );
+      RETURNING CASE WHEN f.kind = 'custom' AND f.id <> ${targetFolder.id}::uuid THEN f.provider_folder_id ELSE NULL END AS provider_folder_id`.execute(ctx.trx);
     const removeLabels = removedCustomLabels.rows
       .map((r) => r.provider_folder_id)
       .filter((id): id is string => typeof id === 'string' && id.length > 0);

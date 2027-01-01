@@ -2524,6 +2524,26 @@ function sanitizeWritebackErrorCode(raw: string): string {
   return cleaned.length > 0 ? cleaned : 'MAILBOX_WRITEBACK_FAILED';
 }
 
+type ClaimedWritebackThreadRow = {
+  id: string;
+  writeback_gen: string;
+  provider_thread_id: string;
+  pending_move_folder_id: string | null;
+  pending_move_gen: string | null;
+  pending_move_at: Date | null;
+  pending_move_remove_labels: string[];
+  target_folder_kind: string | null;
+  target_provider_folder_id: string | null;
+  pending_read: boolean | null;
+  pending_read_gen: string | null;
+  pending_read_at: Date | null;
+  pending_flag: boolean | null;
+  pending_flag_gen: string | null;
+  writeback_cursor_at: Date | null;
+  writeback_cursor_id: string | null;
+  writeback_attempts: number;
+};
+
 export const mailSyncWritebackClaim = defineCommand({
   name: 'mail.sync.writeback_claim',
   input: zMailSyncWritebackPendingInput,
@@ -2535,25 +2555,7 @@ export const mailSyncWritebackClaim = defineCommand({
     const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
     const leaseUntil = new Date(ctx.now.getTime() + WRITEBACK_LEASE_SECONDS * 1000);
 
-    const threads = await sql<{
-      id: string;
-      writeback_gen: string;
-      provider_thread_id: string;
-      pending_move_folder_id: string | null;
-      pending_move_gen: string | null;
-      pending_move_at: Date | null;
-      pending_move_remove_labels: string[];
-      target_folder_kind: string | null;
-      target_provider_folder_id: string | null;
-      pending_read: boolean | null;
-      pending_read_gen: string | null;
-      pending_read_at: Date | null;
-      pending_flag: boolean | null;
-      pending_flag_gen: string | null;
-      writeback_cursor_at: Date | null;
-      writeback_cursor_id: string | null;
-      writeback_attempts: number;
-    }>`
+    const threads = await sql<ClaimedWritebackThreadRow>`
       WITH due AS (
         SELECT t.id
         FROM ludy_mail.thread t

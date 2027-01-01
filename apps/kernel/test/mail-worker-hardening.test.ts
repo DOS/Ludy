@@ -270,7 +270,8 @@ describe('mail-worker P1 hardening (#13572)', () => {
         if (name === 'mail.sync.imap_state') return imapState;
         throw new Error(`unexpected query ${name}`);
       },
-      async execute(_name: string, input: MailSyncApplyInput) {
+      async execute(name: string, input: MailSyncApplyInput) {
+        if (name === 'mail.sync.writeback_claim') return { items: [] };
         singleResetApplies.push(input);
         return { mailboxId: MAILBOX_ID, upserted: input.messages.length, deleted: 0, flagUpdated: 0 };
       },
