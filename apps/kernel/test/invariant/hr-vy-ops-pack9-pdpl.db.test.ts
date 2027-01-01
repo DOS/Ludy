@@ -10,7 +10,7 @@
 //   `cashCliffsSuppressed` oracle neutralization (month-0 offer, month+1 offer, month+1
 //   recurring allowance), cost-only solo branch x function suppression with matching
 //   `employer_burden_included = false`, and `employer_burden_included` mismatch suppression
-//   across departments and branches.
+//   across departments (Case 12) and isolated branches (Case 12b).
 // Part of the invariant suite (docs/security/invariant-suite.md): imports only code under
 // test and ./fixtures/.
 import { randomUUID } from 'node:crypto';
@@ -140,12 +140,65 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
     }
   }
 
+  function expectPack9(
+    res: HrVyOpsDispatchResult,
+  ): Extract<HrVyOpsDispatchResult['pack'], { kind: 'payroll_budget_and_dept_cost_pack' }> {
+    expect(res.pack.kind).toBe('payroll_budget_and_dept_cost_pack');
+    if (res.pack.kind !== 'payroll_budget_and_dept_cost_pack') {
+      throw new Error(`Expected payroll_budget_and_dept_cost_pack, got ${res.pack.kind}`);
+    }
+    return res.pack;
+  }
+
+  function assertBudgetScopeSuppressed(
+    scope: Extract<HrVyOpsDispatchResult['pack'], { kind: 'payroll_budget_and_dept_cost_pack' }>['budgetDepartments'][number],
+  ): void {
+    expect(scope.suppressed).toBe(true);
+    expect(scope.status).toBe('no_budget');
+    expect(scope.budgetCap).toBeNull();
+    expect(scope.actualPayroll).toBeNull();
+    expect(scope.committedOffers).toBeNull();
+    expect(scope.plannedHires).toBeNull();
+    expect(scope.actualPlusCommitted).toBeNull();
+    expect(scope.totalForecast).toBeNull();
+    expect(scope.varianceVsActual).toBeNull();
+    expect(scope.varianceVsCommitted).toBeNull();
+    expect(scope.varianceVsForecast).toBeNull();
+    expect(scope.utilizationActualPct).toBeNull();
+    expect(scope.utilizationCommittedPct).toBeNull();
+    expect(scope.utilizationForecastPct).toBeNull();
+  }
+
+  function assertCostAllocationSuppressed(
+    alloc: Extract<HrVyOpsDispatchResult['pack'], { kind: 'payroll_budget_and_dept_cost_pack' }>['deptCost']['accountAllocations'][number],
+  ): void {
+    expect(alloc.suppressed).toBe(true);
+    expect(alloc.grossPay).toBeNull();
+    expect(alloc.employerInsuranceAndUnion).toBeNull();
+    expect(alloc.totalPersonnelCost).toBeNull();
+  }
+
+  function assertCostDeptSuppressed(
+    dept: Extract<HrVyOpsDispatchResult['pack'], { kind: 'payroll_budget_and_dept_cost_pack' }>['deptCost']['departments'][number],
+  ): void {
+    expect(dept.suppressed).toBe(true);
+    expect(dept.grossPay).toBeNull();
+    expect(dept.employerInsurance).toBeNull();
+    expect(dept.employerUnionFee).toBeNull();
+    expect(dept.employerCost).toBeNull();
+    expect(dept.approvedTripExpenses).toBeNull();
+    expect(dept.totalPersonnelCost).toBeNull();
+  }
+
   beforeAll(async () => {
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
-    await root.query(`CREATE DATABASE ${dbName}`);
-    await root.end();
+    try {
+      await root.query(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await root.end();
+    }
 
     const base = new URL(ADMIN);
     base.pathname = `/${dbName}`;
@@ -264,37 +317,35 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH, stageTasks: true, language: 'vi' },
       { actor: asUser(admin), orgId: safeOrg, idempotencyKey: `inv-p9-safe-${randomUUID().slice(0, 8)}` },
     );
-    expect(safeRes.pack.kind).toBe('payroll_budget_and_dept_cost_pack');
+    const safePack = expectPack9(safeRes);
     expect(safeRes.autoApproved).toBe(0);
     expect(safeRes.autoTerminated).toBe(0);
     expect(safeRes.outboundSendsCreated).toBe(0);
     expect(safeRes.requiresHumanApproval).toBe(true);
-    if (safeRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(safeRes.pack.budgetAvailable).toBe(true);
-      expect(safeRes.pack.budgetTotalsSuppressed).toBe(false);
-      expect(safeRes.pack.budgetOrg.status).toBe('over_budget');
-      expect(safeRes.pack.budgetOrg.actualPayroll).toBe('109800000');
-      expect(safeRes.pack.budgetOrg.varianceVsActual).toBe('-9800000');
-      expect(safeRes.pack.deptCost.totalsSuppressed).toBe(false);
-      expect(safeRes.pack.deptCost.employerCost).toBe('109800000');
-      expect(safeRes.pack.deptCost.accountAllocations).toHaveLength(2);
-      const adminAlloc = safeRes.pack.deptCost.accountAllocations.find((a) => a.payFunction === 'admin');
-      const salesAlloc = safeRes.pack.deptCost.accountAllocations.find((a) => a.payFunction === 'sales');
-      expect(adminAlloc).toMatchObject({
-        accountCode: 'TT133: 6422 / TT99: 6421',
-        employeeCount: 2,
-        suppressed: false,
-        totalPersonnelCost: '48800000',
-      });
-      expect(salesAlloc).toMatchObject({
-        accountCode: 'TT133: 6421 / TT99: 6411',
-        employeeCount: 2,
-        suppressed: false,
-        totalPersonnelCost: '61000000',
-      });
-      expect(safeRes.pack.budgetDepartments).toHaveLength(2);
-      expect(safeRes.pack.budgetDepartments.every((d) => !d.suppressed)).toBe(true);
-    }
+    expect(safePack.budgetAvailable).toBe(true);
+    expect(safePack.budgetTotalsSuppressed).toBe(false);
+    expect(safePack.budgetOrg.status).toBe('over_budget');
+    expect(safePack.budgetOrg.actualPayroll).toBe('109800000');
+    expect(safePack.budgetOrg.varianceVsActual).toBe('-9800000');
+    expect(safePack.deptCost.totalsSuppressed).toBe(false);
+    expect(safePack.deptCost.employerCost).toBe('109800000');
+    expect(safePack.deptCost.accountAllocations).toHaveLength(2);
+    const adminAlloc = safePack.deptCost.accountAllocations.find((a) => a.payFunction === 'admin');
+    const salesAlloc = safePack.deptCost.accountAllocations.find((a) => a.payFunction === 'sales');
+    expect(adminAlloc).toMatchObject({
+      accountCode: 'TT133: 6422 / TT99: 6421',
+      employeeCount: 2,
+      suppressed: false,
+      totalPersonnelCost: '48800000',
+    });
+    expect(salesAlloc).toMatchObject({
+      accountCode: 'TT133: 6421 / TT99: 6411',
+      employeeCount: 2,
+      suppressed: false,
+      totalPersonnelCost: '61000000',
+    });
+    expect(safePack.budgetDepartments).toHaveLength(2);
+    expect(safePack.budgetDepartments.every((d) => !d.suppressed)).toBe(true);
 
     expect(safeRes.stagedTaskIds).toHaveLength(1);
     const taskRow = (
@@ -333,10 +384,8 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: '2025-12' },
       { actor: asUser(owner), orgId: preOrg, idempotencyKey: `inv-p9-pre-${randomUUID().slice(0, 8)}` },
     );
-    expect(pre2026.pack.kind).toBe('payroll_budget_and_dept_cost_pack');
-    if (pre2026.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(pre2026.pack.budgetAvailable).toBe(false);
-    }
+    const prePack = expectPack9(pre2026);
+    expect(prePack.budgetAvailable).toBe(false);
   }, 60_000);
 
   it('Cases 2-5: enforces k-anonymity complementary suppression across zero-pay, unassigned, mixed-insurance, and diverging ranks (#14246)', async () => {
@@ -387,6 +436,26 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { employeeId: cEmpBig1, employmentId: cEmplBig1, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
       { employeeId: cEmpBig2, employmentId: cEmplBig2, gross: '20000000.00', employerInsurance: '0.00', unionFee: '0.00', employerCost: '20000000.00' },
     ]);
+    // Phase 2a: verify zero-pay complementary suppression strictly BEFORE adding solo trip expense or offer.
+    const compPayOnlyRes = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
+      { actor: asUser(owner), orgId: compOrg, idempotencyKey: `inv-p9-comp-pay-${randomUUID().slice(0, 8)}` },
+    );
+    const compPayOnlyPack = expectPack9(compPayOnlyRes);
+    assertNoSecrets(
+      compPayOnlyRes,
+      ['31234567', 'Solo Paid Name', 'Solo Zero Name', 'Solo Paid Dept'],
+      'Case 2 (pay only)',
+    );
+    expect(compPayOnlyPack.deptCost.departments).toHaveLength(3);
+    for (const d of compPayOnlyPack.deptCost.departments) assertCostDeptSuppressed(d);
+    expect(compPayOnlyPack.budgetDepartments).toHaveLength(3);
+    for (const d of compPayOnlyPack.budgetDepartments) assertBudgetScopeSuppressed(d);
+    expect(compPayOnlyPack.deptCost.accountAllocations).toHaveLength(2);
+    for (const a of compPayOnlyPack.deptCost.accountAllocations) assertCostAllocationSuppressed(a);
+
+    // Phase 2b: add 1 solo trip expense and 1 solo committed offer to verify independent suppression flags.
     await adminPool.query(
       `INSERT INTO ludy_hr.staff_expense_claim
          (org_id, id, legal_entity_id, employee_id, department_id, category, expense_on, amount, status, created_by)
@@ -410,24 +479,25 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: compOrg, idempotencyKey: `inv-p9-comp-${randomUUID().slice(0, 8)}` },
     );
-    expect(compRes.pack.kind).toBe('payroll_budget_and_dept_cost_pack');
+    const compPack = expectPack9(compRes);
     assertNoSecrets(
       compRes,
       ['31234567', '4567890', '28765432', 'Solo Paid Name', 'Solo Zero Name', 'Solo Offer Candidate', 'Solo Paid Dept'],
-      'Case 2',
+      'Case 2 (with trip & offer)',
     );
-    if (compRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(compRes.pack.deptCost.departments.every((d) => d.suppressed)).toBe(true);
-      expect(compRes.pack.budgetDepartments.every((d) => d.suppressed)).toBe(true);
-      expect(compRes.pack.deptCost.accountAllocations.every((a) => a.suppressed)).toBe(true);
-      expect(compRes.pack.deptCost.tripExpensesSuppressed).toBe(true);
-      expect(compRes.pack.deptCost.approvedTripExpenses).toBeNull();
-      expect(compRes.pack.deptCost.totalPersonnelCost).toBeNull();
-      expect(compRes.pack.committedOffersSuppressed).toBe(true);
-      expect(compRes.pack.budgetOrg.committedOffers).toBeNull();
-      expect(compRes.pack.budgetOrg.actualPlusCommitted).toBeNull();
-      expect(compRes.pack.budgetOrg.totalForecast).toBeNull();
-    }
+    expect(compPack.deptCost.departments).toHaveLength(3);
+    for (const d of compPack.deptCost.departments) assertCostDeptSuppressed(d);
+    expect(compPack.budgetDepartments).toHaveLength(3);
+    for (const d of compPack.budgetDepartments) assertBudgetScopeSuppressed(d);
+    expect(compPack.deptCost.accountAllocations).toHaveLength(2);
+    for (const a of compPack.deptCost.accountAllocations) assertCostAllocationSuppressed(a);
+    expect(compPack.deptCost.tripExpensesSuppressed).toBe(true);
+    expect(compPack.deptCost.approvedTripExpenses).toBeNull();
+    expect(compPack.deptCost.totalPersonnelCost).toBeNull();
+    expect(compPack.committedOffersSuppressed).toBe(true);
+    expect(compPack.budgetOrg.committedOffers).toBeNull();
+    expect(compPack.budgetOrg.actualPlusCommitted).toBeNull();
+    expect(compPack.budgetOrg.totalForecast).toBeNull();
 
     // Case 3: Unassigned solo paid employee (omitted from departmentSplits) triggers complementary
     // suppression against a visible 2-person department so orgTotal - visible never leaks unassigned pay.
@@ -463,11 +533,10 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: unassOrg, idempotencyKey: `inv-p9-unass-${randomUUID().slice(0, 8)}` },
     );
+    const unassPack = expectPack9(unassRes);
     assertNoSecrets(unassRes, ['41111222', 'Unassigned Solo Name', uSolo], 'Case 3');
-    if (unassRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(unassRes.pack.budgetDepartments).toHaveLength(1);
-      expect(unassRes.pack.budgetDepartments[0]!.suppressed).toBe(true);
-    }
+    expect(unassPack.budgetDepartments).toHaveLength(1);
+    assertBudgetScopeSuppressed(unassPack.budgetDepartments[0]!);
 
     // Case 4: 2-person department with 1 insured and 1 uninsured employee MUST be suppressed so
     // employerInsurance / unionFee never expose the insured employee's statutory wage.
@@ -506,13 +575,13 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: insOrg, idempotencyKey: `inv-p9-ins-${randomUUID().slice(0, 8)}` },
     );
+    const insPack = expectPack9(insRes);
     assertNoSecrets(insRes, ['4321000', '432100', 'Insured Solo'], 'Case 4');
-    if (insRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(insRes.pack.deptCost.totalsSuppressed).toBe(true);
-      expect(insRes.pack.deptCost.employerInsurance).toBeNull();
-      expect(insRes.pack.deptCost.employerUnionFee).toBeNull();
-      expect(insRes.pack.deptCost.departments[0]!.suppressed).toBe(true);
-    }
+    expect(insPack.deptCost.totalsSuppressed).toBe(true);
+    expect(insPack.deptCost.employerInsurance).toBeNull();
+    expect(insPack.deptCost.employerUnionFee).toBeNull();
+    expect(insPack.deptCost.departments).toHaveLength(1);
+    assertCostDeptSuppressed(insPack.deptCost.departments[0]!);
 
     // Case 5: Diverging budget vs cost complement ranks (shared suppression set) + cross-month offers.
     const { orgId: divOrg, entityId: divEntity } = await createBudgetCaseOrg('Inv Pack9 Div Comp Org');
@@ -600,13 +669,20 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: divOrg, idempotencyKey: `inv-p9-div-${randomUUID().slice(0, 8)}` },
     );
+    const divPack = expectPack9(divRes);
     assertNoSecrets(divRes, ['27654321', '19876543', '11111111', 'Div Candidate'], 'Case 5');
-    if (divRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(divRes.pack.suppressedBudgetDepartmentCount).toBe(divRes.pack.deptCost.suppressedDepartmentCount);
-      const visibleBudget = divRes.pack.budgetDepartments.filter((d) => !d.suppressed);
-      const visibleCost = divRes.pack.deptCost.departments.filter((d) => !d.suppressed);
-      expect(visibleBudget.length).toBe(visibleCost.length);
-    }
+    expect(divPack.budgetDepartments).toHaveLength(4);
+    expect(divPack.deptCost.departments).toHaveLength(4);
+    expect(divPack.suppressedBudgetDepartmentCount).toBe(divPack.deptCost.suppressedDepartmentCount);
+    const visibleBudget = divPack.budgetDepartments.filter((d) => !d.suppressed);
+    const visibleCost = divPack.deptCost.departments.filter((d) => !d.suppressed);
+    expect(visibleBudget.length).toBeGreaterThanOrEqual(1);
+    // Distinct dept totals (D1=40M, D2=50M, D3=60M, D4=27.654321M) prove BOTH views expose the exact same department set.
+    expect(visibleBudget.map((d) => d.actualPayroll).sort()).toEqual(
+      visibleCost.map((d) => d.employerCost).sort(),
+    );
+    for (const d of divPack.budgetDepartments.filter((x) => x.suppressed)) assertBudgetScopeSuppressed(d);
+    for (const d of divPack.deptCost.departments.filter((x) => x.suppressed)) assertCostDeptSuppressed(d);
   }, 60_000);
 
   it('Cases 6-9: enforces joint-cell, piece-rate, insurance-cell, and dept x branch guards (#14246)', async () => {
@@ -660,10 +736,10 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: jfOrg, idempotencyKey: `inv-p9-jf-${randomUUID().slice(0, 8)}` },
     );
+    const jfPack = expectPack9(jfRes);
     assertNoSecrets(jfRes, ['33445566'], 'Case 6');
-    if (jfRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(jfRes.pack.deptCost.accountAllocations.every((a) => a.suppressed)).toBe(true);
-    }
+    expect(jfPack.deptCost.accountAllocations).toHaveLength(3);
+    for (const a of jfPack.deptCost.accountAllocations) assertCostAllocationSuppressed(a);
 
     // Case 7: Piece-rate employee with base_wage=0 and no locked piece pay + 1 monthly employee
     // (no payroll run): run-rate MUST suppress the dept and org budgetCap so the monthly wage never leaks.
@@ -702,17 +778,15 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: prOrg, idempotencyKey: `inv-p9-pr-${randomUUID().slice(0, 8)}` },
     );
+    const prPack = expectPack9(prRes);
     assertNoSecrets(prRes, ['22334455'], 'Case 7');
-    if (prRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(prRes.pack.budgetTotalsSuppressed).toBe(true);
-      expect(prRes.pack.budgetOrg.budgetCap).toBeNull();
-      expect(prRes.pack.budgetOrg.status).toBe('no_budget');
-      expect(prRes.pack.overBudgetScopeCount).toBe(0);
-      expect(prRes.pack.nearCapScopeCount).toBe(0);
-      expect(prRes.pack.budgetDepartments[0]!.suppressed).toBe(true);
-      expect(prRes.pack.budgetDepartments[0]!.budgetCap).toBeNull();
-      expect(prRes.pack.budgetDepartments[0]!.status).toBe('no_budget');
-    }
+    expect(prPack.budgetTotalsSuppressed).toBe(true);
+    expect(prPack.budgetOrg.budgetCap).toBeNull();
+    expect(prPack.budgetOrg.status).toBe('no_budget');
+    expect(prPack.overBudgetScopeCount).toBe(0);
+    expect(prPack.nearCapScopeCount).toBe(0);
+    expect(prPack.budgetDepartments).toHaveLength(1);
+    assertBudgetScopeSuppressed(prPack.budgetDepartments[0]!);
 
     // Case 8: Per-amount dept x payFunction solo-cell guard (insurance leak when every partition has >= 2 contributors).
     const { orgId: insCellOrg, entityId: insCellEntity } = await createBudgetCaseOrg('Inv Pack9 DeptFn Ins Org');
@@ -764,10 +838,10 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: insCellOrg, idempotencyKey: `inv-p9-ic-${randomUUID().slice(0, 8)}` },
     );
+    const icPack = expectPack9(icRes);
     assertNoSecrets(icRes, ['4455667', '445566'], 'Case 8');
-    if (icRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(icRes.pack.deptCost.accountAllocations.every((a) => a.suppressed)).toBe(true);
-    }
+    expect(icPack.deptCost.accountAllocations).toHaveLength(2);
+    for (const a of icPack.deptCost.accountAllocations) assertCostAllocationSuppressed(a);
 
     // Case 9: Separate waged vs actual dept x branch cell guard (locked run, zero-pay colleague in shared cell).
     const { orgId: brOrg, entityId: brEntity } = await createBudgetCaseOrg('Inv Pack9 DeptBranch Org');
@@ -828,10 +902,10 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: brOrg, idempotencyKey: `inv-p9-br-${randomUUID().slice(0, 8)}` },
     );
+    const brPack = expectPack9(brRes);
     assertNoSecrets(brRes, ['29876543'], 'Case 9');
-    if (brRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(brRes.pack.budgetBranches.every((b) => b.suppressed)).toBe(true);
-    }
+    expect(brPack.budgetBranches).toHaveLength(2);
+    for (const b of brPack.budgetBranches) assertBudgetScopeSuppressed(b);
   }, 60_000);
 
   it('Cases 10-12: neutralizes cashCliffsSuppressed oracle and enforces cost-only branch x fn and burden-mismatch suppression (#14276)', async () => {
@@ -895,18 +969,17 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH, language: 'vi' },
       { actor: asUser(owner), orgId: cliffOrg, idempotencyKey: `inv-p9-cliff-${randomUUID().slice(0, 8)}` },
     );
+    const clPack = expectPack9(clRes);
     assertNoSecrets(clRes, ['30000000', 'Cliff Candidate', 'Planned Cliff Engineer'], 'Case 10');
-    if (clRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(clRes.pack.budgetTotalsSuppressed).toBe(false);
-      expect(clRes.pack.committedOffersSuppressed).toBe(true);
-      expect(clRes.pack.cashCliffsSuppressed).toBe(true);
-      expect(clRes.pack.budgetOrg.status).toBe('no_budget');
-      expect(clRes.pack.cashCliffCount60d).toBe(0);
-      expect(clRes.pack.cashCliffReasons).toEqual([]);
-      expect(clRes.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
-      expect(clRes.summaryEn).toContain('60d cash cliffs: suppressed (PDPL)');
-      expect(clRes.summaryVi).not.toContain('0 mốc đột biến');
-    }
+    expect(clPack.budgetTotalsSuppressed).toBe(false);
+    expect(clPack.committedOffersSuppressed).toBe(true);
+    expect(clPack.cashCliffsSuppressed).toBe(true);
+    expect(clPack.budgetOrg.status).toBe('no_budget');
+    expect(clPack.cashCliffCount60d).toBe(0);
+    expect(clPack.cashCliffReasons).toEqual([]);
+    expect(clRes.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
+    expect(clRes.summaryEn).toContain('60d cash cliffs: suppressed (PDPL)');
+    expect(clRes.summaryVi).not.toContain('0 mốc đột biến');
 
     // Case 10b: Solo committed offer starting in month +1 (2026-11-05) leaves month-0 hideOffers false,
     // yet horizon-wide cliff suppression MUST still set cashCliffsSuppressed = true and stage a neutral task.
@@ -962,17 +1035,16 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH, stageTasks: true, language: 'vi' },
       { actor: asUser(owner), orgId: cl2Org, idempotencyKey: `inv-p9-cliff2-${randomUUID().slice(0, 8)}` },
     );
+    const cl2Pack = expectPack9(cl2Res);
     assertNoSecrets(cl2Res, ['30000000', 'Future Cliff Candidate'], 'Case 10b');
-    if (cl2Res.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(cl2Res.pack.budgetTotalsSuppressed).toBe(false);
-      expect(cl2Res.pack.committedOffersSuppressed).toBe(false);
-      expect(cl2Res.pack.cashCliffsSuppressed).toBe(true);
-      expect(cl2Res.pack.cashCliffCount60d).toBe(0);
-      expect(cl2Res.pack.cashCliffReasons).toEqual([]);
-      expect(cl2Res.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
-      expect(cl2Res.summaryEn).toContain('60d cash cliffs: suppressed (PDPL)');
-      expect(cl2Res.summaryVi).not.toContain('0 mốc đột biến');
-    }
+    expect(cl2Pack.budgetTotalsSuppressed).toBe(false);
+    expect(cl2Pack.committedOffersSuppressed).toBe(false);
+    expect(cl2Pack.cashCliffsSuppressed).toBe(true);
+    expect(cl2Pack.cashCliffCount60d).toBe(0);
+    expect(cl2Pack.cashCliffReasons).toEqual([]);
+    expect(cl2Res.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
+    expect(cl2Res.summaryEn).toContain('60d cash cliffs: suppressed (PDPL)');
+    expect(cl2Res.summaryVi).not.toContain('0 mốc đột biến');
     expect(cl2Res.stagedTaskIds).toHaveLength(1);
     const cl2Task = (
       await adminPool.query<{ title: string; description: string | null }>(
@@ -1031,15 +1103,14 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH, language: 'vi' },
       { actor: asUser(owner), orgId: cl3Org, idempotencyKey: `inv-p9-cliff3-${randomUUID().slice(0, 8)}` },
     );
+    const cl3Pack = expectPack9(cl3Res);
     assertNoSecrets(cl3Res, ['12000000', 'Future Resp Allow'], 'Case 10c');
-    if (cl3Res.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(cl3Res.pack.budgetTotalsSuppressed).toBe(false);
-      expect(cl3Res.pack.committedOffersSuppressed).toBe(false);
-      expect(cl3Res.pack.cashCliffsSuppressed).toBe(true);
-      expect(cl3Res.pack.cashCliffCount60d).toBe(0);
-      expect(cl3Res.pack.cashCliffReasons).toEqual([]);
-      expect(cl3Res.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
-    }
+    expect(cl3Pack.budgetTotalsSuppressed).toBe(false);
+    expect(cl3Pack.committedOffersSuppressed).toBe(false);
+    expect(cl3Pack.cashCliffsSuppressed).toBe(true);
+    expect(cl3Pack.cashCliffCount60d).toBe(0);
+    expect(cl3Pack.cashCliffReasons).toEqual([]);
+    expect(cl3Res.summaryVi).toContain('mốc đột biến dòng tiền 60 ngày: ẩn (PDPL)');
 
     // Case 11: Solo cost-only employee (gross = 0, employer_cost != 0) with employer_burden_included = false
     // across ALL scopes must still register in locsByEmp so hasSoloBudgetBranchCostFnCell suppresses budgetBranches.
@@ -1116,12 +1187,14 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: coOrg, idempotencyKey: `inv-p9-co-${randomUUID().slice(0, 8)}` },
     );
+    const coPack = expectPack9(coRes);
     assertNoSecrets(coRes, ['35555666', '36666777'], 'Case 11');
-    if (coRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(coRes.pack.budgetDepartments.every((d) => !d.suppressed)).toBe(true);
-      expect(coRes.pack.deptCost.accountAllocations.every((a) => !a.suppressed)).toBe(true);
-      expect(coRes.pack.budgetBranches.every((b) => b.suppressed)).toBe(true);
-    }
+    expect(coPack.budgetDepartments).toHaveLength(2);
+    expect(coPack.budgetDepartments.every((d) => !d.suppressed)).toBe(true);
+    expect(coPack.deptCost.accountAllocations).toHaveLength(2);
+    expect(coPack.deptCost.accountAllocations.every((a) => !a.suppressed)).toBe(true);
+    expect(coPack.budgetBranches).toHaveLength(2);
+    for (const b of coPack.budgetBranches) assertBudgetScopeSuppressed(b);
 
     // Case 12: employer_burden_included mismatch (org = false, dept & branch plans omitted -> default true)
     // suppresses budgetDepartments and budgetBranches so (org - scope) cannot isolate employer burden.
@@ -1187,11 +1260,83 @@ suite('invariant: Vy-to-HR Pack #9 PDPL suppression Cases 1-12 (#14285)', () => 
       { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
       { actor: asUser(owner), orgId: bmOrg, idempotencyKey: `inv-p9-bm-${randomUUID().slice(0, 8)}` },
     );
-    if (bmRes.pack.kind === 'payroll_budget_and_dept_cost_pack') {
-      expect(bmRes.pack.budgetDepartments).toHaveLength(2);
-      expect(bmRes.pack.budgetDepartments.every((d) => d.suppressed)).toBe(true);
-      expect(bmRes.pack.budgetBranches).toHaveLength(2);
-      expect(bmRes.pack.budgetBranches.every((b) => b.suppressed)).toBe(true);
+    const bmPack = expectPack9(bmRes);
+    expect(bmPack.budgetDepartments).toHaveLength(2);
+    for (const d of bmPack.budgetDepartments) assertBudgetScopeSuppressed(d);
+    expect(bmPack.budgetBranches).toHaveLength(2);
+    for (const b of bmPack.budgetBranches) assertBudgetScopeSuppressed(b);
+
+    // Case 12b: Isolate branchHasBurdenMismatch independently of deptHasBurdenMismatch:
+    // org = false, explicit dept plans = false (match org), branch plans omitted (default true).
+    const { orgId: bm2Org, entityId: bm2Entity } = await createBudgetCaseOrg('Inv Pack9 Branch Burden Mismatch Org');
+    const bm2D1 = randomUUID();
+    const bm2D2 = randomUUID();
+    const bm2L1 = randomUUID();
+    const bm2L2 = randomUUID();
+    await adminPool.query(
+      `INSERT INTO ludy_hr.department (org_id, id, legal_entity_id, name, code, pay_function, created_by)
+       VALUES
+         ($1, $2, $3, 'BM2 D1', 'BM2D1', 'admin', $4),
+         ($1, $5, $3, 'BM2 D2', 'BM2D2', 'admin', $4)`,
+      [bm2Org, bm2D1, bm2Entity, owner, bm2D2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.work_location (org_id, id, legal_entity_id, name, code, created_by)
+       VALUES
+         ($1, $2, $3, 'BM2 L1', 'BM2L1', $4),
+         ($1, $5, $3, 'BM2 L2', 'BM2L2', $4)`,
+      [bm2Org, bm2L1, bm2Entity, owner, bm2L2],
+    );
+    await adminPool.query(
+      `INSERT INTO ludy_hr.payroll_budget_plan
+         (org_id, id, legal_entity_id, fiscal_year, period_month, scope_type, department_id, work_location_id, payroll_cap_vnd, employer_burden_included, status, created_by)
+       VALUES
+         ($1, $2, $3, 2026, $4, 'org', NULL, NULL, 200000000.00, false, 'active', $5),
+         ($1, $6, $3, 2026, $4, 'department', $7, NULL, 100000000.00, false, 'active', $5),
+         ($1, $8, $3, 2026, $4, 'department', $9, NULL, 100000000.00, false, 'active', $5)`,
+      [bm2Org, randomUUID(), bm2Entity, MONTH, owner, randomUUID(), bm2D1, randomUUID(), bm2D2],
+    );
+    const bm2Rows = [
+      { id: randomUUID(), emplId: randomUUID(), dept: bm2D1, loc: bm2L1 },
+      { id: randomUUID(), emplId: randomUUID(), dept: bm2D1, loc: bm2L1 },
+      { id: randomUUID(), emplId: randomUUID(), dept: bm2D2, loc: bm2L2 },
+      { id: randomUUID(), emplId: randomUUID(), dept: bm2D2, loc: bm2L2 },
+    ];
+    for (const r of bm2Rows) {
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employee (org_id, id, legal_entity_id, department_id, home_location_id, display_name, status, created_by)
+         VALUES ($1, $2, $3, $4, $5, 'BM2 Synthetic', 'active', $6)`,
+        [bm2Org, r.id, bm2Entity, r.dept, r.loc, owner],
+      );
+      await adminPool.query(
+        `INSERT INTO ludy_hr.payroll_employment
+           (org_id, id, legal_entity_id, employee_id, effective_from, contract_type, region, base_wage, pay_function, created_by)
+         VALUES ($1, $2, $3, $4, '2026-01-01'::date, 'indefinite', 'I', 20000000.00, 'admin', $5)`,
+        [bm2Org, r.emplId, bm2Entity, r.id, owner],
+      );
     }
+    await seedLockedRunWithLines(
+      bm2Org,
+      bm2Entity,
+      MONTH,
+      bm2Rows.map((r) => ({
+        employeeId: r.id,
+        employmentId: r.emplId,
+        gross: '20000000.00',
+        employerInsurance: '4000000.00',
+        unionFee: '400000.00',
+        employerCost: '24400000.00',
+      })),
+    );
+    const bm2Res = await rt.execute<HrVyOpsDispatchResult>(
+      HR_VY_OPS_DISPATCH_COMMAND,
+      { kind: 'payroll_budget_and_dept_cost_pack', month: MONTH },
+      { actor: asUser(owner), orgId: bm2Org, idempotencyKey: `inv-p9-bm2-${randomUUID().slice(0, 8)}` },
+    );
+    const bm2Pack = expectPack9(bm2Res);
+    expect(bm2Pack.budgetDepartments).toHaveLength(2);
+    expect(bm2Pack.budgetDepartments.every((d) => !d.suppressed)).toBe(true);
+    expect(bm2Pack.budgetBranches).toHaveLength(2);
+    for (const b of bm2Pack.budgetBranches) assertBudgetScopeSuppressed(b);
   }, 60_000);
 });
