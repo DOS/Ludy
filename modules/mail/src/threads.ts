@@ -13,6 +13,8 @@ import {
   zMailAttachmentView,
   zMailFolderListInput,
   zMailFolderView,
+  zMailInlineImageReclassifyInput,
+  zMailInlineImageReclassifyResult,
   zMailMessagePreviewSourceInput,
   zMailMessagePreviewSourceView,
   zMailMessageView,
@@ -31,6 +33,7 @@ import {
   type MailAttachmentView,
   type MailFolderKind,
   type MailFolderView,
+  type MailInlineImageReclassifyResult,
   type MailMailboxScope,
   type MailMailboxStatus,
   type MailMemberRole,
@@ -1656,6 +1659,109 @@ export const mailAttachmentGet = defineQuery({
   },
 });
 
+/**
+ * Reclassifies inline raster attachment rows whose Content-ID is unused in the message's sanitized HTML
+ * back to normal listed files and recomputes thread.has_attachments (#14231, Refs #13355).
+ * Idempotent and restricted to system workers; never modifies draft or PDPL-erased messages.
+ */
+export const mailAttachmentReclassifyInline = defineCommand({
+  name: 'mail.attachment.reclassify_inline',
+  input: zMailInlineImageReclassifyInput,
+  risk: 'R1',
+  sideEffect: 'internal',
+  access: 'system',
+  handler: async (ctx, input): Promise<MailInlineImageReclassifyResult> => {
+    requireSystemMailActor(ctx);
+
+    // Lock in the same hierarchy as mail.sync.apply and mail.thread.mark_read (mailbox -> thread -> message)
+    // so recomputeThreadMetadata cannot overwrite concurrent sync updates or deadlock (40P01).
+    const mailbox = await ctx.trx
+      .selectFrom('ludy_mail.mailbox_account')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('id', '=', input.mailboxId)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!mailbox) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const msgRef = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select('thread_id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.messageId)
+      .executeTakeFirst();
+
+    if (!msgRef) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const thread = await ctx.trx
+      .selectFrom('ludy_mail.thread')
+      .select('id')
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', msgRef.thread_id)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!thread) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+
+    const msg = await ctx.trx
+      .selectFrom('ludy_mail.message')
+      .select(['id', 'thread_id', 'sanitized_html_key'])
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('id', '=', input.messageId)
+      .where('thread_id', '=', thread.id)
+      .where('status', 'in', ['received', 'sent'])
+      .where('pii_erased_at', 'is', null)
+      .forUpdate()
+      .executeTakeFirst();
+
+    if (!msg) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: null });
+    }
+    if ((msg.sanitized_html_key ?? null) !== input.expectedSanitizedHtmlKey) {
+      return zMailInlineImageReclassifyResult.parse({ updatedCount: 0, threadId: msg.thread_id });
+    }
+
+    const uniqueIds = [...new Set(input.attachmentIds)];
+    const updated = await ctx.trx
+      .updateTable('ludy_mail.message_attachment')
+      .set({ is_inline: false })
+      .where('org_id', '=', ctx.orgId)
+      .where('mailbox_id', '=', input.mailboxId)
+      .where('message_id', '=', input.messageId)
+      .where('id', 'in', uniqueIds)
+      .where('is_inline', '=', true)
+      .where('content_id', 'is not', null)
+      .where(sql<boolean>`pg_catalog.lower(content_type) IN (${sql.join([...MAIL_INLINE_PICTURE_TYPES])})`)
+      .returning('id')
+      .execute();
+
+    if (updated.length > 0) {
+      await recomputeThreadMetadata(ctx, input.mailboxId, msg.thread_id);
+      ctx.audit({
+        mailboxId: input.mailboxId,
+        messageId: input.messageId,
+        threadId: msg.thread_id,
+        updatedCount: updated.length,
+      });
+    }
+
+    return zMailInlineImageReclassifyResult.parse({
+      updatedCount: updated.length,
+      threadId: msg.thread_id,
+    });
+  },
+});
+
 export const threadQueries = [
   mailFolderList,
   mailThreadList,
@@ -1664,4 +1770,10 @@ export const threadQueries = [
   mailAttachmentList,
   mailAttachmentGet,
 ] as const;
-export const threadCommands = [mailThreadMarkRead, mailThreadSetFlagged, mailThreadSetImportant, mailThreadMove] as const;
+export const threadCommands = [
+  mailThreadMarkRead,
+  mailThreadSetFlagged,
+  mailThreadSetImportant,
+  mailThreadMove,
+  mailAttachmentReclassifyInline,
+] as const;

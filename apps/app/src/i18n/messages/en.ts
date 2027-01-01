@@ -63957,6 +63957,7 @@ export const en = {
       attachment: {
         list: 'List mailbox attachments in Mail',
         get: 'Download a mailbox attachment in Mail',
+        reclassify_inline: 'Reclassify unused inline images as attachments in Mail',
       },
       message: {
         send: 'Queue an email to send in Mail',
