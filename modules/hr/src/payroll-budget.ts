@@ -3103,7 +3103,7 @@ async function computeBudgetForecastSnapshotInner(
     if (startOn <= startMonthLastDay) {
       const offerProj = projectPayrollCashOutflow({
         startMonth,
-        horizonMonths: 1,
+        horizonMonths: 3,
         activeEmployees: [],
         committedOffers: [
           {
@@ -3815,7 +3815,7 @@ async function computeBudgetForecastSnapshotInner(
       if (!mayHaveNonZero) return false;
       const empProj = projectPayrollCashOutflow({
         startMonth,
-        horizonMonths: 1,
+        horizonMonths: 3,
         activeEmployees: [f],
         committedOffers: [],
         plannedHires: [],

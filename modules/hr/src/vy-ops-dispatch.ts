@@ -2741,6 +2741,8 @@ async function buildPayrollBudgetDeptCostPack(
             home_location_id: string | null;
             has_non_zero_gross: boolean;
             has_non_zero_cost: boolean;
+            gross_sum: string;
+            cost_sum: string;
           }>,
         })
       : sql<{
@@ -2749,13 +2751,17 @@ async function buildPayrollBudgetDeptCostPack(
           home_location_id: string | null;
           has_non_zero_gross: boolean;
           has_non_zero_cost: boolean;
+          gross_sum: string;
+          cost_sum: string;
         }>`
           SELECT
             pl.employee_id,
             e.department_id,
             e.home_location_id,
             (SUM(COALESCE(pl.gross, 0)) <> 0) AS has_non_zero_gross,
-            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0) AS has_non_zero_cost
+            (SUM(COALESCE(pl.employer_cost, pl.gross, 0)) <> 0) AS has_non_zero_cost,
+            SUM(COALESCE(pl.gross, 0))::text AS gross_sum,
+            SUM(COALESCE(pl.employer_cost, pl.gross, 0))::text AS cost_sum
           FROM ludy_hr.payroll_line pl
           INNER JOIN ludy_hr.payroll_employee e
             ON e.org_id = pl.org_id
@@ -2803,9 +2809,8 @@ async function buildPayrollBudgetDeptCostPack(
     return s;
   };
 
-  // Fail-closed same-snapshot verification: compare sums from the contributor query against
-  // costSummary totals (and per-dept / per-function totals) so any concurrent write between
-  // computeDepartmentCostSummary and our contributor read suppresses all cost figures.
+  // Fail-closed same-snapshot verification & per-level net contribution summing (so offsetting
+  // adjustments across different pay_functions net to 0 at dept and org levels!).
   let snapCostGross = money(0);
   let snapCostIns = money(0);
   let snapCostUnion = money(0);
@@ -2814,6 +2819,29 @@ async function buildPayrollBudgetDeptCostPack(
   const snapDeptCost = new Map<string, ReturnType<typeof money>>();
   const snapDeptTrip = new Map<string, ReturnType<typeof money>>();
   const snapFnCost = new Map<HrPayFunction, ReturnType<typeof money>>();
+
+  type NetAmounts = {
+    gross: ReturnType<typeof money>;
+    ins: ReturnType<typeof money>;
+    union: ReturnType<typeof money>;
+    cost: ReturnType<typeof money>;
+  };
+  const zeroNet = (): NetAmounts => ({
+    gross: money(0),
+    ins: money(0),
+    union: money(0),
+    cost: money(0),
+  });
+  const addNet = (target: NetAmounts, g: ReturnType<typeof money>, i: ReturnType<typeof money>, u: ReturnType<typeof money>, c: ReturnType<typeof money>): void => {
+    target.gross = target.gross.plus(g);
+    target.ins = target.ins.plus(i);
+    target.union = target.union.plus(u);
+    target.cost = target.cost.plus(c);
+  };
+  const orgEmpNet = new Map<string, NetAmounts>();
+  const deptEmpNet = new Map<string, NetAmounts>();
+  const fnEmpNet = new Map<string, NetAmounts>();
+  const cellEmpNet = new Map<string, NetAmounts>();
 
   for (const row of costLineAggRes.rows) {
     const deptKey = row.department_id && allDeptIds.has(row.department_id)
@@ -2831,37 +2859,64 @@ async function buildPayrollBudgetDeptCostPack(
     snapCostEmployer = snapCostEmployer.plus(rowCost);
     snapDeptCost.set(deptKey, (snapDeptCost.get(deptKey) ?? money(0)).plus(rowCost));
     snapFnCost.set(fn, (snapFnCost.get(fn) ?? money(0)).plus(rowCost));
-    const cellKey = `${deptKey}::${fn}`;
+
+    const oKey = row.employee_id;
+    const dKey = `${deptKey}::${row.employee_id}`;
+    const fKey = `${fn}::${row.employee_id}`;
+    const cKey = `${deptKey}::${fn}::${row.employee_id}`;
+    const oAcc = orgEmpNet.get(oKey) ?? zeroNet();
+    addNet(oAcc, rowGross, rowIns, rowUnion, rowCost);
+    orgEmpNet.set(oKey, oAcc);
+    const dAcc = deptEmpNet.get(dKey) ?? zeroNet();
+    addNet(dAcc, rowGross, rowIns, rowUnion, rowCost);
+    deptEmpNet.set(dKey, dAcc);
+    const fAcc = fnEmpNet.get(fKey) ?? zeroNet();
+    addNet(fAcc, rowGross, rowIns, rowUnion, rowCost);
+    fnEmpNet.set(fKey, fAcc);
+    const cAcc = cellEmpNet.get(cKey) ?? zeroNet();
+    addNet(cAcc, rowGross, rowIns, rowUnion, rowCost);
+    cellEmpNet.set(cKey, cAcc);
+
     ensureSet(costLineEmpsByDept, deptKey).add(row.employee_id);
     ensureSet(costLineEmpsByFn, fn).add(row.employee_id);
-    ensureSet(costDeptFnLineCells, cellKey).add(row.employee_id);
+    ensureSet(costDeptFnLineCells, `${deptKey}::${fn}`).add(row.employee_id);
     orgCostLineEmps.add(row.employee_id);
-    if (row.has_non_zero_gross) {
-      ensureSet(costGrossEmpsByDept, deptKey).add(row.employee_id);
-      ensureSet(costGrossEmpsByFn, fn).add(row.employee_id);
-      ensureSet(costDeptFnGrossCells, cellKey).add(row.employee_id);
-      orgCostGrossEmps.add(row.employee_id);
-    }
-    if (row.has_non_zero_employer_ins) {
-      ensureSet(costInsEmpsByDept, deptKey).add(row.employee_id);
-      ensureSet(costDeptFnInsCells, cellKey).add(row.employee_id);
-      orgCostInsEmps.add(row.employee_id);
-    }
-    if (row.has_non_zero_union_fee) {
-      ensureSet(costUnionEmpsByDept, deptKey).add(row.employee_id);
-      ensureSet(costDeptFnUnionCells, cellKey).add(row.employee_id);
-      orgCostUnionEmps.add(row.employee_id);
-    }
-    if (row.has_non_zero_ins_union) {
-      ensureSet(costInsUnionEmpsByFn, fn).add(row.employee_id);
-      ensureSet(costDeptFnInsUnionCells, cellKey).add(row.employee_id);
-    }
-    if (row.has_non_zero_employer_cost) {
-      ensureSet(costTotalEmpsByDept, deptKey).add(row.employee_id);
-      ensureSet(costTotalEmpsByFn, fn).add(row.employee_id);
-      ensureSet(costDeptFnTotalCells, cellKey).add(row.employee_id);
-      orgCostTotalEmps.add(row.employee_id);
-    }
+  }
+
+  // Populate non-zero contributor sets strictly from NET sums at each publication level.
+  for (const [empId, net] of orgEmpNet) {
+    if (!net.gross.isZero()) orgCostGrossEmps.add(empId);
+    if (!net.ins.isZero()) orgCostInsEmps.add(empId);
+    if (!net.union.isZero()) orgCostUnionEmps.add(empId);
+    if (!net.cost.isZero()) orgCostTotalEmps.add(empId);
+  }
+  for (const [key, net] of deptEmpNet) {
+    const sep = key.indexOf('::');
+    const deptKey = key.slice(0, sep);
+    const empId = key.slice(sep + 2);
+    if (!net.gross.isZero()) ensureSet(costGrossEmpsByDept, deptKey).add(empId);
+    if (!net.ins.isZero()) ensureSet(costInsEmpsByDept, deptKey).add(empId);
+    if (!net.union.isZero()) ensureSet(costUnionEmpsByDept, deptKey).add(empId);
+    if (!net.cost.isZero()) ensureSet(costTotalEmpsByDept, deptKey).add(empId);
+  }
+  for (const [key, net] of fnEmpNet) {
+    const sep = key.indexOf('::');
+    const fn = key.slice(0, sep) as HrPayFunction;
+    const empId = key.slice(sep + 2);
+    if (!net.gross.isZero()) ensureSet(costGrossEmpsByFn, fn).add(empId);
+    if (!net.ins.plus(net.union).isZero()) ensureSet(costInsUnionEmpsByFn, fn).add(empId);
+    if (!net.cost.isZero()) ensureSet(costTotalEmpsByFn, fn).add(empId);
+  }
+  for (const [key, net] of cellEmpNet) {
+    const p1 = key.indexOf('::');
+    const p2 = key.indexOf('::', p1 + 2);
+    const cellKey = key.slice(0, p2);
+    const empId = key.slice(p2 + 2);
+    if (!net.gross.isZero()) ensureSet(costDeptFnGrossCells, cellKey).add(empId);
+    if (!net.ins.isZero()) ensureSet(costDeptFnInsCells, cellKey).add(empId);
+    if (!net.union.isZero()) ensureSet(costDeptFnUnionCells, cellKey).add(empId);
+    if (!net.ins.plus(net.union).isZero()) ensureSet(costDeptFnInsUnionCells, cellKey).add(empId);
+    if (!net.cost.isZero()) ensureSet(costDeptFnTotalCells, cellKey).add(empId);
   }
 
   for (const exp of [...costTripRows, ...costStaffRows]) {
@@ -3051,6 +3106,13 @@ async function buildPayrollBudgetDeptCostPack(
       burdenIncluded: boolean,
     ): boolean => (burdenIncluded ? row.has_non_zero_cost : row.has_non_zero_gross);
 
+    let snapBudgetOrgGross = money(0);
+    let snapBudgetOrgCost = money(0);
+    const snapBudgetDeptGross = new Map<string, ReturnType<typeof money>>();
+    const snapBudgetDeptCost = new Map<string, ReturnType<typeof money>>();
+    const snapBudgetBranchGross = new Map<string, ReturnType<typeof money>>();
+    const snapBudgetBranchCost = new Map<string, ReturnType<typeof money>>();
+
     for (const row of budgetLineAggRes.rows) {
       const deptKey = row.department_id && activeDeptIds.has(row.department_id)
         ? row.department_id
@@ -3058,6 +3120,14 @@ async function buildPayrollBudgetDeptCostPack(
       const locKey = row.home_location_id && activeLocIds.has(row.home_location_id)
         ? row.home_location_id
         : BUDGET_COST_UNASSIGNED_KEY;
+      const rowGross = money(row.gross_sum);
+      const rowCost = money(row.cost_sum);
+      snapBudgetOrgGross = snapBudgetOrgGross.plus(rowGross);
+      snapBudgetOrgCost = snapBudgetOrgCost.plus(rowCost);
+      snapBudgetDeptGross.set(deptKey, (snapBudgetDeptGross.get(deptKey) ?? money(0)).plus(rowGross));
+      snapBudgetDeptCost.set(deptKey, (snapBudgetDeptCost.get(deptKey) ?? money(0)).plus(rowCost));
+      snapBudgetBranchGross.set(locKey, (snapBudgetBranchGross.get(locKey) ?? money(0)).plus(rowGross));
+      snapBudgetBranchCost.set(locKey, (snapBudgetBranchCost.get(locKey) ?? money(0)).plus(rowCost));
       const deptBurdenIncluded =
         deptKey !== BUDGET_COST_UNASSIGNED_KEY
           ? (budgetComputed.scopeEmployerBurdenByKey.get(`department:${deptKey}`) ?? true)
@@ -3079,6 +3149,26 @@ async function buildPayrollBudgetDeptCostPack(
         ensureSet(budgetDeptBranchActualCells, `${deptKey}::${locKey}`).add(row.employee_id);
       }
     }
+
+    // Fail-closed same-snapshot verification for locked_run AND draft_run budget actuals.
+    const clampZero = (d: ReturnType<typeof money>) => (d.isNegative() ? money(0) : d);
+    const budgetSnapshotMismatch =
+      (res.currentMonthVariance.actualSource !== 'active_run_rate' &&
+        !clampZero(orgBurdenIncluded ? snapBudgetOrgCost : snapBudgetOrgGross).equals(
+          money(res.currentMonthVariance.actualPayrollVnd),
+        )) ||
+      res.departmentSplits.some((s) => {
+        if (s.actualSource === 'active_run_rate' || s.scopeId === null) return false;
+        const b = budgetComputed.scopeEmployerBurdenByKey.get(`department:${s.scopeId}`) ?? true;
+        const sum = clampZero((b ? snapBudgetDeptCost : snapBudgetDeptGross).get(s.scopeId) ?? money(0));
+        return !sum.equals(money(s.actualPayrollVnd));
+      }) ||
+      res.branchSplits.some((s) => {
+        if (s.actualSource === 'active_run_rate' || s.scopeId === null) return false;
+        const b = budgetComputed.scopeEmployerBurdenByKey.get(`work_location:${s.scopeId}`) ?? true;
+        const sum = clampZero((b ? snapBudgetBranchCost : snapBudgetBranchGross).get(s.scopeId) ?? money(0));
+        return !sum.equals(money(s.actualPayrollVnd));
+      });
 
     for (const offer of budgetComputed.month0NonZeroOffers) {
       orgBudgetOfferCands.add(offer.id);
@@ -3309,12 +3399,21 @@ async function buildPayrollBudgetDeptCostPack(
       branchSup.unsafeDimensions[2] === true;
 
     budgetTotalsSuppressed =
+      budgetSnapshotMismatch ||
       res.currentMonthVariance.activeHeadcount === 1 ||
       orgBudgetActualEmps.size === 1 ||
       deptSup.unsafeDimensions[0] === true ||
       deptSup.unsafeDimensions[1] === true ||
       branchSup.unsafeDimensions[0] === true ||
       branchSup.unsafeDimensions[1] === true;
+    if (budgetSnapshotMismatch) {
+      for (const item of budgetDeptItems) {
+        if (!item.isVirtual) item.suppressed = true;
+      }
+      for (const item of budgetBranchItems) {
+        if (!item.isVirtual) item.suppressed = true;
+      }
+    }
 
     if (res.currentMonthVariance.actualSource === 'locked_run') {
       if (costTotalsSuppressed) budgetTotalsSuppressed = true;
