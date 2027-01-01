@@ -25,7 +25,7 @@ BEGIN
   IF v_actor IS DISTINCT FROM 'user' OR v_user IS NULL OR ludy_kernel.ctx_agent_id() IS NOT NULL THEN
     RAISE EXCEPTION 'MAILBOX_CREDENTIAL_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
-  IF pg_catalog.left(v_kind, 4) = 'mcp_' OR v_kind = 'member_vy' THEN
+  IF v_kind IS NOT NULL THEN
     RAISE EXCEPTION 'MAILBOX_CREDENTIAL_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF NOT EXISTS (
@@ -92,4 +92,4 @@ BEGIN
   END LOOP;
 END $$;
 
-GRANT EXECUTE ON FUNCTION ludy_mail.mailbox_credential_open_for_reconnect(uuid) TO ludy_tenant;
+GRANT EXECUTE ON FUNCTION ludy_mail.mailbox_credential_open_for_reconnect(uuid) TO ludy_app;

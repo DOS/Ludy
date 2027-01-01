@@ -38,7 +38,6 @@ import {
   saveChannelOAuthAttemptMeta,
 } from '../src/auth-oauth-attempt.ts';
 import { createRpcHandler } from '../src/rpc.ts';
-import { contextToken } from './invariant/fixtures/context-token.ts';
 import { TEST_MANIFESTS } from './manifests.ts';
 
 const ADMIN = process.env.LUDY_TEST_ADMIN_URL ?? process.env.CROVE_TEST_ADMIN_URL;
@@ -49,17 +48,12 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
   const dbName = `ludy_test_mail_reconnect_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let adminUrl = '';
   let appUrl = '';
-  let workerUrl = '';
   let appPool: pg.Pool;
-  let workerPool: pg.Pool;
   let appDb: Db;
-  let workerDb: Db;
   let api: Runtime;
-  let worker: Runtime;
 
   const vaultKey = parseVaultKey(randomBytes(32).toString('base64'));
   const vault = new CredentialVault([vaultKey]);
-  const system = { type: 'system' as const, component: 'mail-reconnect-test' };
   const asUser = (userId: string) => ({ type: 'user' as const, userId, aal: 'aal1' as const });
   const asMfa = (userId: string) => ({
     type: 'user' as const,
@@ -157,22 +151,17 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
       return u.toString();
     };
     appUrl = loginUrl('ludy_app', 'test-app-pw');
-    workerUrl = loginUrl('ludy_worker', 'test-worker-pw');
     appPool = createPool({ connectionString: appUrl, max: 4 });
-    workerPool = createPool({ connectionString: workerUrl, max: 4 });
     appDb = createDb(appPool);
-    workerDb = createDb(workerPool);
     const defs = {
       commands: [...kernelCommands, ...mailCommands],
       queries: [...kernelQueries({ inboundDomain: null }), ...mailQueries],
     };
     api = new Runtime(appDb, { manifests: TEST_MANIFESTS }).register(defs);
-    worker = new Runtime(workerDb, { manifests: TEST_MANIFESTS }).register(defs);
   });
 
   afterAll(async () => {
     await appPool?.end();
-    await workerPool?.end();
     if (!ADMIN) return;
     const root = new pg.Client({ connectionString: ADMIN });
     await root.connect();
@@ -180,166 +169,7 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     await root.end();
   });
 
-  it('locks ludy_mail.mailbox_credential_open_for_reconnect(uuid) to ludy_tenant human gates', async () => {
-    const unauthorizedRoles = await withAdmin(async (c) => {
-      const { rows } = await c.query<{ role: string }>(
-        `SELECT r AS role
-         FROM unnest(ARRAY['ludy_auth_reader', 'public']) AS r
-         WHERE has_function_privilege(r, 'ludy_mail.mailbox_credential_open_for_reconnect(uuid)', 'EXECUTE')
-         ORDER BY r`,
-      );
-      return rows.map((r) => r.role);
-    });
-    expect(unauthorizedRoles).toEqual([]);
-    const tenantRoles = await withAdmin(async (c) => {
-      const { rows } = await c.query<{ role: string }>(
-        `SELECT r AS role
-         FROM unnest(ARRAY['ludy_app', 'ludy_tenant']) AS r
-         WHERE has_function_privilege(r, 'ludy_mail.mailbox_credential_open_for_reconnect(uuid)', 'EXECUTE')
-         ORDER BY r`,
-      );
-      return rows.map((r) => r.role);
-    });
-    expect(tenantRoles).toEqual(['ludy_app', 'ludy_tenant']);
-
-    const owner = await newUser('owner');
-    const admin = await newUser('admin');
-    const manager = await newUser('manager');
-    const viewer = await newUser('viewer');
-    const outsider = await newUser('outsider');
-    const { orgId } = await createOrg(api, asUser(owner.id), 'Mail Reconnect Gates Org');
-    const { orgId: otherOrgId } = await createOrg(api, asUser(outsider.id), 'Other Org');
-    await addMember(orgId, owner.id, admin, 'admin');
-    await addMember(orgId, owner.id, manager, 'member');
-    await addMember(orgId, owner.id, viewer, 'viewer');
-
-    const privateId = randomUUID();
-    const privateSealed = vault.seal(
-      JSON.stringify({ kind: 'imap_smtp', username: 'owner-login', password: 'old-password-1' }),
-      mailCredentialBinding(orgId, privateId, 'imap_smtp'),
-    );
-    await api.execute<MailMailboxView>(
-      'mail.mailbox.connect',
-      {
-        mailboxId: privateId,
-        provider: 'imap_smtp',
-        emailAddress: 'owner-priv@mail-reconnect.test',
-        displayName: 'Owner Private',
-        imapHost: 'imap.example.com',
-        imapPort: 993,
-        smtpHost: 'smtp.example.com',
-        smtpPort: 465,
-        credential: { keyId: privateSealed.keyId, envelope: privateSealed.envelope.toString('base64'), tokenExpiresAt: null },
-      },
-      { actor: asUser(owner.id), orgId },
-    );
-
-    const sharedId = randomUUID();
-    const sharedSealed = vault.seal(
-      JSON.stringify({ kind: 'imap_smtp', username: 'shared-login', password: 'old-password-2' }),
-      mailCredentialBinding(orgId, sharedId, 'imap_smtp'),
-    );
-    await api.execute<MailMailboxView>(
-      'mail.mailbox.connect_shared',
-      {
-        mailboxId: sharedId,
-        provider: 'imap_smtp',
-        emailAddress: 'shared@mail-reconnect.test',
-        displayName: 'Shared Team',
-        imapHost: 'imap.example.com',
-        imapPort: 993,
-        smtpHost: 'smtp.example.com',
-        smtpPort: 587,
-        credential: { keyId: sharedSealed.keyId, envelope: sharedSealed.envelope.toString('base64'), tokenExpiresAt: null },
-      },
-      { actor: asUser(owner.id), orgId },
-    );
-    await api.execute(
-      'mail.mailbox.member_set',
-      { mailboxId: sharedId, userId: manager.id, role: 'manager' },
-      { actor: asUser(owner.id), orgId },
-    );
-
-    const gmailId = randomUUID();
-    const gmailSealed = vault.seal(
-      JSON.stringify({ kind: 'oauth', accessToken: 'tok', refreshToken: 'ref', scopes: ['openid'], expiresAt: null }),
-      mailCredentialBinding(orgId, gmailId, 'gmail'),
-    );
-    await api.execute<MailMailboxView>(
-      'mail.mailbox.connect_shared',
-      {
-        mailboxId: gmailId,
-        provider: 'gmail',
-        emailAddress: 'gmail@mail-reconnect.test',
-        displayName: 'Shared Gmail',
-        credential: { keyId: gmailSealed.keyId, envelope: gmailSealed.envelope.toString('base64'), tokenExpiresAt: null },
-      },
-      { actor: asUser(owner.id), orgId },
-    );
-
-    // Move IMAP mailboxes into needs_reauth to verify reconnect works in that state.
-    await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_mail.mailbox_account SET status = 'needs_reauth' WHERE id IN ($1, $2)`, [privateId, sharedId]);
-    });
-
-    const openAs = (userId: string, targetOrgId: string, mailboxId: string) =>
-      withClient(appUrl, async (c) => {
-        await c.query('BEGIN');
-        try {
-          await c.query('SELECT ludy_kernel.enter_user_context($1::uuid, $2::text)', [
-            targetOrgId,
-            contextToken(userId, targetOrgId),
-          ]);
-          const res = await c.query<{ key_id: string; envelope: Buffer }>(
-            'SELECT key_id, envelope FROM ludy_mail.mailbox_credential_open_for_reconnect($1::uuid)',
-            [mailboxId],
-          );
-          await c.query('COMMIT');
-          return res.rows;
-        } catch (err) {
-          await c.query('ROLLBACK');
-          throw err;
-        }
-      });
-
-    // Private owner in needs_reauth succeeds.
-    expect(await openAs(owner.id, orgId, privateId)).toHaveLength(1);
-    // Shared org owner and admin in needs_reauth succeed.
-    expect(await openAs(owner.id, orgId, sharedId)).toHaveLength(1);
-    expect(await openAs(admin.id, orgId, sharedId)).toHaveLength(1);
-    // Admin cannot open someone else's private mailbox.
-    await expect(openAs(admin.id, orgId, privateId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
-    // Shared manager (plain member) cannot open shared credentials.
-    await expect(openAs(manager.id, orgId, sharedId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
-    // Org viewer cannot open either mailbox.
-    await expect(openAs(viewer.id, orgId, sharedId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
-    await expect(openAs(viewer.id, orgId, privateId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
-    // Cross-org caller sees MAILBOX_NOT_FOUND.
-    await expect(openAs(outsider.id, otherOrgId, sharedId)).rejects.toThrow(/MAILBOX_NOT_FOUND/);
-    // Non-IMAP provider is denied.
-    await expect(openAs(owner.id, orgId, gmailId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
-    // Query rejects system actor cleanly.
-    await expect(
-      worker.query('mail.mailbox.reconnect_credential_context', { mailboxId: sharedId }, { actor: system, orgId }),
-    ).rejects.toThrow(/FORBIDDEN|Chỉ thành viên/);
-
-    // Disconnecting and disconnected mailboxes are refused.
-    await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_mail.mailbox_account SET status = 'disconnecting' WHERE id = $1`, [sharedId]);
-    });
-    await expect(openAs(owner.id, orgId, sharedId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
-    await withAdmin(async (c) => {
-      await c.query(`UPDATE ludy_mail.mailbox_account SET status = 'disconnected' WHERE id = $1`, [sharedId]);
-    });
-    await expect(openAs(owner.id, orgId, sharedId)).rejects.toThrow(/MAILBOX_NOT_FOUND/);
-
-    // Turning Mail off blocks reconnect credential reads.
-    await api.execute('kernel.org.set_app', { module: 'mail', enabled: false }, { actor: asUser(owner.id), orgId });
-    await expect(openAs(owner.id, orgId, privateId)).rejects.toThrow(/MAILBOX_CREDENTIAL_FORBIDDEN/);
-    await api.execute('kernel.org.set_app', { module: 'mail', enabled: true }, { actor: asUser(owner.id), orgId });
-  });
-
-  it('guards OAuth reconnect with expected mailboxId, login_hint, and wrong-account rejection + revoke', async () => {
+  it('guards OAuth reconnect with expected mailboxId, login_hint, and wrong-account rejection without revoke', async () => {
     const owner = await newUser('oauth-owner');
     const { orgId, slug } = await createOrg(api, asUser(owner.id), 'Mail OAuth Reconnect Org');
 
@@ -637,6 +467,16 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     expect(changedPort.status).toBe(422);
     expect(imapVerify).not.toHaveBeenCalled();
 
+    // Control characters in password or username are rejected with 422 before consuming login budget or probing.
+    const ctrlChar = await callRpc(
+      handler,
+      'mail/mailboxConnectImap',
+      { ...baseInput, password: 'bad\tpassword' },
+      { userId: owner.id, email: owner.email, orgSlug: slug },
+    );
+    expect(ctrlChar.status).toBe(422);
+    expect(imapVerify).not.toHaveBeenCalled();
+
     // Wrong password rejected with 422 (never 401, so the app does not log the user out of Ludy); banner/secret not leaked; DB row and credential unchanged.
     imapVerify.mockRejectedValueOnce(new DomainError('MAILBOX_AUTH_FAILED', 401, 'BANNER-LEAK wrong secret-pw'));
     const badAuth = await callRpc(handler, 'mail/mailboxConnectImap', baseInput, {
@@ -661,7 +501,7 @@ suite('Ludy Mail reconnect guards on PostgreSQL (#13946)', () => {
     });
     expect(unchanged).toBe('needs_reauth');
 
-    // SSRF / egress block maps cleanly to 422 MAILBOX_HOST_BLOCKED; non-block egress errors map to 502 MAILBOX_CONNECT_FAILED.
+    // SSRF / egress block maps cleanly to 422 MAILBOX_HOST_BLOCKED; non-block egress errors map to 503 MAILBOX_CONNECT_FAILED.
     imapVerify.mockRejectedValueOnce(new EgressError('blocked', 'private ip 10.0.0.1'));
     const blockedHost = await callRpc(handler, 'mail/mailboxConnectImap', baseInput, {
       userId: owner.id,

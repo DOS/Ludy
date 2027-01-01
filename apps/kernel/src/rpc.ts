@@ -1014,7 +1014,7 @@ import { bankCandidatesLineAi, explainBankCandidatesLine } from './finance-bank-
 import { bankLineAccountAi, suggestBankLineAccount } from './finance-bank-line-account-ai.ts';
 import { explainPayrollMatch, payrollMatchAi } from './finance-payroll-match-ai.ts';
 import { explainSignDepositMatch, signDepositMatchAi } from './finance-sign-deposit-match-ai.ts';
-import { mailCredentialBinding, zWebmailImapSmtpSecret, type WebmailImapSmtpConfig } from '@ludy/mail';
+import { hasControlChar, mailCredentialBinding, zWebmailImapSmtpSecret, type WebmailImapSmtpConfig } from '@ludy/mail';
 import type { MailProvidersBundle } from './mail-worker.ts';
 import { BlobIntegrityError, BlobNotFoundError, DomainError, EgressError, egressFetch, fileKey, hasFreshMfa, mailKey, moduleOffOf, putFile, readVerified, sha256Hex, type BlobStore, type CredentialBroker, type guardedRequest, type Runtime, type UserActor } from '@ludy/kernel-runtime';
 import { DraftBudget } from './ai-draft-limit.ts';
@@ -25598,6 +25598,17 @@ export function createRpcHandler(
             password,
             ...(preservedSmtpUsername ? { smtpUsername: preservedSmtpUsername } : {}),
           };
+          if (
+            hasControlChar(effectiveUsername) ||
+            hasControlChar(password) ||
+            (preservedSmtpUsername !== undefined && hasControlChar(preservedSmtpUsername))
+          ) {
+            throw new DomainError(
+              'VALIDATION',
+              422,
+              'Tên đăng nhập hoặc mật khẩu chứa ký tự điều khiển không hợp lệ.',
+            );
+          }
           const imapTargets = [
             `${imapConfig.imapHost}:${effectiveUsername}`,
             `${imapConfig.smtpHost}:${preservedSmtpUsername ?? effectiveUsername}`,
@@ -25637,6 +25648,13 @@ export function createRpcHandler(
               }
               if (error.code === 'MAILBOX_PORT_BLOCKED') {
                 throw error;
+              }
+              if (error.code === 'MAILBOX_PROTOCOL_INVALID' && error.status === 400) {
+                throw new DomainError(
+                  'VALIDATION',
+                  422,
+                  'Tên đăng nhập hoặc mật khẩu chứa ký tự điều khiển không hợp lệ.',
+                );
               }
             }
             throw new DomainError(
@@ -25758,6 +25776,9 @@ export function createRpcHandler(
           await destroyChannelOAuthAttemptMeta(runtime, input.state).catch(() => undefined);
           if (!codeVerifier) {
             throw new DomainError('OAUTH_STATE_INVALID', 400, 'Thiếu khóa PKCE cho phiên kết nối');
+          }
+          if (typeof runtime.orgless === 'function' && !attemptMeta) {
+            throw new DomainError('OAUTH_STATE_INVALID', 400, 'Phiên kết nối không hợp lệ hoặc đã hết hạn');
           }
           if (attemptMeta) {
             if (attemptMeta.orgId !== orgId || attemptMeta.userId !== actor.userId || attemptMeta.provider !== mailOAuthProvider) {

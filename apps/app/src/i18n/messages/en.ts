@@ -63902,6 +63902,7 @@ export const en = {
         get: 'View a mailbox in Mail',
         members: 'List shared mailbox members',
         worker_context: 'Read mailbox worker context for background sync or revocation',
+        reconnect_credential_context: 'Read sealed mailbox credential context when reconnecting',
         sync_now: 'Trigger an immediate mailbox sync in Mail',
         update: 'Change the sender name, signature and automatic mail sorting of a mailbox in Mail',
       },
