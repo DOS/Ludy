@@ -2011,3 +2011,86 @@ describe('Wave 45-4 PDPL-safe hr.shift.staffing_gap trigger and template (#14191
     expect(steps[1]?.config).toEqual({ kind: 'kernel.flow_notice' });
   });
 });
+
+describe('Wave 46-1 finance.depreciation.due trigger & starter template (#14244)', () => {
+  const ENTITY_ID = '00000000-0000-4000-8000-000000000951';
+  const ASSET_ID = '00000000-0000-4000-8000-000000000952';
+  const DOC_ID = '00000000-0000-4000-8000-000000000953';
+
+  it('normalizes finance.depreciation.due without trusting caller amounts, counts, asset names, or supplier PII', () => {
+    const res = normalizeTriggerEvent('finance.depreciation.due', {
+      legalEntityId: ENTITY_ID,
+      month: '2026-12',
+      dueCount: 99,
+      dueMonthlyCharge: '888888888',
+      fixedDueMonthlyCharge: '555555555',
+      prepaidDueMonthlyCharge: '333333333',
+      closingNbv: '999999999',
+      assetId: ASSET_ID,
+      assetName: 'Secret MacBook Pro CEO',
+      supplierName: 'Secret Vendor Co',
+      sourceDocumentId: DOC_ID,
+    });
+    expect(res.recordId).toBe(ENTITY_ID);
+    expect(res.ids).toEqual({ legalEntityId: ENTITY_ID });
+    expect(res.scalars).toEqual({ month: '2026-12' });
+    const serialized = JSON.stringify(res);
+    for (const secret of [
+      '99',
+      '888888888',
+      '555555555',
+      '333333333',
+      '999999999',
+      ASSET_ID,
+      'Secret MacBook Pro',
+      'Secret Vendor',
+      DOC_ID,
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+
+    const invalid = normalizeTriggerEvent('finance.depreciation.due', {
+      legalEntityId: ENTITY_ID,
+      month: '2026-13',
+    });
+    expect(invalid.scalars).toEqual({ month: null });
+
+    const spec = FLOW_TRIGGER_SPECS['finance.depreciation.due'];
+    expect(spec.module).toBe('finance');
+    expect(spec.confidential).toBe(false);
+    expect(Object.keys(spec.fields).every((k) => k.startsWith('depreciation.'))).toBe(true);
+    expect(
+      Object.keys(spec.fields).some((k) => /assetName|assetId|supplier|party|document|vendor/i.test(k)),
+    ).toBe(false);
+  });
+
+  it('registers zero-setup depreciation_due_review template with AI-off fallback, Vy-only rule, and zero auto-posting', () => {
+    const tpl = FLOW_STARTER_TEMPLATE_BY_KEY.get('depreciation_due_review');
+    expect(tpl).toBeDefined();
+    expect(tpl!.category).toBe('finance_ar');
+    expect(tpl!.triggerType).toBe('schedule');
+    expect(tpl!.triggerEvent).toBe('finance.depreciation.due');
+    expect(tpl!.triggerConfig).toEqual({ leadDays: 5, graceDaysAfter: 5 });
+    expect(tpl!.requiredModules).toEqual(['finance']);
+    expect(tpl!.hasAiStep).toBe(true);
+
+    const copy = `${tpl!.titleVi}\n${tpl!.titleEn}\n${tpl!.descriptionVi}\n${tpl!.descriptionEn}`;
+    expect(copy).not.toMatch(/[\u2013\u2014]/);
+    expect(copy).not.toMatch(/Hỏi\s+(Vy|Ly|Uy|Dy|My|Ty)/i);
+    expect(copy).not.toMatch(/\bAsk\s+\w+/i);
+
+    const steps = tpl!.buildSteps({ builtinKey: 'generic' });
+    expect(steps.map((s) => s.actionType)).toEqual([
+      'ai.summarize',
+      'kernel.flow.create_task',
+      'kernel.notification.dispatch',
+    ]);
+    expect(steps[0]?.kind).toBe('ai');
+    expect(steps[0]?.onAiUnavailable).toBe('use_deterministic_fallback');
+    expect(steps[0]?.config.fallbackText).toBeUndefined();
+    expect(String(steps[1]?.config.title)).toContain('depreciation.month');
+    expect(String(steps[1]?.config.description)).toContain('không tự động ghi sổ');
+    expect(steps[2]?.config).toEqual({ kind: 'kernel.flow_notice' });
+    expect(steps.some((s) => /^(finance)\.(voucher|journal|reverse|fixed_asset|depreciation)/i.test(s.actionType))).toBe(false);
+  });
+});

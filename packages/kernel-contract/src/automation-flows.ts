@@ -95,6 +95,7 @@ export const FLOW_SCHEDULE_TRIGGER_EVENTS = [
   'finance.tax_deadline.approaching',
   'finance.stock.low',
   'finance.fx.revaluation_due',
+  'finance.depreciation.due',
   'hr.probation.ending_soon',
   'hr.contract.expiring_soon',
   'hr.journey.overdue',
@@ -436,6 +437,10 @@ export const FLOW_SCHEDULE_TRIGGER_CONFIG_SPECS: Readonly<
     },
   ],
   'finance.fx.revaluation_due': [
+    { kind: 'integer', key: 'leadDays', min: 0, max: 15, defaultValue: 5 },
+    { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
+  ],
+  'finance.depreciation.due': [
     { kind: 'integer', key: 'leadDays', min: 0, max: 15, defaultValue: 5 },
     { kind: 'integer', key: 'graceDaysAfter', min: 0, max: 15, defaultValue: 5 },
   ],
