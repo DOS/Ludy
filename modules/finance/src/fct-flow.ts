@@ -12,11 +12,13 @@ import { z } from 'zod';
 import { zId, zVatPeriod } from '@ludy/kernel-contract';
 import { DomainError, defineCommand, defineQuery, type QueryContext } from '@ludy/kernel-runtime';
 import { money } from '@ludy/l10n-vn';
+import { orgLocale } from './book-currency.ts';
 import { FCT_LIABILITY_ACCOUNT } from './domain/fct.ts';
 import { vatPeriod } from './domain/vat-return.ts';
 import { FCT_ASSESSMENT_LIMIT, FCT_CANDIDATE_LIMIT, loadFctPeriodReport } from './fct.ts';
 import { resolveLegalEntity } from './legal-entity.ts';
 import { databaseToday } from './period-lock.ts';
+import { effectiveBooksRegime } from './statements-regime.ts';
 
 const ENTITY_BATCH_SIZE = 50;
 const MAX_ENTITY_BATCHES = 20;
@@ -252,6 +254,10 @@ async function evaluateEntityFctUnassessed(
   },
 ): Promise<FlowFctUnassessedDueCandidate | null> {
   const { asOfDate, targetPeriods, preferredBucket, excludedRunKeys } = params;
+  const { regime } = await effectiveBooksRegime(ctx, entity, asOfDate);
+  if (regime !== 'tt133' && regime !== 'tt99') {
+    return null;
+  }
   const matchingEntries: FlowFctUnassessedDueEntry[] = [];
   let primaryBuckets: FctUnassessedDueBucketKey[] | null = null;
   let primaryPeriod: string | null = null;
@@ -453,6 +459,12 @@ async function findFlowFctUnassessedCandidates(
   const { rows: appRows } = await sql<{ enabled: boolean }>`
     SELECT ludy_kernel.org_app_on(${ctx.orgId}::uuid, 'finance') AS enabled`.execute(ctx.trx);
   if (appRows[0]?.enabled !== true) {
+    return [];
+  }
+
+  // FCT (Circular 103/2014 Form 01/NTNN) applies only to VN/VND tenants on TT133/TT99 books.
+  const locale = await orgLocale(ctx);
+  if (locale.localizationPack !== 'vn' || locale.baseCurrency.trim().toUpperCase() !== 'VND') {
     return [];
   }
 
