@@ -3,7 +3,7 @@
 // sent quote with how often each was opened, the org's quote defaults and letterhead, and the button of the conversation panel that puts a link into the reply box. Every
 // send is a person's click; nothing leaves by itself. The core works with AI off: no model is involved.
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useTranslations } from 'use-intl';
 import { QUOTE_BANK_NOTE_MAX, QUOTE_PHONE_MAX, QUOTE_TEXT_MAX, QUOTE_VALID_DAYS_MAX, QUOTE_VALID_DAYS_MIN, zQuoteDiscountThreshold, type Quote, type QuoteLinkCreated, type QuoteSummary } from '@ludy/kernel-contract';
 import { Badge } from '@ludy/ui/components/badge';
@@ -16,8 +16,31 @@ import { QuoteLogoField } from './quote-logo.tsx';
 import { ErrorText, Field, isEmailAddress } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import { client, errorMessage, orpc, queryClient } from '../lib/api.ts';
+import { toast } from '../lib/toast.ts';
 import { PHONE_TARGET } from '../lib/touch-target.ts';
 import { useDebounced } from '../lib/use-debounced.ts';
+import { canNativeShare, shareOrCopy } from '../lib/web-share.ts';
+
+function ShareIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="size-4 shrink-0"
+    >
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.59 13.51 6.83 3.98" />
+      <path d="m15.41 6.51-6.82 3.98" />
+    </svg>
+  );
+}
 
 export const refreshQuoteQueries = () => {
   void queryClient.invalidateQueries({ queryKey: orpc.crm.quotes.key() });
@@ -34,16 +57,92 @@ export function NewLink({ quote, link }: { quote: Quote; link: QuoteLinkCreated 
   const t = useTranslations('quotes.send');
   const f = useFormat();
   const [copied, setCopied] = useState<'link' | 'message' | null>(null);
+  const [shareState, setShareState] = useState<'idle' | 'shared' | 'copied' | 'failed'>('idle');
+  const [sharing, setSharing] = useState(false);
+  const mountedRef = useRef(true);
+  const sharingRef = useRef(false);
+  const shareSeqRef = useRef(0);
+  const label = quoteLabel(quote);
   const url = quoteUrl(link);
-  const message = t('message', { number: quoteLabel(quote), total: f.money(quote.total, quote.currency ?? 'VND'), date: f.date(quote.validUntil), url });
+  const message = t('message', { number: label, total: f.money(quote.total, quote.currency ?? 'VND'), date: f.date(quote.validUntil), url });
+  const sharePayload = {
+    title: label ? t('shareTitle', { number: label }) : t('linkLabel'),
+    text: message,
+    url,
+  };
+  const showNativeShare = canNativeShare(sharePayload);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      shareSeqRef.current += 1;
+      sharingRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    shareSeqRef.current += 1;
+    sharingRef.current = false;
+    setCopied(null);
+    setShareState('idle');
+    setSharing(false);
+  }, [url]);
+
   const copy = async (what: 'link' | 'message') => {
     try {
       await navigator.clipboard.writeText(what === 'link' ? url : message);
+      if (!mountedRef.current) return;
       setCopied(what);
+      setShareState('idle');
     } catch {
+      if (!mountedRef.current) return;
       setCopied(null);
+      setShareState('idle');
     }
   };
+
+  const handleNativeShare = async () => {
+    if (sharingRef.current) return;
+    sharingRef.current = true;
+    setSharing(true);
+    const seq = ++shareSeqRef.current;
+    try {
+      const result = await shareOrCopy(sharePayload).catch(() => ({ ok: false as const, outcome: 'failed' as const }));
+      if (!mountedRef.current || shareSeqRef.current !== seq) return;
+      if (result.outcome === 'shared') {
+        setCopied(null);
+        setShareState('shared');
+        toast(t('shared'));
+      } else if (result.outcome === 'copied') {
+        setCopied('link');
+        setShareState('copied');
+        toast(t('copied'));
+      } else if (result.outcome === 'cancelled') {
+        setShareState('idle');
+      } else {
+        setShareState('failed');
+        toast(t('shareFailed'), 'error');
+      }
+    } finally {
+      if (shareSeqRef.current === seq) {
+        sharingRef.current = false;
+        if (mountedRef.current) {
+          setSharing(false);
+        }
+      }
+    }
+  };
+
+  const shareStatusText =
+    shareState === 'shared'
+      ? t('shared')
+      : shareState === 'copied'
+        ? t('copied')
+        : shareState === 'failed'
+          ? t('shareFailed')
+          : '';
+
   return (
     <div className="space-y-2.5 rounded-lg border border-border bg-muted/40 p-3.5 text-sm" role="status" data-testid="quote-new-link">
       <div className="space-y-0.5">
@@ -52,13 +151,36 @@ export function NewLink({ quote, link }: { quote: Quote; link: QuoteLinkCreated 
       </div>
       <Input readOnly aria-label={t('linkLabel')} value={url} onFocus={(e) => e.currentTarget.select()} />
       <Textarea readOnly rows={3} aria-label={t('messageLabel')} value={message} onFocus={(e) => e.currentTarget.select()} />
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" className={PHONE_TARGET} onClick={() => void copy('message')}>
           {copied === 'message' ? t('copied') : t('copyMessage')}
         </Button>
         <Button type="button" size="sm" variant="outline" className={PHONE_TARGET} onClick={() => void copy('link')}>
           {copied === 'link' ? t('copied') : t('copyLink')}
         </Button>
+        {showNativeShare && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className={PHONE_TARGET}
+            aria-busy={sharing}
+            aria-label={label ? t('shareAriaLabel', { number: label }) : t('shareLinkAriaLabel')}
+            onClick={() => void handleNativeShare()}
+            data-testid="quote-new-link-native-share"
+          >
+            <ShareIcon />
+            {t('share')}
+          </Button>
+        )}
+        {shareStatusText && (
+          <span
+            className={`text-xs ${shareState === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}
+            data-testid="quote-new-link-share-status"
+          >
+            {shareStatusText}
+          </span>
+        )}
       </div>
     </div>
   );
