@@ -678,4 +678,95 @@ suite('Ludy Flows Wave 43-4 finance.bank.balance_mismatch (#14063)', () => {
     expect(found).toHaveLength(1);
     expect(found[0]?.legalEntityId).toBe(lastEntityId);
   });
+
+  it('paginates bank balance mismatch candidates past 50 non-matching rows in schedule_candidates (#14178)', async () => {
+    const pagedCondOrg = (await createOrg(app, asUser(ownerA), 'Bank Mismatch 50+ Non-Matching Org')).orgId;
+    const extraEntityIds: string[] = [];
+    for (let i = 0; i < 51; i += 1) {
+      extraEntityIds.push(randomUUID());
+    }
+    extraEntityIds.sort();
+    const lastEntityId = extraEntityIds[extraEntityIds.length - 1]!;
+    const subThresholdEntities = extraEntityIds.slice(0, 50);
+
+    await admin(async (c) => {
+      for (let i = 0; i < extraEntityIds.length; i += 1) {
+        await c.query(
+          `INSERT INTO ludy_kernel.legal_entity (org_id, id, name, kind, created_by)
+           VALUES ($1, $2, $3, 'branch', $4)`,
+          [pagedCondOrg, extraEntityIds[i]!, `Branch ${String(i + 1).padStart(2, '0')}`, ownerA],
+        );
+      }
+      // Seed 51 non-matching 2.5M drifts (default entity + 50 branches) ahead of the 52nd entity.
+      const defaultEntityId = (
+        await c.query<{ id: string }>(
+          'SELECT id FROM ludy_kernel.legal_entity WHERE org_id = $1 AND is_default',
+          [pagedCondOrg],
+        )
+      ).rows[0]!.id;
+      const importIds = [defaultEntityId, ...subThresholdEntities];
+      for (const eid of importIds) {
+        await c.query(
+          `INSERT INTO ludy_finance.bank_line (
+             org_id, legal_entity_id, bank_account, import_id, position, value_date,
+             description, amount, running_balance, created_by
+           ) VALUES ($1, $2, '1121', $3, 1, $4::date, 'Sub-threshold drift', 2500000, 2500000, $5)`,
+          [pagedCondOrg, eid, randomUUID(), todayIso, ownerA],
+        );
+      }
+      // Seed 1 qualifying 6M drift on the 52nd entity.
+      await c.query(
+        `INSERT INTO ludy_finance.bank_line (
+           org_id, legal_entity_id, bank_account, import_id, position, value_date,
+           description, amount, running_balance, created_by
+         ) VALUES ($1, $2, '1121', $3, 1, $4::date, 'Qualifying 6M drift', 6000000, 6000000, $5)`,
+        [pagedCondOrg, lastEntityId, randomUUID(), todayIso, ownerA],
+      );
+    });
+
+    const thresholdFlow = await app.execute<FlowView>(
+      'kernel.flow.create',
+      {
+        name: 'Bank Mismatch >= 5M All Entities',
+        triggerType: 'schedule',
+        triggerEvent: 'finance.bank.balance_mismatch',
+        conditions: {
+          combinator: 'and',
+          rules: [{ kind: 'rule', field: 'bankMismatch.absDifference', op: 'gte', value: '5000000' }],
+        },
+        steps: [
+          {
+            id: 'notify',
+            kind: 'action',
+            actionType: 'kernel.notification.dispatch',
+            config: { kind: 'kernel.flow_notice' },
+          },
+        ],
+      },
+      { orgId: pagedCondOrg, actor: asUser(ownerA) },
+    );
+    await app.execute(
+      'kernel.flow.enable',
+      { flowId: thresholdFlow.id },
+      { orgId: pagedCondOrg, actor: asUser(ownerA) },
+    );
+
+    const sweep = await worker.execute<FlowScheduleCandidatesResult>(
+      'kernel.flow.schedule_candidates',
+      { flowId: thresholdFlow.id, limit: 5 },
+      { orgId: pagedCondOrg, actor: asSystem },
+    );
+    expect(sweep.candidates).toHaveLength(1);
+    expect(sweep.candidates[0]?.rawPayload.legalEntityId).toBe(lastEntityId);
+    expect(sweep.candidates[0]?.rawPayload.driftBucket).toBe('moderate');
+
+    await admin(async (c) => {
+      const { rows } = await c.query<{ cnt: number }>(
+        `SELECT count(*)::int AS cnt FROM ludy_kernel.automation_flow_run
+          WHERE org_id = $1 AND flow_id = $2`,
+        [pagedCondOrg, thresholdFlow.id],
+      );
+      expect(rows[0]!.cnt).toBe(0);
+    });
+  });
 });

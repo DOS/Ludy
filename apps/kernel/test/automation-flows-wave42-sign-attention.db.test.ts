@@ -1480,7 +1480,8 @@ suite('Wave 42-3 sign.envelope.attention_needed trigger and recovery template (#
       expect(rows[0]!.cnt).toBe(0);
     });
 
-    // Advance one previously ineligible envelope to 80h (same stuck_viewed bucket pattern) -> now qualifies.
+    // Advance one previously ineligible envelope from 50h to 80h (zero CONDITIONS_NOT_MET rows were
+    // written while it was below threshold above) -> now qualifies and dispatches cleanly.
     const promotedId = ineligibleIds[0]!;
     await admin((c) =>
       c.query(

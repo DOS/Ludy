@@ -22,6 +22,7 @@ import { bookCurrency } from './payment-reminders.ts';
 import { databaseToday } from './period-lock.ts';
 
 const DATE_ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DECIMAL_NONNEG_RE = /^\d+(\.\d+)?$/;
 const ENTITY_PAGE_SIZE = 50;
 const MAX_ENTITY_SCAN = 1000;
 
@@ -76,6 +77,10 @@ const flowBankBalanceMismatchCandidatesInput = z.strictObject({
   filterAccountCode: z.string().min(1).max(64).optional(),
   filterStatementDate: z.string().regex(DATE_ISO_RE).optional(),
   filterDriftBucket: z.enum(BANK_BALANCE_DRIFT_BUCKET_KEYS).nullable().optional(),
+  afterLegalEntityId: zId.nullable().optional(),
+  afterDriftBucket: z.enum(BANK_BALANCE_DRIFT_BUCKET_KEYS).nullable().optional(),
+  afterAbsDifference: z.string().regex(DECIMAL_NONNEG_RE).nullable().optional(),
+  afterAccountCode: z.string().min(1).max(64).nullable().optional(),
 });
 
 async function findFlowBankBalanceMismatchCandidates(
@@ -101,6 +106,18 @@ async function findFlowBankBalanceMismatchCandidates(
       input.filterAccountCode || input.filterStatementDate || input.filterDriftBucket,
     );
     const results: FlowBankBalanceMismatchCandidate[] = [];
+
+    const hasAccountCursor = Boolean(
+      input.afterLegalEntityId &&
+        input.afterDriftBucket &&
+        input.afterAbsDifference !== undefined &&
+        input.afterAbsDifference !== null &&
+        input.afterAccountCode,
+    );
+    const afterBucketRank =
+      hasAccountCursor && input.afterDriftBucket ? DRIFT_BUCKET_PRIORITY[input.afterDriftBucket] : -1;
+    const afterAbsDec =
+      hasAccountCursor && input.afterAbsDifference ? new Decimal(input.afterAbsDifference) : null;
 
     const processEntities = async (entityIds: readonly string[]): Promise<void> => {
       for (const entity of entityIds) {
@@ -129,6 +146,15 @@ async function findFlowBankBalanceMismatchCandidates(
 
         for (const { check, absDiff, driftBucket } of mismatched) {
           if (results.length >= input.limit) break;
+          if (hasAccountCursor && entity === input.afterLegalEntityId && afterAbsDec !== null && input.afterAccountCode) {
+            const itemBucketRank = DRIFT_BUCKET_PRIORITY[driftBucket];
+            if (itemBucketRank < afterBucketRank) continue;
+            if (itemBucketRank === afterBucketRank) {
+              const diffCmp = afterAbsDec.comparedTo(absDiff);
+              if (diffCmp < 0) continue;
+              if (diffCmp === 0 && check.bankAccount.localeCompare(input.afterAccountCode) <= 0) continue;
+            }
+          }
           if (input.filterStatementDate && check.asOfDate !== input.filterStatementDate) continue;
           if (input.filterDriftBucket && driftBucket !== input.filterDriftBucket) continue;
 
@@ -178,6 +204,18 @@ async function findFlowBankBalanceMismatchCandidates(
     // Keyset-paginate legal entities on (is_default DESC, id ASC) so orgs with >50 entities
     // never silently skip entities past index 50 (matching payable-overdue-flow.ts).
     let cursor: { is_default: boolean; id: string } | null = null;
+    let inclusiveFirst = false;
+    if (input.afterLegalEntityId) {
+      const anchor = await ctx.trx
+        .selectFrom('ludy_kernel.legal_entity')
+        .select(['id', 'is_default'])
+        .where('org_id', '=', ctx.orgId)
+        .where('id', '=', input.afterLegalEntityId)
+        .executeTakeFirst();
+      if (!anchor) return [];
+      cursor = { is_default: anchor.is_default, id: anchor.id };
+      inclusiveFirst = true;
+    }
     let scanned = 0;
     while (results.length < input.limit && scanned < MAX_ENTITY_SCAN) {
       let q = ctx.trx
@@ -189,14 +227,16 @@ async function findFlowBankBalanceMismatchCandidates(
       }
       if (cursor !== null) {
         const c = cursor;
+        const idOp = inclusiveFirst ? '>=' : '>';
         q = q.where((eb) =>
           c.is_default
             ? eb.or([
-                eb.and([eb('is_default', '=', true), eb('id', '>', c.id)]),
+                eb.and([eb('is_default', '=', true), eb('id', idOp, c.id)]),
                 eb('is_default', '=', false),
               ])
-            : eb.and([eb('is_default', '=', false), eb('id', '>', c.id)]),
+            : eb.and([eb('is_default', '=', false), eb('id', idOp, c.id)]),
         );
+        inclusiveFirst = false;
       }
       const pageLimit = Math.min(ENTITY_PAGE_SIZE, MAX_ENTITY_SCAN - scanned);
       const rawPage = await q

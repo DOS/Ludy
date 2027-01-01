@@ -8227,6 +8227,7 @@ async function loadDryRunSamples(
   triggerConfig?: Readonly<Record<string, unknown>>,
   flowId?: string,
   conditions?: FlowConditions,
+  explicitTriggerConfig = false,
 ): Promise<Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }>> {
   const effectiveEntityIds: readonly string[] | null =
     legalEntityId !== null
@@ -9443,7 +9444,13 @@ async function loadDryRunSamples(
       const activeWindows = evaluateMonthEndWindow(todayIso, triggerConfig);
       const currentBounds = monthEndPeriodBounds(todayIso.slice(0, 7), todayIso);
       const targetWindows =
-        activeWindows.length > 0 ? activeWindows : currentBounds ? [currentBounds] : [];
+        activeWindows.length > 0
+          ? activeWindows
+          : explicitTriggerConfig
+            ? []
+            : currentBounds
+              ? [currentBounds]
+              : [];
       const out: Array<{ recordId: string; values: Record<string, unknown>; summary: Record<string, unknown> }> = [];
       for (const ent of entities) {
         for (const w of targetWindows) {
@@ -9675,6 +9682,7 @@ export const flowDryRun = defineQuery({
       triggerConfig,
       input.flowId,
       conditions,
+      input.triggerConfig !== undefined,
     );
     const allowlist = FLOW_TRIGGER_SPECS[triggerEvent].fields;
 
@@ -11633,72 +11641,102 @@ async function evaluateFlowScheduleCandidates(
         const flowConditions: FlowConditions = parsedConditions.success
           ? parsedConditions.data
           : { combinator: 'and', rules: [] };
-        const lookup = await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
-          'finance.flow.bank_balance_mismatch_candidates_eval',
-          {
-            ...(flow.legal_entity_id !== null
-              ? { legalEntityId: flow.legal_entity_id }
-              : targetEntityIds
-                ? { legalEntityIds: targetEntityIds }
+        const pageSize = flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5);
+        const maxPages = 20;
+        let afterLegalEntityId: string | null = null;
+        let afterDriftBucket: BankBalanceDriftBucketKey | null = null;
+        let afterAbsDifference: string | null = null;
+        let afterAccountCode: string | null = null;
+        const asOfDate = vietnamDateIso(now);
+
+        for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
+          const lookup = await ctx.query<FlowBankBalanceMismatchCandidateShape[]>(
+            'finance.flow.bank_balance_mismatch_candidates_eval',
+            {
+              ...(flow.legal_entity_id !== null
+                ? { legalEntityId: flow.legal_entity_id }
+                : targetEntityIds
+                  ? { legalEntityIds: targetEntityIds }
+                  : {}),
+              asOfDate,
+              limit: pageSize,
+              excludeRunKeys,
+              ...(afterLegalEntityId &&
+              afterDriftBucket &&
+              afterAbsDifference !== null &&
+              afterAccountCode
+                ? {
+                    afterLegalEntityId,
+                    afterDriftBucket,
+                    afterAbsDifference,
+                    afterAccountCode,
+                  }
                 : {}),
-            asOfDate: vietnamDateIso(now),
-            limit: flowConditions.rules.length > 0 ? 50 : Math.min(50, effectiveLimit * 5),
-            excludeRunKeys,
-          },
-        );
-        if (lookup.status !== 'ok') break;
-        const mismatches = lookup.value;
-        for (const row of mismatches) {
-          if (candidates.length >= effectiveLimit) break;
-          if (!row.hasData || !row.runKey) {
-            continue;
-          }
-          // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
-          // never occupy the bucket idempotency key when drift grows within the same bucket (#14178).
-          const triggerMap = new Map<string, unknown>([
-            ['bankMismatch.legalEntityId', row.legalEntityId],
-            ['bankMismatch.asOfDate', row.asOfDate],
-            ['bankMismatch.accountCode', row.accountCode],
-            ['bankMismatch.statementDate', row.statementDate],
-            ['bankMismatch.driftBucket', row.driftBucket],
-            [
-              'bankMismatch.driftBucketLabel',
-              formatBankBalanceDriftBucketLabel(row.driftBucket, 'vi', row.currency),
-            ],
-            ['bankMismatch.currency', row.currency],
-            ['bankMismatch.statementBalance', row.statementBalance],
-            ['bankMismatch.ledgerBalance', row.ledgerBalance],
-            ['bankMismatch.difference', row.difference],
-            ['bankMismatch.absDifference', row.absDifference],
-            ['bankMismatch.likelyCause', row.likelyCause],
-            ['bankMismatch.likelyCauseLabel', formatBankBalanceLikelyCauseLabel(row.likelyCause, 'vi')],
-            ['bankMismatch.manualVoucherCount', row.manualVoucherCount],
-            ['bankMismatch.duplicateLineCount', row.duplicateLineCount],
-            ['bankMismatch.balanceBreakCount', row.balanceBreakCount],
-            ['bankMismatch.hasData', row.hasData],
-          ]);
-          if (
-            !evaluateFlowConditions(
-              flowConditions,
-              triggerMap,
-              FLOW_TRIGGER_SPECS['finance.bank.balance_mismatch'].fields,
-            )
-          ) {
-            continue;
-          }
-          const idempotencyKey = `${keyPrefix}${row.runKey}`;
-          if (await alreadyHasRun(idempotencyKey)) continue;
-          candidates.push({
-            triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
-            triggerEventType: 'finance.bank.balance_mismatch',
-            idempotencyKey,
-            rawPayload: {
-              legalEntityId: row.legalEntityId,
-              accountCode: row.accountCode,
-              statementDate: row.statementDate,
-              driftBucket: row.driftBucket,
             },
-          });
+          );
+          if (lookup.status !== 'ok') break;
+          const mismatches = lookup.value;
+          if (mismatches.length === 0) break;
+
+          for (const row of mismatches) {
+            if (candidates.length >= effectiveLimit) break;
+            if (!row.hasData || !row.runKey) {
+              continue;
+            }
+            // Evaluate flow conditions BEFORE emitting candidates so CONDITIONS_NOT_MET runs
+            // never occupy the bucket idempotency key when drift grows within the same bucket (#14178).
+            const triggerMap = new Map<string, unknown>([
+              ['bankMismatch.legalEntityId', row.legalEntityId],
+              ['bankMismatch.asOfDate', row.asOfDate],
+              ['bankMismatch.accountCode', row.accountCode],
+              ['bankMismatch.statementDate', row.statementDate],
+              ['bankMismatch.driftBucket', row.driftBucket],
+              [
+                'bankMismatch.driftBucketLabel',
+                formatBankBalanceDriftBucketLabel(row.driftBucket, 'vi', row.currency),
+              ],
+              ['bankMismatch.currency', row.currency],
+              ['bankMismatch.statementBalance', row.statementBalance],
+              ['bankMismatch.ledgerBalance', row.ledgerBalance],
+              ['bankMismatch.difference', row.difference],
+              ['bankMismatch.absDifference', row.absDifference],
+              ['bankMismatch.likelyCause', row.likelyCause],
+              ['bankMismatch.likelyCauseLabel', formatBankBalanceLikelyCauseLabel(row.likelyCause, 'vi')],
+              ['bankMismatch.manualVoucherCount', row.manualVoucherCount],
+              ['bankMismatch.duplicateLineCount', row.duplicateLineCount],
+              ['bankMismatch.balanceBreakCount', row.balanceBreakCount],
+              ['bankMismatch.hasData', row.hasData],
+            ]);
+            if (
+              !evaluateFlowConditions(
+                flowConditions,
+                triggerMap,
+                FLOW_TRIGGER_SPECS['finance.bank.balance_mismatch'].fields,
+              )
+            ) {
+              continue;
+            }
+            const idempotencyKey = `${keyPrefix}${row.runKey}`;
+            if (await alreadyHasRun(idempotencyKey)) continue;
+            candidates.push({
+              triggerEventId: deterministicFlowUuid(`${ctx.orgId}:${idempotencyKey}`),
+              triggerEventType: 'finance.bank.balance_mismatch',
+              idempotencyKey,
+              rawPayload: {
+                legalEntityId: row.legalEntityId,
+                accountCode: row.accountCode,
+                statementDate: row.statementDate,
+                driftBucket: row.driftBucket,
+              },
+            });
+          }
+
+          if (mismatches.length < pageSize) break;
+          const last = mismatches[mismatches.length - 1]!;
+          afterLegalEntityId = last.legalEntityId;
+          afterDriftBucket = last.driftBucket;
+          afterAbsDifference = last.absDifference;
+          afterAccountCode = last.accountCode;
         }
         break;
       }
@@ -11888,7 +11926,7 @@ async function evaluateFlowScheduleCandidates(
         // Keyset-paginate and evaluate flow.conditions BEFORE emitting candidates so sub-threshold
         // rows (e.g. stuck_viewed at 48h when envelope.daysSinceEvent >= 3) never fill the query
         // limit or record a CONDITIONS_NOT_MET dedup run key (#14178).
-        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const pageSize = 100;
         const maxPages = 20;
         let afterCursor: { eventAtCursor: string; id: string; reason: string } | null = null;
         for (let page = 0; page < maxPages && candidates.length < effectiveLimit; page += 1) {
@@ -12076,7 +12114,7 @@ async function evaluateFlowScheduleCandidates(
         const excludeSet = new Set(excludeRunKeys);
         // Keyset-paginate past any dispatched runs older than the newest 500 fast-path keys
         // so large backlogs of overdue employees can never starve newer eligible candidates.
-        const pageSize = Math.min(100, Math.max(effectiveLimit * 4, 25));
+        const pageSize = 100;
         const maxPages = 20;
         let afterDueDate: string | null = null;
         let afterEmployeeId: string | null = null;
