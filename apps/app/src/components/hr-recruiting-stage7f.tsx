@@ -34,6 +34,7 @@ import { Label } from '@ludy/ui/components/label';
 import { NativeSelect, NativeSelectOption } from '@ludy/ui/components/native-select';
 import { Skeleton } from '@ludy/ui/components/skeleton';
 import { Textarea } from '@ludy/ui/components/textarea';
+import { NativeShareButton } from './native-share-button.tsx';
 import { ErrorText, Notice } from './ui.tsx';
 import { useFormat } from '../i18n/provider.tsx';
 import type { Locale } from '../i18n/locale.ts';
@@ -148,16 +149,33 @@ export function PublicCareersLinkBar({ orgSlug }: { orgSlug?: string | null | un
           <span className="truncate">{fullUrl}</span>
         </a>
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="min-h-11"
-        onClick={() => void copyLink()}
-        data-testid="hr-public-careers-copy"
-      >
-        {copied ? t('copiedPublicLink') : t('copyPublicLink')}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11"
+          onClick={() => void copyLink()}
+          data-testid="hr-public-careers-copy"
+        >
+          {copied ? t('copiedPublicLink') : t('copyPublicLink')}
+        </Button>
+        <NativeShareButton
+          url={fullUrl}
+          title={t('sharePublicTitle')}
+          label={t('sharePublicLink')}
+          ariaLabel={t('sharePublicAria')}
+          sharedToast={t('sharedPublicLink')}
+          copiedToast={t('copiedPublicLink')}
+          failedToast={t('sharePublicFailed')}
+          testId="hr-public-careers-share"
+          size="sm"
+          createStaleCheck={() => {
+            const startedOrg = getCurrentOrg();
+            return () => getCurrentOrg() !== startedOrg;
+          }}
+        />
+      </div>
     </Card>
   );
 }
